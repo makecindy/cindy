@@ -14,13 +14,15 @@ import { cancelPendingWindowHide } from './mainWindowCloseBehavior';
 import { isValidGhostId } from '../shared/ghost';
 import { buildAskDeepLink, parseAskDeepLinkQuery, type DeepLinkAskPayload } from '../shared/askDeepLink';
 import { registerWindowsDeepLinkName } from './deepLinkWindowsRegistration';
+import { type CindyRegion } from '@cindy/maker-shared/brand-identity';
+import { CURRENT_CINDY_REGION } from '../shared/brandRegion';
 import {
   DEEP_LINK_PRIMARY_SCHEME,
-  DEEP_LINK_SCHEMES,
   DEEP_LINK_URL_PREFIX,
   isDeepLinkImBotApp,
   isDeepLinkProviderConnectId,
   matchDeepLinkPrefix,
+  osRegisteredDeepLinkSchemes,
   type DeepLinkImBotApp,
 } from '../shared/deepLinkSchemes';
 import { cancelProviderImport, createProviderImportDraftFromRest } from './provider-import/providerImport';
@@ -67,7 +69,9 @@ export type DeepLinkPayload =
 
 export function parseDeepLink(url: string): DeepLinkPayload | null {
   if (typeof url !== 'string') return null;
-  if (/^cindy:\/\/settings-link(?:[/?#]|$)/.test(url)) {
+  const prefix = matchDeepLinkPrefix(url);
+  const rest = prefix !== null ? url.slice(prefix.length) : null;
+  if (rest !== null && /^settings-link(?:[/?#]|$)/.test(rest)) {
     const target = parseSettingsNavigationUrl(url);
     return target ? { type: 'settings-navigation', target } : null;
   }
@@ -78,17 +82,15 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
   const invitation = parseSharedTaskInvitationIntent(url);
   if (invitation) return { type: 'shared-task-join', ...invitation };
   if (parseProviderShareInvitationIntent(url)) return { type: 'provider-share-join', link: url };
-  if (/^(?:cindy|xdt-maker):\/\/plugin-share(?:[/?#]|$)/i.test(url)) {
-    const match = /^(?:cindy|xdt-maker):\/\/plugin-share\/([A-Za-z0-9_-]{32})$/.exec(url);
+  if (prefix === null || rest === null) return null;
+  if (/^plugin-share(?:[/?#]|$)/i.test(rest)) {
+    const match = /^plugin-share\/([A-Za-z0-9_-]{32})$/.exec(rest);
     return match && isLocalPluginSnapshotId(match[1]) ? { type: 'local-plugin-share', snapshotId: match[1] } : null;
   }
-  if (/^(?:cindy|xdt-maker):\/\/plugin(?:[/?#]|$)/i.test(url)) {
-    const match = /^(?:cindy|xdt-maker):\/\/plugin\/(c[a-z0-9]{24})$/.exec(url);
+  if (/^plugin(?:[/?#]|$)/i.test(rest)) {
+    const match = /^plugin\/(c[a-z0-9]{24})$/.exec(rest);
     return match && isValidPluginResourceId(match[1]) ? { type: 'plugin', pluginId: match[1] } : null;
   }
-  const prefix = matchDeepLinkPrefix(url);
-  if (prefix === null) return null;
-  const rest = url.slice(prefix.length);
   if (rest.startsWith('chat-invite/')) {
     const token = rest.slice('chat-invite/'.length);
     return /^[A-Za-z0-9_-]{43}$/.test(token) ? { type: 'chat-invite', token } : { type: 'chat-invite-malformed' };
@@ -144,9 +146,15 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(rawValue)) return null;
     return { type: 'settings', tab: 'remote-control', focusDeviceId: rawValue };
   }
-  if (type === 'session') {
-    const messageClientId = parseSessionQueryParam(rawValue, 'message');
-    const deviceId = parseSessionQueryParam(rawValue, 'device');
+  if (type === 'session' || type === 'sessions') {
+    if (type === 'sessions') {
+      const pathOnly = rawValue.replace(/[?#].*$/, '').replace(/\/+$/, '');
+      if (pathOnly.includes('/')) return null;
+    }
+    const messageClientId = parseSessionQueryParam(rawValue, 'message')
+      ?? parseSessionQueryParam(rawValue, 'focusClientId');
+    const deviceId = parseSessionQueryParam(rawValue, 'device')
+      ?? parseSessionQueryParam(rawValue, 'deviceId');
     return {
       type: 'session', id: decoded,
       ...(messageClientId ? { messageClientId } : {}),
@@ -237,7 +245,10 @@ function parseSettingsConnectParam(rawValue: string): string | null | typeof INV
   return null;
 }
 
-function parseSessionQueryParam(rawValue: string, key: 'message' | 'device' | 'group'): string | null {
+function parseSessionQueryParam(
+  rawValue: string,
+  key: 'message' | 'focusClientId' | 'device' | 'deviceId' | 'group',
+): string | null {
   const hashIdx = rawValue.indexOf('#');
   const noHash = hashIdx >= 0 ? rawValue.slice(0, hashIdx) : rawValue;
   const queryIdx = noHash.indexOf('?');
@@ -630,11 +641,11 @@ function isWindowsSlashSwitch(value: string): boolean {
   return /^\/[A-Za-z][A-Za-z0-9_-]*(?::|=)/.test(value);
 }
 
-export function registerDeepLinkProtocol(): void {
+export function registerDeepLinkProtocol(region: CindyRegion = CURRENT_CINDY_REGION): void {
   if (!app.isPackaged || process.argv.includes('--smoke-test')
     || process.argv.includes('--no-protocol-registration')) return;
 
-  for (const scheme of DEEP_LINK_SCHEMES) {
+  for (const scheme of osRegisteredDeepLinkSchemes(region)) {
     const registered = app.setAsDefaultProtocolClient(scheme);
     if (registered) void registerWindowsDeepLinkName(scheme);
   }

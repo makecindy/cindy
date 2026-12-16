@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import { app, BrowserWindow } from 'electron';
 import { previewProviderImport } from '../provider-import/providerImport';
 import { registerWindowsDeepLinkName } from '../deepLinkWindowsRegistration';
-import { DEEP_LINK_SCHEMES } from '../../shared/deepLinkSchemes';
+import { osRegisteredDeepLinkSchemes } from '../../shared/deepLinkSchemes';
 
 vi.mock('electron', () => ({
   app: { get isPackaged() { return false; }, focus: vi.fn(), setAsDefaultProtocolClient: vi.fn() },
@@ -62,15 +62,16 @@ describe('OS deep-link registration', () => {
 
   it.each([true, undefined])('preserves installed handlers in dev (defaultApp=%s)', defaultApp => {
     Object.defineProperty(process, 'defaultApp', { value: defaultApp, configurable: true });
-    const handlers = new Map(DEEP_LINK_SCHEMES.map(scheme => [scheme, 'installed-client']));
+    const expectedSchemes = osRegisteredDeepLinkSchemes('cn');
+    const handlers = new Map(expectedSchemes.map(scheme => [scheme, 'installed-client']));
     vi.mocked(app.setAsDefaultProtocolClient).mockImplementation(scheme => {
       handlers.set(scheme, 'stock-electron');
       return true;
     });
 
-    registerDeepLinkProtocol();
+    registerDeepLinkProtocol('cn');
 
-    expect([...handlers.values()]).toEqual(DEEP_LINK_SCHEMES.map(() => 'installed-client'));
+    expect([...handlers.values()]).toEqual(expectedSchemes.map(() => 'installed-client'));
     expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();
     expect(registerWindowsDeepLinkName).not.toHaveBeenCalled();
   });
@@ -80,7 +81,7 @@ describe('OS deep-link registration', () => {
     const argv = process.argv;
     process.argv = ['cindy', flag];
     try {
-      registerDeepLinkProtocol();
+      registerDeepLinkProtocol('cn');
       expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();
       expect(registerWindowsDeepLinkName).not.toHaveBeenCalled();
     } finally {
@@ -88,24 +89,29 @@ describe('OS deep-link registration', () => {
     }
   });
 
-  it('registers every supported scheme for packaged clients without a dev launch command', () => {
+  it.each([
+    ['global', ['cindy', 'xdt-maker']],
+    ['cn', ['cindy', 'cindycn', 'xdt-maker']],
+    ['dev', ['cindy', 'cindydev', 'xdt-maker']],
+  ] as const)('registers only %s OS schemes for packaged clients', (region, expected) => {
     vi.spyOn(app, 'isPackaged', 'get').mockReturnValue(true);
     vi.mocked(app.setAsDefaultProtocolClient).mockReturnValue(true);
 
-    registerDeepLinkProtocol();
+    registerDeepLinkProtocol(region);
 
-    expect(vi.mocked(app.setAsDefaultProtocolClient).mock.calls).toEqual(DEEP_LINK_SCHEMES.map(scheme => [scheme]));
-    expect(vi.mocked(registerWindowsDeepLinkName).mock.calls).toEqual(DEEP_LINK_SCHEMES.map(scheme => [scheme]));
+    expect(vi.mocked(app.setAsDefaultProtocolClient).mock.calls).toEqual(expected.map(scheme => [scheme]));
+    expect(vi.mocked(registerWindowsDeepLinkName).mock.calls).toEqual(expected.map(scheme => [scheme]));
   });
 
   it('does not write a Windows display name for a scheme whose registration failed', () => {
     vi.spyOn(app, 'isPackaged', 'get').mockReturnValue(true);
-    vi.mocked(app.setAsDefaultProtocolClient).mockImplementation(scheme => scheme !== DEEP_LINK_SCHEMES[0]);
+    const expected = osRegisteredDeepLinkSchemes('cn');
+    vi.mocked(app.setAsDefaultProtocolClient).mockImplementation(scheme => scheme !== expected[0]);
 
-    registerDeepLinkProtocol();
+    registerDeepLinkProtocol('cn');
 
-    expect(vi.mocked(app.setAsDefaultProtocolClient).mock.calls).toEqual(DEEP_LINK_SCHEMES.map(scheme => [scheme]));
-    expect(vi.mocked(registerWindowsDeepLinkName).mock.calls).toEqual(DEEP_LINK_SCHEMES.slice(1).map(scheme => [scheme]));
+    expect(vi.mocked(app.setAsDefaultProtocolClient).mock.calls).toEqual(expected.map(scheme => [scheme]));
+    expect(vi.mocked(registerWindowsDeepLinkName).mock.calls).toEqual(expected.slice(1).map(scheme => [scheme]));
   });
 });
 
@@ -1099,5 +1105,61 @@ describe('ask deep links', () => {
     const argv = ['cindy', url];
     redactConsumedDeepLinkInArgv(argv);
     expect(argv[1]).toBe('cindy://consumed');
+  });
+});
+
+describe('regional and cross-platform URL scheme compatibility', () => {
+  it.each(['cindycn', 'CindyCN', 'cindydev'])('parses session, plugin, settings, and device links for %s://', (scheme) => {
+    expect(parseDeepLink(`${scheme}://session/task-42?device=mac-1&message=m-7`)).toEqual({
+      type: 'session',
+      id: 'task-42',
+      deviceId: 'mac-1',
+      messageClientId: 'm-7',
+    });
+    expect(parseDeepLink(`${scheme}://sessions/task-42?deviceId=mac-1&focusClientId=m-7`)).toEqual({
+      type: 'session',
+      id: 'task-42',
+      deviceId: 'mac-1',
+      messageClientId: 'm-7',
+    });
+    expect(parseDeepLink(`${scheme}://sessions/task-42/artifacts/notes.md`)).toBeNull();
+    expect(parseDeepLink(`${scheme}://plugin/c123456789012345678901234`)).toEqual({
+      type: 'plugin',
+      pluginId: 'c123456789012345678901234',
+    });
+    const snapshotId = 'b'.repeat(32);
+    expect(parseDeepLink(`${scheme}://plugin-share/${snapshotId}`)).toEqual({
+      type: 'local-plugin-share',
+      snapshotId,
+    });
+    expect(parseDeepLink(`${scheme}://settings-link/general?device=computer-a`)).toEqual({
+      type: 'settings-navigation',
+      target: { tab: 'general', deviceId: 'computer-a' },
+    });
+    expect(parseDeepLink(`${scheme}://devices/guest-42`)).toEqual({
+      type: 'settings',
+      tab: 'remote-control',
+      focusDeviceId: 'guest-42',
+    });
+  });
+
+  it('finds and redacts regional sensitive deep links in argv', () => {
+    const invite = `CindyCN://chat-invite/${'A'.repeat(43)}`;
+    expect(findDeepLinkInArgv(['Cindy', invite])).toBe(invite);
+    const argv = ['Cindy', invite];
+    redactConsumedDeepLinkInArgv(argv);
+    expect(argv[1]).toBe('cindy://consumed');
+  });
+
+  it('normalizes MCP App cindycn:// links to canonical cindy:// URLs', () => {
+    const parsed = parseMcpAppCindyLink('cindycn://session/task-9?device=mac-1&message=m-2');
+    expect(parsed).toEqual({
+      target: { type: 'session', id: 'task-9', deviceId: 'mac-1', messageClientId: 'm-2' },
+      url: 'cindy://session/task-9?message=m-2&device=mac-1',
+    });
+    expect(parseMcpAppCindyLink('CindyCN://settings-link/general?device=mac-1')).toEqual({
+      target: { type: 'settings-navigation', target: { tab: 'general', deviceId: 'mac-1' } },
+      url: 'cindy://settings-link/general?device=mac-1',
+    });
   });
 });

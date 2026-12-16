@@ -17,6 +17,7 @@ export interface BrandIdentity {
   readonly executableNameByRegion: Readonly<Record<CindyRegion, string>>;
   readonly appIdByRegion: Readonly<Record<CindyRegion, string>>;
   readonly primaryScheme: string;
+  readonly schemeByRegion: Readonly<Record<CindyRegion, string>>;
   readonly legacySchemes: readonly string[];
   readonly userDataDirName: string;
   readonly userDataDirNameByRegion: Readonly<Record<CindyRegion, string>>;
@@ -47,6 +48,11 @@ export const BRAND_IDENTITY: BrandIdentity = Object.freeze({
     dev: 'com.xd.cindydev',
   }),
   primaryScheme: 'cindy',
+  schemeByRegion: Object.freeze({
+    cn: 'cindycn',
+    global: 'cindy',
+    dev: 'cindydev',
+  }),
   legacySchemes: Object.freeze(['xdt-maker']),
   userDataDirName: 'Cindy',
   userDataDirNameByRegion: Object.freeze({
@@ -99,8 +105,53 @@ export function brandUserDataDirName(
   return identity.userDataDirNameByRegion[region];
 }
 
+export function brandDeepLinkScheme(
+  region: CindyRegion = DEFAULT_CINDY_REGION,
+  identity: BrandIdentity = BRAND_IDENTITY,
+): string {
+  return identity.schemeByRegion[region];
+}
+
+function uniqueSchemes(candidates: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const scheme of candidates) {
+    if (!seen.has(scheme)) {
+      seen.add(scheme);
+      result.push(scheme);
+    }
+  }
+  return result;
+}
+
+export function osRegisteredDeepLinkSchemes(
+  region: CindyRegion = DEFAULT_CINDY_REGION,
+  identity: BrandIdentity = BRAND_IDENTITY,
+): readonly string[] {
+  return uniqueSchemes([
+    identity.primaryScheme,
+    identity.schemeByRegion[region],
+    ...identity.legacySchemes,
+  ]);
+}
+
 export function allDeepLinkSchemes(identity: BrandIdentity = BRAND_IDENTITY): readonly string[] {
-  return [identity.primaryScheme, ...identity.legacySchemes];
+  return uniqueSchemes([
+    identity.primaryScheme,
+    ...Object.values(identity.schemeByRegion),
+    ...identity.legacySchemes,
+  ]);
+}
+
+export function matchDeepLinkSchemePrefix(
+  url: string,
+  schemes: readonly string[] = allDeepLinkSchemes(),
+): string | null {
+  if (typeof url !== 'string') return null;
+  const sep = url.indexOf('://');
+  if (sep <= 0) return null;
+  const candidate = url.slice(0, sep).toLowerCase();
+  return schemes.includes(candidate) ? `${candidate}://` : null;
 }
 
 export function buildTaskDeepLink(sessionId: string, deviceId?: string | null): string {

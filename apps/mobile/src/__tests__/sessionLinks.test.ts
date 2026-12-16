@@ -4,6 +4,8 @@ import {
   buildMobileSessionDeepLink,
   buildMobileSessionMessageDeepLink,
   extractSessionLinkIds,
+  isCindyDeepLinkUrl,
+  parseProjectDeepLinkUrl,
   parseSessionDeepLinkUrl,
   resolveSessionLinkDeviceId,
   shortSessionId,
@@ -22,6 +24,28 @@ describe('session links', () => {
       messageClientId: null,
       deviceId: null,
     });
+    expect(parseSessionDeepLinkUrl('cindycn://session/abc-123?device=mac-1&message=m-1')).toEqual({
+      sessionId: 'abc-123',
+      messageClientId: 'm-1',
+      deviceId: 'mac-1',
+    });
+    expect(parseSessionDeepLinkUrl('CindyCN://session/AbC-123')).toEqual({
+      sessionId: 'AbC-123',
+      messageClientId: null,
+      deviceId: null,
+    });
+    expect(parseSessionDeepLinkUrl('cindydev://session/abc-123')).toEqual({
+      sessionId: 'abc-123',
+      messageClientId: null,
+      deviceId: null,
+    });
+    expect(parseProjectDeepLinkUrl('CindyCN://project/%2Ftmp%2Fdemo')).toEqual({
+      workingDir: '/tmp/demo',
+    });
+    expect(isCindyDeepLinkUrl('cindycn://gift/ABC')).toBe(true);
+    expect(isCindyDeepLinkUrl('CindyCN://chat-invite/xyz')).toBe(true);
+    expect(isCindyDeepLinkUrl('cindydev://session/1')).toBe(true);
+    expect(isCindyDeepLinkUrl('https://example.com')).toBe(false);
     expect(parseSessionDeepLinkUrl('xdt-maker://session/abc-123')).toEqual({
       sessionId: 'abc-123',
       messageClientId: null,
@@ -72,7 +96,7 @@ describe('session links', () => {
 
   it('extracts unique session ids from message text', () => {
     const a = 'xdt-maker://session/03e0c22d-19db-4ac5-814f-1ea04040b471';
-    const b = 'xdt-maker://session/aaaa1111-2222-3333-4444-555566667777?message=m1';
+    const b = 'cindycn://session/aaaa1111-2222-3333-4444-555566667777?message=m1';
     expect(extractSessionLinkIds(`看 ${a} 和 ${b},还有重复 ${a}。`)).toEqual([
       '03e0c22d-19db-4ac5-814f-1ea04040b471',
       'aaaa1111-2222-3333-4444-555566667777',

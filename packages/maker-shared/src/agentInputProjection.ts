@@ -1,6 +1,6 @@
 import { isAccountUsageLimitReachedText, readProviderBillingCode } from './errorRedaction.js';
 import { stripChatQuoteMarkerLines } from './chatQuotes.js';
-import { allDeepLinkSchemes, buildTaskDeepLink } from './brandIdentity.js';
+import { allDeepLinkSchemes, buildTaskDeepLink, matchDeepLinkSchemePrefix } from './brandIdentity.js';
 
 export type ModelRecoveryAction = 'retry' | 'retry-source' | 'switch-source';
 
@@ -277,11 +277,10 @@ function stripDeepLinkPrefix(
     | 'session/' | 'project/' | 'browser-tab/' | 'desktop-window/' | 'plugin-resource/' | 'bot/'
     | 'bot-todo/',
 ): string | null {
-  for (const scheme of allDeepLinkSchemes()) {
-    const prefix = `${scheme}://${route}`;
-    if (href.startsWith(prefix)) return href.slice(prefix.length);
-  }
-  return null;
+  const schemePrefix = matchDeepLinkSchemePrefix(href);
+  if (schemePrefix === null) return null;
+  const rest = href.slice(schemePrefix.length);
+  return rest.startsWith(route) ? rest.slice(route.length) : null;
 }
 
 export function buildBotReferenceHref(botId: string): string {

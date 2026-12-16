@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState, Linking, Platform, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { matchDeepLinkSchemePrefix } from '@cindy/maker-shared/brand-identity';
 import { mcpAppFrameUrlAllowed } from '@cindy/maker-shared/mcp-apps';
 import { navigateRemoteSettings, parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -32,7 +33,8 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
   const open = useCallback((deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number, isPageSession = false) => {
     const view = new McpAppView(invoke, deviceId, sessionId, clientId, changed,
       () => { views.current.delete(view); changed(); }, async (url, isCurrent) => {
-        if (url.startsWith('cindy://')) {
+        const deepLinkPrefix = matchDeepLinkSchemePrefix(url);
+        if (deepLinkPrefix !== null) {
           const assertCurrent = () => {
             if (!isCurrent?.() || !mounted.current || AppState.currentState === 'background')
               throw new Error('MCP_APP_VIEW_UNAVAILABLE');
@@ -51,7 +53,7 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
             });
             return;
           }
-          const task = url.startsWith('cindy://session/') ? parseSessionDeepLinkUrl(url) : null;
+          const task = url.slice(deepLinkPrefix.length).startsWith('session/') ? parseSessionDeepLinkUrl(url) : null;
           if (!task) throw new Error('MCP_APP_INVALID_LINK');
           const targetDeviceId = task.deviceId ?? deviceId;
           if (!targetDeviceId) throw new Error('MCP_APP_INVALID_LINK');

@@ -1,5 +1,10 @@
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { BRAND_IDENTITY, allDeepLinkSchemes, buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
+import {
+  BRAND_IDENTITY,
+  allDeepLinkSchemes,
+  buildTaskDeepLink,
+  matchDeepLinkSchemePrefix,
+} from '@cindy/maker-shared/brand-identity';
 import type { RemoteSession } from '@/session/types';
 
 const DEEP_LINK_SCHEMES = allDeepLinkSchemes();
@@ -8,15 +13,8 @@ export const DEEP_LINK_SCHEME_GROUP = DEEP_LINK_SCHEMES.join('|');
 const SESSION_LINK_PREFIX = `${BRAND_IDENTITY.primaryScheme}://session/`;
 const SESSION_LINK_PREFIXES = DEEP_LINK_SCHEMES.map((s) => `${s}://session/`);
 
-function matchPrefix(url: string, prefixes: readonly string[]): string | null {
-  for (const prefix of prefixes) {
-    if (url.startsWith(prefix)) return prefix;
-  }
-  return null;
-}
-
 export function isCindyDeepLinkUrl(url: string): boolean {
-  return typeof url === 'string' && DEEP_LINK_SCHEMES.some((s) => url.startsWith(`${s}://`));
+  return matchDeepLinkSchemePrefix(url, DEEP_LINK_SCHEMES) !== null;
 }
 
 export interface MobileSessionDeepLinkOptions {
@@ -56,9 +54,11 @@ export interface SessionDeepLinkTarget {
 
 export function parseSessionDeepLinkUrl(url: string): SessionDeepLinkTarget | null {
   if (typeof url !== 'string') return null;
-  const prefix = matchPrefix(url, SESSION_LINK_PREFIXES);
-  if (!prefix) return null;
-  const rest = url.slice(prefix.length);
+  const schemePrefix = matchDeepLinkSchemePrefix(url, DEEP_LINK_SCHEMES);
+  if (!schemePrefix) return null;
+  const afterScheme = url.slice(schemePrefix.length);
+  if (!afterScheme.startsWith('session/')) return null;
+  const rest = afterScheme.slice('session/'.length);
   const hashIdx = rest.indexOf('#');
   const noHash = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
   const queryIdx = noHash.indexOf('?');
@@ -147,14 +147,13 @@ export function trimSessionLinkMatch(match: string): string {
   return match.replace(/[.,;:!?]+$/, '');
 }
 
-const PROJECT_LINK_PREFIX = `${BRAND_IDENTITY.primaryScheme}://project/`;
-const PROJECT_LINK_PREFIXES = DEEP_LINK_SCHEMES.map((s) => `${s}://project/`);
-
 export function parseProjectDeepLinkUrl(url: string): { workingDir: string } | null {
   if (typeof url !== 'string') return null;
-  const prefix = matchPrefix(url, PROJECT_LINK_PREFIXES);
-  if (!prefix) return null;
-  const rest = url.slice(prefix.length);
+  const schemePrefix = matchDeepLinkSchemePrefix(url, DEEP_LINK_SCHEMES);
+  if (!schemePrefix) return null;
+  const afterScheme = url.slice(schemePrefix.length);
+  if (!afterScheme.startsWith('project/')) return null;
+  const rest = afterScheme.slice('project/'.length);
   const hashIdx = rest.indexOf('#');
   const noHash = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
   const queryIdx = noHash.indexOf('?');
@@ -215,7 +214,7 @@ export function shortSessionId(sessionId: string): string {
 }
 
 export function extractSessionLinkIds(text: string): string[] {
-  if (!text || !SESSION_LINK_PREFIXES.some((p) => text.includes(p))) return [];
+  if (!text || !SESSION_LINK_PREFIXES.some((p) => text.toLowerCase().includes(p))) return [];
   const ids = new Set<string>();
   const pattern = createSessionLinkPattern();
   let match: RegExpExecArray | null;

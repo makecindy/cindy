@@ -1,3 +1,4 @@
+import { matchDeepLinkSchemePrefix } from './brandIdentity.js';
 import { MCP_APPS_INVOKE, isMcpAppLinkAuthorizationCurrent, type McpAppOpenResult, type McpAppHostEvent } from './mcpApps.js';
 
 export type AppRpc = {
@@ -274,7 +275,7 @@ export class McpAppController {
                   const isCurrent = () => !this.closing && !this.stopped && this.document?.viewId === viewId && currentDocument();
                   if (isCurrent()) {
                     const { url } = event.openLink;
-                    if (url.startsWith('cindy://')) await this.openLink(url, () =>
+                    if (matchDeepLinkSchemePrefix(url) !== null) await this.openLink(url, () =>
                       isCurrent() && isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt));
                     else await this.openLink(url);
                     success = true;

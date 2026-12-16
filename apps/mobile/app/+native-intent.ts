@@ -33,11 +33,9 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
     const noScheme = path.replace(/^[a-zA-Z][\w+.-]*:\/\//, '/');
     const pathname = noScheme.split('?')[0].split('#')[0].replace(/\/+$/, '') || '/';
     const schemeMatch = /^([a-zA-Z][\w+.-]*):\/\//.exec(path);
-    const supportedScheme = !schemeMatch || new Set([
-      ...allDeepLinkSchemes(),
-      'cindycn',
-      'cindydev',
-    ]).has(schemeMatch[1]);
+    const supportedScheme = !schemeMatch || new Set(
+      allDeepLinkSchemes(),
+    ).has(schemeMatch[1].toLowerCase());
     if (supportedScheme && (pathname === '/session' || pathname.startsWith('/session/'))) {
       const match = /^\/session\/([^/]+)$/.exec(pathname);
       if (!match) return initial ? '/' : null;
@@ -92,7 +90,10 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
       const normalizedQuery = normalizedParams.join('&');
       return `/sessions/${encodeURIComponent(sessionId)}${normalizedQuery ? `?${normalizedQuery}` : ''}${fragment}`;
     }
-    const device = /^(?:(?:cindy|cindycn|cindydev):\/\/|\/)devices\/([A-Za-z0-9_-]{1,128})$/.exec(path);
+    const normalizedForDevice = schemeMatch
+      ? `${schemeMatch[1].toLowerCase()}${path.slice(schemeMatch[1].length)}`
+      : path;
+    const device = /^(?:(?:cindy|cindycn|cindydev):\/\/|\/)devices\/([A-Za-z0-9_-]{1,128})$/.exec(normalizedForDevice);
     if (device) return '/devices/manage/' + device[1];
     if (pathname === '/auth') return initial ? '/' : null;
     if (pathname === '/expo-sharing') return initial ? '/' : null;

@@ -48,4 +48,14 @@ describe('Windows desktop standby uninstall', () => {
     expect(guarded).toContain('Unregister-ScheduledTask -InputObject $$task -Confirm:$$false');
     expect(uninstall + cleanup).not.toContain('schtasks.exe');
   });
+
+  it('removes regional deep-link schemes only for matching non-upgrade uninstalls owned by this install dir', () => {
+    const schemeMacro = installer.match(/!macro cindyRemoveRegionalDeepLinkSchemeOnUninstall\b([\s\S]*?)!macroend/)?.[1] ?? '';
+    expect(schemeMacro).toContain('${IfNot} ${isUpdated}');
+    expect(schemeMacro).toContain('ReadRegStr $R0 HKCU "Software\\Classes\\${SCHEME}\\shell\\open\\command" ""');
+    expect(schemeMacro).toContain('DeleteRegKey HKCU "Software\\Classes\\${SCHEME}"');
+    expect(uninstall).toContain('!if "${APP_ID}" == "com.xd.cindycn"\n    !insertmacro cindyRemoveRegionalDeepLinkSchemeOnUninstall "cindycn"');
+    expect(uninstall).toContain('!else if "${APP_ID}" == "com.xd.cindydev"\n    !insertmacro cindyRemoveRegionalDeepLinkSchemeOnUninstall "cindydev"');
+    expect(uninstall).not.toContain('!insertmacro cindyRemoveRegionalDeepLinkSchemeOnUninstall "cindy"');
+  });
 });

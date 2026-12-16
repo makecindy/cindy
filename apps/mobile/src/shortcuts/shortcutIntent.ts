@@ -124,12 +124,7 @@ export function parseNativeForegroundAction(
 }
 
 function supportedShortcutSchemes(): Set<string> {
-  return new Set([
-    ...allDeepLinkSchemes().map((s) => s.toLowerCase()),
-    'cindy',
-    'cindycn',
-    'cindydev',
-  ]);
+  return new Set(allDeepLinkSchemes().map((s) => s.toLowerCase()));
 }
 
 export function parseShortcutDeepLink(rawPath: string): ShortcutForegroundAction | null {

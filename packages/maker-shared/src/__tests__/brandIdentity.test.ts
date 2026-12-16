@@ -7,10 +7,13 @@ import {
   allUserDataDirNames,
   brandAppId,
   brandBundleIdPrefix,
+  brandDeepLinkScheme,
   brandExecutableName,
   brandUserDataDirName,
   legacyBrandUserDataDirNames,
   legacyDialogueUserDataDirNames,
+  matchDeepLinkSchemePrefix,
+  osRegisteredDeepLinkSchemes,
   resolveCindyRegion,
 } from '../brandIdentity.js';
 
@@ -59,6 +62,12 @@ describe('BRAND_IDENTITY invariants', () => {
   it('scheme 符合 RFC 3986(字母开头,字母/数字/+/-/. 组成)且主 scheme 不在 legacy 里', () => {
     const schemeRe = /^[a-z][a-z0-9+.-]*$/;
     expect(BRAND_IDENTITY.primaryScheme).toMatch(schemeRe);
+    for (const s of Object.values(BRAND_IDENTITY.schemeByRegion)) {
+      expect(s).toMatch(schemeRe);
+    }
+    expect(BRAND_IDENTITY.schemeByRegion.global).toBe(BRAND_IDENTITY.primaryScheme);
+    expect(BRAND_IDENTITY.schemeByRegion.cn).toBe('cindycn');
+    expect(BRAND_IDENTITY.schemeByRegion.dev).toBe('cindydev');
     for (const s of BRAND_IDENTITY.legacySchemes) {
       expect(s).toMatch(schemeRe);
     }
@@ -100,6 +109,7 @@ describe('BRAND_IDENTITY invariants', () => {
     for (const names of Object.values(BRAND_IDENTITY.legacyDialogueUserDataDirNamesByRegion)) {
       expect(Object.isFrozen(names)).toBe(true);
     }
+    expect(Object.isFrozen(BRAND_IDENTITY.schemeByRegion)).toBe(true);
     expect(Object.isFrozen(BRAND_IDENTITY.legacySchemes)).toBe(true);
     expect(Object.isFrozen(BRAND_IDENTITY.legacyUserDataDirNames)).toBe(true);
     expect(Object.isFrozen(BRAND_IDENTITY.legacyDbFilePrefixes)).toBe(true);
@@ -134,11 +144,30 @@ describe('区域解析与派生', () => {
     expect(brandUserDataDirName('global')).toBe('CindyGlobal');
     expect(brandUserDataDirName('cn')).toBe('Cindy');
   });
+  it('brandDeepLinkScheme 与 osRegisteredDeepLinkSchemes 按区域隔离且默认 global', () => {
+    expect(brandDeepLinkScheme()).toBe('cindy');
+    expect(brandDeepLinkScheme('global')).toBe('cindy');
+    expect(brandDeepLinkScheme('cn')).toBe('cindycn');
+    expect(brandDeepLinkScheme('dev')).toBe('cindydev');
+    expect(osRegisteredDeepLinkSchemes()).toEqual(['cindy', 'xdt-maker']);
+    expect(osRegisteredDeepLinkSchemes('global')).toEqual(['cindy', 'xdt-maker']);
+    expect(osRegisteredDeepLinkSchemes('cn')).toEqual(['cindy', 'cindycn', 'xdt-maker']);
+    expect(osRegisteredDeepLinkSchemes('dev')).toEqual(['cindy', 'cindydev', 'xdt-maker']);
+  });
 });
 
 describe('派生 helper', () => {
-  it('allDeepLinkSchemes 主 scheme 恒为首位且包含全部 legacy', () => {
-    expect(allDeepLinkSchemes()).toEqual(['cindy', 'xdt-maker']);
+  it('allDeepLinkSchemes 主 scheme 恒为首位且包含全部区域与 legacy', () => {
+    expect(allDeepLinkSchemes()).toEqual(['cindy', 'cindycn', 'cindydev', 'xdt-maker']);
+  });
+
+  it('matchDeepLinkSchemePrefix 对 scheme 大小写不敏感并拒绝非深链协议', () => {
+    expect(matchDeepLinkSchemePrefix('cindy://session/a')).toBe('cindy://');
+    expect(matchDeepLinkSchemePrefix('CindyCN://session/AbC')).toBe('cindycn://');
+    expect(matchDeepLinkSchemePrefix('CINDYDEV://session/x')).toBe('cindydev://');
+    expect(matchDeepLinkSchemePrefix('XDT-MAKER://session/x')).toBe('xdt-maker://');
+    expect(matchDeepLinkSchemePrefix('cindy-media://blobs/x')).toBeNull();
+    expect(matchDeepLinkSchemePrefix('https://example.com?next=cindy://session/a')).toBeNull();
   });
 
   it('allUserDataDirNames 本区域目录名恒为首位 + 全部历史值,且不含另一区域', () => {
@@ -162,6 +191,7 @@ describe('派生 helper', () => {
     const legacyLike = {
       ...BRAND_IDENTITY,
       primaryScheme: 'xdt-maker',
+      schemeByRegion: { cn: 'xdt-maker', global: 'xdt-maker', dev: 'xdt-maker' },
       legacySchemes: [],
       userDataDirNameByRegion: { cn: 'xdt-maker', global: 'xdt-maker', dev: 'xdt-maker' },
       legacyUserDataDirNames: [],

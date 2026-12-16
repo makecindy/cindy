@@ -1,5 +1,13 @@
-import { BRAND_IDENTITY, allDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
-export { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
+import {
+  BRAND_IDENTITY,
+  allDeepLinkSchemes,
+  matchDeepLinkSchemePrefix,
+} from '@cindy/maker-shared/brand-identity';
+export {
+  brandDeepLinkScheme,
+  buildTaskDeepLink,
+  osRegisteredDeepLinkSchemes,
+} from '@cindy/maker-shared/brand-identity';
 
 export const DEEP_LINK_PRIMARY_SCHEME: string = BRAND_IDENTITY.primaryScheme;
 
@@ -35,11 +43,7 @@ export const DEEP_LINK_SCHEME_RE_GROUP = `(?:${DEEP_LINK_SCHEMES.map((scheme) =>
 ).join('|')})`;
 
 export function matchDeepLinkPrefix(url: string): string | null {
-  if (typeof url !== 'string') return null;
-  for (const prefix of DEEP_LINK_URL_PREFIXES) {
-    if (url.startsWith(prefix)) return prefix;
-  }
-  return null;
+  return matchDeepLinkSchemePrefix(url, DEEP_LINK_SCHEMES);
 }
 
 export function isDeepLinkUrl(url: string): boolean {
@@ -47,11 +51,15 @@ export function isDeepLinkUrl(url: string): boolean {
 }
 
 export function isDeepLinkProtocol(protocol: string): boolean {
-  return DEEP_LINK_SCHEMES.some((scheme) => protocol === `${scheme}:`);
+  if (typeof protocol !== 'string') return false;
+  const normalized = protocol.toLowerCase();
+  return DEEP_LINK_SCHEMES.some((scheme) => normalized === `${scheme}:`);
 }
 
 export function textContainsDeepLink(text: string): boolean {
-  return DEEP_LINK_URL_PREFIXES.some((prefix) => text.includes(prefix));
+  if (typeof text !== 'string') return false;
+  const lower = text.toLowerCase();
+  return DEEP_LINK_URL_PREFIXES.some((prefix) => lower.includes(prefix));
 }
 
 export function stripDeepLinkPathPrefix(url: string, pathPrefix: string): string | null {

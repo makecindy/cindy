@@ -67,7 +67,7 @@ describe('mobile native deep-link redirects', () => {
     expect(consumePendingShortcutAction()).toBeNull();
   });
 
-  it.each(['cindy', 'cindycn', 'cindydev'])('opens a ready device in the %s app', scheme => {
+  it.each(['cindy', 'cindycn', 'CindyCN', 'cindydev'])('opens a ready device in the %s app', scheme => {
     for (const initial of [true, false]) {
       expect(redirectSystemPath({ path: scheme + '://devices/guest-42', initial })).toBe('/devices/manage/guest-42');
     }
@@ -207,6 +207,8 @@ describe('mobile native deep-link redirects', () => {
       for (const path of [
         'cindy://session/s-123?device=host-7&message=msg-9&source=history#inbox',
         'cindycn://session/s-123?device=host-7&message=msg-9&source=history#inbox',
+        'CindyCN://session/s-123?device=host-7&message=msg-9&source=history#inbox',
+        'cindydev://session/s-123?device=host-7&message=msg-9&source=history#inbox',
         'xdt-maker://session/s-123?device=host-7&message=msg-9&source=history#inbox',
         '/session/s-123?device=host-7&message=msg-9&source=history#inbox',
       ]) {
