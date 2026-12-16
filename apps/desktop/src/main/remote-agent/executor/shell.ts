@@ -439,7 +439,7 @@ export class ShellSession {
       void file.cleanup();
       return { text: 'The shell session has ended.', isError: true };
     }
-    const out = fs.openSync(outputPath, 'a');
+    const out = fs.openSync(outputPath, process.platform === 'win32' && shell.dialect === 'bash' ? 'wx' : 'a');
     let child: ChildProcess;
     try {
       child = spawn(shell.file, shell.args, {
