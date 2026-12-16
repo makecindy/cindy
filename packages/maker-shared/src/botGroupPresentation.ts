@@ -230,7 +230,6 @@ function chatGroupQualifiedName(name: string, owner: string): string {
   return `${name} (${owner})`;
 }
 
-/** Legacy 「伙伴名 (所属成员昵称)」 spelling used as a backwards-compatible @mention alias. */
 export function chatGroupQualifiedMemberName(member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[]): string {
   const owner = chatGroupOwnerName(member, members);
   return member.kind === 'bot' && member.assistant !== true && owner ? chatGroupQualifiedName(member.name, owner) : member.name;

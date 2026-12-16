@@ -299,6 +299,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const { current, request: api, workRequest: workApi, runtime: deps, readSnapshot, subscribe,
     changed, workspaces, projectFolders, media, localBot, translate: t } = ports;
   const { memberName, publicMemberName, agentMemberName, messageView, isAssistant } = ports.projection;
+  const activeRoster = (s: Snapshot) => s.room.assistant === false ? s.members.filter(m => !isAssistant(m)) : s.members;
   const laneContext = (sessionId: string) => {
     try { return deps.readLaneContext?.(sessionId) ?? null; } catch { return null; }
   };
@@ -474,10 +475,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }];
       return;
     }
-    const name = (actorId?: string) => { const m = member(actorId); return m ? publicMemberName(m, s.members) : ''; };
+    const roster = activeRoster(s);
+    const name = (actorId?: string) => { const m = member(actorId); return m ? publicMemberName(m, roster) : ''; };
     const quote = readMessage(execution.conversation_id, execution.source_message_id).catch(() => undefined)
       .then(source => source && !source.deleted && source.origin !== 'system' ? botGroupQuoteFromMessage({
-        ...messageView(source, s.members), ...(member(source.authorId) ? { authorName: name(source.authorId) } : {}), content: quotedText(source), attachments: quotedAttachments(source) }) : undefined);
+        ...messageView(source, s.members, roster), ...(member(source.authorId) ? { authorName: name(source.authorId) } : {}), content: quotedText(source), attachments: quotedAttachments(source) }) : undefined);
     const nextEntry: ChatExecutionStartedTask = {
       taskId: task.taskId,
       deviceId: task.deviceId ?? ports.selfDeviceId ?? null,
@@ -583,12 +585,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     });
   }
   function contextLines(s: Snapshot, messages: readonly Message[], limit = TASK_CONTEXT_MESSAGES) {
+    const roster = activeRoster(s);
     const ordered = [...messages].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0);
     const shaped = buildChatExecutionContext(ordered.map(message => ({
       message,
       author: (() => {
         const member = s.members.find(candidate => candidate.id === message.authorId);
-        return member ? agentMemberName(member, s.members) : message.author.name;
+        return member ? agentMemberName(member, roster) : message.author.name;
       })(),
       text: bodyText(message),
     })), { maxMessages: limit, maxChars: MAIN_GROUP_CONTEXT_CHARS });
@@ -659,7 +662,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
       origin: { kind: 'session', senderSessionId: '', displayText: message, ...(bot ? { senderBotId: bot.id, senderBotName: bot.displayName } : {}),
         groupThread: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
-          speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name,
+          speakerName: speaker ? agentMemberName(speaker, activeRoster(s)) : source.author.name,
           messageId: source.id, threadRootId: rootId } },
       resumeWithStoredPermissionMode: true,
       assertDispatchCurrent: () => {
@@ -706,7 +709,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     }
     async function titleSubject(message?: Message) {
       if (!message || message.deleted || message.origin === 'system') return '';
-      const strip = (text: string) => stripGroupTitleMentions(text, s.members, publicMemberName);
+      const strip = (text: string) => stripGroupTitleMentions(text, activeRoster(s), publicMemberName);
       const own = strip(titleWords(message));
       if (own) return own;
       const quote = readBotGroupQuote(message.content);
@@ -764,7 +767,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
   function mentionableTeammates(snapshot: Snapshot, speakerId: string) {
     if (!ports.supportsTeammateMentions) return undefined;
-    const roster = snapshot.room.assistant === false ? snapshot.members.filter(member => !isAssistant(member)) : snapshot.members;
+    const roster = activeRoster(snapshot);
     const bots = roster.filter(member => member.kind === 'bot' && member.state === 'joined');
     if (!bots.some(member => member.id !== speakerId)) return undefined;
     return bots.map(member => ({ botId: member.id, name: agentMemberName(member, roster),
@@ -888,7 +891,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
           groupRequest: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
-            speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name,
+            speakerName: speaker ? agentMemberName(speaker, activeRoster(s)) : source.author.name,
             messageId: source.id, ...(threadRootId ? { threadRootId } : {}) } },
         ...(attachments.length ? { attachments } : {}),
         resumeWithStoredPermissionMode: true,
@@ -1062,7 +1065,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           ? run.plan.steps.find(step => step.position === execution.plan_step && step.botId === execution.bot_id)?.task || run.plan.request_text
           : undefined;
         const subject = planSubject !== undefined
-          ? (stripGroupTitleMentions(planSubject, s.members, publicMemberName) || await quotes.titleSubject(source))
+          ? (stripGroupTitleMentions(planSubject, activeRoster(s), publicMemberName) || await quotes.titleSubject(source))
           : (threadRootId || !purpose) ? await quotes.titleSubject(source) : undefined;
         if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
         const roomTitle = purpose ? `${purpose} · ${s.room.name}` : s.room.name;
@@ -1116,7 +1119,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         try {
           const failures = (await failureSnapshot(
             s.room.id,
-            s.members,
+            activeRoster(s),
             sourceMessageIds,
             undefined,
             () => { coverage = 'recent-executions'; },
@@ -1343,12 +1346,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           ...additions.filter(m => !m.threadRootId),
         ].map(m => [m.id, m])).values()]).map(mainMessage),
       } : fullConversation;
+      const roster = activeRoster(s);
       const participants = {
         columns: ['name', 'kind', 'owner', 'description', 'you'],
-        rows: s.members.filter(m => m.state === 'joined').map(m => {
-          const row: Array<string | boolean | null> = [agentMemberName(m, s.members), m.kind];
+        rows: roster.filter(m => m.state === 'joined').map(m => {
+          const row: Array<string | boolean | null> = [agentMemberName(m, roster), m.kind];
           if (m.kind === 'bot') {
-            row.push(chatGroupOwnerName(m, s.members));
+            row.push(chatGroupOwnerName(m, roster));
             const description = localBot(m.id)?.description?.trim().slice(0, 300);
             if (description || m.id === execution.bot_id) row.push(description || null);
             if (m.id === execution.bot_id) row.push(true);
