@@ -981,7 +981,9 @@ function validateProviderBindStatus(
   if (activeAttemptState && !isPositiveTimestamp(p.expiresAt)) {
     return `${label}.expiresAt must be non-null for active attempt state ${state}`;
   }
-  if (state === 'pending' && !isSafeHttpsUrl(p.connectUrl)) {
+  const codeOnlyPending =
+    state === 'pending' && p.provider === 'wecom' && p.connectUrl === null && bindCode !== null;
+  if (state === 'pending' && !codeOnlyPending && !isSafeHttpsUrl(p.connectUrl)) {
     return `${label}.connectUrl must be a safe HTTPS URL when state is pending`;
   }
   if (state !== 'pending' && p.connectUrl !== null) {

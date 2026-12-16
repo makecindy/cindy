@@ -2258,6 +2258,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     request: { requestId?: unknown; questions?: unknown; delivery?: unknown; plan?: unknown; planFilePath?: unknown },
     decision: Record<string, unknown>,
     replyClientId?: string,
+    planCancellationSource?: import('./maker-ipc/sessionExecutionActions').PlanDecisionSource,
   ): void {
     if (!persistId) return;
     const requestId = typeof request.requestId === 'string' ? request.requestId : '';
@@ -2361,6 +2362,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
               : dismissed
                 ? ''
                 : (feedback ?? ''),
+          ...(planCancellationSource ? { planCancellationSource } : {}),
         },
       );
       if (updated) broadcastMessageRow(sessionId, updated, ownerScope);

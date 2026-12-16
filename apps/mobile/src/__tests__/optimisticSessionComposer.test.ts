@@ -26,7 +26,8 @@ describe('mobile optimistic composer while session is not ready', () => {
     const send = source.slice(source.indexOf('  async function send(options:'));
     expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeGreaterThan(0);
     expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeLessThan(send.indexOf('const documentAtSend ='));
-    expect(source).toContain('reconcileMobileOutboxDrafts(sessionId).then(() => Promise.all([');
+    const recovery = source.match(/void reconcileMobileOutboxDrafts[^\n]*/)?.[0];
+    expect(recovery).toBe("void reconcileMobileOutboxDrafts(sessionId, deviceId, t('session.screen.operationFailed')).then((recoveredSendAt) => Promise.all([");
   });
 
   it('keeps the composer out of the read-only slot while gating remote controls separately', () => {

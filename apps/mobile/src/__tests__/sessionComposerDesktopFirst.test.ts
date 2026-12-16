@@ -626,7 +626,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('readComposerDocumentDraft,');
     expect(source).toContain('readComposerDocumentDraftSync,');
     expect(source).toContain('saveComposerDocumentDraft,');
-    expect(source).toContain('saveComposerDocumentDraft(sessionId, value);');
+    expect(source).toContain('saveComposerDocumentDraft(sessionId, value, options);');
     expect(source).toContain('saveComposerDraft(sessionId, projected);');
     expect(source).toContain('void flushComposerDraftWrites(sessionId);');
     expect(source).toContain('readComposerDraftSync(sessionId)');
@@ -634,7 +634,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const quoteHydration = immediateQuotes.length > 0');
     expect(source).toContain(': hydrateQuotes(sessionId);');
     expect(source).toContain('quoteHydration,');
-    expect(source).toContain('!composerDocumentsEqual(composerDocumentRef.current, immediateDocumentSnapshot)');
+    expect(source).toContain('visibleEditedAt !== undefined || !composerDocumentsEqual(visibleDocument, immediateDocumentSnapshot)');
     expect(source).toContain('if (canUseRemoteSessionControls) return;');
     expect(source).toContain('setModelSheetOpen(false);');
     expect(source).toContain('if (!canUseRemoteSessionControls || !currentSession || !modelSheetSelection) return;');

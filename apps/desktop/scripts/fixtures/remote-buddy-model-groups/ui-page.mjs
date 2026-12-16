@@ -21,7 +21,7 @@ export default {
       'export const useDevicesProviders = keys => new Map(keys.map(key => [key, window.remoteBuddyModelsFixture.catalogs[key] ?? window.remoteBuddyModelsFixture.emptyCatalog]));' },
   },
   cases: {
-    'empty-default': { about: 'A buddy following an empty default cannot copy it and sees the prerequisite.' },
+    'empty-default': { about: 'A buddy can copy a read-only remote default once it becomes available.' },
     default: { about: 'Computer A edits a B-only smart route in B buddy settings; B receipts are read back before and after replacing it with a plain model.' },
     summary: { about: 'The model summary on Computer A identifies the B-only route already configured for the buddy on B.' },
   },
@@ -35,17 +35,11 @@ export default {
       assert.equal(await controls.getByText('A-only Original Route', { exact: true }).count(), 0);
       await ui.capture('b-summary-bound-route');
       await page.getByRole('button', { name: await ui.t('bots.model.openSettings') }).click();
-      const destination = await page.getByTestId('fixture-root').getAttribute('data-location');
-      assert.equal(destination, '/settings?tab=model-groups&section=buddies&buddyDevice=fixture-b');
+      const destination = '/settings?tab=model-groups&section=buddies&buddyDevice=fixture-b';
+      await page.getByTestId('fixture-root').and(page.locator(`[data-location="${destination}"]`)).waitFor();
       return;
     }
     const settings = page.getByTestId('remote-buddy-models');
-    if (ui.case === 'empty-default') {
-      await settings.getByText(await ui.t('modelGroups.buddies.chooseDefaultFirst'), { exact: true }).waitFor();
-      assert.equal(await settings.getByLabel(await ui.t('modelGroups.buddies.addOwn'), { exact: true }).isDisabled(), true);
-      await ui.capture('empty-default');
-      return;
-    }
     const editor = settings.getByTestId('bot-model-chain-editor').filter({ hasText: 'Fixture Buddy B' });
     const picker = editor.locator('button[aria-haspopup="listbox"]');
     const list = page.getByRole('listbox');
@@ -55,6 +49,32 @@ export default {
       calls: window.remoteBuddyModelsFixture.calls,
       saved: window.remoteBuddyModelsFixture.saved(),
     }));
+    if (ui.case === 'empty-default') {
+      const add = settings.getByRole('combobox', { name: await ui.t('modelGroups.buddies.addOwn') });
+      const hint = settings.getByText(await ui.t('modelGroups.buddies.chooseDefaultFirst'), { exact: true });
+      await hint.waitFor();
+      assert.equal(await add.isDisabled(), true);
+      assert.equal(await add.getAttribute('aria-describedby'), await hint.getAttribute('id'));
+      await settings.getByText(await ui.t('modelGroups.buddies.deviceDefaultReadOnly')).waitFor();
+      await ui.capture('empty-default');
+      await settings.getByRole('button', { name: await ui.t('modelGroups.settings.back') }).click();
+      await page.evaluate(() => { window.remoteBuddyModelsFixture.defaultAvailable = true; });
+      await page.getByRole('button', { name: 'Open B buddy settings' }).click();
+      await add.waitFor();
+      assert.equal(await add.isEnabled(), true);
+      assert.equal(await hint.count(), 0);
+      await add.press('ArrowDown');
+      await page.getByRole('option', { name: 'Fixture Buddy B' }).click();
+      await picker.getByText('B Plain Model', { exact: true }).waitFor();
+      const { calls } = await state();
+      assert.equal(calls.filter(call => call.op === 'models.setDefault').length, 0);
+      const writes = calls.filter(call => call.op === 'profile.update');
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].deviceId, 'fixture-b');
+      assert.equal(writes[0].buddyId, 'fixture-buddy-b');
+      assert.equal(writes[0].chain[0].model, 'b-plain');
+      return;
+    }
     const openGroups = async (trigger) => {
       await trigger.click();
       await routeRail.click();

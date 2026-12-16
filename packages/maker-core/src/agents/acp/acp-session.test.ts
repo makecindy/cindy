@@ -2370,6 +2370,41 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  const inputOverflow = 'INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1110505.';
+
+  const overflow = { reason: 'context-overflow', usageLimit: false };
+  const failed = { reason: 'acp-request-failed' };
+
+  it.each([
+    [inputOverflow, overflow],
+    ['The input token count exceeds the maximum number of tokens allowed (1048576).', overflow],
+    ['upstream: input token count exceeds the maximum number of tokens allowed (1024).', overflow],
+    ['INVALID_ARGUMENT (code 400): invalid tool arguments', failed],
+    ['INVALID_ARGUMENT (code 400): The output token count exceeds the maximum number of tokens allowed (8192).', failed],
+    ['INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed per minute.', failed],
+    ['The input token count exceeds the maximum number of tokens allowed (1024) per minute.', failed],
+    [inputOverflow.replace('1110505', '1048576'), failed],
+    [inputOverflow.replace('1110505', '1024'), failed],
+    [inputOverflow.replace('1110505', '9007199254740992'), failed],
+    [inputOverflow.replace('(1048576)', '(0)'), failed],
+    [`request inline media budget exceeded: ${inputOverflow}`, { ...failed, sdkError: 'invalid_request', usageLimit: false }],
+  ] as const)('classifies one terminal ACP prompt failure without retrying: %s', async (message, expected) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true,
+      ...expected,
+      message: `ACP session/prompt failed (-32603): ${message}`,
+    });
+    expect(events.filter(event => event.type === 'error')).toHaveLength(1);
+    expect(agent.prompts).toHaveLength(1);
+    await session.close();
+  });
+
   it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -2389,6 +2424,11 @@ describe('AcpSession stop and failure', () => {
   });
 
   it.each([
+    {
+      kind: 'usage-limit',
+      message: inputOverflow,
+      expected: { reason: 'acp-usage-limit', message: inputOverflow, usageLimit: true },
+    },
     {
       kind: 'usage-limit',
       resetsAt: 1_900_000_000_000,
