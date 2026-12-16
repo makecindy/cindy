@@ -18055,8 +18055,6 @@
     },
     "planReview": {
       "title": "Review the agent’s plan",
-      "hintSelect": "Select text to leave the agent a comment",
-      "hintEditMode": "Use @ Comment mode to leave inline comments",
       "restoreAria": "Restore plan viewer",
       "toolbar": {
         "edit": "Edit plan",

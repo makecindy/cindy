@@ -17971,8 +17971,6 @@
     },
     "planReview": {
       "title": "Agent の計画をレビュー",
-      "hintSelect": "テキストを選択して Agent にコメントを残せます",
-      "hintEditMode": "@ コメントモードでインラインコメントを追加",
       "restoreAria": "計画ビューを復元",
       "toolbar": {
         "edit": "計画を編集",

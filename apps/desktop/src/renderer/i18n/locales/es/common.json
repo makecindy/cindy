@@ -18219,8 +18219,6 @@
     },
     "planReview": {
       "title": "Revisa el plan del Agent",
-      "hintSelect": "Selecciona texto para dejarle un comentario al Agent",
-      "hintEditMode": "Usa el modo @ Comentario para dejar comentarios en línea",
       "restoreAria": "Restaurar el visor del plan",
       "toolbar": {
         "edit": "Editar plan",

@@ -110,9 +110,6 @@ export function PlanViewerCard({
   }
 
   const isEdit = viewerState === 'edit';
-  const hint = isEdit
-    ? t('newChat.planReview.hintEditMode')
-    : t('newChat.planReview.hintSelect');
 
   const cardHeightClass = viewerState === 'half'
     ? 'h-[280px]'
@@ -141,14 +138,9 @@ export function PlanViewerCard({
           'border-[var(--plan-header-divider)]',
         )}
       >
-        <div className="flex items-center gap-3">
-          <span className="text-14 font-medium text-[var(--plan-header-title)]">
-            {t('newChat.planReview.title')}
-          </span>
-          <span className="text-12 font-normal text-[var(--plan-header-hint)]">
-            {hint}
-          </span>
-        </div>
+        <span className="text-14 font-medium text-[var(--plan-header-title)]">
+          {t('newChat.planReview.title')}
+        </span>
         <div className="flex items-center gap-1">
           <ToolbarButton
             icon={Pencil}

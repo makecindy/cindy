@@ -360,6 +360,39 @@ describe('PlanModeIndicator 激活 chip', () => {
   });
 });
 
+describe('PlanViewerCard 计划审阅', () => {
+  it.each(['expanded', 'half', 'minimized', 'edit'] as const)(
+    '%s 只显示审阅标题，编辑时 @ 仍是计划正文',
+    (viewerState) => {
+      const pending = { requestId: 'pr-1', plan: '# Plan', planFilePath: '/repo/plan.md' };
+      const onPlanContentChange = vi.fn();
+      render(
+        createElement(PlanViewerCard, {
+          pending,
+          viewerState,
+          workingDir: '/repo',
+          lastExpandedState: 'expanded',
+          onStateChange: vi.fn(),
+          onPlanContentChange,
+        }),
+      );
+
+      const title = screen.getByText('newChat.planReview.title');
+      expect(title.parentElement?.textContent).toBe(title.textContent);
+      if (viewerState === 'edit') {
+        const content = '# Plan @note';
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: content } });
+        expect(onPlanContentChange).toHaveBeenCalledWith(
+          pending.requestId,
+          pending.planFilePath,
+          content,
+          expect.any(Function),
+        );
+      }
+    },
+  );
+});
+
 describe('PlanActionCard 取消(Esc)与 ⏎ 去重', () => {
   it('取消是次级动作:不渲染独立取消行, Esc(非编辑态)触发 onCancel', () => {
     const onCancel = vi.fn();

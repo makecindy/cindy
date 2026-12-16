@@ -17971,8 +17971,6 @@
     },
     "planReview": {
       "title": "审阅 Agent 的计划",
-      "hintSelect": "选中文字即可给 Agent 留评论",
-      "hintEditMode": "使用 @ 评论模式添加行内评论",
       "restoreAria": "恢复计划视图",
       "toolbar": {
         "edit": "编辑计划",

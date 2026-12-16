@@ -17971,8 +17971,6 @@
     },
     "planReview": {
       "title": "Agent의 계획 검토",
-      "hintSelect": "텍스트를 선택하면 Agent에게 코멘트를 남길 수 있습니다",
-      "hintEditMode": "@ 코멘트 모드로 인라인 코멘트 추가",
       "restoreAria": "계획 뷰 복원",
       "toolbar": {
         "edit": "계획 편집",
