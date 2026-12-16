@@ -412,6 +412,86 @@ it('sends a recovery release through the acknowledged path even while a host pas
   expect(events()).toEqual([{ kind: 'release' }]);
 });
 
+it('resumes desktop keys and fresh text only after control returns from a media interruption', () => {
+  pointer('pointerdown');
+  pointer('pointerup');
+  const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
+  expect(document.activeElement).toBe(input);
+  input.dispatchEvent(new CompositionEvent('compositionstart'));
+  input.value = 'unfinished';
+  messages = [];
+  viewer.receive({ type: 'control', enabled: false, release: true });
+  expect(document.activeElement).not.toBe(input);
+  expect(input.readOnly).toBe(true);
+  const arrow = () => {
+    for (const type of ['keydown', 'keyup'])
+      document.dispatchEvent(new KeyboardEvent(type, { code: 'ArrowUp', key: 'ArrowUp' }));
+    vi.advanceTimersByTime(40);
+  };
+  arrow();
+  expect(events()).toEqual([{ kind: 'release' }]);
+  viewer.receive({ type: 'control', enabled: true });
+  expect(document.activeElement).toBe(input);
+  expect(input.readOnly).toBe(false);
+  arrow();
+  input.value += '字';
+  input.dispatchEvent(new Event('input'));
+  vi.advanceTimersByTime(40);
+  expect(events().slice(1)).toEqual([
+    { kind: 'key', code: 'ArrowUp', down: true },
+    { kind: 'key', code: 'ArrowUp', down: false },
+    { kind: 'text', text: '字' },
+  ]);
+});
+
+it('does not start keyboard capture on recovery or restore it after switching to view-only', () => {
+  const input = document.getElementById('keyboard-input')!;
+  viewer.receive({ type: 'control', enabled: false, release: true });
+  viewer.receive({ type: 'control', enabled: true });
+  expect(document.activeElement).not.toBe(input);
+  pointer('pointerdown');
+  pointer('pointerup');
+  expect(document.activeElement).toBe(input);
+  viewer.receive({ type: 'control', enabled: false });
+  viewer.receive({ type: 'control', enabled: true });
+  expect(document.activeElement).not.toBe(input);
+});
+
+it.each<[string, () => void]>([
+  ['focus moved elsewhere', () => {
+    const button = document.getElementById('mouse-left')!;
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    button.blur();
+  }],
+  ['window blur', () => window.dispatchEvent(new Event('blur'))],
+  ['hidden document', () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    hidden.mockRestore();
+  }],
+  ['release', () => viewer.receive({ type: 'releaseInput' })],
+  ['escape', () => document.dispatchEvent(
+    new KeyboardEvent('keydown', { code: 'Escape', ctrlKey: true, altKey: true }),
+  )],
+  ['stop', () => viewer.receive({ type: 'stop', preserveFrame: true })],
+  ['new lease', () => viewer.receive({ type: 'init', epoch: 'next', width: 1000, height: 600 })],
+])('does not reclaim keyboard focus after %s during recovery', (_, interrupt) => {
+  pointer('pointerdown');
+  pointer('pointerup');
+  const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
+  expect(document.activeElement).toBe(input);
+  viewer.receive({ type: 'control', enabled: false, release: true });
+  interrupt();
+  viewer.receive({ type: 'control', enabled: true });
+  expect(document.activeElement).not.toBe(input);
+  expect(input.readOnly).toBe(true);
+  pointer('pointerdown');
+  pointer('pointerup');
+  expect(document.activeElement).toBe(input);
+  expect(input.readOnly).toBe(false);
+});
+
 it('orders panel and shortcut paste intents with intervening input in the same queue', () => {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, clipboardModifier: 'meta', pasteOnHost: true });
   viewer.receive({ type: 'control', enabled: true });

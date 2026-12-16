@@ -215,14 +215,22 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const keyboardInput = find("keyboard-input");
   let keyboardEnabled = false,
+    resumeKeyboard = false,
     composing = false;
   const keyboardSentinel = "\u200b";
   function resetKeyboard() {
     keyboardInput.value = keyboardSentinel;
     keyboardInput.setSelectionRange(1, 1);
   }
-  function showKeyboard(enabled) {
+  function showKeyboard(enabled, recovering = false) {
+    resumeKeyboard =
+      recovering &&
+      config.desktop &&
+      !document.hidden &&
+      document.activeElement === keyboardInput &&
+      document.hasFocus();
     keyboardEnabled = enabled && control;
+    if (config.desktop) keyboardInput.readOnly = !keyboardEnabled;
     if (!keyboardEnabled) {
       composing = false;
       resetKeyboard();
@@ -290,7 +298,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     wheelY = null;
     wheelGrip.style.transform = "translateY(0px)";
   }
-  listen(document, "visibilitychange", () => resetStats());
+  listen(document, "visibilitychange", () => {
+    if (document.hidden) resumeKeyboard = false;
+    resetStats();
+  });
   const post = (message) => postMessage({ ...message, epoch });
   const clamp = (v) => Math.max(0, Math.min(1, v));
   let fillHeight = false;
@@ -1775,12 +1786,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const code = normalizedKey(e.code);
     if (releaseKey(code, control && validKeys.has(code))) e.preventDefault();
   });
-  if (config.desktop)
+  if (config.desktop) {
+    listen(document, "focusin", () => {
+      resumeKeyboard = false;
+    });
     listen(keyboardInput, "blur", () => {
       forgetKeys();
       release();
     });
+  }
   listen(window, "blur", () => {
+    resumeKeyboard = false;
     release();
     settlePan();
   });
@@ -2450,6 +2466,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (video.srcObject) video.play().catch(() => {});
         break;
       case "releaseInput":
+        resumeKeyboard = false;
         release();
         break;
       case "hostPaste":
@@ -2675,6 +2692,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       }
       case "init":
+        resumeKeyboard = false;
         image.onload = null;
         nativeVideoActive = false;
         image.style.visibility = "";
@@ -2777,7 +2795,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         sending = false;
         inputGateUntil = 0;
         control = message.enabled;
-        if (!control) showKeyboard(false);
+        if (!control) showKeyboard(false, releaseHost);
+        else if (resumeKeyboard)
+          showKeyboard(document.activeElement === document.body);
         pending = [];
         if (releaseHost && config.desktop) {
           sending = true;
