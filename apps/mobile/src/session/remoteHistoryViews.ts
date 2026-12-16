@@ -2,6 +2,7 @@ import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, isHistoryViewUnavail
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
 import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
+import { estimateHistoryHeapBytes } from './historyDiskStore';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
 import { clearMessageReadingPositions } from './messageReadingPosition';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -31,8 +32,26 @@ type Entry = { deviceId: string; sessionId: string; reader: Reader;
 const views = new Map<string, Entry>();
 const keyFor = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
 
+const DETACHED_HISTORY_BUDGET_BYTES = 32 * 1024 * 1024;
+const snapshotSizes = new WeakMap<HistoryViewSnapshot<RemoteMessage>, number>();
+
 function pruneDetachedViews() {
-  const retained = new Set(getRecentTasks().map(task => recentTaskKey(task.params)));
+  let available = DETACHED_HISTORY_BUDGET_BYTES;
+  const retained = new Set<string>();
+  for (const task of [...getRecentTasks()].reverse()) {
+    const key = recentTaskKey(task.params);
+    const entry = views.get(key);
+    if (!entry || entry.consumers) continue;
+    const snapshot = entry.view.getSnapshot();
+    let bytes = snapshotSizes.get(snapshot);
+    if (bytes === undefined) {
+      bytes = estimateHistoryHeapBytes(snapshot, DETACHED_HISTORY_BUDGET_BYTES);
+      snapshotSizes.set(snapshot, bytes);
+    }
+    if (bytes > available) continue;
+    retained.add(key);
+    available -= bytes;
+  }
   for (const [key, entry] of views) {
     if (!entry.consumers && !retained.has(key)) {
       views.delete(key);
@@ -77,6 +96,7 @@ export function updateDetachedRemoteHistoryView(
     return;
   }
   entry.view.applyPrefetchedSnapshot(snapshot);
+  pruneDetachedViews();
 }
 
 export function getRemoteHistoryView(deviceId: string, sessionId: string, reader: Reader): Entry {

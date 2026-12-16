@@ -34,18 +34,18 @@ function stringJsonBytes(value: string, limit: number): number {
   return bytes;
 }
 
-function measureHistoryValueBytes(value: unknown, limit: number, exact: boolean, depth = 0): number {
+function measureHistoryValueBytes(value: unknown, limit: number, mode: 'upper' | 'exact' | 'heap', depth = 0): number {
   if (limit <= 0 || depth > 64) return Infinity;
   if (typeof value === 'string') {
-    if (!exact) {
-      const fast = 2 + 6 * value.length;
+    if (mode !== 'exact') {
+      const fast = mode === 'heap' ? 24 + 2 * value.length : 2 + 6 * value.length;
       return fast > limit ? Infinity : fast;
     }
     return stringJsonBytes(value, limit);
   }
   if (!value || typeof value !== 'object') return 32;
   let bytes = 16;
-  const add = (child: unknown) => { bytes += measureHistoryValueBytes(child, limit - bytes, exact, depth + 1) + 16; };
+  const add = (child: unknown) => { bytes += measureHistoryValueBytes(child, limit - bytes, mode, depth + 1) + 16; };
   if (value instanceof Map) {
     for (const [key, child] of value) { add(key); add(child); if (bytes > limit) return Infinity; }
   } else if (value instanceof Set || Array.isArray(value)) {
@@ -60,14 +60,18 @@ function measureHistoryValueBytes(value: unknown, limit: number, exact: boolean,
   return bytes;
 }
 
+export function estimateHistoryHeapBytes(value: unknown, limit: number): number {
+  return measureHistoryValueBytes(value, limit, 'heap');
+}
+
 export function historyValueBytes(value: unknown, limit: number, depth = 0): number {
-  const fast = measureHistoryValueBytes(value, limit, false, depth);
+  const fast = measureHistoryValueBytes(value, limit, 'upper', depth);
   if (fast <= limit) return fast;
-  return measureHistoryValueBytes(value, limit, true, depth);
+  return measureHistoryValueBytes(value, limit, 'exact', depth);
 }
 
 export function historyExactValueBytes(value: unknown, limit: number, depth = 0): number {
-  return measureHistoryValueBytes(value, limit, true, depth);
+  return measureHistoryValueBytes(value, limit, 'exact', depth);
 }
 export interface HistoryDiskIO {
   read(name: string): Promise<string | null>;

@@ -125,6 +125,7 @@ vi.mock('@/i18n', () => ({
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { notifyPeerDeliveryRecovery } from '@/device-link/peerDeliveryRecovery';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 
@@ -151,6 +152,21 @@ afterEach(async () => {
 });
 
 describe('MobileOutboxBridge idle streaming guard', () => {
+  it('wakes pending input on peer recovery even when connection epoch and presence did not change', async () => {
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    h.records = [{ deviceId: 'pc', state: 'queued', item: { sessionId: 's', clientId: 'c' } }];
+    h.deliveryWake.mockClear();
+    h.deliveryRun.mockClear();
+    await act(async () => notifyPeerDeliveryRecovery('other'));
+    expect(h.deliveryWake).not.toHaveBeenCalled();
+    await act(async () => notifyPeerDeliveryRecovery('pc'));
+    expect(h.deliveryWake.mock.calls).toEqual([['pc']]);
+    expect(h.deliveryRun).toHaveBeenCalledOnce();
+    await act(async () => root.render(null));
+    notifyPeerDeliveryRecovery('pc');
+    expect(h.deliveryWake).toHaveBeenCalledOnce();
+  });
+
   it('parks unsent failed and suspended records but resumes for retries and settlement', async () => {
     await act(async () => root.render(createElement(MobileOutboxBridge)));
     const run = async (options: Record<string, unknown>) => {

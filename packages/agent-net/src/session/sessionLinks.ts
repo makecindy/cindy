@@ -113,7 +113,9 @@ interface PeerState {
   } | null;
   readWatch?: {
     session: SessionHandle;
-    pending: Map<string, number>;
+    pending: Map<string, Set<number>>;
+    sequence: number;
+    observedThrough?: number;
     timer?: ReturnType<typeof setTimeout>;
   };
   directStallWatch: { timer: ReturnType<typeof setTimeout>; armedAt: number } | null;
@@ -1188,14 +1190,26 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       || (!this.options.onDirectStall && !this.options.onRelayStall)) return;
     if (peer.readWatch?.session !== session) {
       this.clearReadWatch(peer);
-      peer.readWatch = { session, pending: new Map() };
+      peer.readWatch = { session, pending: new Map(), sequence: 0 };
     }
     const watch = peer.readWatch;
     const pending = watch.pending;
-    pending.set(channel, (pending.get(channel) ?? 0) + 1);
+    const requests = pending.get(channel) ?? new Set<number>();
+    const request = ++watch.sequence;
+    requests.add(request);
+    pending.set(channel, requests);
+    const observedCount = () => {
+      let count = 0;
+      for (const ids of pending.values()) {
+        const oldest = ids.values().next().value;
+        if (oldest !== undefined && oldest <= (watch.observedThrough ?? 0)) count++;
+      }
+      return count;
+    };
     const arm = (confirmation = false) => {
       const path = this.options.path?.(dst);
       if (!path || pending.size < 2 || watch.timer) return;
+      if (!confirmation) watch.observedThrough = watch.sequence;
       const armedAt = performance.now();
       watch.timer = setTimeout(() => {
         if (this.stopped || peer.readWatch !== watch || this.live(dst) !== session) return;
@@ -1204,9 +1218,14 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           arm();
           return;
         }
-        this.options.log.info(`agent-net session reads stalled peer=${shortDeviceRef(dst)} path=${path} channels=${pending.size}`);
+        if (confirmation && path === 'direct') return;
+        this.options.log.info(`agent-net session reads stalled peer=${shortDeviceRef(dst)} path=${path} channels=${observedCount()}`);
         if (path === 'direct') {
           this.reportDirectStall(dst, peer);
+          if (peer.readWatch === watch) {
+            watch.timer = undefined;
+            arm(this.options.path?.(dst) === 'direct');
+          }
         } else {
           this.options.onRelayStall?.(dst);
           if (!confirmation && peer.readWatch === watch) {
@@ -1222,9 +1241,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     return () => {
       if (finished || peer.readWatch !== watch) return;
       finished = true;
-      const left = (pending.get(channel) ?? 1) - 1;
-      if (left) pending.set(channel, left);
-      else pending.delete(channel);
+      requests.delete(request);
+      if (!requests.size) pending.delete(channel);
+      if (watch.timer && observedCount() >= 2) return;
       clearTimeout(watch.timer);
       watch.timer = undefined;
       if (!pending.size) this.clearReadWatch(peer);

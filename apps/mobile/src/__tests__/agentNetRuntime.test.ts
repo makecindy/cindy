@@ -55,6 +55,7 @@ vi.mock('@/device-link/agentNetDirectoryCache', () => ({ readMobileAgentNetDirec
 vi.mock('@/device-link/agentNetMode', () => ({ verifyMobileAgentNetModeProof: vi.fn() }));
 vi.mock('@/device-link/agentNetSharing', () => ({ mobileAgentNetSharingMediaTarget: fake.target, setMobileAgentNetPrivateSharingSupport: vi.fn() }));
 
+import { subscribePeerDeliveryRecovery } from '@/device-link/peerDeliveryRecovery';
 import type { PortableSocketOptions } from '@cindy/agent-net/portable';
 import * as Network from 'expo-network';
 import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
@@ -81,6 +82,42 @@ beforeEach(() => {
 afterEach(() => setMobileAuthOwner(null));
 const deviceId = sharedTaskHostPeer('unit-shared-task', 'host');
 const candidate = { name: 'note.txt', size: 1, mimeType: 'text/plain' };
+
+it('signals pending sends once per restored relay only for enabled online relay peers', async () => {
+  fake.enabled = true;
+  const socket = Object.assign(new EventEmitter(), {
+    restrictPeers: vi.fn(), close: vi.fn(), relayConnected: () => true,
+    pathTo: (id: string) => id === 'direct' ? 'direct' : 'relay',
+  });
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 172800000 } },
+    newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  fake.open.mockResolvedValue(socket);
+  const listener = vi.fn();
+  const off = subscribePeerDeliveryRecovery(listener);
+  try {
+    await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
+    const options: PortableSocketOptions = fake.open.mock.lastCall![0];
+    const directory = ['pc', 'direct', 'disabled', 'offline'].map(deviceId => ({
+      certificate: { deviceId }, online: deviceId !== 'offline', remoteControlEnabled: deviceId !== 'disabled',
+    })) as Parameters<NonNullable<PortableSocketOptions['onDirectory']>>[0];
+    options.onDirectory?.(directory);
+    expect(listener).not.toHaveBeenCalled();
+    options.onRelayClosed?.(1012);
+    options.onRelayConnected?.(2);
+    options.onDirectory?.(directory);
+    options.onDirectory?.(directory);
+    expect(listener.mock.calls).toEqual([['pc']]);
+    options.onDirectory?.(directory.map(view => ({ ...view, online: true })));
+    expect(listener.mock.calls).toEqual([['pc'], ['offline']]);
+    stopMobileAgentNetRuntime();
+    options.onRelayClosed?.(1012);
+    options.onDirectory?.(directory);
+    expect(listener).toHaveBeenCalledTimes(2);
+  } finally {
+    off();
+    stopMobileAgentNetRuntime();
+  }
+});
 
 it.each([false, true])('publishes only a live directory, including when it arrives during socket open (%s)', async duringOpen => {
   fake.enabled = true;

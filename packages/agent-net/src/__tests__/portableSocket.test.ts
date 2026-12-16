@@ -1124,6 +1124,7 @@ it('notifies transport on unexpected 1006 relay reconnect and syncs discovery po
     await vi.advanceTimersByTimeAsync(500);
     expect(connect).toHaveBeenCalledTimes(2);
     expect(networkChanged).toHaveBeenCalledTimes(1);
+    expect(networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: false });
 
     second.emit('close', 1006, undefined, 'INVALID_CONTROL');
     await vi.advanceTimersByTimeAsync(1_000);

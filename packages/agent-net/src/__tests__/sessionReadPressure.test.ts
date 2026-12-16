@@ -23,6 +23,7 @@ function setup(path: 'direct' | 'relay' = 'relay') {
   return { calls, links, relay, direct, session,
     replace: () => { live = { ...session }; },
     switchToDirect: () => { path = 'direct'; },
+    switchToRelay: () => { path = 'relay'; },
   };
 }
 
@@ -154,5 +155,37 @@ it('rechecks a changed route with a new observation window and ignores stale ses
   expect(direct).toHaveBeenCalledOnce();
   calls.forEach(c => c.respond('done'));
   await Promise.all([first, second, third, fourth]);
+  links.stop();
+});
+
+it('keeps the original observation window for two slow channels despite other completed reads', async () => {
+  const { links, calls, relay } = setup();
+  const slow = [catalog, resources].map(p => links.invoke('peer', p, 30_000));
+  for (let i = 0; i < 9; i++) {
+    await vi.advanceTimersByTimeAsync(1000);
+    const fast = links.invoke('peer', { channel: 'git-context:pr-status', args: [i] });
+    calls.at(-1)!.respond('fast');
+    await fast;
+  }
+  expect(relay.mock.calls).toEqual([['peer'], ['peer']]);
+  calls.slice(0, 2).forEach(c => c.respond('done'));
+  await Promise.all(slow);
+  links.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([0, 500])('checks the fallback relay after a %i ms route switch without replaying reads', async delay => {
+  const { links, calls, direct, relay, switchToRelay } = setup('direct');
+  direct.mockImplementation(() => {
+    if (delay) setTimeout(switchToRelay, delay);
+    else switchToRelay();
+  });
+  const slow = [catalog, resources].map(p => links.invoke('peer', p, 30_000));
+  await vi.advanceTimersByTimeAsync(17000);
+  expect(direct).toHaveBeenCalledOnce();
+  expect(relay).toHaveBeenCalledTimes(2);
+  expect(calls).toHaveLength(2);
+  calls.forEach(c => c.respond('done'));
+  await Promise.all(slow);
   links.stop();
 });

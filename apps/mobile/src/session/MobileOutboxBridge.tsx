@@ -1,3 +1,4 @@
+import { subscribePeerDeliveryRecovery } from '@/device-link/peerDeliveryRecovery';
 import { createOutboxWatchdog } from './outboxWatchdog';
 import { readChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
@@ -88,7 +89,7 @@ if (Platform?.OS === 'ios' || Platform?.OS === 'android') {
     ),
   });
 }
-import { isDurableOutboxSettled, isDurableOutboxUnsent, type DurableOutboxRecord } from "./durableOutbox";
+import { isDurableOutboxHandedOff, isDurableOutboxSettled, isDurableOutboxUnsent, type DurableOutboxRecord } from "./durableOutbox";
 import type { InputProjection, RemoteSession } from "./types";
 import {
   canConnectOutboxPeer,
@@ -603,6 +604,13 @@ export function MobileOutboxBridge() {
       if (recovered) delivery.wake();
       run();
     });
+    const offPeerRecovery = subscribePeerDeliveryRecovery(deviceId => {
+      if (!isCurrent() || !getCurrentMobileOutboxRecords().some(record =>
+        record.deviceId === deviceId && !record.chat && !record.suspended && !parked(record)
+        && !isDurableOutboxHandedOff(record))) return;
+      delivery.wake(deviceId);
+      run();
+    });
     const watchDelivery = createOutboxWatchdog(run, 2_000);
     watchDelivery(isCurrent() && sessionWork);
     const syncAttachmentContinuation = () => {
@@ -656,6 +664,7 @@ export function MobileOutboxBridge() {
       off();
       offSessions();
       offUnresponsive();
+      offPeerRecovery();
       offNetwork();
       offOutboxContinuation();
       offBgUploadComplete();

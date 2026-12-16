@@ -1282,6 +1282,11 @@ it("requireDirectStream uploads over Agent-Net direct stream and never downgrade
     ).toBeNull();
     expect(offers()).toHaveLength(0);
 
+    path = "relay";
+    expect(await state.upload("device", "file:///cache/legacy.bin", metadata, undefined, undefined,
+      { requireAgentNetStream: true })).toBeNull();
+    expect(offers()).toHaveLength(0);
+    path = "direct";
     streamSupported = true;
     switchPathDuring = "caps";
     expect(
@@ -1300,6 +1305,10 @@ it("requireDirectStream uploads over Agent-Net direct stream and never downgrade
 
     path = "direct";
     switchPathDuring = "none";
+    path = "relay";
+    const viaRelay = await state.upload("device", "file:///cache/small.bin", metadata, undefined, undefined, { requireAgentNetStream: true });
+    expect(viaRelay).toMatch(/^cindy-peer-attach:/);
+    path = "direct";
     const ref = await state.upload("device", "file:///cache/direct.bin", metadata, undefined, undefined, { requireDirectStream: true });
     expect(ref).toMatch(/^cindy-peer-attach:\/\//);
     expect(offers()).toHaveLength(0);

@@ -1,4 +1,5 @@
 import * as Network from 'expo-network';
+import { notifyPeerDeliveryRecovery } from './peerDeliveryRecovery';
 import { subscribeAppForegroundState } from '@/platform/appForegroundState';
 import {
   AgentNetMembership, AgentNetSocket, NativeTransport, isIpv4Literal, isUsableIpv6Candidate,
@@ -496,6 +497,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
   const connectedDuringOpen = new Map<string, number>();
   let openingDirectory = cachedDirectory.map(view => ({ deviceId: view.certificate.deviceId, online: false }));
   let receivedLiveDirectory = false;
+  let restoredRelayPeers: Set<string> | undefined;
   let rtc: ReturnType<typeof createMobileAgentNetWebRtc>;
   try {
     const socket = await AgentNetSocket.openWithBindings({
@@ -513,6 +515,16 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         }
         if (current?.guard === guard) {
           current.liveDirectory = true;
+          if (restoredRelayPeers && scopeCurrent() && current.socket.relayConnected()) {
+            const ready = new Set<string>();
+            for (const { certificate, online, remoteControlEnabled } of devices) {
+              const peer = certificate.deviceId;
+              if (!online || !remoteControlEnabled || current.socket.pathTo(peer) !== 'relay') continue;
+              ready.add(peer);
+              if (!restoredRelayPeers.has(peer)) notifyPeerDeliveryRecovery(peer);
+            }
+            restoredRelayPeers = ready;
+          }
           notifyMediaWaiters();
           for (const listener of directoryListeners) listener();
         }
@@ -551,6 +563,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       },
       onRelayClosed: (code, _serverReason, localReason) => {
         if (attempt !== openAttempt) return;
+        restoredRelayPeers = new Set();
         const route = current?.socket.relayRoute?.();
         mobileDebugLog('info', 'device-link', 'agent-net relay closed', {
           code,

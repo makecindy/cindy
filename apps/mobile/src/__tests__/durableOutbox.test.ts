@@ -2794,6 +2794,67 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     unsubscribeOther();
   });
 
+  it('remembers recovery during a failed attempt without duplicating it or waking another device', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message('a', 's-a'), deviceId: 'dev-a' });
+    await store.add({ ...message('b', 's-b'), deviceId: 'dev-b' });
+    const calls: string[] = [];
+    const trace = vi.fn();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const delivery = createDurableOutboxDelivery({
+      ...deps, trace,
+      retryable: () => true,
+      projection: async record => {
+        calls.push(record.deviceId);
+        await pending;
+        throw new DeviceLinkError('DEVICE_OFFLINE', 'offline');
+      },
+    });
+    const running = delivery.run();
+    await vi.waitFor(() => expect(calls).toEqual(['dev-a', 'dev-b']));
+    delivery.wake('dev-a');
+    delivery.wake('dev-a');
+    await delivery.run();
+    expect(calls).toHaveLength(2);
+    release();
+    await running;
+    await vi.waitFor(() => expect(calls).toEqual(['dev-a', 'dev-b', 'dev-a']));
+    expect(trace).toHaveBeenCalledWith('send attempt failed', expect.objectContaining({
+      phase: 'projection', phaseMs: expect.any(Number),
+    }));
+    await delivery.run();
+    expect(calls).toHaveLength(3);
+    delivery.stop();
+  });
+
+  it('does not lose a device wake while persisting a retryable failure with a free slot', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message('a', 's-a'), deviceId: 'dev-a' });
+    const pending = store.update.bind(store);
+    let release!: () => void;
+    const written = new Promise<void>(resolve => { release = resolve; });
+    let writing = false;
+    vi.spyOn(store, 'update').mockImplementation(async (record, patch) => {
+      if (patch.error === 'offline') {
+        writing = true;
+        await written;
+      }
+      return pending(record, patch);
+    });
+    deps.projection.mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'offline'));
+    const delivery = createDurableOutboxDelivery(deps);
+    const running = delivery.run();
+    await vi.waitFor(() => expect(writing).toBe(true));
+    delivery.wake('dev-a');
+    await delivery.run();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    release();
+    await running;
+    await vi.waitFor(() => expect(deps.enqueue).toHaveBeenCalledOnce());
+    delivery.stop();
+  });
+
   it('device-scoped wake(deviceId) clears backoff only for the recovered device', async () => {
     const { store, deps } = await setup();
     const recA = { ...message('m-a', 'sess-a'), deviceId: 'dev-a' };
@@ -2943,8 +3004,11 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
       ...record,
       item: { ...record.item, clientId: 'm-legacy', sessionId: 'sess-legacy' },
     });
+    const fallbackTrace = vi.fn();
     const legacyFallback = createDurableOutboxDelivery({
       store: legacyStore,
+      trace: fallbackTrace,
+      sessionPolicy: async () => 'deliver' as const,
       isCurrent: () => true,
       canRun: () => true,
       createSessionAndEnqueue: vi.fn(async () => ({ kind: 'unsupported' as const })),
@@ -2967,6 +3031,10 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
 
     await legacyFallback.run();
     await vi.waitFor(() => expect(legacyStore.getSnapshot()[0]?.state).toBe('host-owned'));
+    expect(fallbackTrace).toHaveBeenCalledWith('send accepted', expect.objectContaining({
+      atomicFallback: expect.any(Number), lookupSession: expect.any(Number),
+      createSession: expect.any(Number), policy: expect.any(Number), enqueue: expect.any(Number),
+    }));
     expect(createMissingSession).toHaveBeenCalledOnce();
     expect(enqueue).toHaveBeenCalledOnce();
   });

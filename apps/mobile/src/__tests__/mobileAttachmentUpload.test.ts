@@ -1465,6 +1465,47 @@ describe('Agent-Net LAN direct encrypted upload', () => {
     }
   });
 
+  it.each([
+    ['relay', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, true],
+    ['relay', 0, 'AGENT_NET_NETWORK_ERROR', 4, true],
+    ['relay', 403, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+    ['relay', 0, 'AGENT_NET_OWNER_CHANGED', 4, false],
+    ['relay', 0, 'AGENT_NET_REQUEST_TIMEOUT', 256 * 1024 + 1, false],
+    ['offline', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+    ['shared', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+  ] as const)('limits encrypted session fallback after a cloud failure (%s, %i, %s, %i)', async (mode, status, code, size, fallback) => {
+    const deviceId = mode === 'shared' ? sharedTaskHostPeer('unit-shared-task', 'host') : 'host-remote';
+    const legacy = vi.fn();
+    const failure = Object.assign(new Error(code), { status, code });
+    const peer = vi.fn(async (_device, _uri, metadata) =>
+      buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' }));
+    const offMedia = installMobileAgentNetMedia({
+      available: () => true, requiresEncryption: () => true,
+      upload: async () => { throw failure; },
+    });
+    const offStream = installPeerStreamTransport(() => true, () => mode === 'offline' ? null : 'relay');
+    const offPeer = installPeerUpload(peer);
+    try {
+      const pending = uploadMobileAttachmentFromFile(
+        { name: 'doc.txt', size, mimeType: 'text/plain' }, 'file:///doc.txt',
+        { deviceId, token: null, deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk } },
+      );
+      if (fallback) {
+        expect(parsePeerAttachmentRef((await pending).path)?.ticket).toBe('22222222-2222-4222-8222-222222222222');
+        expect(peer).toHaveBeenCalledWith(deviceId, expect.any(String), expect.anything(), undefined, undefined,
+          { requireAgentNetStream: true, assertCurrent: expect.any(Function) });
+      } else {
+        await expect(pending).rejects.toBe(failure);
+        expect(peer).not.toHaveBeenCalled();
+      }
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
   it.each(['relay', 'null', 'shared-task'] as const)(
     'skips peer upload and uses encrypted cloud OSS when mode is %s',
     async (mode) => {
