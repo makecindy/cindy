@@ -28104,6 +28104,7 @@
       "ownTitle": "Freunde mit eigenem Modell",
       "ownTitleWithRest_one": "Freunde mit eigenem Modell · {{count}} weiterer nutzt den Standard",
       "ownTitleWithRest_other": "Freunde mit eigenem Modell · {{count}} weitere nutzen den Standard",
+      "chooseDefaultFirst": "Wähle zuerst ein Standardmodell aus.",
       "addOwn": "Einem Freund ein eigenes Modell geben",
       "allFollow": "Alle Freunde nutzen das Standardmodell.",
       "otherComputers": "Freunde auf anderen Computern",

@@ -28445,6 +28445,7 @@
       "ownTitleWithRest_many": "Amis avec leur propre modèle · {{count}} autres utilisent le défaut",
       "ownTitleWithRest_one": "Amis avec leur propre modèle · {{count}} autre utilise le défaut",
       "ownTitleWithRest_other": "Amis avec leur propre modèle · {{count}} autres utilisent le défaut",
+      "chooseDefaultFirst": "Choisissez d’abord un modèle par défaut.",
       "addOwn": "Donner à un ami son propre modèle",
       "allFollow": "Tous les amis utilisent le modèle par défaut.",
       "otherComputers": "Amis sur d’autres ordinateurs",

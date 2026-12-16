@@ -21,6 +21,7 @@ export default {
       'export const useDevicesProviders = keys => new Map(keys.map(key => [key, window.remoteBuddyModelsFixture.catalogs[key] ?? window.remoteBuddyModelsFixture.emptyCatalog]));' },
   },
   cases: {
+    'empty-default': { about: 'A buddy following an empty default cannot copy it and sees the prerequisite.' },
     default: { about: 'Computer A edits a B-only smart route in B buddy settings; B receipts are read back before and after replacing it with a plain model.' },
     summary: { about: 'The model summary on Computer A identifies the B-only route already configured for the buddy on B.' },
   },
@@ -39,6 +40,12 @@ export default {
       return;
     }
     const settings = page.getByTestId('remote-buddy-models');
+    if (ui.case === 'empty-default') {
+      await settings.getByText(await ui.t('modelGroups.buddies.chooseDefaultFirst'), { exact: true }).waitFor();
+      assert.equal(await settings.getByLabel(await ui.t('modelGroups.buddies.addOwn'), { exact: true }).isDisabled(), true);
+      await ui.capture('empty-default');
+      return;
+    }
     const editor = settings.getByTestId('bot-model-chain-editor').filter({ hasText: 'Fixture Buddy B' });
     const picker = editor.locator('button[aria-haspopup="listbox"]');
     const list = page.getByRole('listbox');
