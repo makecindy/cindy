@@ -89,7 +89,7 @@ export function NativeVideoPlayer({
   }, [status]);
 
   useEffect(() => {
-    if (!buffering) return undefined;
+    if (!visible || !buffering) return undefined;
     const sample = () => {
       const duration = player.duration;
       const loaded = player.bufferedPosition;
@@ -102,7 +102,7 @@ export function NativeVideoPlayer({
     sample();
     const timer = setInterval(sample, BUFFER_SAMPLE_MS);
     return () => clearInterval(timer);
-  }, [buffering, player]);
+  }, [buffering, player, visible]);
 
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   useEffect(() => {

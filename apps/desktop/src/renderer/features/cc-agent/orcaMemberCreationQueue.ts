@@ -50,6 +50,7 @@ export interface OrcaMemberCreationQueueSnapshot {
   readonly leadSessionId: string | null;
   readonly members: readonly OrcaQueuedMemberProgress[];
   readonly reconciliation: readonly OrcaReconciliationMatch[] | null;
+  readonly roster?: OrcaActiveTeamCreationState['workers'];
 }
 
 type RequestMember = (request: {
@@ -171,7 +172,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       occupied.push(label);
       planned[i] = { ...member, label };
     }
-    publish({ members: planned });
+    publish({ members: planned, roster: [...state.workers] });
     return true;
   }
 

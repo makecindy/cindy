@@ -41,13 +41,15 @@ import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
-import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
+import { restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from '../autoReviewUserIntent.js';
+import { captureAgentRequest } from '../forwardedRequest.js';
+import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../scheduler-host/replyOrigin.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
 import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
 import { isInSystemTemporaryDirectory } from '../../worktree/temporaryLocation.js';
-import { shouldRecycleHandoffWorktreeOnFailure } from '../handoffWorktree.js';
+import { runCancellableHandoffWorktree, shouldRecycleHandoffWorktreeOnFailure } from '../handoffWorktree.js';
 import { handoffSourceResolvers } from '../handoffSourceResolvers.js';
 import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } from '../../maker-host/engineKind.js';
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
@@ -158,6 +160,7 @@ const ensureGroupAssistantSession = ${slice('ensureGroupAssistantSession: async 
 const groupDispatch = ${groupDispatch.slice('dispatch: '.length)};
 const remoteExecWake = ${remoteExecWake};
 return { ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession, inputHandoffContinuation, remoteExecWake,
+captureFromSession: ${slice('async function captureSessionAgentRequest(', '\nexport function getTaskActionInputState(')},
 enqueueGroupMessage: ${slice('async function enqueueSendToSessionMessage(params: {', '\n  async function buildSessionControlInputItem(')} };`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
   ).outputText;
@@ -170,6 +173,7 @@ const loadBotTaskDispatch = new Function(
 ) as (scope: object) => {
   inputHandoffContinuation: (sessionId: string, requestId: string, message: string, route?: unknown) => Promise<void>;
   remoteExecWake: (input: { sessionId: string; clientId: string; message: string; assertDispatchCurrent(): void }) => Promise<{ ok: boolean }>;
+  captureFromSession: typeof import('../register.js').captureSessionAgentRequest;
   enqueueGroupMessage: (input: Record<string, unknown>) => Promise<void>;
   sendToSessionInternal: (input: Record<string, unknown>) => Promise<OrcaInterAgentSendToSessionInternalResult>;
   sendToSession: (input: Record<string, unknown>, fromSessionTool?: true) => Promise<{ ok: boolean; wakeKind?: string }>;
@@ -272,7 +276,7 @@ function botTaskDispatchHarness(
     TurnDispatchRejectedError, toSessionDispatchOutcome,
     BotRouteWaitingForIdleError, BotCapabilityRefreshDeferredError,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
-    restoreAutoReviewUserIntent, readAutoReviewHistory, verifiedOwnerRequestText,
+    restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, readAutoReviewHistory, verifiedOwnerRequestText,
     maker: {
       getSession: (id: string) => live[id],
       getSessionMeta: async (id: string) => ({
@@ -296,6 +300,7 @@ function botTaskDispatchHarness(
     normalizeAutoTitle,
     checkWorktreeBaseRefArg,
     isInSystemTemporaryDirectory,
+    runCancellableHandoffWorktree,
     shouldRecycleHandoffWorktreeOnFailure,
     resolveExplicitSourceRef: asyncNoop,
     refineCreatedTaskTitle: asyncNoop,
@@ -510,6 +515,7 @@ it.each(['continue', 'fork'] as const)('preserves stored permissions through plu
       source: { permissionMode, planModeEnabled },
     };
     const getSessionMeta = async (id: string) => ({ id, agentKind: 'codex' as const,
+      workspaceKind: 'project' as const, projectDir: '/fixture/project',
       workDir: '/tmp/fixture/source', model: 'remote-model', providerId: 'remote-only-provider',
       agentDeviceId: 'other-computer', sdkSessionId: `sdk-${id}` });
     const h = botTaskDispatchHarness(rows, {}, {
@@ -535,6 +541,8 @@ it.each(['continue', 'fork'] as const)('preserves stored permissions through plu
     expect(admitLocalSession).not.toHaveBeenCalled();
     expect(h.bootstrapped).toHaveLength(1);
     expect(h.bootstrapped[0]).toMatchObject({ id: target, permissionMode, planMode: rows[target]!.planModeEnabled });
+    expect(h.bootstrapped[0]).toMatchObject({ workspaceKind: 'project', projectDir: '/fixture/project' });
+    expect(h.bootstrapped[0]).not.toHaveProperty('isNewMakerTask');
     expect(h.sentTo).toEqual([{ sessionId: target, planMode: false }]);
   }
 });
@@ -659,6 +667,63 @@ it('advances an accepted send_to_session with a dispatcher without touching huma
   expect(result).toMatchObject({ ok: true });
   expect(current.activity.get('child')).toBeGreaterThan(123);
   expect(row.userSendAt).toBe(123);
+});
+
+describe('scheduled session delegation', () => {
+  it.each(['never bound', 'unbound', 'bound', 'stale turn', 'missing run', 'wrong run', 'pending'] as const)(
+    'queues only with verified schedule provenance (%s)', async state => {
+      const records = new Map<string, string>();
+      const storage = () => ({
+        assertCurrent() {},
+        read: async (id: string) => records.get(id) ?? null,
+        write: async (id: string, value: string) => { records.set(id, value); },
+      });
+      const store = new ScheduleReplyOrigins(storage);
+      const request = { sessionId: 'original', clientId: 'input' };
+      if (state !== 'never bound') {
+        await withScheduleReplyOrigin({ targetSessionId: 'original', request }, async () => {
+          await (await store.prepare('daily', 'original'))();
+        });
+        if (state !== 'bound') {
+          const commit = await store.prepare('daily', undefined, true);
+          if (state !== 'pending') await commit();
+        }
+      }
+      const dispatcherSessionId = state === 'bound' ? 'original' : 'fresh';
+      const origin = { kind: 'scheduler', scheduleId: 'daily', runId: state === 'missing run' ? undefined : 'run' };
+      let current = true;
+      const source = { getCurrentTurnOrigin: () => current ? origin : null };
+      const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+        inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true },
+        getMakerIfReady: () => ({ getSession: (id: string) => id === dispatcherSessionId ? source : undefined }),
+        agentInputCoordinatorHolder: null, readChannelToolScope: () => null, captureRequest: captureAgentRequest,
+        scheduleReplyOrigins: new ScheduleReplyOrigins(() => ({
+          ...storage(),
+          read: async (id: string) => {
+            if (state === 'stale turn') current = false;
+            return records.get(id) ?? null;
+          },
+        })),
+        getSchedulerIfInitialized: () => ({
+          isActiveStandaloneRun: (id: string, run: string, session: string) =>
+            id === 'daily' && run === (state === 'wrong run' ? 'other' : 'run') && session === 'fresh' && state !== 'bound',
+        }),
+        isDeviceLinkInvoke: () => false,
+      });
+      h.scope.captureSessionAgentRequest = h.captureFromSession;
+      const send = h.sendToSession({ targetSessionId: 'child', dispatcherSessionId, message: 'Summary' }, true);
+      if (state !== 'never bound' && state !== 'unbound' && state !== 'bound') {
+        await expect(send).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+        return;
+      }
+      expect(await send).toMatchObject({ ok: true, wakeKind: 'queued' });
+      expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        targetSessionId: 'child',
+        autoReviewUserText: { kind: 'agent-request', ...(state === 'bound' ? { request: { ...request, plainBody: true } } : {}) },
+      }));
+      expect(h.sentTo).toEqual([]);
+    });
 });
 
 describe('external handoff to hidden group lanes', () => {
@@ -1506,11 +1571,12 @@ it.each([
 ])('preserves resolved membership during creation ($projectDir, cwd=$workingDir, worktree=$useWorktree)', async ({ projectDir, workingDir, useWorktree }) => {
   const executionDir = useWorktree ? '/repo/.cindy-worktrees/child' : workingDir ?? '/managed/dialogues/new-child';
   const workspaceKind = projectDir === null ? 'dialogue' : 'project';
-  const row = { id: 'new-child', permissionMode: 'auto', planModeEnabled: false, workingDir: executionDir, workspaceKind };
+  const row = { id: 'new-child', source: 'desktop', permissionMode: 'auto', planModeEnabled: false, workingDir: executionDir, workspaceKind };
   const open = vi.fn(async (_input: unknown, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) =>
     ({ row, value: await create(row, async () => {}) }));
   const h = botTaskDispatchHarness({ 'new-child': row }, {}, {
     openSession: open,
+    getSessionRowSnapshotStrict: async () => null,
     validateHandoffWorkingDir: async (dir: string) => ({ ok: true, dir }),
     broadcastSessionCreated: vi.fn(),
     worktreeManager: {},
@@ -1524,6 +1590,8 @@ it.each([
     projectDir, workingDir: workingDir === undefined ? '' : executionDir, workspaceKind,
   }) }), expect.any(Function));
   expect(h.bootstrapped[0]).toMatchObject({ projectDir, workingDir: executionDir });
+  const probe = h.bootstrapped[0]?.isNewMakerTask as () => Promise<boolean>;
+  await expect(probe()).resolves.toBe(workspaceKind === 'project');
 });
 
 it.each([
@@ -2233,6 +2301,27 @@ describe('idle forwarded request authorization', () => {
   });
 });
 
+it('captures scheduler permissions before enqueue and uses the replacement only for recovered acceptance', async () => {
+  const createOpts = { permissionMode: 'auto', planMode: false };
+  const onQueuedPermissions = vi.fn();
+  const onAccepted = vi.fn();
+  const register = vi.fn();
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
+    buildSessionControlInputItem: async () => ({ createOpts }),
+    inputCoordinator: { ensureQueueRestored: async () => {}, enqueue: () => {
+      expect(onQueuedPermissions).toHaveBeenCalledExactlyOnceWith({ permissionMode: 'auto', planMode: false });
+      Object.assign(createOpts, { permissionMode: 'ask', planMode: true });
+    } },
+    orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: register },
+  });
+  await h.enqueueGroupMessage({ targetSessionId: 'child', clientId: 'scheduled', onQueuedPermissions, onAccepted });
+  const accept = register.mock.calls[0][1];
+  await accept(createOpts);
+  expect(onAccepted).toHaveBeenLastCalledWith({ permissionMode: 'auto', planMode: false });
+  await accept({ ...createOpts, recovered: true });
+  expect(onAccepted).toHaveBeenLastCalledWith({ permissionMode: 'ask', planMode: true, recovered: true });
+});
+
 describe('group dispatch cancellation during preparation', () => {
   it.each([false, true])('never enqueues a stopped execution (attachments=%s)', async attachments => {
     let release!: () => void, started!: () => void;
@@ -2556,85 +2645,72 @@ describe('queued cold start keeps the persisted Plan', () => {
   });
 });
 
-describe('unbound Codex pre-send history wiring', () => {
-  it('resolves history through the host and completes the original recovery before cancelling the usage wait', async () => {
-    const start = registerSource.indexOf('export async function prepareUnhealthySessionForSend(');
-    const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    const body = ts.transpileModule(registerSource.slice(start, end).replace('export ', ''), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-    }).outputText;
-    const order: string[] = [];
-    const assertCurrent = vi.fn();
-    const history = vi.fn(async () => ({ historyHome: 'original-home' }));
-    const rebuild = vi.fn(async (_id: string, check: () => void) => { check(); order.push('durable-handoff'); });
-    const cancelUsageLimitWait = vi.fn(() => { order.push('cancel-wait'); });
-    const failover = vi.fn();
-    const prepare = vi.fn(async (id: string, deps: {
-      resolveCodexHistoryHome(thread: string): Promise<string | undefined>;
-      rebuild(id: string, check: () => void): Promise<void>;
-    }) => {
-      expect(await deps.resolveCodexHistoryHome('legacy-thread')).toBe('original-home');
-      await deps.rebuild(id, assertCurrent);
-      return true;
-    });
-    const pluginPrepare = vi.fn(async () => false);
-    const ports = { withRemoteAccountReads, subscriptionAccountRecoveryDeps: { rebuild },
-      readCodexThreadStorageReadOnly: history,
-      preparePluginEngineAccountForSend: pluginPrepare, readSubscriptionRuntimeSession: vi.fn(),
-      prepareSubscriptionAccountForSend: prepare, prepareSubscriptionAccountFailover: failover,
-      agentInputCoordinatorHolder: { cancelUsageLimitWait }, contextOverflowRolloverHolder: undefined };
-    const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
-    expect(await run('old-task')).toBe(true);
-    expect(pluginPrepare).toHaveBeenCalledOnce();
-    expect(history).toHaveBeenCalledExactlyOnceWith('legacy-thread');
-    expect(rebuild).toHaveBeenCalledExactlyOnceWith('old-task', assertCurrent);
-    expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith('old-task');
-    expect(order).toEqual(['durable-handoff', 'cancel-wait']);
-    expect(failover).not.toHaveBeenCalled();
-  });
+describe('pre-send account history wiring', () => {
+  const start = registerSource.indexOf('const resolveCodexHistoryHome =');
+  const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(start);
+  const body = ts.transpileModule(registerSource.slice(start, end).replaceAll('export ', ''), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
 
-  it('forwards retry context and invokeRemote to plugin engine account handoffs before cancelling the usage wait', async () => {
-    const start = registerSource.indexOf('export async function prepareUnhealthySessionForSend(');
-    const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
-    const body = ts.transpileModule(registerSource.slice(start, end).replace('export ', ''), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-    }).outputText;
-    const assertCurrent = vi.fn();
-    const prepareNativeSessionRecovery = vi.fn(async (_id: string, _mode: string, check: () => void) => { check(); });
-    const cancelUsageLimitWait = vi.fn();
-    const invokeRemote = vi.fn();
-    const retry = { clientId: 'retry-1', text: 'continue' };
-    const pluginPrepare = vi.fn(async (id: string, deps: {
-      invokeRemote?: unknown;
-      rebuild(id: string, check: () => void): Promise<void>;
-    }) => {
-      expect(deps.invokeRemote).toBe(invokeRemote);
-      await deps.rebuild(id, assertCurrent);
-      return true;
+  for (const engine of ['codex', 'acp']) {
+    it.each(['initial', 'retry', 'failed retry'])('forwards the ' + engine + ' recovery context and cancels the usage wait only after handoff (%s)', async mode => {
+      const id = engine + '-task';
+      const retry = mode === 'initial' ? undefined : { userClientId: 'retry-1', onHandoff: vi.fn() };
+      const signal = new AbortController().signal;
+      const assertCurrent = vi.fn();
+      const invokeRemote = vi.fn();
+      const history = vi.fn(async () => ({ historyHome: 'original-home' }));
+      const order: string[] = [];
+      const prepareNativeSessionRecovery = vi.fn(async (_id: string, _mode: string, check: () => void) => {
+        check();
+        await Promise.resolve();
+        if (mode === 'failed retry') throw new Error('handoff failed');
+        order.push('durable-handoff');
+      });
+      const cancelUsageLimitWait = vi.fn(() => { order.push('cancel-wait'); });
+      type Recovery = { invokeRemote: unknown; rebuild(id: string, check: () => void): Promise<void> };
+      const pluginPrepare = vi.fn(async (sessionId: string, deps: Recovery) => {
+        expect(deps.invokeRemote).toBe(invokeRemote);
+        if (engine !== 'acp') return false;
+        await deps.rebuild(sessionId, assertCurrent);
+        return true;
+      });
+      const prepare = vi.fn(async (sessionId: string, deps: Recovery & {
+        resolveCodexHistoryHome(thread: string): Promise<string | undefined>;
+      }) => {
+        expect(deps.invokeRemote).toBe(invokeRemote);
+        expect(await deps.resolveCodexHistoryHome('legacy-thread')).toBe('original-home');
+        await deps.rebuild(sessionId, assertCurrent);
+        return true;
+      });
+      const failover = vi.fn();
+      const ports = {
+        withRemoteAccountReads, remoteBackgroundInvoke: invokeRemote, readSubscriptionRuntimeSession: vi.fn(),
+        readCodexThreadStorageReadOnly: history, preparePluginEngineAccountForSend: pluginPrepare,
+        prepareSubscriptionAccountForSend: prepare, prepareSubscriptionAccountFailover: failover,
+        agentInputCoordinatorHolder: { cancelUsageLimitWait, getInputAbortSignal: () => signal },
+        contextOverflowRolloverHolder: { prepareNativeSessionRecovery },
+      };
+      const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
+      if (mode === 'failed retry') {
+        await expect(run(id, retry)).rejects.toThrow('handoff failed');
+        expect(cancelUsageLimitWait).not.toHaveBeenCalled();
+      } else {
+        expect(await run(id, retry)).toBe(true);
+        expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith(id);
+        expect(order).toEqual(['durable-handoff', 'cancel-wait']);
+      }
+      expect(pluginPrepare).toHaveBeenCalledOnce();
+      expect(prepare).toHaveBeenCalledTimes(Number(engine === 'codex'));
+      if (engine === 'codex') expect(history).toHaveBeenCalledExactlyOnceWith('legacy-thread');
+      else expect(history).not.toHaveBeenCalled();
+      expect(prepareNativeSessionRecovery).toHaveBeenCalledExactlyOnceWith(id, 'retain-route', assertCurrent, signal, retry);
+      expect(assertCurrent).toHaveBeenCalledOnce();
+      expect(failover).not.toHaveBeenCalled();
     });
-    const prepare = vi.fn();
-    const failover = vi.fn();
-    const ports = {
-      withRemoteAccountReads,
-      subscriptionAccountRecoveryDeps: { rebuild: vi.fn(), invokeRemote, isRunning: vi.fn(), log: vi.fn() },
-      readCodexThreadStorageReadOnly: vi.fn(),
-      preparePluginEngineAccountForSend: pluginPrepare,
-      readSubscriptionRuntimeSession: vi.fn(),
-      prepareSubscriptionAccountForSend: prepare,
-      prepareSubscriptionAccountFailover: failover,
-      agentInputCoordinatorHolder: { cancelUsageLimitWait, getInputAbortSignal: () => undefined },
-      contextOverflowRolloverHolder: { prepareNativeSessionRecovery },
-    };
-    const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
-    expect(await run('acp-task', retry)).toBe(true);
-    expect(pluginPrepare).toHaveBeenCalledOnce();
-    expect(prepareNativeSessionRecovery).toHaveBeenCalledExactlyOnceWith('acp-task', 'retain-route', assertCurrent, undefined, retry);
-    expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith('acp-task');
-    expect(prepare).not.toHaveBeenCalled();
-    expect(failover).not.toHaveBeenCalled();
-  });
+  }
 });
 
 describe('sendToSessionInternal create non-escalating permission inheritance', () => {
@@ -3052,6 +3128,222 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
       expect(enforceLockIfBlocked).toHaveBeenCalledWith(createdId);
       expect(enqueue).toHaveBeenCalledTimes(3);
       expect(h.bootstrapped).toEqual([]);
+    }
+  });
+
+  it('aborts slow prepareHandoffWorktree on caller signal without opening a session and recycles orphan worktree', async () => {
+    let resolveWorktree!: (value: { ok: true; sessionId: string; meta: { path: string; baseRepo: string; sourceBranch: string } }) => void;
+    let markWorktreeStarted!: () => void;
+    const worktreeStarted = new Promise<void>((resolve) => {
+      markWorktreeStarted = resolve;
+    });
+    let passedSignal: AbortSignal | undefined;
+    const removeWorktreeForSession = vi.fn(async () => undefined);
+    const openSession = vi.fn();
+    const enqueue = vi.fn(async () => undefined);
+    const broadcasted: string[] = [];
+
+    const h = botTaskDispatchHarness(
+      {},
+      {},
+      {
+        handoffProvisioningHolder: null,
+        openSession,
+        enqueueSendToSessionMessage: enqueue,
+        broadcastSessionCreated: (id: string) => { broadcasted.push(id); },
+        maker: {
+          getSession: () => undefined,
+          getSessionMeta: async (id: string) => ({
+            id,
+            agentKind: 'claude-code',
+            workDir: '/repo',
+            model: 'claude-opus-fixture',
+          }),
+        },
+        worktreeManager: {
+          getForSession: () => null,
+          listAll: () => [],
+          detectCwd: async () => ({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false }),
+          removeWorktreeForSession,
+        },
+        prepareHandoffWorktree: vi.fn((_deps, _disp, _dir, opts?: { signal?: AbortSignal }) => {
+          passedSignal = opts?.signal;
+          markWorktreeStarted();
+          return new Promise((resolve) => {
+            resolveWorktree = resolve;
+          });
+        }),
+      },
+    );
+
+    const controller = new AbortController();
+    const pending = h.sendToSessionInternal({
+      dispatcherSessionId: 'source',
+      message: 'Fix slow worktree race',
+      useWorktree: true,
+      baseRef: 'origin/main',
+      signal: controller.signal,
+    });
+
+    await worktreeStarted;
+    controller.abort();
+
+    const result = await pending;
+    expect(result).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+    expect(passedSignal?.aborted).toBe(true);
+    expect(openSession).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(broadcasted).toEqual([]);
+    expect(h.bootstrapped).toEqual([]);
+
+    resolveWorktree({
+      ok: true,
+      sessionId: 'orphan-wt-session',
+      meta: { path: '/repo/.cindy-worktrees/orphan', baseRepo: '/repo', sourceBranch: 'refs/remotes/origin/main' },
+    });
+    await vi.waitFor(() => {
+      expect(removeWorktreeForSession).toHaveBeenCalledWith('orphan-wt-session');
+    });
+    expect(openSession).not.toHaveBeenCalled();
+    expect(broadcasted).toEqual([]);
+  });
+
+  it('routes base_ref through async handoffProvisioningHolder, guards invalid base_ref, and isolates post-handoff abort', async () => {
+    const dbRows = new Map<string, Record<string, unknown>>();
+    const deletedRows: string[] = [];
+    const broadcasted: string[] = [];
+    const enqueue = vi.fn(async () => undefined);
+    const prepareHandoffWorktree = vi.fn();
+    let uuidSeq = 0;
+
+    const makeHarness = (holder: Record<string, unknown>) =>
+      botTaskDispatchHarness(
+        {},
+        {},
+        {
+          randomUUID: () => `prov-base-ref-${++uuidSeq}`,
+          handoffProvisioningHolder: holder,
+          prepareHandoffWorktree,
+          openSession: vi.fn(async (input: { id?: string; body: Record<string, unknown> }) => {
+            const id = input.id ?? `prov-base-ref-${++uuidSeq}`;
+            const row = { ...input.body, id, status: 'active', userSendAt: null, planModeEnabled: false };
+            dbRows.set(id, row);
+            return { row, value: undefined };
+          }),
+          deleteUnsentSessionRow: vi.fn(async (id: string) => {
+            deletedRows.push(id);
+            dbRows.delete(id);
+          }),
+          getSessionRowSnapshot: async (id: string) => dbRows.get(id) ?? null,
+          maker: {
+            getSession: () => undefined,
+            getSessionMeta: async (id: string) => {
+              const r = dbRows.get(id);
+              if (r) {
+                return {
+                  id,
+                  agentKind: r.agentKind === 'cc' ? 'claude-code' : r.agentKind,
+                  workDir: r.workingDir,
+                  model: r.model,
+                };
+              }
+              return { id, agentKind: 'claude-code', workDir: '/repo', model: 'claude-opus-fixture' };
+            },
+          },
+          broadcastSessionCreated: (id: string) => { broadcasted.push(id); },
+          enqueueSendToSessionMessage: enqueue,
+          awaitAgentInputQueueSnapshotPersistence: async () => undefined,
+          worktreeManager: {
+            getForSession: () => null,
+            listAll: () => [],
+            detectCwd: async () => ({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false }),
+            removeWorktreeForSession: vi.fn(async () => undefined),
+          },
+          resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: '/repo' })),
+        },
+      );
+
+    {
+      const cancelProvisioning = vi.fn();
+      const beginProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
+      const h = makeHarness({
+        beginProvisioning,
+        cancelProvisioning,
+        enforceLockIfBlocked: vi.fn(),
+        isBlocked: () => true,
+      });
+      const caller = new AbortController();
+      const res = await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: 'Slow explicit base_ref',
+        useWorktree: true,
+        baseRef: 'origin/main',
+        signal: caller.signal,
+      });
+      expect(res).toMatchObject({
+        ok: true,
+        wakeKind: 'provisioning',
+        worktreeStatus: 'provisioning',
+      });
+      expect(prepareHandoffWorktree).not.toHaveBeenCalled();
+      expect(beginProvisioning).toHaveBeenCalledWith(expect.objectContaining({
+        sourceRef: 'origin/main',
+        callerSignal: caller.signal,
+      }));
+      caller.abort();
+      expect(cancelProvisioning).not.toHaveBeenCalled();
+    }
+
+    {
+      const beginProvisioning = vi.fn(async () => ({
+        state: 'failed' as const,
+        message: 'invalid ref: refs/remotes/origin/missing. The remote has no such branch.',
+      }));
+      const h = makeHarness({
+        beginProvisioning,
+        cancelProvisioning: vi.fn(),
+        enforceLockIfBlocked: vi.fn(),
+        isBlocked: () => false,
+      });
+      const res = await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: 'Bad base_ref',
+        useWorktree: true,
+        baseRef: 'origin/missing',
+      });
+      expect(res).toMatchObject({
+        ok: false,
+        errorCode: 'WORKTREE_UNAVAILABLE',
+      });
+      if (res.ok) throw new Error('expected failure');
+      expect(res.message).toContain('origin/missing');
+      expect(deletedRows).toHaveLength(1);
+    }
+
+    {
+      const beginProvisioning = vi.fn(async () => ({
+        state: 'failed' as const,
+        cancelled: true as const,
+        message: 'Worktree provisioning aborted by caller',
+      }));
+      const h = makeHarness({
+        beginProvisioning,
+        cancelProvisioning: vi.fn(),
+        enforceLockIfBlocked: vi.fn(),
+        isBlocked: () => false,
+      });
+      const caller = new AbortController();
+      const res = await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: 'Cancelled during fast-wait',
+        useWorktree: true,
+        baseRef: 'origin/main',
+        signal: caller.signal,
+      });
+      expect(res).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+      expect(deletedRows).toHaveLength(2);
+      expect(broadcasted).toHaveLength(1);
+      expect(enqueue).toHaveBeenCalledTimes(1);
     }
   });
 

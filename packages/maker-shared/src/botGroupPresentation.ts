@@ -8,6 +8,9 @@ import { isPrHost } from './sessionPrRefs.js';
 import { isOwnBotGroupWork, isRelevantBotGroupFailure } from './teammateStatus.js';
 import {
   BOT_GROUP_ASSISTANT_NAME,
+  botGroupFollowedRootIds,
+  botGroupMessageHeadline,
+  type botGroupThreadMentionReads,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
   readBotGroupAssistantNotice,
@@ -24,6 +27,7 @@ import {
   type BotGroupPlanStepView,
   type BotGroupPlanView,
   type BotGroupReplyMode,
+  type BotGroupRoundView,
   type BotGroupSummary,
   type BotGroupThreadCodeRef,
   type BotGroupThreadRootKind,
@@ -119,8 +123,10 @@ export function chatGroupHumanDisplayName(member: {
   return name.endsWith(suffix) ? name : `${name}${suffix}`;
 }
 
-export function chatGroupOwnedCompanionLabels(member: Pick<BotGroupMemberView, 'actorKind' | 'isOwned' | 'ownerName' | 'name' | 'nickname' | 'displayName'>): string[] {
-  const owner = member.actorKind === 'bot' && member.isOwned === true ? member.ownerName?.trim() : '';
+export function chatGroupOwnedCompanionLabels(
+  member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'isOwned' | 'ownerName' | 'name' | 'nickname' | 'displayName'>,
+): string[] {
+  const owner = member.actorKind === 'bot' && member.assistant !== true ? member.ownerName?.trim() : '';
   if (!owner) return [];
   const name = member.name.trim();
   const raw = member.nickname?.trim() || member.displayName?.trim();
@@ -224,27 +230,36 @@ function chatGroupQualifiedName(name: string, owner: string): string {
   return `${name} (${owner})`;
 }
 
-export function chatGroupMemberName(
-  member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[], selfId?: string,
-  options: { everyNamesake?: boolean } = {},
-): string {
+export function chatGroupQualifiedMemberName(member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[]): string {
   const owner = chatGroupOwnerName(member, members);
-  if (member.kind !== 'bot' || !owner) return member.name;
+  return member.kind === 'bot' && member.assistant !== true && owner ? chatGroupQualifiedName(member.name, owner) : member.name;
+}
+
+export function chatGroupMemberName(
+  member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[], _selfId?: string,
+  options: { assistantEnabled?: boolean; everyNamesake?: boolean } = {},
+): string {
+  if (member.kind !== 'bot' || member.assistant === true) return member.name;
+  const owner = chatGroupOwnerName(member, members);
+  if (!owner) return member.name;
   const labelled = chatGroupQualifiedName(member.name, owner);
-  if (!selfId || member.ownerActorId !== selfId
-    || !members.some(other => other.id === selfId && other.kind === 'human' && other.state === 'joined')) return labelled;
-  const othersHere = members.some(other => other.kind === 'human' && other.state === 'joined' && other.id !== selfId);
-  if (!othersHere && !options.everyNamesake) return member.name;
   const plain = member.name.trim();
+  if (!plain) return member.name;
+  const assistantActive = options.assistantEnabled !== false;
+  const plainLower = plain.toLowerCase();
   const occupied = members.some(other => {
     if (other.id === member.id || other.state !== 'joined') return false;
     const raw = other.name.trim();
-    if (other.assistant === true) return raw === plain || BOT_GROUP_ASSISTANT_NAME === plain;
-    if (other.kind !== 'bot') return raw === plain || chatGroupHumanDisplayName(other) === plain;
-    if (other.ownerActorId !== selfId && raw === plain) return true;
-    if (!plain.startsWith(`${other.name.trimStart()} (`)) return false;
+    const rawLower = raw.toLowerCase();
+    if (other.assistant === true) return assistantActive && (rawLower === plainLower || BOT_GROUP_ASSISTANT_NAME.toLowerCase() === plainLower);
+    if (other.kind !== 'bot') return rawLower === plainLower || chatGroupHumanDisplayName(other).toLowerCase() === plainLower;
+    const sameOwner = member.ownerActorId && other.ownerActorId
+      ? other.ownerActorId === member.ownerActorId
+      : chatGroupOwnerName(other, members) === owner;
+    if (!sameOwner && rawLower === plainLower) return true;
+    if (!plainLower.startsWith(`${rawLower} (`)) return false;
     const otherOwner = chatGroupOwnerName(other, members);
-    return !!otherOwner && chatGroupQualifiedName(other.name, otherOwner).trim() === plain;
+    return !!otherOwner && chatGroupQualifiedName(other.name, otherOwner).trim().toLowerCase() === plainLower;
   });
   return occupied ? labelled : member.name;
 }
@@ -729,7 +744,10 @@ export type BotGroupErrorVariant =
   | 'topicPostForbidden'
   | 'threadShareForbidden'
   | 'topicRootDeleted'
-  | 'messageDeleteForbidden';
+  | 'messageDeleteForbidden'
+  | 'slowmodeLimited'
+  | 'topicLocked'
+  | 'topicLockForbidden';
 
 const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGroupErrorCode, BotGroupErrorVariant>([
   ['INVALID_ATTACHMENT', 'invalidAttachment'],
@@ -761,6 +779,9 @@ const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGro
   ['THREAD_SHARE_FORBIDDEN', 'threadShareForbidden'],
   ['TOPIC_ROOT_DELETED', 'topicRootDeleted'],
   ['MESSAGE_DELETE_FORBIDDEN', 'messageDeleteForbidden'],
+  ['SLOWMODE_LIMITED', 'slowmodeLimited'],
+  ['TOPIC_LOCKED', 'topicLocked'],
+  ['TOPIC_LOCK_FORBIDDEN', 'topicLockForbidden'],
 ]);
 
 export function botGroupErrorVariant(errorCode: BotGroupErrorCode | null | undefined): BotGroupErrorVariant | null {
@@ -1021,6 +1042,75 @@ export function isBotGroupThreadActionable(thread: BotGroupThreadSummary, openRo
   return thread.rootId !== openRootId
     && thread.unread.count > 0
     && (thread.unread.mentioned === true || thread.following === true);
+}
+
+export function botGroupThreadPreview(
+  thread: BotGroupThreadSummary,
+  filter: BotGroupThreadFilter,
+  reads?: ReturnType<typeof botGroupThreadMentionReads>,
+) {
+  let mention = filter === 'mine' && thread.unread.mentioned && thread.unread.count > 0
+    && thread.lastMention?.messageId.trim() ? thread.lastMention : null;
+  if (mention && reads?.read.has(mention.messageId)) {
+    const remaining = reads.unread.get(thread.rootId);
+    if (!remaining && thread.lastReply?.createdAt === mention.createdAt && thread.lastReply.text === mention.text) return null;
+    mention = remaining ?? null;
+  }
+  const message = mention ?? thread.lastReply;
+  if (!message) return null;
+  return {
+    authorName: message.authorName.trim(),
+    text: message.text.replace(/\s+/g, ' ').trim(),
+    focusMessageId: mention?.messageId,
+  };
+}
+
+export function runningBotGroupThreadIds(round: BotGroupRoundView | undefined): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (round?.status === 'running') {
+    for (const speaker of round.speakers) {
+      if (speaker.threadRootId && speaker.executionStatus === 'running' && !speaker.stopping) {
+        ids.add(speaker.threadRootId);
+      }
+    }
+  }
+  return ids;
+}
+
+export function includeRunningThreadRoots(
+  threads: readonly BotGroupThreadSummary[],
+  runningIds: ReadonlySet<string>,
+  messages: readonly BotGroupMessageView[] | undefined,
+  { selfActorId, threadReadSignature, followOverrides }: {
+    selfActorId?: string;
+    threadReadSignature?: string;
+    followOverrides?: ReadonlyMap<string, boolean>;
+  } = {},
+): readonly BotGroupThreadSummary[] {
+  if (!runningIds.size || !messages?.length) return threads;
+  const missing = new Set(runningIds);
+  for (const thread of threads) missing.delete(thread.rootId);
+  if (!missing.size) return threads;
+  const followed = botGroupFollowedRootIds(threadReadSignature);
+  const pending: BotGroupThreadSummary[] = [];
+  for (const root of messages) {
+    if (!missing.has(root.id) || !isBotGroupVisibleTimelineMessage(root)
+      || root.kind !== 'message' || (root.replyCount ?? 0) > 0) continue;
+    const title = botGroupMessageHeadline(root).trim();
+    const file = root.attachments?.[0];
+    pending.push({
+      rootId: root.id, rootAuthorName: root.authorName, rootAuthorBotId: root.authorBotId,
+      rootText: title || file?.name || '',
+      rootKind: !title && file ? (file.category === 'image' ? 'image' : 'file') : undefined,
+      rootCreatedAt: root.createdAt, participated: root.isSelf === true,
+      following: followOverrides?.get(root.id) ?? (followed.has(root.id.toLowerCase()) || undefined),
+      mentionedMe: !!selfActorId && !root.isSelf && !root.mentions.all && root.mentions.botIds.includes(selfActorId),
+      replyCount: 0, unread: { count: 0, mentioned: false }, lastReply: null,
+    });
+    missing.delete(root.id);
+    if (!missing.size) break;
+  }
+  return pending.length ? [...threads, ...pending] : threads;
 }
 
 export function hasActionableGroupThreads(

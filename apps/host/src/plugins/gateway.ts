@@ -12,7 +12,7 @@ import { createMcpAppsRuntime } from '../../../desktop/src/main/mcp-apps/runtime
 import { createPluginAppRegistry } from '../../../desktop/src/main/mcp-integrations/pluginAppRegistryCore.js';
 import { createPluginAppPublisher, pluginAppResult, pluginModelResult } from '../../../desktop/src/main/mcp-apps/pluginCardsCore.js';
 import { createMcpAppsService, type McpAppsServicePorts } from '../../../desktop/src/main/mcp-apps/service.js';
-import { handleMcpAppOperation } from '../../../desktop/src/main/mcp-apps/operations.js';
+import { createNodeMcpAppInvoker } from '../../../desktop/src/main/mcp-apps/operations.js';
 import { createAnswerPluginCall, type AnswerPluginCallPorts } from '../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { extractIpcError } from '../../../desktop/src/shared/ipcError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -292,12 +292,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
         evidence: id => runtime.manager.approvedInstallEvidence(id),
         ...(runtime.verifyPluginApp ? { verify: runtime.verifyPluginApp } : {}) });
     },
-    async invoke(caller: string, sessionId: string, input: unknown) {
-      runtime.assertCurrent();
-      const result = await handleMcpAppOperation(host, caller, sessionId, input, undefined, undefined, undefined,
-        readDeviceLinkModelSelectionOrigin() === 'owner');
-      runtime.assertCurrent(); return result;
-    },
+    invoke: createNodeMcpAppInvoker(host, () => runtime.assertCurrent(), () => readDeviceLinkModelSelectionOrigin() === 'owner'),
     async answerPluginCall(caller: string, sessionId: string, raw: unknown, guard?: AnswerGuard) {
       guard?.();
       runtime.assertCurrent();

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { and, eq, ne } from 'drizzle-orm';
+import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
@@ -35,13 +36,17 @@ function changed(): never {
 
 function capture(ctx: HostAssemblyContext, caller: HostIpcHandlerContext) {
   const runtime = ctx.pluginOperationsRuntime?.() ?? changed();
-  const lease: HostAssemblyContext['admission'] & { assertDeliveryCurrent?(): void } = ctx.admission;
+  const lease: (AdmissionLease & { assertDeliveryCurrent?(): void }) | null = ctx.currentAdmission();
   const admission = captureHostTaskWriteAdmission(ctx.localDbAdmission, caller);
   const checkScope = (writing: boolean) => {
     assertHostTaskOwner(ctx.localDbAdmission, caller.owner);
     caller.assertCallerAuthorized?.();
-    if (!writing && typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
-    else lease.assertCurrent();
+    if (lease) {
+      if (!writing && typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+      else lease.assertCurrent();
+    } else if (ctx.currentAdmission() !== null) {
+      changed();
+    }
     if (ctx.pluginOperationsRuntime?.() !== runtime || !runtime.current() || runtime.ownerId !== caller.owner.dataOwnerId) changed();
   };
   const deliver = () => checkScope(false);

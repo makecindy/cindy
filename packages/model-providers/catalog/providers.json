@@ -2253,8 +2253,39 @@
           }
         },
         {
+          "id": "gpt-6.3-astra",
+          "name": "GPT-6.3 Astra",
+          "defaultEnabled": false,
+          "contextWindow": 1050000,
+          "maxOutputTokens": 128000,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
           "id": "deepseek-v4.1-flash-ultra-fast",
           "name": "DeepSeek V4.1 Flash Ultra Fast",
+          "defaultEnabled": false,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 384000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "deepseek-v4.1-flash-fast",
+          "name": "DeepSeek V4.1 Flash Fast",
           "defaultEnabled": false,
           "contextWindow": 1000000,
           "maxOutputTokens": 384000,

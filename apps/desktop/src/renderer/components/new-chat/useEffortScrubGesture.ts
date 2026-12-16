@@ -272,8 +272,10 @@ export function useEffortScrubGesture({
       };
       gestureRef.current = gesture;
 
+      let previewStops = stops;
       const stopAt = (pos: number): Effort | null => {
         const list = latestRef.current.orderedEfforts;
+        previewStops = list;
         if (list.length === 0) return null;
         const idx = Math.min(list.length - 1, Math.max(0, Math.round(pos)));
         return list[idx] ?? null;
@@ -356,12 +358,15 @@ export function useEffortScrubGesture({
           shownEffort: liveShown,
           canCommitCurrent: allowSame,
         } = latestRef.current;
-        const targetEffort = currentStops[Math.min(currentStops.length - 1, Math.max(0, finalIndex))];
+        const targetEffort = currentStops[finalIndex];
 
         armClickSuppression();
         endGesture();
 
-        if (moved) {
+        const anchorChanged = currentStops[gesture.startIndex] !== stops[gesture.startIndex];
+        if (moved && (anchorChanged || targetEffort !== previewStops[finalIndex])) {
+          latestRef.current.onScrubEnd?.('cancelled');
+        } else if (moved) {
           if (targetEffort && (targetEffort !== liveShown || allowSame)) {
             commitEffort(targetEffort);
           }

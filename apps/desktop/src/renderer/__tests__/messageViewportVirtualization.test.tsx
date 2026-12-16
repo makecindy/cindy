@@ -76,8 +76,22 @@ beforeEach(() => {
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++sequence, callback); return sequence; });
   vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
   vi.stubGlobal('ResizeObserver', class {
-    constructor(callback: () => void) { notifyResize = callback; }
-    observe() {} unobserve() {} disconnect() {}
+    observed = new Set<HTMLElement>();
+    callback: ((entries: Array<{ target: HTMLElement; borderBoxSize: Array<{ blockSize: number }> }>) => void) | null = null;
+    constructor(callback: () => void) {
+      this.callback = callback;
+      notifyResize = () => this.deliver();
+    }
+    observe(target: HTMLElement) { this.observed.add(target); }
+    unobserve(target: HTMLElement) { this.observed.delete(target); }
+    disconnect() { this.observed.clear(); }
+    deliver() {
+      if (!this.callback) return;
+      this.callback(Array.from(this.observed, target => ({
+        target,
+        borderBoxSize: [{ blockSize: Number.parseFloat(target.style.height) || 180 }],
+      })));
+    }
   });
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     if (this.hasAttribute('data-render-item-key')) {
@@ -153,11 +167,12 @@ describe('message viewport content virtualization', () => {
     expect(rowMeasurements).toBeLessThanOrEqual(10);
   });
 
-  it('refreshes an anchor after a synchronous row resize before observer delivery', async () => {
+  it('refreshes an anchor when resize delivery reports a row change before the next frame', async () => {
     await act(async () => root.render(<Fixture restore />));
     await flushFrames();
     const previous = row(39);
     previous.style.height = '540px';
+    notifyResize();
     expect(getViewportTopRow()).toBe(previous);
     await flushFrames();
   });
@@ -182,12 +197,12 @@ describe('message viewport content virtualization', () => {
     expect(rowMeasurements).toBe(0);
     expect(visible.getBoundingClientRect().top).toBe(top);
     rowMeasurements = 0;
-    await act(async () => { visible.style.height = '360px'; });
+    await act(async () => { visible.style.height = '360px'; notifyResize(); });
     await flushFrames();
     expect(rowMeasurements).toBeGreaterThan(0);
     expect(visible.getBoundingClientRect().height).toBe(360);
   });
-  it('still measures a class change batched with fade completion', async () => {
+  it('measures a row when a real size change is batched with fade completion', async () => {
     await act(async () => root.render(<Fixture restore fade />));
     await flushFrames();
     rowMeasurements = 0;
@@ -195,6 +210,8 @@ describe('message viewport content virtualization', () => {
       const word = row(40).querySelector('span')!;
       word.classList.remove('stream-word');
       word.classList.add('text-xl');
+      row(40).style.height = '260px';
+      notifyResize();
     });
     await flushFrames();
     expect(rowMeasurements).toBeGreaterThan(0);
@@ -268,6 +285,7 @@ describe('message viewport content virtualization', () => {
     await act(async () => {
       row(39).style.height = '270px';
       row(40).style.height = '90px';
+      notifyResize();
       expect(scroller().scrollHeight).toBe(total);
       syncViewport();
     });
@@ -717,16 +735,31 @@ describe('message viewport content virtualization', () => {
     await act(async () => {
       span.style.setProperty('--wf-delay', '12ms');
       span.style.setProperty('--wf-duration', '180ms');
+      notifyResize();
       await new Promise<void>(resolve => queueMicrotask(resolve));
     });
     await flushFrames();
     expect(rowMeasurements).toBe(0);
 
     await act(async () => {
-      span.style.display = 'inline-block';
+      row(79).style.height = '220px';
+      notifyResize();
       await new Promise<void>(resolve => queueMicrotask(resolve));
     });
     await flushFrames();
     expect(rowMeasurements).toBeGreaterThan(0);
+  });
+
+  it('captures refreshed heights when virtualization reinstates after a full-mount period', async () => {
+    await act(async () => root.render(<Fixture disabled />));
+    await flushFrames();
+    expect(row(40).hasAttribute('data-message-placeholder')).toBe(false);
+    row(40).style.height = '360px';
+
+    await act(async () => root.render(<Fixture />));
+    await flushFrames();
+    expect(row(40).hasAttribute('data-message-placeholder')).toBe(true);
+    expect(row(40).style.height).toBe('360px');
+    expect(row(60).hasAttribute('data-message-placeholder')).toBe(true);
   });
 });

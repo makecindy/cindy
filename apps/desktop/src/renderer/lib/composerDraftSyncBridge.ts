@@ -80,7 +80,7 @@ export type DraftSyncTarget =
   | { kind: 'remote'; deviceId: string; sessionKey: string };
 
 export interface DraftSyncAdapter {
-  beginLocalImageAdd?: (localKey: string, id: string, url: string, knownIds: Iterable<string>) => { url?: string; confirm: () => void } | undefined;
+  beginLocalImageAdd?: (localKey: string, id: string, url: string | null, knownIds: Iterable<string>) => { url?: string; confirm: () => void } | undefined;
   observeLocalImage?: (localKey: string, incoming: AttachedFile) => (() => void) | undefined;
   getActiveOwnerId: () => string | null;
   getOwnerPrefix: () => string;
@@ -191,6 +191,10 @@ function toDraftAttachmentCategory(category: FileCategory): ComposerDraftAttachm
   return 'file';
 }
 
+export function sameStagedImage(left: AttachedFile, right: AttachedFile): boolean {
+  return left.category === 'image' && right.category === 'image' && !left.remoteTargetDeviceId && !right.remoteTargetDeviceId
+    && Boolean(left.path) && left.path === right.path && left.ext === right.ext && left.mimeType === right.mimeType && left.size === right.size;
+}
 function toAttachedFile(
   att: ComposerDraftAttachment,
   remoteDeviceId?: string,
@@ -1789,8 +1793,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (cancelledOnStart.size === 0) cancelledAddIdsByKey.delete(key);
       }
       const baseRevision = lastRevisionByKey.get(revKey);
-      const spill = target.kind === 'local' && file.category === 'image' && upload.input.mediaUrl
-        ? adapter.beginLocalImageAdd?.(localKey, file.id, upload.input.mediaUrl, prevMap.keys()) : undefined;
+      const inlinePath = !file.url && !file.remoteTargetDeviceId && file.base64 && upload.input.stagedPath;
+      const spill = target.kind === 'local' && file.category === 'image' && (upload.input.mediaUrl || inlinePath)
+        ? adapter.beginLocalImageAdd?.(localKey, file.id, upload.input.mediaUrl ?? null, prevMap.keys()) : undefined;
       const flight = invokeMutate(target, {
         op: 'addAttachment',
         sessionKey: target.sessionKey,
@@ -1820,7 +1825,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             const confirmed = res.draft
               ? res.draft.sessionKey === target.sessionKey && res.draft.revision === res.revision && res.draft.attachments.find(item => item.id === file.id)
               : res.attachment;
-            if (spill?.url && confirmed && confirmed.id === file.id && confirmed.mediaUrl === file.url && file.url === spill.url) spill.confirm();
+            if (spill && confirmed && confirmed.id === file.id) {
+              const matches = spill.url
+                ? confirmed.mediaUrl === file.url && file.url === spill.url
+                : !current.url && !confirmed.mediaUrl && sameStagedImage(file, current) && sameStagedImage(current, toAttachedFile(confirmed));
+              if (matches) spill.confirm();
+            }
           }
           const map = syncedAttachmentIdsByKey.get(key) ?? new Map<string, string>();
           map.set(file.id, upload.signature);

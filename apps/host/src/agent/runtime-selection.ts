@@ -157,7 +157,7 @@ import { admitPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-i
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { getPluginEngineHandoffWindow, getPluginEngineResumeSupport } from '../../../desktop/src/main/maker-host/pluginEngineModelCache.js';
-import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
+import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import type { GhostModelRoute } from '../../../desktop/src/shared/ghost.js';
 import type { ModelGroupSessionBindingView } from '../../../desktop/src/shared/modelGroups.js';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -227,6 +227,7 @@ export interface HostRuntimeSelectionDeps {
     isHeldForDesktop(): boolean;
     profileRouteStartupSignal(): AbortSignal;
     retryTurnSettlement(sessionId: string): void;
+    accountSelectionReplay: AgentInputCoordinator['accountSelectionReplay'];
     wakeSession: AgentInputCoordinator['wakeSession'];
     refreshQueuedRoute: AgentInputCoordinator['refreshQueuedRoute'];
     cancelUsageLimitWait(sessionId: string): void;
@@ -253,7 +254,7 @@ export interface HostRuntimeSelectionDeps {
 export const HOST_RUNTIME_SELECTION_QUEUE_MEMBERS = [
   'contextRecoveryRollover', 'sessionDbAgentKind', 'isTurnRunning', 'wakeSession', 'refreshQueuedRoute',
   'cancelUsageLimitWait', 'discardWorkingDirectoryRecovery', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
-  'profileRouteStartupSignal',
+  'profileRouteStartupSignal', 'accountSelectionReplay',
 ] as const satisfies readonly (keyof HostRuntimeSelectionDeps['inputQueue'])[];
 type UnlistedQueueMembers = Exclude<keyof HostRuntimeSelectionDeps['inputQueue'], typeof HOST_RUNTIME_SELECTION_QUEUE_MEMBERS[number]>;
 const everyQueueMemberListed: [UnlistedQueueMembers] extends [never] ? true : never = true;
@@ -448,6 +449,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: undefined,
+    assertStoredLocalModelAvailable: undefined,
     assertAgentDeviceRouteUsable: undefined,
     describeAgentDevice: undefined,
     cancelPendingRemoteStart: undefined,
@@ -834,6 +836,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       await applyPendingAgentSwitchIfIdle(selectionDeps, sessionId, {
         signal: options?.signal, nextInputChars: options?.nextInputChars, expectedRevision, bootstrapAfterSwitch,
         scheduled: options?.scheduled,
+        accountReplay: deps.inputQueue.accountSelectionReplay(sessionId, options?.clientId),
         ...(options?.cleanSafetyRebuild ? { cleanSafetyRebuild: options.cleanSafetyRebuild } : {}),
       });
     } catch (error) {
@@ -1110,7 +1113,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
           isSelfDeviceId: () => false,
           settlePendingRuntimeControlIfIdle: undefined,
-          applyModelGroup: async ({ targetSessionId, modelGroup, expectedGeneration, beforeMutation, effort: requestedEffort, fastMode: requestedFastMode, writeConcrete }) => {
+          applyModelGroup: async ({ targetSessionId, modelGroup, expectedGeneration, beforeMutation, builtinSourceOnly, effort: requestedEffort, fastMode: requestedFastMode, writeConcrete }) => {
             const bridge = getModelGroupStartBridge();
             if (!bridge) {
               return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable on this Host.' };
@@ -1135,15 +1138,24 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 message: `Model group "${modelGroup}" has no available route right now.`,
               };
             }
-            if (resolved.route.agentKind === 'acp') {
+            const resolvedIsAcp = resolved.route.agentKind === 'acp';
+            if (resolvedIsAcp && builtinSourceOnly) {
               return {
                 ok: false,
                 errorCode: 'UNSUPPORTED_CAPABILITY',
-                message: 'Plugin engine candidates in a model group cannot be applied via set_session_runtime.',
+                message: 'Plugin engine candidates in a model group cannot be applied to built-in-only runtime controls.',
               };
             }
-            const resolvedHarness: AgentKind = resolved.route.agentKind === 'cc' ? 'claude-code' : resolved.route.agentKind;
-            const currentProfiles = await readSessionRuntimeProfiles(targetSessionId);
+            if (resolvedIsAcp && requestedFastMode !== undefined && requestedFastMode !== false) {
+              return {
+                ok: false,
+                errorCode: 'INVALID_ARGS',
+                message: 'Fast is unavailable for plugin engines.',
+              };
+            }
+            const resolvedHarness: EngineKind = resolved.route.agentKind === 'cc' ? 'claude-code' : resolved.route.agentKind;
+            const currentProfiles = await readSessionRuntimeProfiles(targetSessionId)
+              ?? (readAcpProfile ? await readAcpProfile(targetSessionId) : null);
             await beforeMutation?.();
             const result = await writeConcrete({
               targetSessionId,
@@ -1160,14 +1172,18 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 providerId: resolved.route.providerId,
                 ...(requestedEffort === null
                   ? { effort: null }
-                  : resolved.route.effort
-                    ? { effort: resolved.route.effort as Effort }
-                    : {}),
-                ...(requestedFastMode !== undefined
-                  ? { fastMode: requestedFastMode }
-                  : resolved.route.fastMode !== undefined
-                    ? { fastMode: resolved.route.fastMode }
-                    : {}),
+                  : resolvedIsAcp
+                    ? (isPluginEngineEffort(resolved.route.effort) ? { effort: resolved.route.effort as Effort } : {})
+                    : resolved.route.effort
+                      ? { effort: resolved.route.effort as Effort }
+                      : {}),
+                ...(!resolvedIsAcp
+                  ? (requestedFastMode !== undefined
+                      ? { fastMode: requestedFastMode }
+                      : resolved.route.fastMode !== undefined
+                        ? { fastMode: resolved.route.fastMode }
+                        : {})
+                  : {}),
               },
             });
             if (!result.ok) return result;
@@ -1263,7 +1279,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     readSessionRuntimeFallbackSettings: () => fallbackSettings.read(),
     setSessionRuntimeForControl(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
       return writeTaskRuntime(input, captureRouteOwner(), check,
-        id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid)));
+        id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid), pendingSwitches.get(id)));
     },
     commitSessionPermissionModeForControl: (sessionId: string, mode: string, beforeMutation?: () => Promise<void>) =>
       commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
@@ -1297,7 +1313,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!result.ok) throw new Error(result.errorCode);
     },
     setOrcaWorkerRuntime(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
-      return writeTaskRuntime(input, captureRouteOwner(), check);
+      return writeTaskRuntime({ ...input, builtinSourceOnly: true }, captureRouteOwner(), check);
     },
     pendingSwitches,
     agentSwitchDeps,

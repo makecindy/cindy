@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import { type InstalledGhost } from '../../../../shared/ghost';
+import { __resetGhostRecentUsageStoreForTest } from '@/cindy-brain/useGhostRecentUsage';
 import { PluginUiProvider } from '@/cindy-brain/PluginUiContributions';
 import { pluginUiInterestKey, type PluginUiInterest } from '../../../../shared/pluginUi';
 import type { ComposerSuggestionEntry } from '@/lib/composerSuggestion';
@@ -65,6 +66,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   processing: null as 'submitting' | 'refining' | null,
   ghosts: [] as InstalledGhost[],
   showPluginChoices: false,
+  atEntries: [] as ComposerSuggestionEntry[],
   providerCall: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ updates: [] })),
   subscriptionAccounts: undefined as undefined | { sessionAccount: ReturnType<typeof vi.fn>; onChanged: () => () => void },
 }));
@@ -154,9 +156,12 @@ vi.mock('../PermissionSelector', () => ({
 }));
 vi.mock('../NewGoalDialog', () => ({ NewGoalDialog: () => null }));
 vi.mock('../FolderPickerPopover', () => ({ FolderPickerPopover: () => null, addRecentFolder: vi.fn() }));
-vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: ({ entries, onSelect }: { entries: ComposerSuggestionEntry[]; onSelect(entry: ComposerSuggestionEntry): void }) => h.showPluginChoices
-  ? <>{entries.filter(entry => entry.kind === 'action' && entry.action.id.startsWith('plugin-completion:')).map(entry =>
-    <button key={entry.kind === 'action' ? entry.action.id : ''} onClick={() => onSelect(entry)}>Reference</button>)}</> : null }));
+vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: ({ entries, onSelect }: { entries: ComposerSuggestionEntry[]; onSelect(entry: ComposerSuggestionEntry): void }) => {
+  h.atEntries = entries;
+  return h.showPluginChoices
+    ? <>{entries.filter(entry => entry.kind === 'action' && entry.action.id.startsWith('plugin-completion:')).map(entry =>
+      <button key={entry.kind === 'action' ? entry.action.id : ''} onClick={() => onSelect(entry)}>Reference</button>)}</> : null;
+} }));
 vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ additionalCommands, onSelect }: { additionalCommands?: UnifiedCommand[]; onSelect(command: UnifiedCommand): void }) => h.showPluginChoices
   ? <>{additionalCommands?.map(command => <button key={command.name} onClick={() => onSelect(command)}>Reference</button>)}</> : null }));
 vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHintLayer: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
@@ -211,7 +216,7 @@ const attachments: ComponentProps<typeof ChatInput>['attachmentState'] = {
   removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: (files) => [...files],
 };
 beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
-afterEach(() => { cleanup(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); __resetGhostRecentUsageStoreForTest(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.atEntries = []; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
   sessionId: 'loading-test', initialWorkingDir: '/workspace', runtimeAgentKind: 'codex' as const,
@@ -1402,6 +1407,40 @@ it('shows the chosen host model while an existing task is waiting to switch to a
     });
     const button = screen.getByRole('button', { name: 'Next message: Grok · Grok 4.7' });
     expect(button.textContent).toContain('Grok 4.7');
+  } finally {
+    cleanup();
+    h.renderRealModelSelector = false;
+    makerChatStore.clearAgentSwitchIntent(sessionId);
+  }
+});
+
+it('restores the current and next local models from separate records when the composer mounts', async () => {
+  const sessionId = 'local-manual-choice-after-reload';
+  const sourceA = { ...sshNativeCodexProvider([sshModel('gpt-5.4', { name: 'GPT-5.4' })]), id: 'source-a', name: 'Simulated A' };
+  const sourceB = { ...sshNativeCodexProvider([sshModel('gpt-5.5', { name: 'GPT-5.5' })]), id: 'source-b', name: 'Simulated B' };
+  const current = { agentKind: 'codex' as const, model: 'gpt-5.4', providerId: sourceA.id, effort: null, fastMode: false };
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof api.maker.getSessionAgentSwitchIntent>>>();
+  const getSessionAgentSwitchIntent = vi.fn(() => pending.promise);
+  const maker = new Proxy(api.maker, { get: (target, key) => key === 'getSessionAgentSwitchIntent'
+    ? getSessionAgentSwitchIntent : Reflect.get(target, key) });
+  window.electronAPI = new Proxy(api, { get: (target, key) => key === 'maker' ? maker : Reflect.get(target, key) });
+  h.localProviders = [sourceA, sourceB];
+  h.renderRealModelSelector = true;
+  h.t = (key, options) => {
+    if (key === 'newChat.modelSelector.trigger.currentAndNext') return `Current: ${options?.current} · Next message: ${options?.next}`;
+    if (key === 'newChat.modelSelector.trigger.aria' || key === 'newChat.modelSelector.trigger.ariaWithEffort') {
+      return `Choose model. Current: ${options?.model}`;
+    }
+    return key;
+  };
+  try {
+    render(<ChatInput {...props} sessionId={sessionId} deviceLinkDeviceId={null} hideRuntimeControls={false}
+      initialModel={current.model} initialProviderId={current.providerId} runtimeEffective={current} onSend={vi.fn()} />);
+    await screen.findByText(/GPT-5.4/i);
+    expect(getSessionAgentSwitchIntent).toHaveBeenCalledExactlyOnceWith(sessionId);
+    await act(async () => pending.resolve({ targetAgentKind: 'codex', providerId: sourceB.id, model: 'gpt-5.5' }));
+    const trigger = await screen.findByRole('button', { name: /Current: .*GPT-5.4.*Simulated A.*Next message: .*GPT-5.5.*Simulated B/i });
+    expect(trigger.textContent).toContain('GPT-5.5');
   } finally {
     cleanup();
     h.renderRealModelSelector = false;
@@ -3385,3 +3424,79 @@ it.each(['equal', 'clear', 'cancel', 'other-session', 'unrelated', 'fresh'])(
     expect(makerChatStore.getAgentSwitchIntent(sessionId)?.model ?? null).toBe(expected);
   },
 );
+
+it('filters unusable plugins from composer list and sorts by last used then latest updated or added', async () => {
+  let recentListener: ((payload: { ids: string[] }) => void) | undefined;
+  const makeGhost = (id: string, name: string, extra?: Partial<InstalledGhost['manifest']>, enabled = true): InstalledGhost => ({
+    enabled,
+    dir: `/ghosts/${id}`,
+    approval: { state: 'approved', revision: 'rev-1' },
+    manifest: {
+      schemaVersion: 3,
+      id,
+      name,
+      kind: 'chip',
+      version: '1.0.0',
+      entry: 'main.js',
+      ...extra,
+    },
+  });
+  h.ghosts = [
+    makeGhost('alpha', 'Alpha', { command: 'alpha' }),
+    makeGhost('antigravity', 'Antigravity'),
+    makeGhost('beta', 'Beta', { command: 'beta' }),
+    makeGhost('capcut', 'CapCut', { skill: { items: [{ name: 'capcut', description: 'Edit', dir: 'skills/capcut' }] } }),
+    makeGhost('disabled-cmd', 'Disabled', { command: 'disabled' }, false),
+    makeGhost('workdir-off', 'WorkdirOff', { command: 'workdir-off' }),
+    makeGhost('gamma', 'Gamma', { command: 'gamma' }),
+    makeGhost('delta', 'Delta', { command: 'delta' }),
+  ];
+  const ghostsOverride = new Proxy(api.ghosts, {
+    get(target, key) {
+      if (key === 'workdirPrefs') return () => Promise.resolve({ workdirKey: '/workspace', disabled: ['workdir-off'] });
+      if (key === 'recentUsageSync') return () => ({ ids: ['gamma'] });
+      if (key === 'onRecentUsageChanged') {
+        return (cb: (payload: { ids: string[] }) => void) => {
+          recentListener = cb;
+          return () => { recentListener = undefined; };
+        };
+      }
+      if (key === 'recommendationsSync') {
+        return () => ({
+          ownerId: 'owner-a',
+          recentIds: ['gamma'],
+          newlyInstalledId: null,
+          sources: [
+            { ghostId: 'beta', name: 'Beta', enabled: true, updatedAt: 1000 },
+            { ghostId: 'delta', name: 'Delta', enabled: true, updatedAt: 5000 },
+          ],
+        });
+      }
+      return Reflect.get(target, key);
+    },
+  });
+  window.electronAPI = new Proxy(api, {
+    get(target, key) {
+      if (key === 'ghosts') return ghostsOverride;
+      return Reflect.get(target, key);
+    },
+  });
+  const pluginIds = () =>
+    h.atEntries
+      .filter((entry): entry is Extract<ComposerSuggestionEntry, { kind: 'resource' }> =>
+        entry.kind === 'resource' && entry.item.type === 'plugin-command')
+      .map((entry) => entry.item.pluginId);
+
+  render(<ChatInput {...props} sessionId="plugin-order-filter" deviceLinkDeviceId={null} onSend={vi.fn()} />);
+  await act(async () => {
+    h.editor!.commands.setContent('<p>@</p>');
+    h.editor!.commands.setTextSelection(2);
+  });
+  await waitFor(() => expect(pluginIds()).toEqual(['gamma', 'delta', 'beta', 'alpha']));
+  expect(h.atEntries.some((entry) => entry.kind === 'resource' && entry.disabled)).toBe(false);
+
+  await act(async () => {
+    recentListener?.({ ids: ['alpha', 'gamma'] });
+  });
+  expect(pluginIds()).toEqual(['alpha', 'gamma', 'delta', 'beta']);
+});

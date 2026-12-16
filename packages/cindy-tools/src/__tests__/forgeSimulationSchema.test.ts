@@ -21,6 +21,35 @@ const scenarioWith = (usage: unknown) => ({
 });
 
 describe('forgeSimulationSchema did-turn-end usage.requests', () => {
+  it('separates child receipts from included turn rows and rejects raw identifiers', () => {
+    const row = { agentRole: 'subagent', subagentId: 'child', usageId: 'row', includedInTurnTotal: false, inputTokens: 5 };
+    const parse = (request: unknown) => parseForgeSimulationScenario({
+      kind: 'event', name: 'did-subagent-usage', data: { agent: 'codex', requests: [request] },
+    });
+    expect(parse(row)).toBeTruthy();
+    expect(parse({ ...row, threadId: 'private' })).toBeNull();
+    expect(parse({ ...row, includedInTurnTotal: true })).toBeNull();
+    expect(turnEndOf({ requests: [{ ...row, includedInTurnTotal: true }] })).toBeTruthy();
+  });
+
+  it('accepts the same request identity on payload and usage only, with optional coverage and turn time', () => {
+    const identity = { requestId: 'request-1', requestStartedAt: 101 };
+    const scenario = scenarioWith({ segmentsComplete: false, requests: [{ ...identity, inputTokens: 12 }] });
+    const result = { ...scenario, data: { ...scenario.data, turnStartedAt: 100 } };
+    expect(parseForgeSimulationScenario(result)).toEqual(result);
+    const route = { agentKind: 'codex', model: 'm', providerId: 'p' };
+    const control = { kind: 'control-point', name: 'will-model-request', reply: { action: 'allow' } };
+    const data = { phase: 'payload', route, request: {}, ...identity };
+    expect(parseForgeSimulationScenario({ ...control, data })).toEqual({ ...control, data });
+    expect(parseForgeSimulationScenario({ ...control, data: { phase: 'select', route, ...identity } })).toBeNull();
+    expect(parseForgeSimulationScenario({ ...control, data: { ...data, responseId: 'hidden' } })).toBeNull();
+    expect(parseForgeSimulationScenario({ ...control, data: { ...data, requestStartedAt: -1 } })).toBeNull();
+    expect(parseForgeSimulationScenario({ ...result, data: { ...result.data, turnStartedAt: 0.1 } })).toBeNull();
+    expect(turnEndOf({ requests: [{ ...identity, id: 'internal' }] })).toBeNull();
+    expect(turnEndOf({ requests: [{ ...identity, requestId: '' }] })).toBeNull();
+    expect(turnEndOf({ segmentsComplete: 'false' })).toBeNull();
+  });
+
   it('accepts whitelisted flat rows and rejects engine-internal fields', () => {
     const rows = turnEndOf({
       inputTokens: 100,

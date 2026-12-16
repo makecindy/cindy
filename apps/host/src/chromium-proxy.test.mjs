@@ -12,6 +12,7 @@ import ts from 'typescript';
 import { startMemoryLog } from '../../desktop/src/main/process-monitor/memory-log.ts';
 import { createHostServer } from './server.mjs';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
+import { resolveHelpRequest } from './cli-help.ts';
 
 import {
   ANSWER_WAIT_MS, FIRST_BACKOFF_MS, START_TIMEOUT_MS, STOP_TIMEOUT_MS, WARMUP_WAIT_MS, createChromiumProxyHelper, helperEnv, helperUrl,
@@ -289,7 +290,7 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
 
   const source = fs.readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
-  const preparation = source.slice(source.indexOf('const command ='), source.indexOf("if (command === '--help'"));
+  const preparation = source.slice(source.indexOf('const command ='), source.indexOf('if (helpRequest) {'));
   const listener = source.slice(source.indexOf("server.on('error'"), source.indexOf('let shuttingDown ='));
   const ports = {
     server, PORT: 0, profileDir, instanceId: 'fixture', account: {}, runtime: {}, shuttingDown: false,
@@ -307,10 +308,11 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
     resolveHostAppDataDir: () => profileDir,
     discoverHostOwner: () => ({}), readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
     resolveHostStartupOwner, createDesktopScanner: () => async () => [],
+    localModeCutover: null, localAdmission: null, hasLocalModeTransition: () => false, readsLocalStartup: () => false,
     configureUserDataDir() {}, configureAppDataDir() {},
     reconcileHostSkillProjectionOwner: async () => undefined,
     warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },
-    startHostSystemProxySettings, resolveAccountUser,
+    startHostSystemProxySettings, resolveAccountUser, resolveHelpRequest,
     disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {},
   };
   const body = ts.transpileModule(`return async () => {

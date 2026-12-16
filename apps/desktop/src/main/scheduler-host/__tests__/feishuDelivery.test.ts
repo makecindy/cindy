@@ -33,6 +33,8 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 const db = { client: { drizzle: { select: (columns: Record<string, unknown>) => {
   const rows = 'dir' in columns ? [{ status: 'active', dir: '/test', target: 'task', personal: personalBinding, revision: 1, updatedAt: 1 }]
+    : 'nativeCreatedAt' in columns ? [{ source: 'feishu', nativeAppId: 'app', nativeLane: 'g/oc_group/omt_topic',
+      nativeCreatedAt: 100, attachedAt: null, companionRoute: null }]
     : 'target' in columns ? [{ target: 'task' }] : 'name' in columns && groupName ? [{ name: groupName }] : 'status' in columns ? [{ status: 'active' }] : [];
   const query = { from: () => 'id' in columns ? Promise.resolve(planIds.map(id => ({ id }))) : query,
     leftJoin: () => query, where: () => query, orderBy: () => query, limit: () => Promise.resolve(rows) };
@@ -220,7 +222,8 @@ it.each([
   ['CARD_SEND_UNKNOWN', '送达状态未知'], ['INVALID_ARGS', '参数'], ['BINDING_MISMATCH', '绑定已变更'],
   ['BOUND_SCOPE_UNAVAILABLE', '对话已不可用'], ['NOT_CHAT_MEMBER', '查询群成员'], ['RATE_LIMITED', '太频繁'],
   ['IDEMPOTENCY_CONFLICT', '内容发生变化'], ['CARD_UNAVAILABLE', '送达状态未知'],
-  ['FEISHU_300301', '300301'], ['CARD_PERMISSION_MISSING_ORG_APP', '企业自建机器人'],
+  ['CARD_GROUP_PERMISSION_MISSING_ORG_APP', '99991672'], ['CARD_GROUP_PERMISSION_MISSING_STORE_APP', '99991672'],
+  ['FEISHU_99991672', '99991672'], ['FEISHU_300301', '300301'], ['CARD_PERMISSION_MISSING_ORG_APP', '企业自建机器人'],
 ])('keeps a card failure visible even when the final text arrives: %s', async (code, reason) => {
   const owner = ownerTurn(true);
   try { await captureFeishuPlanOwner(host)!(schedule); } finally { owner(); }
@@ -462,7 +465,10 @@ it('sends a desktop-bound plan to the personal topic and refuses to widen the ta
     if (args.path === '/open-apis/cardkit/v1/cards') return { data: { card_id: 'entity' } };
     return { data: { message_id: 'sent' } };
   });
-  const resolveGroupTopicReplyAnchor = vi.fn<FeishuIM['resolveGroupTopicReplyAnchor']>().mockResolvedValue('om_anchor');
+  const resolveGroupTopicReplyAnchor = vi.fn<FeishuIM['resolveGroupTopicReplyAnchor']>(
+    async (_lane, _assertCurrent, readBindingCreatedAt) =>
+      (await readBindingCreatedAt?.()) === 100 ? 'om_anchor' : undefined,
+  );
   personal = true;
   registerScheduledOfficial(() => undefined);
   detach = attachPersonalCards({
@@ -485,7 +491,7 @@ it('sends a desktop-bound plan to the personal topic and refuses to widen the ta
       .resolves.toMatchObject({ status: 'accepted' });
     expect(submit.mock.calls.map(([sessionId]) => sessionId)).toEqual(['task']);
   } finally { current.release(); unbind(); }
-  expect(resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith('g/oc_group/omt_topic', expect.any(Function));
+  expect(resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith('g/oc_group/omt_topic', expect.any(Function), expect.any(Function));
   const posts = native.mock.calls.map(([call]) => call).filter(call => call.path.endsWith('/reply'));
   expect(posts.map(call => call.data)).toMatchObject([
     { msg_type: 'interactive', reply_in_thread: true },
@@ -493,12 +499,13 @@ it('sends a desktop-bound plan to the personal topic and refuses to widen the ta
   expect(posts.every(call => call.path === '/open-apis/im/v1/messages/om_anchor/reply')).toBe(true);
   runId = 'another';
   native.mockClear();
-  resolveGroupTopicReplyAnchor.mockResolvedValue(undefined);
+  resolveGroupTopicReplyAnchor.mockClear().mockResolvedValue(undefined);
   const missing = await begin();
   try {
     await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
     expect(await missing.finish('fallback')).toContain('原飞书对话已不可用');
     expect(readRunDeliveries()(runId)).toEqual({ card: 'BOUND_SCOPE_UNAVAILABLE' });
   } finally { missing.release(); }
+  expect(resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith('g/oc_group/omt_topic', expect.any(Function), expect.any(Function));
   expect(native).toHaveBeenCalledExactlyOnceWith({ method: 'GET', path: '/open-apis/im/v1/chats/oc_group/members/is_in_chat' });
 });

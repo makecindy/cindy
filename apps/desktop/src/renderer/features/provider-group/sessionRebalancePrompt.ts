@@ -11,7 +11,7 @@ import {
 } from './sessionRebalanceCache';
 export { applySessionRebalancePreferencePatch } from './sessionRebalanceCache';
 
-import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import { PROVIDER_GROUP_REMOTE_CHANNEL, isSharedTaskPeer } from '@cindy/device-link';
 
 import { formatQuotaResetCountdown } from '@/components/status/usageCardModel';
 
@@ -49,7 +49,7 @@ function withTimeout<T>(promise: Promise<T>, fallback: T): Promise<T> {
 async function command(hostDeviceId: string | undefined, request: RebalanceRequest): Promise<unknown> {
   if (hostDeviceId) {
     const deviceLink = window.electronAPI?.deviceLink;
-    if (typeof deviceLink?.invoke !== 'function') return null;
+    if (typeof deviceLink?.invoke !== 'function' || isSharedTaskPeer(hostDeviceId)) return null;
     return deviceLink.invoke(hostDeviceId, PROVIDER_GROUP_REMOTE_CHANNEL, [request]);
   }
   const api = window.electronAPI?.providerGroup;

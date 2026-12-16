@@ -13,13 +13,16 @@ import { readLocalWorktreeReferences } from './worktreeReferences.js';
 import {
   createWorkerDatabase,
   createWorkerOptimizeController,
+  createWorkerWalCheckpointController,
   type DatabaseConstructor,
   type DbWorkerRuntimeOptions,
   type WorkerOptimizeController,
+  type WorkerWalCheckpointController,
 } from './runtime.js';
 
 interface DbWorkerStartupOptions extends DbWorkerRuntimeOptions {
   betterSqliteModulePath?: string;
+  corruptionFlag?: Int32Array;
 }
 
 const workerPort = parentPort;
@@ -32,6 +35,7 @@ const DatabaseCtor = loadDatabaseConstructor(startupOptions.betterSqliteModulePa
 
 let db: Database.Database | null = null;
 let optimizeController: WorkerOptimizeController | null = null;
+let walCheckpointController: WorkerWalCheckpointController | null = null;
 let corruptionError: unknown = null;
 let initError: { code: string; message: string; stack?: string } | null = null;
 
@@ -43,6 +47,9 @@ activeWorkerPort.on('message', async (req: RpcRequest) => {
   const startedAt = performance.timeOrigin + performance.now();
   const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
   try {
+    if (startupOptions.corruptionFlag && Atomics.load(startupOptions.corruptionFlag, 0)) {
+      corruptionError ??= new Error('database corruption reported by another connection');
+    }
     startDbRequest(req.startState);
     const state = req.memberAdmission;
     const result = state ? requireReadyDb().transaction(() => {
@@ -53,11 +60,15 @@ activeWorkerPort.on('message', async (req: RpcRequest) => {
       admitWorkerTransaction(state, () => activeWorkerPort.postMessage({ memberAdmission: req.id, committing: true }));
       return result;
     }).immediate() : await dispatchRequest(req);
+    if (state || isMutatingWorkerOp(req.op)) {
+      walCheckpointController?.notifyWrite();
+    }
     activeWorkerPort.postMessage({ id: req.id, ok: true, result, timing: timing() } satisfies RpcResponse);
   } catch (err) {
     if (isSqliteCorruption(err)) {
       corruptionError = err;
       optimizeController?.stop();
+      walCheckpointController?.stop();
     }
     activeWorkerPort.postMessage({
       id: req.id,
@@ -80,6 +91,8 @@ function loadDatabaseConstructor(modulePath: string | undefined): DatabaseConstr
 function setDatabase(opts: DbWorkerStartupOptions): void {
   optimizeController?.stop();
   optimizeController = null;
+  walCheckpointController?.stop();
+  walCheckpointController = null;
   try {
     db = createWorkerDatabase(DatabaseCtor, opts, {
       postLog: (payload) => postEvent('log', payload),
@@ -87,20 +100,34 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
     });
     initError = null;
     if (typeof opts.dbPath === 'string' && opts.dbPath && opts.dbPath !== ':memory:') {
+      const isCorrupt = () => corruptionError !== null ||
+        Boolean(startupOptions.corruptionFlag && Atomics.load(startupOptions.corruptionFlag, 0));
+      const onBackgroundCorruption = (err: unknown) => {
+        if (corruptionError) return;
+        corruptionError = err;
+        optimizeController?.stop();
+        walCheckpointController?.stop();
+        postEvent('corruption', serializeWorkerError(err));
+      };
       optimizeController = createWorkerOptimizeController(
         db,
         { postLog: (payload) => postEvent('log', payload) },
         {
           initialDelayMs: opts.optimizeInitialDelayMs,
-          isCorrupt: () => corruptionError !== null,
-          onCorruption: (err) => {
-            if (corruptionError) return;
-            corruptionError = err;
-            postEvent('corruption', serializeWorkerError(err));
-          },
+          isCorrupt,
+          onCorruption: onBackgroundCorruption,
         },
       );
       optimizeController.start();
+      walCheckpointController = createWorkerWalCheckpointController(
+        db,
+        { postLog: (payload) => postEvent('log', payload) },
+        {
+          idleDelayMs: opts.walCheckpointIdleDelayMs,
+          isCorrupt,
+          onCorruption: onBackgroundCorruption,
+        },
+      );
     }
   } catch (err) {
     initError = serializeWorkerError(err);
@@ -138,6 +165,8 @@ async function dispatchRequest(req: RpcRequest): Promise<unknown> {
   if (req.op === 'closeDb') {
     const controller = optimizeController;
     optimizeController = null;
+    walCheckpointController?.stop();
+    walCheckpointController = null;
     const hadCorruptionBeforeClose = corruptionError !== null;
     if (hadCorruptionBeforeClose) {
       controller?.stop();
@@ -157,6 +186,10 @@ async function dispatchRequest(req: RpcRequest): Promise<unknown> {
     return result;
   }
   return dispatch(req.op, req.args, readyDb);
+}
+
+function isMutatingWorkerOp(op: string): boolean {
+  return op === 'run' || op === 'exec' || op === 'tx';
 }
 
 function requireReadyDb(): Database.Database {

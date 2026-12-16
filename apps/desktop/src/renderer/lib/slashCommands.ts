@@ -1,4 +1,5 @@
 import type { UnifiedCommand, AgentKind } from '@cindy/maker-core';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -483,10 +484,11 @@ export async function loadAllCommands(
     runtimeStatus?: PiPackageCommandRuntimeStatus;
   };
 
+  const sharedTaskGuest = isSharedTaskPeer(deviceId);
   const desktopP: Promise<CmdRes> = api.listDesktopCommands(
     deviceId ? { deviceId } : undefined,
   ).catch(() => ({ success: false }));
-  const builtinP: Promise<CmdRes> = opts?.skipAgentCommands ? Promise.resolve({ success: true, commands: [] }) : (
+  const builtinP: Promise<CmdRes> = opts?.skipAgentCommands || sharedTaskGuest ? Promise.resolve({ success: true, commands: [] }) : (
     deviceId
       ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:list-agent-commands', [
           agentKind,
@@ -510,7 +512,7 @@ export async function loadAllCommands(
           ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),
         })
   ).catch(() => ({ success: false }));
-  const shouldLoadSkills = !opts?.skipAgentSkills;
+  const shouldLoadSkills = !opts?.skipAgentSkills && !sharedTaskGuest;
   const skillParams = {
     ...(workingDir ? { workingDir } : {}),
     ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),

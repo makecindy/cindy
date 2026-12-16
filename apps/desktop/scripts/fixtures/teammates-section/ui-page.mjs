@@ -23,7 +23,7 @@ export default {
     'src/renderer/features/bots/companionCloudStore': { partial: 'const snapshot={enabled:false,actors:[],demotedBotIds:[]}; export const useCompanionCloud=()=>snapshot;' },
     'src/renderer/features/bots/botGroupStore': { partial: `export const useBotGroupList=()=>({groups:${data}.groups||[],loaded:true});` },
     'src/renderer/features/device-link/useDeviceLinkDeviceList': { partial: 'export const useDeviceLinkDeviceList=()=>[]; export const useDeviceLinkDeviceListRequestState=()=>({status:"ready",error:null});' },
-    'src/renderer/state/agentIslandActivity': { partial: `export const useAgentIslandActivityMap=()=>new Map(${data}.activities||[]);` },
+    'src/renderer/state/agentIslandActivity': { partial: `export const useAgentIslandActivityMap=()=>new Map(${data}.activities||[]); const picked=new Map(); export const useAgentIslandActivitiesFor=(ids)=>{const all=new Map(${data}.activities||[]); const next=new Map(ids.filter((id)=>all.has(id)).map((id)=>[id,all.get(id)])); const key=ids.join('|'); const prev=picked.get(key); if(prev&&prev.size===next.size&&[...next].every(([id,activity])=>prev.get(id)===activity)) return prev; picked.set(key,next); return next;};` },
     'src/renderer/features/bots/BotCreateMenu': 'export const BotCreateMenu=()=>null;',
     'src/renderer/features/bots/BotDeleteDialog': 'export const BotDeleteDialog=()=>null;',
   },
@@ -94,7 +94,7 @@ export default {
       },
     },
     'completed-group-unread': {
-      about: 'Group bot replies stay ordinary unread without turning green or blue; list shows neutral counts and icons show neutral dots',
+      about: 'Group bot replies stay ordinary unread without turning green or blue; list shows neutral counts and icons aggregate into header badge without gray dots',
       data: { profiles: [], remoteBots: [], route: '/bots', groups: ['伙伴回复未读', '普通未读'].map((name, index) => ({
         id: `completed-${index}`, name, replyMode: 'all', speakingMode: 'auto',
         members: ['dash', 'lizi'].map(preset => ({ botId: preset, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active' })),
@@ -115,7 +115,7 @@ export default {
       }] },
     },
     'message-kinds': {
-      about: '1-on-1 bot green, ordinary group neutral gray, @me group blue even while running, own awaiting cyan highest priority',
+      about: '1-on-1 bot green, ordinary group neutral list count & header aggregate without avatar dot, @me group blue even while running or awaiting',
       data: {
         profiles: [{ ...profiles[0], name: 'Cindy', avatar: 'cindy://avatar/preset/cindy', lastMessageAt: Date.now(), lastMessageRole: 'assistant', lastMessagePreview: '报告已整理好，等你查看' }],
         unread: { 'mate-1': 1 }, remoteBots: [], route: '/bots/groups/attention-1',
@@ -128,6 +128,46 @@ export default {
           ...(index === 3 ? { teammateActivity: { phase: 'needs-interaction' } } : {}),
           serverUnread: { count: index === 0 ? 12 : 2, mentioned: index !== 0 },
         })),
+      },
+    },
+    'group-notification-modes': {
+      about: 'Group notification modes: all shows neutral count & header aggregate, mentions hides plain count and surfaces @me blue, none stays muted even on @me',
+      data: {
+        profiles: [], remoteBots: [], route: '/bots',
+        groups: [
+          {
+            id: 'mode-all', name: '关注群普通未读', replyMode: 'all', speakingMode: 'auto', notificationMode: 'all',
+            members: ['dash', 'lizi'].map(preset => ({ botId: preset, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active' })),
+            speakingBotIds: [], organizerBotId: 'dash', projectDir: null,
+            lastMessage: { authorKind: 'user', isSelf: false, authorName: 'Alex', preview: '今天的同步纪要发群里了', createdAt: Date.now() - 60000 },
+            planningBotId: null, openPlan: null, createdAt: 1, updatedAt: Date.now() - 60000,
+            serverUnread: { count: 8, mentioned: false },
+          },
+          {
+            id: 'mode-mentions-hit', name: '仅@我群被提及', replyMode: 'all', speakingMode: 'auto', notificationMode: 'mentions',
+            members: ['cindy', 'dash'].map(preset => ({ botId: preset, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active' })),
+            speakingBotIds: [], organizerBotId: 'cindy', projectDir: null,
+            lastMessage: { authorKind: 'user', isSelf: false, authorName: 'Alex', preview: '@你 看一下这个改动', createdAt: Date.now() - 120000 },
+            planningBotId: null, openPlan: null, createdAt: 1, updatedAt: Date.now() - 120000,
+            serverUnread: { count: 2, mentioned: true },
+          },
+          {
+            id: 'mode-mentions-plain', name: '仅@我群无提及', replyMode: 'all', speakingMode: 'auto', notificationMode: 'mentions',
+            members: ['cindy', 'lizi'].map(preset => ({ botId: preset, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active' })),
+            speakingBotIds: [], organizerBotId: 'cindy', projectDir: null,
+            lastMessage: { authorKind: 'user', isSelf: false, authorName: 'Alex', preview: '大家中午吃什么', createdAt: Date.now() - 180000 },
+            planningBotId: null, openPlan: null, createdAt: 1, updatedAt: Date.now() - 180000,
+            serverUnread: { count: 19, mentioned: false },
+          },
+          {
+            id: 'mode-none', name: '静音公告群', replyMode: 'all', speakingMode: 'auto', notificationMode: 'none',
+            members: ['dash', 'lizi'].map(preset => ({ botId: preset, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active' })),
+            speakingBotIds: [], organizerBotId: 'dash', projectDir: null,
+            lastMessage: { authorKind: 'user', isSelf: false, authorName: 'Alex', preview: '@你 周末系统维护通知', createdAt: Date.now() - 240000 },
+            planningBotId: null, openPlan: null, createdAt: 1, updatedAt: Date.now() - 240000,
+            serverUnread: { count: 5, mentioned: true },
+          },
+        ],
       },
     },
     ...Object.fromEntries(['other-computer-running', 'other-computer-running-mirror', 'local-working-remote-selected'].map(name => {
@@ -223,8 +263,8 @@ export default {
     }])),
     ...Object.fromEntries([true, false].map(withMentions => [withMentions ? 'collapsed-mention' : 'collapsed-plain', {
       about: withMentions
-        ? 'Collapsed strip: running stays orange, group mentions blue, ordinary group unread blue'
-        : 'Collapsed strip: ordinary group unread stays blue and selection uses an outline',
+        ? 'Collapsed strip: group mentions stay blue while ordinary watched group unread aggregates in the section header without gray dots'
+        : 'Collapsed strip: ordinary watched group unread aggregates in the section header without avatar dots and selection uses an outline',
       data: { profiles: profiles.slice(0, 2).map((bot, index) => ({ ...bot, avatar: `cindy://avatar/preset/${['dash', 'lizi'][index]}` })),
         remoteBots: [], route: '/bots/groups/group-0', groups: ['周末出游', '设计评审', '读书会'].map((name, index) => ({
         id: `group-${index}`, name, replyMode: 'all', speakingMode: 'auto',
@@ -592,8 +632,9 @@ export default {
       assert.equal(await plain.locator('[data-teammate-status]').count(), 0);
       await ui.capture('expanded-completed-and-ordinary');
       await showIcons();
-      assert.equal(await page.getByRole('button', { name: /^伙伴回复未读 ·/ }).locator('[data-teammate-status="unread"] > span').evaluate(node => node.style.backgroundColor), 'var(--text-secondary)');
-      assert.equal(await page.getByRole('button', { name: /^普通未读 ·/ }).locator('[data-teammate-status="unread"] > span').evaluate(node => node.style.backgroundColor), 'var(--text-secondary)');
+      assert.equal(await page.getByRole('button', { name: /^伙伴回复未读 ·/ }).locator('[data-teammate-status]').count(), 0);
+      assert.equal(await page.getByRole('button', { name: /^普通未读 ·/ }).locator('[data-teammate-status]').count(), 0);
+      assert.equal(await page.locator('[data-teammate-header-unread]').innerText(), '15');
       await ui.capture('collapsed-completed-and-ordinary');
       return;
     }
@@ -618,17 +659,40 @@ export default {
       const runningMention = page.locator('[data-bot-group-id="attention-2"] [data-teammate-unread-count] > span');
       assert.equal(await runningMention.innerText(), '2');
       assert.equal(await runningMention.evaluate(node => getComputedStyle(node).backgroundColor), await runningMention.evaluate(resolveColor, 'var(--bot-unread-bg)'));
-      assert.equal(await page.locator('[data-bot-group-id="attention-3"] [data-teammate-status="awaiting"]').count(), 1);
+      assert.equal(await page.locator('[data-bot-group-id="attention-3"] [data-teammate-status="awaiting"]').count(), 0);
+      const awaitingMention = page.locator('[data-bot-group-id="attention-3"] [data-teammate-unread-count] > span');
+      assert.equal(await awaitingMention.innerText(), '2');
+      assert.equal(await awaitingMention.evaluate(node => getComputedStyle(node).backgroundColor), await awaitingMention.evaluate(resolveColor, 'var(--bot-unread-bg)'));
       await ui.capture('expanded-message-kinds');
       await showIcons();
       const ordinary = page.getByRole('button', { name: /^普通群消息 ·/ });
-      assert.equal(await ordinary.locator('[data-teammate-status] > span').evaluate(node => node.style.backgroundColor), 'var(--text-secondary)');
+      assert.equal(await ordinary.locator('[data-teammate-status]').count(), 0);
       const mentionedIcon = page.getByRole('button', { name: /^有人提到我 ·/ });
       assert.equal(await mentionedIcon.locator('[data-teammate-status] > span').evaluate(node => node.style.backgroundColor), 'var(--bot-unread-bg)');
       const awaitingIcon = page.getByRole('button', { name: /^群里等待确认 ·/ });
-      assert.equal(await awaitingIcon.locator('[data-teammate-status="awaiting"] > span').evaluate(node => node.style.backgroundColor), 'var(--card-status-awaiting)');
+      assert.equal(await awaitingIcon.locator('[data-teammate-status="awaiting"]').count(), 0);
+      assert.equal(await awaitingIcon.locator('[data-teammate-status] > span').evaluate(node => node.style.backgroundColor), 'var(--bot-unread-bg)');
+      assert.equal(await page.locator('[data-teammate-header-unread]').innerText(), '12');
       assert.equal(await page.locator('[data-teammate-mention]:visible').count(), 3);
       await ui.capture('collapsed-message-kinds');
+      return;
+    }
+    if (ui.case === 'group-notification-modes') {
+      assert.equal(await page.locator('[data-bot-group-id="mode-all"] [data-teammate-unread-count]').innerText(), '8');
+      assert.equal(await page.locator('[data-bot-group-id="mode-mentions-hit"] [data-teammate-unread-count]').innerText(), '2');
+      assert.equal(await page.locator('[data-bot-group-id="mode-mentions-plain"] [data-teammate-muted="mentions"]').count(), 1);
+      assert.equal(await page.locator('[data-bot-group-id="mode-mentions-plain"] [data-teammate-unread-count]').count(), 0);
+      assert.equal(await page.locator('[data-bot-group-id="mode-none"] [data-teammate-muted="none"]').count(), 1);
+      assert.equal(await page.locator('[data-bot-group-id="mode-none"] [data-teammate-unread-count]').count(), 0);
+      await ui.capture('expanded-group-notification-modes');
+      await showIcons();
+      assert.equal(await page.locator('[data-teammate-header-unread]').innerText(), '8');
+      assert.equal(await page.locator('[data-teammate-status]:visible').count(), 1);
+      assert.equal(await page.locator('[data-teammate-mention]:visible').count(), 1);
+      assert.equal(await page.getByRole('button', { name: /^仅@我群被提及 ·/ }).locator('[data-teammate-status] > span').evaluate(node => node.style.backgroundColor), 'var(--bot-unread-bg)');
+      assert.equal(await page.getByRole('button', { name: '静音公告群' }).locator('[data-teammate-status]').count(), 0);
+      assert.equal(await page.getByRole('button', { name: '仅@我群无提及' }).locator('[data-teammate-status]').count(), 0);
+      await ui.capture('collapsed-group-notification-modes');
       return;
     }
     if (['other-computer-running', 'other-computer-running-mirror', 'local-working-remote-selected'].includes(ui.case)) {

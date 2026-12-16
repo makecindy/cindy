@@ -73,6 +73,27 @@ function dependencies(): PluginPublisherOrchestratorDeps {
   return mocks.create.mock.calls[0][0] as PluginPublisherOrchestratorDeps;
 }
 
+it('settles a phone-only publish through the bridge owned by the publisher runtime', async () => {
+  const publisher = await host();
+  const tap = await import('../../device-link/broadcast-tap.js');
+  tap.setBroadcastTapListener(channel => channel === 'maker:interaction-request');
+  try {
+    publisher.startPluginPublish('/tmp/helper.cindy', null, undefined, undefined, { sessionId: 'task', isCurrent: () => true });
+    const confirm = mocks.start.mock.calls[0][1]?.confirm;
+    assert(confirm);
+    const pending = confirm({
+      orgSlug: 'acme', orgName: 'Acme', ghostId: 'demo', name: 'Demo', version: '1', sizeBytes: 1,
+    }, new AbortController().signal);
+    const bridge = publisher.getPluginPublisherConfirmBridge();
+    const [request] = bridge.mobileSnapshots('task', mocks.owner());
+    expect(bridge.resolveMobile(request.requestId, { sessionId: 'task', kind: request.kind, confirmed: true }, mocks.owner())).toBe(true);
+    await expect(pending).resolves.toMatchObject({ confirmed: true });
+    expect(bridge.mobileSnapshots('task', mocks.owner())).toEqual([]);
+  } finally {
+    tap.setBroadcastTapListener(null);
+  }
+});
+
 describe('publisher old-token organization compatibility', () => {
   it('uses the validated S1 market namespace for the exact Auth organization when refresh keeps the claim absent', async () => {
     mocks.catalog.mockResolvedValue({

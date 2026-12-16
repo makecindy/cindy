@@ -534,8 +534,18 @@ struct LockKeyGate {
   static let touchIDSubtype: Int16 = 16
   static let debounce = 0.8
   static let ackTimeout = 2.0
+  static let idleCheckInterval = 2.0
+  static let pendingCheckInterval = 0.25
   private var lastPress = -Double.infinity
   private var pendingSince: Double?
+
+  var hasPending: Bool {
+    pendingSince != nil
+  }
+
+  var pollInterval: Double {
+    pendingSince != nil ? Self.pendingCheckInterval : Self.idleCheckInterval
+  }
 
   static func isTouchIDTap(rawType: UInt32, subtype: Int16) -> Bool {
     rawType == PrivacyExtraEvent.systemDefined && subtype == touchIDSubtype
@@ -565,9 +575,21 @@ struct LockKeyGate {
   }
 }
 
+struct LockKeyHealthSchedule {
+  static let interval = 1.5
+  private var lastCheck = -Double.infinity
+
+  mutating func due(now: Double) -> Bool {
+    guard now - lastCheck >= Self.interval else { return false }
+    lastCheck = now
+    return true
+  }
+}
+
 final class LockKeys {
   var tap: CFMachPort?
   var gate = LockKeyGate()
+  var onPendingChange: (() -> Void)?
   private(set) var ended = false
   private let onFinish: (Bool, Int32) -> Void
   init(onFinish: @escaping (Bool, Int32) -> Void) {
@@ -1775,6 +1797,23 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--lock-keys"] {
     terminations.append(source)
   }
   var heartbeat = ProcessInfo.processInfo.systemUptime
+  var healthSchedule = LockKeyHealthSchedule()
+  let timer = DispatchSource.makeTimerSource(queue: .main)
+  var timerInterval = LockKeyGate.idleCheckInterval
+  let scheduleTimer: (Double) -> Void = { interval in
+    timerInterval = interval
+    timer.schedule(
+      deadline: .now() + interval,
+      repeating: interval,
+      leeway: .milliseconds(interval < 1 ? 50 : 250)
+    )
+  }
+  let syncTimerInterval = {
+    let next = keys.gate.pollInterval
+    if next != timerInterval {
+      scheduleTimer(next)
+    }
+  }
   let mask = CGEventMask(1) << CGEventMask(PrivacyExtraEvent.systemDefined)
   guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
     options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, info in
@@ -1792,12 +1831,16 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--lock-keys"] {
       guard isPhysicalPrivacyEvent(type, event), let nsEvent = NSEvent(cgEvent: event),
         LockKeyGate.isTouchIDTap(rawType: type.rawValue, subtype: nsEvent.subtype.rawValue),
         !sessionScreenLocked() else { return Unmanaged.passUnretained(event) }
-      if keys.gate.press(now: ProcessInfo.processInfo.systemUptime) { print("touch-id"); fflush(stdout) }
+      if keys.gate.press(now: ProcessInfo.processInfo.systemUptime) {
+        print("touch-id"); fflush(stdout)
+        keys.onPendingChange?()
+      }
       return nil
     }, userInfo: Unmanaged.passUnretained(keys).toOpaque()), let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
       print("error"); fflush(stdout); exit(2)
     }
   keys.tap = tap
+  keys.onPendingChange = syncTimerInterval
   CFRunLoopAddSource(CFRunLoopGetMain(), runSource, .commonModes)
   CGEvent.tapEnable(tap: tap, enable: true)
   print("ready"); fflush(stdout)
@@ -1811,23 +1854,27 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--lock-keys"] {
         heartbeat = ProcessInfo.processInfo.systemUptime
         switch command {
         case "ping": break
-        case "ack": keys.gate.acknowledge()
+        case "ack":
+          keys.gate.acknowledge()
+          syncTimerInterval()
         default: keys.finish(code: 2)
         }
       }
     }
     DispatchQueue.main.async { keys.finish(code: 0) }
   }
-  let timer = DispatchSource.makeTimerSource(queue: .main)
-  timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+  scheduleTimer(LockKeyGate.idleCheckInterval)
   timer.setEventHandler {
     let now = ProcessInfo.processInfo.systemUptime
     if keys.gate.overdue(now: now) {
       keys.finish(code: 0, fallback: true)
       return
     }
-    if now - heartbeat > 10 || inputCaller.code() == nil || !AXIsProcessTrusted() {
-      keys.finish(code: 2)
+    syncTimerInterval()
+    if healthSchedule.due(now: now) {
+      if now - heartbeat > 10 || inputCaller.code() == nil || !AXIsProcessTrusted() {
+        keys.finish(code: 2)
+      }
     }
   }
   timer.resume()

@@ -129,6 +129,7 @@ function creationReceipt(
     ok?: boolean;
     workerId?: string;
     workerSessionId?: string;
+    label?: string;
     dispatched?: boolean;
     dispatchOutcome?: CollabDispatchOutcome;
     softLimitExceeded?: boolean;
@@ -138,7 +139,8 @@ function creationReceipt(
       || typeof receipt.workerSessionId !== 'string' || !receipt.workerSessionId) {
     return failedCreation(new Error('Missing Orca member creation receipt'), leadSessionId, 'local-write');
   }
-  const normalizedLabel = normalizeOrcaWorkerLabel(label);
+  const reportedLabel = typeof receipt.label === 'string' ? normalizeOrcaWorkerLabel(receipt.label) : undefined;
+  const normalizedLabel = reportedLabel?.ok ? reportedLabel : normalizeOrcaWorkerLabel(label);
   return {
     status: 'created',
     leadSessionId,
@@ -172,6 +174,7 @@ function workerProjectAndModelFields(form: CreateWorkerForm) {
     ...(form.botId ? { botId: form.botId } : {}),
     model: form.model,
     ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
+    ...(form.modelGroup && form.routeTaskEffort !== undefined ? { routeTaskEffort: form.routeTaskEffort } : {}),
     fast: form.fast,
     providerId: form.providerId ?? undefined,
     workerPermissionMode: form.workerPermissionMode,

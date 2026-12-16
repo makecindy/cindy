@@ -7,6 +7,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { createHostMaintenanceImportStage5, createMaintenanceScope, createMaintenanceScan, createMaintenanceResultReader,
   createWorkspaceProgressReader, createWorkspaceStatusReader } from './maintenance-import-stage5.ts';
+import { readDbSlimmingScan } from '../../../desktop/src/main/localDb/dbSlimmingScan.ts';
 import { readDbSlimmingRequest, readDbSlimmingResult, writeDbSlimmingResult } from '../../../desktop/src/main/localDb/maintenanceStore.ts';
 import { beginDbSlimmingStartupProgress } from '../../../desktop/src/main/localDb/dbSlimmingStartupState.ts';
 import { beginWorkspaceMigrationStartupProgress } from '../../../desktop/src/main/workspace-migration/startupState.ts';
@@ -34,10 +35,12 @@ async function fixture(t, change = () => {}) {
   await mkdir(folder, { recursive: true });
   await mkdir(target);
   await writeFile(path.join(folder, 'draft'), 'keep');
+  const client = { withMaintenanceRead: operation => operation() };
   const ports = {
     database: {
       captureOwner: () => owner, isOwnerCurrent: o => o === owner, getDbClientOwnerId: () => owner.ownerId,
-      getDbClient: () => ({ queryOne: async (sql, args) => db.prepare(sql).get(...args) }),
+      getDbClient: () => client,
+      scanDatabase: async input => readDbSlimmingScan(input),
       getCurrentDbPath: () => dbPath, getUserDataDir: () => root, canSchedule: () => true,
       confirmWithoutBackup: async () => true, relaunch: id => effects.restarts.push(id),
     },

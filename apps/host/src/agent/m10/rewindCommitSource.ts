@@ -10,6 +10,7 @@ import {
 import { requireString, throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import { bindSessionHistoryRestore } from '../../assembly/session-history-restore.js';
+import type { RestoreWorkspace } from '../wave4/restoreWorkspace.js';
 import { physicalHistoryDirectory } from '../history-write-isolation.js';
 
 export interface RewindSources {
@@ -21,7 +22,7 @@ export interface RewindSources {
   assertWritable(session: Session): void;
   drain(session: Session): Promise<void>;
   publish(session: Session, ids: string[], beforeDelivery: () => void): Promise<void>;
-  restoreWorkspace?(session: Session, targetClientId: string, beforeWrite: () => void): Promise<void>;
+  restoreWorkspace?: RestoreWorkspace | ((session: Session, targetClientId: string, beforeWrite: () => void) => Promise<void>);
 }
 
 type Anchor = { id: string; sdk: string | null; createdAt: number; agentMeta: string | null; clear: number | null };
@@ -90,7 +91,7 @@ export function bindRewindCommitSource(ports: RewindSources) {
   return async function commit(args: readonly unknown[], ctx: HostIpcHandlerContext) {
     const id = requireString(args[0], 'sessionId');
     const clientId = requireString(args[1], 'clientId');
-    const options = args[2] as { allowFileRestore?: boolean; requireLatestUser?: boolean } | undefined;
+    const options = args[2] as { allowFileRestore?: boolean; requireLatestUser?: boolean; workspaceRevision?: unknown } | undefined;
     if (options?.allowFileRestore !== undefined && typeof options.allowFileRestore !== 'boolean')
       throwIpcError('INVALID_PARAMS', 'allowFileRestore must be a boolean');
     const files = options?.allowFileRestore !== false;
@@ -105,7 +106,8 @@ export function bindRewindCommitSource(ports: RewindSources) {
     const original = maker.getSession(id);
     if (!original?.supportsGuardedRewind || original.id !== id) return unsupported();
     const restore = files && original.agentKind !== 'claude-code';
-    if (restore && !ports.restoreWorkspace) return unsupported();
+    const workspace = ports.restoreWorkspace;
+    if (restore && !workspace) return unsupported();
     const hold = ports.holdGeneration();
     const assertRecipient = () => {
       ctx.signal.throwIfAborted();
@@ -142,17 +144,17 @@ export function bindRewindCommitSource(ports: RewindSources) {
       try { assertRecipient(); return true; } catch { return false; }
     });
     let prepared: NativePlan | undefined;
-    const result = await history.rewind({
+    const request: Parameters<typeof history.rewind<Session>>[0] = {
       args: { sessionId: id, targetClientId: clientId, targetMessageId: anchor.id, targetCreatedAt: anchor.createdAt,
         expectedClearedAt: anchor.clear, requireLatestUser: options?.requireLatestUser === true, now: Date.now() },
       allowFileRestore: restore,
       authority: { original, current: () => maker.getSession(id), assertRecipient, assertWriter,
         clearBoundary: () => withDb(db => readAnchor(db, original, clientId).clear) },
       effects: {
-        restoreWorkspace: restore ? async check => {
+        restoreWorkspace: restore && typeof workspace === 'function' ? async check => {
           prepared = plan();
           let checked = false;
-          await ports.restoreWorkspace!(original, clientId, () => {
+          await workspace.call(ports, original, clientId, () => {
             if (!isDeepStrictEqual(plan(), prepared)) changed();
             check();
             assertWriter();
@@ -188,7 +190,16 @@ export function bindRewindCommitSource(ports: RewindSources) {
         },
         publish: (ids, check) => ports.publish(original, ids, check),
       },
-    }, () => ports.drain(original));
+    };
+    const drain = () => ports.drain(original);
+    if (workspace && typeof workspace !== 'function') {
+      return workspace.rewind(request, drain, lease, snapshot, () => {
+        const current = plan();
+        if (prepared && !isDeepStrictEqual(prepared, current)) changed();
+        prepared = current;
+      }, options?.workspaceRevision);
+    }
+    const result = await history.rewind(request, drain);
     assertRecipient();
     return result;
   };
