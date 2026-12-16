@@ -201,6 +201,7 @@ export function useOrcaWorkerCreationDialog({
       || !isDataOwnerGenerationCurrent(currentEntry.owner)) return false;
     const single = canvas === undefined;
     const started = orcaTeamEnableRuns.start({
+      translate: t,
       leadSessionId,
       leadDeviceId: deviceId ?? undefined,
       expectedTeamId: appendTeam.id,

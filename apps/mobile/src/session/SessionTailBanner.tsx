@@ -1,3 +1,5 @@
+import type { MobilePluginEngine } from './pluginEngines';
+import { useBoundByokLoginMessage } from './boundByokLogin';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import { AgentErrorDetails } from './AgentErrorDetails';
@@ -13,6 +15,7 @@ import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { spacing } from '@/theme/tokens';
 
 export interface SessionTailBannerProps {
+  boundByokLoginEngine?: MobilePluginEngine | null;
   state: NonNullable<SessionTailBannerState>;
   busy?: boolean;
   providerId?: string | null;
@@ -28,6 +31,7 @@ export interface SessionTailBannerProps {
 }
 
 export function SessionTailBanner({
+  boundByokLoginEngine,
   state,
   busy,
   providerId,
@@ -42,6 +46,12 @@ export function SessionTailBanner({
   modelSwitchedSinceRefusal,
 }: SessionTailBannerProps) {
   const { t } = useTranslation();
+  const pluginLoginMessage = useBoundByokLoginMessage(
+    boundByokLoginEngine,
+    state.kind === 'error-tail' ? state.reason : undefined,
+    state.kind === 'error-tail' ? state.rawError : undefined,
+    state.kind === 'error-tail' ? state.providerId ?? providerId : providerId,
+  );
   const isInterrupted =
     state.kind === 'interrupted' || state.continueKind === 'interrupted';
   const namedError = state.kind === 'error-tail' && state.rawError && providerName
@@ -125,7 +135,7 @@ export function SessionTailBanner({
     <ErrorNotice
       style={styles.box}
       testID="session.tailBanner"
-      message={text}
+      message={pluginLoginMessage ?? text}
       messageTestID="session.tailBanner.text"
       description={
         onRecoverHistory
@@ -138,7 +148,7 @@ export function SessionTailBanner({
       dismissDisabled={busy}
       dismissBusy={busy}
     >
-      {state.kind === 'error-tail' && state.rawError && !isInterrupted ? (
+      {!pluginLoginMessage && state.kind === 'error-tail' && state.rawError && !isInterrupted ? (
         <AgentErrorDetails
           message={state.rawError}
           actions={actions}

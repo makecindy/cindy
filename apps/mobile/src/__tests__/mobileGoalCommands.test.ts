@@ -19,7 +19,8 @@ import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeRecon
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
 import {
-  applyHostModelGroupResult, applyHostModelGroupRoute, buildHostModelGroupRouteNote, hostModelGroupUnavailableText, resolveHostModelGroup,
+  applyHostModelGroupResult, applyHostModelGroupRoute, bindHostModelGroupSession, buildHostModelGroupRouteNote, hostModelGroupUnavailableText,
+  resolveHostModelGroup,
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 import { replaceCreatedSessionRoute } from '@/session/sessionDrawerNavigation';
@@ -57,7 +58,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
   const noop = vi.fn();
   const draft = { agentKind: 'pi', model: 'test-model', providerId: 'test-provider', workspaceKind: 'dialogue', workingDir: '', firstMessage: text, agentDeviceId: 'agent-device' };
   const bindings = {
-    deviceDisplayName, knownMobileDeviceName,
+    boundByokNeedsReselection: false, deviceDisplayName, knownMobileDeviceName,
     parseGoalCommand, parseMobileDesktopCommand,
     firstMessageRef: { current: text }, slashCommands: [], pendingGoalSkillRef: { current: null as string | null },
     creatingRef: { current: false }, mainCheckoutBusyRef: { current: false }, voiceIsBusy: false, attachmentsRef: { current: [] as unknown[] }, pendingUploads: [] as unknown[],
@@ -92,7 +93,8 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     hostModelGroupsPayload: null,
     implicitMobileSourceRouteSelection,
     basePillModelSummary: 'test-model',
-    resolveHostModelGroup, applyHostModelGroupRoute, applyHostModelGroupResult, buildHostModelGroupRouteNote, hostModelGroupUnavailableText,
+    resolveHostModelGroup, applyHostModelGroupRoute, applyHostModelGroupResult, bindHostModelGroupSession, buildHostModelGroupRouteNote,
+    hostModelGroupUnavailableText,
     remoteAgentCatalogs: [], i18nInstance: { language: 'en' },
     confirmAgentUnauthenticated: vi.fn(async () => ({ unauthenticated: false, fresh: null })),
   };
@@ -128,7 +130,7 @@ function existingHarness(args = 'target') {
     composerDocumentsEqual: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
     applyComposerDocument: vi.fn(), normalizeComposerDocument, humanizeRemoteError,
     voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'existing-task',
-    composerDraftHydrated: true, voiceState: 'idle', slashCommandsRef: { current: [] }, queueEditingRef: { current: null }, messageEditingRef: { current: null }, messageEditSubmittingRef: { current: false },
+    boundByokNeedsReselection: false, composerDraftHydrated: true, voiceState: 'idle', slashCommandsRef: { current: [] }, queueEditingRef: { current: null }, messageEditingRef: { current: null }, messageEditSubmittingRef: { current: false },
     composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
     canUseComposer: true, canConfigureSessionModel: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
     sendInFlightRef: { current: false }, sending: false, setSending: vi.fn((_sending: boolean) => {}), currentSession: session,
@@ -214,7 +216,9 @@ describe('new task /goal page callback', () => {
     await h.run();
     expect(h.bindings.confirmAgentUnauthenticated).not.toHaveBeenCalled();
     expect(h.bindings.maker.createSession).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'codex', model: 'gpt-6', providerId: 'openai-work' }));
-    expect((h.bindings.maker as unknown as { bindModelGroupSession: () => void }).bindModelGroupSession).toHaveBeenCalledOnce();
+    const bind = (h.bindings.maker as unknown as { bindModelGroupSession: ReturnType<typeof vi.fn> }).bindModelGroupSession;
+    expect(bind).toHaveBeenCalledOnce();
+    expect(bind.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(h.bindings.maker.createSession).mock.invocationCallOrder[0]);
   });
   it('keeps a cold-start Goal draft retryable after a route lookup loses the link', async () => {
     const resolveModelGroup = vi.fn()

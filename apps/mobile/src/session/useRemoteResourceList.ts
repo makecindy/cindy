@@ -106,7 +106,10 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const subscriptionReader = useRef(getSubscriptionIdentity); subscriptionReader.current = getSubscriptionIdentity;
   const subscriptionStamp = () => {
     if (!targets.length) return 'empty';
-    const stamps = targets.map(host => subscriptionReader.current?.(host.deviceId, ['sessions']) ?? null);
+    const stamps = targets.map(host => {
+      if (getPresenceAvailability(host.deviceId) === false) return 'offline';
+      return subscriptionReader.current?.(host.deviceId, ['sessions']) ?? null;
+    });
     return stamps.some(stamp => stamp === null) ? null : JSON.stringify(stamps);
   };
   const validatedSubscription = useRef<string | null>(null);
@@ -126,9 +129,10 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     if (entry.hostKey !== hostReadKey(host)) return false;
     if (entry.changes !== changes.current) return false;
     if (now - entry.at >= REMOTE_DISPLAY_REUSE_MS) return false;
+    if (getPresenceAvailability(host.deviceId) === false) return true;
     const currentSub = subscriptionReader.current?.(host.deviceId, ['sessions']) ?? null;
     return entry.subscription !== null && entry.subscription === currentSub;
-  }, [hostReadKey]);
+  }, [getPresenceAvailability, hostReadKey]);
   useEffect(() => {
     generation.current += 1;
     deviceErrorsRef.current = {};

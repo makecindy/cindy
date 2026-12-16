@@ -48,6 +48,7 @@ interface PendingBindingClaim {
 export type GhostToolProgress = Pick<GhostPipeToolProgress, 'progress' | 'total' | 'message'> & { progress: number };
 
 interface PendingCall {
+  agentCall: boolean;
   onProgress?: (progress: GhostToolProgress) => void;
   progressHighWater?: number;
   usage?: GhostCallUsageObserver | null;
@@ -121,6 +122,14 @@ export class GhostPipeDispatcher {
     return false;
   }
 
+  hasPendingAgentCallsFor(ghostId: string): boolean {
+    for (const entry of this.pending.values()) {
+      if (entry.ghostId === ghostId && entry.agentCall && !entry.sourceSignal?.aborted &&
+          !entry.lifetime.signal.aborted && isGhostOwnerScopeUsable(this.deps.ownerScope, entry.ownerScopeSnapshot)) return true;
+    }
+    return false;
+  }
+
   pendingCallSessionIdFor(ghostId: string, callId: string): string | null {
     const entry = this.pending.get(callId);
     if (
@@ -178,6 +187,7 @@ export class GhostPipeDispatcher {
 
   private async dispatchCall(request: {
     ghostId: string;
+    agentCall?: boolean;
     namespace?: string | null;
     tool: string;
     args: Record<string, unknown>;
@@ -249,6 +259,7 @@ export class GhostPipeDispatcher {
       const startedAt = Date.now();
       const baseTimeoutMs = this.baseTimeoutMs(request.timeoutMs);
       const entry: PendingCall = {
+        agentCall: request.agentCall === true,
         sessionId: request.sessionId,
         ghostId: storagePart,
         tool,

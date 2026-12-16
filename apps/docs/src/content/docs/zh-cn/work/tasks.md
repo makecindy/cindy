@@ -14,6 +14,9 @@ sources:
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/src/session/WorktreeBranchSheet.ios.tsx"
+  - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
+  - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
@@ -33,15 +36,18 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-12
-verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
+  - "packages/maker-core/src/agents/claude-code/translator.ts"
+verified: 2026-12-15
+verifiedRevision: 4e6908bf8ef72c1bcb8684f218e185ad2238ef0a
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
-2. 在 Git 项目里，打开分支菜单。如果希望直接使用当前目录和未提交的改动，关闭 **新建独立副本**。打开这个开关，可以选择本地分支或已获取的远端分支，例如 `origin/feature/example`。在手机上，先选 **改用 worktree**。
+2. 在 Git 项目里，打开分支菜单。如果希望直接使用当前目录和未提交的改动，关闭 **新建独立副本**。打开这个开关，可以选择本地分支或已获取的远端分支，例如 `origin/feature/example`。在手机上，勾选 **worktree**，再点左侧的分支名。
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
 
 ### 选择什么时候创建独立副本
+
+如果当前电脑和引擎支持按需创建，在桌面或手机上打开独立副本开关时，Cindy 会默认选用 **按需创建**。要提前准备副本，在分支菜单里选择 **立即创建**。手机上的菜单叫 **分支与工作区**。
 
 - **按需创建** 适合先查代码。Cindy 会记住任务开始时所选分支的提交，只读查询这次提交。让 Cindy 编辑、编译或测试时，它会把同一版代码检出到独立工作区，在原任务里继续。主目录里的未提交修改不会带进来。
 - **立即创建** 适合一开始就要开发，或要在输入框中用 `@` 挑选副本里的文件。选择稀疏检出配置后，创建副本时仍会使用这份配置。
@@ -54,9 +60,11 @@ verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
 
 桌面新建任务页的分支红点也会因本地分支较多而出现。**直接清理**只列出 worktree，因此列表可能为空。选择七天内不再提醒，只会隐藏当前仓库的红点。
 
-在已打开的桌面任务里，把鼠标移到输入框下方的存储提示上，可以查看占用和可清理空间。点击灰色占用数字打开 **使用中**，点击可清理提示或磁盘空间告警打开 **可清理**。
+在已打开的桌面任务里，输入框下方的存储提示会显示后台估算的占用和可清理空间。首次估算前会显示 **未估算**。悬停可查看估算时间，在面板里点击刷新可以优先重新估算。磁盘空间告警根据磁盘剩余空间显示。
 
 需要几项工作并行时，可以要求 Cindy 创建 Worker，分别给出工作范围。在各个 Worker 的任务中查看进度或补充要求。涉及代码评审的项目，可以在安装并连接 GitHub 或 GitLab 插件后，要求 Cindy 跟进指定 PR 或 MR。
+
+在派活的电脑上打开 **设置 → 通用 → 协同 → 远程 Worker 默认模型**，可以在同一个选择器里选模型和推理强度。以后从这台电脑派到其他电脑的新 Worker 默认使用这个组合，Cindy 帮你派活时也一样。运行 Worker 的电脑会选择供应商。已有任务保持原样，单次派活时也可以另选模型。选回 **自动选择** 即可取消这个默认值。
 
 手机新建任务时，如果提示目标电脑没有可用引擎，请在提示中的电脑上安装引擎，重启 Cindy，再点任务里的 **重试**。如果已经返回首页，重新打开 **新建任务**，核对保留的原文和目标电脑后点发送。
 
@@ -73,6 +81,8 @@ verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
 ## 在同一任务里切换模型
 
 在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
+
+如果 Claude Code 提示当前登录无法继续任务，请在运行任务的电脑上切回创建任务时用的账号或 API 密钥，再重试。如果任务是换过电脑后才出现提示，也可以在桌面端点**换回**按钮，回到原来的电脑继续。要保留当前登录，请点**用当前账号在副本里继续**，确认后副本会用当前账号发送此前的对话，原任务不变；也可以新建任务。Cindy 不会把这条消息自动转发给其他账号。
 
 ## 恢复已归档任务的 worktree
 

@@ -3690,6 +3690,38 @@ describe('anthropic-compat-proxy localHandler(路由决策交本地 handler,不�
     expect(gateway.bodies).toHaveLength(1);
   });
 
+  it('tees local handler responses to localResponseObserver without changing the response', async () => {
+    const gateway = await startFakeUpstream((_i, _b, res) => { res.writeHead(200); res.end('{}'); });
+    upstreamClose = gateway.close;
+    const observed: Array<{ status: number; base: string; url: string; headers: Record<string, string> }> = [];
+    let streamed = '';
+    proxy = await createAnthropicCompatProxy({
+      upstream: gateway.url,
+      transformRequest: [],
+      routingTransform: () => ({
+        localHandler: async ({ res }) => {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write('event: message_start\ndata: {"message":{"id":"msg_local"}}\n\n');
+          res.end('event: message_stop\ndata: {}\n\n');
+        },
+      }),
+      localResponseObserver: (ctx) => {
+        observed.push({ status: ctx.status, base: ctx.upstreamBase, url: ctx.url, headers: ctx.responseHeaders });
+        return { onData: chunk => { streamed += chunk.toString('utf8'); } };
+      },
+    });
+    const r = await post(proxy.url, { model: 'chatgpt/gpt-5.5', messages: [] });
+    expect(r.status).toBe(200);
+    expect(r.text).toContain('message_start');
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({ status: 200, base: 'local-handler' });
+    expect(observed[0].url).toContain('/v1/responses');
+    expect(observed[0].headers['content-type']).toBe('text/event-stream');
+    expect(streamed).toContain('message_start');
+    expect(streamed).toContain('message_stop');
+    expect(gateway.bodies).toHaveLength(0);
+  });
+
   it('handler 抛错且未写头 → 502 fail-open;上游不受影响', async () => {
     const gateway = await startFakeUpstream((_i, _b, res) => { res.writeHead(200); res.end('{}'); });
     upstreamClose = gateway.close;

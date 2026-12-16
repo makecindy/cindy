@@ -11,6 +11,7 @@ import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mob
 import { createLatestWriteGuard, createPendingWriteTracker } from '@/session/swipeRowRegistry';
 import {
   applyHostModelGroupResult,
+  bindHostModelGroupSession,
   stageHostSessionModelGroup,
   applyHostModelGroupRoute,
   buildDraftModelGroupQuickEffort,
@@ -382,6 +383,40 @@ describe('the host computer\'s model groups over device-link', () => {
         throwOnError: (err) => (err as { retryable?: boolean })?.retryable === true,
       }),
     ).resolves.toBeUndefined();
+  });
+
+  it('prebinds a routed model group without committing and skips duplicate bind after creation', async () => {
+    const maker = {
+      commitModelGroupDecision: vi.fn(async () => undefined),
+      bindModelGroupSession: vi.fn(async () => undefined),
+      writeModelGroupRouteNote: vi.fn(async () => undefined),
+    };
+    const parsed = parseHostModelGroupResult({
+      ...routed,
+      decisionId: 'dec-prebind',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:test:engine', model: 'dsh-v1', accountId: 'acct-b' },
+    });
+    expect(await bindHostModelGroupSession(maker, 's-pre', 'daily', parsed)).toBe(true);
+    expect(maker.bindModelGroupSession).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 's-pre',
+      selection: { type: 'route', id: 'daily' },
+      route: { agentKind: 'acp', providerId: 'acp-plugin:test:engine', model: 'dsh-v1', accountId: 'acct-b' },
+    });
+    expect(maker.commitModelGroupDecision).not.toHaveBeenCalled();
+    expect(maker.writeModelGroupRouteNote).not.toHaveBeenCalled();
+
+    await applyHostModelGroupResult(maker, 's-pre', 'daily', parsed, { source: 'model-group' }, { skipBind: true });
+    expect(maker.bindModelGroupSession).toHaveBeenCalledTimes(1);
+    expect(maker.commitModelGroupDecision).toHaveBeenCalledExactlyOnceWith('dec-prebind');
+    expect(maker.writeModelGroupRouteNote).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 's-pre',
+      note: { source: 'model-group' },
+    });
+    expect(parseHostModelGroupSessionBinding({
+      selection: { type: 'route', id: 'daily' },
+      routeName: 'Daily',
+      currentAccountId: 'acct-b',
+    })?.currentAccountId).toBe('acct-b');
   });
 });
 
@@ -1193,8 +1228,8 @@ describe('host model group strategies', () => {
 });
 
 function existingTaskPicker(scenario: {
-  runningKind: string; runningProvider: string; runningDevice: string | null;
-  targetKind: string; targetProvider: string; targetDevice?: string;
+  runningKind: string; runningProvider: string; runningDevice: string | null; runningAccount?: string;
+  targetKind: string; targetProvider: string; targetDevice?: string; targetAccount?: string;
 }) {
   const source = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
   const start = source.indexOf('  const refreshSessionGroupBinding = useCallback(');
@@ -1205,6 +1240,7 @@ function existingTaskPicker(scenario: {
   const result = { ...routed, supportsDeferredSessionSelection: true, route: {
     agentKind: scenario.targetKind, providerId: scenario.targetProvider, model: 'B',
     ...(scenario.targetDevice ? { agentDeviceId: scenario.targetDevice } : {}),
+    ...(scenario.targetAccount ? { accountId: scenario.targetAccount } : {}),
   } };
   const bind = vi.fn(async (request: { deferSelection?: unknown }) => request.deferSelection ? { deferred: true } : {});
   const readBinding = vi.fn(async (): Promise<unknown> => ({ selection: { type: 'route', id: 'r' }, routeName: 'Daily' }));
@@ -1213,7 +1249,15 @@ function existingTaskPicker(scenario: {
   const selectComposerPluginEngine = vi.fn(async (selection: { modelId: string }) => { currentModel = selection.modelId; return true; });
   const deps = {
     ...modelRoute, useCallback: (fn: unknown) => fn,
-    currentSession: { agentKind: scenario.runningKind, providerId: scenario.runningProvider, agentDeviceId: scenario.runningDevice, model: 'A' },
+    currentSession: {
+      agentKind: scenario.runningKind,
+      providerId: scenario.runningProvider,
+      agentDeviceId: scenario.runningDevice,
+      model: 'A',
+      ...(scenario.runningAccount
+        ? { modelGroupBinding: { selection: { type: 'route', id: 'r' }, routeName: 'Daily', autoSwitch: true, currentAccountId: scenario.runningAccount } }
+        : {}),
+    },
     pluginEngineTask: scenario.runningKind === 'acp', currentPluginEngineIsRemote: !!scenario.runningDevice && scenario.runningDevice !== 'desk',
     canUseRemoteSessionControls: true, controlBusy: false, sessionHostModelGroups: [], deviceId: 'desk',
     maker, nextAgentDeviceId: null, agentLocationMovable: true, selectComposerPluginEngine,
@@ -1346,6 +1390,9 @@ it.each(['saved', 'old-route', 'missing', 'read-error', 'wrong-effort', 'changed
 
 it.each([
   { name: 'same local ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
+  { name: 'same ACP same account', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, runningAccount: 'acct-a', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, targetAccount: 'acct-a', immediate: true },
+  { name: 'same ACP other account', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, runningAccount: 'acct-a', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, targetAccount: 'acct-b', immediate: false },
+  { name: 'same ACP unknown account', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, targetAccount: 'acct-b', immediate: false },
   { name: 'same controlled host ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'desk', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
   { name: 'same remote ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'share:peer', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: 'share:peer', immediate: true },
   { name: 'other ACP provider', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:other:engine', targetDevice: undefined, immediate: false },

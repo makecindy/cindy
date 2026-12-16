@@ -37,7 +37,7 @@ export function TaskBadgeBridge() {
         return parseTaskBadgeSnapshot(data, accountId);
       } catch (error) {
         const status = (error as { status?: number }).status;
-        if (status === 404 || status === 405) { unavailable = true; return; }
+        if (status === 403 || status === 404 || status === 405) { unavailable = true; return; }
         throw error;
       }
     }, current, accountId, applyTaskBadge);

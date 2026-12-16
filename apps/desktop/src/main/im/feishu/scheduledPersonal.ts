@@ -4,8 +4,9 @@ import type { ScheduledFeishuChannel } from '../../hook-control/taskCards.js';
 import type { FeishuToolTransport } from '../shared/channelToolScope.js';
 import { applyCardKit } from './cardKit.js';
 import type { CardRoute } from './taskCards.js';
+import { readTopicBindingCreatedAt } from './topicBinding.js';
 
-export function personalScheduleChannel(im: FeishuToolTransport, route: CardRoute, assertCurrent: () => void): Pick<ScheduledFeishuChannel, 'route' | 'caller'> {
+export function personalScheduleChannel(im: FeishuToolTransport, route: CardRoute, assertCurrent: () => void, sessionId: string): Pick<ScheduledFeishuChannel, 'route' | 'caller'> {
   const lane = decodeFeishuLaneUserId(route.conversation);
   const chatId = lane?.chatId ?? route.respondent;
   async function target(check: () => Promise<void>) {
@@ -13,7 +14,7 @@ export function personalScheduleChannel(im: FeishuToolTransport, route: CardRout
     if (!lane?.threadId) return { chatId };
     const replyTo = await im.resolveGroupTopicReplyAnchor?.(route.conversation, async () => {
       await check(); assertCurrent();
-    });
+    }, () => readTopicBindingCreatedAt(sessionId, route.scopeId, route.conversation));
     if (!replyTo) throw new Error('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
     return { chatId, replyTo, thread: true };
   }

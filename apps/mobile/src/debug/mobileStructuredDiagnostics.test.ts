@@ -40,6 +40,9 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     },
   },
 }));
+vi.mock('expo-application', () => ({
+  nativeBuildVersion: '2026121401',
+}));
 vi.mock('expo-crypto', () => ({
   getRandomBytes: (size: number) => new Uint8Array(size).fill(3),
   randomUUID: () => 'uuid',
@@ -88,9 +91,13 @@ describe('mobile structured diagnostics wiring', () => {
       wiring.setMobileDiagnosticsAuthScope('acct-1');
       events.recordJsErrorDiagnostic('uncaught', { name: 'TypeError' });
       await vi.waitFor(() => {
-        const persisted = JSON.parse(env.store.get(DIAGNOSTIC_QUEUE_STORAGE_KEY) ?? '{"entries":[]}') as { entries: Array<{ id: string }> };
+        const persisted = JSON.parse(env.store.get(DIAGNOSTIC_QUEUE_STORAGE_KEY) ?? '{"entries":[]}') as {
+          entries: Array<{ id: string; buildVersion: string }>;
+        };
         expect(persisted.entries.map((entry) => entry.id)).toContain('e1');
         expect(persisted.entries).toHaveLength(2);
+        const recorded = persisted.entries.find((entry) => entry.id !== 'e1');
+        expect(recorded?.buildVersion).toBe('1.20.0 (2026121401)');
       });
     } finally {
       stop();

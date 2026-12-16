@@ -175,6 +175,10 @@ export interface WecomConfigState {
   saveErrorStatus?: IMStatus;
 }
 
+export function createDefaultWecomWSClient(options: WSClientOptions): WSClient {
+  return new WSClient(options);
+}
+
 function createDrainableClient(factory: (options: WSClientOptions) => WSClient, options: WSClientOptions) {
   type Socket = Parameters<NonNullable<NonNullable<WSClientOptions["wsOptions"]>["finishRequest"]>>[1];
   const sockets = new Set<Socket>();
@@ -1315,8 +1319,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.announcedOnline = false;
     this.setStatus({ kind: "connecting" });
 
-    const clientFactory =
-      this.options.clientFactory ?? ((options) => new WSClient(options));
+    const clientFactory = this.options.clientFactory ?? createDefaultWecomWSClient;
     const client = createDrainableClient(clientFactory, {
       botId,
       secret,

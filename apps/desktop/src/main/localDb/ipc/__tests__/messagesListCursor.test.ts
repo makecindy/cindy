@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
 import { buildHandoffText, buildUserReplayHandoff } from '../../../maker-ipc/agentHandoff';
+import { createAgentHandoffPending } from '../../../maker-ipc/agentHandoffPending';
+import { commitContextRebuildWithPorts } from '../../contextRebuildPersistence';
 import { performMessageDeletion, type MessageDeleteHandlerDeps } from '../../../maker-ipc/messageDeleteHandler';
 import { createContextOverflowRollover, planContextOverflowRollover } from '../../../maker-ipc/contextOverflowRollover';
 import { findLatestUserMessageForRebuild } from '../../contextRebuildQueries';
@@ -1052,7 +1054,7 @@ describe('local-db:messages:list cursor', () => {
         'l-guest',
         'lead-1',
         'Guest unverified message',
-        JSON.stringify({ sharedTaskAuthor: { userId: 'guest-1' }, delivery: 'turn' }),
+        JSON.stringify({ sharedTaskAuthor: { memberId: 'guest-1' }, autoReviewUserText: 'Guest unverified message', delivery: 'turn' }),
         150,
       );
       const guestPage = await readAutoReviewHistoryPage('worker-1');
@@ -1920,6 +1922,32 @@ describe('findPendingAgentHandoff 持久消费位', () => {
     await expect(findPendingAgentHandoff('s1')).resolves.toBeNull();
   });
 
+  it('reloads both account handoffs from one rebuild until consumed, even on a fork', async () => {
+    const sqlite = createDb();
+    sqlite.prepare("INSERT INTO sessions (id, parent_session_id) VALUES ('s1', 'parent-task')").run();
+    const full = 'earlier goal and failed batch';
+    const accountReplay = { userClientId: 'retry-id', text: 'earlier goal' };
+    await commitContextRebuildWithPorts({
+      now: () => 3000, createId: () => 'ctx',
+      tx: async (_, marker) => sqlite.prepare(`INSERT INTO messages
+        (id, client_id, session_id, role, content, created_at, rewind_at)
+        VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)`).run(marker.markerId, marker.markerClientId, marker.sessionId,
+        marker.markerContent, marker.markerCreatedAt, marker.markerCreatedAt),
+    }, 's1', full, { reason: 'native-session-recovery', sourceUserClientId: 'original', accountReplay });
+    const restart = () => createAgentHandoffPending({ markLatestAgentHandoffConsumed, log: { warn: vi.fn() } });
+    const pending = restart();
+    expect(await pending.peek('s1', 'original')).toContain(full);
+    const retry = await pending.peek('s1', 'retry-id');
+    expect(retry).toContain('parent-task');
+    expect(retry).toContain('earlier goal');
+    expect(retry).not.toContain('failed batch');
+    expect(await restart().peek('s1', 'retry-id')).toBe(retry);
+    expect(await pending.peek('s1')).toContain(full);
+    await markLatestAgentHandoffConsumed('s1');
+    expect(await findPendingAgentHandoff('s1')).toBeNull();
+    expect(sqlite.prepare("SELECT content FROM messages WHERE id='ctx'").pluck().get()).not.toContain('retry-id');
+  });
+
   it('restores a hidden context rebuild marker after app restart', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
@@ -2003,7 +2031,8 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
 
   it('bounds list and push bodies while keeping the complete pending handoff', async () => {
     const handoff = `Record start\n${'新'.repeat(24_000)}\n== End of handoff note; the user's new message follows ==`;
-    const { stored, sends } = open({ handoff, handoffCoverage: 'complete', consumed: false });
+    const accountReplay = { userClientId: 'attempt', text: 'private retry history' };
+    const { stored, sends } = open({ handoff, accountReplay, handoffCoverage: 'complete', consumed: false });
     registerMessageIpc();
     const listed = await h.handlers.get('local-db:messages:list')!({}, 's1', { limit: 10 }) as
       Array<{ clientId: string; content: { handoff: string; handoffCoverage: string } }>;
@@ -2011,8 +2040,13 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
     expect(content?.handoff.length).toBeLessThanOrEqual(2048);
     expect(content?.handoff).toContain('preview shortened');
     expect(content?.handoffCoverage).toBe('complete');
+    expect(content).not.toHaveProperty('accountReplay');
+    const pending = createAgentHandoffPending({ markLatestAgentHandoffConsumed, log: { warn: vi.fn() } });
+    expect(await pending.peek('s1', 'attempt')).toBe(accountReplay.text);
+    expect(await pending.peek('s1', 'different')).toBe(handoff);
     await expect(findPendingAgentHandoff('s1')).resolves.toBe(handoff);
     await markLatestAgentHandoffConsumed('s1');
+    expect(stored()).not.toHaveProperty('accountReplay');
     expect(sends[0]?.args[1]).toMatchObject({ message: { content: { ...content, consumed: true } } });
     expect(stored()).toMatchObject({
       handoff: content?.handoff,

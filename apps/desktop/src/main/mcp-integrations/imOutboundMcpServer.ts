@@ -648,6 +648,75 @@ function requireTarget(targetId: string): ParsedImTargetId {
   return target;
 }
 
+const IM_LIST_TARGETS_SCHEMA = z.object({
+  channel: z.enum(IM_OUTBOUND_CHANNELS).optional().describe('Filter by IM platform.'),
+  transport: z.enum(IM_OUTBOUND_TRANSPORTS).optional().describe('Filter by personal or official bot.'),
+  query: z.string().min(1).max(128).optional().describe('Case-insensitive substring match on chat name or id.'),
+  refresh: z.boolean().optional().describe('Bypass short-lived target/membership caches.'),
+});
+const IM_SEND_MESSAGE_SCHEMA = z.object({
+  target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
+  text: z.string().min(1).max(MAX_TEXT_CHARS).describe('Message body formatted according to channels[].formatting from list_targets.'),
+  thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override when sending into a thread.'),
+  reply_to_message_id: z.string().min(1).max(128).optional().describe('Optional message_id to reply/quote directly (check capabilities.replyMessage).'),
+  silent: z.boolean().optional().describe('Send silently without notification sound where supported (Telegram, Discord).'),
+  format: z.enum(['auto', 'plain']).optional().describe('auto (default): render platform Markdown/tables; plain: send literal plain text.'),
+  idempotency_key: z.string().min(1).max(128).optional().describe('Optional caller idempotency key for safe retries.'),
+});
+const IM_SEND_FILE_SCHEMA = z.object({
+  target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
+  path: z.string().min(1).describe('Absolute local path to the file to send.'),
+  display_name: z.string().min(1).max(255).optional().describe('Optional filename shown to recipients.'),
+  caption: z.string().min(1).max(MAX_CAPTION_CHARS).optional().describe('Optional caption sent with the file.'),
+  thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override.'),
+  reply_to_message_id: z.string().min(1).max(128).optional().describe('Optional message_id to reply to where supported.'),
+  as_document: z.boolean().optional().describe('Force sending images as uncompressed document/file attachments where supported (Telegram, Feishu).'),
+  silent: z.boolean().optional().describe('Send silently without notification sound where supported (Telegram, Discord).'),
+  idempotency_key: z.string().min(1).max(128).optional().describe('Optional caller idempotency key.'),
+});
+const IM_EDIT_MESSAGE_SCHEMA = z.object({
+  target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
+  message_id: z.string().min(1).max(128).describe('Message id previously returned by send_message (or read_messages for own bot messages).'),
+  text: z.string().min(1).max(MAX_TEXT_CHARS).describe('Updated message body.'),
+  format: z.enum(['auto', 'plain']).optional().describe('auto (default): render platform formatting; plain: send literal plain text.'),
+});
+const IM_DELETE_MESSAGE_SCHEMA = z.object({
+  target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
+  message_id: z.string().min(1).max(128).optional().describe('Single message_id to retract.'),
+  message_ids: z.array(z.string().min(1).max(128)).min(1).max(MAX_DELETE_BATCH).optional().describe('Batch of up to 20 message_ids to retract (e.g. messageIds from a chunked send_message).'),
+});
+const IM_SET_REACTION_SCHEMA = z.object({
+  target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
+  message_id: z.string().min(1).max(128).describe('Target message_id.'),
+  emoji: z.string().min(1).max(64).optional().describe('Emoji to add (or remove). Required when remove is false/omitted.'),
+  remove: z.boolean().optional().describe('Set true to remove the reaction instead of adding.'),
+  reaction_id: z.string().min(1).max(128).optional().describe('Optional Feishu reaction_id returned when adding a reaction (used for remove=true).'),
+});
+const IM_PIN_MESSAGE_SCHEMA = z.object({
+  target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
+  message_id: z.string().min(1).max(128).describe('Target message_id to pin or unpin.'),
+  unpin: z.boolean().optional().describe('Set true to unpin instead of pin.'),
+  silent: z.boolean().optional().describe('Pin silently without notifying members (Telegram).'),
+});
+const IM_READ_MESSAGES_SCHEMA = z.object({
+  target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
+  thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override.'),
+  limit: z.number().int().min(1).max(50).optional().describe('Maximum messages to return (1-50, default 20).'),
+  cursor: z.string().min(1).max(256).optional().describe('Optional pagination cursor from a previous read_messages call.'),
+});
+const IM_SEND_POLL_SCHEMA = z.object({
+  target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
+  question: z.string().min(1).max(300).describe('Poll question text (1-300 chars).'),
+  options: z.array(z.string().min(1).max(100)).min(2).max(10).describe('2 to 10 poll option labels (each 1-100 chars).'),
+  allows_multiple_answers: z.boolean().optional().describe('Allow voters to select multiple options (default false).'),
+  is_anonymous: z.boolean().optional().describe('Telegram only: anonymous poll (default true).'),
+  duration_hours: z.number().int().min(1).max(168).optional().describe('Discord only: poll duration in hours (1-168, default 24).'),
+  thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override.'),
+  reply_to_message_id: z.string().min(1).max(128).optional().describe('Optional message_id to reply to.'),
+  silent: z.boolean().optional().describe('Send silently without notification sound.'),
+  idempotency_key: z.string().min(1).max(128).optional().describe('Optional caller idempotency key for safe retries.'),
+});
+
 export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
   const server = new McpServer({ name: 'cindy_im', version: '2.0.0' });
 
@@ -681,16 +750,13 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
     }
   }
 
-  server.tool(
+  server.registerTool(
     'list_targets',
-    'List reachable IM chats across connected personal and official Cindy bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat). Call first to obtain target_id, per-target capabilities (edit/delete/react/pin/read/poll), and per-channel formatting guidance (including native table support).',
     {
-      channel: z.enum(IM_OUTBOUND_CHANNELS).optional().describe('Filter by IM platform.'),
-      transport: z.enum(IM_OUTBOUND_TRANSPORTS).optional().describe('Filter by personal or official bot.'),
-      query: z.string().min(1).max(128).optional().describe('Case-insensitive substring match on chat name or id.'),
-      refresh: z.boolean().optional().describe('Bypass short-lived target/membership caches.'),
+      description: 'List reachable IM chats across connected personal and official Cindy bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat). Call first to obtain target_id, per-target capabilities (edit/delete/react/pin/read/poll), and per-channel formatting guidance (including native table support).',
+      inputSchema: IM_LIST_TARGETS_SCHEMA,
+      annotations: { readOnlyHint: true, destructiveHint: false },
     },
-    { readOnlyHint: true, destructiveHint: false },
     ({ channel, transport, query, refresh }) =>
       runAuthorized(async (_ctx, assertCurrent) => {
         const res = await deps.adapter.listTargets(
@@ -710,17 +776,11 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       }),
   );
 
-  server.tool(
+  server.registerTool(
     'send_message',
-    'Send a message to an IM target_id returned by list_targets. Follow the target channel formatting guide returned in list_targets (channels[].formatting): send native Markdown tables directly on platforms with supports_tables=true (such as Telegram and Feishu) — do NOT convert tables to bullet lists. External writes require approval. Never blindly retry DELIVERY_UNKNOWN without checking the chat.',
     {
-      target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
-      text: z.string().min(1).max(MAX_TEXT_CHARS).describe('Message body formatted according to channels[].formatting from list_targets.'),
-      thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override when sending into a thread.'),
-      reply_to_message_id: z.string().min(1).max(128).optional().describe('Optional message_id to reply/quote directly (check capabilities.replyMessage).'),
-      silent: z.boolean().optional().describe('Send silently without notification sound where supported (Telegram, Discord).'),
-      format: z.enum(['auto', 'plain']).optional().describe('auto (default): render platform Markdown/tables; plain: send literal plain text.'),
-      idempotency_key: z.string().min(1).max(128).optional().describe('Optional caller idempotency key for safe retries.'),
+      description: 'Send a message to an IM target_id returned by list_targets. Follow the target channel formatting guide returned in list_targets (channels[].formatting): send native Markdown tables directly on platforms with supports_tables=true (such as Telegram and Feishu) — do NOT convert tables to bullet lists. External writes require approval. Never blindly retry DELIVERY_UNKNOWN without checking the chat.',
+      inputSchema: IM_SEND_MESSAGE_SCHEMA,
     },
     ({ target_id, text, thread_id, reply_to_message_id, silent, format, idempotency_key }) =>
       runAuthorized(async (_ctx, assertCurrent) => {
@@ -745,19 +805,11 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       }),
   );
 
-  server.tool(
+  server.registerTool(
     'send_file',
-    'Send an authorized local file (up to 20 MiB, or 8 MiB on Discord) to an IM target_id returned by list_targets. Remote SSH host paths are not supported.',
     {
-      target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
-      path: z.string().min(1).describe('Absolute local path to the file to send.'),
-      display_name: z.string().min(1).max(255).optional().describe('Optional filename shown to recipients.'),
-      caption: z.string().min(1).max(MAX_CAPTION_CHARS).optional().describe('Optional caption sent with the file.'),
-      thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override.'),
-      reply_to_message_id: z.string().min(1).max(128).optional().describe('Optional message_id to reply to where supported.'),
-      as_document: z.boolean().optional().describe('Force sending images as uncompressed document/file attachments where supported (Telegram, Feishu).'),
-      silent: z.boolean().optional().describe('Send silently without notification sound where supported (Telegram, Discord).'),
-      idempotency_key: z.string().min(1).max(128).optional().describe('Optional caller idempotency key.'),
+      description: 'Send an authorized local file (up to 20 MiB, or 8 MiB on Discord) to an IM target_id returned by list_targets. Remote SSH host paths are not supported.',
+      inputSchema: IM_SEND_FILE_SCHEMA,
     },
     ({ target_id, path: rawPath, display_name, caption, thread_id, reply_to_message_id, as_document, silent, idempotency_key }) =>
       runAuthorized(async (ctx, assertCurrent) => {
@@ -865,14 +917,11 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       }),
   );
 
-  server.tool(
+  server.registerTool(
     'edit_message',
-    'Edit an existing bot-sent message in place (check capabilities.editMessage in list_targets). Preserves group attribution where required.',
     {
-      target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
-      message_id: z.string().min(1).max(128).describe('Message id previously returned by send_message (or read_messages for own bot messages).'),
-      text: z.string().min(1).max(MAX_TEXT_CHARS).describe('Updated message body.'),
-      format: z.enum(['auto', 'plain']).optional().describe('auto (default): render platform formatting; plain: send literal plain text.'),
+      description: 'Edit an existing bot-sent message in place (check capabilities.editMessage in list_targets). Preserves group attribution where required.',
+      inputSchema: IM_EDIT_MESSAGE_SCHEMA,
     },
     ({ target_id, message_id, text, format }) =>
       runAuthorized(async (_ctx, assertCurrent) => {
@@ -894,15 +943,13 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       }),
   );
 
-  server.tool(
+  server.registerTool(
     'delete_message',
-    'Retract/delete one or more bot-sent messages (up to 20 per call, e.g. all messageIds from a multi-chunk send). Check capabilities.deleteMessage in list_targets.',
     {
-      target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
-      message_id: z.string().min(1).max(128).optional().describe('Single message_id to retract.'),
-      message_ids: z.array(z.string().min(1).max(128)).min(1).max(MAX_DELETE_BATCH).optional().describe('Batch of up to 20 message_ids to retract (e.g. messageIds from a chunked send_message).'),
+      description: 'Retract/delete one or more bot-sent messages (up to 20 per call, e.g. all messageIds from a multi-chunk send). Check capabilities.deleteMessage in list_targets.',
+      inputSchema: IM_DELETE_MESSAGE_SCHEMA,
+      annotations: { destructiveHint: true },
     },
-    { destructiveHint: true },
     ({ target_id, message_id, message_ids }) =>
       runAuthorized(async (_ctx, assertCurrent) => {
         const target = requireTarget(target_id);
@@ -928,15 +975,11 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       }),
   );
 
-  server.tool(
+  server.registerTool(
     'set_reaction',
-    'Add or remove an emoji reaction on a message (check capabilities.reactions in list_targets). Note: Feishu uses uppercase emoji_type tokens (e.g. THUMBSUP, OK, SMILE); Telegram/Discord use Unicode emoji; Slack uses shortcode names without colons (e.g. thumbsup).',
     {
-      target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
-      message_id: z.string().min(1).max(128).describe('Target message_id.'),
-      emoji: z.string().min(1).max(64).optional().describe('Emoji to add (or remove). Required when remove is false/omitted.'),
-      remove: z.boolean().optional().describe('Set true to remove the reaction instead of adding.'),
-      reaction_id: z.string().min(1).max(128).optional().describe('Optional Feishu reaction_id returned when adding a reaction (used for remove=true).'),
+      description: 'Add or remove an emoji reaction on a message (check capabilities.reactions in list_targets). Note: Feishu uses uppercase emoji_type tokens (e.g. THUMBSUP, OK, SMILE); Telegram/Discord use Unicode emoji; Slack uses shortcode names without colons (e.g. thumbsup).',
+      inputSchema: IM_SET_REACTION_SCHEMA,
     },
     ({ target_id, message_id, emoji, remove, reaction_id }) =>
       runAuthorized(async (_ctx, assertCurrent) => {
@@ -963,14 +1006,11 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       }),
   );
 
-  server.tool(
+  server.registerTool(
     'pin_message',
-    'Pin or unpin a message in a chat (check capabilities.pinMessage in list_targets). In group chats the bot may require admin / manage-messages permissions.',
     {
-      target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
-      message_id: z.string().min(1).max(128).describe('Target message_id to pin or unpin.'),
-      unpin: z.boolean().optional().describe('Set true to unpin instead of pin.'),
-      silent: z.boolean().optional().describe('Pin silently without notifying members (Telegram).'),
+      description: 'Pin or unpin a message in a chat (check capabilities.pinMessage in list_targets). In group chats the bot may require admin / manage-messages permissions.',
+      inputSchema: IM_PIN_MESSAGE_SCHEMA,
     },
     ({ target_id, message_id, unpin, silent }) =>
       runAuthorized(async (_ctx, assertCurrent) => {
@@ -991,16 +1031,13 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       }),
   );
 
-  server.tool(
+  server.registerTool(
     'read_messages',
-    'Read recent messages from an IM target_id (live API on Feishu/Discord/Slack; local group window cache on Telegram/WeCom/DingTalk). Check capabilities.readMessages in list_targets.',
     {
-      target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
-      thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override.'),
-      limit: z.number().int().min(1).max(50).optional().describe('Maximum messages to return (1-50, default 20).'),
-      cursor: z.string().min(1).max(256).optional().describe('Optional pagination cursor from a previous read_messages call.'),
+      description: 'Read recent messages from an IM target_id (live API on Feishu/Discord/Slack; local group window cache on Telegram/WeCom/DingTalk). Check capabilities.readMessages in list_targets.',
+      inputSchema: IM_READ_MESSAGES_SCHEMA,
+      annotations: { readOnlyHint: true, destructiveHint: false },
     },
-    { readOnlyHint: true, destructiveHint: false },
     ({ target_id, thread_id, limit, cursor }) =>
       runAuthorized(async (_ctx, assertCurrent) => {
         const target = requireTarget(target_id);
@@ -1017,20 +1054,11 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       }),
   );
 
-  server.tool(
+  server.registerTool(
     'send_poll',
-    'Send a native poll to a chat where supported (Telegram, Discord; check capabilities.sendPoll in list_targets).',
     {
-      target_id: z.string().min(1).max(512).describe('Exact target_id returned by list_targets.'),
-      question: z.string().min(1).max(300).describe('Poll question text (1-300 chars).'),
-      options: z.array(z.string().min(1).max(100)).min(2).max(10).describe('2 to 10 poll option labels (each 1-100 chars).'),
-      allows_multiple_answers: z.boolean().optional().describe('Allow voters to select multiple options (default false).'),
-      is_anonymous: z.boolean().optional().describe('Telegram only: anonymous poll (default true).'),
-      duration_hours: z.number().int().min(1).max(168).optional().describe('Discord only: poll duration in hours (1-168, default 24).'),
-      thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override.'),
-      reply_to_message_id: z.string().min(1).max(128).optional().describe('Optional message_id to reply to.'),
-      silent: z.boolean().optional().describe('Send silently without notification sound.'),
-      idempotency_key: z.string().min(1).max(128).optional().describe('Optional caller idempotency key for safe retries.'),
+      description: 'Send a native poll to a chat where supported (Telegram, Discord; check capabilities.sendPoll in list_targets).',
+      inputSchema: IM_SEND_POLL_SCHEMA,
     },
     ({
       target_id,

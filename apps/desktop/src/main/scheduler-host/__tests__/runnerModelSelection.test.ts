@@ -540,6 +540,42 @@ describe('MakerScheduleRunner model selection', () => {
       await expect(harness.runner.validateModelSelection(schedule)).rejects.toThrow('Inactive fallback unavailable');
     });
 
+    it.each(['fresh', 'reused', 'follow-target', 'user-fixed'] as const)(
+      'preserves the source of a %s bound route at enqueue',
+      async source => {
+        const h = createSessionHarness();
+        const route = { agentKind: 'codex' as const, providerId: 'primary', model: 'A', agentDeviceId: null };
+        Object.assign(h.session, route);
+        mocks.getSessionProvider.mockReturnValue(route.providerId);
+        mocks.getSessionRowSnapshot.mockResolvedValue({ ...route, status: 'active', source: 'user' });
+        const enqueuePrompt = vi.fn(async (_request: { explicitModelRoute?: boolean }): Promise<never> => {
+          throw new Error('captured queue request');
+        });
+        const { runner } = createRunnerHarness(h, { agentKind: 'codex', model: 'A', workDir: '/repo' }, {
+          sessionAlive: true,
+          modelGroupStart: picked(),
+          resolveBoundModelGroup: async () => source === 'follow-target'
+            ? { kind: 'follow-target' }
+            : { kind: 'route', route, ...(source === 'fresh' ? { decisionId: 'picked-A' } : {}) },
+          resolveModelSelection: async choice => choice,
+          acquirePendingAgentSwitch: async (_id, _signal, selection) =>
+            selection ? { release: () => {}, selection } : () => {},
+          schedulerQueue: {
+            isSessionBusy: () => false, isPromptTracked: () => true, hasQueuedPrompt: () => false,
+            removeQueuedPrompt: vi.fn(), enqueuePrompt,
+          },
+        });
+        const schedule = baseSchedule({
+          targetSessionId: h.session.id, agentKind: 'codex',
+          ...(source === 'user-fixed' ? { modelAgentKind: 'codex', model: 'A', providerId: 'primary' } : { modelGroup: 'S' }),
+        });
+        await expect(runner.fire(schedule, createFireContext())).rejects.toThrow('captured queue request');
+        expect(enqueuePrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          explicitModelRoute: source === 'user-fixed',
+        }));
+      },
+    );
+
     it('switches a bound task to the live candidate resolved by resolveBoundModelGroup and commits decisionId on dispatch', async () => {
       const h = createSessionHarness();
       const modelGroupStart = picked();
@@ -602,6 +638,7 @@ describe('MakerScheduleRunner model selection', () => {
         model: 'gpt-worker',
         providerId: 'openai-worker',
         accountId: 'acc-worker-2',
+        modelGroupId: 'worker',
         effort: 'medium',
         fastMode: 'ultrafast',
         agentDeviceId: null,

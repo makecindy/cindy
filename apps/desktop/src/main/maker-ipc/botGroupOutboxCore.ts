@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { botGroupErrorVariant } from '@cindy/maker-shared/botGroupPresentation';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import type { CommitChatSendReceipt } from './chatSendJournal.js';
 import type { BotGroupSendInput, BotGroupSendResult } from '../../shared/botGroupChat.js';
@@ -71,7 +72,7 @@ function storageFailure(error: unknown): never {
   if (isIpcError(error)) throw error;
   return throwIpcError('INTERNAL', 'OUTBOX_STORAGE_FAILED');
 }
-const permanent = new Set(['TOPIC_POST_FORBIDDEN', 'QUOTE_UNAVAILABLE', 'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
+const permanent = new Set(['TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'QUOTE_UNAVAILABLE', 'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE', 'NOT_FOUND', 'PERMISSION_DENIED']);
 const deliveryUnconfirmed = 'newChat.remoteOutbox.deliveryUnconfirmed';
 const sameOwner = (a: BotGroupOutboxOwner, b: BotGroupOutboxOwner) =>
@@ -408,8 +409,10 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     watching.add(sender);
     const release = () => releaseSender(sender);
     const navigate = (_event: unknown, _url: string, _inPlace: boolean, mainFrame: boolean) => { if (mainFrame) release(); };
-    sender.on('destroyed', release); sender.on('render-process-gone', release); sender.on('did-navigate', release);
-    sender.on('did-start-navigation', navigate);
+    onWebContentsEvent(sender, 'destroyed', release);
+    onWebContentsEvent(sender, 'render-process-gone', release);
+    onWebContentsEvent(sender, 'did-navigate', release);
+    onWebContentsEvent(sender, 'did-start-navigation', navigate);
   }
   function validate(state: Account, sender: Sender, execution: BotGroupOutboxExecution) {
     const key = keyOf(execution.groupId, execution.clientId);
@@ -505,7 +508,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       const { result } = settlement;
       if (preserveLegacy && result.ok) continue;
       let settled: BotGroupOutboxStoredEntry;
-      const rateLimitRetryAt = result.ok || result.errorCode === 'AUTH_REQUIRED' ? undefined : result.retryAt;
+      const rateLimitRetryAt = result.ok || result.errorCode === 'AUTH_REQUIRED' || result.errorCode === 'SLOWMODE_LIMITED' ? undefined : result.retryAt;
       if (result.ok) {
         settled = { ...row, status: 'sent', messageId: result.messageId, baseline: undefined, retryAt: undefined, postRateLimited: undefined };
       } else if (rateLimitRetryAt !== undefined && (row.retryAt === undefined || result.postRateLimited && !row.postRateLimited)) {

@@ -56,22 +56,50 @@ function windowsAgentIdentity(address: string): string {
   } finally { close(handle); }
 }
 
+const linuxOpenPath = 0o10000000;
+const agentDescriptors = new FinalizationRegistry<number>(fd => fs.closeSync(fd));
+
+function unixAgentIdentity(info: fs.BigIntStats) {
+  if (!info.isSocket() || info.ino === 0n || info.nlink === 0n || info.ctimeNs <= 0n) changed();
+  return [info.dev, info.ino, info.birthtimeNs, info.ctimeNs].join(':');
+}
+
 export function captureSshAgentSession(socket: () => string | undefined,
   platform = process.platform, pipeIdentity = windowsAgentIdentity) {
   const addressOf = () => socket() || (platform === 'win32' ? String.raw`\\.\pipe\openssh-ssh-agent` : undefined);
   const address = addressOf();
   if (!address) return () => changed();
+  let pinned: number | undefined;
   const inspect = () => {
     if (addressOf() !== address) changed();
     if (platform === 'win32' && /^\\\\\.\\pipe\\[\w.-]+$/i.test(address)) return pipeIdentity(address);
     if (platform === 'win32' || !path.isAbsolute(address)) changed();
-    const info = fs.statSync(address, { bigint: true });
-    if (!info.isSocket() || info.ino === 0n) changed();
-    return [info.dev, info.ino, fs.realpathSync.native(address)].join(':');
+    const identity = unixAgentIdentity(fs.statSync(address, { bigint: true }));
+    if (pinned !== undefined && unixAgentIdentity(fs.fstatSync(pinned, { bigint: true })) !== identity) changed();
+    return [identity, fs.realpathSync.native(address)].join(':');
   };
   let initial: string;
-  try { initial = inspect(); } catch { return () => changed(); }
-  return () => { if (inspect() !== initial) changed(); };
+  let valid = true;
+  const release = () => {
+    valid = false;
+    if (pinned !== undefined) {
+      agentDescriptors.unregister(check);
+      fs.closeSync(pinned);
+      pinned = undefined;
+    }
+  };
+  function check() {
+    if (!valid) changed();
+    try { if (inspect() === initial) return; } catch {}
+    release();
+    changed();
+  }
+  try {
+    if (platform === 'linux' && path.isAbsolute(address)) pinned = fs.openSync(address, linuxOpenPath);
+    initial = inspect();
+    if (pinned !== undefined) agentDescriptors.register(check, pinned, check);
+  } catch { release(); }
+  return Object.assign(check, { release });
 }
 
 interface KeyPorts {

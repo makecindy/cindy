@@ -352,6 +352,19 @@ describe('Cindy memory entries service', () => {
     await expect(setupEntries().service.scopes({ workingDir: 'relative/dir' })).rejects.toThrow('[INVALID_PARAMS]');
   });
 
+  it('uses the listed project key for a Windows task alias without accepting the alias for direct reads', async () => {
+    const alias = PROJECT.toUpperCase().split(path.sep).join('/');
+    const { service, getStore } = setupEntries({ taskScopeKey: alias });
+    const { taskScopeKey } = await service.scopes({ workingDir: alias });
+    expect(taskScopeKey).toBe(process.platform === 'win32' ? PROJECT : null);
+    await expect(service.read(alias, FILE)).rejects.toThrow('[NOT_FOUND]');
+    expect(getStore).not.toHaveBeenCalled();
+    if (process.platform === 'win32') {
+      expect((await service.read(taskScopeKey, FILE)).filename).toBe(FILE);
+      expect(getStore).toHaveBeenCalledWith(PROJECT, { skipDisabledCheck: true });
+    }
+  });
+
   it('reads, edits and deletes a memory of a listed scope even while memory is switched off', async () => {
     const { service, getStore } = setupEntries();
     expect((await service.list(PROJECT)).map((entry) => entry.filename)).toEqual([FILE]);

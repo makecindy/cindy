@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const larkMocks = vi.hoisted(() => {
-  const request = vi.fn<(...args: unknown[]) => Promise<{ code: number; data?: { items?: unknown[] } }>>(async () => ({ code: 0 }));
+  const request = vi.fn<(...args: unknown[]) => Promise<{ code: number; data?: { items?: unknown[]; has_more?: boolean } }>>(async () => ({ code: 0 }));
   const list = vi.fn<() => Promise<{ code: number; data: { has_more?: boolean; page_token?: string; items: Array<{
     message_id: string; thread_id: string; chat_id: string; deleted?: boolean; create_time?: string;
     msg_type?: string; body?: { content: string };
@@ -20,7 +20,7 @@ const larkMocks = vi.hoisted(() => {
         path: unknown;
         data: unknown;
       },
-    ): Promise<{ data: { message_id: string; thread_id?: string } }> {
+    ): Promise<{ code?: number; data: { message_id: string; thread_id?: string; chat_id?: string } }> {
       replyOwners.push(this);
       void payload;
       return Promise.resolve({ data: { message_id: 'om_replied', thread_id: 'omt_r1' } });
@@ -1139,77 +1139,179 @@ describe('feishu card lane registry', () => {
 describe('verified group topic anchors', () => {
   const lane = 'g/oc_group/omt_topic';
   const anchor = { message_id: 'om_anchor', chat_id: 'oc_group', thread_id: 'omt_topic' };
+  const stored = new Map<string, string>();
+  const host = { secrets: {
+    read: (key: string) => stored.get(key) ?? null,
+    readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+    write: (key: string, value: string) => { stored.set(key, value); return true; },
+  } } as IMHost;
+  let previousHost: IMHost | null;
+  let previousUpgrade: boolean;
   beforeEach(() => {
     vi.clearAllMocks();
+    stored.clear();
+    const scope = getScope();
+    previousHost = scope.host;
+    previousUpgrade = scope.scheduledTopicUpgrade;
+    scope.host = host;
+    scope.scheduledTopicUpgrade = true;
     rebindFresh();
+  });
+  afterEach(() => {
+    getScope().host = previousHost;
+    getScope().scheduledTopicUpgrade = previousUpgrade;
   });
 
   it.each([
     { ...anchor, message_id: 'om_other' },
     { ...anchor, chat_id: 'oc_other' },
-    { ...anchor, thread_id: 'om_root' },
-    { ...anchor, thread_id: undefined, root_id: 'om_root', parent_id: 'om_root' },
+    { ...anchor, thread_id: 'omt_other' },
+    { ...anchor, thread_id: undefined },
+    { ...anchor, root_id: 'om_other_root' },
     { ...anchor, deleted: true },
-  ])('does not derive a topic when the current message lacks matching proof (%j)', async item => {
+  ])('rejects an invalid root without searching topic history (%j)', async item => {
+    outbound.pushReplyAnchor(lane, 'om_trigger', anchor.message_id);
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [item] } });
-    await expect(outbound.readGroupTopicThreadId('oc_group', 'om_anchor')).resolves.toBeUndefined();
+    await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBeUndefined();
     expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith({
       method: 'GET', url: 'open-apis/im/v1/messages/om_anchor', signal: expect.any(AbortSignal),
     });
     expect(larkMocks.list).not.toHaveBeenCalled();
     expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [{ message_id: 'om_anchor', chat_id: 'oc_group' }, 'omt_topic'],
-    [{ message_id: 'om_root', chat_id: 'oc_group' }, undefined],
-    [{ message_id: 'om_anchor', chat_id: 'oc_another' }, undefined],
-    [{ message_id: 'om_anchor', chat_id: 'oc_group', thread_id: 'omt_mismatch' }, undefined],
-  ] as const)('requires a same-chat positive list match after fetching the root (%j)', async (item, threadId) => {
-    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, thread_id: undefined, root_id: 'om_root' }] } })
-      .mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, message_id: 'om_root' }] } })
-      .mockResolvedValueOnce({ code: 0, data: { items: [item] } });
-    await expect(outbound.readGroupTopicThreadId('oc_group', 'om_anchor', { rootId: 'om_root' })).resolves.toBe(threadId);
-    expect(larkMocks.request).toHaveBeenCalledTimes(3);
-    const last = larkMocks.request.mock.calls[2]![0];
-    expect(last).toMatchObject({ params: { container_id_type: 'thread', container_id: 'omt_topic', page_size: 50 } });
-    expect(larkMocks.reply).not.toHaveBeenCalled();
-  });
-
-  it('gives the lookup a single three-second deadline with no more calls after it', async () => {
-    vi.useFakeTimers();
-    try {
-      larkMocks.request.mockReturnValueOnce(new Promise(() => {}));
-      const result = outbound.readGroupTopicThreadId('oc_group', 'om_anchor', { rootId: 'om_root' });
-      await vi.advanceTimersByTimeAsync(3000);
-      await expect(result).resolves.toBeUndefined();
-      expect(larkMocks.request).toHaveBeenCalledTimes(1);
-      expect(larkMocks.request.mock.calls[0]![0]).toMatchObject({ signal: { aborted: true } });
-    } finally { vi.useRealTimers(); }
-  });
-
-  it('reuses and verifies an inbound anchor without needing history permission', async () => {
-    outbound.pushReplyAnchor(lane, anchor.message_id);
-    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [anchor] } });
-    await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBe(anchor.message_id);
+  it('verifies the saved root once after restart without using the latest reply', async () => {
+    const readBindingCreatedAt = vi.fn(async () => 1);
+    outbound.pushReplyAnchor(lane, 'om_trigger', anchor.message_id);
+    outbound.advanceRoundAnchor(lane);
+    outbound.pushReplyAnchor(lane, 'om_new_reply');
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(creds);
+      larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, root_id: anchor.message_id }] } });
+      await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, readBindingCreatedAt)).resolves.toBe(anchor.message_id);
+    });
+    expect(readBindingCreatedAt).not.toHaveBeenCalled();
+    expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith({
+      method: 'GET', url: 'open-apis/im/v1/messages/om_anchor', signal: expect.any(AbortSignal),
+    });
     expect(larkMocks.list).not.toHaveBeenCalled();
   });
 
-  it('revalidates after losing the in-memory anchor and rejects deleted and cross-chat replies', async () => {
-    outbound.pushReplyAnchor(lane, anchor.message_id);
-    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, deleted: true }] } });
-    larkMocks.list.mockResolvedValueOnce({ code: 0, data: { items: [
-      { ...anchor, deleted: true }, { ...anchor, chat_id: 'oc_wrong' }, { ...anchor, thread_id: 'omt_wrong' },
-    ] } });
-    await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBeUndefined();
-    rebindFresh();
-    larkMocks.list.mockResolvedValueOnce({ code: 0, data: { items: [{ ...anchor, message_id: 'om_recovered' }] } });
-    await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBe('om_recovered');
-    expect(larkMocks.request).toHaveBeenCalledTimes(1);
+  it('looks up a saved legacy topic once and verifies its saved reply after restart', async () => {
+    const readBindingCreatedAt = async () => 1;
+    const reply = { ...anchor, root_id: 'om_root' };
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [reply] } });
+    await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, readBindingCreatedAt)).resolves.toBe(anchor.message_id);
+    expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith({
+      method: 'GET', url: 'open-apis/im/v1/messages',
+      params: { container_id_type: 'thread', container_id: anchor.thread_id, page_size: 1 },
+      signal: expect.any(AbortSignal), retryHistoryToken: false,
+    });
+
+    larkMocks.request.mockClear();
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(creds);
+      larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [reply] } });
+      await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, readBindingCreatedAt)).resolves.toBe(anchor.message_id);
+    });
+    expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith({
+      method: 'GET', url: 'open-apis/im/v1/messages/om_anchor', signal: expect.any(AbortSignal),
+    });
   });
 
-  it('rejects a binding change before trying the history fallback', async () => {
-    outbound.pushReplyAnchor(lane, anchor.message_id);
+  it.each(['permission denied', 'network error'] as const)(
+    'retries a legacy lookup in the next delivery after %s and saves the recovered position',
+    async failure => {
+      const opts = { verifyGroupTopic: () => {}, readTopicBindingCreatedAt: async () => 1 };
+      if (failure === 'permission denied') larkMocks.request.mockResolvedValueOnce({ code: 230027 });
+      else larkMocks.request.mockRejectedValueOnce(new Error(failure));
+      await expect(start(lane, 'scheduled text', opts)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+      expect(larkMocks.request).toHaveBeenCalledTimes(1);
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+      expect(larkMocks.create).not.toHaveBeenCalled();
+
+      const reply = { ...anchor, root_id: 'om_root' };
+      await runInScope(createFeishuScope({ host }), async () => {
+        outbound.bindClient(creds);
+        larkMocks.request.mockClear().mockResolvedValueOnce({ code: 0, data: { items: [reply] } });
+        await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, opts.readTopicBindingCreatedAt))
+          .resolves.toBe(anchor.message_id);
+        expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          url: 'open-apis/im/v1/messages',
+        }));
+
+        larkMocks.request.mockClear().mockResolvedValueOnce({ code: 0, data: { items: [reply] } });
+        await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, opts.readTopicBindingCreatedAt))
+          .resolves.toBe(anchor.message_id);
+        expect(larkMocks.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          url: 'open-apis/im/v1/messages/om_anchor',
+        }));
+      });
+    },
+  );
+
+  it.each(['empty topic', 'deleted root', 'deleted error'] as const)(
+    'remembers %s as definitive across restart without sending or looking up again',
+    async outcome => {
+      const opts = { verifyGroupTopic: () => {}, readTopicBindingCreatedAt: async () => 1 };
+      if (outcome === 'deleted error') {
+        larkMocks.request.mockRejectedValueOnce({ response: { data: { code: 230110 } } });
+      } else {
+        const items = outcome === 'deleted root' ? [{ ...anchor, deleted: true, root_id: anchor.message_id }] : [];
+        larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items, has_more: false } });
+      }
+      await expect(start(lane, 'scheduled text', opts)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+      await runInScope(createFeishuScope({ host }), async () => {
+        outbound.bindClient(creds);
+        await expect(start(lane, 'scheduled text', opts)).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+      });
+      expect(larkMocks.request).toHaveBeenCalledTimes(1);
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+      expect(larkMocks.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps concurrent first deliveries from reading the same legacy topic twice', async () => {
+    const requested = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<{ code: number; data: { items: unknown[] } }>();
+    larkMocks.request.mockImplementationOnce(() => {
+      requested.resolve();
+      return response.promise;
+    });
+    const lookup = () => outbound.resolveGroupTopicReplyAnchor(lane, undefined, async () => 1);
+    const first = lookup();
+    await requested.promise;
+    try {
+      await expect(lookup()).resolves.toBeUndefined();
+      expect(larkMocks.request).toHaveBeenCalledTimes(1);
+    } finally {
+      response.resolve({ code: 0, data: { items: [anchor] } });
+      await expect(first).resolves.toBe(anchor.message_id);
+    }
+  });
+
+  it('does not read history for a new binding even when its root is missing', async () => {
+    const readBindingCreatedAt = async () => Date.now() + 1;
+    await expect(outbound.resolveGroupTopicReplyAnchor(lane, undefined, readBindingCreatedAt)).resolves.toBeUndefined();
+    expect(larkMocks.request).not.toHaveBeenCalled();
+    expect(larkMocks.list).not.toHaveBeenCalled();
+  });
+
+  it('makes no requests for a different connection or binding generation', async () => {
+    outbound.pushReplyAnchor(lane, 'om_trigger', anchor.message_id);
+    await runInScope(createFeishuScope({ host, secretKeyPrefix: 'other:' }), async () => {
+      outbound.bindClient(creds);
+      await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBeUndefined();
+    });
+    stored.set('feishu_bot_card_binding', 'replacement');
+    await expect(outbound.resolveGroupTopicReplyAnchor(lane)).resolves.toBeUndefined();
+    expect(larkMocks.request).not.toHaveBeenCalled();
+    expect(larkMocks.list).not.toHaveBeenCalled();
+  });
+
+  it('rejects a binding change during the single root check', async () => {
+    outbound.pushReplyAnchor(lane, 'om_trigger', anchor.message_id);
     let current = true;
     larkMocks.request.mockImplementationOnce(async () => {
       current = false;
@@ -1218,26 +1320,26 @@ describe('verified group topic anchors', () => {
     await expect(outbound.resolveGroupTopicReplyAnchor(lane, () => {
       if (!current) throw new Error('CARD_ROUTE_CHANGED');
     })).rejects.toThrow('CARD_ROUTE_CHANGED');
+    expect(larkMocks.request).toHaveBeenCalledTimes(1);
     expect(larkMocks.list).not.toHaveBeenCalled();
   });
 
   it('keeps scheduled text in the verified topic and never opens a group write for a missing anchor', async () => {
-    const stored = new Map<string, string>();
-    const host = { secrets: {
-      readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
-      write: (key: string, value: string) => { stored.set(key, value); return true; },
-    } } as IMHost;
     await runInScope(createFeishuScope({ host }), async () => {
       outbound.bindClient(creds);
-      larkMocks.list.mockRejectedValueOnce(new Error('history permission denied'));
+      outbound.pushReplyAnchor(lane, 'om_trigger', anchor.message_id);
+      larkMocks.request.mockRejectedValueOnce(new Error('message lookup denied'));
       await expect(start(lane, 'scheduled text', { verifyGroupTopic: () => {} })).rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+      expect(larkMocks.request).toHaveBeenCalledTimes(1);
+      expect(larkMocks.list).not.toHaveBeenCalled();
       expect(larkMocks.reply).not.toHaveBeenCalled();
       expect(larkMocks.create).not.toHaveBeenCalled();
 
-      outbound.pushReplyAnchor(lane, anchor.message_id);
+      larkMocks.request.mockClear();
       larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [anchor] } });
       larkMocks.reply.mockResolvedValueOnce({ data: { ...anchor, message_id: 'om_answer' } });
       const handle = await start(lane, 'scheduled text', { verifyGroupTopic: () => {} });
+      expect(larkMocks.request).toHaveBeenCalledTimes(1);
       expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith({
         path: { message_id: anchor.message_id },
         data: expect.objectContaining({ msg_type: 'interactive', reply_in_thread: true }),
@@ -1255,6 +1357,80 @@ describe('private notification topic output', () => {
     write: (key: string, value: string) => { stored.set(key, value); return true; },
   } } as IMHost;
   beforeEach(() => { vi.clearAllMocks(); stored.clear(); getScope().host = host; rebindFresh(); });
+
+  it.each([true, false])('rejects explicit replies outside the requested topic before POST (plain=%s)', async plain => {
+    larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [
+      { message_id: 'om_other', chat_id: 'oc_private', thread_id: 'omt_other' },
+    ] } });
+    await expect(outbound.sendProactiveText('g/oc_private/omt_private', 'topic answer', {
+      plain, replyToMessageId: 'om_other', assertCurrent: () => undefined,
+    })).rejects.toThrow();
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['wrong-chat', 'missing-thread', 'deleted', 'missing', 'rejected', 'network'] as const)(
+    'fails closed when explicit topic reply lookup is %s', async shape => {
+      const message = { message_id: 'om_anchor', chat_id: 'oc_private', thread_id: 'omt_private',
+        ...(shape === 'wrong-chat' ? { chat_id: 'oc_other' } : {}),
+        ...(shape === 'missing-thread' ? { thread_id: undefined } : {}),
+        ...(shape === 'deleted' ? { deleted: true } : {}) };
+      if (shape === 'network') larkMocks.getMessage.mockRejectedValueOnce(new Error('lookup failed'));
+      else larkMocks.getMessage.mockResolvedValueOnce({ code: shape === 'rejected' ? 999 : 0,
+        data: { items: shape === 'missing' ? [] : [message] } });
+      await expect(outbound.sendProactiveText('feishu-topic:om_root:omt_private:oc_private', 'answer', {
+        plain: true, replyToMessageId: 'om_anchor', assertCurrent: () => undefined,
+      })).rejects.toThrow();
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+      expect(larkMocks.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['revoked', 'rebound'] as const)('blocks topic replies when %s during lookup', async shape => {
+    let revoked = false;
+    larkMocks.getMessage.mockImplementationOnce(async () => {
+      if (shape === 'revoked') revoked = true;
+      else outbound.bindClient(otherCreds);
+      return { data: { items: [{ message_id: 'om_anchor', chat_id: 'oc_private', thread_id: 'omt_private' }] } };
+    });
+    await expect(outbound.sendProactiveText('g/oc_private/omt_private', 'answer', {
+      plain: true, replyToMessageId: 'om_anchor',
+      assertCurrent: () => { if (revoked) throw new Error('Task stopped'); },
+    })).rejects.toThrow();
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('preserves explicit same-topic replies and verifies their receipts (plain=%s)', async plain => {
+    const location = { chat_id: 'oc_private', thread_id: 'omt_private' };
+    larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [{ ...location, message_id: 'om_anchor' }] } });
+    larkMocks.reply.mockResolvedValueOnce({ data: { ...location, message_id: 'om_answer' } });
+    await expect(outbound.sendProactiveText('g/oc_private/omt_private', 'answer', {
+      plain, replyToMessageId: 'om_anchor', assertCurrent: () => undefined,
+    })).resolves.toEqual({ messageId: 'om_answer' });
+    expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith({
+      path: { message_id: 'om_anchor' }, data: expect.objectContaining({ reply_in_thread: true }),
+    });
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['wrong-topic', 'lookup', 'unsupported'] as const)('enforces explicit topic reply receipts without fallback (%s)', async shape => {
+    const location = { chat_id: 'oc_private', thread_id: 'omt_private' };
+    larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [{ ...location, message_id: 'om_anchor' }] } });
+    larkMocks.reply.mockResolvedValueOnce({ code: shape === 'unsupported' ? 230072 : 0,
+      data: shape === 'unsupported' ? { message_id: '' } : { message_id: 'om_answer' } });
+    if (shape !== 'unsupported') larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [{ ...location,
+      message_id: 'om_answer', ...(shape === 'wrong-topic' ? { thread_id: 'omt_other' } : {}) }] } });
+    const sending = outbound.sendProactiveText('feishu-topic:om_root:omt_private:oc_private', 'answer', {
+      plain: false, replyToMessageId: 'om_anchor', assertCurrent: () => undefined,
+    });
+    if (shape === 'lookup') await expect(sending).resolves.toEqual({ messageId: 'om_answer' });
+    else await expect(sending).rejects.toThrow();
+    expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith({
+      path: { message_id: 'om_anchor' }, data: expect.objectContaining({ reply_in_thread: true }),
+    });
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
 
   it.each([true, false])('keeps unknown writes across restart (accepted id: %s)', async hasReceipt => {
     const location = { message_id: 'om_answer', chat_id: 'oc_private', thread_id: 'omt_private' };

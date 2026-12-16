@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,7 +19,7 @@ const reboot = { code: 'WRITER_RESTART_REQUIRED' };
 const busy = { code: 'WRITER_STILL_RUNNING' };
 const bootId = () => 'win32:' + randomUUID();
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, journal: 'delete' | 'wal' = 'delete') {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'windows-cutover-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const profile = join(root, 'Profile');
@@ -28,6 +29,7 @@ function fixture(t: TestContext) {
   const ledger = join(profile, WRITER_ADMISSION_LEDGER_FILE);
   const account = join(profile, 'cindy-example.db');
   const business = new DatabaseSync(account);
+  assert.equal(business.prepare('PRAGMA journal_mode=' + journal).get()?.journal_mode, journal);
   business.exec("CREATE TABLE migration_meta(key,value); INSERT INTO migration_meta VALUES('schema_version','0'); CREATE TABLE messages(text); INSERT INTO messages VALUES('preserved')");
   business.close();
   const drizzle = join(root, 'drizzle');
@@ -112,6 +114,83 @@ test('Windows rejects absent proof, directory aliases and links to the receipt',
 });
 
 const inPlace = { skip: process.platform === 'linux' && 'Linux admission permits dedicated imports only' };
+
+function handoverState(ledger: string) {
+  const reader = new DatabaseSync(ledger, { readOnly: true });
+  try { return reader.prepare('SELECT state FROM handover').get()?.state; }
+  finally { reader.close(); }
+}
+
+for (const scenario of ['delete', 'wal', 'hot WAL'] as const) {
+  test('Windows admits committed messages after one full reboot and clean restart: ' + scenario, inPlace, async t => {
+    const f = fixture(t, scenario === 'delete' ? 'delete' : 'wal');
+    const expected = ['preserved'];
+    if (scenario === 'hot WAL') {
+      const child = spawnSync(process.execPath, ['-e', [
+        "const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);",
+        "db.exec(\"PRAGMA wal_autocheckpoint=0; INSERT INTO messages VALUES ('committed')\");",
+        "process.kill(process.pid, 'SIGKILL');",
+      ].join('\n'), f.account], { timeout: 5000 });
+      assert.ifError(child.error);
+      assert.notEqual(child.status, 0);
+      assert.ok(lstatSync(f.account + '-wal').size > 32);
+      assert.ok(lstatSync(f.account + '-shm').size > 0);
+      expected.push('committed');
+    } else assert.equal(existsSync(f.account + '-shm'), false);
+    await f.prepare();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const host = await f.launch();
+      try {
+        host.admission!.assertCurrent();
+        assert.equal(f.state.probes, 3);
+        assert.throws(() => enterLegacyWriter(f.profile), busy);
+        const reader = new DatabaseSync(f.account, { readOnly: true });
+        try {
+          assert.deepEqual(reader.prepare('SELECT text FROM messages ORDER BY rowid').all().map(row => row.text), expected);
+        } finally { reader.close(); }
+        await host.finishCleanShutdown();
+      } finally { await host.closeAfterShutdown(host.release); }
+      assert.equal(handoverState(f.ledger), 'host');
+      assert.throws(() => enterLegacyWriter(f.profile), { code: 'HOST_PROFILE_ADOPTED' });
+    }
+  });
+}
+
+for (const [change, refusal, state] of [
+  ['fast startup', reboot, 'unadopted'],
+  ['prior index', reboot, 'unadopted'],
+  ['foreign index', reboot, 'pending'],
+  ['linked index', denied, 'unadopted'],
+  ['replaced database', denied, 'unadopted'],
+  ['late writer', busy, 'pending'],
+] as const) {
+  test('Windows WAL refuses admission on ' + change, inPlace, async t => {
+    const f = fixture(t, 'wal');
+    await f.prepare();
+    const index = f.account + '-shm';
+    if (change === 'fast startup') f.state.sample.bootType = 1;
+    if (change === 'prior index') writeFileSync(index, 'external');
+    f.state.during = round => {
+      if (round === 3 && change === 'late writer') f.state.sample.writers = [91];
+      if (round !== 2) return;
+      if (change === 'foreign index') writeFileSync(join(f.profile, 'cindy-unlocked.db-shm'), 'external');
+      if (change === 'linked index') {
+        writeFileSync(index, 'external');
+        linkSync(index, index + '.link');
+      }
+      if (change === 'replaced database') {
+        renameSync(f.account, f.account + '.old');
+        writeFileSync(f.account, f.original);
+      }
+    };
+    await assert.rejects(f.launch(), refusal);
+    if (state === 'pending') {
+      assert.equal(handoverState(f.ledger), 'pending');
+      assert.throws(() => enterLegacyWriter(f.profile), { code: 'HOST_PROFILE_ADOPTED' });
+    } else f.unchanged();
+  });
+}
+
 test('full reboot admits once, fences downgrades, supports clean restart and revokes on singleton loss', inPlace, async t => {
   const f = fixture(t);
   await f.prepare();
@@ -185,8 +264,7 @@ test('an interrupted second verification leaves pending, protects original bytes
   f.state.during = round => { if (round === 3) f.state.lock.abort(new AdmissionError('HANDOVER_UNVERIFIED')); };
   await assert.rejects(f.launch(), denied);
   assert.deepEqual(readFileSync(f.account), f.original);
-  const db = new DatabaseSync(f.ledger, { readOnly: true });
-  try { assert.equal(db.prepare('SELECT state FROM handover').get()?.state, 'pending'); } finally { db.close(); }
+  assert.equal(handoverState(f.ledger), 'pending');
   assert.throws(() => enterLegacyWriter(f.profile), { code: 'HOST_PROFILE_ADOPTED' });
   f.state.during = () => {};
   const next = await f.launch();
@@ -223,15 +301,18 @@ test('a lost startup mutex or occupied message window never opens the receipt fo
   f.unchanged();
 });
 
-test('a registration race or changed account contents cannot reuse an older reboot fingerprint', inPlace, async t => {
+test('a registration race during the second probe blocks publication', inPlace, async t => {
   const f = fixture(t);
   await f.prepare();
   const directory = join(f.profile, '.dev-instances');
   f.state.during = round => { if (round === 2) mkdirSync(directory); };
   await assert.rejects(f.launch(), busy);
   f.unchanged();
-  f.state.during = () => {};
-  rmSync(directory, { recursive: true });
+});
+
+test('changed account contents cannot reuse an older reboot fingerprint', inPlace, async t => {
+  const f = fixture(t);
+  await f.prepare();
   writeFileSync(join(f.profile, 'settings.json'), '{"changed":true}');
   await assert.rejects(f.launch(), reboot);
   f.unchanged();

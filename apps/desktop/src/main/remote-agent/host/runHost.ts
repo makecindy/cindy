@@ -17,7 +17,7 @@ import {
   SHARED_TURN_STILL_RUNNING,
   SHARED_TURN_STOPPED_BEFORE_DISPATCH,
 } from '../sharedTurnRejection';
-import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistoryCheckpointSnapshot } from '../nativeHistoryTransfer';
+import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistoryCheckpointSnapshot, type NativeHistoryTransferContext } from '../nativeHistoryTransfer';
 import { isProductTurnDoneEvent, isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
@@ -131,6 +131,7 @@ import {
 import {
   isRemoteExecMcpUnreadyError,
   startupMcpErrorMessage,
+  startupMcpFailureFields,
   skippedStartupMcpServerCount,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
@@ -233,7 +234,8 @@ export interface RemoteAgentHostDeps {
   runtimeSelectionDeviceId?(): string | null | undefined;
   managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   nativeHistory?(scope: string, command: unknown, workingDir: string, assertCurrent: () => void,
-    checkpoint?: NativeHistoryCheckpointSnapshot): Promise<unknown>;
+    checkpoint?: NativeHistoryCheckpointSnapshot, assertReleaseAllowed?: () => void,
+    context?: NativeHistoryTransferContext): Promise<unknown>;
   fastPolicy?(controller: string, command: import('@cindy/device-link').RemoteAgentFastPolicy): Promise<unknown>;
   prepareImageEvent?(hostSessionId: string, event: AgentEvent, upstream: GeneratedImageUpstream | undefined, retainForRecovery: boolean): Promise<AgentEvent>;
   imageArtifacts?(hostSessionId: string, request: Extract<RemoteAgentRequest, { op: 'images' }>): Promise<unknown>;
@@ -495,6 +497,7 @@ interface Run {
   tunnel?: RunTunnel;
   releaseAttachmentPreservation?: () => void;
   execStartupBatches?: Map<string, ReturnType<typeof createExecServerStartupBatch>>;
+  execBatchWindowDepth?: number;
   attachmentsDir: string;
   workspaceDir?: string;
   virtualRoot?: string;
@@ -1287,7 +1290,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   function withShadowLock<T>(hostSessionId: string, fn: () => Promise<T>): Promise<T> {
     const prev = shadowLocks.get(hostSessionId) ?? Promise.resolve();
     const next = prev.then(fn, fn);
-    shadowLocks.set(hostSessionId, next.then(() => undefined, () => undefined));
+    const tail = next.then(() => undefined, () => undefined);
+    shadowLocks.set(hostSessionId, tail);
+    void tail.finally(() => {
+      if (shadowLocks.get(hostSessionId) === tail) shadowLocks.delete(hostSessionId);
+    });
     return next;
   }
 
@@ -1984,6 +1991,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     });
     let status: 'ok' | 'failed' = 'failed';
     let startupComplete = false;
+    let startupBatchWindowOpened = false;
     let nativeStartRequested = false;
     const execServerStats = {
       shortcutEnabled: false,
@@ -2054,6 +2062,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       run.virtualRoot = payload.virtualWorkspace ? mirrorRoot : undefined;
       const shortcut = payload.virtualWorkspace && !applicationMcp ? createExecServerShortcut(shortcutLayout) : null;
       execServerStats.shortcutEnabled = shortcut !== null;
+      startupBatchWindowOpened = true;
+      run.execBatchWindowDepth = (run.execBatchWindowDepth ?? 0) + 1;
       const claudeConfigDirs = new Set<string>();
       if (guestHome) claudeConfigDirs.add(guestHome);
       const toolResultsInterceptor = run.kind === 'claude-code'
@@ -2070,6 +2080,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         createRunTunnel({
           trackStartupMcp: run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND,
           ...(applicationMcp ? { allowWebSockets: false } : {}),
+          ...(deps.now ? { now: deps.now } : {}),
           http: async (request, signal) => {
             if (applicationMcp && request.path.split('?')[0] !== `/mcp/${applicationMcp}`) {
               return { status: 403, headers: [] };
@@ -2113,9 +2124,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (wsPath.split('?')[0] === EXEC_SERVER_WS_PATH) {
               execConns.add(connId);
               if (!startupComplete) execServerStats.connections += 1;
-              if (!startupComplete && shortcut) {
+              if (shortcut) {
                 (run.execStartupBatches ??= new Map()).set(connId, createExecServerStartupBatch({
                   shortcut,
+                  initialActive: (run.execBatchWindowDepth ?? 0) > 0,
                   forward: data => {
                     if (!startupComplete) execServerStats.forwarded += 1;
                     append(run, { t: 'ws', connId, kind: 'message', data });
@@ -2124,6 +2136,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                     if (!startupComplete) execServerStats.answered += 1;
                     run.tunnel?.sendWs(connId, data);
                   },
+                  onProgress: () => run.tunnel?.recordExecProgress?.(),
                 }));
               }
             }
@@ -2295,9 +2308,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (unready.length) {
           deps.log?.warn('remote agent: plugin engine started without its MCP tools connected; rejecting run', {
             runId: run.id,
-            ...(applicationMcp ? {} : { execReady: !unready.includes('cindy_exec') }),
-            unreadyServers: unready.length,
-            attemptedServers: Object.keys(handshakes).length,
+            side: 'host',
+            resumeRequested: !!payload.options.resumeSessionId,
+            ...startupMcpFailureFields(handshakes, unready, applicationMcp),
           });
           await closeStartupHandle(run, handle);
           throw new Error(startupMcpErrorMessage(unready, applicationMcp));
@@ -2379,7 +2392,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (drainingCancelledStartup()) await run.tunnel?.close().catch(() => undefined);
       if (!nativeStartRequested) await settleArchiveMarker(run, 'startup-ended');
       startupComplete = true;
-      for (const batch of run.execStartupBatches?.values() ?? []) batch.finish();
+      if (startupBatchWindowOpened) {
+        run.execBatchWindowDepth = Math.max(0, (run.execBatchWindowDepth ?? 1) - 1);
+        if (run.execBatchWindowDepth === 0) {
+          for (const batch of run.execStartupBatches?.values() ?? []) batch.finish();
+        }
+      }
       timing.finish(status, execServerStats);
     }
   }
@@ -2457,6 +2475,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run.releaseAttachmentPreservation = undefined;
     await run.tunnel?.close().catch(() => undefined);
     run.execStartupBatches?.clear();
+    run.execBatchWindowDepth = 0;
     await imagePreparation.get(run);
     run.tunnel = undefined;
     for (const connId of run.localWs ?? []) append(run, { t: 'ws', connId, kind: 'close' });
@@ -3263,7 +3282,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           return connId ? { ...waiting.approval, connId } : undefined;
         },
         holdsRemote: () => run.heldAt !== undefined && now() - run.heldAt < REMOTE_HOLD_FRESH_MS,
-      }, randomUUID, deps.log);
+      }, randomUUID, deps.log, 'host-to-executor');
       run.relay = backend;
       run.terminalOwnership = new RemoteTurnTerminalOwnership();
       try {
@@ -3579,6 +3598,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run.releaseAttachmentPreservation = undefined;
     if (!run.startupAbort || run.handle) await run.tunnel?.close().catch(() => undefined);
     run.execStartupBatches?.clear();
+    run.execBatchWindowDepth = 0;
     await imagePreparation.get(run);
     if (!skipClosedEvent) run.log.append({ t: 'closed', reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
     run.log.end();
@@ -3833,6 +3853,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
         if (!delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
       }
+      let execBatchWindowOpened = false;
       try {
         if (method === 'send') {
           try {
@@ -3847,6 +3868,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
           }
           sendInvoked = true;
+          execBatchWindowOpened = true;
+          const prevDepth = run.execBatchWindowDepth ?? 0;
+          run.execBatchWindowDepth = prevDepth + 1;
+          if (prevDepth === 0) {
+            for (const batch of run.execStartupBatches?.values() ?? []) batch.beginWindow?.();
+          }
         }
         const runtimeDeviceId = runtimeAxes ? deps.runtimeSelectionDeviceId?.() : undefined;
         runtimeSelectionMutated = method === 'setModel' && runtimeAxes !== undefined;
@@ -3876,6 +3903,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       } catch (error) {
         rollbackProvider?.();
         throw error;
+      } finally {
+        if (execBatchWindowOpened) {
+          run.execBatchWindowDepth = Math.max(0, (run.execBatchWindowDepth ?? 1) - 1);
+          if (run.execBatchWindowDepth === 0) {
+            for (const batch of run.execStartupBatches?.values() ?? []) batch.finish();
+          }
+        }
       }
       if (nextProviderId && !run.closing) run.providerId = nextProviderId;
       if (method === 'setModel' && typeof args[0] === 'string' && !run.closing) {
@@ -4390,7 +4424,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         for (const run of runs.values()) {
           if (run.controller === controller && run.hostSessionId === hostSessionId && run.closedAt === undefined) fail('REMOTE_AGENT_BUSY', 'close the running session before transferring its history');
         }
-        const result = await deps.nativeHistory!(`${controller}:${request.sessionId}`, request.command, workingDir, assertCurrent);
+        const result = await deps.nativeHistory!(`${controller}:${request.sessionId}`, request.command, workingDir, assertCurrent,
+          undefined, undefined, { taskSessionId: hostSessionId });
         assertCurrent();
         return result;
       }
@@ -4891,7 +4926,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             ? { runtimeSelectionReceipt: true as const } : {}),
           localApplication: true,
           ...(deps.forkHosted ? { nativeFork: true } : {}),
-          ...(!guest && deps.nativeHistory ? { nativeHistoryTransfer: true, nativeHistoryBackup: true } : {}),
+          ...(!guest && deps.nativeHistory ? { nativeHistoryTransfer: true, nativeHistoryBackup: true, nativeHistoryClaudeAccountCheck: true as const } : {}),
           ...(deps.imageArtifacts ? { imageRecovery: true, imageRecoveryRelay: true } : {}),
           ...(deps.generateSharedImage ? { sharedImageGeneration: true, sharedBuiltinOpenAiImage: true as const } : {}),
           ...(deps.decisions ? { decisions: true } : {}),

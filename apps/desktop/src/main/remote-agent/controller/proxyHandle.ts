@@ -42,6 +42,7 @@ import {
 } from '../../../shared/providerShareCredentialConsent';
 import { registerSharedProviderTrustAction } from './sharedProviderTrustActions';
 import { assertRemoteRuntimeSelectionReceipt, encodeSendOptions, encodeUserMessage } from '../wire';
+import { clearRemoteSendRejection, rememberRemoteSendRejection, type RemoteSendHop } from '../sendDiagnostics';
 import { isRetryableLinkError, RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
 import { localPlanReview, RemoteEventProjection } from './eventProjection';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
@@ -235,13 +236,21 @@ export interface SharedLiveQuotaRejection {
 
 export interface SharedReconnectSendEvidence {
   handedToTransport: boolean;
+  captureReopenQuota?: true;
+  onReopenQuotaOfferCaptured?(): void;
+  reopenQuotaRejection?: {
+    error: unknown;
+    offer?: { publish(): void; assertBeforeOpen(token: string | undefined): void };
+  };
   captureLiveQuota?: 'initial' | 'replacement';
   assertBeforeWrite?(): void;
+  onRequestWritten?(): void;
   liveQuotaRejection?: SharedLiveQuotaRejection;
   failure?: { kind: 'preparation' | 'rejected' | 'not-written' | 'unconfirmed'; error: unknown };
 }
 
 export interface RemoteHandleDeps {
+  sendDiagnosticHop?: RemoteSendHop;
   runtimeSelectionDeviceId?: string;
   sharedReconnectSendEvidence?(): SharedReconnectSendEvidence | undefined;
   getExecutorCwd?(): string;
@@ -457,6 +466,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let pendingExtraDirs = 0;
 
   async function sendLike(method: 'send' | 'steer', message: UserMessage, opts?: SendOptions): Promise<void> {
+    if (method === 'send') clearRemoteSendRejection();
     const encoded = await encodeSendOptions(opts, readImage);
     const wireMessage = await encodeUserMessage(message, readImage);
     const projectMessage = (wire: typeof wireMessage) => {
@@ -474,6 +484,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     } catch (error) {
       if (method !== 'send' || opts?.origin?.kind === 'goal' || !isRetryableLinkError(error)
         || (error instanceof RemoteAgentRemoteError && error.phase === 'start')) throw error;
+      rememberRemoteSendRejection(deps.sendDiagnosticHop, 'link-ensure', error);
       if (evidence) evidence.failure = { kind: 'preparation', error };
       deps.log?.warn('remote agent: connection preparation failed before turn dispatch', { error: String(error) });
       throw new TurnDispatchRejectedError(error instanceof Error ? error.message : String(error), { cause: error });
@@ -529,7 +540,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           evidence.assertBeforeWrite?.();
           evidence.handedToTransport = true;
           if (evidence.captureLiveQuota === 'initial') liveQuotaProgress = { callId, observed: false };
-        }), undefined, evidence?.captureLiveQuota === 'replacement');
+        }), undefined, evidence?.captureLiveQuota === 'replacement',
+        method === 'send' ? evidence?.onRequestWritten : undefined);
       if (method === 'send') {
         terminalOwnership.acceptSend(callId);
         localBackgroundNotice?.consume();
@@ -565,6 +577,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             sendOwnerOptions = previousOwnerOptions;
           }
           if (rejected) {
+            rememberRemoteSendRejection(deps.sendDiagnosticHop, 'peer-rejected', error);
             throw new TurnDispatchRejectedError(error.message, {
               cause: error,
               diagnostic: sharedTurnRejectionDiagnostic(error.message),

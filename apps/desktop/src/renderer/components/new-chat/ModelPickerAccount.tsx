@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { sessionAccountDisplay, useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
 import {
   useOptionalAuthDeviceId,
@@ -107,6 +108,7 @@ function ScopedModelPickerAccount({
   } | null>(null);
   useEffect(() => {
     setResult(null);
+    if (isSharedTaskPeer(deviceId)) return;
     let epoch = 0;
     let pending = false;
     let queued = false;

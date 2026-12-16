@@ -13,7 +13,7 @@ import { getSessionProvider, hasSessionProvider } from '../maker-host/session-pr
 import type { Logger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { recoverRenamedSessionModelBeforeSend } from './renamedSessionModelRecovery';
-import type { MakerSessionAgentSwitchHandlerDeps, PendingAgentSwitchRegistry } from './sessionAgentSwitchHandler.js';
+import type { MakerSessionAgentSwitchHandlerDeps, PendingAgentSwitchIntent, PendingAgentSwitchRegistry } from './sessionAgentSwitchHandler.js';
 import {
   getSessionRuntimeControlSnapshot,
   sessionRuntimeGenerationMatches,
@@ -136,11 +136,18 @@ export function createReadSessionRuntimeProfiles(ports: {
   return readSessionRuntimeProfiles;
 }
 
-export async function readAcpSessionRuntimeProfiles(sessionId: string, getLive: Pick<Maker, 'getSession'>['getSession']) {
+export async function readAcpSessionRuntimeProfiles(
+  sessionId: string,
+  getLive: Pick<Maker, 'getSession'>['getSession'],
+  pendingIntent?: PendingAgentSwitchIntent,
+) {
   const row = await getSessionRowSnapshotStrict(sessionId);
   if (!row?.model || !isPluginEngineKind(row.agentKind) || !isPluginEngineSwitchSourceAllowed(row.source) || row.status === 'deleted' || row.remoteHostId) return null;
   const control = getSessionRuntimeControlSnapshot(sessionId);
-  return { ...projectAcpRuntimeProfiles({ ...row, model: row.model }, getLive(sessionId)), control, pendingMutation: control.pending };
+  const projected = projectAcpRuntimeProfiles({ ...row, model: row.model }, getLive(sessionId));
+  const pendingMutation = pendingHarnessRuntimeMutation(pendingIntent, control.generation, projected.effective.agentDeviceId)
+    ?? control.pending;
+  return { ...projected, control, pendingMutation };
 }
 
 export function createRecoverRenamedSessionModelOnSend(ports: {

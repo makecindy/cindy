@@ -10,12 +10,8 @@ import { parseIncoming } from './incomingContent.js';
 import { downloadAttachments } from './attachmentDownloader.js';
 import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
-import { encodeLaneUserId, isFeishuTopicId } from './codec.js';
-import {
-  coordinateDualDelivery,
-  resetDualDeliveryForTest,
-  trackDualDeliveryTopicLookup,
-} from './dualDelivery.js';
+import { encodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
+import { coordinateDualDelivery, resetDualDeliveryForTest } from './dualDelivery.js';
 import { bindScope, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
 import { createFeishuRestHttp } from './restHttp.js';
 import { messages as transportMessages } from './messages.js';
@@ -48,6 +44,10 @@ function createWsState() {
 }
 const S = () => scopeSlot(ws_SLOT, createWsState);
 const STRANGER_NOTICE_COOLDOWN_MS = 60_000;
+const DIAGNOSTIC_MESSAGE_TYPES = new Set([
+  'text', 'post', 'image', 'file', 'media', 'audio', 'interactive', 'card',
+  'sticker', 'location', 'share_chat', 'share_user', 'merge_forward', 'system',
+]);
 
 function shouldAbandonTopicLease(
   botAppId: string,
@@ -497,7 +497,64 @@ interface StartOptions {
   reason?: string;
 }
 
+type ClosingSocket = { readyState: number };
+interface StrictClose {
+  original?: ClosingSocket;
+  uncertain?: boolean;
+  attempt?: Promise<() => void>;
+}
+const strictCloses = new WeakMap<Lark.WSClient, StrictClose>();
+
+function unconfirmed(): never { throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED'); }
+
+async function closeAndConfirm(client: Lark.WSClient, state: StrictClose) {
+  const sdk = client as unknown as {
+    isConnecting?: boolean;
+    wsConfig?: { getWSInstance?(): ClosingSocket | null | undefined };
+  };
+  const observe = () => {
+    if (typeof sdk.wsConfig?.getWSInstance !== 'function') unconfirmed();
+    return sdk.wsConfig.getWSInstance();
+  };
+  if (state.uncertain) unconfirmed();
+  state.uncertain = true;
+  const before = observe();
+  if (before && state.original && before !== state.original) unconfirmed();
+  state.original ??= before ?? undefined;
+  const stable = sdk.isConnecting === false;
+  const verify = () => {
+    state.uncertain = true;
+    if (!stable || sdk.isConnecting !== false || observe() != null) unconfirmed();
+    state.uncertain = false;
+  };
+  try { client.close({ force: true }); }
+  catch (error) {
+    const remaining = observe();
+    if (stable && sdk.isConnecting === false && (remaining == null || remaining === before)) state.uncertain = false;
+    throw error;
+  }
+  verify();
+  const socket = state.original;
+  if (socket) {
+    const deadline = performance.now() + 15_000;
+    while (socket.readyState !== 3) {
+      if (socket.readyState !== 2 || performance.now() >= deadline) unconfirmed();
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+  return verify;
+}
+
+async function strictClose(client: Lark.WSClient) {
+  const state: StrictClose = strictCloses.get(client) ?? {};
+  strictCloses.set(client, state);
+  const attempt = state.attempt ??= closeAndConfirm(client, state);
+  try { return await attempt; }
+  finally { if (state.attempt === attempt) state.attempt = undefined; }
+}
+
 interface StopOptions {
+  requireClosed?: boolean;
   keepStatus?: boolean;
   offlineTimeoutMs?: number;
   announceOffline?: boolean;
@@ -556,7 +613,11 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
   if (closingClient) {
     try {
       log.info('[feishu/wsClient] closing WS client');
-      closingClient.close({ force: true });
+      if (opts.requireClosed) {
+        const verify = await strictClose(closingClient);
+        verify();
+        if (S().client !== closingClient) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+      } else closingClient.close({ force: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       log.error(`[feishu/wsClient] close threw: ${msg}`);
@@ -735,16 +796,30 @@ async function handleIncomingMessage(
   }
 
   S().inboundInFlight.set(`${botAppId}:${messageId}`, { generation });
+  const { thread_id: threadId, root_id: rootId, parent_id: parentId, message_type: messageType = '' } = data.message;
+  const mentionedBot = isGroup && mentionsSelf(data.message.mentions, S().botOpenId);
+  let dispatched = false;
   try {
-    await processClaimedMessage(botAppId, service, generation, data, {
+    dispatched = (await processClaimedMessage(botAppId, service, generation, data, {
       messageId,
       chatId,
       isGroup,
       senderOpenId,
-    });
+      mentionedBot,
+    })) === true;
   } finally {
     const entry = S().inboundInFlight.get(`${botAppId}:${messageId}`);
     if (entry?.generation === generation) S().inboundInFlight.delete(`${botAppId}:${messageId}`);
+    if (isGroup && !threadId && (rootId || parentId)) {
+      log.info('feishu_topic_evidence_missing_thread_id', {
+        has_root: Boolean(rootId),
+        has_parent: Boolean(parentId),
+        root_eq_parent: Boolean(rootId) && rootId === parentId,
+        message_type: DIAGNOSTIC_MESSAGE_TYPES.has(messageType) ? messageType : 'other',
+        mentioned_bot: mentionedBot,
+        dispatched,
+      });
+    }
   }
 }
 
@@ -758,11 +833,12 @@ async function processClaimedMessage(
     chatId: string;
     isGroup: boolean;
     senderOpenId: string;
+    mentionedBot: boolean;
   },
-): Promise<void> {
+): Promise<true | undefined> {
   const log = getLog();
-  const { messageId, chatId, isGroup, senderOpenId } = base;
-  let incomingThreadId = isGroup && isFeishuTopicId(data.message?.thread_id) ? data.message.thread_id : undefined;
+  const { messageId, chatId, isGroup, senderOpenId, mentionedBot } = base;
+  const incomingThreadId = isGroup && isFeishuTopicId(data.message?.thread_id) ? data.message.thread_id : undefined;
   const msgType = data.message?.message_type ?? '';
   const rawContent = data.message?.content ?? '';
   let commitUnpairedFlat: (() => boolean) | undefined;
@@ -770,7 +846,7 @@ async function processClaimedMessage(
   let commitTopic: (() => boolean) | undefined;
   let abandonTopic: (() => void) | undefined;
   if (isGroup) {
-    if (!mentionsSelf(data.message?.mentions, S().botOpenId)) return;
+    if (!mentionedBot) return;
     if (!ownerGuard.firstAllowed()) {
       log.info('[feishu/wsClient] drop group mention: no owner bound yet');
       return;
@@ -789,27 +865,12 @@ async function processClaimedMessage(
       return;
     }
 
-    const { create_time: createTime = '', root_id: rootId, parent_id: parentId } = data.message ?? {};
-    const delivery = { appId: botAppId, chatId, senderOpenId, createTime, messageType: msgType, rawContent };
-    let pairing: ReturnType<typeof coordinateDualDelivery> | undefined;
-    const needsTopicLookup = !incomingThreadId && (rootId || parentId);
-    const finishLookup = needsTopicLookup ? trackDualDeliveryTopicLookup(delivery) : undefined;
-    try {
-      if (needsTopicLookup) {
-        incomingThreadId = await outbound.readGroupTopicThreadId(chatId, messageId, { rootId, parentId }).catch(() => undefined);
-        if (!isActiveConnection(generation, botAppId)) {
-          if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
-            abandonInboundTurn(botAppId, messageId);
-          }
-          return;
-        }
-      }
-      if (createTime) pairing = coordinateDualDelivery({ ...delivery, messageId, threadId: incomingThreadId ?? '' });
-    } finally {
-      finishLookup?.();
-    }
-    if (pairing) {
-      const paired = await pairing;
+    const createTime = data.message?.create_time;
+    if (createTime) {
+      const paired = await coordinateDualDelivery({
+        appId: botAppId, chatId, senderOpenId, createTime, messageType: msgType, rawContent,
+        messageId, threadId: incomingThreadId ?? '',
+      });
       if (paired.kind === 'suppress-main-copy') {
         log.info('[feishu/wsClient] native thread main-feed copy suppressed');
         return;
@@ -922,7 +983,12 @@ async function processClaimedMessage(
     const commit = incomingThreadId ? commitTopic : commitUnpairedFlat;
     if (commit && !commit()) return;
     laneUserId = encodeLaneUserId(chatId, incomingThreadId ?? null);
-    outbound.pushReplyAnchor(laneUserId, messageId);
+    if (incomingThreadId) {
+      const rootId = data.message?.root_id || (!parentMessageId ? messageId : undefined);
+      outbound.pushReplyAnchor(laneUserId, messageId, isFeishuMessageId(rootId) ? rootId : undefined);
+    } else {
+      outbound.pushReplyAnchor(laneUserId, messageId);
+    }
   }
 
   feishuEvents.emit('message', {
@@ -951,6 +1017,7 @@ async function processClaimedMessage(
     unsupported,
     raw: data,
   });
+  return true;
 }
 
 async function handleCardAction(data: unknown, generation: number, appId: string): Promise<unknown> {

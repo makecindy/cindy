@@ -1234,6 +1234,17 @@ describe('createActiveStripTransform', () => {
 
     expect(out).toBeNull();
   });
+
+  it('evicts least-recently-used threads once the cap is exceeded', () => {
+    const controller = createThreadStripController(2);
+    controller.markActive('t1', 'm');
+    controller.markActive('t2', 'm');
+    expect(controller.shouldStrip('t1')).toBe(true);
+    controller.markActive('t3', 'm');
+    expect(controller.shouldStrip('t1')).toBe(true);
+    expect(controller.shouldStrip('t2')).toBe(false);
+    expect(controller.shouldStrip('t3')).toBe(true);
+  });
 });
 
 describe('recovery rule factories', () => {

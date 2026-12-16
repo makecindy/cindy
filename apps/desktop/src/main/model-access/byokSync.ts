@@ -97,6 +97,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
   let status: ByokSyncStatus = { state: 'idle', providers: [] };
   let queue = Promise.resolve();
   let inflight: Promise<boolean> | null = null;
+  let lastSyncStartedAt: number | undefined;
   let pendingRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingRetryAttempts = 0;
   let directoryVersion = 0;
@@ -293,6 +294,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
       status = { state: 'idle', providers: [] };
       queue = Promise.resolve();
       inflight = null;
+      lastSyncStartedAt = undefined;
       clearPendingRetry();
       pendingRetryAttempts = 0;
       directoryVersion = 0;
@@ -320,9 +322,14 @@ export function createByokSync(deps: ByokSyncDependencies) {
         }
       }
     },
-    sync(): Promise<boolean> {
+    sync(minimumIntervalMs = 0): Promise<boolean> {
       if (!owner) return Promise.resolve(false);
       if (inflight) return inflight;
+      const now = Date.now();
+      if (lastSyncStartedAt !== undefined && now >= lastSyncStartedAt && now - lastSyncStartedAt < minimumIntervalMs) {
+        return Promise.resolve(false);
+      }
+      lastSyncStartedAt = now;
       const generation = epoch;
       clearPendingRetry();
       pendingRetryAttempts = 0;

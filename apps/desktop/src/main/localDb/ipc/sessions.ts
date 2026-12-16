@@ -7,6 +7,8 @@ import {
   setTerminalSessionStatus, cancelValidatedCreation, validateDeleteTarget, validateDiscardWorktreeChanges, validateSnoozeTime,
 } from './sessionRecordsExecutionCore.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
+import type { ModelGroupSessionBindingView } from '../../../shared/modelGroups.js';
+import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../shared/worktreeProvisioning.js';
 import { runProjectArchive } from '../projectArchive.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict, type SessionRowSnapshot } from '../sessionDispatchSnapshot.js';
 import { commitProvisionalSession as commitSessionDraft, discardProvisionalSessionRow as discardSessionDraft } from '../sessionDraftLifecycle.js';
@@ -495,19 +497,25 @@ export function broadcastSessionPatched(
     publishTaskChange({ kind: 'state', sessionId, state: { status: patch.status } }, ownerStamp);
   }
   try {
+    const binding = patch.modelGroupBinding as ModelGroupSessionBindingView | null | undefined;
+    let remotePatch = patch;
+    if (binding?.alignmentTarget?.agentDeviceId) {
+      const { alignmentTarget, ...remoteBinding } = binding;
+      remotePatch = { ...patch, modelGroupBinding: remoteBinding };
+    }
     if (isProvisionalSession(sessionId)) {
     } else if (hasCapturedScope) {
       broadcastTap.tapWindowBroadcast(
         'local-db:sessions:patched',
-        { sessionId, patch },
+        { sessionId, patch: remotePatch },
         ownerStamp,
       );
     } else if (ownerStamp === undefined) {
-      broadcastTap.tapWindowBroadcast('local-db:sessions:patched', { sessionId, patch });
+      broadcastTap.tapWindowBroadcast('local-db:sessions:patched', { sessionId, patch: remotePatch });
     } else {
       broadcastTap.tapWindowBroadcast(
         'local-db:sessions:patched',
-        { sessionId, patch },
+        { sessionId, patch: remotePatch },
         ownerStamp,
       );
     }
@@ -1143,10 +1151,19 @@ export function registerSessionIpc(
 
   ipcMain.handle('local-db:sessions:create', async (event, body) => {
     assertTrustedAppRendererEvent(event);
+    const sender = event.sender;
+    const onWorktreeCreateProgress =
+      !isDeviceLinkInvoke() && typeof sender?.send === 'function'
+        ? (sessionId: string, progress: WorktreeProvisioningProgress) => {
+            if (sender.isDestroyed?.()) return;
+            sender.send(WORKTREE_PROVISIONING_CHANNELS.CREATE_PROGRESS, { sessionId, progress });
+          }
+        : undefined;
     return createUserSession(body, {
       senderId: event.sender.id,
       userDataDir: app.getPath('userData'),
       localPluginWorktrees: opts.localPluginWorktrees,
+      ...(onWorktreeCreateProgress ? { onWorktreeCreateProgress } : {}),
       notifyPluginSessionCreated: (input) => {
         void import('../../cindy-brain/index.js').then(m => m.notifyGhostSessionEvent('created', input)).catch(() => {});
       },
