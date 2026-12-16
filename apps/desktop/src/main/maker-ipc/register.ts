@@ -132,6 +132,7 @@ import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { requireBotDirectMessageThreadArgs } from './botDirectMessageThreadRead.js';
 import { getTeamByWorkerSession, orcaTeamRosterNotes } from '../localDb/orcaTeamStore';
 import { readWorkerProjectContext, createWorkerWorktree, rememberWorkerProject, probeWorkerProject, resolveWorkerWorktreeSourceSelection, getWorkerOwnedWorktree } from './orcaWorkerProject';
+import type { WorkerWorktreeRequest } from '../../shared/orca-worker-project';
 import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, setForwardedRequestLocaleReader, type CapturedAgentRequest, type DelegationTarget } from './forwardedRequest.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { sharedNativeSessionNeedsAccountIndexScrub } from '../im/shared/channelSessionLanes.js';
@@ -5040,7 +5041,9 @@ interface OrcaCollabService {
 }
 
 
-type EnableOrcaOptions = Omit<OrcaEnableTeamParams, 'leadSessionId' | 'admittedLeadAgentKind'>;
+interface EnableOrcaOptions extends Omit<OrcaEnableTeamParams, 'leadSessionId' | 'admittedLeadAgentKind'> {
+  worktree?: WorkerWorktreeRequest;
+}
 
 let orcaCollabServiceHolder: OrcaCollabService | null = null;
 let botDirectMessageServiceHolder: BotDirectMessageService | null = null;
