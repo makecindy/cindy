@@ -1,4 +1,4 @@
-import { runtimeCustomProviderId, storedCustomProviderId, type CustomProviderConfig } from '@cindy/model-providers';
+import { runtimeCustomProviderId, storedCustomProviderId, type AgentKind, type CustomProviderConfig } from '@cindy/model-providers';
 
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import {
@@ -8,6 +8,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/providerMutationCore.js';
 import { validateCustomProviderConfig } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
 import { subscriptionAccountKind } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
+import { getProviderRouteCredentialRevision } from '../../../desktop/src/main/maker-host/provider-route.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { isProviderCredentialsNotWritten, PROVIDER_CREDENTIALS_NOT_WRITTEN } from '../../../desktop/src/shared/customProviderUpdate.js';
@@ -67,6 +68,7 @@ export function providerAdminFor(deps: Omit<ProviderCustomDeps, 'assertWritable'
 export function providerCustomIpcBindings(
   deps: ProviderCustomDeps,
   queues: ProviderSettingsQueues,
+  consumeListing: (caller: HostIpcHandlerContext, receipt: string, id: string, agent: AgentKind) => () => void,
 ): Record<string, HostIpcBinding> {
   const { providerCustom } = deps;
   const admin = deps.admin ?? providerAdminFor(deps, queues);
@@ -141,14 +143,29 @@ export function providerCustomIpcBindings(
     }
   };
 
-  const createOrUpdate = (creating: boolean) => handler(([input, keyInput, optionsInput]) => {
+  const createOrUpdate = (creating: boolean) => handler(([input, keyInput, optionsInput], ctx) => {
     const validation = validateCustomProviderConfig(input, creating ? undefined : { allowLegacyXai: true });
     if (!validation.ok) throwIpcError(validation.code, 'Invalid custom provider');
     const config = input as CustomProviderConfig;
     const keys = parse(parseRuntimeKeys(nullAsAbsent(keyInput)), 'invalid provider runtime keys');
     const options = parse(parseCustomProviderUpdateOptions(nullAsAbsent(optionsInput), creating), 'invalid custom provider options');
     assertServedOnHost(config.id, config.auth?.native);
-    return core => (creating ? core.createCustomProvider(config, keys, options) : core.updateCustomProvider(config, keys, options));
+    return async core => {
+      if (creating) return core.createCustomProvider(config, keys, options);
+      if (!options.listingReceipts) return core.updateCustomProvider(config, keys, options);
+      const id = storedCustomProviderId(config.id);
+      const restore: Array<() => void> = [];
+      for (const agent of Object.keys(options.listingReceipts) as AgentKind[]) {
+        const receipt = options.listingReceipts[agent]!;
+        restore.push(consumeListing(ctx, receipt, runtimeCustomProviderId(id), agent));
+        options.listingReceipts[agent] = core.issueListingReceipt(
+          id, agent, getProviderRouteCredentialRevision(id), core.modelSourceConfigGenerations.get(id),
+        );
+      }
+      const result = await core.updateCustomProvider(config, keys, options);
+      if (!result.ok) for (const restoreReceipt of restore) restoreReceipt();
+      return result;
+    };
   });
 
   return {
