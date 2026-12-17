@@ -14,7 +14,9 @@ const MAX_JSON: usize = 32 * 1024 * 1024;
 const MAX_PNG: usize = 16 * 1024 * 1024;
 const MAX_PIXELS: usize = 24_000_000;
 const TEXT: u32 = 13;
+const BITMAP: u32 = 2;
 const DIB: u32 = 8;
+const DIBV5: u32 = 17;
 const FILES: u32 = 15;
 const UNAVAILABLE: &str = "DESKTOP_CLIPBOARD_UNAVAILABLE";
 const CHANGED: &str = "DESKTOP_CLIPBOARD_CHANGED";
@@ -88,6 +90,19 @@ fn owned_version(hwnd: HWND) -> Result<String> {
 
 fn has(id: u32) -> bool {
     unsafe { IsClipboardFormatAvailable(id) != 0 }
+}
+
+fn bitmap_format() -> Option<u32> {
+    let mut id = 0;
+    loop {
+        id = unsafe { EnumClipboardFormats(id) };
+        match id {
+            0 => return None,
+            DIBV5 => return Some(DIBV5),
+            BITMAP | DIB => return has(DIB).then_some(DIB),
+            _ => (),
+        }
+    }
 }
 
 fn data(id: u32, limit: usize) -> Result<Vec<u8>> {
@@ -233,7 +248,13 @@ fn dib_to_png(bytes: &[u8], preserve_alpha: bool) -> Result<Vec<u8>> {
     if bytes.len() < offset + stride * h {
         return Err(INVALID);
     }
-    let alpha = preserve_alpha && channels == 4;
+    let alpha = channels == 4
+        && (preserve_alpha
+            || header >= 108
+                && field(52) as u32 == 0xff000000
+                && bytes[offset..offset + stride * h]
+                    .chunks_exact(4)
+                    .any(|pixel| pixel[3] != 0));
     let mut pixels = Vec::with_capacity(count * if alpha { 4 } else { 3 });
     for row in 0..h {
         let at = offset + stride * if top { row } else { h - row - 1 };
@@ -382,8 +403,8 @@ fn snapshot(text_only: bool) -> Result<(Value, Option<Image>)> {
         let png = format("PNG")?;
         if has(png) {
             image = Some(Image::Png(data(png, MAX_PNG)?));
-        } else if has(DIB) {
-            image = Some(Image::Dib(data(DIB, MAX_PIXELS * 4 + 1024)?));
+        } else if let Some(id) = bitmap_format() {
+            image = Some(Image::Dib(data(id, MAX_PIXELS * 4 + 1024)?));
         }
     }
     if image.is_none() && value == json!({}) {
@@ -509,6 +530,25 @@ mod tests {
             windows_lines("\u{4e00}\n\u{4e8c}\r\n\n\u{1f600}\r"),
             "\u{4e00}\r\n\u{4e8c}\r\n\r\n\u{1f600}\r"
         );
+    }
+    #[test]
+    fn explicit_alpha_mask_survives_but_unused_alpha_stays_opaque() {
+        let mut dib = vec![0; 132];
+        dib[0] = 124;
+        dib[4] = 1;
+        dib[8] = 2;
+        dib[12] = 1;
+        dib[14] = 32;
+        dib[16] = 3;
+        dib[40..56].copy_from_slice(&[0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255]);
+        dib[124..].copy_from_slice(&[1, 2, 3, 0, 4, 5, 6, 120]);
+        let pixels = |dib: &[u8]| png_to_dib(&dib_to_png(dib, false).unwrap()).unwrap()[40..].to_vec();
+        assert_eq!(pixels(&dib), [1, 2, 3, 0, 4, 5, 6, 120]);
+        dib[131] = 0;
+        assert_eq!(pixels(&dib), [1, 2, 3, 255, 4, 5, 6, 255]);
+        dib[131] = 120;
+        dib[55] = 0;
+        assert_eq!(pixels(&dib), [1, 2, 3, 255, 4, 5, 6, 255]);
     }
     #[test]
     fn image_roundtrip_and_bounds() {
