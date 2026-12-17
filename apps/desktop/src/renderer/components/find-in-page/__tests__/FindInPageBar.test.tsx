@@ -139,6 +139,21 @@ describe('FindInPageBar', () => {
     expect(screen.getByText('1/1')).toBeTruthy();
     expect(navigate).toHaveBeenCalled();
   });
+
+  it('can match text across an inline group mention but stops at line breaks', async () => {
+    const page = document.createElement('main');
+    page.innerHTML = '<p>请问 <span data-bot-group-mention="self"><strong>@Alex</strong></span> 明天见<br>下一行</p>';
+    page.firstElementChild!.prepend(document.createTextNode('开头 '));
+    const input = await openFindBar(page);
+    fireEvent.change(input, { target: { value: '开头' } });
+    expect(screen.getByText('1/1')).toBeTruthy();
+    fireEvent.change(input, { target: { value: '@Alex 明天见' } });
+    expect(screen.getByText('1/1')).toBeTruthy();
+    expect(getHighlight(MATCH_HIGHLIGHT_NAME)?.ranges.map(range => range.toString())).toEqual(['@Alex 明天见']);
+    fireEvent.change(input, { target: { value: '明天见下一行' } });
+    expect(getHighlight(MATCH_HIGHLIGHT_NAME)).toBeUndefined();
+  });
+
   it('requests full logical text only while open and releases on close or unmount', async () => {
     expect(isPageTextAccessActive()).toBe(false);
     await openFindBar();

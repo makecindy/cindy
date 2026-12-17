@@ -341,12 +341,55 @@ function isExcludedTextNode(
   return false;
 }
 
+const GROUP_MENTION_SELECTOR = '[data-bot-group-mention]';
+
+function isMentionSpan(node: Node | null): node is HTMLElement {
+  return node instanceof HTMLElement && node.matches(GROUP_MENTION_SELECTOR);
+}
+
+function groupMentionTextRun(node: Text): Text[] | null {
+  const mention = node.parentElement?.closest(GROUP_MENTION_SELECTOR);
+  if (!mention && !isMentionSpan(node.previousSibling) && !isMentionSpan(node.nextSibling)) return null;
+  const isRunPart = (part: Node | null): part is Text | HTMLElement =>
+    part instanceof Text || isMentionSpan(part);
+  let part: Node | null = mention ?? node;
+  while (part && isRunPart(part.previousSibling)) part = part.previousSibling;
+  const run: Text[] = [];
+  for (; isRunPart(part); part = part.nextSibling) {
+    if (part instanceof Text) run.push(part);
+    else {
+      const walker = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text; text = walker.nextNode()) run.push(text as Text);
+    }
+  }
+  return run;
+}
+
+function appendTextRunMatches(matches: TextMatch[], run: readonly Text[], query: string, whiteSpace: string): void {
+  let offset = 0;
+  const parts = run.map(node => {
+    const start = offset;
+    offset += node.length;
+    return { node, start, end: offset };
+  });
+  for (const [start, end] of findMatchOffsets(run.map(node => node.data).join(''), query, whiteSpace)) {
+    const first = parts.find(part => part.end > start);
+    const last = parts.find(part => part.end >= end);
+    if (!first || !last) continue;
+    const range = document.createRange();
+    range.setStart(first.node, start - first.start);
+    range.setEnd(last.node, end - last.start);
+    matches.push({ range });
+  }
+}
+
 function collectTextMatches(query: string, excludedRoot: HTMLElement | null): TextMatch[] {
   if (!query) return [];
 
   const matches: TextMatch[] = [];
   const visibilityCache = new WeakMap<HTMLElement, boolean>();
   const styleCache = new WeakMap<HTMLElement, CSSStyleDeclaration>();
+  const matchedRunNodes = new WeakSet<Text>();
   const preview = getTextPreviewSearchHost();
   const searchRoot = preview
     ? preview.querySelector('[data-text-lightbox-search-root]')
@@ -356,15 +399,22 @@ function collectTextMatches(query: string, excludedRoot: HTMLElement | null): Te
   let node = walker.nextNode();
   while (node) {
     const textNode = node as Text;
-    if (!isExcludedTextNode(textNode, excludedRoot, visibilityCache, styleCache)) {
+    if (!matchedRunNodes.has(textNode) && !isExcludedTextNode(textNode, excludedRoot, visibilityCache, styleCache)) {
       const parentElement = textNode.parentElement;
       const parentStyle = parentElement ? getCachedComputedStyle(parentElement, styleCache) : null;
       const whiteSpace = parentStyle?.whiteSpace || 'normal';
-      for (const [start, end] of findMatchOffsets(textNode.data, query, whiteSpace)) {
-        const range = document.createRange();
-        range.setStart(textNode, start);
-        range.setEnd(textNode, end);
-        matches.push({ range });
+      const candidates = groupMentionTextRun(textNode);
+      const run = candidates?.slice(candidates.indexOf(textNode));
+      if (run && run.every(part => !isExcludedTextNode(part, excludedRoot, visibilityCache, styleCache))) {
+        run.forEach(part => matchedRunNodes.add(part));
+        appendTextRunMatches(matches, run, query, whiteSpace);
+      } else {
+        for (const [start, end] of findMatchOffsets(textNode.data, query, whiteSpace)) {
+          const range = document.createRange();
+          range.setStart(textNode, start);
+          range.setEnd(textNode, end);
+          matches.push({ range });
+        }
       }
     }
     node = walker.nextNode();
