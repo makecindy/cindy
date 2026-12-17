@@ -240,6 +240,8 @@ const cloudOrigin = 'https://cloud.invalid';
 const authOrigin = 'https://auth.invalid';
 const deviceId = 'cloud-a';
 const remoteInstance = 'instance-a';
+const deviceIdB = 'cloud-b';
+const remoteInstanceB = 'instance-b';
 const domain = 'databaseWarning';
 const sessionsPath = '/client/instances/' + remoteInstance + '/settings/sessions';
 const maintenancePath = '/instances/' + remoteInstance + '/maintenance';
@@ -258,9 +260,11 @@ function cloudServer() {
   let revision = 1;
   let running = false;
   let loginRequired = false;
+  let secondLoginInstance = false;
   let pollReady = false;
   let attemptSeq = 0;
   let activeAttemptId = '11111111-2222-4333-8444-555555555555';
+  let activeAttemptDeviceId = deviceId;
   let releaseTag = '0.1.109';
   const calendar = { timezone: 'UTC', windows: [{ id: 'night', weekdays: [1], startLocal: '02:00', endLocal: '04:00' }] };
   const maintenance = (autoUpdate: boolean) => ({
@@ -305,23 +309,31 @@ function cloudServer() {
       for (const notify of cancelWaiters.splice(0)) notify();
       return new Response(null, { status: 204 });
     }
-    if (hop.path === '/instance-login/api/manage/instances') return Response.json({ instances: [{
-      deviceId, instanceId: remoteInstance, customLabel: 'A', nameSequence: 1,
-      status: { deviceId, instanceId: remoteInstance,
-        desiredState: running ? 'running' : 'stopped', runtimeState: running ? 'running' : 'stopped',
-        image: 'registry.example.test/cloud:0.1.108@sha256:' + 'a'.repeat(64), readiness: { ready: running && !loginRequired },
-        updateAvailable: running, latestReleaseTag: releaseTag, upgrade: { state: 'idle' },
-        loginRequired, ownership: { orgSlug: null }, observedAtMs: 100 },
-    }] });
+    if (hop.path === '/instance-login/api/manage/instances') {
+      const makeEntry = (id: string, instId: string, label: string, seqNum: number) => ({
+        deviceId: id, instanceId: instId, customLabel: label, nameSequence: seqNum,
+        status: { deviceId: id, instanceId: instId,
+          desiredState: running ? 'running' : 'stopped', runtimeState: running ? 'running' : 'stopped',
+          image: 'registry.example.test/cloud:0.1.108@sha256:' + 'a'.repeat(64), readiness: { ready: running && !loginRequired },
+          updateAvailable: running, latestReleaseTag: releaseTag, upgrade: { state: 'idle' },
+          loginRequired, ownership: { orgSlug: null }, observedAtMs: 100 },
+      });
+      return Response.json({
+        instances: secondLoginInstance
+          ? [makeEntry(deviceId, remoteInstance, 'A', 1), makeEntry(deviceIdB, remoteInstanceB, 'B', 2)]
+          : [makeEntry(deviceId, remoteInstance, 'A', 1)],
+      });
+    }
     if (hop.path === '/instance-login/api/attempts' && hop.method === 'POST') {
       attemptSeq++;
       activeAttemptId = `${String(attemptSeq).padStart(8, '0')}-2222-4333-8444-555555555555`;
+      activeAttemptDeviceId = (hop.body as { instanceId?: unknown })?.instanceId === remoteInstanceB ? deviceIdB : deviceId;
       return Response.json({
         continueUrl: `/instance-login/#attemptId=${activeAttemptId}&attemptSecret=${loginAttemptSecret}`,
       });
     }
     if (hop.path === `/instance-login/api/attempts/${activeAttemptId}/personal/social` && hop.method === 'POST') {
-      const authorizeUrl = `${authOrigin}/api/auth/social/google/authorize?device_id=${encodeURIComponent(deviceId)}&redirect_uri=${encodeURIComponent(`${authOrigin}/api/auth/desktop/callback`)}`;
+      const authorizeUrl = `${authOrigin}/api/auth/social/google/authorize?device_id=${encodeURIComponent(activeAttemptDeviceId)}&redirect_uri=${encodeURIComponent(`${authOrigin}/api/auth/desktop/callback`)}`;
       return Response.json({ status: 'pending', authorizeUrl });
     }
     if (hop.path === `/instance-login/api/attempts/${activeAttemptId}/personal/prepare-code` && hop.method === 'POST') {
@@ -364,6 +376,7 @@ function cloudServer() {
   return { sent, cancellations, hooks, views, outboundFetch,
     setRunning(value: boolean) { running = value; },
     setLoginRequired(value: boolean) { loginRequired = value; },
+    setSecondLoginInstance(value: boolean) { secondLoginInstance = value; },
     setPollReady(value: boolean) { pollReady = value; },
     setReleaseTag(tag: string) { releaseTag = tag; },
     waitForCancellations(count: number): Promise<void> {
@@ -1036,4 +1049,166 @@ test('cloud-login-window withholds committed delivery under legacy strict lease 
     windowId: 'legacy-win',
     handle: started.result.handle,
   }));
+});
+
+test('cloud-login-window replaces active session on target switch and second authorized opener over real HTTP without closing', async t => {
+  const f = await cloudFixture(t);
+  f.cloud.setLoginRequired(true);
+  f.cloud.setSecondLoginInstance(true);
+  const openerPage1 = await f.openWindow();
+  const openerPage2 = await f.openWindow();
+  const pages = new Map<string, typeof openerPage1>([
+    [openerPage1.document, openerPage1],
+    [openerPage2.document, openerPage2],
+  ]);
+
+  type Sender = { id: number };
+  const openerSender1: Sender = { id: 1 };
+  const openerSender2: Sender = { id: 2 };
+  const loginSender: Sender = { id: 3 };
+
+  const openerAbort1 = new AbortController();
+  const openerAbort2 = new AbortController();
+  const loginAbort = new AbortController();
+  const openerDoc1 = { id: openerPage1.document, signal: openerAbort1.signal };
+  const openerDoc2 = { id: openerPage2.document, signal: openerAbort2.signal };
+  const loginDoc = { id: 'login-doc-replace', signal: loginAbort.signal };
+
+  let winState: CloudLoginWindowState = { generation: 0, target: null };
+  let focusCount = 0;
+  let completedCount = 0;
+  const openedUrls: string[] = [];
+  let onRetired: (() => void) | undefined;
+
+  const invokeRoute = async (channel: string, body: unknown, doc: { id: string; signal: AbortSignal }) => {
+    doc.signal.throwIfAborted();
+    const page = pages.get(doc.id) ?? openerPage1;
+    const res = await page.callChannel(channel, body, { doc: doc.id });
+    const parsed = await res.json() as { ok?: boolean; result?: unknown; error?: { code?: string; message?: string } };
+    if (res.status !== 200 || parsed.ok !== true) {
+      throw createIpcError((parsed.error?.code ?? 'INTERNAL') as never, parsed.error?.message ?? 'Host rejected');
+    }
+    return parsed.result;
+  };
+
+  const manager: HostCloudLoginWindowManager<Sender> = {
+    present(_sender, target, generation, check) {
+      check();
+      winState = { generation, target: { ...target } };
+      return loginSender;
+    },
+    focus() { focusCount++; },
+    reset() {
+      const had = winState.target !== null;
+      winState = { generation: winState.generation + 1, target: null };
+      if (had) onRetired?.();
+    },
+    state: () => winState,
+    assertSender(sender) {
+      if (sender !== loginSender) throw createIpcError('CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_SCOPE_CHANGED');
+    },
+    assertCurrent(sender, generation) {
+      if (sender !== loginSender || !winState.target || winState.generation !== generation) {
+        throw createIpcError('CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_SCOPE_CHANGED');
+      }
+      return winState.target;
+    },
+    isSuperseded: (sender, generation) => sender === loginSender && generation < winState.generation,
+    complete(sender, generation) {
+      if (sender !== loginSender || winState.generation !== generation) {
+        throw createIpcError('CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_SCOPE_CHANGED');
+      }
+      completedCount++;
+      winState = { generation: winState.generation + 1, target: null };
+    },
+    controller: { markRendererReady() {} },
+  };
+
+  const coordinator = createHostCloudLoginWindowCoordinator<Sender>({
+    manager,
+    isOpenSender: sender => sender === openerSender1 || sender === openerSender2,
+    readOwner: () => ({ ...getActiveDataOwnerPushStamp(), realm: 'cn' }),
+    boundaryPending: () => isAppSessionBoundaryPending(),
+    expectedAuthOrigin: () => authOrigin,
+    openExternal: async url => { openedUrls.push(url); },
+    invokeOpen: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.open, input, doc) as Promise<never>,
+    invokeReady: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.ready, input, doc) as Promise<never>,
+    invokeStart: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.start, input, doc) as Promise<never>,
+    invokeDispatch: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.dispatch, input, doc) as Promise<never>,
+    invokePoll: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.poll, input, doc) as Promise<never>,
+    invokeEnd: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.end, input, doc) as Promise<never>,
+    invokeClose: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.close, input, doc) as Promise<never>,
+  });
+  onRetired = () => coordinator.onWindowRetired();
+
+  await coordinator.open(openerSender1, deviceId, openerDoc1);
+  assert.equal(winState.generation, 1);
+  assert.equal((await coordinator.ready(loginSender, loginDoc)).target?.deviceId, deviceId);
+  const started1 = await coordinator.start(loginSender, 1, loginDoc);
+  await coordinator.dispatch(
+    loginSender,
+    { generation: 1, handle: started1.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+    loginDoc,
+  );
+
+  await coordinator.open(openerSender1, deviceId, openerDoc1);
+  assert.equal(focusCount, 1);
+  assert.equal(winState.generation, 1);
+  assert.equal(f.cloud.cancellations.length, 0);
+
+  const cancel1 = f.cloud.waitForCancellations(1);
+  await coordinator.open(openerSender1, deviceIdB, openerDoc1);
+  await cancel1;
+  assert.equal(f.cloud.cancellations.length, 1);
+  assert.equal(winState.generation, 2);
+  assert.equal(winState.target?.deviceId, deviceIdB);
+  assert.equal((await coordinator.ready(loginSender, loginDoc)).target?.deviceId, deviceIdB);
+  const started2 = await coordinator.start(loginSender, 2, loginDoc);
+  await coordinator.dispatch(
+    loginSender,
+    { generation: 2, handle: started2.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+    loginDoc,
+  );
+
+  await coordinator.close(loginSender, 1, loginDoc);
+  await coordinator.end(loginSender, { generation: 1, handle: started1.handle }, loginDoc);
+  assert.equal(winState.generation, 2);
+  assert.equal(f.cloud.cancellations.length, 1);
+
+  const cancel2 = f.cloud.waitForCancellations(2);
+  await coordinator.open(openerSender2, deviceIdB, openerDoc2);
+  await cancel2;
+  assert.equal(f.cloud.cancellations.length, 2);
+  assert.equal(winState.generation, 3);
+  assert.equal(winState.target?.deviceId, deviceIdB);
+
+  await openerPage1.retire();
+  openerAbort1.abort();
+  await coordinator.close(loginSender, 2, loginDoc);
+  await coordinator.end(loginSender, { generation: 2, handle: started2.handle }, loginDoc);
+  assert.equal(winState.generation, 3);
+  assert.equal(f.cloud.cancellations.length, 2);
+
+  assert.equal((await coordinator.ready(loginSender, loginDoc)).target?.deviceId, deviceIdB);
+  const started3 = await coordinator.start(loginSender, 3, loginDoc);
+  const dispatched = await coordinator.dispatch(
+    loginSender,
+    { generation: 3, handle: started3.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+    loginDoc,
+  );
+  assert.equal(dispatched.state.step, 'browser-redirect');
+  assert.equal(openedUrls.length, 3);
+  assert.ok(openedUrls[2]!.includes(`device_id=${encodeURIComponent(deviceIdB)}`));
+
+  f.cloud.setPollReady(true);
+  const finished = await coordinator.poll(loginSender, { generation: 3, handle: started3.handle }, loginDoc);
+  assert.equal(finished.complete, true);
+  assert.equal(completedCount, 1);
+  assert.equal(f.cloud.cancellations.length, 2);
+
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const slow = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { seed: number; first: number[] };
+    assert.ok(slow.first.some(ms => ms > 0));
+    t.diagnostic('cloud-login-window replacement route slow fs seed=' + slow.seed + ' max observed ms=' + Math.max(...slow.first));
+  }
 });

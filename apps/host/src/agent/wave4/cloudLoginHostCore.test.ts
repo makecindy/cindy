@@ -29,12 +29,17 @@ const cloudOrigin = 'https://cloud.invalid';
 const authOrigin = 'https://auth.invalid';
 const deviceId = 'cloud-login-a';
 const instanceId = 'instance-login-a';
+const deviceIdB = 'cloud-login-b';
+const instanceIdB = 'instance-login-b';
 const attemptId = '11111111-2222-4333-8444-555555555555';
 const attemptSecret = 'secret-token-value-1234567890abcdef1234567890';
 
 type Hop = { method: string; origin: string; path: string; body: unknown };
 
-async function fixture(context: TestContext, { legacy = false, loginRequired = true, orgSlug = null as string | null } = {}) {
+async function fixture(
+  context: TestContext,
+  { legacy = false, loginRequired = true, orgSlug = null as string | null, secondInstance = false } = {},
+) {
   const t = lifoCleanup(context);
   const delays = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
   delays?.first.splice(0);
@@ -113,6 +118,7 @@ async function fixture(context: TestContext, { legacy = false, loginRequired = t
 
   let attemptSeq = 0;
   let activeAttemptId = attemptId;
+  let activeAttemptDeviceId = deviceId;
 
   async function outboundFetch(input: Parameters<typeof fetch>[0], init?: RequestInit, guard?: () => void): Promise<Response> {
     const url = new URL(String(input));
@@ -129,33 +135,37 @@ async function fixture(context: TestContext, { legacy = false, loginRequired = t
     }
     if (url.pathname === '/instance-login/api/manage/instances') {
       await state.afterDispatch?.(hop);
+      const makeEntry = (id: string, instId: string, label: string, seqNum: number) => ({
+        deviceId: id,
+        instanceId: instId,
+        customLabel: label,
+        nameSequence: seqNum,
+        status: {
+          deviceId: id,
+          instanceId: instId,
+          desiredState: 'running',
+          runtimeState: 'running',
+          image: 'registry.example.test/cloud:0.1.108@sha256:' + 'a'.repeat(64),
+          readiness: { ready: !state.loginRequired },
+          updateAvailable: false,
+          latestReleaseTag: '0.1.108',
+          upgrade: { state: 'idle' },
+          loginRequired: state.loginRequired,
+          ownership: { orgSlug: state.orgSlug },
+          observedAtMs: 100,
+        },
+      });
       return Response.json({
-        instances: [{
-          deviceId,
-          instanceId,
-          customLabel: 'Cloud Box',
-          nameSequence: 1,
-          status: {
-            deviceId,
-            instanceId,
-            desiredState: 'running',
-            runtimeState: 'running',
-            image: 'registry.example.test/cloud:0.1.108@sha256:' + 'a'.repeat(64),
-            readiness: { ready: !state.loginRequired },
-            updateAvailable: false,
-            latestReleaseTag: '0.1.108',
-            upgrade: { state: 'idle' },
-            loginRequired: state.loginRequired,
-            ownership: { orgSlug: state.orgSlug },
-            observedAtMs: 100,
-          },
-        }],
+        instances: secondInstance
+          ? [makeEntry(deviceId, instanceId, 'Cloud Box', 1), makeEntry(deviceIdB, instanceIdB, 'Cloud Box B', 2)]
+          : [makeEntry(deviceId, instanceId, 'Cloud Box', 1)],
       });
     }
     if (url.pathname === '/instance-login/api/attempts' && method === 'POST') {
       await state.afterDispatch?.(hop);
       attemptSeq++;
       activeAttemptId = `${String(attemptSeq).padStart(8, '0')}-2222-4333-8444-555555555555`;
+      activeAttemptDeviceId = (body as { instanceId?: unknown })?.instanceId === instanceIdB ? deviceIdB : deviceId;
       return Response.json({
         continueUrl: `/instance-login/#attemptId=${activeAttemptId}&attemptSecret=${attemptSecret}`,
       });
@@ -170,7 +180,7 @@ async function fixture(context: TestContext, { legacy = false, loginRequired = t
     }
     if (url.pathname === `/instance-login/api/attempts/${activeAttemptId}/personal/social` && method === 'POST') {
       await state.afterDispatch?.(hop);
-      const authorizeUrl = `${authOrigin}/api/auth/social/google/authorize?device_id=${encodeURIComponent(deviceId)}&redirect_uri=${encodeURIComponent(`${authOrigin}/api/auth/desktop/callback`)}`;
+      const authorizeUrl = `${authOrigin}/api/auth/social/google/authorize?device_id=${encodeURIComponent(activeAttemptDeviceId)}&redirect_uri=${encodeURIComponent(`${authOrigin}/api/auth/desktop/callback`)}`;
       return Response.json({ status: 'pending', authorizeUrl });
     }
     if (url.pathname === `/instance-login/api/attempts/${activeAttemptId}/personal/verify` && method === 'POST') {
@@ -560,4 +570,301 @@ test('joint Desktop coordinator and Host cloud login core enforce pairing, missi
   assert.equal(completedCount, 1);
   assert.equal(winState.target, null);
   assert.equal(f.cancellations.length, 1);
+});
+
+test('cloudLoginHostCore replaces active session on target switch and opener switch while preserving sequence, hold, and revocation guards', async t => {
+  const f = await fixture(t, { secondInstance: true });
+  const opener1 = f.doc('opener-1');
+  const opener2 = f.doc('opener-2');
+  const opener3 = f.doc('opener-3');
+  const opener4 = f.doc('opener-4');
+  const winId = 'login-win-replace';
+
+  const first = await f.core.open(opener1, deviceId, 1);
+  assert.equal(first.reused, false);
+  assert.equal(first.target.deviceId, deviceId);
+  assert.equal(f.core.ready(opener1, first.generation, winId).target?.deviceId, deviceId);
+  const started1 = await f.core.start(opener1, first.generation, winId);
+  await f.core.dispatch(opener1, first.generation, winId, started1.handle, {
+    type: 'start-browser',
+    kind: 'social',
+    providerOrConnectionId: 'google',
+    label: 'Google',
+  });
+
+  const reused = await f.core.open(opener1, deviceId, first.generation + 1);
+  assert.equal(reused.reused, true);
+  assert.equal(reused.generation, first.generation);
+  assert.equal(f.cancellations.length, 0);
+
+  const cancel1 = f.waitForCancellations(1);
+  const switchedTarget = await f.core.open(opener1, deviceIdB, first.generation + 1);
+  assert.equal(switchedTarget.reused, false);
+  assert.equal(switchedTarget.target.deviceId, deviceIdB);
+  assert.ok(switchedTarget.generation > first.generation);
+  await cancel1;
+  assert.equal(f.cancellations.length, 1);
+  assert.equal(f.core.ready(opener1, switchedTarget.generation, winId).target?.deviceId, deviceIdB);
+  const started2 = await f.core.start(opener1, switchedTarget.generation, winId);
+  await f.core.dispatch(opener1, switchedTarget.generation, winId, started2.handle, {
+    type: 'start-browser',
+    kind: 'social',
+    providerOrConnectionId: 'google',
+    label: 'Google',
+  });
+
+  f.core.close(opener1, first.generation, winId);
+  await f.core.end(opener1, first.generation, winId, started1.handle);
+  assert.equal(f.cancellations.length, 1);
+
+  const cancel2 = f.waitForCancellations(2);
+  const switchedOpener = await f.core.open(opener2, deviceIdB, switchedTarget.generation + 1);
+  assert.equal(switchedOpener.reused, false);
+  assert.equal(switchedOpener.target.deviceId, deviceIdB);
+  assert.ok(switchedOpener.generation > switchedTarget.generation);
+  await cancel2;
+  assert.equal(f.cancellations.length, 2);
+
+  opener1.abort();
+  f.core.close(opener1, switchedTarget.generation, winId);
+  await f.core.end(opener1, switchedTarget.generation, winId, started2.handle);
+  assert.equal(f.cancellations.length, 2);
+  assert.equal(f.core.ready(opener2, switchedOpener.generation, winId).target?.deviceId, deviceIdB);
+  const started3 = await f.core.start(opener2, switchedOpener.generation, winId);
+  await f.core.dispatch(opener2, switchedOpener.generation, winId, started3.handle, {
+    type: 'start-browser',
+    kind: 'social',
+    providerOrConnectionId: 'google',
+    label: 'Google',
+  });
+
+  let holdFirstGet = true;
+  const gateLate = Promise.withResolvers<void>();
+  const lateReached = Promise.withResolvers<void>();
+  f.state.afterDispatch = async hop => {
+    if (hop.path === '/instance-login/api/manage/instances' && holdFirstGet) {
+      holdFirstGet = false;
+      lateReached.resolve();
+      await gateLate.promise;
+    }
+  };
+  const lateOpen = f.core.open(opener2, deviceId, switchedOpener.generation + 1);
+  await lateReached.promise;
+  const cancel3 = f.waitForCancellations(3);
+  const winningOpen = await f.core.open(opener3, deviceId, switchedOpener.generation + 1);
+  assert.equal(winningOpen.reused, false);
+  assert.ok(winningOpen.generation > switchedOpener.generation);
+  await cancel3;
+  assert.equal(f.cancellations.length, 3);
+  gateLate.resolve();
+  await assert.rejects(lateOpen, /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  f.state.afterDispatch = undefined;
+  assert.equal(f.core.ready(opener3, winningOpen.generation, winId).target?.deviceId, deviceId);
+  const started4 = await f.core.start(opener3, winningOpen.generation, winId);
+  await f.core.dispatch(opener3, winningOpen.generation, winId, started4.handle, {
+    type: 'start-browser',
+    kind: 'social',
+    providerOrConnectionId: 'google',
+    label: 'Google',
+  });
+
+  const gateClose = Promise.withResolvers<void>();
+  const closeReached = Promise.withResolvers<void>();
+  f.state.afterDispatch = async hop => {
+    if (hop.path === '/instance-login/api/manage/instances') {
+      closeReached.resolve();
+      await gateClose.promise;
+    }
+  };
+  const openDuringClose = f.core.open(opener3, deviceIdB, winningOpen.generation + 1);
+  await closeReached.promise;
+  const cancel4 = f.waitForCancellations(4);
+  f.core.close(opener3, winningOpen.generation, winId);
+  await cancel4;
+  gateClose.resolve();
+  await assert.rejects(openDuringClose, /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  f.state.afterDispatch = undefined;
+
+  const fresh = await f.core.open(opener3, deviceId, winningOpen.generation + 1);
+  assert.equal(f.core.ready(opener3, fresh.generation, winId).target?.deviceId, deviceId);
+
+  const gateHold = Promise.withResolvers<void>();
+  const holdReached = Promise.withResolvers<void>();
+  f.state.afterDispatch = async hop => {
+    if (hop.path === '/instance-login/api/manage/instances') {
+      holdReached.resolve();
+      await gateHold.promise;
+    }
+  };
+  const openDuringHold = f.core.open(opener3, deviceIdB, fresh.generation + 1);
+  await holdReached.promise;
+  f.hold();
+  gateHold.resolve();
+  await assert.rejects(openDuringHold, /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  f.state.afterDispatch = undefined;
+  f.state.held = false;
+  assert.equal(f.core.ready(opener3, fresh.generation, winId).target?.deviceId, deviceId);
+
+  const gateRevoke = Promise.withResolvers<void>();
+  const revokeReached = Promise.withResolvers<void>();
+  f.state.afterDispatch = async hop => {
+    if (hop.path === '/instance-login/api/manage/instances') {
+      revokeReached.resolve();
+      await gateRevoke.promise;
+    }
+  };
+  const openDuringRevoke = f.core.open(opener4, deviceIdB, fresh.generation + 1);
+  await revokeReached.promise;
+  opener4.revoke();
+  gateRevoke.resolve();
+  await assert.rejects(openDuringRevoke, /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  f.state.afterDispatch = undefined;
+  assert.equal(f.core.ready(opener3, fresh.generation, winId).target?.deviceId, deviceId);
+
+  const gateSwitch = Promise.withResolvers<void>();
+  const switchReached = Promise.withResolvers<void>();
+  f.state.afterDispatch = async hop => {
+    if (hop.path === '/instance-login/api/manage/instances') {
+      switchReached.resolve();
+      await gateSwitch.promise;
+    }
+  };
+  const openDuringSwitch = f.core.open(opener3, deviceIdB, fresh.generation + 1);
+  await switchReached.promise;
+  f.switchOwner('owner-b');
+  gateSwitch.resolve();
+  await assert.rejects(openDuringSwitch, /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  f.state.afterDispatch = undefined;
+  assert.equal(f.cancellations.length, 4);
+});
+
+test('joint Desktop coordinator and Host core replace target and authorized opener without closing, keeping single cancellation', async t => {
+  const f = await fixture(t, { secondInstance: true });
+  type Sender = { id: number; doc: ReturnType<typeof f.doc> };
+  const opener1: Sender = { id: 1, doc: f.doc('joint-replace-opener-1') };
+  const opener2: Sender = { id: 2, doc: f.doc('joint-replace-opener-2') };
+  const loginWin: Sender = { id: 3, doc: f.doc('joint-replace-login') };
+  let winState: CloudLoginWindowState = { generation: 0, target: null };
+  let focusCount = 0;
+  let completedCount = 0;
+  const openedUrls: string[] = [];
+  let onRetired: (() => void) | undefined;
+
+  const manager: HostCloudLoginWindowManager<Sender> = {
+    present(_sender, target, generation, check) {
+      check();
+      winState = { generation, target: { ...target } };
+      return loginWin;
+    },
+    focus() { focusCount++; },
+    reset() {
+      const hadTarget = winState.target !== null;
+      winState = { generation: winState.generation + 1, target: null };
+      if (hadTarget) onRetired?.();
+    },
+    state: () => winState,
+    assertSender(sender) {
+      if (sender !== loginWin) throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
+    },
+    assertCurrent(sender, generation) {
+      if (sender !== loginWin || !winState.target || winState.generation !== generation) {
+        throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
+      }
+      return winState.target;
+    },
+    isSuperseded: (sender, generation) => sender === loginWin && generation < winState.generation,
+    complete(sender, generation) {
+      if (sender !== loginWin || winState.generation !== generation) throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
+      completedCount++;
+      winState = { generation: winState.generation + 1, target: null };
+    },
+    controller: { markRendererReady() {} },
+  };
+  const docs = new Map<string, ReturnType<typeof f.doc>>([
+    [opener1.doc.id, opener1.doc],
+    [opener2.doc.id, opener2.doc],
+    [loginWin.doc.id, loginWin.doc],
+  ]);
+  const resolveDoc = (d: { id: string }) => docs.get(d.id)!;
+  const coordinator = createHostCloudLoginWindowCoordinator({
+    manager,
+    isOpenSender: sender => sender === opener1 || sender === opener2,
+    readOwner: () => ({ ...getActiveDataOwnerPushStamp(), realm: 'global' }),
+    boundaryPending: () => f.state.boundary || isAppSessionBoundaryPending(),
+    expectedAuthOrigin: () => authOrigin,
+    openExternal: async url => { openedUrls.push(url); },
+    invokeOpen: (input, d) => f.core.open(resolveDoc(d), input.deviceId, input.minGeneration),
+    invokeReady: async (input, d) => f.core.ready(resolveDoc(d), input.generation, input.windowId),
+    invokeStart: (input, d) => f.core.start(resolveDoc(d), input.generation, input.windowId),
+    invokeDispatch: (input, d) => f.core.dispatch(resolveDoc(d), input.generation, input.windowId, input.handle, input.action),
+    invokePoll: (input, d) => f.core.poll(resolveDoc(d), input.generation, input.windowId, input.handle),
+    invokeEnd: (input, d) => f.core.end(resolveDoc(d), input.generation, input.windowId, input.handle),
+    invokeClose: async (input, d) => f.core.close(resolveDoc(d), input.generation, input.windowId),
+  });
+  onRetired = () => coordinator.onWindowRetired();
+
+  await coordinator.open(opener1, deviceId, opener1.doc);
+  assert.equal(winState.generation, 1);
+  assert.equal((await coordinator.ready(loginWin, loginWin.doc)).target?.deviceId, deviceId);
+  const started1 = await coordinator.start(loginWin, 1, loginWin.doc);
+  await coordinator.dispatch(
+    loginWin,
+    { generation: 1, handle: started1.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+    loginWin.doc,
+  );
+
+  await coordinator.open(opener1, deviceId, opener1.doc);
+  assert.equal(focusCount, 1);
+  assert.equal(winState.generation, 1);
+  assert.equal(f.cancellations.length, 0);
+
+  const cancel1 = f.waitForCancellations(1);
+  await coordinator.open(opener1, deviceIdB, opener1.doc);
+  await cancel1;
+  assert.equal(f.cancellations.length, 1);
+  assert.equal(winState.generation, 2);
+  assert.equal(winState.target?.deviceId, deviceIdB);
+  assert.equal((await coordinator.ready(loginWin, loginWin.doc)).target?.deviceId, deviceIdB);
+  const started2 = await coordinator.start(loginWin, 2, loginWin.doc);
+  await coordinator.dispatch(
+    loginWin,
+    { generation: 2, handle: started2.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+    loginWin.doc,
+  );
+
+  await coordinator.close(loginWin, 1, loginWin.doc);
+  await coordinator.end(loginWin, { generation: 1, handle: started1.handle }, loginWin.doc);
+  assert.equal(winState.generation, 2);
+  assert.equal(f.cancellations.length, 1);
+
+  const cancel2 = f.waitForCancellations(2);
+  await coordinator.open(opener2, deviceIdB, opener2.doc);
+  await cancel2;
+  assert.equal(f.cancellations.length, 2);
+  assert.equal(winState.generation, 3);
+  assert.equal(winState.target?.deviceId, deviceIdB);
+
+  opener1.doc.abort();
+  await coordinator.close(loginWin, 2, loginWin.doc);
+  await coordinator.end(loginWin, { generation: 2, handle: started2.handle }, loginWin.doc);
+  assert.equal(winState.generation, 3);
+  assert.equal(f.cancellations.length, 2);
+
+  assert.equal((await coordinator.ready(loginWin, loginWin.doc)).target?.deviceId, deviceIdB);
+  const started3 = await coordinator.start(loginWin, 3, loginWin.doc);
+  const redirected = await coordinator.dispatch(
+    loginWin,
+    { generation: 3, handle: started3.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+    loginWin.doc,
+  );
+  assert.equal(redirected.state.step, 'browser-redirect');
+  assert.equal(openedUrls.length, 3);
+  assert.ok(openedUrls[2]!.includes(`device_id=${encodeURIComponent(deviceIdB)}`));
+
+  f.state.pollReady = true;
+  const completed = await coordinator.poll(loginWin, { generation: 3, handle: started3.handle }, loginWin.doc);
+  assert.equal(completed.complete, true);
+  assert.equal(completedCount, 1);
+  assert.equal(winState.target, null);
+  assert.equal(f.cancellations.length, 2);
 });

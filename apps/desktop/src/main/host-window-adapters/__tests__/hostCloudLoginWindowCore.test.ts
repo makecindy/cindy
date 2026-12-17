@@ -25,6 +25,7 @@ function makeDoc(id: string): HostCloudLoginDocument & { abort(): void } {
 
 function createFixture() {
   const opener: FakeSender = { id: 1 };
+  const secondOpener: FakeSender = { id: 4 };
   const loginSender: FakeSender = { id: 2 };
   const foreign: FakeSender = { id: 3 };
   let owner: HostCloudLoginOwnerStamp | null = { dataOwnerId: 'owner-a', ownerGeneration: 1, realm: 'global' };
@@ -88,7 +89,7 @@ function createFixture() {
 
   const coordinator = createHostCloudLoginWindowCoordinator<FakeSender>({
     manager,
-    isOpenSender: sender => sender === opener,
+    isOpenSender: sender => sender === opener || sender === secondOpener,
     readOwner: () => owner,
     boundaryPending: () => boundary,
     expectedAuthOrigin: () => authOrigin,
@@ -105,6 +106,7 @@ function createFixture() {
 
   return {
     opener,
+    secondOpener,
     loginSender,
     foreign,
     manager,
@@ -288,5 +290,53 @@ describe('hostCloudLoginWindowCore', () => {
 
     await expect(f.coordinator.end(f.loginSender, { generation: 2, handle: sampleView().handle }, loginDoc)).resolves.toBeUndefined();
     expect(f.invokeEnd).not.toHaveBeenCalled();
+  });
+
+  it('replaces active target or authorized opener without closing, detaches prior opener abort, and compensates late concurrent open', async () => {
+    const f = createFixture();
+    const openerDoc1 = makeDoc('doc-opener-1');
+    const openerDoc2 = makeDoc('doc-opener-2');
+    const loginDoc = makeDoc('doc-login-replace');
+    const targetA = { deviceId: 'dev-1', name: 'Box 1', ordinal: 1 };
+    const targetB = { deviceId: 'dev-2', name: 'Box 2', ordinal: 2 };
+
+    f.invokeOpen.mockResolvedValueOnce({ generation: 1, target: targetA, reused: false });
+    await f.coordinator.open(f.opener, 'dev-1', openerDoc1);
+    f.invokeReady.mockResolvedValueOnce({ generation: 1, target: targetA });
+    await f.coordinator.ready(f.loginSender, loginDoc);
+
+    f.invokeOpen.mockResolvedValueOnce({ generation: 2, target: targetB, reused: false });
+    await f.coordinator.open(f.opener, 'dev-2', openerDoc1);
+    expect(f.invokeOpen).toHaveBeenLastCalledWith({ deviceId: 'dev-2', minGeneration: 2 }, openerDoc1);
+    expect(f.getState()).toEqual({ generation: 2, target: targetB });
+    expect(f.invokeClose).not.toHaveBeenCalled();
+
+    f.invokeReady.mockResolvedValueOnce({ generation: 2, target: targetB });
+    expect(await f.coordinator.ready(f.loginSender, loginDoc)).toEqual({ generation: 2, target: targetB });
+
+    f.invokeOpen.mockResolvedValueOnce({ generation: 3, target: targetB, reused: false });
+    await f.coordinator.open(f.secondOpener, 'dev-2', openerDoc2);
+    expect(f.invokeOpen).toHaveBeenLastCalledWith({ deviceId: 'dev-2', minGeneration: 3 }, openerDoc2);
+    expect(f.getState()).toEqual({ generation: 3, target: targetB });
+
+    openerDoc1.abort();
+    await f.coordinator.close(f.loginSender, 2, loginDoc);
+    expect(f.getState()).toEqual({ generation: 3, target: targetB });
+    expect(f.invokeClose).not.toHaveBeenCalled();
+
+    f.invokeReady.mockResolvedValueOnce({ generation: 3, target: targetB });
+    expect(await f.coordinator.ready(f.loginSender, loginDoc)).toEqual({ generation: 3, target: targetB });
+
+    const lateReply = Promise.withResolvers<{ generation: number; target: typeof targetA; reused: boolean }>();
+    f.invokeOpen.mockReturnValueOnce(lateReply.promise);
+    const lateOpen = f.coordinator.open(f.secondOpener, 'dev-1', openerDoc2);
+    f.invokeOpen.mockResolvedValueOnce({ generation: 5, target: targetA, reused: false });
+    await f.coordinator.open(f.secondOpener, 'dev-1', openerDoc2);
+    expect(f.getState()).toEqual({ generation: 5, target: targetA });
+
+    lateReply.resolve({ generation: 4, target: targetA, reused: false });
+    await expect(lateOpen).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+    expect(f.invokeClose).toHaveBeenCalledExactlyOnceWith({ generation: 4 }, openerDoc2);
+    expect(f.getState()).toEqual({ generation: 5, target: targetA });
   });
 });

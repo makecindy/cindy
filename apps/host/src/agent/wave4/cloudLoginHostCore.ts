@@ -325,10 +325,10 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
   let generation = 0;
   let nextCallerId = 0;
 
-  function retireSession(session: ActiveSession) {
+  function retireSession(session: ActiveSession, reason: 'external' | 'replace' = 'external') {
     if (active !== session) return;
     active = undefined;
-    openSequence++;
+    if (reason === 'external') openSequence++;
     running.clear();
     session.opener.signal.removeEventListener('abort', session.openerAbort);
     engine.invalidate(session.callerId);
@@ -395,7 +395,7 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
     if (previous && previous.target.deviceId === deviceId && previous.opener.id === opener.id && isSessionAlive(previous)) {
       return { generation: previous.epoch, target: { ...previous.target }, reused: true };
     }
-    if (previous) retireSession(previous);
+    if (previous) retireSession(previous, 'replace');
     checkWrite();
     const target: CloudLoginTarget = { deviceId: candidate.deviceId, name: candidate.name, ordinal: candidate.ordinal };
     const epoch = Math.max(generation + 1, minGeneration ?? 0);
