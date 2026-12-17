@@ -6754,6 +6754,11 @@ export function isActiveInputOwnerAuthored(sessionId: string): boolean {
   return agentInputCoordinatorHolder?.isActiveInputOwnerAuthored(sessionId) ?? false;
 }
 
+export function hasQueuedWorkerUserInput(sessionId: string): boolean {
+  if (!agentInputCoordinatorHolder) throw new Error('Input queue is not ready');
+  return agentInputCoordinatorHolder.hasQueuedWorkerUserInput(sessionId);
+}
+
 export function isSessionTurnPendingCompletion(sessionId: string): boolean {
   return sessionTurnActivityTracker.isSessionTurnDispatchBoundaryBusy(sessionId);
 }
@@ -23282,10 +23287,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         instanceId: session.instanceId, turnGeneration: session.getTurnGeneration() };
     },
   });
-  setAutoReviewContextResolver(
-    orcaWorkerApproval.reviewContext(createPluginTaskReviewResolver(loadPluginTargetReview)),
-    id => inputCoordinator.hasQueuedWorkerUserInput(id),
-  );
+  setAutoReviewContextResolver(orcaWorkerApproval.reviewContext(createPluginTaskReviewResolver(loadPluginTargetReview)));
 
   pluginTargetReviewReady = true;
 
