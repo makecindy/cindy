@@ -4,6 +4,7 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarInlineSearch.tsx"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -73,6 +74,10 @@ verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
 在派活的电脑上打开 **设置 → 通用 → 协同 → 远程 Worker 默认模型**，可以在同一个选择器里选模型和推理强度。以后从这台电脑派到其他电脑的新 Worker 默认使用这个组合，Cindy 帮你派活时也一样。运行 Worker 的电脑会选择供应商。已有任务保持原样，单次派活时也可以另选模型。选回 **自动选择** 即可取消这个默认值。
 
 手机新建任务时，如果提示目标电脑没有可用引擎，请在提示中的电脑上安装引擎，重启 Cindy，再点任务里的 **重试**。如果已经返回首页，重新打开 **新建任务**，核对保留的原文和目标电脑后点发送。
+
+## 在最近的项目里搜索任务
+
+在桌面端左侧栏点 **搜索**。输入框为空且未限定项目、对话或置顶任务时，搜索框下方会列出最近活跃的最多 3 个项目。点一个项目，再输入关键词，就能在该项目里搜索任务。点项目名旁的 **×** 可解除限制。
 
 ## 在飞书等聊天中继续项目任务
 

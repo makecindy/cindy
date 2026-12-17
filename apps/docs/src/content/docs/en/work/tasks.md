@@ -4,6 +4,7 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarInlineSearch.tsx"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -73,6 +74,10 @@ For independent pieces of work, ask Cindy to create Workers and give each a scop
 On the computer you assign work from, open **Settings → General → Collaboration → Default model for remote Workers**. Choose a model and reasoning effort in the same picker. New Workers sent to other computers use these defaults, including when Cindy assigns the work. The computer running each Worker chooses the provider. Existing tasks stay as they are, and you can override the model for a single assignment. Select **Automatic** to clear the default.
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
+
+## Search for tasks in a recent project
+
+Click **Search** in the desktop sidebar. When the search box is empty and the search is not limited to a project, a conversation group, or pinned tasks, you’ll see up to three recently active projects. Choose one and type a keyword to search its tasks. Click **×** next to the project name to remove the filter.
 
 ## Continue a project task from chat
 

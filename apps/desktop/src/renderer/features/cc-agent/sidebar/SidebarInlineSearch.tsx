@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { Search, X } from 'lucide-react';
+import { Folder, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Tip } from '@/components/ui/tooltip';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { requestConversationSearch } from '@/state/conversationSearchRequest';
 import { cn } from '@/lib/utils';
 import {
+  isSearchProjectOption,
   PinnedSearchChip,
   SearchFilterMenu,
   type useConversationSearch,
 } from './ConversationSearchBox';
-import type { ProjectNode as ProjectNodeData } from '../lib/projectGrouping';
+import { projectSearchSessionIds, type ProjectNode as ProjectNodeData } from '../lib/projectGrouping';
 import { projectDisplayLabelWithMachine } from '../lib/remoteProjectIdentity';
 
 export interface SidebarInlineSearchProps {
@@ -37,6 +39,21 @@ export function SidebarInlineSearch({
   const [forceOpen, setForceOpen] = useState(false);
 
   const expanded = hovered || focusWithin || menuOpen || forceOpen || search.pinnedOnly || search.query.length > 0;
+
+  const recentProjects: ProjectNodeData[] = [];
+  if (
+    focusWithin &&
+    !menuOpen &&
+    !search.query.trim() &&
+    search.projectSelection === 'all' &&
+    search.lockedSessionGroupName == null
+  ) {
+    for (const project of allKnownProjects) {
+      if (!isSearchProjectOption(project)) continue;
+      recentProjects.push(project);
+      if (recentProjects.length === 3) break;
+    }
+  }
 
   const lockedProject = search.lockedProjectKey
     ? (allKnownProjects.find((project) => project.projectKey === search.lockedProjectKey) ?? null)
@@ -73,6 +90,11 @@ export function SidebarInlineSearch({
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocusCapture={() => setFocusWithin(true)}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !recentProjects.length || event.nativeEvent.isComposing) return;
+        event.stopPropagation();
+        if (event.target instanceof HTMLElement) event.target.blur();
+      }}
       onBlurCapture={(event) => {
         if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
         setFocusWithin(false);
@@ -80,7 +102,7 @@ export function SidebarInlineSearch({
         if (!menuOpen) onFocusLeave?.();
       }}
       className={cn(
-        'flex h-8 w-full items-center gap-2.5 rounded-full border pl-3 transition-colors',
+        'relative flex h-8 w-full items-center gap-2.5 rounded-full border pl-3 transition-colors',
         expanded
           ? 'border-[var(--border-default)] bg-[var(--sidebar-search-input-bg)] pr-1.5'
           : 'border-transparent pr-3',
@@ -186,6 +208,42 @@ export function SidebarInlineSearch({
         >
           {t('ccAgent.search.open')}
         </button>
+      )}
+      {recentProjects.length > 0 && (
+        <div
+          role="group"
+          aria-label={t('ccAgent.sidebar.projects')}
+          className="absolute inset-x-0 top-full z-dropdown mt-1 rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 shadow-[shadow:var(--shadow-menu)]"
+        >
+          <div className="px-2 py-1 text-xs text-[var(--text-secondary)]">
+            {t('newChat.folderPicker.recent')}
+          </div>
+          {recentProjects.map((project) => {
+            const label = projectDisplayLabelWithMachine(project);
+            return (
+              <button
+                key={project.projectKey}
+                type="button"
+                title={label}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  inputRef.current?.focus({ preventScroll: true });
+                  requestConversationSearch({
+                    projectKey: project.projectKey,
+                    projectName: label,
+                    sessionIds: projectSearchSessionIds(project),
+                    workingDir: project.workingDir,
+                    deviceLinkDeviceId: project.deviceLinkDeviceId,
+                  });
+                }}
+                className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-13 text-[var(--cmd-palette-item-text)] hover:bg-sidebar-item-hover focus-visible:bg-sidebar-item-hover"
+              >
+                <Folder size={14} aria-hidden="true" className="shrink-0 text-[var(--cmd-palette-item-icon)]" />
+                <span className="truncate">{label}</span>
+              </button>
+            );
+          })}
+        </div>
       )}
     </div>
   );
