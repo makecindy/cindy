@@ -760,9 +760,20 @@ describe('ModelGroupsSection route type selector', () => {
       'modelGroups.settings.reservePercent.option',
       'modelGroups.settings.reservePercent.option',
       'modelGroups.settings.reservePercent.option',
+      'modelGroups.settings.reservePercent.option',
     ]);
     fireEvent.click(options[1]!);
 
+    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(10));
+
+    fireEvent.click(within(detail).getByRole('combobox', { name: 'modelGroups.settings.reservePercent.title' }));
+    const optionsWith50 = await screen.findAllByRole('option');
+    fireEvent.click(optionsWith50[6]!);
+    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(50));
+
+    fireEvent.click(within(detail).getByRole('combobox', { name: 'modelGroups.settings.reservePercent.title' }));
+    const optionsRestored = await screen.findAllByRole('option');
+    fireEvent.click(optionsRestored[1]!);
     await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(10));
 
     fireEvent.click(within(detail).getByRole('radio', { name: /modelGroups\.settings\.routeTypeProvider/ }));

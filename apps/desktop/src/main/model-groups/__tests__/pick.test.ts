@@ -27,7 +27,7 @@ import {
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups.js';
 import { buildModelGroupRouteNote, modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText.js';
-import { modelGroupCandidateHasQuota, pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
+import { candidateReservePercent, modelGroupCandidateHasQuota, pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
 import { createSshModelGroupSupport } from '../sshFilter.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
@@ -1864,6 +1864,40 @@ describe('minimum quota reserve floor', () => {
     const nestedPick = pickModelGroupCandidate(expanded, factAt18, { now: NOW });
     expect(nestedPick.index).toBeNull();
     expect(nestedPick.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 20 });
+  });
+
+  it('applies a 50 percent sub-route reserve over a 10 percent outer route once half the quota is used', () => {
+    const candidate = { agentKind: 'cc' as const, providerId: 'claude', model: 'claude-opus-4-6', accountId: 'main' };
+    const factAt40Remaining = [makeFact([week(60, 24)])];
+
+    const outerOnly: ModelGroupRoute = { id: 'outer-only', name: 'Outer Only', strategy: 'order', reservePercent: 10, candidates: [candidate] };
+    expect(pickModelGroupCandidate(outerOnly, factAt40Remaining, { now: NOW }).index).toBe(0);
+
+    const expanded = expandMergedSources(
+      {
+        id: 'outer',
+        name: 'Outer',
+        strategy: 'order',
+        reservePercent: 10,
+        candidates: [{ agentKind: 'cc', providerId: 'claude', model: 'claude-opus-4-6', merged: { id: 'auto:claude', model: 'opus' } }],
+      },
+      {
+        sourceRoutes: [{ id: 'auto:claude', name: 'Claude', strategy: 'expiring', reservePercent: 50, auto: true, sources: [{ providerId: 'claude', accountId: 'main' }] }],
+        routes: [{
+          id: 'src:child',
+          name: 'Claude Opus',
+          strategy: 'expiring',
+          reservePercent: 50,
+          parent: { id: 'auto:claude', name: 'Claude', model: 'opus' },
+          candidates: [candidate],
+        }],
+      },
+    );
+    expect(expanded.candidates[0]?.via?.reservePercent).toBe(50);
+    expect(candidateReservePercent(expanded, expanded.candidates[0]!)).toBe(50);
+    const nestedPick = pickModelGroupCandidate(expanded, factAt40Remaining, { now: NOW });
+    expect(nestedPick.index).toBeNull();
+    expect(nestedPick.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 50 });
   });
 
   it.each([91, 100])('switches within the same account when only the current model scoped window is %i%% used', async (scopedUsed) => {
