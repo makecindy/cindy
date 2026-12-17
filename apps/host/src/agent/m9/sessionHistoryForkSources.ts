@@ -51,6 +51,8 @@ interface Sources {
   log: Runtime['log'];
 }
 
+const NATIVE_WINDOW_RECEIPT_CALLER = 'renderer';
+
 function unavailable(reason: string): never {
   throwIpcError('PRECONDITION_FAILED', reason);
 }
@@ -196,7 +198,7 @@ export async function openSessionHistoryForkSources(ports: Sources) {
       forkExecution(command) {
         let completed: { execution: string; child: string; resource: string } | undefined;
         return {
-          caller: callerDocument, db: snapshot.client, assertWrite: write, assertReply: reply,
+          caller: NATIVE_WINDOW_RECEIPT_CALLER, db: snapshot.client, assertWrite: write, assertReply: reply,
           enqueue: work => enqueue(id, work),
           bindExecution(child, execution) {
             const resource = physicalHistoryDirectory(ports.historyDirectory(id));

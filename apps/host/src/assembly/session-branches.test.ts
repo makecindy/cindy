@@ -159,3 +159,53 @@ for (const change of ['account', 'hold'] as const) {
     }
   });
 }
+
+test('a fork whose reply was lost is recovered from a reloaded window without a second native fork', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  await f.seed();
+  const first = request();
+  const pending = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.forks.before = async () => { pending.resolve(); await release.promise; };
+  const original = a.call([first], fork);
+  await pending.promise;
+  const reloaded = await f.window();
+  const inFlight = reloaded.call([{ ...first, action: 'status' }], fork);
+  const concurrent = reloaded.call([first], fork);
+  release.resolve();
+  const committed = await body(await original);
+  assert.equal(committed.status, 200, JSON.stringify(committed));
+  const child = (committed.result as { session: { id: string } }).session.id;
+  for (const reply of [await body(await inFlight), await body(await concurrent)]) {
+    assert.equal(reply.status, 200, JSON.stringify(reply));
+    const receipt = reply.result as { state: string; session?: { id: string } };
+    assert.ok(receipt.state === 'pending' || receipt.session?.id === child, JSON.stringify(reply));
+  }
+  assert.equal((await a.retire()).status, 200);
+  assert.notEqual((await a.call([{ ...first, action: 'status' }], fork)).status, 200);
+
+  const next = await f.window();
+  const status = await body(await next.call([{ ...first, action: 'status' }], fork));
+  assert.equal(status.status, 200, JSON.stringify(status));
+  assert.equal((status.result as { state: string; session: { id: string } }).state, 'complete');
+  assert.equal((status.result as { session: { id: string } }).session.id, child);
+  const retried = await body(await next.call([first], fork));
+  assert.equal((retried.result as { session: { id: string } }).session.id, child);
+  const changed = await body(await next.call([{ ...first, messageClientId: 'source-q' }], fork));
+  assert.equal(changed.error?.code, 'INVALID_PARAMS', JSON.stringify(changed));
+  const changedStatus = await body(await next.call([{ ...first, action: 'status', messageClientId: 'source-q' }], fork));
+  assert.equal(changedStatus.error?.code, 'INVALID_PARAMS', JSON.stringify(changedStatus));
+  assert.deepEqual([f.forks.calls, f.children().length, receipts().length], [1, 1, 1]);
+
+  commitVolatileAppSession('cloud', 'successor', true);
+  try {
+    const other = await f.window();
+    const foreign = await body(await other.call([{ ...first, action: 'status' }], fork));
+    assert.notEqual((foreign.result as { state?: string } | undefined)?.state, 'complete', JSON.stringify(foreign));
+    assert.equal(JSON.stringify(foreign).includes(child), false);
+  } finally {
+    commitVolatileAppSession('cloud', 'fixture', true);
+  }
+  assert.equal(f.forks.calls, 1);
+});
