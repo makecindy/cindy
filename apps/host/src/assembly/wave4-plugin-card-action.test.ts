@@ -1,0 +1,1065 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs, { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
+import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import {
+  HOST_IPC_CALLER_DOCUMENT_HEADER,
+  HOST_IPC_FAMILIES,
+  hostIpcFingerprint,
+  hostIpcPath,
+} from '@cindy/maker-shared/host-ipc-registry';
+import type { ProviderView } from '@cindy/model-providers';
+import {
+  commitVolatileAppSession,
+  getActiveDataOwnerPushStamp,
+  isAppSessionBoundaryPending,
+  ownerScopedUserDataPath,
+} from '../../../desktop/src/main/appSessionState.js';
+import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
+import { upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
+import { renderMailCard } from '../../../desktop/src/main/cindy-brain/mailCards.js';
+import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation.js';
+import {
+  installCardMailAttachmentPickerWindow,
+  invokeCardActionWithMailPicker,
+} from '../../../desktop/src/main/host-window-adapters/cardMailAttachmentWindowCore.js';
+import { createHostWindowRoles } from '../../../desktop/src/main/hostWindowRoleCore.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import type { GhostPipeEventPush } from '../../../desktop/src/shared/ghost.js';
+import { MODEL_CONNECTION_HEADER } from '../../../desktop/src/shared/officialModelPaging.js';
+import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { admitHostProfile } from '../agent/handover-admission.js';
+import {
+  createWave4RuntimeOwners,
+  createWave4WindowRegistrar,
+  receiveHostWindowKey,
+} from '../agent/wave4/runtimeOwners.js';
+import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
+import { createEventHub } from '../events.mjs';
+import { createHostConfirmations } from '../host-confirmations.js';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostGhostManager } from '../plugins-installed.js';
+import { createHeadlessPluginSandbox } from '../plugins/chromium-sandbox.js';
+import { createHostPluginRuntime } from '../plugins/runtime.js';
+import { resolveHostRegion } from '../profile-path.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createHostServer } from '../server.mjs';
+import { createSnapshotProcess } from '../snapshot-process.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostAssemblyContext } from './context.js';
+import { wave4PluginInteraction } from './wave4-plugin-interaction.js';
+import { hostAssemblySources } from './wiring/index.js';
+import { createLiveRuntimePorts, createSessionControlAdmission } from './wiring/services.js';
+
+const entries = HOST_IPC_FAMILIES['wave4-plugin-interaction'];
+const lifetime = 'internal:document-lifetime';
+const localModelRoute = {
+  agentKind: 'codex' as const,
+  providerId: 'provider-local',
+  model: 'codex-local',
+  effort: 'high',
+  fastMode: false as const,
+};
+const localProviderViews = [{
+  id: 'provider-local',
+  name: 'Local Provider',
+  source: 'user',
+  connected: true,
+  agents: ['codex'],
+  routing: { codex: { enabled: true } },
+  models: { codex: [{ id: 'codex-local', name: 'Local Codex', mode: 'chat', efforts: ['high'] }] },
+}] as unknown as ProviderView[];
+
+function launchPair() {
+  const parent = Object.assign(new EventEmitter(), {
+    connected: true,
+    env: { CINDY_HOST_WINDOW_IPC: '1' },
+    send(packet: object) { parent.emit('packet', packet); },
+  });
+  return parent as unknown as NodeJS.Process;
+}
+
+async function pairedKey(instanceId: string) {
+  const host = launchPair();
+  const desktop = launchPair();
+  desktop.once('packet', packet => host.emit('message', packet));
+  host.once('packet', () => announceHostWindowKey(
+    { instanceId, baseUrl: 'http://127.0.0.1', token: randomUUID() },
+    desktop,
+  ));
+  return receiveHostWindowKey(instanceId, host);
+}
+
+interface CardEventRecord {
+  key: string;
+  event: GhostPipeEventPush & {
+    callId?: string;
+    actionId?: string;
+    prompt?: string;
+    clickId?: string;
+    userActionToken?: string;
+    mailAttachment?: { path: string; filename: string; bytes: number; sha256: string; contentId?: string };
+    modelSelection?: unknown;
+    formValues?: Record<string, string>;
+    formChange?: boolean;
+  };
+}
+
+async function createFixture(context: TestContext) {
+  const t = lifoCleanup(context);
+  const trace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { seed: number; first: number[] } | undefined;
+  trace?.first.splice(0);
+
+  const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'plugin-card-action-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const priorAppData = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = root;
+  t.after(() => {
+    installCardMailAttachmentPickerWindow(undefined);
+    if (priorAppData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = priorAppData;
+    if (process.env.CINDY_TEST_SLOW_FS === '1') {
+      const sample = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { seed: number; first: number[] } | undefined;
+      assert.ok(sample && sample.first.some(ms => ms > 0), 'Expected positive slow-fs delay');
+      context.diagnostic(`slow-fs seed=${sample.seed} positive=${sample.first.filter(ms => ms > 0).length} maxMs=${Math.max(...sample.first)}`);
+    }
+  });
+
+  const profile = path.join(root, 'CindyHost', resolveHostRegion());
+  const importSource = path.join(root, 'source');
+  const filesDir = path.join(root, 'picked');
+  await mkdir(profile, { recursive: true });
+  await mkdir(importSource, { recursive: true });
+  await mkdir(filesDir, { recursive: true });
+
+  const state = {
+    held: false,
+    generation: 0,
+    leaseCurrent: true,
+    routeAvailable: true,
+    autoAck: true,
+    mountCalls: 0,
+    afterCardAction: undefined as ((channel: string, args: readonly unknown[]) => void | Promise<void>) | undefined,
+  };
+
+  const occupancy = await admitHostProfile(profile, root, {
+    target: profile,
+    importSource,
+    assertCurrent: () => assert.ok(state.leaseCurrent),
+    async verifyRetirement(dir) {
+      return { profile: dir, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' };
+    },
+  }, () => state.held);
+  assert.ok(occupancy.admission);
+  t.after(occupancy.release);
+
+  configureAppDataDir(root);
+  configureUserDataDir(profile);
+  const ownerId = `card-owner-${randomUUID().slice(0, 8)}`;
+  configureHostOwner({ userDataDir: profile, ownerId });
+  commitVolatileAppSession('cloud', ownerId, true);
+  const layout = hostRuntimeLayout();
+  configureSqliteVecExtPath(layout.sqliteVecPath);
+  const db = await openOwnerDatabase({
+    userDataDir: profile,
+    ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+    admission: occupancy.admission,
+  });
+  const client = createDbClientForHandle(db);
+  setCurrentDbClient(client, ownerId);
+  t.after(async () => {
+    clearCurrentDbClient(client);
+    await client.dispose();
+    db.db.close();
+  });
+  await mkdir(ownerScopedUserDataPath(), { recursive: true });
+
+  const sessionId = randomUUID();
+  db.db.prepare('INSERT INTO sessions(id,created_at,updated_at,remote_host_id) VALUES (?,1,1,?)').run(sessionId, null);
+
+  const readOwner = getActiveDataOwnerPushStamp;
+  const authority = {
+    readOwnerStamp: readOwner,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    assertWritable: () => {
+      if (state.held) throw new Error('[PRECONDITION_FAILED] Host profile is held for desktop');
+      occupancy.admission!.assertCurrent();
+    },
+    profileHoldGeneration: () => state.generation,
+  };
+  configureGhostSnapshotProcess(createSnapshotProcess);
+
+  const pkgPath = await writeTestCindyPackage(path.join(root, 'mail-card.cindy'), {
+    schemaVersion: 3,
+    minCindyVersion: '0.1.61',
+    id: 'mail-card-plugin',
+    name: 'Mail Card Plugin',
+    kind: 'chip',
+    version: '1.0.0',
+    entry: 'main.js',
+    card: { actions: ['approve', 'choose-model'] },
+    mail: true,
+    tools: [{ name: 'noop', description: 'Noop', parameters: { type: 'object' } }],
+  }, { 'main.js': 'export default {};\n' });
+
+  async function bootHost() {
+    const instanceId = `host-card-${randomUUID()}`;
+    const manager = createHostGhostManager({ userDataDir: profile, ownerId, trustedSeedRoots: [] });
+    t.after(() => manager.disposeNotificationIndex());
+
+    let installedGhost = manager.listReadOnly().find(g => g.manifest.id === 'mail-card-plugin');
+    if (!installedGhost) {
+      const installed = await manager.install(pkgPath, { namespace: 'local', uiCapabilityApproved: true });
+      assert.ok(!('rejection' in installed), JSON.stringify(installed));
+      installedGhost = installed.ghost;
+    }
+    const ghostKey = installedGhostStoragePart(installedGhost);
+
+    const credentials = await createPreparedLinuxCredentialStore({
+      userDataDir: profile,
+      keyPromise: Promise.resolve(randomBytes(16)),
+    });
+
+    const cardEvents: CardEventRecord[] = [];
+    const cardEventWaiters: Array<() => void> = [];
+    const pages = new Map<string, { send: (msg: unknown) => Promise<unknown> }>();
+    const runtime = await createHostPluginRuntime({
+      profileDir: profile,
+      ownerId,
+      manager,
+      credentials,
+      isProfileHeld: () => state.held,
+      assertWritable: authority.assertWritable,
+      getLoginEmail: () => 'fixture@example.test',
+      getSession: id => (id === sessionId ? { id, instanceId: 'sess-1', agentKind: 'pi', workDir: null } as never : undefined),
+      requestFileConfirmation: async () => ({ confirmed: false, reason: 'cancelled' }),
+      invalidateFileConfirmations() {},
+      publish() {},
+      modelRouteSources: () => ({
+        localViews: async () => (state.routeAvailable ? localProviderViews : []),
+        localAgents: () => (state.routeAvailable ? ['codex'] : []),
+      }),
+      appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
+      createSandbox: sandboxPorts => {
+        const inner = createHeadlessPluginSandbox(sandboxPorts);
+        return {
+          ...inner,
+          adapter: {
+            create(source) {
+              const key = installedGhostStoragePart(source);
+              let crash: () => void = () => {};
+              pages.set(key, { send: message => sandboxPorts.send(source, message) });
+              return {
+                load: async () => {},
+                destroy() { pages.delete(key); },
+                crashForTest: () => crash(),
+                onGone(cb) { crash = () => cb({ reason: 'crashed' }); },
+              };
+            },
+          },
+          acceptGatewayDelivery(key, message) {
+            const event = message as CardEventRecord['event'];
+            if (event.type === 'event' && event.name === 'card-action') {
+              cardEvents.push({ key, event });
+              for (const wake of cardEventWaiters.splice(0)) wake();
+              if (state.autoAck && event.clickId) {
+                const clickId = event.clickId;
+                const callId = event.callId;
+                queueMicrotask(() => {
+                  void pages.get(key)?.send({
+                    type: 'card-action-ack',
+                    clickId,
+                    callId,
+                    status: 'done',
+                  });
+                });
+              }
+              return true;
+            }
+            return inner.acceptGatewayDelivery(key, message);
+          },
+        };
+      },
+    });
+    t.after(() => runtime.close());
+    await runtime.reconcile();
+
+    const originalMount = runtime.mountCardDelivery;
+    runtime.mountCardDelivery = ((factory: Parameters<typeof originalMount>[0]) => {
+      state.mountCalls++;
+      return originalMount(factory);
+    }) as typeof runtime.mountCardDelivery;
+
+    const invalidations = new Set<() => void>();
+    const sessionControlAdmission = createSessionControlAdmission(
+      occupancy.admission!,
+      () => (isAppSessionBoundaryPending() ? null : readOwner()),
+      listener => {
+        invalidations.add(listener);
+        return () => invalidations.delete(listener);
+      },
+    );
+    assert.ok(sessionControlAdmission);
+    t.after(() => sessionControlAdmission.dispose());
+
+    let boundConfirmations!: ReturnType<typeof owners.bindConfirmations>;
+    const owners = createWave4RuntimeOwners({
+      ...authority,
+      profileDir: profile,
+      instanceId,
+      admission: () => occupancy.admission,
+      heldReason: () => (state.held ? 'held' : null),
+      maker: () => null,
+      orca: () => null,
+      captureDocument: (req, lease) => boundConfirmations.captureDocument(req, readOwner, lease),
+    });
+    const rawConfirmations = createHostConfirmations({
+      current: () => state.leaseCurrent,
+      onRegistered: createWave4WindowRegistrar(owners.registerSessionWindow),
+    });
+    t.after(() => rawConfirmations.close());
+    boundConfirmations = owners.bindConfirmations(rawConfirmations);
+    const liveRuntime = createLiveRuntimePorts({
+      lease: () => sessionControlAdmission.current() as ({ assertCurrent(): void; assertDeliveryCurrent(): void } | null),
+      holdGeneration: () => state.generation,
+      assertWritable: authority.assertWritable,
+      device: () => null as never,
+      memory: () => null,
+      gateway: () => null,
+      pluginRevision: () => (installedGhost!.approval.state === 'approved' ? installedGhost!.approval.revision ?? null : null),
+      protection: () => null,
+    });
+    liveRuntime.beginStartup()({ credentials: credentials as never, current: () => state.leaseCurrent });
+    t.after(() => liveRuntime.retire());
+
+    const services = {
+      ...liveRuntime.ports,
+      account: { realm: 'global' as const },
+      admission: occupancy.admission,
+      sessionControlAdmission,
+      agentGraph: { maker: { getSession: () => undefined, listAvailableAgents: () => ['codex'] } },
+      captureWave4: owners.capture,
+      currentGateway: () => null,
+      hostLog: { warn: (message: string) => context.diagnostic(message) },
+      hostWriteRefusal: () => (state.held ? 'held' : null),
+      layout,
+      listProviders: async () => ({ providers: localProviderViews }),
+      plugins: runtime,
+      profileDir: profile,
+      runtime: { owner: ownerId },
+      taskWriteAdmission: authority,
+      generatedImages: {},
+      hostAutoTitle: {},
+      hostSessionStop: { ipc: {} },
+      hostAuxiliaryModels: { ipc: {} },
+      inputQueue: {},
+      profileHolds: {},
+      ownerBoundary: {},
+      interactionBroker: {},
+    };
+    const startOwners = await owners.beginStartup();
+    startOwners({ current: () => state.leaseCurrent, rotate: async () => assert.fail(), im: { official: () => null } });
+    t.after(() => owners.retire());
+
+    const assembly = createHostAssemblyContext(hostAssemblySources(services as never));
+    const bound = wave4PluginInteraction.bind(assembly);
+    const wrappedBindings = Object.fromEntries(Object.entries(bound).map(([channel, handler]) => [
+      channel,
+      async (args: readonly unknown[], request: Parameters<typeof handler>[1]) => {
+        const result = await handler(args as unknown[], request);
+        await state.afterCardAction?.(channel, args);
+        return result;
+      },
+    ]));
+    const ipcRoute = createHostIpcRoute({
+      entries,
+      instanceId,
+      readOwnerStamp: readOwner,
+      assertWritable: authority.assertWritable,
+      bindings: wrappedBindings,
+    });
+    const serverToken = randomUUID();
+    const server = createHostServer({
+      token: serverToken,
+      instanceId,
+      ipcRoute,
+      events: createEventHub(),
+      isOwnerReady: () => true,
+      nativeWindowPublicKey: await pairedKey(instanceId),
+      readSessionOwnerStamp: readOwner,
+      connectController(caller: string, send: (event: unknown) => boolean) {
+        const stop = boundConfirmations.connect(caller, send as never);
+        const register = stop.registerDocument;
+        return Object.assign(stop, {
+          registerDocument: (id: string, deliver: (event: unknown) => boolean) => {
+            const stamp = readOwner();
+            return stamp.dataOwnerId ? register(id, stamp, deliver as never) : null;
+          },
+        });
+      },
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => {
+      server.closeAllConnections();
+      return new Promise<void>(resolve => server.close(() => resolve()));
+    });
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    async function openWindow(role: 'main' | 'secondary') {
+      const winOwner = readOwner();
+      const streamObj = { instance: instanceId, owner: winOwner, id: randomUUID(), signal: new AbortController().signal };
+      const headers = {
+        authorization: `Bearer ${serverToken}`,
+        'x-cindy-host-instance': instanceId,
+        [MODEL_CONNECTION_HEADER]: streamObj.id,
+        'x-cindy-host-owner': winOwner.dataOwnerId!,
+        'x-cindy-host-owner-generation': String(winOwner.ownerGeneration),
+      };
+      const frame = {
+        parent: null,
+        detached: false,
+        isDestroyed: () => false,
+        send() {},
+        url: `file:///index.html${role === 'secondary' ? '?secondaryWindow=1' : ''}`,
+      };
+      const sender = { mainFrame: frame, isDestroyed: () => false };
+      const win = { webContents: sender, isDestroyed: () => false } as unknown as BrowserWindow;
+      const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+      const roles = createHostWindowRoles({
+        main: () => (role === 'main' ? win : null),
+        fromSender: () => win,
+        secondary: () => role === 'secondary',
+        trusted: candidate => candidate === win,
+        shell: address => address === 'file:///index.html',
+      });
+
+      const ready = Promise.withResolvers<void>();
+      const stream = startHostEventStream({
+        confirmations: true,
+        wallpaperProgress: { owner: readOwner, connection: () => streamObj, onReady: port => roles.ready(port) },
+        open: (query, signal) => fetch(`${baseUrl}/events${query}`, { headers, signal }),
+        onError: ready.reject,
+        onEvent() {},
+        onState(s) { if (s.status === 'connected') ready.resolve(); },
+      });
+      t.after(() => stream.stop());
+      await ready.promise;
+
+      const born = Date.now();
+      const ts = born.toString(16).padStart(12, '0');
+      const docId = `${ts.slice(0, 8)}-${ts.slice(8)}-7${randomUUID().slice(15)}`;
+      const docAbort = new AbortController();
+      roles.capture(event, { id: docId, abort: docAbort });
+      const proof = roles.open(docId, docAbort.signal, streamObj, { ...winOwner, canEnterApp: true }, born, () => true);
+
+      async function postIpc(channel: string, body: object) {
+        const entry = entries.find(item => item.channel === channel);
+        const response = await fetch(`${baseUrl}${hostIpcPath(channel)}`, {
+          method: 'POST',
+          headers: {
+            ...headers,
+            [HOST_IPC_CALLER_DOCUMENT_HEADER]: docId,
+            'content-type': 'application/json',
+            ...(entry ? { 'x-cindy-ipc-contract': hostIpcFingerprint(entry) } : {}),
+          },
+          body: JSON.stringify({ ...body, owner: winOwner }),
+        });
+        return { status: response.status, body: await response.json() as Record<string, unknown> };
+      }
+
+      const opened = await postIpc(lifetime, { operation: 'open', born, windowBinding: proof?.metadata });
+      assert.equal(opened.status, 200, JSON.stringify(opened.body));
+      const ticket = opened.body.result as string;
+
+      async function invokeRaw(channel: string, ...args: unknown[]) {
+        return postIpc(channel, { args, documentTicket: ticket });
+      }
+
+      async function invokeActionThroughAdapter(...args: unknown[]) {
+        return invokeCardActionWithMailPicker(
+          event,
+          { id: docId, signal: docAbort.signal },
+          args,
+          async envelope => {
+            const reply = await postIpc('ghosts:card:action', { args: [envelope], documentTicket: ticket });
+            if (reply.status !== 200 || reply.body.ok !== true) {
+              const err = reply.body.error as { code?: string; message?: string } | undefined;
+              const thrown = new Error(err?.message ?? `HTTP_${reply.status}`) as Error & { code?: string };
+              thrown.code = err?.code ?? `HTTP_${reply.status}`;
+              throw thrown;
+            }
+            return reply.body.result;
+          },
+        );
+      }
+
+      return {
+        docId,
+        win,
+        frame,
+        event,
+        docAbort,
+        invokeRaw,
+        invokeActionThroughAdapter,
+        retire: () => {
+          docAbort.abort();
+          return postIpc(lifetime, { operation: 'retire', ticket });
+        },
+        disconnect: () => {
+          docAbort.abort();
+          stream.stop();
+        },
+      };
+    }
+
+    function waitNextCardEvent(priorCount: number): Promise<CardEventRecord> {
+      if (cardEvents.length > priorCount) return Promise.resolve(cardEvents[priorCount]!);
+      return new Promise<CardEventRecord>((resolve, reject) => {
+        const onAbort = () => reject(new Error('Aborted waiting for card event'));
+        if (context.signal.aborted) {
+          onAbort();
+          return;
+        }
+        context.signal.addEventListener('abort', onAbort, { once: true });
+        const check = () => {
+          if (cardEvents.length > priorCount) {
+            context.signal.removeEventListener('abort', onAbort);
+            resolve(cardEvents[priorCount]!);
+          } else {
+            cardEventWaiters.push(check);
+          }
+        };
+        cardEventWaiters.push(check);
+      });
+    }
+
+    async function sendAck(clickId: string, callId: string, status: 'accepted' | 'done' | 'rejected' = 'done') {
+      const page = pages.get(ghostKey);
+      assert.ok(page, 'Expected running plugin page');
+      return page.send({ type: 'card-action-ack', clickId, callId, status });
+    }
+
+    async function shutdown() {
+      boundConfirmations.close();
+      await owners.retire();
+      await runtime.close();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+
+    return {
+      ghostKey,
+      runtime,
+      cardEvents,
+      openWindow,
+      waitNextCardEvent,
+      sendAck,
+      shutdown,
+    };
+  }
+
+  async function saveCard(callId: string, ghostId: string, html: string) {
+    await upsertGhostCard({ callId, ghostId, sessionId, html, height: 120, v: 1, updatedAt: Date.now() }, db.drizzle);
+  }
+
+  function makeMailCard(key: string) {
+    const fields = [
+      ...['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: `${name}-val` })),
+      { name: 'attachmentItems', label: 'Attachments', value: '[]', kind: 'mail-attachments' as const },
+    ];
+    const html = renderMailCard({
+      accountId: 'acc-1',
+      draftId: 'draft-1',
+      key,
+      from: 'sender@example.test',
+      fields,
+      attachments: [],
+      state: 'draft',
+      status: 'Synced',
+      sendLabel: 'Send',
+      fromLabel: 'From',
+    });
+    const values = Object.fromEntries(fields.map(field => [field.name, field.value]));
+    return { html, values };
+  }
+
+  function usageEventCount(): number {
+    const row = db.db.prepare("SELECT COUNT(*) AS count FROM plugin_usage_events WHERE entry_kind = 'card-action'").get() as { count: number };
+    return row.count;
+  }
+
+  const host = await bootHost();
+  return { root, filesDir, sessionId, state, host, bootHost, saveCard, makeMailCard, usageEventCount, readOwner };
+}
+
+test('ordinary card action, model-select route check, pending snapshot reuse and durable usage receipt deduplication', async t => {
+  const f = await createFixture(t);
+  const winA = await f.host.openWindow('main');
+  const winB = await f.host.openWindow('secondary');
+  const callId = `card-${randomUUID().slice(0, 8)}`;
+
+  await f.saveCard(
+    callId,
+    f.host.ghostKey,
+    '<button data-ghost-action="approve" data-ghost-pending-label="Approving">Approve</button>'
+    + '<button data-ghost-action="choose-model" data-ghost-model-select="1">Run</button>',
+  );
+
+  f.state.autoAck = false;
+  const beforeCount = f.host.cardEvents.length;
+  const pendingAction = winA.invokeActionThroughAdapter(callId, 'approve', 'please run');
+  const delivered = await f.host.waitNextCardEvent(beforeCount);
+  assert.equal(delivered.event.callId, callId);
+  assert.equal(delivered.event.actionId, 'approve');
+  assert.equal(delivered.event.prompt, 'please run');
+  assert.ok(delivered.event.userActionToken);
+  assert.ok(delivered.event.clickId);
+
+  const snap = await winB.invokeRaw('ghosts:card:pending-snapshot');
+  assert.equal(snap.status, 200);
+  const snapshotMap = snap.body.result as Record<string, { clickId: string; phase: string }>;
+  assert.equal(snapshotMap[callId]?.clickId, delivered.event.clickId);
+  assert.equal(snapshotMap[callId]?.phase, 'pending');
+  assert.equal(f.state.mountCalls, 1, 'must reuse single mountCardDelivery across pending-snapshot and card:action');
+
+  const concurrent = await winB.invokeActionThroughAdapter(callId, 'approve');
+  assert.deepEqual(concurrent, { ok: false });
+
+  await f.host.sendAck(delivered.event.clickId!, callId, 'accepted');
+  assert.deepEqual(await pendingAction, { ok: true });
+  assert.equal(f.usageEventCount(), 1);
+  await f.host.sendAck(delivered.event.clickId!, callId, 'done');
+  assert.equal(f.usageEventCount(), 1);
+
+  f.state.autoAck = true;
+  const modelOk = await winA.invokeActionThroughAdapter(callId, 'choose-model', undefined, undefined, false, localModelRoute);
+  assert.deepEqual(modelOk, { ok: true });
+  assert.equal(f.usageEventCount(), 2);
+
+  f.state.routeAvailable = false;
+  const modelDenied = await winA.invokeActionThroughAdapter(callId, 'choose-model', undefined, undefined, false, localModelRoute);
+  assert.deepEqual(modelDenied, { ok: false });
+  assert.equal(f.usageEventCount(), 2);
+  assert.equal(f.state.mountCalls, 1);
+});
+
+test('controlled mail attachment and inline image picker stage snapshots, deliver to plugin and record receipt once', async t => {
+  const f = await createFixture(t);
+  const winA = await f.host.openWindow('main');
+  const callId = `mail-${randomUUID().slice(0, 8)}`;
+  const mailKey = randomUUID();
+  const { html, values } = f.makeMailCard(mailKey);
+  await f.saveCard(callId, f.host.ghostKey, html);
+
+  const docFile = path.join(f.filesDir, 'brief.txt');
+  const pngFile = path.join(f.filesDir, 'hero.png');
+  await writeFile(docFile, 'quarterly-brief-bytes');
+  await writeFile(pngFile, 'fake-png-bytes');
+
+  let chosen = docFile;
+  const seenDialogs: Electron.OpenDialogOptions[] = [];
+  installCardMailAttachmentPickerWindow({
+    window: () => winA.win,
+    owner: () => JSON.stringify([f.readOwner().dataOwnerId, f.readOwner().ownerGeneration]),
+    dialog: {
+      showOpenDialog: async (window, options) => {
+        assert.equal(window, winA.win);
+        seenDialogs.push(options);
+        return { canceled: false, filePaths: [chosen] };
+      },
+    },
+  });
+
+  const attachResult = await winA.invokeActionThroughAdapter(callId, `mail:attach:${mailKey}`, undefined, values);
+  assert.deepEqual(attachResult, { ok: true });
+  assert.equal(seenDialogs.length, 1);
+  assert.equal(seenDialogs[0]?.filters, undefined);
+  const attachEvent = f.host.cardEvents.at(-1)!.event;
+  assert.ok(attachEvent.mailAttachment);
+  assert.equal(attachEvent.mailAttachment.filename, 'brief.txt');
+  assert.equal(attachEvent.mailAttachment.sha256, createHash('sha256').update('quarterly-brief-bytes').digest('hex'));
+  assert.equal(attachEvent.mailAttachment.contentId, undefined);
+  assert.equal(await readFile(attachEvent.mailAttachment.path, 'utf8'), 'quarterly-brief-bytes');
+  assert.equal(f.usageEventCount(), 1);
+
+  chosen = pngFile;
+  const inlineResult = await winA.invokeActionThroughAdapter(callId, `mail:image:${mailKey}`, undefined, values);
+  assert.deepEqual(inlineResult, { ok: true });
+  assert.equal(seenDialogs.length, 2);
+  assert.ok(seenDialogs[1]?.filters?.[0]?.extensions.includes('png'));
+  const inlineEvent = f.host.cardEvents.at(-1)!.event;
+  assert.ok(inlineEvent.mailAttachment?.contentId);
+  assert.equal(inlineEvent.mailAttachment?.filename, 'hero.png');
+  assert.equal(await readFile(inlineEvent.mailAttachment!.path, 'utf8'), 'fake-png-bytes');
+  assert.equal(f.usageEventCount(), 2);
+});
+
+test('explicit cancel and window retire/disconnect revoke mail-pick tickets with zero staging or delivery', async t => {
+  const f = await createFixture(t);
+  const winA = await f.host.openWindow('main');
+  const winB = await f.host.openWindow('secondary');
+  const callId = `mail-cancel-${randomUUID().slice(0, 8)}`;
+  const mailKey = randomUUID();
+  const { html, values } = f.makeMailCard(mailKey);
+  await f.saveCard(callId, f.host.ghostKey, html);
+
+  const file = path.join(f.filesDir, 'cancel.txt');
+  await writeFile(file, 'never-sent');
+
+  installCardMailAttachmentPickerWindow({
+    window: () => winA.win,
+    owner: () => JSON.stringify([f.readOwner().dataOwnerId, f.readOwner().ownerGeneration]),
+    dialog: {
+      showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+    },
+  });
+
+  const cancelRes = await winA.invokeActionThroughAdapter(callId, `mail:attach:${mailKey}`, undefined, values);
+  assert.deepEqual(cancelRes, { ok: true });
+  assert.equal(f.host.cardEvents.length, 0);
+  assert.equal(f.usageEventCount(), 0);
+
+  const begin = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'begin-mail-pick',
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.equal(begin.status, 200, JSON.stringify(begin.body));
+  const { ticket } = begin.body.result as { ticket: string; inline: boolean };
+
+  const cancelled = await winA.invokeRaw('ghosts:card:action', { phase: 'cancel-mail-pick', ticket });
+  assert.equal(cancelled.status, 200);
+
+  const stat = fs.lstatSync(file, { bigint: true });
+  const replayAfterCancel = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket,
+    selection: {
+      document: winA.docId,
+      file,
+      dev: String(stat.dev),
+      ino: String(stat.ino),
+      ctime: String(stat.ctimeNs),
+      size: String(stat.size),
+    },
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.notEqual(replayAfterCancel.status, 200);
+  assert.equal(f.host.cardEvents.length, 0);
+
+  const beginRetire = await winB.invokeRaw('ghosts:card:action', {
+    phase: 'begin-mail-pick',
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.equal(beginRetire.status, 200);
+  const { ticket: retireTicket } = beginRetire.body.result as { ticket: string };
+  assert.equal((await winB.retire()).status, 200);
+
+  const afterRetire = await winB.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket: retireTicket,
+    selection: {
+      document: winB.docId,
+      file,
+      dev: String(stat.dev),
+      ino: String(stat.ino),
+      ctime: String(stat.ctimeNs),
+      size: String(stat.size),
+    },
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.notEqual(afterRetire.status, 200);
+  assert.equal(f.host.cardEvents.length, 0);
+
+  const winC = await f.host.openWindow('secondary');
+  const beginDisconnect = await winC.invokeRaw('ghosts:card:action', {
+    phase: 'begin-mail-pick',
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.equal(beginDisconnect.status, 200);
+  const { ticket: disconnectTicket } = beginDisconnect.body.result as { ticket: string };
+  winC.disconnect();
+  const afterDisconnect = await winC.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket: disconnectTicket,
+    selection: {
+      document: winC.docId,
+      file,
+      dev: String(stat.dev),
+      ino: String(stat.ino),
+      ctime: String(stat.ctimeNs),
+      size: String(stat.size),
+    },
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.notEqual(afterDisconnect.status, 200);
+  assert.equal(f.host.cardEvents.length, 0);
+});
+
+test('forbids arbitrary path substitution, cross-window ticket theft, symlink/non-image bypass and TOCTOU tampering', async t => {
+  const f = await createFixture(t);
+  const winA = await f.host.openWindow('main');
+  const winB = await f.host.openWindow('secondary');
+  const callId = `mail-sec-${randomUUID().slice(0, 8)}`;
+  const mailKey = randomUUID();
+  const { html, values } = f.makeMailCard(mailKey);
+  await f.saveCard(callId, f.host.ghostKey, html);
+
+  const secretFile = path.join(f.filesDir, 'secret.txt');
+  const linkFile = path.join(f.filesDir, 'link.txt');
+  await writeFile(secretFile, 'top-secret');
+  await symlink(secretFile, linkFile);
+  const stat = fs.lstatSync(secretFile, { bigint: true });
+  const rawSelection = {
+    document: winA.docId,
+    file: secretFile,
+    dev: String(stat.dev),
+    ino: String(stat.ino),
+    ctime: String(stat.ctimeNs),
+    size: String(stat.size),
+  };
+
+  await assert.rejects(
+    () => winA.invokeActionThroughAdapter({ phase: 'commit-mail-pick', ticket: randomUUID(), selection: rawSelection }),
+    (err: unknown) => err instanceof Error && err.message.includes('Invalid card action'),
+  );
+
+  const directBypass = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'dispatch',
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.equal(directBypass.status, 200);
+  assert.deepEqual(directBypass.body.result, { ok: false });
+  assert.equal(f.host.cardEvents.length, 0);
+
+  const forgedTicket = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket: randomUUID(),
+    selection: rawSelection,
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.notEqual(forgedTicket.status, 200);
+  assert.equal(f.host.cardEvents.length, 0);
+
+  const beginA = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'begin-mail-pick',
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.equal(beginA.status, 200);
+  const { ticket: ticketA } = beginA.body.result as { ticket: string };
+
+  const crossCommit = await winB.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket: ticketA,
+    selection: { ...rawSelection, document: winB.docId },
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.notEqual(crossCommit.status, 200);
+
+  const crossCancel = await winB.invokeRaw('ghosts:card:action', {
+    phase: 'cancel-mail-pick',
+    ticket: ticketA,
+  });
+  assert.notEqual(crossCancel.status, 200);
+
+  const symlinkReject = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket: ticketA,
+    selection: { ...rawSelection, file: linkFile },
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.notEqual(symlinkReject.status, 200);
+  assert.equal(f.host.cardEvents.length, 0);
+
+  const beginImage = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'begin-mail-pick',
+    callId,
+    actionId: `mail:image:${mailKey}`,
+    formValues: values,
+  });
+  assert.equal(beginImage.status, 200);
+  const { ticket: imgTicket } = beginImage.body.result as { ticket: string };
+  const wrongExt = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket: imgTicket,
+    selection: rawSelection,
+    callId,
+    actionId: `mail:image:${mailKey}`,
+    formValues: values,
+  });
+  assert.notEqual(wrongExt.status, 200);
+
+  const tamperFile = path.join(f.filesDir, 'tamper.txt');
+  await writeFile(tamperFile, 'original');
+  installCardMailAttachmentPickerWindow({
+    window: () => winA.win,
+    owner: () => JSON.stringify([f.readOwner().dataOwnerId, f.readOwner().ownerGeneration]),
+    dialog: {
+      showOpenDialog: async () => ({ canceled: false, filePaths: [tamperFile] }),
+    },
+  });
+  const beginTamper = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'begin-mail-pick',
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  const { ticket: tamperTicket } = beginTamper.body.result as { ticket: string };
+  const beforeStat = fs.lstatSync(tamperFile, { bigint: true });
+  await writeFile(tamperFile, 'tampered-longer-content');
+  const tamperCommit = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket: tamperTicket,
+    selection: {
+      document: winA.docId,
+      file: tamperFile,
+      dev: String(beforeStat.dev),
+      ino: String(beforeStat.ino),
+      ctime: String(beforeStat.ctimeNs),
+      size: String(beforeStat.size),
+    },
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.notEqual(tamperCommit.status, 200);
+  assert.equal(f.host.cardEvents.length, 0);
+  assert.equal(f.usageEventCount(), 0);
+});
+
+test('profile hold, hold-generation recovery, post-ACK delivery across hold and Host restart enforce fail-closed boundaries', async t => {
+  const f = await createFixture(t);
+  const winA = await f.host.openWindow('main');
+  const callId = `mail-hold-${randomUUID().slice(0, 8)}`;
+  const mailKey = randomUUID();
+  const { html, values } = f.makeMailCard(mailKey);
+  await f.saveCard(callId, f.host.ghostKey, html);
+
+  const file = path.join(f.filesDir, 'hold.txt');
+  await writeFile(file, 'hold-bytes');
+  const stat = fs.lstatSync(file, { bigint: true });
+  const selection = {
+    document: winA.docId,
+    file,
+    dev: String(stat.dev),
+    ino: String(stat.ino),
+    ctime: String(stat.ctimeNs),
+    size: String(stat.size),
+  };
+
+  const beginHold = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'begin-mail-pick',
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.equal(beginHold.status, 200);
+  const { ticket: heldTicket } = beginHold.body.result as { ticket: string };
+
+  f.state.held = true;
+  f.state.generation++;
+  const whileHeld = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket: heldTicket,
+    selection,
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.notEqual(whileHeld.status, 200);
+  assert.equal(f.host.cardEvents.length, 0);
+
+  f.state.held = false;
+  const staleAfterRelease = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket: heldTicket,
+    selection,
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.notEqual(staleAfterRelease.status, 200);
+  assert.equal(f.host.cardEvents.length, 0);
+
+  installCardMailAttachmentPickerWindow({
+    window: () => winA.win,
+    owner: () => JSON.stringify([f.readOwner().dataOwnerId, f.readOwner().ownerGeneration]),
+    dialog: {
+      showOpenDialog: async () => ({ canceled: false, filePaths: [file] }),
+    },
+  });
+  f.state.afterCardAction = (channel, args) => {
+    const env = args[0] as { phase?: string } | undefined;
+    if (channel === 'ghosts:card:action' && env?.phase === 'commit-mail-pick') {
+      f.state.held = true;
+      f.state.generation++;
+    }
+  };
+  const committedAcrossHold = await winA.invokeActionThroughAdapter(callId, `mail:attach:${mailKey}`, undefined, values);
+  assert.deepEqual(committedAcrossHold, { ok: true });
+  assert.equal(f.host.cardEvents.length, 1);
+  assert.equal(f.usageEventCount(), 1);
+  f.state.afterCardAction = undefined;
+  f.state.held = false;
+
+  const beginRestart = await winA.invokeRaw('ghosts:card:action', {
+    phase: 'begin-mail-pick',
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.equal(beginRestart.status, 200);
+  const { ticket: preRestartTicket } = beginRestart.body.result as { ticket: string };
+
+  await f.host.shutdown();
+  const restarted = await f.bootHost();
+  const winFresh = await restarted.openWindow('main');
+  const afterRestart = await winFresh.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket: preRestartTicket,
+    selection: { ...selection, document: winFresh.docId },
+    callId,
+    actionId: `mail:attach:${mailKey}`,
+    formValues: values,
+  });
+  assert.notEqual(afterRestart.status, 200);
+  assert.equal(restarted.cardEvents.length, 0);
+  assert.equal(f.usageEventCount(), 1);
+});
