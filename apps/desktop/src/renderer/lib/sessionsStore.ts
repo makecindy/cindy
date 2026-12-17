@@ -33,6 +33,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 
 const DEFAULT_LIMIT = 1000;
+const log = createLogger('sessionsStore');
 const startupPerfLog = createLogger('perf/startup');
 const initialFetchLogged = new Set<ListStatusFilter>();
 
@@ -61,7 +62,36 @@ interface FilterRequest {
   reject: (reason: unknown) => void;
 }
 const inflight = new Map<ListStatusFilter, FilterRequest>();
+type WorkspacePatch = Partial<Pick<Session, 'workingDir' | 'projectDir' | 'workspaceKind'>>;
+const workspacePatchesByRequest = new WeakMap<FilterRequest, Map<string, WorkspacePatch>>();
 const hiddenSessionIds = new Set<string>();
+
+function recordWorkspacePatch(id: string, patch: WorkspacePatch): void {
+  const { workingDir, projectDir, workspaceKind } = patch;
+  if (workingDir === undefined && projectDir === undefined && workspaceKind === undefined) return;
+  for (const request of inflight.values()) {
+    let pending = workspacePatchesByRequest.get(request);
+    if (!pending) {
+      pending = new Map();
+      workspacePatchesByRequest.set(request, pending);
+    }
+    pending.set(id, {
+      ...pending.get(id),
+      ...(workingDir !== undefined ? { workingDir } : {}),
+      ...(projectDir !== undefined ? { projectDir } : {}),
+      ...(workspaceKind !== undefined ? { workspaceKind } : {}),
+    });
+  }
+}
+
+function applyPendingWorkspacePatches(rows: Session[], request: FilterRequest): Session[] {
+  const pending = workspacePatchesByRequest.get(request);
+  if (!pending) return rows;
+  return rows.map((row) => {
+    const patch = pending.get(row.id);
+    return patch ? mergeSession(row, patch) : row;
+  });
+}
 
 function withoutHiddenSessions(list: Session[]): Session[] {
   if (hiddenSessionIds.size === 0) return list;
@@ -539,8 +569,23 @@ async function fetchFilter(
   return result;
 }
 
+function logBackgroundRefreshFailure(
+  context: string,
+  error: unknown,
+  filter?: ListStatusFilter,
+  isCurrent?: () => boolean,
+): void {
+  if (isCurrent && !isCurrent()) return;
+  log.error(
+    'background session list refresh failed',
+    filter ? { filter, context } : { context },
+    error,
+  );
+}
+
 function runFilterBackfill(filter: ListStatusFilter, isCurrent?: () => boolean): void {
-  void sessionsStore.ensureByFilter(filter, { fresh: true, isCurrent }).catch(() => {
+  void sessionsStore.ensureByFilter(filter, { fresh: true, isCurrent }).catch((error: unknown) => {
+    logBackgroundRefreshFailure('backfill', error, filter, isCurrent);
   });
 }
 
@@ -737,7 +782,7 @@ export const sessionsStore = {
       inflight.set(filter, request);
       void fetchFilter(filter, opts)
         .then((fetched) => {
-          const data = withoutHiddenSessions(fetched);
+          const data = withoutHiddenSessions(applyPendingWorkspacePatches(fetched, request));
           if (inflight.get(filter) === request) {
             const current = !opts?.isCurrent || opts.isCurrent();
             let changed = false;
@@ -774,6 +819,19 @@ export const sessionsStore = {
     return cache.get(filter) ?? [];
   },
 
+  refreshInBackground(
+    filter: ListStatusFilter,
+    context: string,
+    isCurrent?: () => boolean,
+  ): void {
+    const owner = getDataOwnerGeneration();
+    const keepCurrent = () =>
+      isDataOwnerIdCurrent(owner) && (!isCurrent || isCurrent());
+    void this.forceRefresh(filter, keepCurrent).catch((error: unknown) => {
+      logBackgroundRefreshFailure(context, error, filter, keepCurrent);
+    });
+  },
+
   async forceRefreshAll(
     isCurrent?: () => boolean,
     options?: { exclude?: readonly ListStatusFilter[] },
@@ -799,7 +857,8 @@ export const sessionsStore = {
         markTrailingFilterRefresh(filter, isCurrent);
         continue;
       }
-      void this.forceRefresh(filter, isCurrent).catch(() => {
+      void this.forceRefresh(filter, isCurrent).catch((error: unknown) => {
+        logBackgroundRefreshFailure('change-notification', error, filter, isCurrent);
       });
     }
   },
@@ -995,10 +1054,17 @@ export const sessionsStore = {
       }
       if (removed) notify();
       patchSubs.forEach((fn) => fn(id, patch, row ? mergeSession(row, patch) : null));
-      if (removed) void this.forceRefreshAll().catch(() => undefined);
+      if (removed) {
+        const owner = getDataOwnerGeneration();
+        const keepCurrent = () => isDataOwnerIdCurrent(owner);
+        void this.forceRefreshAll(keepCurrent).catch((error: unknown) => {
+          logBackgroundRefreshFailure('hide-session', error, undefined, keepCurrent);
+        });
+      }
       return;
     }
     if (patch.hiddenAt === null) hiddenSessionIds.delete(id);
+    recordWorkspacePatch(id, patch);
     const pendingBeforePatch =
       patch.status !== undefined ? pendingStatusTransitions.get(id) : undefined;
     const sourceSession = patch.status !== undefined ? this.findById(id) : null;
@@ -1168,7 +1234,9 @@ function refreshAfterNotification(options?: { exclude?: readonly ListStatusFilte
 
 function supersedeAfterDirectoryChange(): void {
   const owner = getDataOwnerGeneration();
-  void sessionsStore.forceRefreshAll(() => isDataOwnerIdCurrent(owner)).catch(() => {
+  const isCurrent = () => isDataOwnerIdCurrent(owner);
+  void sessionsStore.forceRefreshAll(isCurrent).catch((error: unknown) => {
+    logBackgroundRefreshFailure('task-tags-changed', error, undefined, isCurrent);
   });
 }
 

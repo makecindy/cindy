@@ -52,7 +52,7 @@ const EXEMPTIONS: Exemption[] = [
     signatures: [{ match: 'font-bold', expected: 1 }],
   },
   {
-    file: 'src/main/windowsBadgeIcon.ts',
+    file: 'src/main/windowsBadgeRenderProcess.ts',
     rule: 'inline-size',
     reason: 'DESIGN.md §2 Windows taskbar attention badge: 16px 系统图标内的 8–12px 拟合数字',
     signatures: [

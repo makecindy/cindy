@@ -9,6 +9,7 @@ import { createLogger } from '../logger';
 import { isExistingDirectory } from '../worktree/existingDirectory';
 import { createGitUnavailableCheck } from '../worktree/gitAvailability';
 import { gitExec } from '../worktree/gitExec';
+import { createConsecutiveTimeoutBreaker, isGitTimeoutError } from '../worktree/gitProbeBreaker';
 import { gitPathOutput } from '../worktree/gitPathOutput';
 import { deleteSavepointRef, listSavepointRefs } from './savepointRefs';
 
@@ -18,6 +19,7 @@ const RECONCILE_MAX_WORKDIRS = 200;
 const RECONCILE_MAX_DISTINCT_SCAN = 1_000;
 const RECONCILE_GIT_OPTS = {
   timeoutMs: 5_000,
+  lowPriority: true,
   repairSafeDirectory: false,
   extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
 };
@@ -66,6 +68,7 @@ async function resolveSavepointRepoRoot(
     if (isInsideWorktree) return { kind: 'skip' };
     return { kind: 'repo', repoRoot };
   } catch (err) {
+    if (isGitTimeoutError(err)) throw err;
     if (await isGitUnavailable(err)) return { kind: 'git-missing' };
     return { kind: 'skip' };
   }
@@ -100,15 +103,22 @@ export async function reconcileSavepointRefsForDeletedSessions(
 
   const seenRepoRoots = new Set<string>();
   const isGitUnavailable = createGitUnavailableCheck(gitExec, RECONCILE_GIT_OPTS);
+  const probes = createConsecutiveTimeoutBreaker();
   let probedExistingDirs = 0;
   let checkedDirs = 0;
   for (const workingDir of workDirs) {
+    if (probes.tripped) {
+      log.info('[savepoint-cleanup] stopping background scan after repeated Git timeouts', { probedExistingDirs });
+      break;
+    }
     if (probedExistingDirs >= RECONCILE_MAX_WORKDIRS) break;
     if (++checkedDirs % 128 === 0) await setImmediate();
     try {
       if (!(await isDirectory(workingDir))) continue;
       probedExistingDirs += 1;
-      const resolved = await resolveSavepointRepoRoot(workingDir, isGitUnavailable);
+      const probe = await probes.run(() => resolveSavepointRepoRoot(workingDir, isGitUnavailable));
+      if (probe.skipped) break;
+      const resolved = probe.value;
       if (resolved.kind === 'git-missing') break;
       if (resolved.kind !== 'repo') continue;
       const { repoRoot } = resolved;

@@ -91,7 +91,15 @@ it('withholds a late directory change from both account databases after a switch
 
 it.each(['revoke', 'rename failure', 'backup copy', 'restore retry', 'persistent restore refusal', 'valid'])('preserves the original transcript across a refused replacement (%s)', async mode => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-replace-'));
+  const dirStat = fs.lstatSync(dir, { bigint: true });
   const target = path.join(dir, 'session.jsonl');
+  const targetsSession = (file: fs.PathLike) => {
+    const entry = String(file);
+    if (entry === target) return true;
+    if (path.basename(entry) !== 'session.jsonl') return false;
+    const parent = fs.statSync(path.dirname(entry), { bigint: true, throwIfNoEntry: false });
+    return dirStat.ino !== 0n && parent?.dev === dirStat.dev && parent.ino === dirStat.ino;
+  };
   const original = Buffer.from([0, 255, 13, 10]);
   fs.writeFileSync(target, original);
   const rename = fs.promises.rename.bind(fs.promises);
@@ -99,19 +107,19 @@ it.each(['revoke', 'rename failure', 'backup copy', 'restore retry', 'persistent
   let publishing = 0, restoreFailures = 0, valid = true;
   const link = mode === 'backup copy' ? vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(Error('unsupported'), { code: 'ENOTSUP' })) : undefined;
   const move = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dest) => {
-    if (String(src).endsWith('.previous') && dest === target &&
+    if (String(src).endsWith('.previous') && targetsSession(dest) &&
         (mode === 'persistent restore refusal' || (mode === 'restore retry' && fs.existsSync(target)))) {
       restoreFailures++;
       throw Object.assign(Error('replacement refused'), { code: 'EPERM' });
     }
-    if (dest === target && String(src).endsWith('.tmp')) {
+    if (targetsSession(dest) && String(src).endsWith('.tmp')) {
       if (++publishing === 1 || mode === 'rename failure') throw Object.assign(Error('exists'), { code: 'EEXIST' });
       if (mode !== 'valid') valid = false;
     }
     return rename(src, dest);
   });
   const rm = vi.spyOn(fs.promises, 'rm').mockImplementation(async (file, opts) => {
-    if (file === target && mode === 'revoke') valid = false;
+    if (targetsSession(file) && mode === 'revoke') valid = false;
     return remove(file, opts);
   });
   try {

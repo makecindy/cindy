@@ -1,7 +1,22 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react';
+import { AppState } from 'react-native';
 import type { RichContentRuntime } from './richContentRuntime';
 
 export const RichContentContext = createContext<RichContentRuntime | null>(null);
+
+export function useMessageRichContentLifecycle(runtime: RichContentRuntime | null, historyActive: boolean, companion: boolean) {
+  useEffect(() => () => runtime?.clear(), [runtime]);
+  useEffect(() => {
+    if (!historyActive) runtime?.clearPending();
+  }, [historyActive, runtime]);
+  useLayoutEffect(() => {
+    if (!runtime || !historyActive) return;
+    runtime.setPaused(!companion && AppState.currentState === 'background');
+    if (companion) return;
+    const subscription = AppState.addEventListener('change', state => runtime.setPaused(state === 'background'));
+    return () => subscription.remove();
+  }, [runtime, historyActive, companion]);
+}
 
 export interface DeferredRichContentSlot {
   pool: string;

@@ -27,6 +27,8 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
 
 const emptySnapshot = (): NewMakerDraftSnapshot => ({
+  worktreeEnabled: true,
+  worktreeMode: 'on-demand',
   lastByVendor: {},
   fastModeByModel: {},
   effortByModel: {},
@@ -137,7 +139,9 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
     fastModeByModel: isFastRecord(raw.fastModeByModel) ? raw.fastModeByModel : {},
     effortByModel: isStringRecord(raw.effortByModel) ? raw.effortByModel : {},
     providerModelMemory,
-    worktreeEnabled: raw.worktreeEnabled === true,
+    worktreeEnabled: raw.worktreeEnabled === undefined || raw.worktreeEnabled === true,
+    ...(raw.worktreeEnabled === undefined || (raw.worktreeEnabled === true && raw.worktreeMode === 'on-demand')
+      ? { worktreeMode: 'on-demand' as const } : {}),
   };
 }
 
@@ -189,8 +193,45 @@ export async function getHostNewTaskDraftSelection(agent: 'claude-code' | 'codex
   return getNewTaskDraftSelection(currentScope(), agent);
 }
 
-async function mutate(change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
+let updates = Promise.resolve();
+function serializeDraftUpdate(work: () => Promise<void>): Promise<void> {
+  const run = updates.then(work);
+  updates = run.catch(() => {});
+  return run;
+}
+
+export function syncHostProviderModelMemory(raw: unknown, assertWrite: () => void, assertReply: () => void,
+  publish: (defaults: ReturnType<typeof getRemoteNewMakerDefaultsByVendor>) => void): Promise<void> {
+  assertWrite();
   const scope = currentScope();
+  if (!isRecord(raw) || Object.values(raw).some(entry => !isRecord(entry) ||
+      !isStringRecord(entry.effortByModel) || !isFastRecord(entry.fastByModel) ||
+      (entry.thinkingByModel !== undefined && !isBooleanRecord(entry.thinkingByModel)))) {
+    throwIpcError('INVALID_PARAMS', 'Invalid provider model memory');
+  }
+  const memory = structuredClone(raw) as ProviderModelMemorySnapshot;
+  return serializeDraftUpdate(async () => {
+    assertWrite();
+    assertScope(scope);
+    await loadSnapshot();
+    assertWrite();
+    assertScope(scope);
+    if (loaded?.scope !== scope) throwIpcError('OWNER_CHANGED', 'Draft owner changed');
+    adopt(scope, { ...loaded.snapshot, providerModelMemory: memory });
+    assertReply();
+    publish(getRemoteNewMakerDefaultsByVendor());
+  });
+}
+
+function mutate(change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
+  const scope = currentScope();
+  return serializeDraftUpdate(async () => {
+    assertScope(scope);
+    await updateStoredDraft(scope, change);
+  });
+}
+
+async function updateStoredDraft(scope: string, change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
   const next = await store.update(current => {
     assertScope(scope);
     const base = loaded?.scope === scope ? loaded.snapshot : current;
@@ -408,6 +449,10 @@ export async function applyHostNewMakerWorktreePref(raw: unknown) {
     throwIpcError('INVALID_PARAMS', 'worktreeEnabled must be boolean');
   }
   const worktreeEnabled = pref.worktreeEnabled;
-  await mutate(next => { next.worktreeEnabled = worktreeEnabled; });
+  await mutate(next => {
+    next.worktreeEnabled = worktreeEnabled;
+    if (worktreeEnabled && pref.worktreeMode === 'on-demand') next.worktreeMode = 'on-demand';
+    else delete next.worktreeMode;
+  });
   return getHostNewMakerDefaultsByVendor();
 }

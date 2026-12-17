@@ -9,6 +9,7 @@ import type { LocalAgentInstanceInfo } from '../../shared/localAgent.js';
 const MAX_BODY = 16 * 1024 * 1024;
 const MAX_EVENTS = 8 * 1024 * 1024;
 const MAX_RUNS = 16;
+const MAX_BINDINGS = 4096;
 const PAIR_TTL = 120_000;
 const RUN_IDLE = 3 * 60_000;
 const MAX_CLIENTS = 128;
@@ -38,6 +39,7 @@ export interface LocalAgentOpen {
   effort?: string;
   instructions?: string;
   access: 'none' | 'full';
+  ephemeral?: boolean;
   resume?: string;
   tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>;
   visibleSession?: { title: string; clientId: string };
@@ -210,7 +212,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     });
     if (saved.bindings !== undefined) {
       const entries = Object.entries(record(saved.bindings));
-      if (entries.length > 4096) throw new Error('bindings');
+      if (entries.length > MAX_BINDINGS) throw new Error('bindings');
       bindings = Object.fromEntries(
         entries.map(([id, value]) => {
           const b = record(value);
@@ -424,6 +426,11 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       return {};
     }
     if (method === 'session/open') {
+      if (p.ephemeral !== undefined && typeof p.ephemeral !== 'boolean')
+        throw new LocalAgentError('INVALID_REQUEST', '临时会话标记必须是布尔值。');
+      const ephemeral = p.ephemeral === true;
+      if (ephemeral && Object.hasOwn(p, 'resume'))
+        throw new LocalAgentError('INVALID_REQUEST', '临时会话不能指定恢复凭据。');
       if (runs.size >= MAX_RUNS)
         throw new LocalAgentError('BUSY', 'Cindy 本机接入的会话已满，请先结束不再使用的会话。');
       const sessionId = text(p.sessionId, 128),
@@ -467,7 +474,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           parameters: record(t.parameters),
         };
       });
-      const resumeKey = text(p.resume, 128, true) || undefined;
+      const resumeKey = ephemeral ? undefined : text(p.resume, 128, true) || undefined;
       const previous = resumeKey ? bindings[resumeKey] : undefined;
       if (resumeKey && (!previous || previous.owner !== grant.id))
         throw new LocalAgentError(
@@ -475,11 +482,14 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           '原 Cindy 会话无法在此授权下恢复，未重新执行消息。',
         );
       const binding = previous?.model === model.id ? previous : undefined;
-      if (Object.keys(bindings).length >= 4096 && !binding)
-        throw new LocalAgentError(
-          'RESUME_LIMIT',
-          '本机接入的恢复记录已满，请在 Cindy 中撤销连接后重新连接。',
-        );
+      const checkBindingCapacity = () => {
+        if (!binding && Object.keys(bindings).length >= MAX_BINDINGS)
+          throw new LocalAgentError(
+            'RESUME_LIMIT',
+            '本机接入的恢复记录已满，请在 Cindy 中撤销连接后重新连接。',
+          );
+      };
+      if (!ephemeral) checkBindingCapacity();
       assertGrant(grant);
       if (runs.has(id)) throw new LocalAgentError('SESSION_EXISTS', '会话编号已被此连接使用。');
       if (runs.size >= MAX_RUNS) throw new LocalAgentError('BUSY', 'Cindy 本机接入的会话已满。');
@@ -507,7 +517,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
             effort,
             instructions: text(p.instructions, 1024 * 1024, true),
             access,
-            resume: binding?.native,
+            ...(ephemeral ? { ephemeral: true } : { resume: binding?.native }),
             tools,
             ...(grant.createVisibleSessions === true
               ? {
@@ -529,11 +539,12 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         run.runtime = await run.opening;
         if (run.closed || !grants.includes(grant) || grant.scope !== deps.scope())
           throw new LocalAgentError('UNAUTHORIZED', '连接已失效。');
-        if (!binding && Object.keys(bindings).length >= 4096)
-          throw new LocalAgentError(
-            'RESUME_LIMIT',
-            '本机接入的恢复记录已满，请在 Cindy 中撤销连接后重新连接。',
-          );
+        const opened = {
+          sessionId,
+          ...(run.runtime.visibleSessionId ? { cindySessionId: run.runtime.visibleSessionId } : {}),
+        };
+        if (ephemeral) return { ...opened, resumed: false };
+        checkBindingCapacity();
         run.resumeKey = binding && resumeKey ? resumeKey : token();
         const key = run.resumeKey,
           prior = bindings[key],
@@ -553,12 +564,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           throw error;
         }
         assertGrant(grant);
-        return {
-          id: run.resumeKey,
-          resumed: run.runtime.resumed,
-          sessionId,
-          ...(run.runtime.visibleSessionId ? { cindySessionId: run.runtime.visibleSessionId } : {}),
-        };
+        return { id: run.resumeKey, resumed: run.runtime.resumed, ...opened };
       } catch (error) {
         await closeRun(id, run);
         throw error;
@@ -784,6 +790,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
               ...(deps.instanceInfo ? { instanceMetadata: true } : {}),
               clientIdentity: true,
               isolatedSessions: true,
+              ephemeralSessions: true,
               individualRevocation: true,
               toolPolicy: true,
               nativeReadOnly: false,
@@ -985,7 +992,8 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       clearInterval(sweep);
       for (const pair of pairs.values()) pair.consent?.abort();
       pairs.clear();
-      const stopped = await Promise.allSettled([...runs.keys()].map((id) => closeRun(id)));
+      const stopping = [...runs.keys()].map((id) => closeRun(id));
+      const stopped = await Promise.allSettled([...stopping, ...lateCloses.keys()]);
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await persistence;

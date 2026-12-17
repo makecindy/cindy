@@ -1,6 +1,7 @@
 import { app, nativeTheme } from 'electron';
 import { APPEARANCE_LIMITS } from '../shared/appearanceSettings';
 import path from 'node:path';
+import { readAttachedFallbackJson } from './attachedClientDataCore.js';
 
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from './maker-host/override-settings-file.js';
@@ -125,7 +126,9 @@ const store = createOverrideSettingsFile<WindowThemeSnapshot>({
 });
 
 export function readWindowThemeSnapshot(): WindowThemeSnapshot {
-  return resolveSnapshotForSystem(store.read(), nativeTheme.shouldUseDarkColors);
+  const fallback = readAttachedFallbackJson(settingsFilePath(), 'window-theme-mode.json', 4 * 1024);
+  const snapshot = fallback !== undefined ? normalize(fallback) : store.read();
+  return resolveSnapshotForSystem(snapshot, nativeTheme.shouldUseDarkColors);
 }
 
 export function writeWindowThemeSnapshot(

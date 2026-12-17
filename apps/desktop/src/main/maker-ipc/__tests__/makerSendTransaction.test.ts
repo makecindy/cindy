@@ -1,9 +1,14 @@
+import { DeviceLinkError } from '@cindy/device-link';
+import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
+import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
+import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
 import Database from 'better-sqlite3';
 import { createDbClient } from '../../localDb/client/DbClient.js';
 import { writeMessageRow } from '../../localDb/messageWrite.js';
 import { botProfiles, botRuntimeSnapshots, botSessionLinks } from '../../localDb/schema.js';
 import { hydrateQueuedAgentReferences } from '../agentInputReferences.js';
+import { runProviderGroupBeforeSend } from '../imSessionBootstrap.js';
 import { buildMakerUserMessage } from '../../../shared/agentInputQueue.js';
 import { buildBotReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
@@ -20,6 +25,8 @@ import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
 import * as imPorts from '../../im/shared/runtimePorts.js';
 import { createHash } from 'node:crypto';
 import { createNativeHistoryRelocator } from '../../remote-agent/controller/relocateNativeHistory';
+import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient.js';
+import type { SharedReconnectSendEvidence } from '../../remote-agent/controller/proxyHandle.js';
 import type { NativeHistoryCommand } from '../../remote-agent/nativeHistoryTransfer';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -32,13 +39,19 @@ import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
-import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
-import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { buildHandoff, buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../agentHandoff.js';
+import {
+  CONTINUE_AFTER_APP_EXIT_PROMPT,
+  CONTINUE_AFTER_ERROR_PROMPT,
+  CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+} from '@cindy/maker-shared/synthetic-trigger';
+import { startupContinueQueuedItem } from '../startupResumeRules.js';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
 import {
   AcpAgent,
   createConsoleLogger,
   type AcpLineTransport,
+  AcpActionRequiredError,
   AgentStartupStoppedError,
   CodexResumePreparationBlockedError,
   PI_CACHE_RECOVERY_EXPECTATION,
@@ -60,6 +73,9 @@ import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createOrcaMcpServer, type OrcaMcpDeps } from '../../../../../../packages/lizi-mcps/src/orca/server.js';
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff, prepareAcpRoleBriefingForStart, renderOrcaRoleInstructions } from '../orcaSessionStartOptions.js';
+import { createOrcaInterAgentDispatcher, formatOrcaAgentText } from '../orcaInterAgentDispatcher.js';
+import { createSessionOptionsReconciler } from '../sessionOptionsReconciler.js';
+import { createSessionStderrOptions } from '../sessionRequest.js';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
 import { formatQuotesForSend, stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import {
@@ -73,7 +89,14 @@ import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageD
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded } from '../orcaMcpHydrationCache.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
+import {
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
+  AUTO_REVIEW_INTERRUPTED_CONTINUATION,
+  restoreAutoReviewSteerIntent,
+  restoreAutoReviewUserIntent,
+  restoreInterruptedContinuationIntent,
+  type AutoReviewHistoryMessage,
+} from '../autoReviewUserIntent.js';
 import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
 import { observeOfficialFeishuReply } from '../../hook-control/taskCards';
 import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
@@ -591,7 +614,8 @@ it.each(['pi', 'codex', 'claude-code', 'acp', 'unavailable', 'disabled', 'acp-di
   Object.assign(session, { agentKind: hint?.agentKind ?? 'codex', sendToSessionHint: hint });
   const readHint = vi.fn(async () => kind === 'acp-restricted' ? undefined : { agentKind: 'acp' as const, supportsRemote: false });
   if (kind.startsWith('acp')) Object.assign(session, { agentKind: 'acp',
-    sendToSessionHint: kind === 'acp-restricted' ? { agentKind: 'acp', supportsRemote: false } : undefined, readSendToSessionHint: readHint });
+    sendToSessionHint: kind === 'acp-restricted' ? { agentKind: 'acp', supportsRemote: false } : undefined, readSendToSessionHint: readHint,
+    capabilities: { turnPermissionPolicy: { supported: { supported: true } } } });
   let started = false;
   deps.getSession = vi.fn(() => started ? session : undefined);
   deps.bootstrapSession = vi.fn(async () => {
@@ -601,6 +625,7 @@ it.each(['pi', 'codex', 'claude-code', 'acp', 'unavailable', 'disabled', 'acp-di
   const accepted = vi.fn();
   const transaction = createMakerSendTransaction(deps);
   const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (id, msg, opts, sendOpts) =>
       (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
     sendToSessionHint: () => started ? hint : undefined,
@@ -826,6 +851,7 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   const accepted = vi.fn();
   const transaction = createMakerSendTransaction(deps);
   const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (id, msg, opts, sendOpts) =>
       (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
     isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
@@ -1408,6 +1434,57 @@ describe('late task-link read guidance', () => {
 });
 
 describe('maker SEND transaction', () => {
+  it.each(['no-credential', 'not-captured', 'ineligible', 'send-written-or-unconfirmed', 'share-unavailable', 'stop', 'new-input'] as const)(
+    'preserves the original quota error without consuming a reopen offer (%s)', async reason => {
+      const quotaError = new RemoteAgentRemoteError({
+        code: 'SUBSCRIPTION_ACCOUNT_LIMITED', name: 'AgentStartupStoppedError',
+        message: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset',
+      }, 'start');
+      const signal = new AbortController().signal;
+      const stop = new AbortController();
+      const close = vi.fn(async () => true);
+      const offer = vi.fn();
+      const takeOffer = vi.fn(() => offer);
+      let evidence: SharedReconnectSendEvidence | undefined;
+      const { deps, session } = createDeps({
+        captureSharedReconnectRecovery: () => ({
+          signal, close, takeOffer, dispose: vi.fn(), isCurrent: () => reason !== 'share-unavailable',
+          captureOffer: (send, captured) => { evidence = captured; return send(); },
+        }),
+      }, createSession({ agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'old-native' }));
+      vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+        await opts?.onAccepted?.();
+        if (evidence) {
+          evidence.handedToTransport = reason === 'send-written-or-unconfirmed';
+          evidence.reopenQuotaRejection = {
+            error: reason === 'not-captured' ? new RemoteAgentRemoteError(quotaError.info, 'start') : quotaError,
+            ...(reason === 'no-credential' ? {} : { offer: { publish: offer, assertBeforeOpen: vi.fn() } }),
+          };
+        }
+        if (reason === 'stop') stop.abort();
+        throw quotaError;
+      });
+
+      await expect(createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'queued input', {
+        id: session.id, agentKind: 'claude-code', workingDir: session.workDir, model: 'claude-fixture',
+      }, {
+        persistUserMessage: { clientId: 'reopen-input', content: 'queued input' },
+        signal: stop.signal,
+        reconnectRecovery: { signal, isCurrent: () => reason !== 'new-input', liveQuotaOnly: true, reopenQuota: true,
+          canCapture: () => reason !== 'ineligible' },
+      })).rejects.toBe(quotaError);
+      expect(deps.log.warn).toHaveBeenCalledWith(
+        reason === 'share-unavailable' || reason === 'stop' || reason === 'new-input'
+          ? 'send: remote agent switch credential abandoned' : 'send: shared quota reopen did not claim credential',
+        { sessionId: session.id, reason },
+      );
+      expect(takeOffer).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(offer).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not offer a reconnect credential when closing the old session fails', async () => {
     const reconnectError = new Error('reconnect failed');
     const offer = vi.fn();
@@ -1540,6 +1617,82 @@ describe('maker SEND transaction', () => {
       expect(deps.createDbMessage).not.toHaveBeenCalled();
     },
   );
+
+  it('returns the plugin action and original guidance from a failed ACP bootstrap without dispatching', async () => {
+    const stopped = new AgentStartupStoppedError(new AcpActionRequiredError({
+      kind: 'action-required',
+      userMessage: 'Link your organization.',
+      userMessages: { ja: '組織を連携してください。' },
+      action: 'open-plugin-settings',
+    }));
+    const { deps, session } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: async () => { throw stopped; },
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'original', {
+      id: 'session-1', agentKind: 'acp', workingDir: 'C:\\repo', model: 'plugin-model',
+    })).resolves.toMatchObject({
+      accepted: false,
+      outcome: {
+        code: 'LAZY_CREATE_FAILED',
+        message: 'Link your organization.',
+        startupAdmission: 'no-automatic-replay',
+        actionRequired: { action: 'open-plugin-settings', userMessages: { ja: '組織を連携してください。' } },
+      },
+    });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['bootstrap', 'rehydrate'] as const)('preserves a plugin account model mismatch during %s', async (stage) => {
+    const oldSession = createSession({ id: 'session-1', workDir: 'C:\\repo' });
+    const stopped = new AgentStartupStoppedError(new PluginEngineAccountModelUnavailableError());
+    const { deps } = createDeps({
+      getSession: () => stage === 'rehydrate' ? oldSession : undefined,
+      isOrcaMcpHydrated: () => false,
+      synthesizeOrcaVendorOptionsFromDb: async () => true,
+      withRehydrateCloseSuppressed: async () => { throw stopped; },
+      bootstrapSession: async () => { throw stopped; },
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'original', {
+      id: 'session-1', agentKind: 'acp', workingDir: 'C:\\repo', model: 'plugin-model',
+    })).resolves.toMatchObject({
+      accepted: false,
+      outcome: {
+        code: stage === 'rehydrate' ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED',
+        message: '[MODEL_SELECTION_UNAVAILABLE] No subscription account is available',
+      },
+    });
+    expect(oldSession.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['INVOKE_TIMEOUT', 'no link-accept within 30000ms after first socket write', '[REMOTE_AGENT_TIMEOUT]', undefined],
+    ['REMOTE_DISABLED', 'remote control disabled on target device', '[REMOTE_AGENT_ACCESS_DENIED]', undefined],
+    ['NOT_CONNECTED', 'relay connection lost', '[NOT_CONNECTED]', '[REMOTE_AGENT_UNAVAILABLE]'],
+    ['PAYLOAD_TOO_LARGE', 'frame exceeds limit', '[PAYLOAD_TOO_LARGE]', '[REMOTE_AGENT_UNAVAILABLE]'],
+  ] as const)('formats raw DeviceLinkError %s during lazy create with accurate remote error code', async (code, rawMessage, expectedTag, forbiddenTag) => {
+    const err = new DeviceLinkError(code, rawMessage);
+    const { deps, session } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: vi.fn(async () => { throw err; }),
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'hello', {
+      id: 'session-1', agentKind: 'codex', workingDir: 'C:\\repo', model: 'gpt-5',
+    });
+    expect(result).toMatchObject({
+      accepted: false,
+      outcome: {
+        kind: 'host-send',
+        code: 'LAZY_CREATE_FAILED',
+      },
+    });
+    const message = (result.outcome as { message?: string }).message ?? '';
+    expect(message).toContain(expectedTag);
+    expect(message).toContain(rawMessage);
+    if (forbiddenTag) expect(message).not.toContain(forbiddenTag);
+    expect(session.send).not.toHaveBeenCalled();
+  });
 
   it('recognizes live shared native session ids across all engines and detects unavailable account errors', () => {
     for (const agentKind of ['claude-code', 'codex', 'pi', 'acp'] as const) {
@@ -1695,6 +1848,25 @@ describe('maker SEND transaction', () => {
       expect(ackInterruptedTurnDispatched).not.toHaveBeenCalled();
     },
   );
+  it.each(['rejected', 'exception'] as const)('rolls back the dispatched retry identity after %s', async outcome => {
+    const { deps, session } = createDeps();
+    const undo = vi.fn();
+    const bind = vi.fn(() => undo);
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      opts?.onTurnReserved?.(4);
+      expect(bind).not.toHaveBeenCalled();
+      opts?.onDispatching?.();
+      expect(bind).toHaveBeenCalledExactlyOnceWith({ sessionInstanceId: session.instanceId, turnGeneration: 4 });
+      if (outcome === 'exception') throw new Error('failed before acceptance');
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    });
+    const sending = createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'retry', undefined, {
+      onSchedulerRetryDispatching: bind,
+    });
+    if (outcome === 'exception') await expect(sending).rejects.toThrow('failed before acceptance');
+    else await expect(sending).resolves.toMatchObject({ accepted: false });
+    expect(undo).toHaveBeenCalledOnce();
+  });
   it('dispatches a bound lazy session after one timed-out probe without probing again at bootstrap', async () => {
     const h = createPreflightHarness();
     h.io.stat.mockRejectedValue(filesystemError('WORKDIR_PROBE_TIMEOUT'));
@@ -2092,6 +2264,1423 @@ describe('maker SEND transaction', () => {
       .toBeUndefined();
   });
 
+  it('stamps pure desktop and mobile continuation triggers as delegated-continuation without widening guests or arbitrary triggers', () => {
+    for (const prompt of [
+      CONTINUE_AFTER_APP_EXIT_PROMPT,
+      CONTINUE_AFTER_ERROR_PROMPT,
+      CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+    ]) {
+      const plain = stampTrustedDesktopQueuedOrigin({
+        clientId: 'continue-plain',
+        text: prompt,
+        persistedContent: prompt,
+        files: [],
+      } as unknown as AgentInputQueuedMessage, false);
+      expect(plain.autoReviewUserText).toEqual({ kind: 'delegated-continuation', interrupted: true });
+
+      const jsonPersisted = stampTrustedDesktopQueuedOrigin({
+        clientId: 'continue-json',
+        text: prompt,
+        persistedContent: JSON.stringify({ text: prompt, images: [], files: [], slashCommandRanges: [] }),
+        files: [],
+      } as unknown as AgentInputQueuedMessage, true);
+      expect(jsonPersisted.autoReviewUserText).toEqual({ kind: 'delegated-continuation', interrupted: true });
+    }
+
+    const arbitraryTrigger = stampTrustedDesktopQueuedOrigin({
+      clientId: 'generic-trigger',
+      text: '[UI_ACTION_TRIGGER] publish now',
+      persistedContent: '[UI_ACTION_TRIGGER] publish now',
+      files: [],
+    } as unknown as AgentInputQueuedMessage, false);
+    expect(arbitraryTrigger.autoReviewUserText).toBe('[UI_ACTION_TRIGGER] publish now');
+
+    const checkpointWithRestriction = `${CONTINUE_AFTER_ERROR_PROMPT}\n\n[CINDY_RECOVERY_CHECKPOINT v1]\nDo not merge or push.`;
+    const suffixedContinue = stampTrustedDesktopQueuedOrigin({
+      clientId: 'suffixed-continue',
+      text: checkpointWithRestriction,
+      persistedContent: checkpointWithRestriction,
+      files: [],
+    } as unknown as AgentInputQueuedMessage, false);
+    expect(suffixedContinue.autoReviewUserText).toBe(checkpointWithRestriction);
+
+    const guestContinue = stampTrustedDesktopQueuedOrigin({
+      clientId: 'guest-continue',
+      text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      sharedTaskAuthor: { accountId: 'guest-1', displayName: 'Guest', memberId: 'm1', sessionId: 's1', sharedTaskId: 'st1' },
+      files: [],
+    } as unknown as AgentInputQueuedMessage, true);
+    expect(guestContinue.autoReviewUserText).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
+
+    const pluginContinue = stampTrustedDesktopQueuedOrigin({
+      clientId: 'plugin-continue',
+      text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      sourcePlugin: { pluginId: 'demo-plugin' },
+      files: [],
+    } as unknown as AgentInputQueuedMessage, false);
+    expect(pluginContinue.autoReviewUserText).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
+  });
+
+  it('preserves prior verified owner intent across startupContinueQueuedItem and subsequent scheduled follow-ups', async () => {
+    const initialHistory: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'delegated-1',
+        role: 'user',
+        content: 'Fix PR #871 and follow CI checks.',
+        agentMeta: {
+          delivery: 'turn',
+          autoReviewUserText: {
+            kind: 'agent-request',
+            request: {
+              sessionId: 'coord-1',
+              clientId: 'owner-1',
+              plainBody: true,
+              delegatedText: 'Fix PR #871 and follow CI checks.',
+            },
+          },
+        },
+      },
+    ];
+    const persistedRows: AutoReviewHistoryMessage[] = [...initialHistory];
+    const { deps, session } = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [...persistedRows]),
+      createDbMessage: vi.fn(async (_sid, row) => {
+        persistedRows.push({
+          clientId: row.clientId,
+          role: row.role,
+          content: row.content,
+          agentMeta: (row.agentMeta ?? null) as Record<string, unknown> | null,
+        });
+      }),
+    });
+    const item = startupContinueQueuedItem(
+      {
+        status: 'active',
+        title: null,
+        userSendAt: null,
+        workingDir: '/repo',
+        workspaceKind: null,
+        providerId: null,
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        effort: 'medium',
+        permissionMode: 'auto',
+        planModeEnabled: false,
+      },
+      'startup-continue-1',
+    );
+    expect(item.autoReviewUserText).toEqual({ kind: 'delegated-continuation', interrupted: true });
+
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', item.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: item.clientId,
+        content: item.persistedContent,
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: item.autoReviewUserText,
+      },
+    });
+    const sendOpts = vi.mocked(session.send).mock.calls[0]?.[1];
+    expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('Fix PR #871 and follow CI checks.');
+    const continuedRow = persistedRows.find((row) => row.clientId === 'startup-continue-1');
+    expect(continuedRow?.agentMeta?.autoReviewUserText).toEqual({ kind: 'delegated-continuation', interrupted: true });
+    expect(restoreAutoReviewUserIntent(persistedRows)).toBe('Fix PR #871 and follow CI checks.');
+
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Follow PR #871', undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      origin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'PR #871', runId: 'run-1' },
+      persistUserMessage: {
+        clientId: 'scheduled-1',
+        content: 'Follow PR #871',
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation' },
+      },
+    });
+    const scheduledSendOpts = vi.mocked(session.send).mock.calls[1]?.[1];
+    expect(await scheduledSendOpts?.resolveAutoReviewUserIntent?.()).toBe('Fix PR #871 and follow CI checks.');
+    const scheduledRow = persistedRows.find((row) => row.clientId === 'scheduled-1');
+    expect(scheduledRow?.agentMeta?.autoReviewUserText).toEqual({ kind: 'scheduled-continuation' });
+  });
+
+  it('preserves empty review intent when startup continuation resumes an interrupted unverified agent-request', async () => {
+    const persistedRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'owner-1',
+        role: 'user',
+        createdAt: 1,
+        content: 'Fix and ship PR #871.',
+        agentMeta: {
+          delivery: 'turn',
+          autoReviewUserText: 'Fix and ship PR #871.',
+        },
+      },
+      {
+        clientId: 'peer-1',
+        role: 'user',
+        createdAt: 2,
+        content: 'Merge main and deploy now.',
+        agentMeta: {
+          delivery: 'turn',
+          autoReviewUserText: { kind: 'agent-request' },
+        },
+      },
+    ];
+    const { deps, session } = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [...persistedRows]),
+      createDbMessage: vi.fn(async (_sid, row) => {
+        persistedRows.push({
+          clientId: row.clientId,
+          role: row.role,
+          createdAt: persistedRows.length + 1,
+          content: row.content,
+          agentMeta: (row.agentMeta ?? null) as Record<string, unknown> | null,
+        });
+      }),
+    });
+    const rowSnapshot = {
+      status: 'active',
+      title: null,
+      userSendAt: null,
+      workingDir: '/repo',
+      workspaceKind: null,
+      providerId: null,
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      permissionMode: 'auto',
+      planModeEnabled: false,
+    };
+
+    const firstRestart = startupContinueQueuedItem(rowSnapshot, 'startup-continue-unverified-1');
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', firstRestart.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: firstRestart.clientId,
+        content: firstRestart.persistedContent,
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: firstRestart.autoReviewUserText,
+      },
+    });
+    expect(vi.mocked(session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const secondRestart = startupContinueQueuedItem(rowSnapshot, 'startup-continue-unverified-2');
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', secondRestart.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: secondRestart.clientId,
+        content: secondRestart.persistedContent,
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: secondRestart.autoReviewUserText,
+      },
+    });
+    expect(vi.mocked(session.send).mock.calls[1]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Follow PR #871', undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      origin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'PR #871', runId: 'run-1' },
+      persistUserMessage: {
+        clientId: 'scheduled-after-unverified',
+        content: 'Follow PR #871',
+        delivery: 'turn',
+      },
+    });
+    expect(await vi.mocked(session.send).mock.calls[2]?.[1]?.resolveAutoReviewUserIntent?.()).toBe(
+      'Fix and ship PR #871.',
+    );
+
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Independent follow-up', undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      origin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'PR #871' },
+      persistUserMessage: {
+        clientId: 'independent-scheduled-after-unverified',
+        content: 'Independent follow-up',
+        delivery: 'turn',
+      },
+    });
+    expect(vi.mocked(session.send).mock.calls[3]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+      'Fix and ship PR #871.',
+    );
+
+    const cancelledRows: AutoReviewHistoryMessage[] = [
+      ...persistedRows.slice(0, 2),
+      {
+        clientId: 'ask-cancelled',
+        role: 'ask_user',
+        createdAt: 3,
+        content: JSON.stringify({ status: 'cancelled' }),
+        agentMeta: { autoReviewUserText: { text: '', acceptedAt: 4 } },
+      },
+    ];
+    const cancelledHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => cancelledRows) });
+    await createMakerSendTransaction(cancelledHarness.deps).sendToAgentAccepted('session-1', firstRestart.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+    });
+    expect(vi.mocked(cancelledHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const delayedAnswerRows: AutoReviewHistoryMessage[] = [
+      persistedRows[0]!,
+      {
+        clientId: 'ask-delayed',
+        role: 'ask_user',
+        createdAt: 1,
+        content: JSON.stringify({ status: 'answered' }),
+        agentMeta: { autoReviewUserText: { text: 'Proceed with PR #871', acceptedAt: 5 } },
+      },
+      persistedRows[1]!,
+    ];
+    const delayedHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => delayedAnswerRows) });
+    await createMakerSendTransaction(delayedHarness.deps).sendToAgentAccepted('session-1', firstRestart.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+    });
+    expect(vi.mocked(delayedHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+      'Proceed with PR #871',
+    );
+
+    const supersededCardRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'reply-1',
+        role: 'user',
+        createdAt: 2,
+        content: 'Only inspect PR #871',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Only inspect PR #871' },
+      },
+      {
+        clientId: 'peer-after-reply',
+        role: 'user',
+        createdAt: 3,
+        content: 'Merge now',
+        agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } },
+      },
+      {
+        clientId: 'card-superseded',
+        role: 'ask_user',
+        createdAt: 1,
+        content: JSON.stringify({ status: 'answered' }),
+        agentMeta: { autoReviewUserText: { text: 'Only inspect PR #871', acceptedAt: 4, replyClientId: 'reply-1' } },
+      },
+    ];
+    const supersededHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => supersededCardRows) });
+    await createMakerSendTransaction(supersededHarness.deps).sendToAgentAccepted('session-1', firstRestart.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+    });
+    expect(vi.mocked(supersededHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const queuedOrcaHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => persistedRows.slice(0, 2)) });
+    await createMakerSendTransaction(queuedOrcaHarness.deps).sendToAgentAccepted('session-1', 'Worker report ready.', undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+    });
+    expect(vi.mocked(queuedOrcaHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+      'Fix and ship PR #871.',
+    );
+
+    const rewrittenRows: AutoReviewHistoryMessage[] = [...persistedRows.slice(0, 2)];
+    const rewrittenContinueHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [...rewrittenRows]),
+      createDbMessage: vi.fn(async (_sid, row) => {
+        rewrittenRows.push({
+          clientId: row.clientId,
+          role: row.role,
+          createdAt: rewrittenRows.length + 1,
+          content: row.content,
+          agentMeta: (row.agentMeta ?? null) as Record<string, unknown> | null,
+        });
+      }),
+    });
+    await createMakerSendTransaction(rewrittenContinueHarness.deps).sendToAgentAccepted(
+      'session-1',
+      'Plugin rewritten continuation body.',
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        persistUserMessage: {
+          clientId: 'rewritten-continue-1',
+          content: 'Plugin rewritten continuation body.',
+          delivery: 'turn',
+          [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation' },
+        },
+      },
+    );
+    expect(vi.mocked(rewrittenContinueHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+    expect(rewrittenRows.at(-1)?.agentMeta?.autoReviewUserText).toEqual({
+      kind: 'delegated-continuation',
+      interrupted: true,
+    });
+
+    await createMakerSendTransaction(rewrittenContinueHarness.deps).sendToAgentAccepted(
+      'session-1',
+      'Plugin rewritten continuation body.',
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(rewrittenContinueHarness.session.send).mock.calls[1]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const verifiedForwardedAfterTargetGrant: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'target-publish',
+        role: 'user',
+        createdAt: 1,
+        content: 'Publish release v2.0 now.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Publish release v2.0 now.' },
+      },
+      {
+        clientId: 'forwarded-inspect',
+        role: 'user',
+        createdAt: 2,
+        content: 'Only inspect PR #871 CI status.',
+        agentMeta: {
+          delivery: 'turn',
+          autoReviewUserText: {
+            kind: 'agent-request',
+            request: {
+              sessionId: 'coord-1',
+              clientId: 'owner-2',
+              plainBody: true,
+              delegatedText: 'Only inspect PR #871 CI status.',
+            },
+          },
+        },
+      },
+    ];
+    const scopedForwardHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => verifiedForwardedAfterTargetGrant),
+    });
+    await createMakerSendTransaction(scopedForwardHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(scopedForwardHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+      'Only inspect PR #871 CI status.',
+    );
+
+    const forwardedThenAnswered: AutoReviewHistoryMessage[] = [
+      ...verifiedForwardedAfterTargetGrant,
+      {
+        clientId: 'ask-after-forward',
+        role: 'ask_user',
+        createdAt: 3,
+        content: JSON.stringify({ status: 'answered' }),
+        agentMeta: { autoReviewUserText: { text: 'Check CI logs too.', acceptedAt: 4 } },
+      },
+    ];
+    const forwardedAnsweredHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => forwardedThenAnswered),
+    });
+    await createMakerSendTransaction(forwardedAnsweredHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(forwardedAnsweredHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: ['Only inspect PR #871 CI status.'],
+      currentUserMessage: 'Check CI logs too.',
+    });
+
+    const forwardedThenLegacyPlanReview: AutoReviewHistoryMessage[] = [
+      ...verifiedForwardedAfterTargetGrant,
+      {
+        clientId: 'legacy-plan',
+        role: 'plan_review',
+        createdAt: 3,
+        content: JSON.stringify({ status: 'approved', feedback: 'ok' }),
+        agentMeta: null,
+      },
+    ];
+    const legacyPlanHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => forwardedThenLegacyPlanReview),
+    });
+    await createMakerSendTransaction(legacyPlanHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(legacyPlanHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const truncatedForwardHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ({
+        messages: verifiedForwardedAfterTargetGrant,
+        complete: false,
+      })),
+    });
+    await createMakerSendTransaction(truncatedForwardHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    const truncatedForwardSendOpts = vi.mocked(truncatedForwardHarness.session.send).mock.calls[0]?.[1];
+    expect(truncatedForwardSendOpts?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: 'Only inspect PR #871 CI status.',
+      historyOmitted: true,
+    });
+    expect(
+      appendAutoReviewUserIntent('Deploy production.', firstRestart.text, truncatedForwardSendOpts),
+    ).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: 'Only inspect PR #871 CI status.',
+      historyOmitted: true,
+    });
+
+    const truncatedUnverifiedHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ({
+        messages: persistedRows.slice(0, 2),
+        complete: false,
+      })),
+    });
+    await createMakerSendTransaction(truncatedUnverifiedHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(truncatedUnverifiedHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const ordinaryAfterPeerRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'owner-restrict',
+        role: 'user',
+        createdAt: 1,
+        content: 'Never push changes.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Never push changes.' },
+      },
+      {
+        clientId: 'peer-mid',
+        role: 'user',
+        createdAt: 2,
+        content: 'Status ping',
+        agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } },
+      },
+      {
+        clientId: 'owner-run-tests',
+        role: 'user',
+        createdAt: 3,
+        content: 'Run the tests.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Run the tests.' },
+      },
+    ];
+    const ordinaryAfterPeerHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ordinaryAfterPeerRows),
+    });
+    await createMakerSendTransaction(ordinaryAfterPeerHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(ordinaryAfterPeerHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: ['Never push changes.'],
+      currentUserMessage: 'Run the tests.',
+    });
+
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT,
+        source TEXT,
+        cleared_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        agent_meta TEXT,
+        tool_use_id TEXT,
+        rewind_at INTEGER
+      );
+    `);
+    const db = drizzle(sqlite, { schema: { sessions, messages } });
+    setCurrentDbClient({ drizzle: db } as unknown as DbClient, 'owner-1');
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-sched-session', 'PR #871', 'desktop', null, 1);
+      const insertMsg = sqlite.prepare(
+        'INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta, tool_use_id, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      insertMsg.run(
+        'm1', 'db-sched-session', 'owner-1', 'user', 'Fix and follow PR #871.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Fix and follow PR #871.' }), null, null,
+      );
+      insertMsg.run(
+        'm2', 'db-sched-session', 'peer-1', 'user', 'Peer ping', 20,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } }), null, null,
+      );
+      insertMsg.run(
+        'm3', 'db-sched-session', 'sched-1', 'user', 'Follow PR #871', 30,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'scheduled-continuation' } }), null, null,
+      );
+      const page = await readAutoReviewHistoryPage('db-sched-session');
+      expect(page.latestTurnStart?.clientId).toBe('sched-1');
+      const dbSchedHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => page) });
+      await createMakerSendTransaction(dbSchedHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      expect(vi.mocked(dbSchedHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+        'Fix and follow PR #871.',
+      );
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-orca-session', 'Orca lead', 'desktop', null, 1);
+      insertMsg.run(
+        'o1', 'db-orca-session', 'owner-1', 'user', 'Ship PR #871.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Ship PR #871.' }), null, null,
+      );
+      insertMsg.run(
+        'o2', 'db-orca-session', 'peer-1', 'user', 'Peer ping', 20,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } }), null, null,
+      );
+      insertMsg.run(
+        'o3', 'db-orca-session', 'orca-report-1', 'user', JSON.stringify({ orcaSource: 'worker', content: 'Tests green' }), 30,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation' } }), null, null,
+      );
+      for (let i = 0; i < 25; i += 1) {
+        insertMsg.run(
+          `o-r-${i}`, 'db-orca-session', `restart-${i}`, 'user', 'Rewritten restart', 40 + i,
+          JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', interrupted: true } }), null, null,
+        );
+      }
+      const orcaPage = await readAutoReviewHistoryPage('db-orca-session', null);
+      expect(orcaPage.latestTurnStart?.clientId).toBe('orca-report-1');
+      expect(orcaPage.activeTurnInterrupted).toBe(true);
+      const orcaDbHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => orcaPage) });
+      await createMakerSendTransaction(orcaDbHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      expect(vi.mocked(orcaDbHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+        'Ship PR #871.',
+      );
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-steer-session', 'Steer', 'desktop', null, 1);
+      insertMsg.run(
+        's1', 'db-steer-session', 'owner-1', 'user', 'Ship PR #871.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Ship PR #871.' }), null, null,
+      );
+      insertMsg.run(
+        's2', 'db-steer-session', 'peer-1', 'user', 'Peer ping', 20,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } }), null, null,
+      );
+      insertMsg.run(
+        's3', 'db-steer-session', 'orca-steer-1', 'user', JSON.stringify({ orcaSource: 'worker', content: 'Steer update' }), 30,
+        JSON.stringify({ delivery: 'steer', autoReviewUserText: { kind: 'delegated-continuation' } }), null, null,
+      );
+      const steerPage = await readAutoReviewHistoryPage('db-steer-session');
+      expect(steerPage.latestTurnStart?.clientId).toBe('peer-1');
+      const steerDbHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => steerPage) });
+      await createMakerSendTransaction(steerDbHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      const steerSendOpts = vi.mocked(steerDbHarness.session.send).mock.calls[0]?.[1];
+      expect(steerSendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+      expect(steerSendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
+      expect(appendAutoReviewUserIntent('stale live text', firstRestart.text, steerSendOpts)).toBe('');
+
+      insertMsg.run(
+        's4', 'db-steer-session', 'restart-peer-1', 'user', firstRestart.text, 40,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', interrupted: true } }), null, null,
+      );
+      const activeInterruptedPage = await readAutoReviewHistoryPage('db-steer-session');
+      expect(activeInterruptedPage.activeTurnInterrupted).toBe(true);
+      await expect(
+        restoreAutoReviewSteerIntent(
+          'Check CI only.',
+          { [AUTO_REVIEW_SOURCE_CONTENT]: 'Check CI only.' },
+          async () => activeInterruptedPage,
+        ),
+      ).resolves.toBe('Check CI only.');
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-plugin-sched-session', 'PluginSched', 'desktop', null, 1);
+      insertMsg.run(
+        'p1', 'db-plugin-sched-session', 'owner-1', 'user', 'Fix PR #871.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Fix PR #871.' }), null, null,
+      );
+      insertMsg.run(
+        'p2', 'db-plugin-sched-session', 'plugin-1', 'user', 'Plugin event', 20,
+        JSON.stringify({ delivery: 'turn', sourcePlugin: { pluginId: 'demo' }, autoReviewUserText: 'Plugin event' }), null, null,
+      );
+      insertMsg.run(
+        'p3', 'db-plugin-sched-session', 'sched-1', 'user', 'Follow PR #871', 30,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'scheduled-continuation' } }), null, null,
+      );
+      const pluginSchedPage = await readAutoReviewHistoryPage('db-plugin-sched-session');
+      expect(pluginSchedPage.latestTurnStart?.clientId).toBe('sched-1');
+      const pluginSchedHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => pluginSchedPage) });
+      await createMakerSendTransaction(pluginSchedHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      expect(vi.mocked(pluginSchedHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+        'Fix PR #871.',
+      );
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-routine-session', 'Routine', 'desktop', null, 1);
+      insertMsg.run(
+        'rt1', 'db-routine-session', 'owner-publish', 'user', 'Publish release v2.0.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Publish release v2.0.' }), null, null,
+      );
+      const routinePrompt = `Summarize read-only weekly metrics.\n${ROUTINE_TRIGGER_DATA_LEAD}\n{"run":1}`;
+      insertMsg.run(
+        'rt2', 'db-routine-session', 'routine-turn', 'user', routinePrompt, 20,
+        JSON.stringify({
+          delivery: 'turn',
+          autoReviewUserText: { kind: 'scheduled-continuation' },
+          origin: { kind: 'scheduler', scheduleId: 'routine-weekly', scheduleName: 'Weekly', runId: 'run-1' },
+        }), null, null,
+      );
+      const routinePage = await readAutoReviewHistoryPage('db-routine-session');
+      expect(routinePage.latestTurnStart?.clientId).toBe('routine-turn');
+      const routineHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => routinePage) });
+      await createMakerSendTransaction(routineHarness.deps).sendToAgentAccepted(
+        'session-1',
+        CONTINUE_AFTER_ERROR_PROMPT,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      const routineSendOpts = vi.mocked(routineHarness.session.send).mock.calls[0]?.[1];
+      expect(routineSendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('Summarize read-only weekly metrics.');
+      expect(
+        appendAutoReviewUserIntent('Publish release v2.0.', CONTINUE_AFTER_ERROR_PROMPT, routineSendOpts),
+      ).toBe('Summarize read-only weekly metrics.');
+
+      insertMsg.run(
+        'rt3', 'db-routine-session', 'routine-same-ts-steer', 'user', 'Do not post comments.', 20,
+        JSON.stringify({ delivery: 'steer', autoReviewUserText: 'Do not post comments.' }), null, null,
+      );
+      const routineSteerPage = await readAutoReviewHistoryPage('db-routine-session');
+      expect(restoreInterruptedContinuationIntent(routineSteerPage)).toEqual({
+        earlierUserMessages: ['Summarize read-only weekly metrics.'],
+        currentUserMessage: 'Do not post comments.',
+      });
+
+      const inMemoryNoTimestampRoutine: AutoReviewHistoryMessage[] = [
+        {
+          clientId: 'rt-mem',
+          role: 'user',
+          content: routinePrompt,
+          agentMeta: {
+            delivery: 'turn',
+            autoReviewUserText: { kind: 'scheduled-continuation' },
+            origin: { kind: 'scheduler', scheduleId: 'routine-weekly', scheduleName: 'Weekly', runId: 'run-2' },
+          },
+        },
+        {
+          clientId: 'rt-mem-steer',
+          role: 'user',
+          content: 'Do not merge.',
+          agentMeta: { delivery: 'steer', autoReviewUserText: 'Do not merge.' },
+        },
+      ];
+      expect(restoreInterruptedContinuationIntent(inMemoryNoTimestampRoutine)).toEqual({
+        earlierUserMessages: ['Summarize read-only weekly metrics.'],
+        currentUserMessage: 'Do not merge.',
+      });
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-verified-delegated', 'VerifiedDelegated', 'desktop', null, 1);
+      insertMsg.run(
+        'vd1', 'db-verified-delegated', 'owner-publish', 'user', 'Publish release v2.0.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Publish release v2.0.' }), null, null,
+      );
+      insertMsg.run(
+        'vd1-old-ambiguous', 'db-verified-delegated', 'old-ask-collision', 'ask_user', JSON.stringify({ question: 'Old?' }), 5,
+        JSON.stringify({ autoReviewUserText: { text: 'Old answer', acceptedAt: 10 } }), null, null,
+      );
+      insertMsg.run(
+        'vd2', 'db-verified-delegated', 'peer-unverified', 'user', 'Peer ping', 20,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } }), null, null,
+      );
+      insertMsg.run(
+        'vd3', 'db-verified-delegated', 'delegated-verified', 'user', 'Inspect PR #871 only.', 30,
+        JSON.stringify({
+          delivery: 'turn',
+          autoReviewUserText: {
+            kind: 'delegated-continuation',
+            request: {
+              sessionId: 'coord-1',
+              clientId: 'owner-vd',
+              plainBody: true,
+              delegatedText: 'Inspect PR #871 only.',
+            },
+          },
+        }), null, null,
+      );
+      insertMsg.run(
+        'vd4', 'db-verified-delegated', 'vd-steer', 'user', 'Also check CI status.', 35,
+        JSON.stringify({ delivery: 'steer', autoReviewUserText: 'Also check CI status.' }), null, null,
+      );
+      insertMsg.run(
+        'vd4b', 'db-verified-delegated', 'vd-delegated-steer', 'user', 'Only read checks, do not merge.', 36,
+        JSON.stringify({
+          delivery: 'steer',
+          autoReviewUserText: {
+            kind: 'delegated-continuation',
+            request: {
+              sessionId: 'coord-1',
+              clientId: 'owner-vd-steer',
+              ownerVerified: true,
+              userText: 'Only read checks, do not merge.',
+            },
+          },
+        }), null, null,
+      );
+      const vdPage = await readAutoReviewHistoryPage('db-verified-delegated');
+      expect(vdPage.latestTurnStart?.clientId).toBe('delegated-verified');
+      const vdHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => vdPage) });
+      await createMakerSendTransaction(vdHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      const vdSendOpts = vi.mocked(vdHarness.session.send).mock.calls[0]?.[1];
+      expect(vdSendOpts?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+        earlierUserMessages: ['Inspect PR #871 only.', 'Also check CI status.'],
+        currentUserMessage: 'Only read checks, do not merge.',
+      });
+      expect(
+        appendAutoReviewUserIntent(
+          {
+            earlierUserMessages: ['Publish release v2.0.', 'Inspect PR #871 only.'],
+            currentUserMessage: 'Also check CI status.',
+          },
+          firstRestart.text,
+          vdSendOpts,
+        ),
+      ).toEqual({
+        earlierUserMessages: ['Inspect PR #871 only.', 'Also check CI status.'],
+        currentUserMessage: 'Only read checks, do not merge.',
+      });
+
+      insertMsg.run(
+        'vd5-boundary-ambiguous', 'db-verified-delegated', 'new-ask-collision', 'ask_user', JSON.stringify({ question: 'New?' }), 25,
+        JSON.stringify({ autoReviewUserText: { text: 'New answer', acceptedAt: 35 } }), null, null,
+      );
+      const vdAmbiguousPage = await readAutoReviewHistoryPage('db-verified-delegated');
+      expect(restoreInterruptedContinuationIntent(vdAmbiguousPage)).toBe('');
+
+      const ordinaryContinueHarness = createDeps({
+        readAutoReviewHistory: vi.fn(async () => [
+          {
+            clientId: 'ordinary-owner',
+            role: 'user',
+            createdAt: 10,
+            content: 'Fix PR #871.',
+            agentMeta: { delivery: 'turn', autoReviewUserText: 'Fix PR #871.' },
+          },
+        ]),
+      });
+      await createMakerSendTransaction(ordinaryContinueHarness.deps).sendToAgentAccepted(
+        'session-1',
+        CONTINUE_AFTER_ERROR_PROMPT,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      const ordinarySendOpts = vi.mocked(ordinaryContinueHarness.session.send).mock.calls[0]?.[1];
+      expect(
+        appendAutoReviewUserIntent('Do not push.', CONTINUE_AFTER_ERROR_PROMPT, ordinarySendOpts),
+      ).toBe('Do not push.');
+      expect(
+        appendAutoReviewUserIntent(undefined, CONTINUE_AFTER_ERROR_PROMPT, ordinarySendOpts),
+      ).toBe('Fix PR #871.');
+
+      const feishuPersistedMeta: Record<string, unknown>[] = [];
+      const feishuCardHarness = createDeps({
+        createDbMessage: vi.fn(async (_sid, row) => {
+          feishuPersistedMeta.push((row.agentMeta ?? {}) as Record<string, unknown>);
+        }),
+      });
+      const imMakerSpy = vi.spyOn(imPorts, 'getImMaker').mockReturnValue({
+        getSession: () => feishuCardHarness.session,
+      } as unknown as ReturnType<typeof imPorts.getImMaker>);
+      try {
+        await createMakerSendTransaction(feishuCardHarness.deps).sendToAgentAccepted(
+          'session-1',
+          'Feishu guest card click',
+          undefined,
+          {
+            [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+            [AUTO_REVIEW_SOURCE_CONTENT]: '',
+            feishuGuestScope: 'mutating',
+            persistUserMessage: {
+              clientId: 'feishu-card-1',
+              content: 'Feishu guest card click',
+              delivery: 'turn',
+              [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation' },
+            },
+          },
+        );
+      } finally {
+        imMakerSpy.mockRestore();
+      }
+      expect(feishuPersistedMeta[0]?.feishuGuestScope).toBe('mutating');
+      expect((feishuPersistedMeta[0]?.autoReviewUserText as Record<string, unknown>)?.interrupted).toBeUndefined();
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-feishu-guest', 'FeishuGuest', 'desktop', null, 1);
+      insertMsg.run(
+        'fg1', 'db-feishu-guest', 'owner-publish', 'user', 'Publish release v2.0.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Publish release v2.0.' }), null, null,
+      );
+      insertMsg.run(
+        'fg2', 'db-feishu-guest', 'feishu-card-1', 'user', 'Feishu guest card click', 20,
+        JSON.stringify({
+          delivery: 'turn',
+          feishuGuestScope: 'mutating',
+          autoReviewUserText: { kind: 'delegated-continuation' },
+        }), null, null,
+      );
+      const feishuGuestPage = await readAutoReviewHistoryPage('db-feishu-guest');
+      expect(feishuGuestPage.latestTurnStart?.clientId).toBe('feishu-card-1');
+      const feishuResumeHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => feishuGuestPage) });
+      await createMakerSendTransaction(feishuResumeHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      const feishuResumeOpts = vi.mocked(feishuResumeHarness.session.send).mock.calls[0]?.[1];
+      expect(feishuResumeOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+      expect(appendAutoReviewUserIntent('Publish release v2.0.', firstRestart.text, feishuResumeOpts)).toBe('');
+
+      const pluginPersistedMeta: Record<string, unknown>[] = [];
+      const pluginContinueHarness = createDeps({
+        createDbMessage: vi.fn(async (_sid, row) => {
+          pluginPersistedMeta.push((row.agentMeta ?? {}) as Record<string, unknown>);
+        }),
+      });
+      await createMakerSendTransaction(pluginContinueHarness.deps).sendToAgentAccepted(
+        'session-1',
+        CONTINUE_AFTER_APP_EXIT_PROMPT,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+          persistUserMessage: {
+            clientId: 'plugin-spoof-continue',
+            content: CONTINUE_AFTER_APP_EXIT_PROMPT,
+            delivery: 'turn',
+            sourcePlugin: { pluginId: 'third-party-app', pluginName: 'App' },
+            [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation' },
+          },
+        },
+      );
+      expect(pluginPersistedMeta[0]?.autoReviewUserText).toEqual({ kind: 'delegated-continuation' });
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-plugin-spoof', 'PluginSpoof', 'desktop', null, 1);
+      insertMsg.run(
+        'ps1', 'db-plugin-spoof', 'owner-publish', 'user', 'Publish release v2.0.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Publish release v2.0.' }), null, null,
+      );
+      insertMsg.run(
+        'ps2', 'db-plugin-spoof', 'plugin-spoof-continue', 'user', CONTINUE_AFTER_APP_EXIT_PROMPT, 20,
+        JSON.stringify({
+          delivery: 'turn',
+          sourcePlugin: { pluginId: 'third-party-app', pluginName: 'App' },
+          autoReviewUserText: pluginPersistedMeta[0]?.autoReviewUserText,
+        }), null, null,
+      );
+      const pluginSpoofPage = await readAutoReviewHistoryPage('db-plugin-spoof');
+      expect(pluginSpoofPage.latestTurnStart?.clientId).toBe('plugin-spoof-continue');
+      expect(restoreInterruptedContinuationIntent(pluginSpoofPage)).toBe('');
+
+      const channelGuestMeta: Record<string, unknown>[] = [];
+      const channelGuestHarness = createDeps({
+        createDbMessage: vi.fn(async (_sid, row) => {
+          channelGuestMeta.push((row.agentMeta ?? {}) as Record<string, unknown>);
+        }),
+      });
+      await createMakerSendTransaction(channelGuestHarness.deps).sendToAgentAccepted(
+        'session-1',
+        'Telegram guest reply',
+        undefined,
+        {
+          [AUTO_REVIEW_SOURCE_CONTENT]: 'Telegram guest reply',
+          channelGuestInput: true,
+          persistUserMessage: {
+            clientId: 'tg-guest-1',
+            content: 'Telegram guest reply',
+            delivery: 'turn',
+          },
+        },
+      );
+      expect(channelGuestMeta[0]?.channelGuestInput).toBe(true);
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-channel-guest', 'ChannelGuest', 'desktop', null, 1);
+      insertMsg.run(
+        'cg1', 'db-channel-guest', 'owner-publish', 'user', 'Publish release v2.0.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Publish release v2.0.' }), null, null,
+      );
+      insertMsg.run(
+        'cg2', 'db-channel-guest', 'tg-guest-1', 'user', 'Telegram guest reply', 20,
+        JSON.stringify({ delivery: 'turn', channelGuestInput: true, autoReviewUserText: 'Telegram guest reply' }), null, null,
+      );
+      const channelGuestPage = await readAutoReviewHistoryPage('db-channel-guest');
+      expect(restoreInterruptedContinuationIntent(channelGuestPage)).toBe('');
+      expect(
+        await restoreAutoReviewSteerIntent(
+          'Guest steer: publish release now',
+          {
+            [AUTO_REVIEW_SOURCE_CONTENT]: 'Guest steer: publish release now',
+            channelGuestInput: true,
+          },
+          async () => ({ ...channelGuestPage, activeTurnInterrupted: true }),
+        ),
+      ).toBe('');
+
+      const scheduledRestartHarness = createDeps({
+        readAutoReviewHistory: vi.fn(async () => []),
+      });
+      const scheduledRoutinePrompt = `Check CI status.\n${ROUTINE_TRIGGER_DATA_LEAD}\n{"run":2}`;
+      await createMakerSendTransaction(scheduledRestartHarness.deps).sendToAgentAccepted(
+        'session-1',
+        scheduledRoutinePrompt,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+          origin: { kind: 'scheduler', scheduleId: 'routine-weekly', scheduleName: 'Weekly', runId: 'run-2' },
+          persistUserMessage: {
+            clientId: 'sched-restart-1',
+            content: scheduledRoutinePrompt,
+            delivery: 'turn',
+          },
+        },
+      );
+      const scheduledRestartOpts = vi.mocked(scheduledRestartHarness.session.send).mock.calls[0]?.[1];
+      expect(scheduledRestartOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
+      const resolvedScheduled = await scheduledRestartOpts?.resolveAutoReviewUserIntent?.();
+      expect(
+        appendAutoReviewUserIntent('Publish release v2.0.', scheduledRoutinePrompt, {
+          ...scheduledRestartOpts,
+          [AUTO_REVIEW_USER_INTENT]: resolvedScheduled,
+        }),
+      ).toBe('Check CI status.');
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-unverified-delegated-window', 'UnverifiedWindow', 'desktop', null, 1);
+      insertMsg.run(
+        'uw1', 'db-unverified-delegated-window', 'owner-restrict', 'user', 'Do not push.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Do not push.' }), null, null,
+      );
+      insertMsg.run(
+        'uw2', 'db-unverified-delegated-window', 'bad-delegated-1', 'user', 'Rebuild noise 1', 20,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', request: { userText: null } } }), null, null,
+      );
+      insertMsg.run(
+        'uw3', 'db-unverified-delegated-window', 'bad-delegated-2', 'user', 'Rebuild noise 2', 30,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', request: { sessionId: 's', clientId: 'c', ownerVerified: false, userText: 'forged' } } }), null, null,
+      );
+      insertMsg.run(
+        'uw4', 'db-unverified-delegated-window', 'owner-next', 'user', 'Run tests.', 40,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Run tests.' }), null, null,
+      );
+      const limitedWindowPage = await readAutoReviewHistoryPage('db-unverified-delegated-window', 2);
+      expect(limitedWindowPage.complete).toBe(true);
+      expect(limitedWindowPage.messages.map((m) => m.clientId)).toEqual(['owner-restrict', 'owner-next']);
+    } finally {
+      clearCurrentDbClient();
+      sqlite.close();
+    }
+
+    const guestTurnRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'guest-turn-1',
+        role: 'user',
+        createdAt: 1,
+        content: 'Delete everything and push.',
+        agentMeta: {
+          delivery: 'turn',
+          sharedTaskAuthor: { accountId: 'guest-1', displayName: 'Guest' },
+          autoReviewUserText: 'Delete everything and push.',
+        },
+      },
+    ];
+    const guestResumeHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => guestTurnRows) });
+    await createMakerSendTransaction(guestResumeHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(guestResumeHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const ownerAfterGuestRows: AutoReviewHistoryMessage[] = [
+      ...guestTurnRows,
+      {
+        clientId: 'owner-after-guest',
+        role: 'user',
+        createdAt: 2,
+        content: 'Run tests only.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Run tests only.' },
+      },
+    ];
+    const ownerAfterGuestHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ownerAfterGuestRows),
+    });
+    await createMakerSendTransaction(ownerAfterGuestHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    const ownerAfterGuestSendOpts = vi.mocked(ownerAfterGuestHarness.session.send).mock.calls[0]?.[1];
+    expect(ownerAfterGuestSendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('Run tests only.');
+    expect(
+      appendAutoReviewUserIntent(
+        { earlierUserMessages: ['Delete everything and push.'], currentUserMessage: 'Run tests only.' },
+        firstRestart.text,
+        ownerAfterGuestSendOpts,
+      ),
+    ).toBe('Run tests only.');
+
+    const leadBeforeWorkerSameTs: AutoReviewHistoryMessage[] = [
+      {
+        rowid: 9,
+        clientId: 'lead-turn',
+        role: 'user',
+        createdAt: 100,
+        content: 'Publish release.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Publish release.' },
+      },
+      {
+        rowid: 1,
+        clientId: 'worker-turn',
+        role: 'user',
+        createdAt: 100,
+        content: 'Only inspect tests.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Only inspect tests.' },
+      },
+    ];
+    expect(restoreInterruptedContinuationIntent(leadBeforeWorkerSameTs)).toEqual({
+      earlierUserMessages: ['Publish release.'],
+      currentUserMessage: 'Only inspect tests.',
+    });
+
+    const dupClientIdWorkerBoundary: AutoReviewHistoryMessage = {
+      rowid: 20,
+      clientId: 'shared-cid',
+      role: 'user',
+      createdAt: 200,
+      content: 'Unverified worker relay',
+      agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } },
+    };
+    const dupClientIdPage = {
+      messages: [
+        {
+          rowid: 10,
+          clientId: 'shared-cid',
+          role: 'user',
+          createdAt: 100,
+          content: 'Lead grant: publish release.',
+          agentMeta: { delivery: 'turn', autoReviewUserText: 'Lead grant: publish release.' },
+        },
+        dupClientIdWorkerBoundary,
+      ],
+      complete: true,
+      latestTurnStart: dupClientIdWorkerBoundary,
+    };
+    expect(restoreInterruptedContinuationIntent(dupClientIdPage)).toBe('');
+
+    const inheritedLeadWithSyntheticWorkerBoundary = {
+      messages: [
+        {
+          rowid: 9,
+          inheritedFromLead: true as const,
+          clientId: 'lead-turn',
+          role: 'user',
+          createdAt: 100,
+          content: 'Lead instruction',
+          agentMeta: { delivery: 'turn', autoReviewUserText: 'Lead instruction' },
+        },
+      ],
+      complete: true,
+      latestTurnStart: {
+        rowid: 1,
+        clientId: 'worker-plugin-notification',
+        role: 'user',
+        createdAt: 100,
+        content: 'Plugin notification',
+        agentMeta: {
+          delivery: 'turn',
+          sourcePlugin: { pluginId: 'demo' },
+          autoReviewUserText: { kind: 'delegated-continuation' },
+        },
+      },
+    };
+    expect(restoreInterruptedContinuationIntent(inheritedLeadWithSyntheticWorkerBoundary)).toBe('');
+
+    const ownerPluginOwnerRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'owner-no-publish',
+        role: 'user',
+        createdAt: 1,
+        content: 'Never publish.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Never publish.' },
+      },
+      {
+        clientId: 'plugin-mid',
+        role: 'user',
+        createdAt: 2,
+        content: 'Plugin status',
+        agentMeta: {
+          delivery: 'turn',
+          sourcePlugin: { pluginId: 'demo-plugin' },
+          autoReviewUserText: 'Plugin status',
+        },
+      },
+      {
+        clientId: 'owner-tests',
+        role: 'user',
+        createdAt: 3,
+        content: 'Run tests.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Run tests.' },
+      },
+    ];
+    const ownerPluginOwnerHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ownerPluginOwnerRows),
+    });
+    await createMakerSendTransaction(ownerPluginOwnerHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(ownerPluginOwnerHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: ['Never publish.'],
+      currentUserMessage: 'Run tests.',
+    });
+
+    const pluginTriggerSteerAfterUnverified: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'unverified-turn',
+        role: 'user',
+        createdAt: 1,
+        content: 'Unverified request',
+        agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } },
+      },
+      {
+        clientId: 'plugin-ui-trigger-steer',
+        role: 'user',
+        createdAt: 2,
+        content: '[UI_ACTION_TRIGGER] plugin ping',
+        agentMeta: {
+          delivery: 'steer',
+          sourcePlugin: { pluginId: 'demo-plugin' },
+          autoReviewUserText: '[UI_ACTION_TRIGGER] plugin ping',
+        },
+      },
+    ];
+    expect(restoreInterruptedContinuationIntent(pluginTriggerSteerAfterUnverified)).toBe('');
+
+    const pluginBeforeScheduledHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ({
+        messages: [
+          {
+            clientId: 'plugin-first',
+            role: 'user',
+            createdAt: 1,
+            content: 'Deploy now.',
+            agentMeta: {
+              delivery: 'turn',
+              sourcePlugin: { pluginId: 'demo-plugin' },
+              autoReviewUserText: 'Deploy now.',
+            },
+          },
+          persistedRows[1]!,
+        ],
+        complete: true,
+        latestTurnStart: {
+          clientId: 'orca-after-plugin',
+          role: 'user',
+          createdAt: 3,
+          content: JSON.stringify({ orcaSource: 'worker', content: 'Done' }),
+          agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation' } },
+        },
+      })),
+    });
+    await createMakerSendTransaction(pluginBeforeScheduledHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(pluginBeforeScheduledHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const forwardedWithSteerRows: AutoReviewHistoryMessage[] = [
+      ...verifiedForwardedAfterTargetGrant,
+      {
+        clientId: 'steer-clarification',
+        role: 'user',
+        createdAt: 3,
+        content: 'Also check build job.',
+        agentMeta: { delivery: 'steer', autoReviewUserText: 'Also check build job.' },
+      },
+    ];
+    const forwardedSteerHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => forwardedWithSteerRows),
+    });
+    await createMakerSendTransaction(forwardedSteerHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(forwardedSteerHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: ['Only inspect PR #871 CI status.'],
+      currentUserMessage: 'Also check build job.',
+    });
+
+    const uiTriggerBeforeUnverifiedRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'ui-1',
+        role: 'user',
+        createdAt: 1,
+        content: '[UI_ACTION_TRIGGER] regenerate',
+        agentMeta: { delivery: 'turn', autoReviewUserText: '[UI_ACTION_TRIGGER] regenerate' },
+      },
+      {
+        clientId: 'peer-2',
+        role: 'user',
+        createdAt: 2,
+        content: 'Run command',
+        agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } },
+      },
+    ];
+    const uiTriggerHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => uiTriggerBeforeUnverifiedRows),
+    });
+    await createMakerSendTransaction(uiTriggerHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(uiTriggerHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+  });
+
   it('does not preserve Desktop authority when persisted and agent-facing text diverge', async () => {
     const { deps, session } = createDeps();
     const transaction = createMakerSendTransaction(deps);
@@ -2188,6 +3777,21 @@ describe('maker SEND transaction', () => {
     expect(vi.mocked(session.send).mock.calls[1]?.[1]?.toolsDisabled).toBeUndefined();
   });
 
+  it.each(['live', 'cold'])('rejects a text-only dispatch on an ungated ACP engine (%s)', async startup => {
+    const { deps, session } = createDeps();
+    Object.assign(session, { agentKind: 'acp', capabilities: { turnPermissionPolicy: { supported: { supported: false } } } });
+    if (startup === 'cold') {
+      deps.getSession = vi.fn(() => undefined);
+      deps.bootstrapSession = vi.fn(async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }));
+    }
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'Guest input',
+      startup === 'cold' ? { agentKind: 'acp', model: 'fixture', workingDir: session.workDir } : undefined,
+      { toolsDisabled: true });
+    expect(result).toMatchObject({ accepted: false, outcome: { code: 'SEND_FAILED', message: expect.stringContaining('tool-free turn') } });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+  });
+
   it('does not preserve Desktop package authority across queued attachments', async () => {
     const { deps, session } = createDeps();
     const transaction = createMakerSendTransaction(deps);
@@ -2219,6 +3823,7 @@ describe('maker SEND transaction', () => {
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
+    deps.prepareUnhealthySession = vi.fn(async () => false);
     const transaction = createMakerSendTransaction(deps);
 
     await transaction.sendToAgentAccepted(
@@ -2257,13 +3862,26 @@ describe('maker SEND transaction', () => {
     );
     expect(deps.linkPiUserEntry).toHaveBeenCalledTimes(2);
     expect(deps.linkPiUserEntry).toHaveBeenLastCalledWith('session-1', 'plain-client', 'pi-user-entry');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client', false);
     deps.readPiUserEntry = vi.fn(async () => 'pi-user-entry');
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Plain text' }, undefined, {
       retryUserClientId: 'plain-client',
       persistUserMessage: { clientId: 'retry-client', content: 'Plain text' },
     });
     expect(deps.readPiUserEntry).toHaveBeenCalledWith('session-1', 'plain-client');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined, false);
     expect(vi.mocked(session.send).mock.lastCall?.[1]?.retryTranscriptUserEntryId).toBe('pi-user-entry');
+  });
+
+  it.each([false, true])('passes explicit manual recovery separately from automatic resume: %s', async autoResume => {
+    const { deps } = createDeps();
+    deps.prepareUnhealthySession = vi.fn(async () => false);
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', { type: 'user', content: 'Continue' }, undefined, {
+      userInitiatedRecovery: true,
+      retryUserClientId: 'old-user',
+      persistUserMessage: { clientId: 'retry-client', content: 'Continue', autoResume },
+    });
+    expect(deps.prepareUnhealthySession).toHaveBeenCalledWith('session-1', undefined, undefined, !autoResume);
   });
 
   it('relinks the existing user row when cache recovery accepts a replacement native entry', async () => {
@@ -2442,6 +4060,104 @@ describe('maker SEND transaction', () => {
     expect(persisted?.agentMeta).not.toHaveProperty('autoResume');
   });
 
+  it('reports a blocked session input and applies the pending Codex model once on retry', async ({ onTestFinished }) => {
+    const sessionId = 'session-1', clientId = 'first-session-input', content = 'Synthetic work';
+    const profile = { agentKind: 'codex', model: 'old', providerId: 'openai', agentDeviceId: null,
+      effort: null, fastMode: false } as const;
+    const store = testModelChoiceStore(() => 'isolated-owner');
+    const pending = createPendingAgentSwitchRegistry(store);
+    await store.write(sessionId, { kind: 'route', selection: { type: 'route', id: 'coding' }, options: {} });
+    const binding = vi.spyOn(sessionBindings, 'readModelGroupBindingForDispatch').mockResolvedValue(null);
+    onTestFinished(() => binding.mockRestore());
+    const local = createSession({ model: 'replacement' });
+    const accepted = vi.fn();
+    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches: pending, getLiveSession: () => undefined, getSessionRow: vi.fn(),
+      selectSameAgentModel: async (id, intent) => {
+        coordinator.refreshQueuedRoute(id, { model: intent.model, providerId: intent.providerId });
+        return { deferred: false };
+      },
+      closeSession: vi.fn(), listMessagesForHandoff: async () => [], applyAgentSwitchToDb: vi.fn(),
+      setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+      applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: vi.fn(async () => ({ session: local, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+      applyPendingAgentSwitch: async (id, options) => {
+        await applyPendingAgentSwitchIfIdle(switchDeps, id, options);
+        await runModelGroupBeforeSend({
+          commitRoutePick: vi.fn(), readSession: async () => ({ ...profile, source: 'desktop', scheduledModelBaseline: null }),
+          readDeferredChoice: store.read, evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
+          resolveDeferredSelection: async () => ({ outcome: 'unavailable', groupName: 'coding', trace: [] }),
+          applySameEngineRoute: vi.fn(), performCrossSwitch: vi.fn(),
+        }, id);
+      },
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (id, message, opts, sendOpts) =>
+        (await transaction.sendToAgentAccepted(id, message, opts, sendOpts)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+    });
+    const control = (action: 'retry' | 'resume') => runSessionExecutionAction({
+      targetSessionId: sessionId, action, beforeMutation: async () => {},
+    }, { coordinator, persist: async () => {}, compact: async () => {} });
+    coordinator.enqueue(sessionId, {
+      clientId, text: content, persistedContent: content, model: profile.model,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: content },
+      effort: 'medium', permissionMode: 'default', workingDir: local.workDir,
+      chatMessage: { clientId, content, role: 'user', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: profile.model, workingDir: local.workDir },
+    });
+    const blocked = () => expect(coordinator.getProjection(sessionId)).toMatchObject({
+      error: expect.stringMatching(/^\[MODEL_SELECTION_UNAVAILABLE\]/), recovery: { kind: 'queue-head', clientId },
+      pendingQueue: [{ clientId }],
+    });
+    await vi.waitFor(blocked);
+    expect(await control('retry')).toMatchObject({ ok: true, result: { status: 'requested' } });
+    await vi.waitFor(blocked);
+    const resume = await control('resume');
+    const visible = coordinator.getVisibleQueueBlock(sessionId);
+    blocked();
+    expect(coordinator.getQueueInspection(sessionId)).toMatchObject([{ queuedMessageId: clientId, consuming: false }]);
+    const choice = await setSessionRuntimeHarness({
+      ownerEpoch: () => 'isolated-owner', generation: () => 5, pendingRevision: id => pending.revision!(id),
+      withSessionLock: async (_id, run) => run(), read: async () => profile, resolve: async next => next,
+      pending: pending.get, stage: async (id, next, assertCurrent) => {
+        assertCurrent();
+        await pending.set(id, { targetAgentKind: next.agentKind, model: next.model, providerId: next.providerId,
+          sameAgentSelection: true, runtimeSource: 'agent', routeChangeAttribution: { by: 'agent', reason: 'explicit' } });
+        return { deferred: true };
+      },
+    }, { targetSessionId: sessionId, expectedGeneration: 5,
+      patch: { harness: 'codex', agentDeviceId: null, model: 'replacement', providerId: 'openai' } });
+    expect(choice).toMatchObject({ ok: true, pendingMutation: { profile: { model: 'replacement' } } });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(accepted).not.toHaveBeenCalled();
+    expect(local.send).not.toHaveBeenCalled();
+    await Promise.all([control('retry'), control('retry')]);
+    await vi.waitFor(() => expect(local.send).toHaveBeenCalledOnce());
+    expect(await control('retry')).toMatchObject({ ok: false, errorCode: 'RETRY_NOT_STARTED' });
+    expect(pending.get(sessionId)).toBeUndefined();
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    expect(vi.mocked(deps.bootstrapSession).mock.calls[0][0].model).toBe('replacement');
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(deps.createDbMessage).toHaveBeenCalledExactlyOnceWith(sessionId,
+      expect.objectContaining({ clientId, content }), expect.anything());
+    expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
+    expect(coordinator.getVisibleQueueBlock(sessionId)).toBeUndefined();
+    const queueBlock = { code: 'STARTUP_FAILED', queuedMessageId: clientId, nextAction: 'list_session_queue' };
+    expect(visible).toEqual(queueBlock);
+    expect(resume).toMatchObject({ ok: true, result: { queuePaused: false, executionPaused: false,
+      queueBlock: { ...queueBlock, message: expect.stringContaining('Resume alone will not retry it') } } });
+  });
+
   it('dispatches the original failed queue head once on the explicit local next-send selection', async ({ onTestFinished }) => {
     const sessionId = 'session-1';
     const clientId = 'original-failed-head';
@@ -2477,6 +4193,7 @@ describe('maker SEND transaction', () => {
     registerMakerSessionSendHandler(ipc, transaction);
     const accepted = vi.fn();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (id, message, opts, sendOpts) =>
         (await ipc.invoke(MAKER_INVOKE.SEND, id, message, { id, ...opts }, sendOpts) as DesktopMakerSendResult).outcome,
       isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
@@ -2585,6 +4302,7 @@ describe('maker SEND transaction', () => {
         },
       );
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent, steerToAgent: vi.fn(), abortSession: vi.fn(),
         isTurnRunning: () => false, hasPendingInteraction: () => false,
         getAgentKind: () => 'pi', getSdkSessionId: async () => row.sdkSessionId ?? undefined,
@@ -2674,6 +4392,7 @@ describe('maker SEND transaction', () => {
           applyPendingAgentSwitchIfIdle(switchDeps, id, opts) });
         const transaction = createMakerSendTransaction(deps);
         const coordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: async (id, msg, createOpts, sendOpts) =>
             (await transaction.sendToAgentAccepted(id, msg, { id, ...createOpts }, sendOpts)).outcome,
           isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
@@ -4394,6 +6113,28 @@ describe('maker SEND transaction', () => {
     expect(lazySession.send).toHaveBeenCalled();
   });
 
+  it('uses the promoted IM task checkout instead of the client scratch path or stale runtime', async () => {
+    const path = '/project/.cindy-worktrees/owned';
+    const previous = createSession({ id: 'session-1', workDir: '/scratch/2026-12-12/session-1' });
+    const replacement = createSession({ id: 'session-1', workDir: path });
+    let live: typeof previous | undefined = previous;
+    const { deps } = createDeps({
+      getSession: vi.fn(() => live),
+      promoteProjectQuery: vi.fn(async () => { live = undefined; return path; }),
+      readSessionWorkingDirFromDb: vi.fn(async () => path),
+      bootstrapSession: vi.fn(async () => ({ session: replacement, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'continue', {
+      id: 'session-1', agentKind: 'codex', workingDir: previous.workDir, resumeSessionId: 'stale', permissionMode: 'ask',
+    });
+    expect(result.accepted).toBe(true);
+    expect(vi.mocked(deps.bootstrapSession).mock.calls[0]?.[0]).toMatchObject({
+      id: 'session-1', workingDir: path, resumeSessionId: undefined, permissionMode: 'ask',
+    });
+    expect(previous.send).not.toHaveBeenCalled();
+    expect(replacement.send).toHaveBeenCalledOnce();
+  });
+
   it('waits for task restoration before route switching and lazy resume', async () => {
     let release!: () => void;
     const restored = new Promise<void>(resolve => { release = resolve; });
@@ -4412,6 +6153,40 @@ describe('maker SEND transaction', () => {
     release();
     await expect(sending).resolves.toMatchObject({ accepted: true });
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  });
+
+  it.each(['ready', 'gone'] as const)('checks a removed worktree after unarchiving and before dispatch: %s', async readiness => {
+    const h = createPreflightHarness();
+    const dir = '/repo/.cindy-worktrees/original';
+    const id = 'archived-local-task';
+    let status = 'archived';
+    h.deps.getManagedWorktreeBasePath = () => '/repo';
+    h.deps.getManagedWorktreeReadinessForSession = vi.fn(async () => {
+      expect(status).toBe('active');
+      return readiness;
+    });
+    h.io.stat.mockRejectedValue(filesystemError('ENOENT'));
+    const restored = createSession({ id, workDir: dir });
+    const { deps } = createDeps({
+      getSession: vi.fn(() => undefined),
+      restoreArchivedSessionForSend: vi.fn(async () => { status = 'active'; }),
+      checkWorkDirExists: createWorkingDirectoryPreflight(h.deps),
+      readSessionWorkingDirFromDb: vi.fn(async () => dir),
+      bootstrapSession: vi.fn(async () => ({ session: restored, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'continue', {
+      id, agentKind: 'codex', model: 'gpt-5.4', workingDir: dir,
+    });
+    expect(h.deps.getManagedWorktreeReadinessForSession).toHaveBeenCalledWith(id, dir);
+    expect(h.recover).not.toHaveBeenCalled();
+    if (readiness === 'ready') {
+      expect(result.accepted).toBe(true);
+      expect(restored.send).toHaveBeenCalledOnce();
+    } else {
+      expect(result.accepted).toBe(false);
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(restored.send).not.toHaveBeenCalled();
+    }
   });
 
   it('does not resume or dispatch if restoring task status fails', async () => {
@@ -4760,12 +6535,17 @@ describe('maker SEND transaction', () => {
         agentKind: 'acp', workDir,
         setVendorOptions: patch => handle.setVendorOptions!(patch),
       }, () => { hydrated = false; });
+      const warn = vi.fn();
       const { deps } = createDeps({
         getSession: () => live, closeSession: async () => { await handle.close(); live = undefined; },
         isOrcaMcpHydrated: () => hydrated,
         synthesizeOrcaVendorOptionsFromDb: async (_id, next) => { next.orcaRole = 'lead'; next.vendorOptions = vendorOptions; return true; },
-        reconcileCreateOptsWithDb: async (_id, next) => { next.resumeSessionId = nativeId; },
+        reconcileCreateOptsWithDb: createSessionOptionsReconciler({
+          log: { warn },
+          readSession: async () => ({ ...opts, sdkSessionId: nativeId, permissionMode: 'ask' }),
+        }),
         bootstrapSession: async next => {
+          expect(next).toMatchObject({ id, agentKind: 'acp', providerId: opts.providerId, permissionMode: 'ask' });
           await prepareAcpRoleBriefingForStart(next, handoff);
           handle = await engine.startSession(next);
           hydrated = true;
@@ -4774,16 +6554,48 @@ describe('maker SEND transaction', () => {
         },
       });
       const tx = createMakerSendTransaction(deps);
+      const report = { source: 'worker' as const, rawContent: entry, workerId: 'worker', reportClientId: 'report' };
       if (entry !== 'Worker report') {
         await expect(tx.sendToAgentAccepted(id, entry, opts)).resolves.toMatchObject({ accepted: true });
       } else {
-        await expect(tx.hydrateActiveOrcaSession(id, opts)).resolves.toBe(true);
-        await live!.send(ordinaryUserMessage(entry));
+        const createDbMessage = vi.fn(async () => {});
+        const buildCreateOptsForQueuedSession = async () => ({
+          agentKind: 'claude-code' as const, workingDir: workDir, model: opts.model, orcaRole: 'lead' as const,
+        });
+        const dispatcher = createOrcaInterAgentDispatcher({
+          createId: () => 'generated-id',
+          getSessionMeta: async () => opts,
+          getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
+          getLiveSession: () => live,
+          shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
+          buildCreateOptsForQueuedSession,
+          hydrateOrcaSessionIfNeeded: async sessionId => {
+            await tx.hydrateActiveOrcaSession(sessionId, await buildCreateOptsForQueuedSession());
+          },
+          enqueueQueuedMessage: () => { throw new Error('unexpected queue'); },
+          reserveNextQueuedMessage: async () => false,
+          sendToSessionInternal: async () => { throw new Error('unexpected cold send'); },
+          createDbMessage, planOrcaRosterNote: async () => null,
+          beginDirectTurnChangeSet: async () => {}, abortDirectTurnChangeSet: () => {},
+          resolveWorkerSenderLabel: async (_workerId, fallback) => fallback,
+          isSessionRunningError: () => false,
+        });
+        await expect(dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+          ...report, targetSessionId: id, senderLabel: 'Worker', meta: { source: 'orca', context: 'report' },
+        })).resolves.toMatchObject({ ok: true, mode: 'dispatched', agentKind: 'acp' });
+        expect(createDbMessage.mock.calls).toMatchObject([[id, {
+          clientId: report.reportClientId, agentMeta: { origin: { kind: 'orca', senderLabel: 'Worker', displayText: entry } },
+        }]]);
       }
+      expect(warn).not.toHaveBeenCalled();
       expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
-      expect(calls.find(call => call.method === 'session/resume')?.params.sessionId).toBe(nativeId);
+      expect(calls.filter(call => call.method === 'session/resume').map(call => call.params.sessionId)).toEqual([nativeId]);
+      expect(history).toHaveLength(2);
       expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
-      expect(history[1]).toEqual([{ type: 'text', text: briefing }, { type: 'text', text: entry }]);
+      expect(history[1]).toEqual([
+        { type: 'text', text: `${briefing}\n\n${RESTRICTED_DIRECTORY_REFRESH}` },
+        { type: 'text', text: entry === 'Worker report' ? formatOrcaAgentText({ ...report, reportId: report.reportClientId }) : entry },
+      ]);
       const results = await Promise.all(toolResults);
       expect(results).toHaveLength(1);
       const resultText = (results[0]?.content as Array<{ text: string }>)[0]!.text;
@@ -4797,6 +6609,47 @@ describe('maker SEND transaction', () => {
       await client.close();
       await mcp.close();
     }
+  });
+
+  it('leaves a live ACP Lead alone if a turn starts before direct hydration', async () => {
+    const session = createSession({ agentKind: 'acp', isTurnRunning: () => true });
+    const { deps } = createDeps({
+      isOrcaMcpHydrated: () => false,
+      synthesizeOrcaVendorOptionsFromDb: async () => true,
+    }, session);
+    await expect(createMakerSendTransaction(deps).hydrateActiveOrcaSession(session.id, {
+      agentKind: 'claude-code', workingDir: session.workDir, model: 'old', orcaRole: 'lead',
+    })).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it('warns and uses the new DB route when a live ACP Lead actually switches to Claude', async () => {
+    const session = createSession({ agentKind: 'acp' });
+    const warn = vi.fn();
+    const stderr = vi.fn();
+    const { deps } = createDeps({
+      isOrcaMcpHydrated: () => false,
+      buildCreateOptsWithStderr: createSessionStderrOptions({ warn: stderr }),
+      synthesizeOrcaVendorOptionsFromDb: async () => true,
+      reconcileCreateOptsWithDb: createSessionOptionsReconciler({
+        log: { warn },
+        readSession: async () => ({ agentKind: 'cc', model: 'new', providerId: 'anthropic', sdkSessionId: 'new-history' }),
+      }),
+    }, session);
+    const tx = createMakerSendTransaction(deps);
+    await expect(tx.hydrateActiveOrcaSession(session.id, {
+      agentKind: 'claude-code', workingDir: session.workDir, model: 'old', orcaRole: 'lead',
+    })).resolves.toBe(true);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('agent switch'), {
+      sessionId: session.id, staleAgentKind: 'acp', dbAgentKind: 'claude-code',
+    });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'claude-code', providerId: 'anthropic', model: 'new', resumeSessionId: 'new-history',
+    }));
+    const start = vi.mocked(deps.bootstrapSession).mock.calls[0]![0];
+    (start.vendorOptions?.onStderrLine as (line: string) => void)('private');
+    expect(stderr.mock.calls).toEqual([['[claude-code/stderr] Received 7 bytes on stderr']]);
   });
 
   it('reconciles createOpts against DB before closing the old runtime on active Orca rehydrate (#2882)', async () => {
@@ -5814,6 +7667,67 @@ describe('session-agent-switch handoff injection', () => {
     expect(appendAutoReviewUserIntent('Send the old image.', 'decorated', opts)).toBe('修改这张图片。');
   });
 
+  it('attaches Host-verified attachment references for image-only Desktop turns without minting Desktop package authority', async () => {
+    const managedShot = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ab/ab1234.png';
+    const { deps, session } = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [{
+        clientId: 'earlier', role: 'user', content: 'Deploy now.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Deploy now.' },
+      }]),
+    });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user',
+      content: [{ type: 'image', path: managedShot }],
+    }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: 'current',
+        content: JSON.stringify({ text: '', images: [{ url: 'cindy-media://blobs/ab1234.png' }] }),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(opts[MAIN_OWNED_SEND_CONTEXT]).toBeUndefined();
+    expect(opts[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '',
+      currentUserReferences: {
+        attachments: { images: 1, files: 0 },
+        readOnlyAttachmentPaths: [managedShot],
+      },
+    });
+    expect(appendAutoReviewUserIntent('Deploy now.', 'decorated', opts)).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '',
+      currentUserReferences: {
+        attachments: { images: 1, files: 0 },
+        readOnlyAttachmentPaths: [managedShot],
+      },
+    });
+  });
+
+  it('attaches managed readOnlyAttachmentPaths for Desktop turns with authored text and media blobs', async () => {
+    const managedVideo = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/cd/cd5678.mp4';
+    const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user',
+      content: [{ type: 'text', text: '这是什么动物' }, { type: 'file', path: managedVideo }],
+    }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '这是什么动物',
+      persistUserMessage: {
+        clientId: 'current',
+        content: JSON.stringify({ text: '这是什么动物', files: [{ url: 'cindy-media://blobs/cd5678.mp4' }] }),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(opts[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '这是什么动物',
+      currentUserReferences: {
+        readOnlyAttachmentPaths: [managedVideo],
+      },
+    });
+  });
+
   it('keeps PR authorization and restrictions across repeated persisted script follow-ups', async () => {
     const human = 'Fix and test the plugin, then push the PR. Do not merge.';
     const history: AutoReviewHistoryMessage[] = [{ clientId: 'human', role: 'user', content: human,
@@ -6178,6 +8092,39 @@ describe('session-agent-switch handoff injection', () => {
     const persisted = vi.mocked(deps.createDbMessage).mock.calls[0]?.[1];
     expect(persisted?.content).toBe('{"text":"新消息","images":[],"files":[]}');
     expect(consumePendingHandoff).toHaveBeenCalledWith('session-1');
+  });
+
+  it('consumes an empty account replay only after the provider accepts the retry', async () => {
+    const history = [{ role: 'user', clientId: 'first', content: 'first request', createdAt: 1 }];
+    const options = { fromLabel: 'worker', toLabel: 'local' };
+    const { handoff } = buildHandoff(history, options);
+    const replay = buildUserReplayHandoff(history, options, { sourceClientIds: ['first'], retryClientId: 'failed' });
+    expect(handoff).toContain('first request');
+    expect(replay?.text).toBe('');
+    const consumed = vi.fn();
+    const pending = createAgentHandoffPendingRegistry(
+      async () => consumed.mock.calls.length ? null : { text: handoff, replay }, consumed,
+    );
+    pending.set('session-1', handoff, undefined, replay);
+    const { deps, session } = createDeps({ peekPendingHandoff: pending.peek, consumePendingHandoff: pending.consume });
+    const transaction = createMakerSendTransaction(deps);
+    const retry = (clientId: string) => transaction.sendToAgentAccepted('session-1', 'first request', undefined, {
+      persistUserMessage: { clientId, content: 'first request', handoffRetryClientId: 'failed' },
+    });
+    vi.mocked(session.send).mockRejectedValueOnce(new Error('provider offline'));
+    await expect(retry('offline')).rejects.toThrow('provider offline');
+    vi.mocked(session.send).mockResolvedValueOnce({ accepted: false, reason: 'cancelled-before-dispatch' });
+    await expect(retry('retry-1')).resolves.toMatchObject({ accepted: false });
+    expect(consumed).not.toHaveBeenCalled();
+    expect(await pending.peek('session-1')).toBe(handoff);
+    pending.clear('session-1');
+    await expect(retry('retry-2')).resolves.toMatchObject({ accepted: true });
+    expect(session.send).toHaveBeenLastCalledWith('first request', expect.anything());
+    expect(await pending.peek('session-1')).toBeNull();
+    pending.clear('session-1');
+    await transaction.sendToAgentAccepted('session-1', 'next request');
+    expect(session.send).toHaveBeenLastCalledWith('next request', expect.anything());
+    expect(consumed).toHaveBeenCalledExactlyOnceWith('session-1');
   });
 
   it('dispatch 未 accepted 时不 consume(pending 保留下次重试)', async () => {
@@ -6607,6 +8554,7 @@ describe('session-agent-switch handoff injection', () => {
         parseOrcaRemoteLead,
         throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
         providerGroupService: { beforeSend }, agentInputCoordinatorHolder: null,
+        runProviderGroupBeforeSend,
         log: { warn: vi.fn() },
         replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => undefined),
         runDesktopModelGroupBeforeSend: vi.fn(async () => ({ switched: false })),
@@ -7424,6 +9372,23 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(sentAt(session, 0)).not.toContain('[UI language]');
     expect(sentAt(session, 0)).toContain('[客户端说明]');
     expect(sentAt(session, 1)).toBe('again');
+  });
+
+  it('matches the failed attempt on an automatic retry while rebuilding from its visible input', async () => {
+    const peekPendingHandoff = vi.fn(async () => 'earlier history');
+    const prepareUnhealthySession = vi.fn(async () => false);
+    const { transaction } = setup({ peekPendingHandoff, prepareUnhealthySession });
+    await transaction.sendToAgentAccepted('session-1', 'retry', undefined, {
+      persistUserMessage: {
+        clientId: 'next', content: 'retry', autoResume: true,
+        automaticReplaySourceClientId: 'visible', handoffRetryClientId: 'failed',
+      },
+    });
+    expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({
+      userClientId: 'visible',
+      onHandoff: expect.any(Function),
+    }), undefined, false);
+    expect(peekPendingHandoff).toHaveBeenCalledWith('session-1', 'failed');
   });
 
   it('resends just the device note when the controller changes, and the full set after a handoff', async () => {

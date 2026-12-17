@@ -1,5 +1,6 @@
 import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { discoveredMagpieSource } from './modelSource.js';
+import { MODEL_ACCESS_EFFORTS, type ModelEffort } from './modelAccessBean.js';
 import {
   pickModelMetadata,
   type DiscoveredModel,
@@ -150,6 +151,8 @@ function contextTokens(value: unknown, truncate = false): number | undefined {
   return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
 }
 
+const knownEfforts: ReadonlySet<string> = new Set(MODEL_ACCESS_EFFORTS);
+
 function declaredReasoningEfforts(value: unknown, key: "effort" | "value") {
   if (!Array.isArray(value)) return undefined;
   const levels = value.map((level: unknown) =>
@@ -157,12 +160,16 @@ function declaredReasoningEfforts(value: unknown, key: "effort" | "value") {
       : level && typeof level === "object" ? (level as Record<string, unknown>)[key]
         : undefined,
   );
-  return pickModelMetadata({ efforts: [...new Set(levels.filter(level => level !== "none"))] }).efforts;
+  if (!levels.every((level): level is string => typeof level === "string")) return undefined;
+  const supported = levels.filter((level): level is ModelEffort => knownEfforts.has(level));
+  if (levels.length && !supported.length && !levels.includes("none")) return undefined;
+  return [...new Set(supported)];
 }
 
 export function parseModelsListResponse(
   json: unknown,
   sourceUrl?: string,
+  onCatalogId?: (id: string) => void,
 ): DiscoveredModel[] | null {
   if (sourceUrl && isOpenHubsModelsUrl(sourceUrl)) {
     if (!json || typeof json !== 'object' || Array.isArray(json)) return null;
@@ -222,6 +229,12 @@ export function parseModelsListResponse(
                     : google ? google.name.slice('models/'.length) : null
           : null;
     if (!id || seen.has(id)) continue;
+    onCatalogId?.(id);
+    if (sourceUrl && isOpenRouterModelsUrl(sourceUrl) && item && typeof item === 'object') {
+      const endpoints = (item as { endpoints?: unknown }).endpoints;
+      if (Array.isArray(endpoints) && endpoints.length > 0 &&
+        endpoints.every(endpoint => endpoint === '/api/v1/batches')) continue;
+    }
     seen.add(id);
     const rec =
       item && typeof item === "object"
@@ -375,6 +388,12 @@ export function parseModelsListResponse(
         declaredImageInput ??
         (Array.isArray(inputModalities) && inputModalities.every(value => typeof value === 'string')
           ? inputModalities.includes("image")
+          : undefined),
+      supportsAudioInput:
+        record.supports_audio_input ??
+        info.supports_audio_input ??
+        (Array.isArray(inputModalities) && inputModalities.every(value => typeof value === 'string')
+          ? inputModalities.includes("audio")
           : undefined),
     }) };
     if (discoveredMetadata.contextWindowMax !== undefined &&

@@ -8,8 +8,10 @@ import {
   type MobileMessageRenderItem,
 } from '@/session/messageRenderModel';
 import { reconcileMobileMessageRenderItems } from '@/session/messageRenderReconcile';
+import { projectRunningMobileToolActivities } from '@/session/workActivityProjection';
 import { buildAgentTaskCardModel, type AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { findMobileRenderItemKeyByClientId } from '@/session/messageScroll';
 import type { RemoteMessage, RemoteMessageRole } from '@/session/types';
 
 function message(
@@ -39,7 +41,77 @@ function toolUse(id: string, toolName: string, input: unknown, seconds: number):
   });
 }
 
+function ask(id: string, seconds: number, content: Record<string, unknown> = {}): RemoteMessage {
+  return message({ id, role: 'ask_user', createdAt: at(seconds), content: {
+    status: 'answered', requestId: id, questions: [{ id: 'color', question: 'Which color?' }, { id: 'size', question: 'Which size?' }],
+    answers: { color: 'Blue' }, ...content,
+  } });
+}
+
 describe('my questions', () => {
+  it('uses the relocated async card row as a jump target and selects it at the reading anchor', () => {
+    const requestId = 'codex:thread:1';
+    const items = buildMobileMessageRenderItems([
+      ask('async', 1, { requestId }),
+      message({ id: 'ordinary', role: 'user', content: 'Other request', createdAt: at(2) }),
+      message({ id: `question-reply:answered:${requestId}:digest`, role: 'user', content: '> Which color?\n\nBlue', createdAt: at(3) }),
+      message({ id: 'answer', role: 'assistant', content: 'Going with blue', createdAt: at(4) }),
+      ask('sync', 5, { answers: { size: 'Large', color: 'Red' } }),
+    ]);
+    const questions = deriveMyQuestions(items);
+    expect(questions).toMatchObject([
+      { clientId: 'ordinary', preview: 'Other request' },
+      { clientId: 'async', rowKey: 'message-async', isAnswer: true, preview: 'Blue', isOwn: true },
+      { clientId: 'sync', rowKey: 'message-sync', isAnswer: true, preview: 'Red · Large', isOwn: true },
+    ]);
+    expect(items.findIndex(item => item.key === 'message-async')).toBeGreaterThan(items.findIndex(item => item.key === 'message-ordinary'));
+    expect(findMobileRenderItemKeyByClientId(items, questions[1].clientId)).toBe(questions[1].rowKey);
+    expect(currentMyQuestion(questions, items, { atEnd: false, anchor: { key: 'message-async', viewportOffset: -20 } })).toBe('async');
+  });
+
+  it.each(['visible queue', 'settled card plus visible queue', 'hidden queue', 'legacy steer', 'hidden steer'])(
+    'keeps one answer for %s and retains independent follow-ups', (scenario) => {
+      const requestId = 'codex:thread:1';
+      const visible = scenario === 'visible queue' || scenario === 'settled card plus visible queue';
+      const synthetic = scenario.startsWith('hidden');
+      const replyId = `question-reply:${synthetic ? 'answered:' : ''}${requestId}:digest`;
+      const followUpId = `question-reply:followup:${requestId}:digest`;
+      const items = buildMobileMessageRenderItems([
+        ask('card', 1, { requestId, ...(scenario === 'visible queue' && { status: 'cancelled', answers: {} }) }),
+        message({ id: replyId, role: 'user', content: '> Which color?\n\nBlue', createdAt: at(2),
+          ...(scenario.endsWith('steer') && { agentMeta: { delivery: 'steer' } }) }),
+        message({ id: followUpId, role: 'user', content: 'Also use navy', createdAt: at(3) }),
+      ]);
+      const questions = deriveMyQuestions(items);
+      expect(questions).toMatchObject([
+        { clientId: visible ? replyId : 'card', preview: 'Blue', isAnswer: true, isOwn: true },
+        { clientId: followUpId, preview: 'Also use navy', isOwn: true },
+      ]);
+      expect(questions[1].isAnswer).toBeUndefined();
+    },
+  );
+
+  it('includes partial and image-only answers in Mine and excludes unsuitable cards', () => {
+    const image = { originalName: 'image.png', url: 'https://example.com/image.png', mimeType: 'image/png' };
+    const questions = deriveMyQuestions(buildMobileMessageRenderItems([
+      ask('partial', 1),
+      ask('image', 2, { answers: {}, images: [image] }),
+      ask('member', 3, { answeredBy: { kind: 'shared_member', displayName: 'Lin' } }),
+      ask('skipped', 4, { answers: {}, skippedKeys: ['color', 'size'] }),
+      ask('withdrawn', 5, { status: 'cancelled', withdrawalReason: 'No longer needed' }),
+      ask('expired', 6, { status: 'expired' }),
+      ask('pending', 7, { status: 'pending', answers: {} }),
+      ask('blank', 8, { answers: { color: ' ' } }),
+      ask('invalid-image', 9, { answers: {}, images: [null, {}] }),
+    ]));
+    expect(questions).toMatchObject([
+      { clientId: 'partial', preview: 'Blue', isOwn: true },
+      { clientId: 'image', preview: '', attachmentsOnly: 1, attachmentKind: 'image', isOwn: true },
+      { clientId: 'member', preview: 'Blue', responderName: 'Lin', isOwn: false },
+    ]);
+    expect(questions.filter(question => question.isOwn).map(question => question.clientId)).toEqual(['partial', 'image']);
+  });
+
   it('includes only own questions and finds the previous own question at the reading anchor', () => {
     const user = (id: string, idx: number, agentMeta: RemoteMessage['agentMeta'] = null, content: unknown = id) =>
       message({ id, role: 'user', createdAt: at(idx), agentMeta, content });
@@ -48,16 +120,21 @@ describe('my questions', () => {
       user('worker', 2, { origin: { kind: 'orca' } }, { orcaSource: 'worker', content: 'reply' }),
       user('task', 3, { origin: { kind: 'session', senderSessionId: 'other' } }),
       user('timer', 4, { origin: { kind: 'scheduler' } }),
+      user('named-timer', 4, { origin: { kind: 'scheduler', scheduleId: 'nightly', scheduleName: 'Nightly' } }),
       user('plugin', 5, { sourcePlugin: { pluginId: 'plugin' } }),
       user('shared', 5, { sharedTaskAuthor: { displayName: 'Teammate' } }),
       user('guest', 6, { imSource: { im: 'feishu', userText: 'guest', origin: { sender: { isOwner: false } } } }),
       user('owner', 7, { imSource: { im: 'feishu', userText: '<p>Owner</p>', origin: { sender: { isOwner: true } } } }),
       user('legacy', 8, { hookSource: { im: 'feishu', userText: 'legacy' }, origin: { kind: 'scheduler', scheduleId: 'hook:feishu' } }),
+      user('hook-only', 8, { origin: { kind: 'scheduler', scheduleId: 'hook:slack-1' } }),
+      user('legacy-redacted', 8, { hookSource: { im: 'feishu', userText: 'legacy-redacted' }, origin: { kind: 'scheduler' } }),
       user('phone', 9, { sourceDevice: { deviceId: 'phone', platform: 'mobile' } }),
     ]);
     const all = deriveMyQuestions(items);
     const questions = all.filter(q => q.isOwn);
-    expect(all.filter(q => !q.isOwn).map(q => q.clientId)).toEqual(['worker','task','timer','plugin','shared','guest']);
+    expect(all.filter(q => !q.isOwn).map(q => q.clientId)).toEqual(['worker','task','plugin','shared','guest','hook-only','legacy-redacted']);
+    expect(all.some(q => q.clientId === 'timer' || q.clientId === 'named-timer')).toBe(false);
+    expect(currentMyQuestion(all, items, { atEnd: false, anchor: { key: 'message-timer', viewportOffset: -20 } })).toBe('task');
     expect(currentMyQuestion(all, items, { atEnd: false, anchor: { key: 'message-guest', viewportOffset: -20 } })).toBe('guest');
     expect(questions.map(q => [q.clientId, q.preview])).toEqual([
       ['first', 'first second'], ['owner', 'Owner'], ['legacy', 'legacy'], ['phone', 'phone'],
@@ -821,12 +898,66 @@ describe('messageRenderModel', () => {
       const items = buildMobileMessageRenderItems([
         message({ id: 'u1', role: 'user', content: { text: 'q' }, createdAt: at(1) }),
         toolUse('stale-tail-tool', 'Bash', { command: 'sleep 999' }, 2),
-        message({ id: 'a1', role: 'assistant', content: '上一轮已完成回答', createdAt: at(3) }),
+        message({
+          id: 'a1',
+          role: 'assistant',
+          content: '上一轮已完成回答',
+          agentMeta: { turnCompleted: true },
+          createdAt: at(3),
+        }),
       ], { isSessionStreaming: true });
 
       expect(turnFinalKeys(items)).toEqual(['a1']);
       const tools = expectType(expectType(items[1], 'work_group').children[0], 'tool_group');
       expect(tools.tools[0].toolSettled).toBe(true);
+      expect(expectType(items[1], 'work_group').hasRunningTools).toBeUndefined();
+    });
+
+    it('keeps active-turn unsettled tools visible across idle-flushed answers and multi-phase folds on mobile', () => {
+      const idleFlushed = [
+        message({ id: 'u1', role: 'user', content: { text: 'check logs' }, createdAt: at(1) }),
+        toolUse('bg-grep', 'Bash', { command: 'grep -rn timeout .' }, 2),
+        message({ id: 'a1', role: 'assistant', content: '我已经查完结果。', createdAt: at(3) }),
+      ];
+
+      const liveItems = buildMobileMessageRenderItems(idleFlushed, { isSessionStreaming: true });
+      const liveGroup = expectType(liveItems[1], 'work_group');
+      expect(liveGroup.isStreaming).toBe(false);
+      expect(liveGroup.hasRunningTools).toBe(true);
+      expect(turnFinalKeys(liveItems)).toEqual([]);
+      const liveToolGroup = expectType(liveGroup.children[0], 'tool_group');
+      expect(liveToolGroup.tools[0].toolSettled).toBe(false);
+      expect(projectRunningMobileToolActivities(liveGroup.children).map((step) => step.key)).toEqual(['bg-grep']);
+
+      const settledItems = buildMobileMessageRenderItems([
+        ...idleFlushed,
+        message({ id: 'bg-grep-res', role: 'tool_result', toolUseId: 'bg-grep', content: 'done', createdAt: at(4) }),
+      ], { isSessionStreaming: true });
+      const settledGroup = expectType(settledItems[1], 'work_group');
+      expect(settledGroup.hasRunningTools).toBeUndefined();
+      expect(projectRunningMobileToolActivities(settledGroup.children)).toEqual([]);
+
+      const reconciled = reconcileMobileMessageRenderItems(liveItems, settledItems);
+      expect(reconciled[1]).not.toBe(liveItems[1]);
+      expect(expectType(reconciled[1], 'work_group').hasRunningTools).toBeUndefined();
+
+      const endedItems = buildMobileMessageRenderItems(idleFlushed, { isSessionStreaming: false });
+      expect(expectType(endedItems[1], 'work_group').hasRunningTools).toBeUndefined();
+
+      const multiPhaseItems = buildMobileMessageRenderItems([
+        message({ id: 'u1', role: 'user', content: { text: 'inspect' }, createdAt: at(1) }),
+        toolUse('bg-long', 'Bash', { command: 'grep -rn needle .' }, 2),
+        message({ id: 'a-mid', role: 'assistant', content: '先看第一阶段。', createdAt: at(3) }),
+        toolUse('t-next', 'Read', { file_path: '/repo/a.ts' }, 4),
+        message({ id: 't-next-res', role: 'tool_result', toolUseId: 't-next', content: 'ok', createdAt: at(5) }),
+        message({ id: 'a-late', role: 'assistant', content: '继续第二阶段。', createdAt: at(6) }),
+      ], { isSessionStreaming: true });
+      const summaryGroup = multiPhaseItems.find((item) => item.type === 'work_group');
+      expect(summaryGroup?.type).toBe('work_group');
+      if (summaryGroup?.type === 'work_group') {
+        expect(summaryGroup.hasRunningTools).toBe(true);
+        expect(projectRunningMobileToolActivities(summaryGroup.children).map((step) => step.key)).toEqual(['bg-long']);
+      }
     });
 
     it('scopes unsettled tools to the active tail so historical turns never spin (PR #495 review)', () => {

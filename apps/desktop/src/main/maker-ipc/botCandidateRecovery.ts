@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { isContextOverflowErrorMessage, isNetworkishErrorMessage, isOverloadErrorMessage, UPSTREAM_STREAM_INTERRUPTED_REASON } from '@cindy/maker-core';
 import {
   extractNonSecretErrorSignals,
@@ -11,6 +12,7 @@ import {
 import {
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
+  isAcpTransientExecutorStepError,
   isAcpTransientInvalidArgumentError,
   isAcpTransientModelCatalogError,
   isRemoteAgentRouteLostReason,
@@ -117,6 +119,7 @@ export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals
 }
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
   const reason = signals.reason ?? '';
@@ -163,6 +166,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   return sessionLimit || isNetworkishErrorMessage(message) || isOverloadErrorMessage(message, signals.errorStatus)
     || isAcpTransientEntityNotFoundError(signals)
     || transientInvalidArgument
+    || isAcpTransientExecutorStepError(signals)
     || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_LOGIN_TEXT.test(message)
@@ -174,6 +178,7 @@ export type ModelGroupFailureScope = 'transient' | 'overload' | 'model' | 'conne
 export const MODEL_GROUP_SAME_SOURCE_RETRIES = 2;
 
 function leadingHttpStatus(text: string): number | undefined {
+  if (/^\s*(?:HTTP\s+|API Error:\s*)?410(?:\s*[:{]|\s+(?:Gone|status code)\b)/i.test(text)) return 410;
   const match = /^\s*(?:HTTP\s*)?([45]\d\d)\s*:/i.exec(text);
   return match ? Number(match[1]) : undefined;
 }
@@ -217,22 +222,26 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
 }
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
+  if (input.reason === ACP_ACTION_REQUIRED_REASON) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
     ['sessionBudgetExceeded', 'contextWindowExceeded'].includes(input.codexErrorInfo ?? '') ||
-    ['invalid_request', 'invalid_request_error', 'context_length_exceeded'].includes(tag)) return null;
+    tag === 'context_length_exceeded') return null;
   if (isSafetyRefusalErrorSignals(input)) return 'safety-refusal';
+  if (['invalid_request', 'invalid_request_error'].includes(tag)) return null;
   if (reason === 'acp-usage-limit' || reason === TLS_CERTIFICATE_ERROR_REASON) return 'connection';
   if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';
   const startupFailure = MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason);
-  if (reason && !startupFailure && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return null;
+  const turnFailure = reason === 'malformed-tool-markup' || PROVIDER_TURN_FAILURE_REASONS.has(reason);
+  if (reason && !startupFailure && !turnFailure) return null;
   const message = input.message ?? tag;
   const agentCode = parseAgentErrorCode(message)?.code;
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return null;
   const status = input.errorStatus ?? leadingHttpStatus(message);
+  if (startupFailure && tag === 'model_not_found') return 'model';
   const transientInvalidArgument = status === 400 && isAcpTransientInvalidArgumentError(input);
   if (([400, 413, 422].includes(status ?? 0) && !transientInvalidArgument) ||
     isContextOverflowErrorMessage(message) || MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message) ||
@@ -259,7 +268,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     ['model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag) ||
     Boolean(agentCode && REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)) ||
     isMemberBudgetPaused(message) ||
-    status === 403 || extractNonSecretErrorSignals(message).errorStatus === 403 ||
+    status === 410 || status === 403 || extractNonSecretErrorSignals(message).errorStatus === 403 ||
     /\bthe caller does not have permission\b/i.test(message) || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)) return 'model';
   if (tag === 'permission_error' || /\bpermission denied\b/i.test(message)) return null;
   if (startupFailure && !STARTUP_RETRY_SHORTLY_TEXT.test(message)) return 'model';
@@ -279,6 +288,7 @@ export interface ModelGroupRecovery {
   manualOffer?: ModelGroupSwitchOffer;
   providerGroupExhausted?: true;
   providerGroupMemberBlocked?: true;
+  turnPolicyUnsupported?: true;
   excludeCurrentModel?: true;
   locationUnavailable?: true;
   botOnly?: true;
@@ -292,23 +302,24 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
   const text = signals.message ?? (typeof signals.sdkError === 'string' ? signals.sdkError : '');
+  const status = signals.errorStatus ?? leadingHttpStatus(text);
   const accountUsageLimit = signals.usageLimit === true && !isTransientRateLimitOnly(signals, text);
   if (accountUsageLimit || Boolean(signals.providerGroupUsageLimit) || signals.codexErrorInfo === 'usageLimitExceeded' || reason === 'acp-usage-limit'
     || PROVIDER_QUOTA_REASONS.has(reason) || matchesDeterministicUsageExhaustionText(signals.message ?? '')
     || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]|\[SUBSCRIPTION_(?:ACCOUNT|POOL_MODEL)_LIMITED\]/.test(text)
     || isModelGroupConnectionOutOfCredit(signals)) return 'usage-limit';
   if (['provider_auth_or_access', 'acp-auth-required'].includes(reason) || ['authentication_failed', 'authentication_error'].includes(tag)
-    || (signals.errorStatus ?? leadingHttpStatus(text)) === 401 || MODEL_GROUP_AUTH_TEXT.test(text)
+    || status === 401 || MODEL_GROUP_AUTH_TEXT.test(text)
     || SUBSCRIPTION_LOGIN_TEXT.test(text)) return 'auth';
   if (scope === 'overload' || (scope === 'transient' &&
     (signals.codexErrorInfo === 'rateLimitExceeded' ||
       ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error', UPSTREAM_SERVER_ERROR_REASON].includes(reason) ||
-      [429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? leadingHttpStatus(text) ?? 0) ||
+      [429, 500, 502, 503, 504, 529].includes(status ?? 0) ||
       ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
   const agentCode = parseAgentErrorCode(text)?.code;
   if (isRemoteAgentRouteLostReason(signals.reason) || reason === 'remote_agent_restarted'
     || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
-    || tag === 'model_not_found'
+    || status === 410 || tag === 'model_not_found'
     || Boolean(agentCode && (REMOTE_CONNECTION_UNAVAILABLE_CODES.has(agentCode) || REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)))
     || isMemberBudgetPaused(text)
     || /\bmodel_not_found\b/i.test(text)) return 'unavailable';

@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   accessSync: vi.fn(),
   displays: vi.fn(),
 }));
+vi.mock('../nativeCapture', () => ({ NativeDesktopCapture: vi.fn() }));
 vi.mock('electron', () => ({ app: mocks.app, screen: { getAllDisplays: mocks.displays } }));
 vi.mock('node:child_process', () => ({ execFile: vi.fn(), spawn: mocks.spawn }));
 vi.mock('node:util', () => ({ promisify: () => mocks.exec }));
@@ -33,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -130,9 +133,28 @@ it('does not advertise support when compilation fails', async () => {
   expect(await viewerDisplaySupported()).toBe(false);
   expect(mocks.exec).toHaveBeenCalledWith('clang', expect.any(Array), expect.any(Object));
 });
-it.each(['packaged', 'windows'] as const)('does no helper work for %s builds', async (kind) => {
-  if (kind === 'packaged') mocks.app.isPackaged = true;
-  else vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+it.each([true, false])(
+  'only advertises the bundled macOS helper after a successful probe (%s)',
+  async (available) => {
+    mocks.app.isPackaged = true;
+    vi.stubGlobal(
+      'process',
+      Object.create(process, { resourcesPath: { value: '/app/Resources' } }),
+    );
+    if (!available) mocks.exec.mockRejectedValueOnce(new Error('unsupported SPI'));
+    const { viewerDisplaySupported } = await import('../viewerDisplay');
+    expect(await viewerDisplaySupported()).toBe(available);
+    expect(mocks.exec).toHaveBeenCalledExactlyOnceWith(
+      path.join('/app/Resources', 'tools', 'remote-desktop', 'cindy-viewer-display'),
+      ['--probe'],
+      { timeout: 5000 },
+    );
+    expect(mocks.access).not.toHaveBeenCalled();
+  },
+);
+
+it('does no helper work for Windows builds', async () => {
+  vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
   const { viewerDisplaySupported } = await import('../viewerDisplay');
   expect(await viewerDisplaySupported()).toBe(false);
   expect(mocks.exec).not.toHaveBeenCalled();

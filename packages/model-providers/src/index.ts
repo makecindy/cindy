@@ -3,6 +3,7 @@ export { parseModelDisplayPricing, type ModelDisplayPricing, type ModelDisplayPr
 export { compactModelDisplayName } from './compactModelName.js';
 export { providerProtocolCandidates, type ProviderProtocolCandidate } from './providerProtocolProbe.js';
 export { remoteInvocationModels, withEffectiveModelContextWindows } from './remoteModels.js';
+export { discoveredVideoModelMaxOutput } from './videoModelLimits.js';
 
 export {
   BYOK_CREDENTIALS_PATH,
@@ -143,6 +144,8 @@ export * from "./realtimeEndpoints.js";
 export type {
   CatalogSourceConfig,
   CatalogIO,
+  CatalogRemoteEtag,
+  ConditionalFetchTextResult,
   CatalogCapabilityEvidence,
   CatalogXdMediaKind,
   CatalogLoadResult,

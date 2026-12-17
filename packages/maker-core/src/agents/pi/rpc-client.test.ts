@@ -29,7 +29,7 @@ function makeChild(pid = 4321) {
   return child;
 }
 
-function createProcess(onProcessSpawned?: (pid: number) => void | (() => void)) {
+function createProcess(onProcessSpawned?: (pid: number) => void | (() => void), localExtensionDiagnostics = true) {
   const logger = {
     trace: vi.fn(),
     debug: vi.fn(),
@@ -51,6 +51,7 @@ function createProcess(onProcessSpawned?: (pid: number) => void | (() => void)) 
   return new PiRpcProcess({
     transport,
     logger,
+    localExtensionDiagnostics,
     onEvent: vi.fn(),
     onExit: vi.fn(),
   });
@@ -213,6 +214,7 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
     await expect(proc.request({ type: 'prompt' })).rejects.toThrow('RPC disconnected');
     expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram (no agent_settled)', {
       frames: { agent_start: 1, tool_execution_start: 1 },
+      unsettledToolCalls: 1,
     });
     expect(JSON.stringify(logger.info.mock.calls)).not.toContain('PRIVATE_BUILD_COMMAND');
     logger.info.mockClear();
@@ -244,6 +246,117 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
     expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram', {
       frames: { agent_start: 1, agent_settled: 1 },
     });
+  });
+
+  it('diagnoses exit during unsettled tool execution without claiming tool failure or leaking raw counts (#17057)', () => {
+    const { feed, child, onExit, logger } = createProcessWithMocks();
+    feed({ type: 'agent_start' });
+    for (let i = 0; i < 6; i++) {
+      feed({ type: 'tool_execution_start' });
+      feed({ type: 'tool_execution_end' });
+    }
+    feed({ type: 'tool_execution_start' });
+    child.emit('close', 1, null);
+
+    expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram (no agent_settled)', {
+      frames: { agent_start: 1, tool_execution_start: 7, tool_execution_end: 6 },
+      unsettledToolCalls: 1,
+    });
+    const diagnostic = onExit.mock.calls[0][0].turnDiagnostic as string;
+    expect(diagnostic).toBe(
+      'Interrupted during tool execution before receiving a tool completion receipt (execution outcome unknown). Exit cause unknown. Pi stderr: none observed',
+    );
+    expect(diagnostic).not.toContain('following assistant reply');
+    expect(diagnostic).not.toMatch(/\bfailed\b/i);
+    expect(diagnostic).not.toMatch(/\d/);
+  });
+
+  it.each([502, 503, 504, 529])(
+    'keeps an unsettled tool count of %i in structured logs and out of network/overload classifiers (#17057)',
+    (count) => {
+      const { feed, child, onExit, logger } = createProcessWithMocks();
+      feed({ type: 'agent_start' });
+      feed({ type: 'tool_execution_start' });
+      feed({ type: 'tool_execution_end' });
+      for (let i = 0; i < count; i++) {
+        feed({ type: 'tool_execution_start' });
+      }
+      child.emit('close', 1, null);
+
+      expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram (no agent_settled)', {
+        frames: { agent_start: 1, tool_execution_start: count + 1, tool_execution_end: 1 },
+        unsettledToolCalls: count,
+      });
+      const diagnostic = onExit.mock.calls[0][0].turnDiagnostic as string;
+      const fullExitMessage = `pi process exited unexpectedly (code=1, signal=null)\nPi RPC: ${diagnostic}`;
+      expect(diagnostic).toContain('Interrupted during tool execution before receiving a tool completion receipt (execution outcome unknown).');
+      expect(diagnostic).toContain('Exit cause unknown. Pi stderr: none observed');
+      expect(diagnostic).not.toContain(String(count));
+      expect(diagnostic).not.toMatch(/\d/);
+      expect(isNetworkishErrorMessage(diagnostic)).toBe(false);
+      expect(isOverloadErrorMessage(diagnostic)).toBe(false);
+      expect(isNetworkishErrorMessage(fullExitMessage)).toBe(false);
+      expect(isOverloadErrorMessage(fullExitMessage)).toBe(false);
+    },
+  );
+
+  it('preserves stderr kinds on unsettled tool exit and resets unsettled counters cleanly on agent_settled', () => {
+    const first = createProcessWithMocks();
+    first.feed({ type: 'agent_start' });
+    first.feed({ type: 'tool_execution_start' });
+    first.feed({ type: 'tool_execution_start' });
+    first.feed({ type: 'tool_execution_end' });
+    first.feed({ type: 'tool_execution_start' });
+    first.child.stderr.emit('data', Buffer.from('TypeError: private details\n'));
+    first.child.emit('close', 1, null);
+
+    expect(first.logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram (no agent_settled)', {
+      frames: { agent_start: 1, tool_execution_start: 3, tool_execution_end: 1 },
+      unsettledToolCalls: 2,
+    });
+    expect(first.onExit.mock.calls[0][0].turnDiagnostic).toBe(
+      'Interrupted during tool execution before receiving a tool completion receipt (execution outcome unknown). Exit cause unknown. Pi stderr: TypeError',
+    );
+
+    const second = createProcessWithMocks();
+    second.feed({ type: 'agent_start' });
+    second.feed({ type: 'tool_execution_start' });
+    second.feed({ type: 'agent_settled' });
+    second.logger.info.mockClear();
+    second.feed({ type: 'agent_start' });
+    second.feed({ type: 'tool_execution_start' });
+    second.feed({ type: 'tool_execution_end' });
+    second.feed({ type: 'message_start', message: { role: 'assistant' } });
+    second.child.emit('close', 1, null);
+
+    expect(second.logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram (no agent_settled)', {
+      frames: { agent_start: 1, tool_execution_start: 1, tool_execution_end: 1, message_start: 1 },
+    });
+    expect(second.onExit.mock.calls[0][0].turnDiagnostic).toBe(
+      'A tool result was received. The following assistant reply was interrupted. Exit cause unknown. Pi stderr: none observed',
+    );
+
+    const third = createProcessWithMocks();
+    third.feed({ type: 'agent_start' });
+    third.feed({ type: 'tool_execution_start' });
+    third.feed({ type: 'agent_settled' });
+    third.child.emit('close', 1, null);
+    expect(third.onExit.mock.calls[0][0].turnDiagnostic).toBeUndefined();
+
+    const fourth = createProcessWithMocks();
+    fourth.feed({ type: 'agent_start' });
+    fourth.feed({ type: 'tool_execution_start' });
+    fourth.feed({ type: 'tool_execution_end' });
+    fourth.feed({ type: 'message_start', message: { role: 'assistant' } });
+    fourth.feed({ type: 'tool_execution_start' });
+    fourth.child.emit('close', 1, null);
+    expect(fourth.logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram (no agent_settled)', {
+      frames: { agent_start: 1, tool_execution_start: 2, tool_execution_end: 1, message_start: 1 },
+      unsettledToolCalls: 1,
+    });
+    expect(fourth.onExit.mock.calls[0][0].turnDiagnostic).toBe(
+      'Interrupted during tool execution before receiving a tool completion receipt (execution outcome unknown). Exit cause unknown. Pi stderr: none observed',
+    );
   });
 });
 
@@ -337,6 +450,33 @@ describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
     await expect(proc.request({ type: 'get_state' })).rejects.toThrow(
       'pi process exited (code=1, signal=null)\nPi startup stderr:\nCannot find module placeholder',
     );
+  });
+
+  it('adds temp dir diagnostics when extension loading failed on a write error', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const proc = createProcess();
+    const error = proc.request({ type: 'get_state' }).catch((err: Error) => err);
+    child.stderr.emit('data', Buffer.from(
+      'Error: Failed to load extension "cindy-bridge.ts": Failed to load extension: EDQUOT: unknown error, write\n',
+    ));
+    child.emit('close', 1, null);
+    const result = await error as Error;
+    expect(result.message).toContain('the failing location is unknown');
+    expect(result.message).toContain('Local system temp directory diagnostics');
+    expect(result.message).toContain('write probe');
+  });
+
+  it('does not add local filesystem diagnostics for a remote executor', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const proc = createProcess(undefined, false);
+    const error = proc.request({ type: 'get_state' }).catch((err: Error) => err);
+    child.stderr.emit('data', Buffer.from('Failed to load extension: EDQUOT: write\n'));
+    child.emit('close', 1, null);
+    const result = await error as Error;
+    expect(result.message).toContain('EDQUOT');
+    expect(result.message).not.toContain('Local system temp directory diagnostics');
   });
 
   it('redacts complete stderr lines before bounding the diagnostic tail', async () => {

@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../serverIconCacheHost.js', () => ({
   pluginMarketServerIconCache: { resolve: mocks.resolveIcon },
 }));
-vi.mock('../service.js', () => ({
+vi.mock('../service.desktop.js', () => ({
   getPluginMarketService: () => mocks.service,
 }));
 vi.mock('../../security/trustedAppRenderer.js', async (importOriginal) => ({

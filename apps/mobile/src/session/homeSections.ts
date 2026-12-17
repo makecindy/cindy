@@ -62,7 +62,13 @@ export type HomeTaskRow =
 
 export type HomeRow = HomeTaskRow;
 
-export type HomeSection<Row extends HomeRow = HomeRow> = { data: Row[]; key: string; title: string | null; count?: number };
+export type HomeSection<Row extends HomeRow = HomeRow> = {
+  data: Row[];
+  key: string;
+  title: string | null;
+  count?: number;
+  projectSummary?: string;
+};
 
 export const HOME_MAIN_SECTION_KEY = 'main';
 
@@ -665,6 +671,18 @@ function snoozeLabel(until: number, pendingSync = false): string {
   return pendingSync ? `${base} · ${i18n.t('devices.list.menu.inbox.pendingSync')}` : base;
 }
 
+function workingProjectSummary(rows: readonly HomeRow[]): string | undefined {
+  const names = new Set<string>();
+  for (const row of rows) {
+    if (row.kind !== 'session' || row.source !== 'project') continue;
+    const name = row.projectLabel?.trim();
+    if (!name || names.has(name)) continue;
+    if (names.size === 3) return [...names].join(' · ') + '…';
+    names.add(name);
+  }
+  return names.size ? [...names].join(' · ') : undefined;
+}
+
 export function buildInboxHomeSections(
   home: MobileHomePresentation,
   collapsed: ReadonlySet<string>,
@@ -731,6 +749,7 @@ export function buildInboxHomeSections(
       : 0);
     const key = `inbox-${group}`;
     sections.push({ key, title: i18n.t(`devices.list.menu.inbox.${group}`), count: data.length,
+      projectSummary: group === 'working' ? workingProjectSummary(data) : undefined,
       data: collapsed.has(key) ? [] : data });
   }
   return sections;

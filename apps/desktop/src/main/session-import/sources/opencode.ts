@@ -9,6 +9,7 @@ import {
   envDir,
   firstNonEmpty,
   isRecord,
+  localFileUriToPath,
   makeTitle,
   num,
   parseDataUrl,
@@ -296,17 +297,17 @@ async function loadJsonMessages(storage: string, id: string): Promise<{ messages
   return { messages, revert };
 }
 
-function fileImage(part: Record<string, unknown>): NormalizedImage | null {
+function fileImage(part: Record<string, unknown>, fileUrlOptions?: { windows?: boolean }): NormalizedImage | null {
   const mime = firstNonEmpty(part.mime, part.mimeType);
   const url = str(part.url);
   if (!mime.startsWith('image/') || !url) return null;
   const parsed = parseDataUrl(url);
   if (parsed) return parsed;
-  if (url.startsWith('file://')) return { mimeType: mime, filePath: decodeURIComponent(url.slice('file://'.length)) };
-  return null;
+  const filePath = localFileUriToPath(url, fileUrlOptions);
+  return filePath ? { mimeType: mime, filePath } : null;
 }
 
-export function parseOpenCodeMessage(m: OcMessage): NormalizedMessage[] {
+export function parseOpenCodeMessage(m: OcMessage, fileUrlOptions?: { windows?: boolean }): NormalizedMessage[] {
   const out: NormalizedMessage[] = [];
   const createdAt = m.createdAt;
   let i = 0;
@@ -317,7 +318,7 @@ export function parseOpenCodeMessage(m: OcMessage): NormalizedMessage[] {
       const type = str(p.type);
       if (type === 'text' && p.synthetic !== true && p.ignored !== true && typeof p.text === 'string') texts.push(p.text);
       else if (type === 'file') {
-        const image = fileImage(p);
+        const image = fileImage(p, fileUrlOptions);
         if (image) images.push(image);
       }
     }

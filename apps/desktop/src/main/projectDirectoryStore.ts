@@ -17,8 +17,9 @@ interface RegisteredDirectories {
   directoryIdentities: Record<string, ProjectRootIdentity[]>;
 }
 
-const store = createOverrideSettingsFile<RegisteredDirectories>({
-  filePath: () => ownerScopedUserDataPath('project-directories.json'),
+const directoryFile = () => ownerScopedUserDataPath('project-directories.json');
+const createDirectoryStore = (filePath = directoryFile, scopeKey = activeOwnerScopeKey) => createOverrideSettingsFile<RegisteredDirectories>({
+  filePath,
   defaults: { directories: {}, roots: {}, directoryIdentities: {} },
   normalize: (raw) => {
     const directories: Record<string, ProjectDirectory[]> = {};
@@ -32,13 +33,15 @@ const store = createOverrideSettingsFile<RegisteredDirectories>({
     const stored = raw as Partial<RegisteredDirectories>;
     return { directories, roots: stored.roots ?? {}, directoryIdentities: stored.directoryIdentities ?? {} };
   },
-  scopeKey: activeOwnerScopeKey,
+  scopeKey,
   preserveUnreadableFile: true,
   logLoadedValue: false,
   maxBytes: 1024 * 1024,
   log: createLogger('project-directories'),
   label: 'project-directories',
 });
+
+const store = createDirectoryStore();
 
 export function readProjectDirectories(): Record<string, ProjectDirectory[]> {
   store.invalidateIfChanged();
@@ -73,15 +76,60 @@ export function readAtResourceRootGrants(projects: readonly string[]) {
   return allowed;
 }
 
-export async function recordProjectRoot(identity: ProjectRootIdentity, assertCurrent: () => void): Promise<boolean> {
+export async function recordProjectRoot(identity: ProjectRootIdentity, assertCurrent: () => void,
+  onWriteDispatched?: () => void): Promise<boolean> {
   const key = rootKey(identity.path);
   let recorded = false;
   await store.updateAtomic(current => {
     if (current.value.roots[key]) return null;
     recorded = true;
     return { roots: { ...current.value.roots, [key]: identity } };
-  }, { assertWritable: assertCurrent });
+  }, { assertWritable() {
+    assertCurrent();
+    if (recorded) onWriteDispatched?.();
+  } });
   return recorded;
+}
+
+export async function withProjectRootPublication(
+  identities: readonly ProjectRootIdentity[], check: () => void,
+  operation: (commit: (transaction: (publish: () => void) => void) => void) => Promise<void>,
+): Promise<void> {
+  check();
+  const file = directoryFile();
+  const scope = activeOwnerScopeKey();
+  const pinned = createDirectoryStore(() => file, () => scope);
+  await withCrossProcessLock(file + '.lock', {
+    label: 'project-directories-settings', waitMs: 12_000, beforeAttempt: check,
+  }, async status => {
+    check();
+    if (!status.held) throw new Error('Project directories are busy');
+    await operation(transaction => {
+      check();
+      const previous = pinned.readStrict().roots;
+      const roots = { ...previous };
+      let changed = false;
+      for (const root of identities) {
+        const key = rootKey(root.path);
+        if (roots[key]) continue;
+        roots[key] = root;
+        changed = true;
+      }
+      let published = false;
+      try {
+        transaction(() => {
+          check();
+          if (!changed) return;
+          pinned.writePatch({ roots });
+          published = true;
+          check();
+        });
+      } catch (error) {
+        if (published) pinned.writePatch({ roots: previous });
+        throw error;
+      }
+    });
+  });
 }
 
 export async function forgetProjectRootIdentity(dir: string, check: () => void): Promise<void> {

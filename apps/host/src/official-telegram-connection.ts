@@ -36,6 +36,7 @@ interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   admission?: ImWriterAdmission;
   getFeishuUrl?(): string;
   getDiscordUrl?(): string;
+  getWecomUrl?(): string;
   accountFingerprint: string;
   isCurrent(): boolean;
   assertWritable(): void;
@@ -53,6 +54,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   const logger = createLogger('host:official-telegram');
   const feishuLogger = createLogger('host:official-feishu');
   const discordLogger = createLogger('host:official-discord');
+  const wecomLogger = createLogger('host:official-wecom');
   const log = {
     info() {},
     warn() { logger.warn('Official Telegram operation failed'); },
@@ -65,11 +67,14 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   let preparing: Promise<void> | null = null;
   let startWanted = false;
   let closed = false;
-  const assertAdmitted = () => {
+  const assertConnectionCurrent = () => {
     if (closed) throwIpcError('PRECONDITION_FAILED', 'Official IM connection is closed');
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
-    ports.assertWritable();
     admission?.assertCurrent();
+  };
+  const assertAdmitted = () => {
+    assertConnectionCurrent();
+    ports.assertWritable();
   };
   const assertCurrent = () => {
     assertAdmitted();
@@ -77,6 +82,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   };
   const settingsFile = ports.settingsFile ?? path.join(ports.ownerRoot,
     sharedSettings ? OFFICIAL_SETTINGS_FILE : HOST_PREVIEW_OFFICIAL_SETTINGS_FILE);
+  let activated = false;
   let store!: SlackHookStore;
   let manager!: ReturnType<typeof createHookControlManager>;
   let listening = false;
@@ -118,6 +124,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     manager = createHookControlManager({
       ...ports,
       ...ports.assemble?.(store),
+      getAccountFingerprint: () => ports.accountFingerprint,
       store,
       log,
       getXUrl: unavailable,
@@ -125,6 +132,8 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       explicitFeishuBinding: true,
       getDiscordUrl: ports.getDiscordUrl ?? unavailable,
       explicitDiscordBinding: true,
+      getWecomUrl: ports.getWecomUrl ?? unavailable,
+      explicitWecomBinding: true,
       accountInitiallyActive: false,
       isAvailable: hasRuntimeAdmission,
       hasRuntimeAdmission,
@@ -143,6 +152,8 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       onProviderIdentityRejected(provider, failure) {
         if (provider === 'discord') {
           discord?.rejectIdentity(failure);
+        } else if (provider === 'wecom') {
+          wecomLogger.warn('Official WeCom device identity rejected', failure);
         } else if (provider === 'feishu') {
           feishu?.rejectIdentity(failure);
           feishuLogger.warn('Official Feishu device identity rejected', failure);
@@ -364,6 +375,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
         discord?.prepareStart(Boolean(config.discordBindingCache));
       }
       manager.activateAccount();
+      activated = true;
     } catch {
       listening = false;
       log.warn();
@@ -372,6 +384,11 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   }
 
   return {
+    inboxScope() {
+      if (!activated || !runtimeReady || !settingsReady || path.dirname(settingsFile) !== ports.ownerRoot) return null;
+      try { assertConnectionCurrent(); } catch { return null; }
+      return { root: ports.ownerRoot, settingsFile: path.basename(settingsFile), fingerprint: ports.accountFingerprint };
+    },
     async control(action: string, bindingId?: unknown) {
       assertCurrent();
       switch (action) {

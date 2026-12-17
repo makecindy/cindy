@@ -28,6 +28,7 @@
     "@types/ws": "^8.18.1",
     "esbuild": "^0.28.1",
     "playwright-core": "1.64.0",
+    "postject": "1.0.0-alpha.6",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
     "vitest": "^3.2.4"

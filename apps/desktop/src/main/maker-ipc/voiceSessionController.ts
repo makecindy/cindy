@@ -66,6 +66,11 @@ export const VOICE_VISIBLE_SESSIONS_SQL = `SELECT
   s.user_send_at AS userSendAt,
   s.last_activity_at AS lastActivityAt,
   s.inbox_handled_at AS inboxHandledAt,
+  s.im_channel AS imChannel,
+  s.im_bot_context_id AS imBotContextId,
+  s.im_user_id AS imUserId,
+  s.feishu_bot_app_id AS feishuBotAppId,
+  s.feishu_open_id AS feishuOpenId,
   s.active_turn_started_at AS activeTurnStartedAt,
   s.last_turn_ended_at AS lastTurnEndedAt,
   s.cleared_at AS clearedAt,
@@ -85,7 +90,7 @@ LEFT JOIN messages tail ON tail.rowid = (
 WHERE s.status = 'active'
   AND s.hidden_at IS NULL
   AND ${remoteVisibleSessionSql('s')}
-  AND s.source IN ('desktop', 'feishu', 'slack', 'telegram', 'x', 'discord', 'discord-hook', 'wechat', 'dingtalk', 'wecom', 'imessage', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
+  AND s.source IN ('desktop', 'feishu', 'slack', 'telegram', 'x', 'discord', 'discord-hook', 'wechat', 'dingtalk', 'wecom', 'wecom-hook', 'imessage', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
   AND (s.orca_role IS NULL OR s.orca_role != 'worker')`;
 
 export const VOICE_OPEN_TASK_SQL = `SELECT id, title FROM sessions

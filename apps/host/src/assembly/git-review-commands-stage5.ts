@@ -1,13 +1,18 @@
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { GIT_REVIEW_REMOTE_OP_CHANNEL, isScopedPeer, parseSharedTaskPeer } from '@cindy/device-link';
+import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import type { createInboundDispatch } from '../../../desktop/src/main/device-link/dispatch.js';
+import type { createRemoteControlAccess } from '../../../desktop/src/main/device-link/remoteControlAccessCore.js';
+import { remoteVisibleSessionSql } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import {
   createReviewWriteCommands,
   parseCommitPayload,
   parsePushPayload,
   parseTargets,
   handleGitReviewRemoteOp,
+  isGitReviewReadOp,
   type GitReviewRemoteOpArgs,
 } from '../../../desktop/src/main/git-review/reviewWriteCommandsCore.js';
 import { parseSessionId, parseHunkPayload } from '../../../desktop/src/main/git-review/readCore.js';
@@ -28,7 +33,6 @@ import { readStatus } from '../../../desktop/src/main/git-review/statusReader.js
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.js';
 import type { ReviewScope, ReviewStageAction } from '../../../desktop/src/main/git-review/types.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import {
   getTurnChangeSets,
   listAccountTurnChangeSets,
@@ -36,7 +40,7 @@ import {
 } from '../../../desktop/src/main/turn-change-set/store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createGitReadAdmission } from '../agent/git-read-admission.js';
-import { gitReviewIpcBindings, type GitReviewReadDeps } from '../ipc-bindings/git-review.js';
+import { gitReviewIpcBindings, LocalGitReviewRequiredError, type GitReviewReadDeps } from '../ipc-bindings/git-review.js';
 import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 
 interface PushDestination {
@@ -113,7 +117,10 @@ function gitValue(root: string, ...args: string[]): string {
   }).trimEnd();
 }
 
-export function assembleGitReviewWrites(current: (sessionId: string) => GitReviewWriter | null) {
+export function assembleGitReviewWrites(
+  current: (sessionId: string) => GitReviewWriter | null,
+  revalidateScope?: (sessionId: string) => Promise<void>,
+) {
   let closing = false;
   const active = new Set<Promise<void>>();
   function capture(sessionId: string) {
@@ -298,6 +305,7 @@ export function assembleGitReviewWrites(current: (sessionId: string) => GitRevie
   const commands = createReviewWriteCommands(
     {
       async resolveScope(id) {
+        await revalidateScope?.(id);
         return current(id)?.scope ?? changed();
       },
       readStatus,
@@ -338,37 +346,96 @@ type DeviceReviewContext = HostIpcHandlerContext & {
   registerReplyCheck: NonNullable<HostIpcHandlerContext['registerReplyCheck']>;
 };
 
-export function assembleDeviceGitReviewReads(
-  deps: GitReviewReadDeps,
-  captureDevice: (sessionId: string, ctx: DeviceReviewContext) => () => void,
-) {
-  const bindings = gitReviewIpcBindings(deps);
+type DeviceReviewAuthority = {
+  dispatch: Pick<ReturnType<typeof createInboundDispatch>, 'captureInboundController' | 'remoteInvokeEpoch'>;
+  access: Pick<ReturnType<typeof createRemoteControlAccess>,
+    'isControllerAccessAllowed' | 'deviceAccessGeneration' | 'remoteControlAccessGeneration'>;
+  readDeviceLinkSettings(): { remoteControlEnabled: boolean };
+  controllerAllowed(peer: string): boolean;
+};
+
+function denyDeviceRead(): never {
+  throwIpcError('PERMISSION_DENIED', 'Remote Git review is not authorized');
+}
+
+function captureDevice(ports: DeviceReviewAuthority, ctx: DeviceReviewContext, args: GitReviewRemoteOpArgs) {
+  const origin = getDeviceLinkInvokeContext();
+  const peer = origin?.controllerDeviceId;
+  if (!peer || peer !== ctx.controllerDeviceId || origin.channel !== GIT_REVIEW_REMOTE_OP_CHANNEL) denyDeviceRead();
+  const guest = parseSharedTaskPeer(peer);
+  const share = origin.sharedTask;
+  if (isScopedPeer(peer) || share) {
+    if (!share || guest?.role !== 'guest' || guest.sharedTaskId !== share.author.sharedTaskId
+      || guest.memberId !== share.author.memberId) denyDeviceRead();
+  }
+  const device = guest?.deviceId ?? peer;
+  const { dispatch, access } = ports;
+  const link = dispatch.captureInboundController(peer);
+  const epoch = dispatch.remoteInvokeEpoch(peer);
+  const globalGeneration = access.remoteControlAccessGeneration();
+  const deviceGeneration = access.deviceAccessGeneration(device);
+  const peerGeneration = access.deviceAccessGeneration(peer);
+  const check = () => {
+    ctx.signal.throwIfAborted();
+    if (!link() || dispatch.remoteInvokeEpoch(peer) !== epoch || !ports.readDeviceLinkSettings().remoteControlEnabled
+      || access.remoteControlAccessGeneration() !== globalGeneration
+      || access.deviceAccessGeneration(device) !== deviceGeneration || access.deviceAccessGeneration(peer) !== peerGeneration
+      || !access.isControllerAccessAllowed(device) || !access.isControllerAccessAllowed(peer)) denyDeviceRead();
+    if (share) {
+      if (!share.isCurrent() || !share.authorize('file.read')) denyDeviceRead();
+      const payload = args?.payload as { sessionId?: unknown; source?: unknown } | null;
+      if (payload?.sessionId !== share.author.sessionId) denyDeviceRead();
+      if (args.op !== 'get' && !(args.op === 'file-diff' && (payload.source === 'staged' || payload.source === 'unstaged'))) denyDeviceRead();
+    } else if (!ports.controllerAllowed(peer)) denyDeviceRead();
+  };
+  check();
+  return check;
+}
+
+const visibleSession = `SELECT remote_host_id AS ssh FROM sessions
+  WHERE id = ? AND hidden_at IS NULL AND ${remoteVisibleSessionSql('sessions')}`;
+
+function refuseDeviceSshReview(): never {
+  throw Object.assign(new Error('[SSH_UNAVAILABLE] SSH workspace review is unavailable on the controlled device'),
+    { code: 'SSH_UNAVAILABLE' });
+}
+
+export function assembleDeviceGitReviewReads(deps: GitReviewReadDeps, authority: DeviceReviewAuthority) {
+  const bindings = gitReviewIpcBindings(deps, 'local-only');
   const admit = createGitReadAdmission(deps);
   return async (args: GitReviewRemoteOpArgs, ctx: DeviceReviewContext) => {
-    let checkDelivery: (() => void) | undefined;
-    const result = await handleGitReviewRemoteOp(args, (op, payload) =>
-      admit(ctx, async (admission) => {
-        const sessionId = parseSessionId(payload);
-        const check = captureDevice(sessionId, ctx);
-        const assertAuthorized = () => {
-          check();
-          admission.assertCurrent();
-        };
-        checkDelivery = assertAuthorized;
-        ctx.registerReplyCheck(() => {
-          try { assertAuthorized(); return true; } catch { return false; }
-        });
-        const readDb = () => {
-          assertAuthorized();
-          return admission.client.client;
-        };
-        const row = await readDb()
-          .drizzle.select({ id: sessions.id, ssh: sessions.remoteHostId })
-          .from(sessions)
-          .where(eq(sessions.id, sessionId))
-          .get();
+    const checkDevice = captureDevice(authority, ctx, args);
+    return admit(ctx, async admission => {
+      const assertAuthorized = () => {
+        admission.assertCurrent();
+        checkDevice();
+      };
+      if (!isGitReviewReadOp(args?.op)) return { ok: false as const, message: 'Unsupported Git review operation' };
+      const sessionId = parseSessionId(args.payload);
+      const readDb = () => {
         assertAuthorized();
-        if (!row) throwIpcError('PRECONDITION_FAILED', 'Session unavailable');
+        return admission.client.client;
+      };
+      const session = () => {
+        const client = readDb();
+        let row: { ssh: string | null } | undefined;
+        try {
+          row = client.withMemberDatabase?.(db =>
+            db.prepare<[string], { ssh: string | null }>(visibleSession).get(sessionId));
+        } catch {
+          throwIpcError('PRECONDITION_FAILED', 'Unable to verify Git review session');
+        }
+        if (!row) throwIpcError('NOT_FOUND', 'Session does not exist');
+        return row;
+      };
+      const checkDelivery = () => {
+        if (session().ssh) refuseDeviceSshReview();
+      };
+      checkDelivery();
+      ctx.registerReplyCheck(() => {
+        try { checkDelivery(); return true; } catch { return false; }
+      });
+      const result = await handleGitReviewRemoteOp(args, async (op, payload) => {
         if (op === 'turn-list') {
           return listAccountTurnChangeSets(sessionId, admission.client.userId, readDb, assertAuthorized);
         }
@@ -382,11 +449,16 @@ export function assembleDeviceGitReviewReads(
             throwIpcError('INVALID_PARAMS', 'Invalid turn change-set ids');
           return getTurnChangeSets(sessionId, ids, readDb, admission.client.userId);
         }
-        if (row.ssh) throw new Error('[SSH_UNAVAILABLE] SSH workspace review is unavailable on the controlled device');
         return bindings['git-review:' + op]!([payload], ctx);
-      }),
-    );
-    checkDelivery?.();
-    return result;
+      }).catch(error => {
+        if (error instanceof LocalGitReviewRequiredError) {
+          session();
+          refuseDeviceSshReview();
+        }
+        throw error;
+      });
+      checkDelivery();
+      return result;
+    });
   };
 }

@@ -10,6 +10,10 @@ import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createResponsesChatHandler, translateResponsesRequest } from '@cindy/responses-chat-bridge';
 import { createResponsesAnthropicHandler } from '@cindy/responses-anthropic-bridge';
+
+vi.mock('../../mcp-integrations/codexEnvironment.desktop.js', () => ({ hasAttestedCodexDescendantMcpContext: () => false, canCodexDescendantCallGhost: async () => false, getAttestedCodexDescendantWorkingDir: () => undefined }));
+vi.mock('../../mcp-integrations/ghost.desktop.js', () => ({ isAgentPluginToolAvailableByInstance: () => false }));
+vi.mock('../../maker-ipc/botAuthorizationHost.js', () => ({ isBotAuthorizationSession: async () => false }));
 import { createPiProviderFetch, handlePiProviderRequest } from '../pi-provider-transport.js';
 import { TEST_XD_GATEWAY_BASE_URL as XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
 
@@ -853,6 +857,17 @@ describe('decideCodexRoute', () => {
 });
 
 describe('chatBridgeCapabilitiesForRoute', () => {
+  it('drops per-thread response transforms when a bound session is released', async () => {
+    const host = await freshCodexProxyHost();
+    const { responsesItemIdStripController, responsesToolCallHistoryStripController } = await import('../thread-strip-controllers.js');
+    host.registerComposed('session-release', 'thread-release', 'SYNTHETIC_TEST_INSTRUCTION');
+    responsesItemIdStripController.markActive('thread-release', 'fixture');
+    responsesToolCallHistoryStripController.markActive('thread-release', 'fixture');
+    host.unregister('session-release');
+    expect(responsesItemIdStripController.shouldStrip('thread-release')).toBe(false);
+    expect(responsesToolCallHistoryStripController.shouldStrip('thread-release')).toBe(false);
+  });
+
   it('fails closed before a pending target reaches the old custom local bridge', async () => {
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');
@@ -920,6 +935,21 @@ describe('chatBridgeCapabilitiesForRoute', () => {
       setCustomProviderKeyReader(() => null);
       setCustomProviders([]);
     }
+  });
+
+  it('only opts custom chat routes with declared levels into reasoning_effort', async () => {
+    const { chatBridgeCapabilitiesForRoute } = await freshCodexProxyHost();
+    const model = { id: 'local', name: 'Local', userModelConfig: { id: 'local', name: 'Local' },
+      contextWindow: 8192, efforts: ['low', 'high'] as ('low' | 'high')[], defaultEffort: 'low' as const };
+    const route = (override?: 'low-high' | 'omit') =>
+      chatBridgeCapabilitiesForRoute('http://localhost:11434/v1', 'local', undefined, undefined,
+        { ...model, reasoningOverride: override });
+    expect(route().reasoningField).toBeUndefined();
+    expect(route('low-high').reasoningField).toBe('reasoning_effort');
+    expect(route('omit').reasoningField).toBe('none');
+    const body = { model: 'local', input: 'hello', reasoning: { effort: 'high' } };
+    expect(translateResponsesRequest(body, { capabilities: route('low-high') })).toMatchObject({ reasoning_effort: 'high' });
+    expect(translateResponsesRequest(body, { capabilities: route('omit') })).not.toHaveProperty('reasoning_effort');
   });
 
   it('does not forward unsupported passthrough fields into the translator', async () => {
@@ -2701,7 +2731,12 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     }
   });
 
-  it('passes a locked Subagent effort through the Chat local bridge', async () => {
+  it.each([
+    { locked: 'high', native: 'medium', efforts: ['high'], expected: 'high' },
+    { locked: 'persistent', native: 'disabled', efforts: ['high', 'persistent'], expected: 'disabled' },
+    { locked: 'persistent', native: 'high', efforts: ['high', 'persistent'], expected: 'high' },
+    { locked: 'persistent', native: 'disabled', efforts: ['high'], expected: 'high' },
+  ] as const)('routes locked $locked and native $native to $expected through the Chat local bridge', async ({ locked, native, efforts, expected }) => {
     const host = await freshCodexProxyHost();
     const { setCustomProviders } = await import('../active-catalog.js');
     const { setCustomProviderKeyReader } = await import('../provider-route.js');
@@ -2720,7 +2755,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
           modelIdRewrite: { stripPrefix: 'chat/' },
         },
       },
-      models: { codex: [{ id: 'chat/model-a', name: 'Chat Model A', efforts: ['high'] }] },
+      models: { codex: [{ id: 'chat/model-a', name: 'Chat Model A', efforts }] },
     } as never]);
     setCustomProviderKeyReader(() => 'locked-chat-key');
     host.registerComposed(
@@ -2731,7 +2766,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         subagentRoute: {
           providerId: 'locked-chat-provider',
           catalogModel: 'chat/model-a',
-          reasoningEffort: 'high',
+          reasoningEffort: locked,
         },
       },
     );
@@ -2740,7 +2775,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
 
     const parsedBody = {
       model: 'gpt-5.6-sol',
-      reasoning: { effort: 'medium', summary: 'auto' },
+      reasoning: { effort: native, summary: 'auto' },
       input: [],
     };
     const ctx = {
@@ -2773,7 +2808,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         parsedBody: {
           ...parsedBody,
           model: 'chat/model-a',
-          reasoning: { effort: 'high', summary: 'auto' },
+          reasoning: { effort: expected, summary: 'auto' },
           instructions: 'PRODUCT_PROMPT',
         },
         requestHeaders: ctx.headers,
@@ -3915,8 +3950,8 @@ describe('codex proxy host', () => {
       webSocketTransforms: (ctx: { url: string; headers: Readonly<Record<string, string>> }) => { outbound: Transform };
     };
     const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
-    const send = async (input: unknown[], previous_response_id?: string): Promise<Buffer> => {
-      const payload = Buffer.from(JSON.stringify({ ...(previous_response_id ? { previous_response_id } : {}), type: 'response.create', model: 'gpt-5.4', input }));
+    const send = async (input: unknown[], previous_response_id?: string, tools?: unknown[]): Promise<Buffer> => {
+      const payload = Buffer.from(JSON.stringify({ ...(previous_response_id ? { previous_response_id } : {}), type: 'response.create', model: 'gpt-5.4', input, tools }));
       const header = Buffer.alloc(14);
       header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
       const { outbound } = proxyOpts.webSocketTransforms({ url: '/backend-api/codex/responses', headers: {} });
@@ -3938,6 +3973,12 @@ describe('codex proxy host', () => {
     expect(replay[0].call_id.length).toBeLessThanOrEqual(64);
     expect(replay[1].call_id).toBe(replay[0].call_id);
     expect(JSON.parse((await send([exchange[1]], 'previous')).toString()).input).toEqual([exchange[1]]);
+
+    const exec = { type: 'custom', name: 'exec', description: 'x'.repeat(1_177_756) };
+    const forwarded = JSON.parse((await send(exchange, undefined, [exec])).toString());
+    expect(forwarded.tools[0].description).toContain('ALL_TOOLS');
+    expect(forwarded.tools[0].description.length).toBeLessThan(1_048_576);
+    expect(forwarded.input).toEqual(replay);
 
     const ordinary = await send([image, image]);
     expect(JSON.parse(ordinary.toString()).input).toEqual([image, image]);
@@ -4604,7 +4645,7 @@ describe('codex proxy host', () => {
     expect(disconnect).toHaveBeenCalledTimes(expected ? 1 : 0);
   });
 
-  it('keeps the parent websocket while observing every subagent over HTTP', async () => {
+  it('keeps the parent websocket while routed and unregistered children use HTTP', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43210',
@@ -4909,6 +4950,91 @@ describe('codex proxy host', () => {
     } finally {
       clearSessionProvider('sub2api-session');
       setCustomProviders([]);
+    }
+  });
+
+  const namedPool = 'openai-sub-12345678';
+  it.each([
+    { route: 'direct', pool: null, supported: true, native: 'disabled', expected: 'disabled' },
+    { route: 'direct', pool: null, supported: false, native: 'disabled', expected: null },
+    { route: 'smart', pool: null, supported: true, native: 'disabled', expected: 'disabled' },
+    { route: 'smart', pool: null, supported: true, native: 'high', expected: 'high' },
+    { route: 'smart', pool: null, supported: false, native: 'disabled', expected: 'high' },
+    { route: 'direct', pool: 'openai', supported: true, native: 'disabled', expected: 'disabled' },
+    { route: 'direct', pool: 'openai', supported: false, native: 'disabled', expected: null },
+    { route: 'smart', pool: 'openai', supported: true, native: 'disabled', expected: 'disabled' },
+    { route: 'smart', pool: 'openai', supported: true, native: 'high', expected: 'high' },
+    { route: 'smart', pool: 'openai', supported: false, native: 'disabled', expected: 'high' },
+    { route: 'direct', pool: namedPool, supported: true, native: 'disabled', expected: 'disabled' },
+    { route: 'direct', pool: namedPool, supported: false, native: 'disabled', expected: null },
+    { route: 'direct', pool: namedPool, supported: undefined, native: 'disabled', expected: null },
+    { route: 'smart', pool: namedPool, supported: false, native: 'disabled', expected: 'high' },
+    { route: 'engine', pool: namedPool, supported: true, native: 'disabled', expected: 'disabled' },
+    { route: 'other-pool', pool: 'openai', supported: true, native: 'disabled', expected: 'high' },
+    { route: 'other-pool', pool: namedPool, supported: true, native: 'disabled', expected: 'high' },
+  ])('reconciles native $native on $route with persistent support $supported in $pool', async ({ route, pool, supported, native, expected }) => {
+    const host = await freshCodexProxyHost();
+    const { setDiscoveredCodexModels, setSubscriptionPoolProviders } = await import('../active-catalog.js');
+    const { mapCodexModelsToCatalog } = await import('../codexModelMapping.js');
+    const { withParentReasoningEffort } = await import('../codex-smart-subagent-routing.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210', dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const model = 'gpt-6.3-astra';
+    const session = 'smart-persistent';
+    const headers: Record<string, string> = {};
+    const providerId = pool ?? 'openai';
+    const globalSupport = pool ? !supported : supported;
+    const accountEfforts = supported ? ['high', 'persistent'] as const : ['high'] as const;
+    let release: (() => void) | undefined;
+    let unbind: (() => void) | undefined;
+    try {
+      setSubscriptionPoolProviders([{ id: namedPool, name: 'Team', kind: 'openai' }]);
+      setDiscoveredCodexModels(pool && route === 'smart' ? [] : mapCodexModelsToCatalog({ models: [{
+        slug: model, visibility: 'list', supported_in_api: true,
+        supported_reasoning_levels: (globalSupport ? ['high', 'persistent'] : ['high']).map(effort => ({ effort })),
+      }] }));
+      if (pool) {
+        const { registerSessionSubscriptionAccount, bindNativePoolSessionExecution } = await import('../../subscription-accounts/session.js');
+        const account = {
+          id: 'selected', configDir: '/unused', assertCurrent: () => {}, readState: async () => ({ authenticated: true }),
+          readCodexModelEfforts: (id: string) => id === model && supported !== undefined ? accountEfforts : undefined,
+        };
+        release = registerSessionSubscriptionAccount(session, account);
+        if (route === 'engine') {
+          unbind = bindNativePoolSessionExecution(session, { providerId, connectionId: 'openai', account, assertCurrent: () => {} });
+        }
+        headers['thread-id'] = 'parent';
+      }
+      if (pool || route !== 'direct') setSessionProvider(session, providerId);
+      if (route !== 'direct') {
+        const otherPool = providerId === 'openai' ? namedPool : 'openai';
+        const child = route === 'smart' ? providerId : otherPool;
+        host.registerComposed(session, 'parent', 'PRODUCT_PROMPT', {
+          smartSubagentRoutes: withParentReasoningEffort([{ providerId: child, catalogModel: model }], 'persistent'),
+        });
+        headers['thread-id'] = 'child';
+        headers['x-openai-subagent'] = 'collab_spawn';
+        headers['x-codex-parent-thread-id'] = 'parent';
+      } else if (pool) {
+        host.registerComposed(session, 'parent', 'PRODUCT_PROMPT');
+      }
+      const ctx = { reqId: 1, method: 'POST', url: '/responses', headers, upstreamBase: 'https://chatgpt.com/backend-api/codex' };
+      let body: unknown = { model, input: [], reasoning: { effort: native, context: 'all_turns' } };
+      for (const transform of mockState.createAnthropicCompatProxy.mock.calls[0][0].transformRequest) {
+        body = transform(body, ctx) ?? body;
+      }
+      expect(body).toHaveProperty('reasoning', { context: 'all_turns', ...(expected ? { effort: expected } : {}) });
+    } finally {
+      unbind?.();
+      release?.();
+      host.unregister(session);
+      clearSessionProvider(session);
+      setDiscoveredCodexModels([]);
+      setSubscriptionPoolProviders([]);
     }
   });
 
@@ -6341,6 +6467,106 @@ describe('codex proxy host', () => {
         server.closeAllConnections();
         await new Promise<void>(resolve => server.close(() => resolve()));
         clearUsagePricing('codex-non-xai-session');
+      }
+    });
+
+    it('captures served model and links request identity on local-handler bridged Codex responses', async () => {
+      const host = await freshCodexProxyHost();
+      const { registerUsagePricing, clearUsagePricing } = await import('../model-usage-pricing.js');
+      const { ModelRequestUsageTurn, bindHttpModelRequest } = await import('../model-request-usage.js');
+      const { createModelRequestIdentity, MODEL_REQUEST_SOURCE } = await import('@cindy/maker-core/tool-lifecycle');
+      const real = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', dispose: vi.fn() });
+      await host.ensureCodexProxyReady();
+      const options = mockState.createAnthropicCompatProxy.mock.calls[0][0];
+      expect(options.localResponseObserver).toBeTypeOf('function');
+
+      const sessionId = 'codex-local-bridge-session';
+      const threadId = 'codex-local-bridge-thread';
+      host.registerComposed(sessionId, threadId, 'PRODUCT_PROMPT');
+      const resolveObserved = registerUsagePricing(sessionId, true);
+      const turn = new ModelRequestUsageTurn(sessionId);
+      const identity = createModelRequestIdentity();
+      let mode: 'sse' | 'json' | 'error' = 'sse';
+
+      const proxy = await real.createAnthropicCompatProxy({
+        upstream: () => 'http://127.0.0.1:2/v1',
+        localResponseObserver: options.localResponseObserver,
+        routingTransform: (_body, ctx) => ({
+          localHandler: async ({ res }) => {
+            if (mode === 'sse') {
+              bindHttpModelRequest(ctx.headers, sessionId, identity, { threadId, turnId: 'turn-1' });
+              res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+              res.write('event: response.completed\ndata: ' + JSON.stringify({
+                type: 'response.completed',
+                response: {
+                  id: 'resp_local_sse',
+                  model: 'deepseek-chat',
+                  usage: { input_tokens: 120, output_tokens: 34, input_tokens_details: { cached_tokens: 40 } },
+                },
+              }) + '\n\n');
+              res.end();
+              return;
+            }
+            if (mode === 'json') {
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({
+                id: 'resp_local_json',
+                model: 'deepseek-reasoner',
+                usage: { input_tokens: 75, output_tokens: 18, input_tokens_details: { cached_tokens: 15 } },
+              }));
+              return;
+            }
+            res.writeHead(403, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({
+              model: 'should-not-capture',
+              usage: { input_tokens: 10, output_tokens: 5, input_tokens_details: { cached_tokens: 0 } },
+            }));
+          },
+        }),
+      });
+      try {
+        const sseRes = await fetch(`${proxy.url}/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': threadId },
+          body: JSON.stringify({ model: 'deepseek-chat', stream: true, input: [] }),
+        });
+        expect(sseRes.status).toBe(200);
+        await sseRes.text();
+        expect(resolveObserved({ threadId, inputTokens: 120, outputTokens: 34, cacheReadTokens: 40 }))
+          .toEqual({ model: 'deepseek-chat' });
+
+        const linkedRow: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; requestId?: string; requestStartedAt?: number } = {
+          inputTokens: 80, outputTokens: 34, cacheReadTokens: 40, cacheCreationTokens: 0,
+        };
+        turn.project({ [MODEL_REQUEST_SOURCE]: { agent: 'codex', threadId, turnId: 'turn-1' } }, linkedRow);
+        turn.close();
+        expect(linkedRow).toMatchObject({ requestId: identity.requestId, requestStartedAt: identity.requestStartedAt });
+
+        mode = 'json';
+        const jsonRes = await fetch(`${proxy.url}/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': threadId },
+          body: JSON.stringify({ model: 'deepseek-reasoner', stream: false, input: [] }),
+        });
+        expect(jsonRes.status).toBe(200);
+        await jsonRes.text();
+        expect(resolveObserved({ threadId, inputTokens: 75, outputTokens: 18, cacheReadTokens: 15 }))
+          .toEqual({ model: 'deepseek-reasoner' });
+
+        mode = 'error';
+        const errRes = await fetch(`${proxy.url}/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': threadId },
+          body: JSON.stringify({ model: 'should-not-capture', stream: false, input: [] }),
+        });
+        expect(errRes.status).toBe(403);
+        await errRes.text();
+        expect(resolveObserved({ threadId, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0 })).toBeUndefined();
+      } finally {
+        turn.close();
+        await proxy.dispose();
+        clearUsagePricing(sessionId);
       }
     });
 
@@ -8676,7 +8902,7 @@ describe('codex proxy host', () => {
   it.each([
     'https://api.minimaxi.com/v1',
     'https://api.minimax.io/v1/',
-  ])('clamps MiniMax Responses xhigh effort to high for %s', async (baseUrl) => {
+  ])('normalizes MiniMax Responses effort and replayed Codex tools for %s', async (baseUrl) => {
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');
     const { setCustomProviders } = await import('../active-catalog.js');
@@ -8702,10 +8928,14 @@ describe('codex proxy host', () => {
     setSessionProvider('session-minimax', 'renamed-minimax');
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
+    const collaboration = { type: 'namespace', name: 'collaboration', tools: [{ type: 'function', name: 'followup_task' }] };
+    const historical = { type: 'additional_tools', role: 'developer', id: 'old-tools', tools: [collaboration] };
+    const user = { role: 'user', content: 'hello' };
     let current: unknown = {
       model: 'MiniMax-M3',
       reasoning: { effort: 'xhigh', summary: 'auto' },
-      input: [{ role: 'user', content: 'hello' }],
+      tools: [collaboration],
+      input: [historical, user],
     };
     const ctx = {
       method: 'POST',
@@ -8720,7 +8950,8 @@ describe('codex proxy host', () => {
     expect(current).toEqual({
       model: 'MiniMax-M3',
       reasoning: { effort: 'high' },
-      input: [{ role: 'user', content: 'hello' }],
+      tools: [collaboration],
+      input: [{ ...historical, tools: [] }, user],
     });
 
     let supportedEffort: unknown = {
@@ -9180,6 +9411,93 @@ describe('codex proxy host', () => {
     },
   );
 
+  it('sends ordinary custom Codex OpenAI Chat messages with configured output limits', async () => {
+    const host = await freshCodexProxyHost();
+    const proxy = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    const native = await vi.importActual<typeof import('../pi-provider-transport.js')>('../pi-provider-transport.js');
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const upstreamBodies: Record<string, unknown>[] = [];
+    const chatReply = [
+      { id: 'fixture-reply', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' } }] },
+      { id: 'fixture-reply', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 2, completion_tokens: 1 } },
+    ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n';
+    const upstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      upstreamBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).end(chatReply);
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    try {
+      const provider = buildUserProvider({ id: 'output-budget-custom', name: 'Custom Chat', runtimes: {
+        codex: {
+          wireProtocol: 'openai-chat',
+          baseUrl: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`,
+          models: [
+            { id: 'unbounded', name: 'Unbounded', contextWindow: 1_000_000 },
+            { id: 'bounded', name: 'Bounded', contextWindow: 1_000_000, maxOutputTokens: 8_192 },
+            { id: 'small-context', name: 'Small context', contextWindow: 8_192 },
+            { id: 'no-request-budget', name: 'No request budget', contextWindow: 1_000_000, supportsFastMode: true },
+          ],
+        },
+      } });
+      for (const model of provider.models.codex!) model.api = 'openai-completions';
+      setCustomProviders([provider]);
+      setCustomProviderKeyReader(() => 'fixture-key');
+      setSessionProvider('output-budget-session', provider.id);
+      host.registerComposed('output-budget-session', 'output-budget-thread', '');
+      host.setCodexProxyAuthInjection('env-key');
+      mockState.createAnthropicCompatProxy.mockImplementationOnce(proxy.createAnthropicCompatProxy);
+      vi.mocked(createPiProviderFetch).mockImplementation(native.createPiProviderFetch);
+      vi.mocked(handlePiProviderRequest).mockImplementation(native.handlePiProviderRequest);
+      await host.ensureCodexProxyReady();
+
+      const send = async (model: string, maxOutputTokens?: number, serviceTier?: string) => {
+        const response = await fetch(`${host.getCodexProxyEndpoint()}/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': 'output-budget-thread' },
+          body: JSON.stringify({
+            model,
+            input: [{ role: 'user', content: 'Say hello.' }],
+            stream: true,
+            ...(maxOutputTokens === undefined ? {} : { max_output_tokens: maxOutputTokens }),
+            ...(serviceTier === undefined ? {} : { service_tier: serviceTier }),
+          }),
+        });
+        const text = await response.text();
+        expect(response.status).toBe(200);
+        expect(text).toContain('response.completed');
+        expect(text).toContain('ok');
+      };
+
+      await send('unbounded', 32_000);
+      await send('bounded', 32_000);
+      await send('no-request-budget', undefined, 'priority');
+      await send('small-context', 32_000);
+
+      expect(upstreamBodies[0].max_completion_tokens ?? upstreamBodies[0].max_tokens).toBe(32_000);
+      expect(upstreamBodies[1].max_completion_tokens ?? upstreamBodies[1].max_tokens).toBe(8_192);
+      expect(upstreamBodies[3].max_completion_tokens ?? upstreamBodies[3].max_tokens).toBeGreaterThan(0);
+      expect(upstreamBodies[3].max_completion_tokens ?? upstreamBodies[3].max_tokens).toBeLessThanOrEqual(8_192);
+      expect(upstreamBodies[2]).not.toHaveProperty('max_completion_tokens');
+      expect(upstreamBodies[2]).not.toHaveProperty('max_tokens');
+      expect(upstreamBodies[2].service_tier).toBe('priority');
+    } finally {
+      vi.mocked(createPiProviderFetch).mockReset();
+      vi.mocked(handlePiProviderRequest).mockReset();
+      host.unregister('output-budget-session');
+      clearSessionProvider('output-budget-session');
+      setCustomProviders([]);
+      setCustomProviderKeyReader(() => null);
+      await host.disposeCodexProxy();
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+
   it('observes non-streaming provider service_tier from upstream responses', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
@@ -9525,6 +9843,43 @@ describe('codex proxy host', () => {
     }
   });
 
+  it('observes terminal failures after large SSE streams without parsing the tail of a skipped frame', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const observer = mockState.createAnthropicCompatProxy.mock.calls[0]![0].responseObserver;
+    const failure = 'data: {"type":"response.failed","response":{"error":{"code":"server_error","message":"SECRET_MESSAGE"}}}\r\n\r\n';
+    const delta = 'data: {"type":"response.output_text.delta","delta":"' + ' '.repeat(65536) + '"}\n\n';
+    const cases = [
+      { chunks: [delta.repeat(32) + failure], skipped: false },
+      { chunks: [delta.repeat(31), delta, failure.slice(0, -3), '\n', '\r', '\n'], skipped: false },
+      {
+        chunks: ['data: ' + '图'.repeat(700000), '\ndata: {"type":"error","code":"false_failure"}\r\n\r', '\n' + failure],
+        skipped: true,
+      },
+    ];
+    for (const { chunks, skipped } of cases) {
+      mockState.logger.warn.mockClear();
+      const sink = observer({
+        reqId: 53, method: 'POST', url: '/v1/responses', upstreamBase: 'https://example.test',
+        status: 200, requestHeaders: { 'thread-id': 'thread-large' },
+        responseHeaders: { 'content-type': 'text/event-stream' },
+        requestBody: Buffer.from('{"model":"auto","stream":true}'),
+      });
+      for (const chunk of chunks) sink?.onData?.(Buffer.from(chunk));
+      sink?.onEnd?.();
+      const warnings = mockState.logger.warn.mock.calls.map(([line]) => String(line));
+      const failures = warnings.filter(line => line.includes('SSE stream terminal failure'));
+      expect(warnings.some(line => line.includes('skipped oversized response'))).toBe(skipped);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatch(/errorCode\s+:\s+server_error/);
+      expect(warnings.join('\n')).not.toMatch(/SECRET_MESSAGE|false_failure|closed before terminal event/);
+    }
+  });
+
   it('does not falsely warn premature close on response.incomplete, compressed streams, or oversized streams', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
@@ -9581,6 +9936,20 @@ describe('codex proxy host', () => {
     expect(mockState.logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('codex provider service tier observer skipped oversized response'),
     );
+
+    mockState.logger.warn.mockClear();
+    mockState.logger.info.mockClear();
+    const jsonSink = observer({
+      reqId: 54, method: 'POST', url: '/v1/responses', upstreamBase: 'https://example.test',
+      status: 200, requestHeaders: { 'thread-id': 'thread-large-json' },
+      responseHeaders: { 'content-type': 'application/json' },
+      requestBody: Buffer.from('{}'),
+    });
+    jsonSink?.onData?.(Buffer.alloc(2 * 1024 * 1024, 0x20));
+    jsonSink?.onData?.(Buffer.from('{"service_tier":"priority"}'));
+    jsonSink?.onEnd?.();
+    expect(mockState.logger.warn).toHaveBeenCalledWith(expect.stringContaining('skipped oversized response'));
+    expect(mockState.logger.info).not.toHaveBeenCalledWith(expect.stringContaining('service tier observed'));
   });
 
   it('clears registered prompts and disposes proxy handle on dispose', async () => {
@@ -11408,6 +11777,12 @@ it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt'
   const failure = Buffer.from('data: {"type":"response.failed","response":{"error":{"code":"server_error"}}}\n\n');
   const observed = (turn: string) => host.hasCodexUpstreamServerError('session-a', 'thread-a', turn);
   try {
+    const large = await start('thread-a', 'turn-large');
+    const delta = Buffer.from('data: {"type":"response.output_text.delta","delta":"' + ' '.repeat(65536) + '"}\n\n');
+    for (let i = 0; i < 32; i++) large.onData?.(delta);
+    large.onData?.(failure);
+    large.settle();
+    expect(observed('turn-large')).toBe(true);
     const first = await start('thread-a', 'turn-1');
     const nextTurn = await start('thread-a', 'turn-2');
     const other = await start('thread-b', 'turn-1');
@@ -11769,5 +12144,37 @@ it('observes a compressed 200 SSE capacity error through the listening Codex pro
     upstream.closeAllConnections();
     await new Promise<void>(resolve => upstream.close(() => resolve()));
     mockState.realStripTransforms = false;
+  }
+});
+
+it('unregister drops upstream capacity listeners even when no unsubscribe was called', async () => {
+  const host = await freshCodexProxyHost();
+  const received: unknown[] = [];
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43219', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  try {
+    host.registerComposed('cap-unregister-session', 'cap-unregister-thread', '');
+    host.subscribeCodexUpstreamCapacity('cap-unregister-session', (event) => {
+      received.push(event);
+    });
+    host.unregister('cap-unregister-session');
+    host.registerComposed('cap-unregister-session', 'cap-unregister-thread', '');
+    const ctx = { method: 'POST', url: '/v1/responses', reqId: 777, headers: { 'thread-id': 'cap-unregister-thread' } };
+    await proxy.routingTransform({}, ctx);
+    const obs = proxy.responseObserver({
+      ...ctx,
+      status: 503,
+      requestHeaders: ctx.headers,
+      requestBody: Buffer.from('{}'),
+      responseHeaders: { 'content-type': 'application/json' },
+      upstreamBase: 'https://chatgpt.com/backend-api/codex',
+    });
+    obs?.onData?.(Buffer.from(JSON.stringify({ error: { code: 'server_overloaded', message: 'Server overloaded' } })));
+    obs?.onEnd?.();
+    expect(received).toHaveLength(0);
+  } finally {
+    host.unregister('cap-unregister-session');
+    await host.disposeCodexProxy();
   }
 });

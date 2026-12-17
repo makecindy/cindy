@@ -28,6 +28,14 @@ export function isPluginEngineEffort(value: unknown): value is PluginEngineEffor
   return typeof value === 'string' && (PLUGIN_ENGINE_EFFORTS as readonly string[]).includes(value);
 }
 
+const BYOK_MESSAGES_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+export function byokMessagesEffortOptions(model: { efforts: readonly string[]; defaultEffort?: string | null }) {
+  const efforts = BYOK_MESSAGES_EFFORTS.filter(effort => model.efforts.includes(effort));
+  const defaultEffort = efforts.find(effort => effort === model.defaultEffort) ?? null;
+  return { efforts, defaultEffort };
+}
+
 export interface PluginEngineReportedModelDetails {
   modelId: string;
   imageInput?: boolean;

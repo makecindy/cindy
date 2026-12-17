@@ -1,6 +1,7 @@
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { Logger } from '../../interfaces/logger.js';
 
+import { describeExtensionLoadFailure } from './extension-load-diagnostics.js';
 import type { PiDisconnectReason, PiTransport } from './transport.js';
 
 export { attachJsonlReader } from './transport.js';
@@ -43,6 +44,7 @@ export interface PiRpcSpawnOptions {
   onExit: (info: { code: number | null; signal: NodeJS.Signals | null; turnDiagnostic?: string }) => void;
   onDisconnect?: (reason: PiDisconnectReason) => void;
   onStderrLine?: (line: string) => void;
+  localExtensionDiagnostics?: boolean;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -165,7 +167,11 @@ export class PiRpcProcess {
       return conflict?.[1] === 'cindy-bridge.ts' || conflict?.[2] === 'cindy-bridge.ts';
     });
     const hint = hasBridgeToolConflict ? `\n${CINDY_TOOL_CONFLICT_HINT}` : '';
-    return new Error(`${message}${hint}\nPi startup stderr:\n${this.startupStderr}`);
+    const diagnostics = this.opts.localExtensionDiagnostics
+      ? describeExtensionLoadFailure(this.startupStderr)
+      : null;
+    const head = `${message}${hint}\nPi startup stderr:\n${this.startupStderr}`;
+    return new Error(diagnostics ? `${head}\n${diagnostics}` : head);
   }
 
   get isClosed(): boolean {
@@ -327,10 +333,7 @@ export class PiRpcProcess {
   private recordEventFrameDiagnostics(event: PiRpcEvent): void {
     const type = sanitizeFrameLabel(event.type);
     if (type === 'agent_start' && this.eventFrameCounts.size > 0) {
-      this.logger.info('pi rpc turn frame histogram (no agent_settled)', {
-        frames: Object.fromEntries(this.eventFrameCounts),
-      });
-      this.eventFrameCounts.clear();
+      this.flushUnsettledFrameDiagnostics();
     }
     if (type === 'agent_start') {
       this.recentStderrKinds.length = 0;
@@ -380,23 +383,39 @@ export class PiRpcProcess {
         frames: Object.fromEntries(this.eventFrameCounts),
       });
       this.eventFrameCounts.clear();
+      this.assistantReplyAfterToolResultOpen = false;
+      this.recentStderrKinds.length = 0;
     }
+  }
+
+  private unsettledToolCallCount(): number {
+    return Math.max(
+      0,
+      (this.eventFrameCounts.get('tool_execution_start') ?? 0)
+        - (this.eventFrameCounts.get('tool_execution_end') ?? 0),
+    );
   }
 
   private describeUnsettledExit(): string | undefined {
     if (!this.eventFrameCounts.has('agent_start')) return undefined;
-    const reply = this.assistantReplyAfterToolResultOpen
-      ? 'A tool result was received. The following assistant reply was interrupted. '
-      : '';
-    return `${reply}Exit cause unknown. Pi stderr: ${this.recentStderrKinds.join(', ') || 'none observed'}`;
+    const phase = this.unsettledToolCallCount() > 0
+      ? 'Interrupted during tool execution before receiving a tool completion receipt (execution outcome unknown). '
+      : this.assistantReplyAfterToolResultOpen
+        ? 'A tool result was received. The following assistant reply was interrupted. '
+        : '';
+    return `${phase}Exit cause unknown. Pi stderr: ${this.recentStderrKinds.join(', ') || 'none observed'}`;
   }
 
   private flushUnsettledFrameDiagnostics(): void {
     if (this.eventFrameCounts.size === 0) return;
+    const unsettledToolCalls = this.unsettledToolCallCount();
     this.logger.info('pi rpc turn frame histogram (no agent_settled)', {
       frames: Object.fromEntries(this.eventFrameCounts),
+      ...(unsettledToolCalls > 0 ? { unsettledToolCalls } : {}),
     });
     this.eventFrameCounts.clear();
+    this.assistantReplyAfterToolResultOpen = false;
+    this.recentStderrKinds.length = 0;
   }
 
   private failOversizedPending(): void {

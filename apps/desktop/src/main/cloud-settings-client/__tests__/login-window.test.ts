@@ -245,3 +245,19 @@ it('keeps B selected when A’s earlier admission response arrives last', async 
   expect(f.windows).toHaveLength(1);
   expect(f.windows[0].isVisible()).toBe(true);
 });
+
+it('refuses regressed generations on present and allocates monotonically via nextGeneration', () => {
+  const first = f.manager.nextGeneration();
+  f.manager.present(f.opener, { deviceId: 'cloud-a', name: null, ordinal: null }, first, () => {});
+  f.ready();
+  f.manager.reset();
+  const afterReset = f.manager.state().generation;
+  expect(afterReset).toBeGreaterThan(first);
+  expect(() => f.manager.present(f.opener, { deviceId: 'cloud-a', name: null, ordinal: null }, first, () => {}))
+    .toThrow('SCOPE_CHANGED');
+  expect(f.manager.state().generation).toBe(afterReset);
+  const second = f.manager.nextGeneration();
+  expect(second).toBeGreaterThan(afterReset);
+  f.manager.present(f.opener, { deviceId: 'cloud-a', name: null, ordinal: null }, second, () => {});
+  expect(f.manager.state()).toEqual({ generation: second, target: { deviceId: 'cloud-a', name: null, ordinal: null } });
+});

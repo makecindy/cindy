@@ -18,7 +18,7 @@ vi.mock('../logger.js', () => ({ createLogger: () => ({ debug() {}, info() {}, w
 const binary = process.env.CINDY_CODEX_TEST_BINARY;
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
 
-it.skipIf(!binary).each(['import', 'indexed', 'indexed-reverted', 'lineage', 'indexed-lineage', 'custom-lineage'] as const)(
+it.skipIf(!binary).each(['import', 'indexed', 'indexed-reverted', 'lineage', 'indexed-lineage', 'custom-lineage', 'duplicate-lineage'] as const)(
   'resumes paginated history and completes the next native turn: %s', async mode => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-paginated-native-'));
     fixture.userData = path.join(root, 'cindy');
@@ -118,6 +118,21 @@ it.skipIf(!binary).each(['import', 'indexed', 'indexed-reverted', 'lineage', 'in
       }
       let prepared = await prepareExternalCodexSessionForResume(id);
       expect(path.basename(prepared!)).toBe(filename);
+      const privateCopies: Array<{ file: string; contents: string }> = [];
+      if (mode === 'duplicate-lineage') {
+        for (const ancestor of ancestors) {
+          const imported = path.join(targetHome, path.relative(sourceHome, ancestor.file));
+          const copy = path.join(path.dirname(imported), path.basename(imported).replace('T10-13-41-', 'T10-13-42-'));
+          fs.copyFileSync(imported, copy);
+          expect(fs.statSync(copy, { bigint: true }).ino).not.toBe(fs.statSync(imported, { bigint: true }).ino);
+          privateCopies.push({ file: copy, contents: ancestor.contents });
+        }
+        const oldest = privateCopies[0]!;
+        fs.writeFileSync(oldest.file, oldest.contents.replace('ancestor-history-', 'conflict-history-'));
+        await expect(prepareCodexRolloutForResume(id, prepared!, targetHome, true)).rejects.toThrow('ambiguous paginated history ancestor');
+        fs.writeFileSync(oldest.file, oldest.contents);
+        expect(await prepareCodexRolloutForResume(id, prepared!, targetHome, true)).toBe(prepared);
+      }
       if (mode.startsWith('indexed')) {
         for (const ancestor of ancestors) fs.rmSync(path.join(targetHome, path.relative(sourceHome, ancestor.file)), { force: true });
         const broken = path.join(targetHome, 'sessions', `rollout-cindy-adopted-3-${filename}`);
@@ -146,6 +161,9 @@ it.skipIf(!binary).each(['import', 'indexed', 'indexed-reverted', 'lineage', 'in
         expect(requests.some(body => body.includes(ancestor.marker))).toBe(true);
         expect(fs.readFileSync(ancestor.file, 'utf8')).toBe(ancestor.contents);
         expect(fs.readFileSync(path.join(targetHome, path.relative(sourceHome, ancestor.file)), 'utf8')).toBe(ancestor.contents);
+      }
+      for (const copy of privateCopies) {
+        expect(fs.readFileSync(copy.file, 'utf8')).toBe(copy.contents);
       }
       expect(fs.readFileSync(sourcePath, 'utf8')).toBe(original);
       expect(fs.readFileSync(prepared!, 'utf8')).toContain('Continue the imported task.');

@@ -53,6 +53,7 @@ vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutOverrides: () => ({}),
   getAppShortcutPlatform: () => 'darwin',
   getAppShortcutLinuxX11: () => false,
+  getWaylandGlobalShortcutsStatus: () => ({ isWayland: false, portalAvailable: false, triggers: {} }),
   subscribeAppShortcuts: () => () => {},
 }));
 
