@@ -3531,7 +3531,7 @@ describe('burst follow-up delivery', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
     const h = createHarness();
     const { coordinator } = h;
-    const { enqueue } = createInputEnqueueHarness(coordinator);
+    const { enqueue } = createInputEnqueueHarness(coordinator, { remote: false });
     const send = async (id: string) => {
       await enqueue({}, sid, ownerInput(id), { burstFollowUpSeconds: 30 });
     };
@@ -3568,10 +3568,16 @@ describe('burst follow-up delivery', () => {
     h.setRunning(false);
     coordinator.onTurnEvent(sid, 'done');
     const dispatched = () => h.sendToAgent.mock.calls.flatMap(([, , , opts]) => queuedSendClientIds(opts));
+    await vi.waitFor(() => {
+      expect(dispatched()).toEqual(['A', 'B']);
+      expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true);
+    });
+    h.setRunning(false);
+    coordinator.onTurnEvent(sid, 'done');
     await vi.waitFor(() => expect(dispatched()).toEqual(['A', 'B', 'C']));
   });
 
-  it('starts the owners interval when their explicit steer succeeds in a turn started elsewhere', async () => {
+  it('starts the signed-in user’s interval after an explicit steer in a turn started elsewhere', async () => {
     const h = createHarness();
     const { coordinator } = h;
     await coordinator.ensureQueueRestored(sid);
@@ -3583,13 +3589,13 @@ describe('burst follow-up delivery', () => {
     expect(followUp).toBeTypeOf('function');
     coordinator.enqueue(sid, ownerInput('C'));
     await followUp?.('C');
-    expect(h.onSteerAccepted.mock.calls.map(([, input]) => input.clientId)).toEqual(['B','C']);
+    expect(h.onSteerAccepted.mock.calls.map(([, input]) => input.clientId)).toEqual(['B', 'C']);
   });
 
   it('keeps a queued input in place if a pause arrives before the provider accepts it', async () => {
     const h = createHarness();
     const { coordinator } = h;
-    const { enqueue } = createInputEnqueueHarness(coordinator);
+    const { enqueue } = createInputEnqueueHarness(coordinator, { remote: false });
     await enqueue({}, sid, ownerInput('A'), { burstFollowUpSeconds: 30 });
     await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
     const screening = deferred<{ action: 'allow' }>();
