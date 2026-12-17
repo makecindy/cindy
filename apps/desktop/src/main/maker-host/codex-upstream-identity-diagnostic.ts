@@ -12,13 +12,36 @@ export type CodexUpstreamIdentityDiagnostic = {
   originator: UpstreamOriginatorCategory;
   status: number;
   code: ProviderErrorCode;
-  reason?: string;
 };
 
 const MAX_PARSED_BODY_BYTES = 256 * 1024;
 const MODEL_HEAD_BYTES = 2048;
-const MAX_REASON_CHARS = 300;
 const MODEL_HEAD_RE = /"model"\s*:\s*"([^"\\\r\n]{1,200})"/;
+const LOG_THROTTLE_MS = 30_000;
+const MAX_LOG_THROTTLE_KEYS = 64;
+
+const lastLoggedAt = new Map<string, number>();
+
+export function shouldLogCodexUpstreamIdentity(
+  providerId: string,
+  code: ProviderErrorCode,
+  now: number = Date.now(),
+): boolean {
+  const key = `${providerId}:${code}`;
+  const previous = lastLoggedAt.get(key);
+  if (previous !== undefined && now - previous < LOG_THROTTLE_MS) return false;
+  lastLoggedAt.delete(key);
+  lastLoggedAt.set(key, now);
+  if (lastLoggedAt.size > MAX_LOG_THROTTLE_KEYS) {
+    const oldest = lastLoggedAt.keys().next().value;
+    if (oldest !== undefined) lastLoggedAt.delete(oldest);
+  }
+  return true;
+}
+
+export function __resetCodexUpstreamIdentityLogThrottleForTests(): void {
+  lastLoggedAt.clear();
+}
 
 export function upstreamRequestModel(body: Buffer): string | undefined {
   if (body.length === 0) return undefined;
@@ -60,7 +83,6 @@ export function buildCodexUpstreamIdentityDiagnostic(input: {
 }): CodexUpstreamIdentityDiagnostic {
   const { ctx, providerId, providerSource, classification } = input;
   const model = upstreamRequestModel(ctx.requestBody);
-  const reason = classification.detail?.trim();
   return {
     reqId: ctx.reqId,
     providerId,
@@ -69,8 +91,5 @@ export function buildCodexUpstreamIdentityDiagnostic(input: {
     originator: upstreamOriginatorCategory(ctx.outboundHeaders),
     status: ctx.status,
     code: classification.code,
-    ...(reason
-      ? { reason: reason.length > MAX_REASON_CHARS ? `${reason.slice(0, MAX_REASON_CHARS)}…` : reason }
-      : {}),
   };
 }
