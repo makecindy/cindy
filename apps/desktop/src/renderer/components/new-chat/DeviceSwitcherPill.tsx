@@ -45,7 +45,7 @@ export function DeviceSwitcherPill({
     [devices, lastUsedAtByDeviceId],
   );
 
-  if (devices.length === 0) return null;
+  if (devices.length === 0 && value == null) return null;
 
   const localLabel = t('ccAgent.sidebar.machineSwitcher.localMachine');
   const label = resolveDeviceLabel(devices, value, localLabel);
@@ -126,33 +126,37 @@ export function DeviceSwitcherPill({
           onSelect={() => select(null, null)}
         />
 
-        <div className="mx-2 my-1 h-px shrink-0 bg-[var(--folder-picker-border)]" />
+        {sortedDevices.length > 0 && (
+          <>
+            <div className="mx-2 my-1 h-px shrink-0 bg-[var(--folder-picker-border)]" />
 
-        <div
-          className={cn(
-            'pending-queue-scroll -mr-2 max-h-[216px] overflow-x-hidden overflow-y-auto overscroll-contain pr-2',
-            sortedDevices.length > 1 && 'min-h-[66px]',
-          )}
-        >
-          {sortedDevices.map((device) => (
-            <DeviceRow
-              key={device.deviceId}
-              icon={
-                <Laptop size={20} strokeWidth={2} className="shrink-0 text-[var(--folder-item-icon)]" />
-              }
-              name={device.name}
-              hint={
-                device.online
-                  ? t('newChat.deviceSwitcher.onlineHint')
-                  : t('newChat.deviceSwitcher.offlineHint')
-              }
-              online={device.online}
-              disabled={!device.online}
-              selected={value === device.deviceId}
-              onSelect={() => select(device.deviceId, device.name)}
-            />
-          ))}
-        </div>
+            <div
+              className={cn(
+                'pending-queue-scroll -mr-2 max-h-[216px] overflow-x-hidden overflow-y-auto overscroll-contain pr-2',
+                sortedDevices.length > 1 && 'min-h-[66px]',
+              )}
+            >
+              {sortedDevices.map((device) => (
+                <DeviceRow
+                  key={device.deviceId}
+                  icon={
+                    <Laptop size={20} strokeWidth={2} className="shrink-0 text-[var(--folder-item-icon)]" />
+                  }
+                  name={device.name}
+                  hint={
+                    device.online
+                      ? t('newChat.deviceSwitcher.onlineHint')
+                      : t('newChat.deviceSwitcher.offlineHint')
+                  }
+                  online={device.online}
+                  disabled={!device.online}
+                  selected={value === device.deviceId}
+                  onSelect={() => select(device.deviceId, device.name)}
+                />
+              ))}
+            </div>
+          </>
+        )}
       </PopoverContent>
     </Popover>
   );
