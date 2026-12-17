@@ -13,20 +13,27 @@ import {
 } from './restoreLock';
 import { refreshMergedTaskBranch } from './mergedBranchRefresh';
 import { restoreRecordedWorktreeOutcome } from './restoreRecovery';
-import { readRecycleRecord } from './recycleJournal';
+import { InvalidRecycleRecordError, readRecycleRecord, recycleJournalRoot, type WorktreeRecycleRecord } from './recycleJournal';
+import { isPendingExplicitHibernationRecord } from './recycleRecordCore';
 import {
   getWorktreeRestorePlan,
   localBranchRef,
   originBranchRef,
   parseManagedWorktreePath,
+  resolveUnownedManagedWorktreeReadiness,
+  type ManagedWorktreeReadiness,
+  type UnownedWorktreeStatState,
+  type WorktreeRestoreFailureReason,
   type WorktreeRestorePlanReads,
   type WorktreeRestoreStatus,
 } from './restorePlanCore';
 import { withWorktreeResourceLock } from './resourceLock';
 import * as store from './worktreeStore';
+import { getActiveDataOwnerPushStamp } from '../appSessionState';
 import { getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema';
 import { createLogger } from '../logger';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index';
 import { getManagedWorktreeBranchCandidates, isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 
 
@@ -136,7 +143,7 @@ const restorePlanReads: WorktreeRestorePlanReads = {
   warn: (...args) => log.warn(...args),
 };
 
-const autoRestoreFailures = new Map<string, 'git-error' | 'references-unverified'>();
+const autoRestoreFailures = new Map<string, WorktreeRestoreFailureReason>();
 
 export async function getWorktreeRestoreStatus(sessionId: string): Promise<WorktreeRestoreStatus> {
   const { status } = await getWorktreeRestorePlan(sessionId, restorePlanReads);
@@ -251,13 +258,37 @@ export function restoreWorktreeForSession(
   return tracked;
 }
 
+async function boundedPathIsDirectory(
+  dir: string,
+  key: string,
+): Promise<'directory' | 'missing' | 'timeout'> {
+  try {
+    return (await runBoundedWorkdirOperation(dir, key, 5000, () => pathIsDirectory(dir)))
+      ? 'directory'
+      : 'missing';
+  } catch {
+    return 'timeout';
+  }
+}
+
+function worktreeSendProbeScope(sessionId: string, worktreeKey: string): string {
+  const owner = getActiveDataOwnerPushStamp();
+  return `${owner.dataOwnerId ?? 'none'}:${owner.ownerGeneration ?? 0}:${sessionId}:${worktreeKey}`;
+}
+
 async function markSendReadyIfMutationStable(
   ownerSessionId: string,
   worktreePath: string,
   readinessKey: string,
   restoreVersion: number,
+  probeScope: string,
 ): Promise<boolean | null> {
-  const ready = await pathIsDirectory(worktreePath);
+  const probe = await boundedPathIsDirectory(
+    worktreePath,
+    `worktree-send-restored-stat:${probeScope}`,
+  );
+  if (probe === 'timeout') return false;
+  const ready = probe === 'directory';
   if (getWorktreeRestoreMutationVersion(ownerSessionId) !== restoreVersion) {
     const laterMutation = getWorktreeRestoreMutation(ownerSessionId);
     if (laterMutation) await laterMutation;
@@ -267,14 +298,43 @@ async function markSendReadyIfMutationStable(
   return ready;
 }
 
-export type ManagedWorktreeReadiness = 'ready' | 'gone' | 'retry';
+export type { ManagedWorktreeReadiness } from './restorePlanCore';
 
-async function confirmedMissingWorktree(worktreePath: string): Promise<boolean> {
+async function boundedUnownedWorktreeStatState(
+  targetPath: string,
+  key: string,
+): Promise<UnownedWorktreeStatState> {
   try {
-    await fs.stat(worktreePath);
+    return await runBoundedWorkdirOperation(targetPath, key, 5000, async () => {
+      try {
+        return (await fs.stat(targetPath)).isDirectory() ? 'directory' : 'other';
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'enoent' : 'other';
+      }
+    });
+  } catch {
+    return 'other';
+  }
+}
+
+async function confirmedMissingWorktree(worktreePath: string, probeScope: string): Promise<boolean> {
+  try {
+    const statResult = await runBoundedWorkdirOperation(
+      worktreePath,
+      `worktree-send-missing-stat:${probeScope}`,
+      5000,
+      async () => {
+        try {
+          await fs.stat(worktreePath);
+          return 'exists' as const;
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code === 'ENOENT' ? ('enoent' as const) : ('error' as const);
+        }
+      },
+    );
+    if (statResult !== 'enoent') return false;
+  } catch {
     return false;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
   }
   const parsed = parseManagedWorktreePath(worktreePath);
   if (!parsed) return false;
@@ -290,7 +350,7 @@ async function confirmedMissingWorktree(worktreePath: string): Promise<boolean> 
 
 function noteAutoRestoreOutcome(ownerSessionId: string, result: WorktreeRestoreResult): void {
   if (result.ok) autoRestoreFailures.delete(ownerSessionId);
-  else if (result.reason === 'git-error' || result.reason === 'references-unverified') {
+  else if (result.reason && result.reason !== 'gone' && result.reason !== 'no-worktree') {
     autoRestoreFailures.set(ownerSessionId, result.reason);
   }
 }
@@ -302,18 +362,22 @@ async function ensureOwnedWorktreeReady(
   const worktreeKey = pathKey(worktreePath);
   if (!worktreeKey) return 'retry';
   const readinessKey = `${ownerSessionId}\0${worktreeKey}`;
+  const probeScope = worktreeSendProbeScope(ownerSessionId, worktreeKey);
 
   const restoring = restoreInFlight.get(ownerSessionId);
   if (restoring) {
     const restoreVersion = restoring.version;
     const result = await restoring.result;
     noteAutoRestoreOutcome(ownerSessionId, result);
-    if (!result.ok || result.snapshotApplied === false) return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath) ? 'gone' : 'retry';
+    if (!result.ok || result.snapshotApplied === false) {
+      return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath, probeScope) ? 'gone' : 'retry';
+    }
     const ready = await markSendReadyIfMutationStable(
       ownerSessionId,
       worktreePath,
       readinessKey,
       restoreVersion,
+      probeScope,
     );
     return ready === null ? ensureOwnedWorktreeReady(ownerSessionId, worktreePath) : ready ? 'ready' : 'retry';
   }
@@ -324,12 +388,20 @@ async function ensureOwnedWorktreeReady(
   const currentMutationVersion = getWorktreeRestoreMutationVersion(ownerSessionId);
 
   if (
-    (await pathIsDirectory(worktreePath)) &&
     store.get(ownerSessionId) &&
-    sendReadyWorktrees.get(readinessKey) === currentMutationVersion &&
-    getWorktreeRestoreMutationVersion(ownerSessionId) === currentMutationVersion
+    sendReadyWorktrees.get(readinessKey) === currentMutationVersion
   ) {
-    return 'ready';
+    const existing = await boundedPathIsDirectory(
+      worktreePath,
+      `worktree-send-ready-stat:${probeScope}`,
+    );
+    if (existing === 'timeout') return 'retry';
+    if (
+      existing === 'directory' &&
+      getWorktreeRestoreMutationVersion(ownerSessionId) === currentMutationVersion
+    ) {
+      return 'ready';
+    }
   }
 
   const restore = restoreWorktreeForSession(ownerSessionId, { startFreshWhenMerged: true });
@@ -338,12 +410,15 @@ async function ensureOwnedWorktreeReady(
     getWorktreeRestoreMutationVersion(ownerSessionId);
   const result = await restore;
   noteAutoRestoreOutcome(ownerSessionId, result);
-  if (!result.ok || result.snapshotApplied === false) return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath) ? 'gone' : 'retry';
+  if (!result.ok || result.snapshotApplied === false) {
+    return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath, probeScope) ? 'gone' : 'retry';
+  }
   const ready = await markSendReadyIfMutationStable(
     ownerSessionId,
     worktreePath,
     readinessKey,
     restoreVersion,
+    probeScope,
   );
   return ready === null ? ensureOwnedWorktreeReady(ownerSessionId, worktreePath) : ready ? 'ready' : 'retry';
 }
@@ -379,13 +454,113 @@ export async function getManagedWorktreeReadinessForSession(
     }
   }
 
-  if (!ownerSessionId) return await pathIsDirectory(expectedWorkingDir) ? 'ready' : 'retry';
+  if (!ownerSessionId) {
+    const probeScope = worktreeSendProbeScope(sessionId, worktreeKey);
+    return resolveUnownedManagedWorktreeReadiness(worktreePath, expectedWorkingDir, {
+      statPath: (targetPath) =>
+        boundedUnownedWorktreeStatState(
+          targetPath,
+          `worktree-send-unowned-stat:${probeScope}:${pathKey(targetPath) ?? targetPath}`,
+        ),
+      isRecycleTransitioning: async () => {
+        const current = await runBoundedWorkdirOperation(
+          worktreePath,
+          `worktree-send-unowned-journal:${pathKey(recycleJournalRoot())}:${probeScope}`,
+          5000,
+          () => readRecycleRecord(worktreePath),
+        );
+        return current?.phase === 'removing' || current?.phase === 'restoring';
+      },
+    });
+  }
 
   const ready = await ensureOwnedWorktreeReady(ownerSessionId, worktreePath);
   if (ready !== 'ready' || !(await pathIsDirectory(expectedWorkingDir))) return ready === 'ready' ? 'retry' : ready;
   return 'ready';
 }
 
+export type AttachedWorktreeReadiness =
+  | { status: 'ready' }
+  | { status: 'retry'; worktreePath?: string };
+
+export async function ensureAttachedWorktreeReadyForSession(
+  sessionId: string,
+  expectedWorkingDir: string,
+): Promise<AttachedWorktreeReadiness> {
+  const expectedKey = pathKey(expectedWorkingDir);
+  if (!expectedKey || findManagedWorktreeRoot(expectedWorkingDir)) return { status: 'ready' };
+
+  let binding: SessionWorktreeBinding | null;
+  try {
+    binding = await readSessionWorktreeBinding(sessionId);
+  } catch {
+    return { status: 'retry' };
+  }
+  if (!binding?.worktreePath) return { status: 'ready' };
+  if (pathKey(binding.workingDir) !== expectedKey) return { status: 'ready' };
+
+  if (!parseManagedWorktreePath(binding.worktreePath)) return { status: 'ready' };
+  const worktreePath = path.resolve(binding.worktreePath);
+  const worktreeKey = pathKey(worktreePath);
+  if (!worktreeKey) return { status: 'ready' };
+  const probeScope = worktreeSendProbeScope(sessionId, worktreeKey);
+
+  if (restoreInFlight.get(sessionId)) {
+    const ready = await ensureOwnedWorktreeReady(sessionId, worktreePath);
+    if (ready !== 'ready') return { status: 'retry', worktreePath };
+    const restoredDir = await boundedPathIsDirectory(
+      worktreePath,
+      `attached-worktree-send-restored-stat:${probeScope}`,
+    );
+    return restoredDir === 'directory' ? { status: 'ready' } : { status: 'retry', worktreePath };
+  }
+
+  const mutating = getWorktreeRestoreMutation(sessionId);
+  if (mutating) await mutating;
+
+  let record: WorktreeRecycleRecord | null;
+  try {
+    record = await runBoundedWorkdirOperation(
+      worktreePath,
+      `attached-worktree-send-journal:${pathKey(recycleJournalRoot())}:${probeScope}`,
+      5000,
+      () => readRecycleRecord(worktreePath, sessionId),
+    );
+  } catch (error) {
+    if (error instanceof InvalidRecycleRecordError) {
+      const existingDir = await boundedPathIsDirectory(
+        worktreePath,
+        `attached-worktree-send-stat:${probeScope}`,
+      );
+      if (existingDir !== 'directory' || error.phase === 'removing' || error.phase === 'restoring') {
+        return { status: 'retry', worktreePath };
+      }
+      return { status: 'ready' };
+    }
+    return { status: 'retry', worktreePath };
+  }
+
+  if (!isPendingExplicitHibernationRecord(record, sessionId)) {
+    return { status: 'ready' };
+  }
+
+  const ready = await ensureOwnedWorktreeReady(sessionId, worktreePath);
+  if (ready !== 'ready') return { status: 'retry', worktreePath };
+  const restoredDir = await boundedPathIsDirectory(
+    worktreePath,
+    `attached-worktree-send-restored-stat:${probeScope}`,
+  );
+  return restoredDir === 'directory' ? { status: 'ready' } : { status: 'retry', worktreePath };
+}
+
 export async function restoreMissingManagedWorktreeForSession(sessionId: string, expectedWorkingDir: string): Promise<boolean> {
   return await getManagedWorktreeReadinessForSession(sessionId, expectedWorkingDir) === 'ready';
+}
+
+export async function ensureImWorktreeReady(sessionId: string, workingDir: string): Promise<boolean> {
+  if (!workingDir.trim()) return false;
+  if (findManagedWorktreeRoot(workingDir)) {
+    return await getManagedWorktreeReadinessForSession(sessionId, workingDir) === 'ready';
+  }
+  return (await ensureAttachedWorktreeReadyForSession(sessionId, workingDir)).status === 'ready';
 }

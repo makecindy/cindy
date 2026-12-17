@@ -25,6 +25,11 @@ export function pinnedProjectDisplaySessions(
   ));
 }
 
+export function pinnedProjectRow(project: ProjectNode, mode: TaskListMode, hideEmptyProjects: boolean) {
+  const displaySessions = pinnedProjectDisplaySessions(project.sessions, mode);
+  return hideEmptyProjects && displaySessions.length === 0 ? null : { project, displaySessions };
+}
+
 export function sortPinnedSidebarEntries(
   entries: readonly PinnedSidebarEntry[],
   sortBy: PinnedSortBy,

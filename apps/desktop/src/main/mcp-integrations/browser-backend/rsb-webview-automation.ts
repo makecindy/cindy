@@ -1,7 +1,9 @@
-import type {
-  BrowserActRequest,
-  BrowserControlRequest,
-  BrowserElementQuery,
+import {
+  resolveScrollDelta,
+  SCROLL_IN_PAGE_FN,
+  type BrowserActRequest,
+  type BrowserControlRequest,
+  type BrowserElementQuery,
 } from '@cindy/browser-control-runtime';
 import type { WebContents } from 'electron';
 
@@ -159,6 +161,45 @@ function escapeSnapshotText(value: string): string {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+interface LayoutMetricsViewport {
+  clientWidth?: unknown;
+  clientHeight?: unknown;
+}
+
+interface LayoutMetricsResult {
+  cssVisualViewport?: LayoutMetricsViewport;
+  cssLayoutViewport?: LayoutMetricsViewport;
+  visualViewport?: LayoutMetricsViewport;
+  layoutViewport?: LayoutMetricsViewport;
+}
+
+export async function assertNonZeroGuestViewport(
+  send: DebuggerTransport['sendCommand'],
+): Promise<void> {
+  let raw: unknown;
+  try {
+    raw = await send('Page.getLayoutMetrics');
+  } catch {
+    return;
+  }
+  if (!raw || typeof raw !== 'object') return;
+  const metrics = raw as LayoutMetricsResult;
+  const viewport =
+    metrics.cssVisualViewport ??
+    metrics.visualViewport ??
+    metrics.cssLayoutViewport ??
+    metrics.layoutViewport;
+  if (!viewport || typeof viewport !== 'object') return;
+  const width = viewport.clientWidth;
+  const height = viewport.clientHeight;
+  if (typeof width !== 'number' || typeof height !== 'number') return;
+  if (width <= 0 || height <= 0) {
+    throw new Error(
+      `embedded browser viewport has zero size (${width}x${height}); input was not delivered`,
+    );
+  }
 }
 
 function getDebugger(wc: WebContents): DebuggerTransport {
@@ -737,6 +778,37 @@ async function callOnNode<T>(
   return result.result?.value as T;
 }
 
+async function scrollWithinPage(
+  send: DebuggerTransport['sendCommand'],
+  target: ResolvedNode | undefined,
+  deltaX: number,
+  deltaY: number,
+): Promise<unknown> {
+  if (target) {
+    return callOnNode(
+      send,
+      target.objectId,
+      `function(dx, dy) { return (${SCROLL_IN_PAGE_FN})(this, null, dx, dy); }`,
+      [deltaX, deltaY],
+    );
+  }
+  const evaluated = (await send('Runtime.evaluate', {
+    expression: `(${SCROLL_IN_PAGE_FN})(null, null, ${deltaX}, ${deltaY})`,
+    returnByValue: true,
+  })) as {
+    result?: { value?: unknown };
+    exceptionDetails?: { text?: string; exception?: { description?: string } };
+  };
+  if (evaluated.exceptionDetails) {
+    throw new Error(
+      evaluated.exceptionDetails.exception?.description ??
+        evaluated.exceptionDetails.text ??
+        'page scroll failed',
+    );
+  }
+  return evaluated.result?.value;
+}
+
 async function withReleasedNode<T>(
   send: DebuggerTransport['sendCommand'],
   resolve: () => Promise<ResolvedNode>,
@@ -975,7 +1047,7 @@ function mouseButton(value: unknown): 'left' | 'right' | 'middle' {
   throw new Error('button must be left, right, or middle');
 }
 
-function modifierMask(modifiers: unknown): number {
+function modifierMask(modifiers: unknown, platform: NodeJS.Platform = process.platform): number {
   if (!Array.isArray(modifiers)) return 0;
   let mask = 0;
   for (const raw of modifiers) {
@@ -994,7 +1066,7 @@ function modifierMask(modifiers: unknown): number {
         mask |= 4;
         break;
       case 'controlormeta':
-        mask |= process.platform === 'darwin' ? 4 : 2;
+        mask |= platform === 'darwin' ? 4 : 2;
         break;
       case 'shift':
         mask |= 8;
@@ -1007,6 +1079,8 @@ function modifierMask(modifiers: unknown): number {
 type TranslatedInputMethod =
   'Input.dispatchKeyEvent' | 'Input.dispatchMouseEvent' | 'Input.insertText';
 
+type NativeEditCommand = 'selectAll' | 'copy' | 'cut' | 'paste' | 'undo' | 'redo';
+
 interface TranslatedInputCommand {
   method: TranslatedInputMethod;
   params: Record<string, unknown>;
@@ -1016,21 +1090,25 @@ interface TranslatedInputCommand {
 interface TranslatedInputResult {
   ok: boolean;
   error?: string;
+  observed?: boolean;
+  defaultPrevented?: boolean;
 }
 
 type InputDispatcher = (
   method: TranslatedInputMethod,
   params: Record<string, unknown>,
   targetTicket?: string,
-) => Promise<void>;
+) => Promise<TranslatedInputResult>;
 
 type NativeKeyDispatcher = (
-  type: 'keyDown' | 'keyUp',
+  type: 'keyDown' | 'keyUp' | 'char',
   keyCode: string,
   modifiers: string[],
 ) => Promise<void>;
 
-function translateInputCommand(command: TranslatedInputCommand): TranslatedInputResult {
+function translateInputCommand(
+  command: TranslatedInputCommand,
+): TranslatedInputResult | Promise<TranslatedInputResult> {
   const params = command.params;
   const numberParam = (value: unknown, name: string): number => {
     if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -1161,6 +1239,8 @@ function translateInputCommand(command: TranslatedInputCommand): TranslatedInput
   const stateRoot = globalThis as typeof globalThis & {
     __cindyRsbInputTranslationState?: {
       mousePress?: { button: unknown; moved: boolean; x: number; y: number } | null;
+      keyObservers?: Map<string, Promise<{ observed: boolean; defaultPrevented: boolean }>>;
+      keyObserverTargets?: Map<string, Element>;
     };
   };
   const state = (stateRoot.__cindyRsbInputTranslationState ??= {});
@@ -1271,16 +1351,23 @@ function translateInputCommand(command: TranslatedInputCommand): TranslatedInput
           composed: init.composed,
         });
   };
-  const insertText = (element: Element | null, text: string, inputType = 'insertText'): void => {
+  const insertText = (
+    element: Element | null,
+    text: string,
+    inputType = 'insertText',
+    beforeInputDispatched = false,
+  ): void => {
     if (!element) throw new Error('no editable element is focused');
-    const beforeInput = createInputEvent(element, 'beforeinput', {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      data: text,
-      inputType,
-    });
-    if (!element.dispatchEvent(beforeInput)) return;
+    if (!beforeInputDispatched) {
+      const beforeInput = createInputEvent(element, 'beforeinput', {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        data: text,
+        inputType,
+      });
+      if (!element.dispatchEvent(beforeInput)) return;
+    }
     if (isDirectTextControl(element)) {
       const start = element.selectionStart ?? element.value.length;
       const end = element.selectionEnd ?? element.value.length;
@@ -1369,12 +1456,230 @@ function translateInputCommand(command: TranslatedInputCommand): TranslatedInput
     };
     return known[key] ?? (key.length === 1 ? (key.toUpperCase().codePointAt(0) ?? 0) : 0);
   };
-  const translateKey = (): void => {
+  const runEditCommand = (
+    target: Element,
+    commandName: string,
+    pasteText?: string,
+  ): void => {
+    const targetDoc = target.ownerDocument;
+    const view = eventWindow(target);
+    if (commandName === 'selectAll') {
+      requireTicket(target);
+      if (deepestActiveElement(target.ownerDocument) !== target) {
+        throw new Error('page changed the action target before input was dispatched');
+      }
+      if (targetDoc.execCommand?.('selectAll')) return;
+      const activeEditable = editableElement();
+      if (
+        activeEditable &&
+        (activeEditable instanceof view.HTMLInputElement ||
+          activeEditable instanceof view.HTMLTextAreaElement)
+      ) {
+        activeEditable.select();
+        return;
+      }
+      if (activeEditable && isContentEditable(activeEditable)) {
+        let host: HTMLElement = activeEditable;
+        while (host.parentElement && isContentEditable(host.parentElement)) {
+          host = host.parentElement;
+        }
+        const selection = view.getSelection();
+        const range = targetDoc.createRange();
+        range.selectNodeContents(host);
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        return;
+      }
+      if (targetDoc.body) {
+        const selection = view.getSelection();
+        const range = targetDoc.createRange();
+        range.selectNodeContents(targetDoc.body);
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }
+      return;
+    }
+    if (commandName === 'paste') {
+      if (typeof pasteText === 'string') {
+        let pasteEvent: Event;
+        if (
+          typeof view.ClipboardEvent === 'function' &&
+          typeof view.DataTransfer === 'function'
+        ) {
+          const dataTransfer = new view.DataTransfer();
+          dataTransfer.setData('text/plain', pasteText);
+          pasteEvent = new view.ClipboardEvent('paste', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            clipboardData: dataTransfer,
+          });
+        } else {
+          pasteEvent = new view.Event('paste', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+          });
+        }
+        if (!target.dispatchEvent(pasteEvent)) return;
+        if (pasteText.length === 0) return;
+        if (
+          (target instanceof view.HTMLInputElement || target instanceof view.HTMLTextAreaElement) &&
+          (target.readOnly || target.disabled)
+        ) return;
+        requireTicket(target);
+        if (deepestActiveElement(target.ownerDocument) !== target) {
+          throw new Error('page changed the action target before input was dispatched');
+        }
+        const beforeInput = createInputEvent(target, 'beforeinput', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          data: pasteText,
+          inputType: 'insertFromPaste',
+        });
+        if (!target.dispatchEvent(beforeInput)) return;
+        requireTicket(target);
+        if (deepestActiveElement(target.ownerDocument) !== target) {
+          throw new Error('page changed the action target before input was dispatched');
+        }
+        if (typeof targetDoc.execCommand === 'function') {
+          targetDoc.execCommand('insertText', false, pasteText);
+          return;
+        }
+        const activeEditable = target;
+        if (
+          activeEditable &&
+          (isDirectTextControl(activeEditable) ||
+            isValueTextControl(activeEditable) ||
+            isContentEditable(activeEditable))
+        ) {
+          if (
+            (activeEditable instanceof view.HTMLInputElement ||
+              activeEditable instanceof view.HTMLTextAreaElement) &&
+            (activeEditable.readOnly || activeEditable.disabled)
+          ) return;
+          insertText(activeEditable, pasteText, 'insertFromPaste', true);
+        }
+        return;
+      }
+      targetDoc.execCommand?.('paste');
+      return;
+    }
+    if (
+      commandName === 'copy' ||
+      commandName === 'cut' ||
+      commandName === 'undo' ||
+      commandName === 'redo'
+    ) {
+      requireTicket(target);
+      if (deepestActiveElement(target.ownerDocument) !== target) {
+        throw new Error('page changed the action target before input was dispatched');
+      }
+      targetDoc.execCommand?.(commandName);
+    }
+  };
+  const armKeyObserver = (
+    target: Element,
+    observeKeyId: string,
+    expectedKey: string,
+    expectedModifierMask: number,
+  ): void => {
+    const targetWin = eventWindow(target);
+    const expectedMod = modifiers(expectedModifierMask);
+    const expectedLower = expectedKey.toLowerCase();
+    const expectedCode = `Key${expectedKey.toUpperCase()}`;
+    const observers = (state.keyObservers ??= new Map());
+    const observerTargets = (state.keyObserverTargets ??= new Map());
+    let resolveObserver!: (value: { observed: boolean; defaultPrevented: boolean }) => void;
+    const pending = new Promise<{ observed: boolean; defaultPrevented: boolean }>((resolve) => {
+      resolveObserver = resolve;
+    });
+    let settled = false;
+    const detachListener = (): void => {
+      try {
+        targetWin.removeEventListener('keydown', onKeyDown, true);
+      } catch {
+      }
+    };
+    const settle = (value: { observed: boolean; defaultPrevented: boolean }): void => {
+      if (settled) return;
+      settled = true;
+      resolveObserver(value);
+      globalThis.setTimeout(() => {
+        if (observers.get(observeKeyId) === pending) {
+          observers.delete(observeKeyId);
+          if (!value.observed) observerTargets.delete(observeKeyId);
+        }
+      }, 1_000);
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (
+        event.altKey !== expectedMod.altKey ||
+        event.ctrlKey !== expectedMod.ctrlKey ||
+        event.metaKey !== expectedMod.metaKey ||
+        event.shiftKey !== expectedMod.shiftKey
+      ) {
+        return;
+      }
+      if (event.key.toLowerCase() !== expectedLower && event.code !== expectedCode) {
+        return;
+      }
+      detachListener();
+      globalThis.clearTimeout(timeoutId);
+      globalThis.setTimeout(() => {
+        settle({ observed: true, defaultPrevented: event.defaultPrevented });
+      }, 0);
+    };
+    const timeoutId = globalThis.setTimeout(() => {
+      detachListener();
+      settle({ observed: false, defaultPrevented: false });
+    }, 200);
+    observers.set(observeKeyId, pending);
+    observerTargets.set(observeKeyId, target);
+    targetWin.addEventListener('keydown', onKeyDown, true);
+  };
+  const translateKey = (): TranslatedInputResult | Promise<TranslatedInputResult> => {
     const type = stringParam(params.type, 'type');
     const key = stringParam(params.key, 'key');
-    const target = deepestActiveElement(document) ?? document.body ?? document.documentElement;
+    if (type === 'awaitObserved') {
+      const observeKeyId = stringParam(params.observeKeyId, 'observeKeyId');
+      const pending = state.keyObservers?.get(observeKeyId);
+      state.keyObservers?.delete(observeKeyId);
+      if (!pending) return { ok: true, observed: false, defaultPrevented: false };
+      return pending.then((result) => {
+        if (!result.observed || result.defaultPrevented) {
+          state.keyObserverTargets?.delete(observeKeyId);
+        }
+        return { ok: true, ...result };
+      });
+    }
+    const observeKeyId = typeof params.observeKeyId === 'string' ? params.observeKeyId : undefined;
+    const target =
+      (observeKeyId ? state.keyObserverTargets?.get(observeKeyId) : undefined) ??
+      deepestActiveElement(document) ??
+      document.body ??
+      document.documentElement;
     requireTicket(target);
-    if (type === 'validate') return;
+    if (type === 'validate') {
+      if (typeof params.observeKeyId === 'string') {
+        armKeyObserver(target, params.observeKeyId, key, Number(params.modifiers ?? 0));
+      }
+      return { ok: true };
+    }
+    if (type === 'editCommand') {
+      const commandName = stringParam(params.command, 'command');
+      try {
+        runEditCommand(
+          target,
+          commandName,
+          typeof params.pasteText === 'string' ? params.pasteText : undefined,
+        );
+      } finally {
+        if (observeKeyId) state.keyObserverTargets?.delete(observeKeyId);
+      }
+      return { ok: true };
+    }
     const code = keyCode(key);
     const init: KeyboardEventInit & { keyCode: number; which: number } = {
       ...modifiers(Number(params.modifiers ?? 0)),
@@ -1402,18 +1707,34 @@ function translateInputCommand(command: TranslatedInputCommand): TranslatedInput
     };
     if (type === 'keyUp') {
       target.dispatchEvent(makeKeyboardEvent('keyup'));
-      return;
+      return { ok: true };
     }
     if (type !== 'keyDown' && type !== 'rawKeyDown' && type !== 'char') {
       throw new Error(`unsupported key event type: ${type}`);
     }
-    if (type !== 'char' && !target.dispatchEvent(makeKeyboardEvent('keydown'))) return;
+    if (type !== 'char' && !target.dispatchEvent(makeKeyboardEvent('keydown'))) return { ok: true };
+    if (params.editCommand === 'selectAll') {
+      if (deepestActiveElement(document) !== target) {
+        throw new Error('page changed the action target before input was dispatched');
+      }
+      requireTicket(target);
+      runEditCommand(target, 'selectAll');
+      return { ok: true };
+    }
     const text = typeof params.text === 'string' ? params.text : '';
     if (text) {
       if (target.dispatchEvent(makeKeyboardEvent('keypress'))) {
         insertText(editableElement(), text);
       }
-      return;
+      return { ok: true };
+    }
+    if (typeof params.command === 'string') {
+      runEditCommand(
+        target,
+        params.command,
+        typeof params.pasteText === 'string' ? params.pasteText : undefined,
+      );
+      return { ok: true };
     }
     const activeEditable = editableElement();
     if (key === 'Backspace') deleteText(activeEditable, 'backward');
@@ -1432,6 +1753,7 @@ function translateInputCommand(command: TranslatedInputCommand): TranslatedInput
         activeEditable.form?.requestSubmit();
       }
     }
+    return { ok: true };
   };
   try {
     switch (command.method) {
@@ -1439,8 +1761,7 @@ function translateInputCommand(command: TranslatedInputCommand): TranslatedInput
         translateMouse();
         break;
       case 'Input.dispatchKeyEvent':
-        translateKey();
-        break;
+        return translateKey();
       case 'Input.insertText':
         {
           const target = editableElement();
@@ -1460,17 +1781,21 @@ async function dispatchTranslatedInput(
   method: TranslatedInputMethod,
   params: Record<string, unknown>,
   targetTicket?: string,
-): Promise<void> {
+): Promise<TranslatedInputResult> {
   const source = `(${translateInputCommand.toString()})(${JSON.stringify({
     method,
     params,
     ...(targetTicket ? { targetTicket } : {}),
   } satisfies TranslatedInputCommand)});`;
-  const userGesture = method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased';
+  const userGesture =
+    (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') ||
+    (method === 'Input.dispatchKeyEvent' &&
+      (params.type === 'editCommand' || typeof params.command === 'string'));
   const result = (await wc.executeJavaScript(source, userGesture)) as TranslatedInputResult;
   if (result?.ok !== true) {
     throw new Error(result?.error ?? `failed to translate ${method}`);
   }
+  return result;
 }
 
 function nativeKeyCode(key: string): string | undefined {
@@ -1543,15 +1868,50 @@ async function dispatchClick(
   }
 }
 
-function parseKey(raw: string): { key: string; modifiers: number } {
+function parseKey(
+  raw: string,
+  platform: NodeJS.Platform = process.platform,
+): { key: string; modifiers: number } {
   const parts = raw
     .split('+')
     .map((part) => part.trim())
     .filter(Boolean);
   const key = parts.pop();
   if (!key) throw new Error('key required');
-  return { key, modifiers: modifierMask(parts) };
+  return { key, modifiers: modifierMask(parts, platform) };
 }
+
+function platformEditCommand(
+  key: string,
+  modifiers: number,
+  platform: NodeJS.Platform = process.platform,
+): NativeEditCommand | undefined {
+  if (key.length !== 1) return undefined;
+  const lower = key.toLowerCase();
+  const primary = platform === 'darwin' ? 4 : 2;
+  if (modifiers === primary) {
+    switch (lower) {
+      case 'a':
+        return 'selectAll';
+      case 'c':
+        return 'copy';
+      case 'x':
+        return 'cut';
+      case 'v':
+        return 'paste';
+      case 'z':
+        return 'undo';
+      case 'y':
+        return platform === 'darwin' ? undefined : 'redo';
+    }
+  }
+  if (modifiers === (primary | 8) && lower === 'z') {
+    return 'redo';
+  }
+  return undefined;
+}
+
+let keyObserverSequence = 0;
 
 async function dispatchKey(
   dispatchInput: InputDispatcher,
@@ -1559,25 +1919,80 @@ async function dispatchKey(
   targetTicket?: string,
   nativeDispatch?: NativeKeyDispatcher,
   delayMs?: number,
+  options?: {
+    platform?: NodeJS.Platform;
+    readClipboardText?: () => string;
+  },
 ): Promise<void> {
-  const { key, modifiers } = parseKey(rawKey);
+  const platform = options?.platform ?? process.platform;
+  const { key, modifiers } = parseKey(rawKey, platform);
+  const selectAll = platform === 'darwin' && modifiers === 4 && key.toLowerCase() === 'a';
+  const explicitPlatform = options?.platform !== undefined;
   const keyCode =
     nativeKeyCode(key) ?? (modifiers !== 0 && key.length === 1 ? key.toUpperCase() : undefined);
-  if (nativeDispatch && keyCode) {
+  if (nativeDispatch && keyCode && (!selectAll || explicitPlatform)) {
     const modifierNames = nativeModifiers(modifiers);
-    await dispatchInput('Input.dispatchKeyEvent', { type: 'validate' }, targetTicket);
+    const macEditCommand =
+      platform === 'darwin' ? platformEditCommand(key, modifiers, platform) : undefined;
+    const observeKeyId = macEditCommand
+      ? `rsb-key-${(keyObserverSequence += 1).toString(36)}`
+      : undefined;
+    await dispatchInput(
+      'Input.dispatchKeyEvent',
+      {
+        type: 'validate',
+        key,
+        ...(observeKeyId ? { modifiers, observeKeyId } : {}),
+      },
+      targetTicket,
+    );
     await nativeDispatch('keyDown', keyCode, modifierNames);
-    if (delayMs && delayMs > 0) await delay(Math.min(delayMs, 5_000));
-    await nativeDispatch('keyUp', keyCode, modifierNames);
+    try {
+      if (key === 'Enter' && (modifiers & 7) === 0) {
+        await dispatchInput('Input.dispatchKeyEvent', { type: 'validate', key }, targetTicket);
+        await nativeDispatch('char', '\r', modifierNames);
+      } else if (macEditCommand && observeKeyId) {
+        const observed = await dispatchInput(
+          'Input.dispatchKeyEvent',
+          { type: 'awaitObserved', key, observeKeyId },
+          targetTicket,
+        );
+        if (observed.observed === true && observed.defaultPrevented !== true) {
+          const pasteText =
+            macEditCommand === 'paste' ? options?.readClipboardText?.() : undefined;
+          await dispatchInput(
+            'Input.dispatchKeyEvent',
+            {
+              type: 'editCommand',
+              key,
+              command: macEditCommand,
+              ...(typeof pasteText === 'string' ? { pasteText } : {}),
+              observeKeyId,
+            },
+            targetTicket,
+          );
+        }
+      }
+      if (delayMs && delayMs > 0) await delay(Math.min(delayMs, 5_000));
+    } finally {
+      await nativeDispatch('keyUp', keyCode, modifierNames);
+    }
     return;
   }
   const text = key.length === 1 && modifiers === 0 ? key : undefined;
+  const fallbackEditCommand = platformEditCommand(key, modifiers, platform);
+  const fallbackPasteText =
+    fallbackEditCommand === 'paste' ? options?.readClipboardText?.() : undefined;
+  const eventKey = selectAll ? { key: 'a', code: 'KeyA' } : { key };
   await dispatchInput(
     'Input.dispatchKeyEvent',
     {
       type: 'keyDown',
-      key,
+      ...eventKey,
+      ...(selectAll ? { editCommand: 'selectAll' } : {}),
       ...(text ? { text } : {}),
+      ...(fallbackEditCommand && !selectAll ? { command: fallbackEditCommand } : {}),
+      ...(typeof fallbackPasteText === 'string' ? { pasteText: fallbackPasteText } : {}),
       modifiers,
     },
     targetTicket,
@@ -1587,7 +2002,7 @@ async function dispatchKey(
     'Input.dispatchKeyEvent',
     {
       type: 'keyUp',
-      key,
+      ...eventKey,
       modifiers,
     },
     targetTicket,
@@ -1965,14 +2380,17 @@ export class RsbWebviewAutomation {
     request: BrowserActRequest,
     options?: {
       nativeKeyDispatch?: NativeKeyDispatcher;
+      platform?: NodeJS.Platform;
+      readClipboardText?: () => string;
       waitForNetworkIdle?: (timeoutMs: number) => Promise<void>;
     },
   ): Promise<RsbActResult> {
     return this.withDebugger(wc, async (send) => {
       const dispatchInput: InputDispatcher = async (method, params, targetTicket) => {
         this.assertActive();
-        await dispatchTranslatedInput(wc, method, params, targetTicket);
+        const result = await dispatchTranslatedInput(wc, method, params, targetTicket);
         this.assertActive();
+        return result;
       };
       const resolveTarget = async (
         ref = request.ref,
@@ -2104,6 +2522,10 @@ export class RsbWebviewAutomation {
                 targetTicket,
                 options?.nativeKeyDispatch,
                 request.delayMs,
+                {
+                  platform: options?.platform,
+                  readClipboardText: options?.readClipboardText,
+                },
               );
               return { tabId, kind: request.kind, key: request.key };
             });
@@ -2117,8 +2539,27 @@ export class RsbWebviewAutomation {
             ticket,
             options?.nativeKeyDispatch,
             request.delayMs,
+            {
+              platform: options?.platform,
+              readClipboardText: options?.readClipboardText,
+            },
           );
           return { tabId, kind: request.kind, key: request.key };
+        }
+        case 'scroll': {
+          const { direction, deltaX, deltaY } = resolveScrollDelta(request);
+          const located = Boolean(request.ref || request.selector || request.query);
+          const scrolled = located
+            ? await withReleasedNode(send, resolveTarget, (target) => scrollWithinPage(send, target, deltaX, deltaY))
+            : await scrollWithinPage(send, undefined, deltaX, deltaY);
+          return {
+            tabId,
+            kind: request.kind,
+            direction,
+            deltaX,
+            deltaY,
+            ...(scrolled && typeof scrolled === 'object' ? scrolled as Record<string, unknown> : {}),
+          };
         }
         case 'hover': {
           return withReleasedNode(send, resolveTarget, async (target) => {
@@ -2148,6 +2589,7 @@ export class RsbWebviewAutomation {
             endTarget = resolvedEnd;
             const start = await centerOfNode(send, resolvedStart);
             const end = await centerOfNode(send, resolvedEnd);
+            await assertNonZeroGuestViewport(send);
             await send('Input.dispatchMouseEvent', {
               type: 'mouseMoved',
               x: start.x,

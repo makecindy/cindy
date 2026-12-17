@@ -1,5 +1,6 @@
 import { DirectMediaRouteState, stripTrailingSlashes } from '@cindy/agent-net-protocol';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
 
 const MAX_SHARED_ROUTES = 32;
 let lastOwnerKey: string | null = null;
@@ -7,7 +8,8 @@ const routes = new Map<string, DirectMediaRouteState>();
 
 function currentOwnerKey(): string {
   const owner = getMobileAuthOwner();
-  return `${owner.accountKey}\0${owner.generation}`;
+  const relayGeneration = typeof getSelfHostedRelayRouteGeneration === 'function' ? getSelfHostedRelayRouteGeneration() : 0;
+  return `${owner.accountKey}\0${owner.generation}\0${relayGeneration}`;
 }
 
 function pruneForOwner(ownerKey: string): void {

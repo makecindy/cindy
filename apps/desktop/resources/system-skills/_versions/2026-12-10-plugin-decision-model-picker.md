@@ -1,0 +1,1 @@
+Document window.cindyUI.pickDecisionModel in references/plugin-decisions-rerank.md so desktop plugin pages can reuse Cindy's unified model picker for local, Cindy AI, remote, and shared decision models with optional plugin extra options.

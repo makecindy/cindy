@@ -268,6 +268,24 @@ test('a pinned client can inspect its Host but cannot write to or subscribe to a
   assert.equal(writes, 0);
 });
 
+test('idle shutdown stops listening immediately and awaits authentication cancellation once', async t => {
+  const auth = Promise.withResolvers();
+  const cancelPendingAuth = t.mock.fn(() => auth.promise);
+  const server = createHostServer({ token: TOKEN, cancelPendingAuth });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const stop = server.stopAccepting();
+  let stopped = false;
+  void stop.then(() => { stopped = true; });
+  assert.equal(server.listening, false);
+  assert.equal(server.stopAccepting(), stop);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, false);
+  assert.equal(cancelPendingAuth.mock.callCount(), 1);
+  auth.resolve();
+  await stop;
+});
+
 test('shutdown stops listening and waits for in-flight storage work before disposal', async (t) => {
   let entered;
   let release;
@@ -288,6 +306,42 @@ test('shutdown stops listening and waits for in-flight storage work before dispo
   assert.deepEqual(await (await response).json(), { sessions: [] });
   await drain;
   assert.equal(drained, true);
+});
+
+test('shutdown reaches owner disposal while an admitted request is still pending', async t => {
+  const entered = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const server = createHostServer({ token: TOKEN, listSessions: () => {
+    entered.resolve();
+    return pending.promise;
+  } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const response = fetch(`http://127.0.0.1:${server.address().port}/sessions`, { headers: { authorization: `Bearer ${TOKEN}` } });
+  t.after(async () => {
+    pending.resolve([]);
+    server.closeAllConnections();
+    server.close();
+    await Promise.allSettled([response]);
+  });
+  await entered.promise;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let disposed = false;
+  const boundary = runOwnerBoundary(createOwnerBoundaryStop({ beginStop() {} }), {
+    beforeDispose: () => server.stopAccepting(),
+    dispose: async () => { disposed = true; },
+  });
+  assert.equal(server.listening, false);
+  t.mock.timers.tick(4999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(disposed, false);
+  const repeated = server.stopAccepting();
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(disposed, true);
+  await Promise.all([boundary, repeated]);
+  t.mock.timers.reset();
+  pending.reject(new Error('late failure'));
+  assert.equal((await response).status, 500);
 });
 
 test('logout requires the bearer and reports server revocation', async (t) => {
@@ -709,14 +763,14 @@ for (const boundary of ['logout', 'expired-owner', 'stop']) {
     const bridge = createPlatformClientBridge({ ownerId: 'fixture-owner', assertCurrent() {} });
     let entered;
     const started = new Promise(resolve => { entered = resolve; });
-    const server = createHostServer({ token: TOKEN, platformClient: () => bridge,
+    const server = createHostServer({ token: TOKEN, instanceId: 'fixture-host', platformClient: () => bridge,
       browserBackend: () => { entered(); return bridge.call({ method: 'browser.probe' }); },
       logout: async () => { assert.equal(bridge.status().waiting, 0); return { authenticated: false }; },
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(() => { bridge.close(); server.closeAllConnections(); server.close(); });
     const base = `http://127.0.0.1:${server.address().port}`;
-    const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+    const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'fixture-host', 'content-type': 'application/json' };
     const pending = fetch(`${base}/api/browser-backend/get-health`, { method: 'POST', headers, body: '{}' });
     await started;
     assert.equal(bridge.status().waiting, 1);
@@ -812,4 +866,10 @@ test('private Host pushes are native-only in live SSE and both replay modes', as
   const replay = await open('protocol=2&since=0&runtime=' + start.runtime, nativeHeaders);
   assert.deepEqual((await replay.through(end)).filter(event => event.type !== 'host_stream'), [...full, fence]);
   await replay.cancel();
+});
+
+test('loopback server configures keepAliveTimeout above synchronous helper pauses', () => {
+  const server = createHostServer({ token: TOKEN, probe: () => ({ status: 'ok' }) });
+  assert.ok(server.keepAliveTimeout >= 65_000);
+  assert.ok(server.headersTimeout > server.keepAliveTimeout);
 });

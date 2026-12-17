@@ -194,9 +194,40 @@ function checkLockfile(file: string, base: string, text: string, archives: Set<s
         importer,
         0,
         archives,
+        graph,
       );
     }
   }
+}
+
+function lockfileEntry(node: unknown, key: string): unknown {
+  if (!node || typeof node !== 'object' || Array.isArray(node) || !Object.hasOwn(node, key))
+    return undefined;
+  return (node as Record<string, unknown>)[key];
+}
+
+function isDirectorySnapshot(
+  graph: Record<string, unknown>,
+  file: string,
+  directory: string,
+  name: string,
+  specifier: unknown,
+  version: unknown,
+): boolean {
+  if (typeof specifier !== 'string' || !specifier.startsWith('file:')) return false;
+  if (typeof version !== 'string' || !version.startsWith('file:') || !version.endsWith(')'))
+    return false;
+  const target = path.resolve(directory, specifier.slice(5));
+  const local = path.relative(path.dirname(file), target).split(path.sep).join('/');
+  if (!local || !version.startsWith(`file:${local}(`)) return false;
+  const id = `${name}@${version}`;
+  const snapshot = lockfileEntry(graph.snapshots, id);
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false;
+  if (lockfileEntry(graph.packages, id) !== undefined) return false;
+  const pkg = lockfileEntry(graph.packages, `${name}@file:${local}`);
+  const resolution = lockfileEntry(pkg, 'resolution');
+  return lockfileEntry(resolution, 'type') === 'directory'
+    && lockfileEntry(resolution, 'directory') === local;
 }
 
 function checkLockfileNode(
@@ -207,6 +238,7 @@ function checkLockfileNode(
   node: unknown,
   depth: number,
   archives: Set<string>,
+  importerGraph?: Record<string, unknown>,
 ): void {
   if (depth > 16) throw refuse(`pnpm lockfile nests too deeply: ${where}`);
   if (Array.isArray(node)) {
@@ -230,8 +262,11 @@ function checkLockfileNode(
         if (typeof spec === 'object' && spec !== null && !Array.isArray(spec)) {
           const { version, ...metadata } = spec as Record<string, unknown>;
           checkSpecMap(file, base, specWhere, metadata, fields, depth + 2, { archives, directory });
+          const snapshot = importerGraph
+            && (key === 'dependencies' || key === 'devDependencies' || key === 'optionalDependencies')
+            && isDirectorySnapshot(importerGraph, file, directory, name, metadata.specifier, version);
           checkSpecMap(file, base, `${specWhere}#version`, version, fields, depth + 2, {
-            archives,
+            archives: snapshot ? undefined : archives,
             directory: resolvedDirectory(version),
           });
           continue;

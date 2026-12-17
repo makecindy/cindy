@@ -92,9 +92,8 @@ export class WindowsQuotaPanel {
       this.panel.updateSettings({ enabled });
       if (this.panel.settings.enabled) this.prewarm();
       else {
-        this.dismiss();
+        this.destroyWindow();
         this.panel.stop();
-        this.send(null);
       }
       this.onEnabledChanged?.(this.panel.settings.enabled);
     }

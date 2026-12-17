@@ -1,5 +1,5 @@
 import type { NodeRequestScopes } from './nodeRequestScope.js';
-import { GHOST_FETCH_MEDIA_TIMEOUT_MAX_MS, GHOST_FETCH_TIMEOUT_MAX_MS, GHOST_NODE_NETWORK_REQUEST_MAX_CHARS } from '../../shared/ghost.js';
+import { GHOST_FETCH_MEDIA_TIMEOUT_MAX_MS, GHOST_FETCH_TIMEOUT_MAX_MS, isGhostNodeNetworkRequestWithinLimit } from '../../shared/ghost.js';
 
 export class NodeHostServicesClient {
   private nextId = 1;
@@ -23,9 +23,9 @@ export class NodeHostServicesClient {
     return this.request('host-tool-request', { server, tool, args, ...(rpcId ? { rpcId } : {}) });
   }
   network(request: Record<string, unknown>): Promise<unknown> {
-    try {
-      if (JSON.stringify(request).length > GHOST_NODE_NETWORK_REQUEST_MAX_CHARS) throw new Error();
-    } catch { return Promise.reject(new Error('NETWORK_INVALID_REQUEST')); }
+    if (!isGhostNodeNetworkRequestWithinLimit(request)) {
+      return Promise.reject(new Error('NETWORK_INVALID_REQUEST'));
+    }
     return this.request('network-request', { request }, undefined,
       request.op === 'fetch' ? GHOST_FETCH_MEDIA_TIMEOUT_MAX_MS + GHOST_FETCH_TIMEOUT_MAX_MS : undefined);
   }

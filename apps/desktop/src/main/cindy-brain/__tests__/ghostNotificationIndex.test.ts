@@ -108,3 +108,83 @@ it('falls back to fresh scans after watching fails and retries discovery failure
   await expect(index.read()).resolves.toEqual([]);
   expect(scans).toHaveBeenCalledTimes(4);
 });
+
+it('coalesces burst fs.watch invalidations into one debounce flush and cleans up timers on dispose', async () => {
+  vi.useFakeTimers();
+  try {
+    await index.read();
+    const invalidateSpy = vi.spyOn(index, 'invalidate');
+    for (let i = 0; i < 50; i += 1) {
+      watches[0]!.change('rename', 'listener/.disabled');
+    }
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(49);
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(invalidateSpy).toHaveBeenCalledOnce();
+
+    await index.read();
+    expect(scans).toHaveBeenCalledTimes(2);
+    invalidateSpy.mockClear();
+
+    for (let i = 0; i < 20; i += 1) {
+      watches[1]!.change('rename', '_ns/acme/listener.json');
+    }
+    await index.read();
+    expect(invalidateSpy).toHaveBeenCalledOnce();
+    expect(scans).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(200);
+    expect(invalidateSpy).toHaveBeenCalledOnce();
+
+    invalidateSpy.mockClear();
+    watches[0]!.change('rename', 'listener/.disabled');
+    index.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(200);
+    expect(invalidateSpy).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('never caches an in-flight scan racing a debounced fs.watch event', async () => {
+  vi.useFakeTimers();
+  try {
+    let release!: (value: InstalledGhost[]) => void;
+    scans.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const first = index.read();
+    watches[0]!.change('rename', 'listener/.disabled');
+    release([subscriber]);
+    await first;
+    scans.mockResolvedValue([]);
+    await expect(index.read()).resolves.toEqual([]);
+    expect(scans).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('skips redundant lstatSync on hot cached reads and still detects root path changes and TTL rechecks', async () => {
+  const lstatSpy = vi.spyOn(fs, 'lstatSync');
+  await index.read();
+  expect(lstatSpy).toHaveBeenCalledTimes(2);
+
+  for (let i = 0; i < 20; i += 1) {
+    now = 500;
+    await index.read();
+  }
+  expect(lstatSpy).toHaveBeenCalledTimes(2);
+  expect(scans).toHaveBeenCalledOnce();
+
+  now = 2_001;
+  await index.read();
+  expect(lstatSpy).toHaveBeenCalledTimes(4);
+  expect(scans).toHaveBeenCalledOnce();
+
+  const replacement = path.join(root, 'switched-owner');
+  fs.mkdirSync(replacement);
+  roots = [replacement, roots[1]!];
+  await index.read();
+  expect(lstatSpy).toHaveBeenCalledTimes(6);
+  expect(scans).toHaveBeenCalledTimes(2);
+});

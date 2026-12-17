@@ -35,25 +35,35 @@ export default {
       await ui.capture('unfolded');
     }
     if (ui.case === 'payload') {
-      const plugin = page.getByRole('switch', { name: 'Context Folder' });
+      const group = title => page.locator('fieldset').filter({ has: page.getByText(title, { exact: true }) });
+      const main = group(await ui.t('runtimePlugins.companionPayloadTitle'));
+      const delegations = group(await ui.t('runtimePlugins.companionDelegationPayloadTitle'));
+      const plugin = main.getByRole('switch', { name: 'Context Folder' });
+      const delegationPlugin = delegations.getByRole('switch', { name: 'Context Folder' });
       const search = page.getByPlaceholder(await ui.t('bots.capabilities.search'));
-      await page.getByRole('switch', { name: 'Example plugin 0' }).waitFor();
+      await main.getByRole('switch', { name: 'Example plugin 0' }).waitFor();
       await plugin.waitFor({ state: 'hidden' });
       const searchFor = value => search.evaluate((input, query) => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, query);
         input.dispatchEvent(new Event('input', { bubbles: true }));
       }, value);
       await searchFor('context folder');
-      await page.getByRole('switch', { name: 'Example plugin 0' }).waitFor({ state: 'hidden' });
+      await main.getByRole('switch', { name: 'Example plugin 0' }).waitFor({ state: 'hidden' });
       const off = plugin.and(page.locator('[aria-checked="false"]'));
       await off.waitFor();
       await plugin.dispatchEvent('click');
       await plugin.and(page.locator('[aria-checked="true"]')).waitFor();
+      await delegationPlugin.and(page.locator('[aria-checked="false"]')).waitFor();
+      await delegationPlugin.dispatchEvent('click');
+      await delegationPlugin.and(page.locator('[aria-checked="true"]')).waitFor();
       await ui.capture('granted');
       await plugin.dispatchEvent('click');
       await off.waitFor();
+      await delegationPlugin.and(page.locator('[aria-checked="true"]')).waitFor();
       await searchFor('plugin that does not exist');
       await page.getByText(await ui.t('bots.capabilities.empty')).waitFor();
+      await searchFor('context folder');
+      await delegationPlugin.and(page.locator('[aria-checked="true"]')).waitFor();
     }
     if (ui.case === 'mcp-unavailable') {
       const learned = page.getByRole('switch', { name: 'review-personal-memory' });

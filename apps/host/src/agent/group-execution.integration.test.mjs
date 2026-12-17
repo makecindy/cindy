@@ -13,6 +13,7 @@ import {
 import { REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
 import { projectSessionActivity } from '@cindy/maker-shared/session-activity';
 import { CONTEXT_OVERFLOW_REASON } from '@cindy/maker-core';
+import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -25,13 +26,15 @@ import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/loc
 import { readLatestSessionTerminal } from '../../../desktop/src/main/localDb/sessionTerminal.ts';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.ts';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.ts';
-import { chatServerTaskCards } from '../../../desktop/src/main/maker-ipc/chatServerWorkspaces.ts';
+import { chatServerTaskCards, chatServerWorkspaces } from '../../../desktop/src/main/maker-ipc/chatServerWorkspaces.ts';
 import { createChatExecutionCore } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { inspectWaitingGroupSession } from './group-handoff-inspection.ts';
+import { assembleNativeGroupRooms } from '../assembly/group-rooms-stage5.ts';
+import { createChatMessageEdits } from '../../../desktop/src/main/maker-ipc/chatMessageEditCore.ts';
 import { createHostGroupEntry } from './group-entry.ts';
 import { createHostCompanionStart } from './companion-start.ts';
 import { botGroupAttachmentsPath } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.ts';
@@ -42,6 +45,8 @@ import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostBotGroupOutboxRuntime } from '../ipc-bindings/maker-bot-group-outbox-runtime.ts';
 import { makerBotGroupOutboxIpcBindings } from '../ipc-bindings/maker-bot-group-outbox.ts';
+import { groupMessageEditFamily } from '../assembly/group-message-edit.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
@@ -81,7 +86,7 @@ async function until(predicate, label) {
 }
 
 async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0,
-  loopback = false, roomKind = 'group', upload } = {}) {
+  loopback = false, roomKind = 'group', upload, decidePlan, beforeRequest, native, dropEditReceipt = false } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -159,7 +164,23 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   async function request(route, _signal, method = 'GET', body, actorId, beforeHop, _readOnly, prepareHop) {
     if (prepareHop) await prepareHop();
     beforeHop?.();
+    if (beforeRequest) await beforeRequest(route, method);
     requests.push({ route, method, body, actorId, at: Date.now() });
+    if (native && method === 'POST' && route === '/conversations') {
+      const created = { ...scope, ...body, id: randomUUID() };
+      rooms.push(created);
+      native.afterCreate?.();
+      return created;
+    }
+    if (native && method === 'PATCH' && route === `/conversations/${scope.id}`) {
+      if (native.expired) {
+        native.expired = false;
+        native.unauthorized?.();
+        throw new ChatResponseError('TOKEN_EXPIRED', 401);
+      }
+      assert.equal(body.expectedRevision, scope.revision);
+      return Object.assign(scope, body, { revision: scope.revision + 1 });
+    }
     if (route === '/me') {
       lose('identity');
       return { actor: human, deviceId: hostId, capabilities: legacy ? {} : sendCaps, groupAssistantActorId: assistantId };
@@ -198,6 +219,15 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     if (endpoint === '/snapshot') return { room: { ...room }, members: structuredClone(members),
       messages: structuredClone(roomMessages), assistantComputers: [{ id: hostId, name: 'Cloud' }, { id: deskId, name: 'Desk' }],
       cursor: String(cursor), reads: [] };
+    if (native && method === 'POST' && endpoint === '/read') {
+      native.cursor = body;
+      return { following: body.following };
+    }
+    if (native && method === 'POST' && endpoint === '/members') {
+      const member = members.find(row => row.id === body.actorId);
+      member.state = body.action === 'remove' ? 'removed' : 'invited';
+      return member;
+    }
     if (endpoint === '/members') return structuredClone(members);
     if (endpoint.startsWith('/messages?')) {
       const query = new URLSearchParams(endpoint.split('?')[1]);
@@ -258,13 +288,26 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     if (endpoint.startsWith('/messages/')) {
       const [, , id, action] = endpoint.split('/');
       const message = roomMessages.find(m => m.id === id);
-      if (action === 'continue') { enqueue(message); return {}; }
+      if (action === 'continue') {
+        if (loopback && plans.some(plan => plan.status === 'waiting')) throw new ChatResponseError('PLAN_OPEN', 409);
+        if (loopback && message && [...executions.values()].some(e => e.source_message_id === id && e.status === 'stopping')) {
+          throw new ChatResponseError('DISCUSSION_ACTIVE', 409);
+        }
+        enqueue(message);
+        return {};
+      }
       if (action === 'cancel-planning') return {};
       if (!message) throw new ChatResponseError('MESSAGE_NOT_FOUND', 404);
       if (method === 'PATCH') {
         if (body.operationId?.startsWith('task-card:')) lose('task-card-edit');
+        if (body.expectedRevision !== undefined) {
+          if (message.revision !== body.expectedRevision) throw new ChatResponseError('REVISION_CONFLICT', 409);
+          for (const e of executions.values()) {
+            if (e.source_message_id === id && ['running', 'queued'].includes(e.status)) e.status = 'cancelled';
+          }
+        }
         message.content = body.content;
-        return { revision: ++message.revision };
+        return { id, revision: ++message.revision };
       }
       lose(`source:${id}`);
       return message;
@@ -311,6 +354,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
         const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
         const route = req.url.slice(3);
         const result = await request(route, undefined, req.method, body, req.headers['x-chat-actor']);
+        if (dropEditReceipt && req.method === 'PATCH' && body?.expectedRevision !== undefined) {
+          req.socket.destroy();
+          return;
+        }
         if (messagePost(route, req.method)) {
           await afterMessagePost?.(result.id);
           if (dropReceipt) {
@@ -322,7 +369,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
         res.end(JSON.stringify(result));
       } catch (error) {
         res.writeHead(error instanceof ChatResponseError ? error.status : 500);
-        res.end('{"code":"FIXTURE_REQUEST_FAILED"}');
+        res.end(JSON.stringify(error instanceof ChatResponseError ? { error: { code: error.message } } : { code: 'FIXTURE_REQUEST_FAILED' }));
       }
     });
     await new Promise(resolve => chatServer.listen(0, '127.0.0.1', resolve));
@@ -334,13 +381,14 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
         beforeNetwork = undefined;
         return 'test-account-token';
       },
-      refresh: async () => false, invalidate: async () => {}, locale: () => 'en',
+      refresh: async () => native?.refresh?.() ?? false, invalidate: async () => native?.invalidate?.(), locale: () => 'en',
     });
     const chatRequest = createHostGroupChatRequest({ endpoint: () => endpoint, serverApi });
     networkRequest = (route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch) => chatRequest(
       endpoint, route, signal, method, body, actorId,
       () => {
         beforeHop?.();
+        if (native) beforeNetwork = () => native.beforeNetwork?.(route, method);
         if (messagePost(route, method)) {
           beforeNetwork = nextMessageFence;
           nextMessageFence = undefined;
@@ -403,6 +451,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       taskActions: { input: id => queue.taskActionInput(id) },
     });
     bound = createHostGroupEntry({
+      changed: native?.changed,
       endpoint: () => endpoint, token: () => 'test-account-token', profileHeld: () => profileHeld,
       profileHoldGeneration() {
         profileGenerationReads++;
@@ -438,10 +487,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
               }
               return readLocalActivity(id);
             },
-            decidePlan: async () => ({ needsPlan: true, steps: [
+            decidePlan: decidePlan ?? (async () => ({ needsPlan: true, steps: [
               { botId: botActor, task: 'Draft the proposal' }, { botId: peerActor, task: 'Review the proposal' },
               ...(crossDevicePlan ? [{ botId: botActor, task: 'Apply the review' }] : []),
-            ] }), log: { warn: (message, fields) => failures.push({ message, fields }) },
+            ] })), log: { warn: (message, fields) => failures.push({ message, fields }) },
           });
           if (upload) bindings.local.media.upload = upload;
           if (failCardRegistration) {
@@ -550,6 +599,218 @@ for (const legacy of [false, true]) {
   });
 }
 
+async function groupIpcProxy(t, f, entries, bindings) {
+  const getAuthState = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
+  const route = createHostIpcRoute({ instanceId: 'group-ipc-live', entries,
+    bindings,
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable: f.assertWritable,
+  });
+  const server = createHostServer({
+    token: 'fixture', instanceId: 'group-ipc-live', ipcRoute: route, getAuthState,
+    probe: () => ({ runtime: { state: 'ready' } }), isOwnerReady: () => true,
+    serverLog: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  return createHostIpcProxy({ baseUrl: `http://127.0.0.1:${server.address().port}`, token: 'fixture',
+    instanceId: 'group-ipc-live', readOwner: getAuthState, applyAuthState() {} });
+}
+
+test('standalone Host edits a thread reply, reruns its active execution once, and returns the current revision on conflict', async t => {
+  const f = await fixture(t, { loopback: true });
+  const entry = findHostIpcEntry('maker:chat-server:editMessage');
+  const bindings = groupMessageEditFamily.bind(testAssemblyContext({
+    groupMessageEditor: f.groupEntry, assertWritable: f.assertWritable, profileHoldGeneration: f.profileHoldGeneration,
+    localDbAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false },
+  }));
+  const proxy = await groupIpcProxy(t, f, [entry], bindings);
+  const caller = { id: 'edit-window', signal: new AbortController().signal };
+  const root = f.say(f.human, 'Root');
+  const quote = { type: 'card', namespace: 'cindy.quote', schemaRevision: 1, fallback: 'Root',
+    data: { messageId: root.id, authorName: 'Me', authorKind: 'user', excerpt: 'Root', attachmentCount: 0, attachmentName: null, seq: root.seq } };
+  const media = { type: 'media', mediaId: randomUUID(), caption: 'spec.png' };
+  const reply = f.say(f.human, '', { threadRootId: root.id, content: [quote, { type: 'text', text: 'Long report' }, media] });
+  const oldRun = f.enqueue(reply, { bot_id: f.peerActor, status: 'running' });
+  const input = { groupId: f.scope.id, messageId: reply.id, expectedRevision: 1, text: 'Summary', clientId: randomUUID() };
+  const edit = input => proxy.invoke(entry, [input], caller);
+  assert.deepEqual(await edit(input), { ok: true, revision: 2, rerun: 'restarted' });
+  assert.equal(oldRun.status, 'cancelled');
+  assert.deepEqual(reply.content, [quote, { type: 'text', text: 'Summary' }, media]);
+  assert.deepEqual(await edit(input), { ok: true, revision: 2, unchanged: true });
+  assert.deepEqual(await edit({ ...input, clientId: randomUUID(), text: 'Concurrent edit' }),
+    { ok: false, errorCode: 'REVISION_CONFLICT', latestRevision: 2, latestText: 'Summary' });
+  const continued = f.requests.filter(r => r.route.endsWith('/continue') && r.method === 'POST');
+  assert.deepEqual(continued.map(r => r.route), [`/conversations/${f.scope.id}/messages/${reply.id}/continue`]);
+  const other = f.say(f.guest, 'Private draft');
+  assert.deepEqual(await edit({ ...input, messageId: other.id }), { ok: false, errorCode: 'AUTHOR_REQUIRED' });
+  assert.deepEqual(await edit({ ...input, messageId: root.id, clientId: randomUUID() }), { ok: true, revision: 2 });
+  assert.equal(f.requests.filter(r => r.route.endsWith('/continue') && r.method === 'POST').length, 1);
+  const slow = f.say(f.human, 'Still stopping');
+  f.enqueue(slow, { bot_id: f.peerActor, status: 'queued' });
+  const stopping = f.enqueue(slow, { bot_id: f.peerActor, status: 'stopping' });
+  const slowRoute = `/conversations/${f.scope.id}/messages/${slow.id}/continue`;
+  const delayed = edit({ ...input, messageId: slow.id, clientId: randomUUID() });
+  await until(() => f.requests.some(r => r.route === slowRoute), 'first Continue during stop');
+  stopping.status = 'cancelled';
+  assert.deepEqual(await delayed, { ok: true, revision: 2, rerun: 'restarted' });
+  const attempts = f.requests.filter(r => r.route === slowRoute);
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].body.operationId, attempts[1].body.operationId);
+  const blocked = f.say(f.human, 'Pending plan');
+  f.enqueue(blocked, { bot_id: f.peerActor, status: 'running' });
+  f.plans.push({ id: randomUUID(), status: 'waiting' });
+  assert.deepEqual(await edit({ ...input, messageId: blocked.id, clientId: randomUUID() }),
+    { ok: true, revision: 2, rerun: 'blocked_by_plan' });
+  assert.equal(blocked.content[0].text, 'Summary');
+  const stopped = f.say(f.human, 'Waiting for a device');
+  const waitingRun = f.enqueue(stopped, { bot_id: f.peerActor, status: 'running' });
+  assert.deepEqual(await edit({ ...input, messageId: stopped.id, clientId: randomUUID(), rerunIfActive: false }), { ok: true, revision: 2 });
+  assert.equal(waitingRun.status, 'cancelled');
+  assert.ok(!f.requests.some(r => r.route.endsWith(`/${stopped.id}/continue`)));
+  const writes = f.requests.filter(r => r.method === 'PATCH').length;
+  f.hold(true);
+  try {
+    await assert.rejects(edit({ ...input, expectedRevision: 2, clientId: randomUUID() }));
+    assert.equal(f.requests.filter(r => r.method === 'PATCH').length, writes);
+  } finally {
+    f.hold(false);
+  }
+});
+
+test('revoking the profile lease during the group snapshot prevents the subsequent message edit', { timeout: 15_000 }, async t => {
+  let retire;
+  const f = await fixture(t, { loopback: true, beforeRequest(route, method) {
+    if (method === 'GET' && route.endsWith('/snapshot')) retire?.();
+  } });
+  const profileDir = path.dirname(f.sqlite.name);
+  const occupancy = await acquireHostAdmission(profileDir, {
+    verifyRetirement: async () => {}, fenceDatabases: async () => {},
+  }, true);
+  t.after(occupancy.release);
+  const ctx = testAssemblyContext({
+    admission: occupancy.admission, profileDir, groupMessageEditor: f.groupEntry,
+    assertWritable: f.assertWritable, profileHoldGeneration: f.profileHoldGeneration,
+    localDbAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false },
+  });
+  assert.equal(ctx.admission.profile, realpathSync(profileDir));
+  const entry = findHostIpcEntry('maker:chat-server:editMessage');
+  const proxy = await groupIpcProxy(t, f, [entry], groupMessageEditFamily.bind(ctx));
+  const source = f.say(f.human, 'Original content');
+  let retired = false;
+  retire = () => {
+    retired = true;
+    occupancy.release();
+  };
+  const result = await proxy.invoke(entry, [{ groupId: f.scope.id, messageId: source.id, expectedRevision: 1,
+    clientId: randomUUID(), text: 'Updated' }], { id: 'edit-window', signal: new AbortController().signal }).catch(error => error);
+  assert.equal(retired, true);
+  assert.ok(result instanceof Error || result.ok === false, JSON.stringify(result));
+  assert.equal(source.content[0].text, 'Original content');
+  assert.ok(!f.requests.some(r => r.method === 'PATCH'));
+});
+
+test('a committed stop-only edit retires its Host planner after the PATCH receipt is lost', { timeout: 15_000 }, async t => {
+  const planning = Promise.withResolvers();
+  const decision = Promise.withResolvers();
+  const f = await fixture(t, { loopback: true, dropEditReceipt: true,
+    decidePlan: (_input, signal) => { planning.resolve(signal); return decision.promise; },
+  });
+  try {
+    await f.send('Keep the room subscription active', [f.botActor]);
+    const socket = f.sockets[0];
+    await until(() => socket.sent.some(m => m.type === 'subscribe' && m.scope === `conversation:${f.scope.id}`), 'room change subscription');
+    await f.send('Plan this work', [], true);
+    const signal = await planning.promise;
+    const source = f.messages.find(m => m.content.some(block => block.text === 'Plan this work'));
+    const saved = await f.groupEntry().editMessage({ groupId: f.scope.id, messageId: source.id, expectedRevision: 1,
+      text: 'Keep this as a note', clientId: randomUUID(), rerunIfActive: false }, f.assertWritable, new AbortController().signal);
+    assert.equal(saved.ok, false);
+    assert.equal(source.revision, 2);
+    assert.equal(source.content[0].text, 'Keep this as a note');
+    f.push(socket, f.scope.id, [{ type: 'message.deleted', entityId: randomUUID() }]);
+    assert.equal(signal.aborted, false);
+    f.push(socket, f.scope.id, [{ type: 'message.updated', entityId: source.id, data: { revision: source.revision } }]);
+    assert.equal(signal.aborted, true);
+    decision.resolve({ needsPlan: false });
+    await f.get();
+    assert.ok(!f.requests.some(r => r.route.endsWith(`/${source.id}/continue`)));
+    assert.ok(![...f.executions.values()].some(e => e.source_message_id === source.id));
+  } finally { decision.resolve({ needsPlan: false }); }
+});
+
+test('Stop wins while a Host edit is waiting for its room snapshot', { timeout: 15_000 }, async t => {
+  const gates = new Map();
+  const f = await fixture(t, { loopback: true, beforeRequest(route, method) {
+    const key = `${method} ${route.split('?')[0]}`;
+    const gate = gates.get(key);
+    if (gate) {
+      gates.delete(key);
+      gate.entered.resolve();
+      return gate.resume.promise;
+    }
+  } });
+  const source = f.say(f.human, 'Original instruction');
+  const old = f.enqueue(source, { bot_id: f.peerActor, status: 'queued' });
+  const room = `/conversations/${f.scope.id}`;
+  function pauseNext(key) {
+    const gate = { entered: Promise.withResolvers(), resume: Promise.withResolvers() };
+    gates.set(key, gate);
+    return gate;
+  }
+  const snapshot = pauseNext(`GET ${room}/snapshot`);
+  const control = pauseNext(`POST ${room}/executions/${old.id}/control`);
+  const patch = pauseNext(`PATCH ${room}/messages/${source.id}`);
+  try {
+    const saving = f.groupEntry().editMessage({ groupId: f.scope.id, messageId: source.id, expectedRevision: 1,
+      text: 'Updated instruction', clientId: randomUUID(), rerunIfActive: true }, f.assertWritable, new AbortController().signal);
+    await snapshot.entered.promise;
+    const stopping = f.act('stop', {});
+    await control.entered.promise;
+    snapshot.resume.resolve();
+    await patch.entered.promise;
+    control.resume.resolve();
+    await stopping;
+    assert.equal(old.status, 'cancelled');
+    patch.resume.resolve();
+    const saved = await saving;
+    assert.equal(saved.ok, true);
+    assert.equal(saved.revision, 2);
+    assert.equal(source.content[0].text, 'Updated instruction');
+    assert.ok(!f.requests.some(r => r.route.endsWith(`/${source.id}/continue`)));
+    assert.deepEqual([...f.executions.values()].filter(e => e.source_message_id === source.id).map(e => e.id), [old.id]);
+  } finally {
+    snapshot.resume.resolve(); control.resume.resolve(); patch.resume.resolve();
+  }
+});
+
+test('Host group lists keep the last spoken message behind the snapshot and the first main page', async t => {
+  const f = await fixture(t);
+  const createdAt = new Date().toISOString();
+  const spoken = f.say(f.human, 'Earlier main chat', { createdAt });
+  for (let i = 0; i < 21; i++) f.say(f.human, 'Member joined', { origin: 'system', createdAt });
+  for (let i = 0; i < 100; i++) f.say(f.human, 'Topic reply', { threadRootId: spoken.id, createdAt });
+  const entry = createHostGroupEntry({
+    profileHoldGeneration: () => 0,
+    profileHeld: () => false,
+    captureAccess: () => () => {},
+    request: async (route, ...args) => {
+      const result = await f.chat(route, ...args);
+      if (route.endsWith('/snapshot')) return { ...result, messages: result.messages.slice(0, 100) };
+      if (route.includes('/messages?limit=20')) return result.filter(message => !message.threadRootId).slice(0, 20);
+      return result;
+    },
+  });
+  t.after(() => entry.dispose());
+  const desktop = await entry.listDesktopGroups();
+  assert.equal(desktop.ok, true);
+  assert.equal(desktop.groups[0].lastMessage?.messageId, spoken.id);
+  assert.equal((await entry.listScheduleGroupRooms())[0].lastMessage?.messageId, spoken.id);
+});
+
 async function outboxFixture(t, afterService, options = {}) {
   const f = await fixture(t, { ...options, loopback: true });
   const owner = () => {
@@ -575,26 +836,9 @@ async function outboxFixture(t, afterService, options = {}) {
   const command = findHostIpcEntry('maker:bot-group:outbox-command');
   const send = findHostIpcEntry('maker:bot-group:send');
   const entries = [findHostIpcEntry('maker:bot-group:outbox'), command, send];
-  const getAuthState = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
-  const route = createHostIpcRoute({ instanceId: 'outbox-live', entries,
-    bindings: Object.fromEntries(entries.map(({ channel }) => [channel, (args, ctx) =>
-      makerBotGroupOutboxIpcBindings(runtime)[channel](args, ctx)])),
-    readOwnerStamp: getActiveDataOwnerPushStamp,
-    assertWritable: f.assertWritable,
-  });
-  const server = createHostServer({
-    token: 'fixture', instanceId: 'outbox-live', ipcRoute: route, getAuthState,
-    probe: () => ({ runtime: { state: 'ready' } }), isOwnerReady: () => true,
-    serverLog: { info() {}, debug() {}, warn() {}, error() {} },
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
-    runtime.dispose();
-  });
-  const proxy = createHostIpcProxy({ baseUrl: `http://127.0.0.1:${server.address().port}`, token: 'fixture',
-    instanceId: 'outbox-live', readOwner: getAuthState, applyAuthState() {} });
+  const proxy = await groupIpcProxy(t, f, entries, Object.fromEntries(entries.map(({ channel }) => [channel,
+    (args, ctx) => makerBotGroupOutboxIpcBindings(runtime)[channel](args, ctx)])));
+  t.after(() => runtime.dispose());
   const windowAbort = new AbortController();
   let document = { id: 'window-1', signal: windowAbort.signal };
   const cmd = (action, fields, caller = document) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], caller);
@@ -1416,8 +1660,10 @@ for (const silent of [false, true]) {
     assert.equal(answer.actorId, f.assistantId);
     assert.deepEqual(answer.body.mentions, [f.human.id]);
     assert.equal(answer.body.content[0].namespace, 'cindy.quote');
-    assert.equal(answer.body.content.at(-1).text, '@Owner The review passed');
-    assert.equal(f.messages.filter(message => message.content.some(block => block.text === '@Owner The review passed')).length, 1);
+    assert.equal(answer.body.content.at(-1).text, 'The review passed');
+    assert.equal(f.messages.filter(message => message.content.some(block => block.text === 'The review passed')).length, 1);
+    const returns = f.requests.filter(req => /^task-(reply|result):/.test(req.body?.operationId));
+    assert.deepEqual(returns.flatMap(req => req.body.mentions), [f.human.id]);
   });
 }
 
@@ -1824,4 +2070,287 @@ test('host agentTools prioritizes visible groups over personally hidden groups d
   assert.equal(all.ok, true);
   assert.equal(all.groups.length, 3);
   entry.dispose();
+});
+async function nativeGroups(t) {
+  let occupancy;
+  t.after(() => occupancy?.release());
+  const changes = [];
+  const native = { changed: id => changes.push(id) };
+  const f = await fixture(t, { loopback: true, native });
+  occupancy = await acquireHostAdmission(path.dirname(f.sqlite.name), {
+    verifyRetirement: async () => {}, fenceDatabases: async () => {},
+  }, true);
+  const lease = { profile: occupancy.admission.profile, assertDeliveryCurrent: occupancy.admission.assertCurrent,
+    assertCurrent() { f.assertWritable(); occupancy.admission.assertCurrent(); } };
+  const owner = getActiveDataOwnerPushStamp();
+  const api = assembleNativeGroupRooms({
+    current: () => ({ lease, physicalProfile: lease.profile, db: f.database, ownerId,
+      ownerGeneration: owner.ownerGeneration, holdGeneration: f.profileHoldGeneration() }),
+    assertWritable: f.assertWritable,
+  }, () => native.detached ? null : f.groupEntry());
+  const groupId = f.scope.id;
+  const ctx = { caller: 'local', callerDocument: randomUUID(), owner, signal: new AbortController().signal,
+    registerReplyCheck(check) { native.replyCheck = check; },
+    assertCallerAuthorized() { if (native.navigated) throw Error('Document changed'); } };
+  const request = () => ({
+    principal: ownerId, requestId: randomUUID(), receiptLifetime: new AbortController().signal,
+    assertReadable(room) { if (room !== undefined) assert.equal(room, groupId); },
+    assertWritable() {
+      if (native.revoked) throw Error('Room revoked');
+      native.onCheck?.();
+    },
+  });
+  const invoke = (name, input, auth = request()) => api['maker:' + name]([input], ctx, auth);
+  const writes = () => f.requests.filter(r => r.route.startsWith('/conversations') && r.method !== 'GET');
+  changes.length = 0;
+  return { f, invoke, native, groupId, changes, writes, request, retire: occupancy.release };
+}
+
+test('native group dispatches all fourteen room, plan and thread actions with original receipts', async t => {
+  const { f, invoke, native, groupId, writes, changes, request } = await nativeGroups(t);
+  const root = f.say(f.human, 'Discuss');
+  const run = async (key, input) => {
+    const result = await invoke(key, input);
+    assert.equal(result.ok, true, key + ' ' + JSON.stringify(result));
+    return result;
+  };
+  const auth = request();
+  const input = { name: 'Team', botIds: [f.actor.externalId] };
+  const create = () => invoke('bot-group:create', input, auth);
+  const [first, second] = await Promise.all([create(), create()]);
+  assert.equal(first.ok, true);
+  assert.deepEqual(first, second);
+  assert.deepEqual(f.rooms.find(r => r.id === first.groupId).participants, [f.botActor]);
+  assert.deepEqual(await create(), first);
+  await assert.rejects(invoke('bot-group:create', { ...input, name: 'Changed' }, auth), /OPERATION_CONFLICT/);
+  assert.equal(writes().length, 1);
+  assert.deepEqual(changes, ['']);
+  await run('bot-group:update', { groupId, name: 'New name', autoContinue: false });
+  assert.equal(f.scope.name, 'New name');
+  assert.equal(chatServerWorkspaces(f.chatEndpoint, f.human.id, () => true).readPrimary(groupId).autoContinue, false);
+  await run('bot-group:continue', groupId);
+  assert.ok(writes().some(r => r.route.endsWith('/' + root.id + '/continue')));
+  const plan = { id: randomUUID(), creator_id: f.human.id, kind: 'work', source_message_id: root.id,
+    revision: 1, current_step: 0, status: 'proposed', steps: [0, 1].map(position => ({ position, botId: f.peerActor, status: 'pending' })) };
+  f.plans.push(plan);
+  for (const name of ['start', 'continue', 'retry', 'edit', 'dismiss']) {
+    await run('bot-group:plan-' + name, { groupId, planId: plan.id, ...(name === 'edit' ? { action: 'remove', position: 1 } : {}) });
+  }
+  plan.status = 'proposed';
+  await run('bot-group:stop', groupId);
+  assert.deepEqual(writes().filter(r => r.route.includes('/plans/')).map(r => r.body.action),
+    ['start', 'continue', 'retry', 'remove', 'dismiss', 'stop']);
+  await run('chat-server:followThread', { groupId, rootId: root.id, following: true });
+  assert.deepEqual([native.cursor.threadRootId, native.cursor.readSeq, native.cursor.following], [root.id, '0', true]);
+  await run('chat-server:reply', { groupId, rootId: root.id, text: 'Reply', clientId: randomUUID(), mentions: { all: false, botIds: [] } });
+  const reply = f.messages.find(m => m.threadRootId === root.id);
+  assert.equal(reply.content[0].text, 'Reply');
+  const quoted = await run('chat-server:reply', { groupId, rootId: root.id, text: 'Quoted', clientId: randomUUID(),
+    quote: { messageId: reply.id }, mentions: { all: false, botIds: [] } });
+  assert.equal(f.messages.find(m => m.id === quoted.messageId).content[0].type, 'card');
+  const shared = await run('chat-server:shareToMain', { groupId, messageId: reply.id });
+  assert.equal(f.messages.find(m => m.id === shared.messageId).threadRootId, null);
+  await run('bot-group:set-members', { groupId, botIds: [f.actor.externalId] });
+  assert.equal(f.members.find(m => m.id === f.peerActor).state, 'removed');
+  await run('bot-group:delete', groupId);
+  assert.equal(f.scope.archived, true);
+});
+
+test('native group fences HTTP sends, room changes and cursor writes after loss of authority', async t => {
+  const { f, invoke, native, groupId, changes, writes, retire } = await nativeGroups(t);
+  const rootId = f.say(f.human, 'Topic').id;
+  const planId = randomUUID();
+  f.plans.push({ id: planId, revision: 1, status: 'proposed', creator_id: f.human.id, steps: [] });
+  const check = async (key, input, target, revoke) => {
+    let reached = false;
+    native.beforeNetwork = (route, method) => {
+      if (method !== 'GET' && route.endsWith(target)) {
+        reached = true;
+        revoke();
+      }
+    };
+    await assert.rejects(invoke(key, input));
+    assert.equal(reached, true, key);
+    assert.deepEqual(writes(), []);
+    assert.deepEqual(changes, []);
+  };
+  await check('bot-group:update', { groupId, name: 'Blocked' }, groupId, () => { native.revoked = true; });
+  native.revoked = false;
+  await check('bot-group:plan-start', { groupId, planId }, planId, () => { native.navigated = true; });
+  native.navigated = false;
+  await check('bot-group:set-members', { groupId, botIds: [f.actor.externalId] }, '/members', () => { native.detached = true; });
+  native.detached = false;
+  await check('chat-server:followThread', { groupId, rootId, following: true }, '/read', retire);
+  assert.equal(native.cursor, undefined);
+});
+
+for (const attempt of [1, 2]) {
+  test('native group lease retired before 401 on attempt ' + attempt + ' forbids account changes', async t => {
+    const { invoke, native, groupId, writes, changes, retire } = await nativeGroups(t);
+    let refresh = 0, invalidate = 0;
+    native.expired = true;
+    native.refresh = () => { refresh++; native.expired = true; return true; };
+    native.invalidate = () => { invalidate++; };
+    native.unauthorized = () => { if (writes().length === attempt) retire(); };
+    await assert.rejects(invoke('bot-group:update', { groupId, name: 'Rejected' }));
+    assert.equal(writes().length, attempt);
+    assert.equal(refresh, attempt - 1);
+    assert.equal(invalidate, 0);
+    assert.deepEqual(changes, []);
+  });
+}
+
+test('native group returns the committed group id across hold and replay without notifying', async t => {
+  const { invoke, native, f, request, changes, writes } = await nativeGroups(t);
+  const auth = request();
+  const create = () => invoke('bot-group:create', { name: 'Confirmed', botIds: [f.actor.externalId] }, auth);
+  native.afterCreate = () => { f.hold(true); };
+  const created = await create();
+  assert.deepEqual(created, { ok: true, groupId: f.rooms.at(-1).id });
+  assert.equal(native.replyCheck(), true);
+  f.hold(true);
+  assert.deepEqual(await create(), created);
+  f.hold(false);
+  assert.equal(writes().length, 1);
+  assert.deepEqual(changes, []);
+  native.navigated = true;
+  assert.equal(native.replyCheck(), false);
+  await assert.rejects(create(), /Document changed/);
+});
+
+test('native group preserves an unknown receipt across hold and replay without repeating the post', async t => {
+  const { invoke, f, request, groupId, changes, writes } = await nativeGroups(t);
+  const auth = request();
+  const rootId = f.say(f.human, 'Root').id;
+  const reply = () => invoke('chat-server:reply', { groupId, rootId, text: 'Once', clientId: auth.requestId,
+    mentions: { all: false, botIds: [] } }, auth);
+  f.dropMessageReceipt(() => { f.hold(true); f.hold(false); });
+  await assert.rejects(reply(), /RESULT_UNKNOWN/);
+  await assert.rejects(reply(), /RESULT_UNKNOWN/);
+  assert.equal(f.messages.filter(m => m.threadRootId === rootId).length, 1);
+  assert.equal(writes().length, 1);
+  assert.deepEqual(changes, []);
+});
+
+test('native group discards a pre-dispatch hold refusal before the next authorized attempt', async t => {
+  const { invoke, f, request, changes, writes } = await nativeGroups(t);
+  const auth = request();
+  const create = () => invoke('bot-group:create', { name: 'Retry', botIds: [f.actor.externalId] }, auth);
+  const pending = create();
+  f.hold(true);
+  await assert.rejects(pending, /PRECONDITION_FAILED/);
+  assert.equal(writes().length, 0);
+  assert.deepEqual(changes, []);
+  f.hold(false);
+  f.refreshExecution();
+  await until(f.executionReady, 'resumed execution');
+  assert.deepEqual(changes, [''], 'executor restart publishes once');
+  changes.length = 0;
+  const result = await create();
+  assert.equal(result.ok, true);
+  assert.deepEqual(await create(), result);
+  assert.equal(writes().length, 1);
+  assert.deepEqual(changes, ['']);
+});
+
+test('native group rechecks a room after a 401 at the actual retry dispatch', async t => {
+  const { invoke, native, groupId, changes, writes, f } = await nativeGroups(t);
+  const rename = () => invoke('bot-group:update', { groupId, name: 'Renamed' });
+  let refreshed = 0;
+  native.refresh = () => { refreshed++; return true; };
+  native.expired = true;
+  assert.equal((await rename()).ok, true);
+  assert.equal(refreshed, 1);
+  assert.equal(writes().length, 2);
+  assert.equal(writes()[0].body.operationId, writes()[1].body.operationId);
+  native.expired = true;
+  native.beforeNetwork = (_, method) => {
+    if (method === 'PATCH' && refreshed === 2) native.revoked = true;
+  };
+  await assert.rejects(invoke('bot-group:update', { groupId, name: 'Forbidden' }));
+  assert.equal(native.revoked, true);
+  assert.equal(writes().length, 3);
+  assert.equal(f.scope.name, 'Renamed');
+  assert.deepEqual(changes, [groupId]);
+});
+
+test('native group suppresses notification if the document retires after the create receipt', async t => {
+  const { invoke, native, f, changes, writes } = await nativeGroups(t);
+  native.onCheck = () => {
+    if (writes().length) queueMicrotask(() => { native.navigated = true; });
+  };
+  await assert.rejects(invoke('bot-group:create', { name: 'Team', botIds: [f.actor.externalId] }));
+  assert.equal(writes().length, 1);
+  assert.equal(native.navigated, true);
+  assert.deepEqual(changes, []);
+});
+
+test('native group skips the local settings write after an authorized PATCH loses its lease', async t => {
+  const { invoke, native, f, groupId, changes, writes, retire } = await nativeGroups(t);
+  const store = chatServerWorkspaces(f.chatEndpoint, f.human.id, () => true);
+  assert.equal(store.readPrimary(groupId), null);
+  native.onCheck = () => {
+    if (writes().some(r => r.method === 'PATCH')) queueMicrotask(retire);
+  };
+  await assert.rejects(invoke('bot-group:update', { groupId, name: 'Accepted', autoContinue: true }));
+  assert.equal(f.scope.name, 'Accepted');
+  assert.equal(store.readPrimary(groupId), null);
+  assert.deepEqual(changes, []);
+});
+
+test('native group never repeats a committed thread post with a lost response', async t => {
+  const { invoke, f, request, groupId, changes, writes } = await nativeGroups(t);
+  const auth = request();
+  const rootId = f.say(f.human, 'Root').id;
+  const reply = () => invoke('chat-server:reply', { groupId, rootId, text: 'Once', clientId: auth.requestId,
+    mentions: { all: false, botIds: [] } }, auth);
+  f.dropMessageReceipt();
+  await assert.rejects(reply(), /RESULT_UNKNOWN/);
+  await assert.rejects(reply(), /RESULT_UNKNOWN/);
+  assert.equal(f.messages.filter(m => m.threadRootId === rootId).length, 1);
+  assert.equal(writes().length, 1);
+  assert.deepEqual(changes, []);
+});
+
+for (const reason of ['hold', 'account']) {
+  test('native group blocks a reply across a change of ' + reason, async t => {
+    const { invoke, f, groupId, changes, writes } = await nativeGroups(t);
+    const rootId = f.say(f.human, 'Root').id;
+    let reached = false;
+    f.beforeMessageDispatch(() => {
+      reached = true;
+      if (reason === 'account') f.switchOwner();
+      else { f.hold(true); f.hold(false); }
+    });
+    await assert.rejects(invoke('chat-server:reply', { groupId, rootId, text: 'Late', clientId: randomUUID(),
+      mentions: { all: false, botIds: [] } }));
+    assert.equal(reached, true);
+    assert.deepEqual(writes(), []);
+    assert.deepEqual(changes, []);
+  });
+}
+
+test('native group stop losing its lease during validation preserves an edit rerun', async t => {
+  const room = randomUUID(), message = randomUUID(), self = randomUUID();
+  let stopping = false, live = true;
+  const patch = Promise.withResolvers(), started = Promise.withResolvers();
+  const edits = createChatMessageEdits({
+    current: () => true, self: () => self, resolveRoomId: id => id,
+    async validateRoom() { if (stopping) queueMicrotask(() => { live = false; }); },
+    async api(route, method) {
+      if (route.endsWith('/executions')) return [{ source_message_id: message, status: 'running' }];
+      if (method === 'PATCH') { started.resolve(); return patch.promise; }
+      if (method === 'POST') return {};
+      return { id: message, authorId: self, origin: 'chat', revision: 1, seq: '1', content: [{ type: 'text', text: 'old' }] };
+    },
+    hasSourcePlanning: () => false, retirePlanning() {}, checkRoomLeases() {}, changed() {},
+  });
+  t.after(() => edits.dispose());
+  const editing = edits.editMessage({ groupId: room, messageId: message, text: 'new', expectedRevision: 1, clientId: randomUUID() });
+  await started.promise;
+  stopping = true;
+  await edits.beforeStop(room, undefined, () => { if (!live) throw Error('Retired'); });
+  patch.resolve({ id: message, revision: 2 });
+  assert.equal(live, false);
+  assert.equal((await editing).rerun, 'restarted');
 });

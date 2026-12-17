@@ -135,6 +135,7 @@ export async function readUnmergedIndexEntries(
   const { stdout } = await gitExec(['ls-files', '--unmerged', '-z'], worktreePath, {
     extraEnv,
     maxBuffer: GIT_LISTING_MAX_BUFFER,
+    disableFsMonitor: true,
   });
   if (stdout.length === 0) return [];
   const entries: UnmergedIndexEntry[] = [];

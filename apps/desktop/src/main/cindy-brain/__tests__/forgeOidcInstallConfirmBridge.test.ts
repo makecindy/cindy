@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { GhostManifest } from '../../../shared/ghost';
 import {
+  confirmForgeOidcInstall,
   createForgeOidcInstallMainWindowSender,
   ForgeOidcInstallConfirmBridge,
   forgeOidcInstallConfirmFacts,
@@ -79,6 +80,29 @@ describe('forgeInstallOriginForMembership', () => {
   });
 });
 
+describe('forgeOidcInstallConfirmFacts for local development copies', () => {
+  it('asks a personal identity for a debug confirmation with the declared hosts', () => {
+    expect(forgeOidcInstallConfirmFacts(OIDC, 'personal', 'local')).toEqual({
+      ghostId: 'acme-tool',
+      ghostName: 'Acme Tool',
+      hosts: ['api.acme.test'],
+      purpose: 'debug',
+    });
+  });
+
+  it('never asks an organization identity to confirm a local copy', () => {
+    expect(forgeOidcInstallConfirmFacts(OIDC, 'org', 'local')).toBeNull();
+  });
+
+  it('does not ask when the local copy declares no oidc-token', () => {
+    expect(forgeOidcInstallConfirmFacts(manifest([]), 'personal', 'local')).toBeNull();
+  });
+
+  it('keeps the organization confirmation free of a debug purpose', () => {
+    expect(forgeOidcInstallConfirmFacts(OIDC, 'org')).not.toHaveProperty('purpose');
+  });
+});
+
 describe('forgeOidcInstallConfirmFacts', () => {
   it('requires confirmation only for organization installs that declare oidc-token', () => {
     expect(forgeOidcInstallConfirmFacts(OIDC, 'org')).toEqual({
@@ -144,5 +168,40 @@ describe('ForgeOidcInstallConfirmBridge', () => {
     bridge.cancelAll();
     await expect(pending).resolves.toBe(false);
     expect(bridge.pendingCount).toBe(0);
+  });
+});
+
+describe('confirmForgeOidcInstall', () => {
+  const debugFacts = { ghostId: 'acme-tool', ghostName: 'Acme Tool', hosts: ['api.acme.test'], purpose: 'debug' as const };
+  const orgFacts = { ghostId: 'acme-tool', ghostName: 'Acme Tool', hosts: ['api.acme.test'] };
+
+  it('does not ask when the install needs no identity confirmation', async () => {
+    const request = vi.fn();
+    await expect(confirmForgeOidcInstall(null, request)).resolves.toBe('not-needed');
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('keeps the organization confirmation blocking: cancel and an unavailable window stop the install', async () => {
+    await expect(confirmForgeOidcInstall(orgFacts, async () => true)).resolves.toBe('confirmed');
+    await expect(confirmForgeOidcInstall(orgFacts, async () => false)).resolves.toBe('cancelled');
+    await expect(confirmForgeOidcInstall(orgFacts, async () => { throw new Error('no window'); })).resolves.toBe('unavailable');
+  });
+
+  it('installs a development copy without debug identity when the confirmation is cancelled, times out or cannot be shown', async () => {
+    await expect(confirmForgeOidcInstall(debugFacts, async () => true)).resolves.toBe('debug-confirmed');
+    await expect(confirmForgeOidcInstall(debugFacts, async () => false)).resolves.toBe('debug-declined');
+    await expect(confirmForgeOidcInstall(debugFacts, async () => { throw new Error('no window'); })).resolves.toBe('debug-declined');
+  });
+
+  it('treats a timed out debug confirmation as declined', async () => {
+    vi.useFakeTimers();
+    try {
+      const bridge = new ForgeOidcInstallConfirmBridge({ sendToWindow: () => true, timeoutMs: 1_000 });
+      const outcome = confirmForgeOidcInstall(debugFacts, (facts) => bridge.request(facts));
+      await vi.advanceTimersByTimeAsync(1_001);
+      await expect(outcome).resolves.toBe('debug-declined');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

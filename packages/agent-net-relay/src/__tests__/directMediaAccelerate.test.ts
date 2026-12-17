@@ -111,7 +111,10 @@ async function createAccelerateDirectStorage() {
   return { objects, counts, primaryBase, accelerateBase, flags, storage };
 }
 
-async function setupRelayFixture(mediaStorage: RelayMediaStorage) {
+async function setupRelayFixture(
+  mediaStorage: RelayMediaStorage,
+  preferMediaAccelerate?: Parameters<typeof startAgentNetRelay>[0]['preferMediaAccelerate'],
+) {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-acc-'));
   cleanups.push(async () => {
     if (!path.resolve(dataDir).startsWith(path.join(tmpdir(), 'cindy-agent-net-acc-'))) throw new Error('UNSAFE_TEST_CLEANUP');
@@ -122,7 +125,7 @@ async function setupRelayFixture(mediaStorage: RelayMediaStorage) {
   const rootPublicKey = publicBytes(root);
   const certificate = issueCertificate(root, { networkId: 'private-net', subject: 'household', identity: owner, role: 'owner' });
   const bootstrap = { networkId: certificate.networkId, name: 'Lab', rootPublicKey, ownerCertificate: certificate };
-  const relay = await startAgentNetRelay({ dataDir, bootstrap, udpPort: 0, mediaStorage });
+  const relay = await startAgentNetRelay({ dataDir, bootstrap, udpPort: 0, mediaStorage, preferMediaAccelerate });
   cleanups.push(() => relay.close());
   const ownerClient = new AgentNetClient(relay.url, owner, certificate, rootPublicKey);
   const member = generateIdentity('member');
@@ -613,5 +616,142 @@ describe('desktop AgentNetClient direct media acceleration and pipelining', () =
     expect(accelerateRanges).toEqual(['bytes=100-511']);
     expect(primaryRanges).toEqual(['bytes=164-511']);
     expect(readRoutes).toEqual(['accelerate', 'primary']);
+  });
+
+  it('uses accelerate on packet 1 without 1 MiB probe when server hints preferAccelerate, returns to primary when hint clears, and ignores throwing hints', async () => {
+    const direct = await createAccelerateDirectStorage();
+    let preferHint = true;
+    const f = await setupRelayFixture(direct.storage, () => preferHint);
+    const uploadRoutes: Array<'primary' | 'accelerate'> = [];
+    const uploadSizes: number[] = [];
+    const uploader = new AgentNetClient(f.relay.url, f.owner, f.bootstrap.ownerCertificate, f.bootstrap.rootPublicKey, undefined, {
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.startsWith(direct.primaryBase)) {
+          uploadRoutes.push('primary');
+          uploadSizes.push((init?.body as Uint8Array).byteLength);
+        } else if (url.startsWith(direct.accelerateBase)) {
+          uploadRoutes.push('accelerate');
+          uploadSizes.push((init?.body as Uint8Array).byteLength);
+        }
+        return fetch(input, init);
+      },
+    });
+    const largePlain = randomBytes(3 * 1024 * 1024);
+    const uploaded = await uploadEncryptedMedia(uploader, 'member', f.member.transportKey, largePlain.length, async (o, n) => largePlain.subarray(o, o + n));
+    expect(uploadRoutes).toEqual(['accelerate']);
+    expect(uploadSizes).toEqual([221 + 3 * (1024 * 1024 + 16)]);
+
+    const readRoutes: Array<'primary' | 'accelerate'> = [];
+    const reader = new AgentNetClient(f.relay.url, f.member, f.memberCert, f.bootstrap.rootPublicKey, undefined, {
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.startsWith(direct.primaryBase)) readRoutes.push('primary');
+        else if (url.startsWith(direct.accelerateBase)) readRoutes.push('accelerate');
+        return fetch(input, init);
+      },
+    });
+    const read1 = await openEncryptedMedia(reader, uploaded.id, uploaded.headerSha256, undefined, 'application/octet-stream');
+    expect(Buffer.from(await read1.arrayBuffer()).equals(largePlain)).toBe(true);
+    expect(readRoutes).toEqual(['accelerate']);
+
+    preferHint = false;
+    uploadRoutes.length = 0;
+    const smallPlain = randomBytes(4096);
+    const uploaded2 = await uploadEncryptedMedia(uploader, 'member', f.member.transportKey, smallPlain.length, async (o, n) => smallPlain.subarray(o, o + n));
+    expect(uploadRoutes).toEqual(['primary']);
+
+    readRoutes.length = 0;
+    const read2 = await openEncryptedMedia(reader, uploaded2.id, uploaded2.headerSha256, undefined, 'application/octet-stream');
+    expect(Buffer.from(await read2.arrayBuffer()).equals(smallPlain)).toBe(true);
+    expect(readRoutes).toEqual(['primary']);
+
+    const fThrow = await setupRelayFixture(direct.storage, () => {
+      throw new Error('geoip lookup boom');
+    });
+    const throwRoutes: Array<'primary' | 'accelerate'> = [];
+    const throwClient = new AgentNetClient(fThrow.relay.url, fThrow.owner, fThrow.bootstrap.ownerCertificate, fThrow.bootstrap.rootPublicKey, undefined, {
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.startsWith(direct.primaryBase)) throwRoutes.push('primary');
+        else if (url.startsWith(direct.accelerateBase)) throwRoutes.push('accelerate');
+        return fetch(input, init);
+      },
+    });
+    await uploadEncryptedMedia(throwClient, 'member', fThrow.member.transportKey, smallPlain.length, async (o, n) => smallPlain.subarray(o, o + n));
+    expect(throwRoutes).toEqual(['primary']);
+  });
+
+  it('suppresses persistent server preferAccelerate hint after accelerate 403 and recovers after resetMediaRoutes', async () => {
+    const direct = await createAccelerateDirectStorage();
+    const f = await setupRelayFixture(direct.storage, () => true);
+    let now = Date.now();
+    let refuseAccelerate = true;
+    let slowPrimaryUpload = false;
+    const uploadRoutes: Array<'primary' | 'accelerate'> = [];
+    const uploader = new AgentNetClient(f.relay.url, f.owner, f.bootstrap.ownerCertificate, f.bootstrap.rootPublicKey, undefined, {
+      now: () => now,
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.startsWith(direct.primaryBase)) {
+          uploadRoutes.push('primary');
+          if (slowPrimaryUpload) now += 5_000;
+        } else if (url.startsWith(direct.accelerateBase)) {
+          uploadRoutes.push('accelerate');
+          if (refuseAccelerate) return new Response('AccessDenied', { status: 403 });
+        }
+        return fetch(input, init);
+      },
+    });
+    const plain = randomBytes(4096);
+    const up1 = await uploadEncryptedMedia(uploader, 'member', f.member.transportKey, plain.length, async (o, n) => plain.subarray(o, o + n));
+    expect(uploadRoutes).toEqual(['accelerate', 'primary']);
+
+    slowPrimaryUpload = true;
+    uploadRoutes.length = 0;
+    await uploadEncryptedMedia(uploader, 'member', f.member.transportKey, plain.length, async (o, n) => plain.subarray(o, o + n));
+    expect(uploadRoutes).toEqual(['primary']);
+
+    uploadRoutes.length = 0;
+    await uploadEncryptedMedia(uploader, 'member', f.member.transportKey, plain.length, async (o, n) => plain.subarray(o, o + n));
+    expect(uploadRoutes).toEqual(['primary']);
+
+    slowPrimaryUpload = false;
+    refuseAccelerate = false;
+    uploader.resetMediaRoutes();
+    uploadRoutes.length = 0;
+    await uploadEncryptedMedia(uploader, 'member', f.member.transportKey, plain.length, async (o, n) => plain.subarray(o, o + n));
+    expect(uploadRoutes).toEqual(['accelerate']);
+
+    let refuseAccelerateRead = true;
+    const readRoutes: Array<'primary' | 'accelerate'> = [];
+    const reader = new AgentNetClient(f.relay.url, f.member, f.memberCert, f.bootstrap.rootPublicKey, undefined, {
+      now: () => now,
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.startsWith(direct.primaryBase)) {
+          readRoutes.push('primary');
+        } else if (url.startsWith(direct.accelerateBase)) {
+          readRoutes.push('accelerate');
+          if (refuseAccelerateRead) return new Response('AccessDenied', { status: 403 });
+        }
+        return fetch(input, init);
+      },
+    });
+    const r1 = await openEncryptedMedia(reader, up1.id, up1.headerSha256, undefined, 'application/octet-stream');
+    expect(Buffer.from(await r1.arrayBuffer()).equals(plain)).toBe(true);
+    expect(readRoutes).toEqual(['accelerate', 'primary']);
+
+    readRoutes.length = 0;
+    const r2 = await openEncryptedMedia(reader, up1.id, up1.headerSha256, undefined, 'application/octet-stream');
+    expect(Buffer.from(await r2.arrayBuffer()).equals(plain)).toBe(true);
+    expect(readRoutes).toEqual(['primary']);
+
+    refuseAccelerateRead = false;
+    now += DIRECT_ACCELERATE_PREFERENCE_TTL_MS + 1;
+    readRoutes.length = 0;
+    const r3 = await openEncryptedMedia(reader, up1.id, up1.headerSha256, undefined, 'application/octet-stream');
+    expect(Buffer.from(await r3.arrayBuffer()).equals(plain)).toBe(true);
+    expect(readRoutes).toEqual(['accelerate']);
   });
 });

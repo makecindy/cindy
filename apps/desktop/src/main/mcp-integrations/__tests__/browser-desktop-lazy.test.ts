@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   runtimeCall: vi.fn(async (request: { action: string }) => ({ ok: true, action: request.action })),
 }));
 vi.mock('electron', () => ({ app: { getPath: vi.fn() }, ipcMain: { handle: mocks.handle } }));
+vi.mock('../../ai-virtual-display/index.js', () => ({ aiVirtualDisplay: {}, setManagedBrowserIdentityProvider: vi.fn() }));
+vi.mock('../../device-link/deviceName.js', () => ({ deviceName: () => 'test-device' }));
 vi.mock('../browser-runtime-env.js', () => ({}));
 vi.mock('../browser.js', () => ({ createBrowserRuntime: mocks.create }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({ genericOAuthSecretIo: {} }));

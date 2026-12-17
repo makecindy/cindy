@@ -49,6 +49,7 @@ export interface PortableSocketOptions {
   initialCandidates?: ReadonlyMap<string, { address: string; port: number }>;
   initialPeerPathPreferences?: Readonly<Record<string, import('./types.js').PathPreference>>;
   deferRelay?: boolean;
+  verifyUpgradeRefusal?: boolean;
   peerRule?: PeerRule;
   onDirectory?(directory: DeviceView[]): void;
   onRelayConnected?(attempt: number): void;

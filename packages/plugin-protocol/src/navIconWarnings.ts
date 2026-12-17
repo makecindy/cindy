@@ -485,6 +485,6 @@ function animationWarning(elements: Element[], file: string): NavIconWarning | u
   const playback = infinite ? '无限循环' : `播放 ${maxCount} 次后停止`;
   return {
     code: 'NAV_ICON_ANIMATION', file, infinite,
-    message: `${file} 含有 CSS 动画（${playback}）。导航图标会一直显示在侧栏，上架审核时会重点检查动画是否干扰使用。建议只在表示状态时使用动画，并在 @media (prefers-reduced-motion: reduce) 里停止动画。`,
+    message: `${file} 含有 CSS 动画（源文件设置为${playback}）。Cindy 侧栏平时显示静止图标，鼠标移入或键盘选中时最多播放一次。系统或 Cindy 关闭动效时保持静止。上架审核会显示「含动画」标记。`,
   };
 }

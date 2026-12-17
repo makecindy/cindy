@@ -1,3 +1,7 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { saveAppDownload } from '../downloadFile.js';
 import { createHash } from 'node:crypto';
 import { createAppMessageSender } from '../messageSender.js';
 import { queuedAppMessageGuard } from '../message.js';
@@ -162,6 +166,10 @@ const requests = [
 
 async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p>', options: {
   uninitialized?: boolean;
+  downloadFile?: McpAppsHostDeps['downloadFile'];
+  disposeDocument?: McpAppsHostDeps['disposeDocument'];
+  peerPluginInstances?: string[];
+  viewState?: McpAppsHostDeps['viewState'];
   localPluginEnvironment?: McpAppsHostDeps['localPluginEnvironment'];
   pendingTool?: boolean;
   sendMessage?: McpAppsHostDeps['sendMessage'];
@@ -200,7 +208,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     listPrompts: vi.fn(),
   };
   let notify!: (message: Notification) => void;
-  const connection = {
+  const connectionStub = {
     config,
     getClient: async () => ({
       ...methods,
@@ -219,7 +227,13 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
       return () => {};
     },
     close: vi.fn(async () => {}),
-  } as unknown as AppConnection;
+  };
+  const connection = connectionStub as unknown as AppConnection;
+  const peerConnections = new Map((options.peerPluginInstances ?? []).map(instance => {
+    if (!config.plugin) throw new Error('Expected plugin config');
+    const peerConfig = { ...config, id: 'plugin-' + instance, plugin: { ...config.plugin, instance } };
+    return [peerConfig.id, { ...connectionStub, config: peerConfig } as unknown as AppConnection] as const;
+  }));
   const outgoing: JSONRPCMessage[] = [];
   const connect = AppBridge.prototype.connect;
   vi.spyOn(AppBridge.prototype, 'connect').mockImplementation(function (
@@ -241,7 +255,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
   });
   const host = new McpAppsHost({
     owner: () => owner,
-    config: () => (enabled ? config : undefined),
+    config: id => enabled ? peerConnections.get(id)?.config ?? (id === config.id ? config : undefined) : undefined,
     readCard,
     writeCard: async () => {},
     authorizeTool,
@@ -257,9 +271,12 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     composerDrag: options.composerDrag ? () => true : undefined,
     composerCaller: options.composerCaller,
     localPluginEnvironment: caller => options.localPluginEnvironment?.(caller),
+    viewState: options.viewState,
+    disposeDocument: options.disposeDocument,
+    downloadFile: options.downloadFile,
     hasComposerAttachment: options.hasComposerAttachment,
     ...(options.sendComposerAttachment ? { sendComposerAttachment: options.sendComposerAttachment } : {}),
-    connection: () => connection,
+    connection: current => peerConnections.get(current.id) ?? connection,
   });
   hosts.push(host);
   if (options.pendingTool) card.connectionId = host.registerConnection(connection);
@@ -296,6 +313,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     host,
     document,
     viewId: document.viewId,
+    peerConfigs: [...peerConnections.values()].map(peer => peer.config),
     readCard,
     poll: (after: number) => host.poll(caller, 'task', document.viewId, after),
     notify: () => notify({ method: 'notifications/tools/list_changed' }),
@@ -312,6 +330,35 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     },
   };
 }
+
+it.each(['temporary task read error', 'owner revoked'] as const)(
+  'settles a committed download after %s without repeating the save',
+  async mode => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-app-download-result-'));
+    const destination = path.join(dir, 'report.txt');
+    const showSaveDialog = vi.fn(async () => destination);
+    try {
+      const downloadFile: NonNullable<McpAppsHostDeps['downloadFile']> = async input => {
+        const result = await saveAppDownload({ ...input, showSaveDialog });
+        if (mode === 'owner revoked') f.revoke('owner');
+        else f.readCard.mockRejectedValue(new Error('Task temporarily unavailable'));
+        return result;
+      };
+      const f = await fixture('renderer:1', true, undefined, { downloadFile });
+      await f.dispatch({ jsonrpc: '2.0', id: 2, method: 'ui/download-file', params: { contents: [
+        { type: 'resource', resource: { uri: 'file:///report.txt', text: 'saved text' } },
+      ] } });
+      await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining(mode === 'owner revoked'
+        ? { id: 2, error: expect.objectContaining({ message: 'MCP_APP_VIEW_UNAVAILABLE' }) }
+        : { id: 2, result: {} })));
+      expect(showSaveDialog).toHaveBeenCalledOnce();
+      expect(await fs.readFile(destination, 'utf8')).toBe('saved text');
+      expect(await fs.readdir(dir)).toEqual(['report.txt']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 describe('MCP App upstream result authorization', () => {
   it.each([
@@ -1474,6 +1521,127 @@ it('keeps SDK negotiation hashes out of the initialized page hostContext', async
   expect(JSON.stringify(reply.result.hostContext)).not.toContain(hash);
 });
 
+it('delivers the hidden window context before pausing and rejects new calls until the visible context is restored', async () => {
+  let visible = true;
+  let changed = () => {};
+  const f = await fixture('renderer:1', true, undefined, {
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe(callback) { changed = callback; return () => {}; },
+    }),
+  });
+  const initial = await f.poll(0);
+  const cursor = initial.at(-1)!.seq;
+  visible = false;
+  changed();
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  const retention = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now(), true);
+  const hidden = await f.poll(cursor);
+  expect(hidden).toContainEqual(expect.objectContaining({ message: expect.objectContaining({
+    method: 'ui/notifications/host-context-changed',
+    params: expect.objectContaining({ cindy: { region: 'global', window: { visible: false, focused: false } } }),
+  }) }));
+  const delivered = vi.fn();
+  const waiting = f.poll(hidden.at(-1)!.seq).then(events => { delivered(events); return events; });
+  await f.dispatch({ jsonrpc: '2.0', id: 801, method: 'tools/call', params: { name: 'form', arguments: {} } });
+  expect(delivered).not.toHaveBeenCalled();
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+  visible = true;
+  changed();
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, false);
+  await expect(retention).resolves.toBe(false);
+  const resumed = await waiting;
+  expect(resumed).toContainEqual(expect.objectContaining({ message: expect.objectContaining({
+    method: 'ui/notifications/host-context-changed',
+    params: expect.objectContaining({ cindy: { region: 'global', window: { visible: true, focused: true } } }),
+  }) }));
+  expect(resumed).toContainEqual(expect.objectContaining({ message: expect.objectContaining({ id: 801, error: expect.anything() }) }));
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+});
+
+it.each([30_000, 60_000])('expires a hidden view after %i ms without extending an unconfirmed hidden window', async keepMs => {
+  let visible = true;
+  const f = await fixture('renderer:1', true, undefined, {
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe: () => () => {},
+    }),
+  });
+  const viewId = keepMs === 30_000 ? f.viewId : (await f.host.openResource('renderer:1', 'task', {
+    id: 'named', title: 'Named', serverId: f.config.id, serverRevision: appServerRevision(f.config),
+    resourceUri: 'ui://form', assertCurrent() {},
+  }, {})).viewId;
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  await expect(f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now(), true)).resolves.toBe(true);
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, false);
+  visible = false;
+  vi.useFakeTimers();
+  await f.host.setSuspended('renderer:1', 'task', viewId, true, true);
+  const released = vi.fn();
+  const eviction = f.host.waitForRetentionRelease('renderer:1', 'task', viewId, Date.now(), true).then(released);
+  await vi.advanceTimersByTimeAsync(keepMs - 1);
+  expect(released).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await eviction;
+  expect(released).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it.each(['expiry', 'eviction'])('closes a hidden view on %s and accepts only its final state save and teardown reply', async reason => {
+  let visible = true;
+  const save = vi.fn(async () => {});
+  const f = await fixture('renderer:1', true, undefined, {
+    viewState: () => ({ read: async () => null, save }),
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe: () => () => {},
+    }),
+  });
+  vi.mocked(AppBridge.prototype.teardownResource).mockRestore();
+  const initial = await f.poll(0);
+  vi.useFakeTimers();
+  visible = false;
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  const earliest = Date.now();
+  const release = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, earliest, true);
+  const hidden = await f.poll(initial.at(-1)!.seq);
+  expect(hidden.at(-1)?.message).toMatchObject({
+    method: 'ui/notifications/host-context-changed', params: { cindy: { window: { visible: false } } },
+  });
+  const nextPoll = f.poll(hidden.at(-1)!.seq);
+  if (reason === 'expiry') {
+    await vi.advanceTimersByTimeAsync(30_000);
+  } else {
+    for (const caller of ['renderer:2', 'renderer:3']) {
+      const peer = await f.host.open(caller, 'task', 'card', {});
+      await f.host.setSuspended(caller, 'task', peer.viewId, true, true);
+      void f.host.waitForRetentionRelease(caller, 'task', peer.viewId, earliest, true, earliest);
+    }
+  }
+  await expect(release).resolves.toBe(true);
+  const closed = vi.fn();
+  const close = handleMcpAppOperation(f.host, 'renderer:1', 'task', {
+    op: 'teardown', viewId: f.viewId, retentionRelease: true,
+  }, { supply() {} }).then(closed);
+  const [event] = await nextPoll;
+  const teardown = event?.message;
+  if (!teardown || !('id' in teardown) || teardown.id === undefined) throw new Error('Missing teardown request');
+  expect(teardown).toMatchObject({ method: 'ui/resource-teardown' });
+  await f.dispatch({ jsonrpc: '2.0', method: 'tools/call', id: 81, params: { name: 'form', arguments: {} } });
+  await f.dispatch({ jsonrpc: '2.0', id: 'unrelated', result: {} });
+  expect(closed).not.toHaveBeenCalled();
+  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 82, params: { state: { draft: 'last' } } });
+  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 83, params: { state: { draft: 'second' } } });
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(f.poll(event.seq)).resolves.toEqual([expect.objectContaining({ message: { jsonrpc: '2.0', id: 82, result: {} } })]);
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ json: '{"draft":"last"}' }));
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+  await f.dispatch({ jsonrpc: '2.0', id: teardown.id, result: {} });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(closed).toHaveBeenCalledOnce();
+  await close;
+  await expect(f.poll(event.seq)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+});
+
 it('defers local tools and resource reads, pauses poll reads, and executes each once after resume', async () => {
   const f = await fixture('renderer:1', true);
   const assertPlugin = vi.spyOn(f.config.plugin!, 'assertCurrent');
@@ -1505,27 +1673,131 @@ it('defers local tools and resource reads, pauses poll reads, and executes each 
   expect(f.methods.callTool).toHaveBeenCalledOnce();
 });
 
-it('evicts the least recently visible plugin across windows and forgets a resumed or closed view', async () => {
-  const { host, viewId } = await fixture('renderer:1', true, undefined, { uninitialized: true });
+it.each([false, true])('evicts the least recently interacted with when a third plugin window retains a view (window hidden=%s)', async windowHidden => {
+  const hiddenCallers = new Set<string>();
+  const { host, viewId, peerConfigs } = await fixture('renderer:1', true, undefined, {
+    uninitialized: true,
+    peerPluginInstances: ['second', 'third'],
+    localPluginEnvironment: caller => ({
+      read: () => {
+        const visible = !hiddenCallers.has(caller);
+        return { region: 'global', window: { visible, focused: visible } };
+      },
+      subscribe: () => () => {},
+    }),
+  });
+  vi.useFakeTimers();
   const offscreenSince = Date.now() - 100;
-  const retain = async (caller: string, id: string, since: number) => {
-    await host.setSuspended(caller, 'task', id, true);
-    return { evict: host.waitForRetentionRelease(caller, 'task', id, since) };
+  const retain = async (caller: string, id: string, since: number, interaction: number) => {
+    if (windowHidden) hiddenCallers.add(caller);
+    await host.setSuspended(caller, 'task', id, true, windowHidden);
+    return { evict: host.waitForRetentionRelease(caller, 'task', id, since, windowHidden, interaction) };
   };
-  const first = await retain('renderer:1', viewId, offscreenSince);
+  const first = await retain('renderer:1', viewId, offscreenSince, offscreenSince - 10);
+  const open = (caller: string, config: AppServerConfig) => host.openResource(caller, 'task', {
+    id: 'form', title: 'Form', serverId: config.id, serverRevision: appServerRevision(config),
+    resourceUri: 'ui://form', assertCurrent() {},
+  }, {});
+  const second = await open('renderer:2', peerConfigs[0]);
+  const idle = await retain('renderer:2', second.viewId, offscreenSince + 1, offscreenSince - 20);
+  const third = await open('renderer:3', peerConfigs[1]);
+  const recent = await retain('renderer:3', third.viewId, offscreenSince + 2, offscreenSince - 1);
+  await expect(idle.evict).resolves.toBe(true);
+  hiddenCallers.delete('renderer:1');
   await host.setSuspended('renderer:1', 'task', viewId, false);
   await expect(first.evict).resolves.toBe(false);
-  const others = [];
-  for (const caller of ['renderer:2', 'renderer:2', 'renderer:3', 'renderer:3']) {
-    const doc = await host.open(caller, 'task', 'card', {});
-    others.push(await retain(caller, doc.viewId, offscreenSince + others.length));
+  await host.releaseCaller('renderer:3');
+  await expect(recent.evict).resolves.toBe(false);
+});
+
+it('keeps custom MCP out of the host retention pool', async () => {
+  const f = await fixture('renderer:1');
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true);
+  await expect(f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now())).resolves.toBe(false);
+  await expect(f.host.assertViewAuthorized('renderer:1', 'task', f.viewId)).resolves.toBeUndefined();
+});
+
+it('reaps ordinary views after more than 60 seconds idle on the next sweep', async () => {
+  vi.useFakeTimers();
+  const caller = 'renderer:1';
+  const disposeDocument = vi.fn();
+  const { host, viewId } = await fixture(caller, true, undefined, { uninitialized: true, disposeDocument });
+  const active = await host.open(caller, 'task', 'active-card', {});
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(disposeDocument).not.toHaveBeenCalled();
+  host.context(caller, 'task', active.viewId, { theme: 'dark' });
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(viewId);
+  await expect(host.assertViewAuthorized(caller, 'task', viewId)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(disposeDocument).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(disposeDocument.mock.calls).toEqual([[viewId], [active.viewId]]);
+  await expect(host.assertViewAuthorized(caller, 'task', active.viewId)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+});
+
+it('caps each device at four views and restores only the released caller’s capacity', async () => {
+  const caller = 'device:phone';
+  const other = 'device:tablet';
+  const { host, viewId } = await fixture(caller, false, undefined, { uninitialized: true });
+  for (let i = 1; i < 4; i++) await host.open(caller, 'task', String(i), {});
+  await expect(host.open(caller, 'task', 'overflow', {})).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  const peer = await host.open(other, 'other-task', 'card', {});
+  await host.teardown(other, 'other-task', peer.viewId);
+  await expect(host.open(caller, 'task', 'overflow', {})).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  await host.teardown(caller, 'task', viewId);
+  await expect(host.open(caller, 'task', 'replacement', {})).resolves.toHaveProperty('viewId');
+  await expect(host.open(caller, 'task', 'overflow', {})).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+});
+
+it.each(['timeout', 'owner switch'])('releases a retained close without replaying requests after %s', async ending => {
+  let visible = true;
+  const save = vi.fn(async () => {});
+  const f = await fixture('renderer:1', true, undefined, {
+    viewState: () => ({ read: async () => null, save }),
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe: () => () => {},
+    }),
+  });
+  vi.mocked(AppBridge.prototype.teardownResource).mockRestore();
+  const caller = 'renderer:1';
+  const initial = await f.poll(0);
+  vi.useFakeTimers();
+  visible = false;
+  await f.host.setSuspended(caller, 'task', f.viewId, true, true);
+  const release = f.host.waitForRetentionRelease(caller, 'task', f.viewId, Date.now(), true);
+  const hidden = await f.poll(initial.at(-1)!.seq);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect(release).resolves.toBe(true);
+  const request = f.poll(hidden.at(-1)!.seq);
+  const closed = vi.fn();
+  const close = f.host.teardown(caller, 'task', f.viewId, false, true).then(closed);
+  await expect(request).resolves.toEqual([expect.objectContaining({
+    message: expect.objectContaining({ method: 'ui/resource-teardown' }),
+  })]);
+  expect(closed).not.toHaveBeenCalled();
+  if (ending === 'owner switch') {
+    f.revoke('owner');
+    const reset = f.host.reset();
+    await expect(f.dispatch({
+      jsonrpc: '2.0', id: 33, method: 'cindy/view-state/set', params: { state: { draft: 'stale' } },
+    })).rejects.toThrow(/MCP_APP_(?:OWNER_CHANGED|VIEW_UNAVAILABLE)/);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await reset;
+  } else {
+    await vi.advanceTimersByTimeAsync(999);
+    expect(closed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
   }
-  const returned = await retain('renderer:1', viewId, offscreenSince + 4);
-  await expect(others[0].evict).resolves.toBe(true);
-  await host.releaseCaller('renderer:2');
-  await expect(others[1].evict).resolves.toBe(false);
-  await host.revokePluginConnections('fixture');
-  await expect(Promise.all([others[2].evict, others[3].evict, returned.evict])).resolves.toEqual([false, false, false]);
+  await close;
+  expect(closed).toHaveBeenCalledOnce();
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+  await expect(f.poll(0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+  await expect(f.host.open(caller, 'task', 'replacement', {})).resolves.toHaveProperty('viewId');
 });
 
 it('a foreground plugin waits for actual teardown in its own full window even when suspension comes later', async () => {

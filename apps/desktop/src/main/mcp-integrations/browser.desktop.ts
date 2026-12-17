@@ -1,6 +1,6 @@
 import './browser-runtime-env.js';
 import nodePath from 'node:path';
-import { app, ipcMain } from 'electron';
+import { app, clipboard, ipcMain } from 'electron';
 import { createBrowserRuntime } from './browser.js';
 import type { BrowserControlRuntime } from '@cindy/browser-control-runtime';
 import { genericOAuthSecretIo } from '../secrets/providerSecretStore.js';
@@ -16,6 +16,8 @@ import type { RsbBrowserBridgeTabOp } from '../../shared/rsbBrowserBridge.js';
 import { requireObject, optionalNullableString } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { createLogger } from '../logger.js';
+import { aiVirtualDisplay, setManagedBrowserIdentityProvider } from '../ai-virtual-display/index.js';
+import { deviceName } from '../device-link/deviceName.js';
 export { extractBrowserAvailability, type BrowserAvailability } from './browser-availability.js';
 const logger = createLogger('mcp/cindy_browser');
 let mainWindowAccessor: (op?: RsbBrowserBridgeTabOp) => Electron.WebContents | null = () => null;
@@ -29,11 +31,13 @@ export function setIsDetachedForBackend(impl: typeof isDetached) { isDetached = 
 export function createDesktopEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>) {
   return new RsbWebviewBackend({ registry: getRsbBrowserBridge(),
     getActiveSessionId: () => getActiveRsbSessionId(), artifactRoot: () => nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'),
+    readClipboardText: () => clipboard.readText(),
     resolveUploadRoots, bridge: { getHostWebContents: op => mainWindowAccessor(op), getAdditionalListHostsForSession: id => additionalListHostsAccessor(id), ensureHost: id => ensureHost(id), isDetached: () => isDetached(), logger }, logger });
 }
-const createDesktopRuntime = () => createBrowserRuntime({ tempDir: () => app.getPath('temp'), settings,
+const createDesktopRuntime = () => createBrowserRuntime({ tempDir: () => app.getPath('temp'), deviceName: () => deviceName(), settings,
   recipes: { ...loader, ...writer }, secretIo: genericOAuthSecretIo,
   createEmbeddedBackend: createDesktopEmbeddedBackend,
+  getLaunchDisplayEnv: () => aiVirtualDisplay.getLaunchDisplayEnv(),
 });
 type DesktopRuntime = ReturnType<typeof createDesktopRuntime>;
 let runtime: DesktopRuntime | undefined;
@@ -107,6 +111,8 @@ export const commitHostBrowserBackendKind: DesktopRuntime['commitHostBrowserBack
 export function createBrowserSettingsHandlers<Event>(assertTrusted: (event: Event) => void) {
   return getRuntime().createBrowserSettingsHandlers(assertTrusted);
 }
+export const getManagedBrowserIdentity: DesktopRuntime['getManagedBrowserIdentity'] = () => getRuntime().getManagedBrowserIdentity();
+setManagedBrowserIdentityProvider(getManagedBrowserIdentity);
 let registered = false;
 export function registerBrowserBackendIpc() {
   if (registered) return;

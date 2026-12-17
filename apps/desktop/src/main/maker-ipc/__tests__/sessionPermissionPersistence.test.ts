@@ -1,3 +1,7 @@
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { writeBotProfileFolder } from '../botProfileFolder.js';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tx as runWorkerTx } from '../../localDb/worker/opHandlers/tx.js';
@@ -21,10 +25,14 @@ vi.mock('../../localDb/client/current.js', () => ({
   }),
 }));
 
+import { createBotPermissionSync } from '../botPermissionSyncCore.js';
+import { withSessionPermissionChange } from '../sessionPermissionChange.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from '../botPermissionSync.js';
 import { persistPermissionModeWithoutRuntime, profilePermissionForSessionMode } from '../sessionPermissionPersistence.js';
 import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
+import { createDingTalkTurnPermissionPolicy } from '../../im/dingtalk/permissionPolicy.js';
+import { beginTemporaryImPermission, withDingTalkPermissionAttempt } from '../../im/shared/temporaryTurnPermission.js';
 import { Session, type AgentSessionHandle } from '@cindy/maker-core';
 
 function deferred() {
@@ -33,16 +41,16 @@ function deferred() {
   return { promise, resolve };
 }
 
-function welcomeRuntime() {
+function welcomeRuntime(id = 'chat', agentKind: 'claude-code' | 'codex' = 'claude-code') {
   const closed = deferred();
   const send = vi.fn(async (..._args: unknown[]) => {});
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({
-    id: 'chat', agentKind: 'claude-code', workDir: process.cwd(), permissionMode: 'ask',
-    capabilities: { permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }], setPermissionModeMidSession: { supported: true } } as never,
+    id, agentKind, workDir: process.cwd(), permissionMode: 'ask',
+    capabilities: { permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }], setPermissionModeMidSession: { supported: true }, ...(agentKind === 'codex' ? { turnPermissionPolicy: { supported: { supported: true }, unsupportedPermissionModes: ['bypassPermissions'] } } : {}) } as never,
     logger, turnStallMs: 0,
     handle: {
-      id: 'welcome', agentKind: 'claude-code', send,
+      id: 'welcome', agentKind, send,
       async *events() { await closed.promise; },
       async abort() {}, async close() { closed.resolve(); },
       async setPermissionMode() {}, isTurnRunning: () => false,
@@ -101,6 +109,69 @@ describe('permission persistence without a live runtime', () => {
   });
 
   afterEach(() => { sqlite.close(); h.owner = null; });
+
+  it('preserves lane grants and the database when queued permission repair loses admission', async () => {
+    const release = deferred(), snapshotRead = deferred();
+    const queued = withSessionPermissionChange('lane', () => release.promise);
+    sqlite.exec("INSERT INTO sessions (id, permission_mode, updated_at) VALUES ('lane','auto',1)");
+    const reconcile = vi.fn(() => {
+      sqlite.prepare("UPDATE sessions SET permission_mode='ask' WHERE id='lane'").run();
+      return { mode: 'ask', changed: true };
+    });
+    let valid = true;
+    const sync = createBotPermissionSync({ getMakerIfReady: () => null, broadcastSessionPatched: h.patched }, { guard() {
+      if (!valid) throw Error('lease retired');
+    }, reconcile });
+    h.owner = { client: { query() { snapshotRead.resolve(); return Promise.resolve([{ sessionId: 'lane' }]); } } };
+    const repair = sync.syncBotLinkedLanePermissions('chat');
+    await snapshotRead.promise;
+    valid = false;
+    release.resolve();
+    await queued;
+    await expect(repair).rejects.toThrow('lease retired');
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(h.forget).not.toHaveBeenCalled();
+    expect(sqlite.prepare("SELECT permission_mode FROM sessions WHERE id='lane'").pluck().get()).toBe('auto');
+  });
+
+  it.each(['temporary Auto', 'untracked Auto', 'permission revision changed'] as const)(
+    'dispatches a DingTalk guest only with current permission authority (%s)', async mode => {
+      sqlite.exec(`UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id = 'chat';
+        INSERT INTO sessions (id,permission_mode,updated_at) VALUES ('lane','bypassPermissions',1);
+        INSERT INTO bot_session_links (bot_id,session_id,role,route_key) VALUES ('bot-1','lane','channel','im:dingtalk:connection:group:test');`);
+      const { session, send } = welcomeRuntime('lane', 'codex');
+      await session.setPermissionMode(mode === 'untracked Auto' ? 'auto' : 'bypassPermissions');
+      const policy = createDingTalkTurnPermissionPolicy('guest-input', false);
+      let guard!: () => void;
+      let cleanup: (() => void) | undefined;
+      session.setTurnLifecycleObserver({
+        beforeProviderStart: async () => { guard = await prepareBotPermissionDispatch(session); },
+        onDispatching: () => guard(), onUndispatched() {}, onTerminal() {},
+      });
+      send.mockImplementation(async () => { expect(session.stablePermissionModeState?.mode).toBe('auto'); });
+      try {
+        const result = withDingTalkPermissionAttempt(session, () => session.send('guest input', {
+          messageUuid: 'guest-input',
+          turnPermissionPolicy: policy,
+          afterTurnReserved: () => beginTemporaryImPermission(session, release => { cleanup = release; }, error => { throw error; }),
+          ...(mode === 'permission revision changed' ? { onAccepted: () => withBotPermissionChangeForBot('bot-1', async () => {}) } : {}),
+        }));
+        if (mode === 'temporary Auto') {
+          await expect(result).resolves.toMatchObject({ accepted: true });
+          expect(send).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ turnPermissionPolicy: policy }));
+        } else {
+          await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+          expect(send).not.toHaveBeenCalled();
+        }
+        expect(sqlite.prepare("SELECT permission_mode FROM sessions WHERE id = 'lane'").pluck().get()).toBe('bypassPermissions');
+      } finally {
+        if (cleanup) {
+          cleanup();
+          await vi.waitFor(() => expect(session.stablePermissionModeState?.mode).toBe('bypassPermissions'));
+        }
+        await session.close();
+      }
+  });
 
   it('admits an ordinary input once after the writer releases its send fence', async () => {
     vi.useFakeTimers();
@@ -676,4 +747,17 @@ describe('permission persistence without a live runtime', () => {
     expect(sqlite.prepare('SELECT COUNT(*) FROM sessions').pluck().get()).toBe(2);
   });
 
+});
+
+
+it('revoking a profile write leaves every profile slot and its parent absent', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'cindy-profile-guard-'));
+  try {
+    const deny = () => { throw new Error('lease revoked'); };
+    for (const patch of [{ identitySource: 'identity' }, { userContextSource: 'context' },
+      { systemPromptOverride: 'prompt' }, { config: { example: true } }]) {
+      await expect(writeBotProfileFolder(root, 'buddy', patch, deny)).rejects.toThrow('lease revoked');
+      expect(await readdir(root)).toEqual([]);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

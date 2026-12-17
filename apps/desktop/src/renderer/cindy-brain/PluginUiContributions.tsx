@@ -2,8 +2,8 @@ import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/core';
 import { useTranslation } from 'react-i18next';
-import { isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
-import { getApprovedGhostHostUi, ghostInstallApprovalToken, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
+import { GHOST_COMPOSER_STATE_TOPIC, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostComposerPet, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
+import { getApprovedGhostHostUi, ghostInstallApprovalToken, ghostTaskEventApproved, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
 import { usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
@@ -37,6 +37,8 @@ const EMPTY: Directory = new Map();
 const NO_ENTRIES: readonly PluginUiEntry[] = [];
 const NO_SETTINGS: readonly InstalledGhost[] = [];
 const DirectoryContext = createContext<Directory>(EMPTY);
+const ComposerSnapshotSubscribersContext = createContext('');
+export const usePluginComposerSnapshotSubscribers = () => useContext(ComposerSnapshotSubscribersContext);
 type SlotVisibility = { element: Element; intersecting: boolean; listeners: Set<(visible: boolean) => void> };
 const observedSlots = new Map<Element, SlotVisibility>();
 let slotObserver: IntersectionObserver | undefined;
@@ -76,6 +78,9 @@ export interface PluginUiLauncher {
   kind: 'view' | 'command'; view?: string; scope?: string; shortcut?: string;
   input?: Record<string, unknown>;
 }
+type ComposerPetEntry = { ghost: InstalledGhost; instanceId: string; pet: GhostComposerPet };
+const PetContext = createContext<ComposerPetEntry | null>(null);
+export const useComposerPet = () => useContext(PetContext);
 const LauncherContext = createContext<readonly PluginUiLauncher[]>([]);
 export const usePluginUiLaunchers = () => useContext(LauncherContext);
 export const usePluginUiHas = (position: GhostHostUiPosition) => !!useContext(DirectoryContext).get(position)?.length;
@@ -120,6 +125,8 @@ function compileDirectory(ghosts: readonly InstalledGhost[]) {
     const entries = new Map<GhostHostUiPosition, PluginUiEntry[]>();
     const launchers: PluginUiLauncher[] = [];
     const settings: InstalledGhost[] = [];
+    let pet: ComposerPetEntry | null = null;
+    const composerSubscribers: string[] = [];
     let active = false;
     for (const ghost of ghosts) {
       if (!ghost.enabled) continue;
@@ -127,7 +134,11 @@ function compileDirectory(ghosts: readonly InstalledGhost[]) {
       if (host?.settings?.length || host?.contributions?.some(item => item.position === 'settings.section')) settings.push(ghost);
       if (host) active = true;
       const instanceId = installedGhostStoragePart(ghost);
-      for (const view of host?.views ?? []) launchers.push({ ghost, instanceId, id: view.id, title: view.title,
+      if (host?.composerPet && (!pet || instanceId < pet.instanceId)) pet = { ghost, instanceId, pet: host.composerPet };
+      if (ghostTaskEventApproved(ghost, GHOST_COMPOSER_STATE_TOPIC)) {
+        composerSubscribers.push(JSON.stringify([instanceId, ghostInstallApprovalToken(ghost.approval)]));
+      }
+      for (const view of host?.views ?? []) if (view.id !== host?.composerPet?.view) launchers.push({ ghost, instanceId, id: view.id, title: view.title,
         kind: 'view', view: view.id, scope: view.scope ?? 'global' });
       for (const command of host?.commands ?? []) launchers.push({ ghost, instanceId, id: command.id, title: command.title,
         kind: 'command', view: command.view, input: command.arguments,
@@ -140,7 +151,8 @@ function compileDirectory(ghosts: readonly InstalledGhost[]) {
           ...(isInlineComposerAction(contribution, host?.views) ? { inlineComposerAction: true } : {}) });
       }
     }
-    return { entries: entries.size ? entries : EMPTY, launchers, settings: settings.length ? settings : NO_SETTINGS, active };
+    return { pet, entries: entries.size ? entries : EMPTY, launchers, settings: settings.length ? settings : NO_SETTINGS, active,
+      composerSubscribers: composerSubscribers.sort().join('\n') };
 }
 function compiledDirectory(ghosts: readonly InstalledGhost[]) {
   let value = compiledDirectories.get(ghosts);
@@ -180,7 +192,13 @@ export function usePluginUiComposerCandidates(allowInline = false) {
 export function PluginUiProvider({ children, host: hostNode, enabled = true }: { children: ReactNode; host?: ReactNode; enabled?: boolean }) {
   const ghosts = useInstalledGhosts(enabled);
   const directory = compiledDirectory(ghosts);
-  return <DirectoryContext.Provider value={directory.entries}><LauncherContext.Provider value={directory.launchers}>{directory.active && hostNode}{children}</LauncherContext.Provider></DirectoryContext.Provider>;
+  return <DirectoryContext.Provider value={directory.entries}>
+    <LauncherContext.Provider value={directory.launchers}>
+      <ComposerSnapshotSubscribersContext.Provider value={directory.composerSubscribers}>
+        <PetContext.Provider value={directory.pet}>{directory.active && hostNode}{children}</PetContext.Provider>
+      </ComposerSnapshotSubscribersContext.Provider>
+    </LauncherContext.Provider>
+  </DirectoryContext.Provider>;
 }
 
 interface Target {
@@ -522,8 +540,12 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const iconOnly = header && Boolean(action.icon);
   const sourceTitle = pluginSourceTooltip(entry.ghost.manifest.name, entry.ghost.installationSource, t);
   const controlTitle = header ? `${title} · ${sourceTitle}` : sourceTitle;
-  const buttonClass = header ? (iconOnly ? HEADER_ICON_BUTTON : HEADER_BUTTON) : action.position === 'statusbar'
-    ? (action.fontSize === 14 ? 'text-14' : action.fontSize === 13 ? 'text-13' : 'text-12') : undefined;
+  const trailingStatus = action.position === 'statusbar.trailing';
+  const statusbar = trailingStatus || action.position === 'statusbar';
+  const compactButton = header || statusbar;
+  const buttonClass = header ? (iconOnly ? HEADER_ICON_BUTTON : HEADER_BUTTON) : statusbar
+    ? `rounded-lg border-0 px-1.5 first:-ms-1.5 last:-me-1.5 font-normal [--button-face-outset:0px] ${action.fontSize === 14 ? 'text-14' : action.fontSize === 13 ? 'text-13' : 'text-12'}`
+    : undefined;
   const label = header ? <ComposerHeaderLabel title={title} icon={action.icon} /> : title;
   const Icon = MAIN_VIEW_ICONS[action.icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;
   if (entry.inlineComposerAction) {
@@ -552,17 +574,18 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     className="max-w-48 text-12" />;
   if (action.presentation === 'popover' && action.view) return <Popover open={open && active} onOpenChange={setOpen}>
     <PopoverTrigger asChild><Tip text={header ? controlTitle : null} contentClassName={HEADER_TOOLTIP_CLASS}>
-      <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header} disabled={state?.disabled}
+      <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={compactButton ? 'xs' : 'sm'} compact={compactButton} disabled={state?.disabled}
         className={buttonClass} aria-label={iconOnly ? title : undefined} title={header ? undefined : controlTitle}>{label}</Button>
     </Tip></PopoverTrigger>
-    <PopoverContent align="start" side={action.position === 'composer.header' || action.position === 'composer.toolbar' || action.position === 'statusbar' ? 'top' : 'bottom'}
+    <PopoverContent align={trailingStatus ? 'end' : 'start'}
+      side={action.position === 'composer.header' || action.position === 'composer.toolbar' || statusbar ? 'top' : 'bottom'}
       aria-label={title} className="w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2">
       {open && active && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" ghost={entry.ghost} viewId={action.view}
         sessionId={sessionId} composerPlacement={JSON.stringify([action.id, clientId])}
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
     </PopoverContent>
   </Popover>;
-  const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header}
+  const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={compactButton ? 'xs' : 'sm'} compact={compactButton}
     disabled={pending || state?.disabled} title={header ? undefined : controlTitle} aria-label={iconOnly ? title : undefined}
     className={buttonClass} onClick={() => void run()}>{pending && iconOnly ? <Spinner size={14} /> : label}</Button>;
   return header ? <Tip text={controlTitle} contentClassName={HEADER_TOOLTIP_CLASS}>{button}</Tip> : button;

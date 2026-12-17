@@ -1,22 +1,43 @@
 import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
 
 import { app } from 'electron';
-import fs from 'node:fs';
 import path from 'node:path';
+import { resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
 
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 
 import { inspectSettingsFile } from '../maker-host/settings-inspection.js';
+import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import {
+  readAutoDiagnosticsDefault,
+  resolveEffectiveAutoDiagnostics,
+  type AutoDiagnosticsDefault,
+} from './autoDiagnosticsDefault';
 
 const log = desktopMakerLogger.child('log-upload-settings');
+const MAX_SETTINGS_BYTES = 64 * 1024;
 
 export function inspectLogUploadSettings() {
-  return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize,
+  const result = inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize,
     validate: (raw) => {
       if (classifyProbe(JSON.stringify(raw)) !== 'valid') throw new Error('Invalid setting');
     },
   });
+  if (result.status !== 'ready') return result;
+  const customized = result.sources.crashAutoUploadEnabled === 'override';
+  let channelDefault: AutoDiagnosticsDefault;
+  try {
+    channelDefault = customized ? { enabled: false, source: 'stable' } : readAutoDiagnosticsDefault();
+  } catch {
+    return { status: 'unreadable' as const };
+  }
+  const crashAutoUploadEnabled = resolveEffectiveAutoDiagnostics({
+    customized,
+    storedEnabled: result.value.crashAutoUploadEnabled,
+    channelDefault,
+  });
+  return { ...result, value: { ...result.value, crashAutoUploadEnabled } };
 }
 
 export interface LogUploadSettings {
@@ -28,7 +49,7 @@ const DEFAULTS: LogUploadSettings = {
 };
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'log-upload-settings.json');
+  return path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'log-upload-settings.json');
 }
 
 function normalize(raw: unknown): LogUploadSettings {
@@ -43,6 +64,8 @@ function normalize(raw: unknown): LogUploadSettings {
 }
 
 const store = createOverrideSettingsFile<LogUploadSettings>({
+  preserveUnreadableFile: 'until-write',
+  maxBytes: MAX_SETTINGS_BYTES,
   validateOverrides: raw => validateAdditionalSettingsOverrides('diagnostics', raw),
   filePath: settingsFilePath,
   defaults: DEFAULTS,
@@ -73,11 +96,10 @@ function classifyProbe(fileContent: string | null): RecordProbe {
 
 function probeSettingsFile(): RecordProbe {
   try {
-    const file = settingsFilePath();
-    if (!fs.existsSync(file)) return 'none';
-    return classifyProbe(fs.readFileSync(file, 'utf-8'));
-  } catch {
-    return 'invalid';
+    const bytes = readBoundedFileNoFollowSync(settingsFilePath(), MAX_SETTINGS_BYTES);
+    return bytes === null ? 'invalid' : classifyProbe(bytes.toString('utf8'));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'invalid';
   }
 }
 
@@ -102,30 +124,42 @@ export function isLogUploadSettingsReadable(): boolean {
 
 export function readLogUploadSettings(): LogUploadSettings {
   probeRecordOnce();
+  store.invalidateIfChanged();
   return store.read();
 }
 
-export function isCrashAutoUploadEnabled(): boolean {
+export function isCrashAutoUploadEnabled(
+  channelDefault: AutoDiagnosticsDefault | (() => AutoDiagnosticsDefault) = readAutoDiagnosticsDefault,
+): boolean {
   probeRecordOnce();
-  return store.read().crashAutoUploadEnabled;
+  store.invalidateIfChanged();
+  const state = store.readState();
+  const customized = state.customizedKeys.includes('crashAutoUploadEnabled');
+  if (customized) return state.value.crashAutoUploadEnabled;
+  return resolveEffectiveAutoDiagnostics({
+    customized,
+    storedEnabled: state.value.crashAutoUploadEnabled,
+    channelDefault: typeof channelDefault === 'function' ? channelDefault() : channelDefault,
+  });
 }
 
 export function isCrashAutoUploadCustomized(): boolean {
   probeRecordOnce();
+  store.invalidateIfChanged();
   return store.readState().customizedKeys.includes('crashAutoUploadEnabled');
 }
 
 export function setCrashAutoUploadEnabled(enabled: boolean): LogUploadSettings {
   probeRecordOnce();
   store.writePatch({ crashAutoUploadEnabled: enabled }, { preserveDefaults: true });
-  recordProbe = 'valid';
+  recordProbe = store.readState().isCustomized ? 'valid' : 'none';
   return store.read();
 }
 
 export function clearCrashAutoUploadOverride(): LogUploadSettings {
   probeRecordOnce();
   store.writePatch({ crashAutoUploadEnabled: DEFAULTS.crashAutoUploadEnabled });
-  recordProbe = 'valid';
+  recordProbe = store.readState().isCustomized ? 'valid' : 'none';
   return store.read();
 }
 

@@ -8,7 +8,7 @@ type Call =
   | { op: 'reject'; id: string; code: string; message: string }
   | { op: 'close'; reason: string }
   | { op: 'presence'; payload: unknown }
-  | { op: 'request'; channel: string; args: unknown[]; timeoutMs?: number; lane: SessionLane; extra?: Record<string, unknown>; id?: string; unordered?: boolean }
+  | { op: 'request'; channel: string; args: unknown[]; timeoutMs?: number; lane: SessionLane; extra?: Record<string, unknown>; id?: string; unordered?: boolean; watchResultStart?: boolean }
   | { op: 'cancelRequest'; id: string }
   | { op: 'respond'; id: string; result: SessionResult }
   | { op: 'push'; channel: string; payload: unknown }
@@ -96,6 +96,7 @@ export function serveWorkerSessions(socket: SessionHost, send: (message: unknown
           .catch(() => { });
           break;
         case 'request': void session.request(call.channel, call.args, { timeoutMs: call.timeoutMs, lane: call.lane, extra: call.extra, id: call.id, unordered: call.unordered,
+          onResultStarted: call.watchResultStart ? () => send({ type: 'session-result-started', call: call.call }) : undefined,
           onSettled: (result) => reply({ result }) });
           break;
         case 'cancelRequest': session.cancelRequest(call.id); break;
@@ -122,7 +123,7 @@ export function serveWorkerSessions(socket: SessionHost, send: (message: unknown
 export class WorkerSessions {
   private config: SessionConfig | null = null;
   private readonly sessions = new Map<string, WorkerSession>();
-  private readonly calls = new Map<number, { session: WorkerSession; settle(value: any): void }>();
+  private readonly calls = new Map<number, { session: WorkerSession; settle(value: any): void; onResultStarted?(): void }>();
   private readonly connecting = new Map<number, (connected: boolean) => void>();
   private readonly devices = new Map<string, string>();
   private nextCall = 0;
@@ -171,6 +172,9 @@ export class WorkerSessions {
         if (settled && typeof settled.then === 'function') settled.then(ack, ack); else ack();
         return true;
       }
+      case 'session-result-started':
+        this.calls.get(message.call)?.onResultStarted?.();
+        return true;
       case 'session-reply': {
         const call = this.calls.get(message.call);
         if (call) { this.calls.delete(message.call); call.settle(message); }
@@ -197,9 +201,9 @@ export class WorkerSessions {
     this.connecting.clear();
   }
 
-  call(session: WorkerSession, call: Call, bytes: number, settle?: (value: any) => void): void {
+  call(session: WorkerSession, call: Call, bytes: number, settle?: (value: any) => void, onResultStarted?: () => void): void {
     const id = ++this.nextCall;
-    if (settle) this.calls.set(id, { session, settle });
+    if (settle) this.calls.set(id, { session, settle, onResultStarted });
     this.post({ type: 'session-call', peer: session.deviceId, call: id, bytes, ...call });
   }
 
@@ -240,8 +244,9 @@ class WorkerSession implements SessionHandle {
   request(channel: string, args: unknown[], options: SessionRequestOptions = {}): Promise<SessionResult> {
     if (this.reason) return Promise.resolve(failure(this.reason, 'session closed'));
     const lane = options.lane ?? this.config.laneFor(channel, options.background);
-    return new Promise((resolve) => this.send({ op: 'request', channel, args, timeoutMs: options.timeoutMs, lane, extra: options.extra, ...(options.id ? { id: options.id } : {}), ...(options.unordered ? { unordered: true } : {}) }, args,
-      (reply) => resolve(reply.result as SessionResult)));
+    return new Promise((resolve) => this.send({ op: 'request', channel, args, timeoutMs: options.timeoutMs, lane, extra: options.extra, ...(options.id ? { id: options.id } : {}), ...(options.unordered ? { unordered: true } : {}),
+      ...(options.onResultStarted ? { watchResultStart: true } : {}) }, args,
+      (reply) => resolve(reply.result as SessionResult), options.onResultStarted));
   }
   cancelRequest(id: string): void {
     if (!this.reason) this.send({ op: 'cancelRequest', id }, id);
@@ -279,11 +284,11 @@ class WorkerSession implements SessionHandle {
     this.handlers.onBroken?.(code);
   }
 
-  private send(call: Call, payload: unknown, settle?: (reply: any) => void): void {
+  private send(call: Call, payload: unknown, settle?: (reply: any) => void, onResultStarted?: () => void): void {
     if (this.reason) throw new SessionError(this.reason, 'session closed');
     const bytes = roughBytes(payload);
     this.posted += bytes;
-    this.owner.call(this, call, bytes, settle);
+    this.owner.call(this, call, bytes, settle, onResultStarted);
   }
 }
 

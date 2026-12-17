@@ -12,6 +12,7 @@ const ARCHIVE = '/fixture/2026-11-03-发票归档.zip';
 const ARCHIVE_CACHE = '/fixture/cache-473d6dd49fb70e80510e-internal-name.zip';
 const MARKDOWN = '/fixture/2026-11-03-发票核对说明.md';
 const CACHED_ARCHIVE = '/fixture/cached/2026-11-03-发票归档.zip';
+const CINDY_PACKAGE = '/fixture/example-theme.cindy';
 
 const markdown = [
   '# 发票核对说明',
@@ -59,7 +60,7 @@ function Conversation() {
   );
 }
 
-function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 'stale' }) {
+function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 'stale' | 'cindy-package' }) {
   const [open, setOpen] = useState(true);
   const [image] = useState(sampleImage);
   const remote = kind === 'stale';
@@ -74,6 +75,7 @@ function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 
       <Conversation />
       <ToastContainer />
       {open && kind === 'sheet' && <FileLightbox filePath={ARCHIVE_CACHE} fileName={ARCHIVE.split('/').pop()} onClose={() => setOpen(false)} />}
+      {open && kind === 'cindy-package' && <FileLightbox filePath={CINDY_PACKAGE} onClose={() => setOpen(false)} />}
       {open && kind === 'markdown' && (
         <TextLightbox filePath={MARKDOWN} onClose={() => setOpen(false)} />
       )}
@@ -118,20 +120,21 @@ mountPage({
     readTextFilePreview: async () => ({ success: true, data: markdown, size: markdown.length }),
     showItemInFolder: async () => ({ success: false }),
     openPath: async () => '',
+    cindyFiles: { open: async (filePath: string) => {
+      if (filePath !== CINDY_PACKAGE) throw new Error('Unexpected package path');
+      document.body.dataset.cindyPackageOpened = 'true';
+      return { type: 'plugin' };
+    } },
+    ghosts: {
+      inspect: async () => ({ manifest: { id: 'example-plugin', name: 'Example plugin' }, packageSha256: 'a'.repeat(64) }),
+      listSync: () => ({ ghosts: [] }),
+      install: async () => ({ ghost: { manifest: { name: 'Example plugin' } } }),
+    },
   }),
   render: (ctx) => (
     <Fixture
-      kind={
-        ctx.case === 'markdown'
-          ? 'markdown'
-          : ctx.case === 'image'
-            ? 'image'
-            : ctx.case === 'changed'
-              ? 'changed'
-              : ctx.case === 'stale'
-                ? 'stale'
-                : 'sheet'
-      }
+      kind={ctx.case === 'markdown' || ctx.case === 'image' || ctx.case === 'changed'
+        || ctx.case === 'stale' || ctx.case === 'cindy-package' ? ctx.case : 'sheet'}
     />
   ),
 });

@@ -1,3 +1,5 @@
+import type { OrcaWorkerFormValue } from './orcaTeam';
+import { parseAttachmentOssRef } from '@cindy/device-link';
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
 import type { MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
@@ -8,6 +10,17 @@ import type { ComposerDocument } from './composerDocument';
 import type { MobileOutboxItem } from "./sessionOutbox";
 import type { QueuedRemoteMessage, RemoteMessage, RemoteSerializedAttachment } from "./types";
 
+export interface DurableUploadPendingTransfer {
+  transferId: string;
+  kind: 'oss' | 'chat';
+  key?: string;
+  sha256?: string;
+  mediaId?: string;
+  roomId?: string;
+  mimeType: string;
+  expiresAt?: string;
+}
+
 export interface DurableUpload {
   slot: number;
   fileName: string;
@@ -17,6 +30,7 @@ export interface DurableUpload {
   size: number;
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
+  pendingTransfer?: DurableUploadPendingTransfer;
 }
 
 export type OutboxHistoryConfirmation = 'unconfirmed' | 'requested';
@@ -30,10 +44,12 @@ export interface DurableCreationModelRouteIntent {
   keptModelName: string;
   resolved?: boolean;
   resolvedResult?: HostModelGroupResult;
+  prebound?: boolean;
   applied?: boolean;
 }
 
 export interface DurableCreationWorktreeIntent {
+  onDemand?: true;
   workingDir: string;
   baseRepo?: string;
   sourceBranch?: string;
@@ -267,6 +283,7 @@ export interface DurableOutboxRecord {
     afterServerSequence?: string;
   };
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
+  thread?: { rootSessionId: string; rootClientId: string };
   storageSessionId?: string;
   item: MobileOutboxItem;
   createdAt: number;
@@ -275,7 +292,7 @@ export interface DurableOutboxRecord {
   uploads: DurableUpload[];
   prepared?: QueuedRemoteMessage;
   enqueueStarted?: boolean;
-  draftHandoff?: { before: ComposerDocument; after: ComposerDocument };
+  draftHandoff?: { before: ComposerDocument; after: ComposerDocument; detached?: true };
   clearBoundaryMs?: number | null;
   retrySafe?: boolean;
   historyConfirmed?: boolean;
@@ -307,6 +324,7 @@ export interface DurableOutboxRecord {
     failureKind?: OutboxCreationFailureKind;
     modelRoute?: DurableCreationModelRouteIntent;
     worktree?: DurableCreationWorktreeIntent;
+    collabDraft?: OrcaWorkerFormValue | null;
     orcaEnable?: MobileOrcaEnableOptions;
     collabApplied?: boolean;
   };
@@ -443,12 +461,20 @@ const keyFor = (
     .map(encodeURIComponent)
     .join("/");
 
+interface LocalOutboxSave {
+  record: DurableOutboxRecord;
+  error: string | null;
+}
+
+const EMPTY_LOCAL_OUTBOX_SAVES: readonly LocalOutboxSave[] = Object.freeze([]);
+
 export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
   record: DurableOutboxRecord, guard: () => void,
 ) => Promise<void>) {
   let accountId = "";
   let generation = 0;
   let records: readonly DurableOutboxRecord[] = EMPTY;
+  let localSaves = EMPTY_LOCAL_OUTBOX_SAVES;
   let writes: Promise<unknown> = Promise.resolve();
   let ready: Promise<void> = Promise.resolve();
   let activationFailed = false;
@@ -471,6 +497,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
     change: DurableOutboxRecord | null | ((current: DurableOutboxRecord) => DurableOutboxRecord | null),
     adding = false,
     expectedRecords: readonly DurableOutboxRecord[] = [],
+    beforePublish?: () => void,
   ): Promise<DurableOutboxRecord | null> => {
     const epoch = generation;
     await store.ready();
@@ -494,8 +521,18 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       if (next) await storage.setItem(keyFor(record), JSON.stringify(next));
       else await storage.removeItem(keyFor(record));
       if (record.accountId !== accountId || epoch !== generation) return next;
+      try {
+        beforePublish?.();
+      } catch {
+        console.warn('[outbox] attachment handoff failed after save');
+      }
       if (!next) records = records.filter(r => r !== current);
-      else if (adding) records = [...records, next].sort(compareOutboxRecords);
+      else if (adding) {
+        records = [...records, next].sort(compareOutboxRecords);
+        if (localSaves.some((entry) => entry.record === record)) {
+          localSaves = localSaves.filter((entry) => entry.record !== record);
+        }
+      }
       else {
         const updated = records.map(r => r === current ? next : r);
         records = next.createdAt === current?.createdAt && next.localSeq === current?.localSeq
@@ -514,8 +551,54 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       };
     },
     getSnapshot: () => records,
+    getLocalSaves: () => localSaves,
+    restoreLocalSave(record: DurableOutboxRecord, error: string): void {
+      const key = keyFor(record);
+      if (!isLoadableOutboxRecord(record, accountId, key)) throw new Error('COMPOSER_DRAFT_INVALID');
+      if (records.some((existing) => keyFor(existing) === key)
+        || localSaves.some((entry) => keyFor(entry.record) === key)) return;
+      localSaves = [...localSaves, { record, error }];
+      emit();
+    },
+    showLocalSave(record: DurableOutboxRecord): void {
+      assertOwner(record.accountId, generation);
+      localSaves = [...localSaves, { record, error: null }];
+      emit();
+    },
+    noteLocalSaveFailure(record: DurableOutboxRecord, error: string): void {
+      if (!localSaves.some((entry) => entry.record === record)) return;
+      localSaves = localSaves.map((entry) => entry.record === record ? { record, error } : entry);
+      emit();
+    },
+    dismissLocalSave(record: DurableOutboxRecord): void {
+      if (!localSaves.some((entry) => entry.record === record)) return;
+      localSaves = localSaves.filter((entry) => entry.record !== record);
+      emit();
+    },
+    async retryLocalSave(
+      entry: LocalOutboxSave,
+      saveDetachedDraft?: (record: DurableOutboxRecord, guard: () => void) => Promise<void>,
+    ): Promise<void> {
+      if (entry.error === null || !localSaves.includes(entry)) return;
+      const { record } = entry;
+      localSaves = localSaves.map((current) => current === entry ? { record, error: null } : current);
+      emit();
+      try {
+        if (record.draftHandoff?.detached) {
+          if (!saveDetachedDraft) throw new Error('COMPOSER_DRAFT_RECOVERY_NOT_READY');
+          const epoch = generation;
+          const guard = () => assertOwner(record.accountId, epoch);
+          guard();
+          await saveDetachedDraft(record, guard);
+          guard();
+        }
+        await store.add(record);
+      } catch (error) {
+        store.noteLocalSaveFailure(record, error instanceof Error ? error.message : String(error));
+      }
+    },
     getAccountId: () => accountId,
-    async reconcileDrafts(sessionId?: string): Promise<void> {
+    async reconcileDrafts(sessionId?: string, options?: { detachedForDevice?: string }): Promise<void> {
       const owner = accountId;
       const epoch = generation;
       await store.ready();
@@ -524,7 +607,9 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         const guard = () => assertOwner(owner, epoch);
         guard();
         for (const record of records) {
-          if (!record.draftHandoff || (sessionId !== undefined && record.item.sessionId !== sessionId)) continue;
+          if (!record.draftHandoff || (sessionId !== undefined && record.item.sessionId !== sessionId)
+            || (options?.detachedForDevice !== undefined
+              && (record.deviceId !== options.detachedForDevice || !record.draftHandoff.detached))) continue;
           await reconcileDraft(record, guard);
           guard();
           const next = { ...record, draftHandoff: undefined };
@@ -537,10 +622,12 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
     },
     activate(owner: string): Promise<void> {
       if (owner === accountId && !activationFailed) return ready;
+      const previousOwner = accountId;
       accountId = owner;
       const epoch = ++generation;
       activationFailed = false;
       records = EMPTY;
+      if (owner !== previousOwner) localSaves = EMPTY_LOCAL_OUTBOX_SAVES;
       emit();
       ready = serialize(async () => {
         if (!owner) return;
@@ -576,13 +663,13 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       });
       return ready;
     },
-    async add(record: DurableOutboxRecord) {
+    async add(record: DurableOutboxRecord, beforePublish?: () => void) {
       if (!record.accountId || (!record.deviceId && !validChatDestination(record)))
         throw new Error("OUTBOX_OWNER_REQUIRED");
       await store.ready();
       if (records.some((r) => keyFor(r) === keyFor(record)))
         throw new Error("OUTBOX_DUPLICATE_ID");
-      await mutate(record, record, true);
+      await mutate(record, record, true, [], beforePublish);
     },
     update: (
       record: DurableOutboxRecord,
@@ -625,6 +712,9 @@ export function isLoadableOutboxRecord(
       && typeof row.resourceRef.collectionId === 'string' && !!row.resourceRef.collectionId
       && typeof row.resourceRef.kind === 'string' && !!row.resourceRef.kind
       && typeof row.resourceRef.id === 'string' && !!row.resourceRef.id))
+    && (row.thread === undefined || (row.thread !== null && row.resourceRef?.kind === 'bot'
+      && typeof row.thread.rootSessionId === 'string' && !!row.thread.rootSessionId
+      && typeof row.thread.rootClientId === 'string' && !!row.thread.rootClientId))
     && (row.storageSessionId === undefined
       || (typeof row.storageSessionId === 'string' && row.storageSessionId.length > 0))
     && keyFor(row) === key
@@ -717,7 +807,14 @@ export function observeDurableOutboxSending(
   });
 }
 
-export function withDurableUpload(
+export function matchesPendingOssUpload(
+  transfer: { kind: string; key?: string } | undefined,
+  attachment: { path: string },
+): boolean {
+  return transfer?.kind === 'oss' && !!transfer.key && parseAttachmentOssRef(attachment.path)?.ossKey === transfer.key;
+}
+
+function withDurableUpload(
   record: DurableOutboxRecord,
   slot: number,
   attachment: RemoteSerializedAttachment,
@@ -734,4 +831,22 @@ export function withDurableUpload(
       (id) => record.item.slotByLocalId[id] !== slot,
     ),
   };
+}
+
+export async function persistDurableUploadResult<T>(
+  record: DurableOutboxRecord,
+  slot: number,
+  attachment: RemoteSerializedAttachment,
+  save: (patch: Pick<DurableOutboxRecord, 'item' | 'uploads'>) => Promise<T>,
+  onCommitted?: (pending: DurableUploadPendingTransfer, attachment: RemoteSerializedAttachment) => void,
+): Promise<T> {
+  const pending = record.uploads.find(upload => upload.slot === slot)?.pendingTransfer;
+  const saved = await save({
+    item: withDurableUpload(record, slot, attachment),
+    uploads: pending ? record.uploads.map(upload =>
+      upload.slot === slot ? { ...upload, pendingTransfer: undefined } : upload,
+    ) : record.uploads,
+  });
+  if (pending) onCommitted?.(pending, attachment);
+  return saved;
 }

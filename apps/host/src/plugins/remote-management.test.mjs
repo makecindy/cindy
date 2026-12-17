@@ -27,6 +27,8 @@ import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { chromiumUnavailable, testChromiumExecutable } from '../test-support/hook-plugin-fixture.mjs';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.ts';
+import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
+import { installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
@@ -88,6 +90,7 @@ test('Host serves plugin management to certified controllers and binds package c
   for (const table of [sessions, pluginTaskRequests]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
   setCurrentDbClient(db, ownerId);
   cleanup.after(() => { clearCurrentDbClient(db); sqlite.close(); });
@@ -133,7 +136,7 @@ test('Host serves plugin management to certified controllers and binds package c
     profileDir: profile, ownerId, manager,
     assets: { bridgeSource: '', nodeWorker: null, libraryWorker: null, executablePath, close: async () => {} },
     credentials: { read: () => null, write: () => {}, remove: () => {} },
-    getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
+    getLoginEmail: () => null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish: () => {},
@@ -343,17 +346,64 @@ test('Host serves plugin management to certified controllers and binds package c
     assert.equal(replacement?.manifest.version, '1.3.0');
     assert.notDeepEqual(replacement.approval, installed.approval);
     blockedCredentialCleanup = installed.instanceKey;
-    const removeId = randomUUID();
-    await read(desk, 'begin', { kind: 'uninstall', operationId: removeId,
-      expectedInstalledApproval: ghostInstallApprovalToken(replacement.approval) }, installed.instanceKey);
-    const removed = await until(() => read(desk, 'operation', { operationId: removeId }), result => result.phase !== 'running');
+    const relId = installedGhostPhysicalRelId(replacement);
+    const receipts = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const remoteUninstall = async ghost => {
+      const operationId = randomUUID();
+      await read(desk, 'begin', { kind: 'uninstall', operationId,
+        expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval) }, ghost.instanceKey);
+      return until(() => read(desk, 'operation', { operationId }), result => result.phase !== 'running');
+    };
+    const confirmReinstall = async () => {
+      const attempt = await openInstall(desk, await upload(desk, '1.4.0'));
+      assert.equal(attempt.phase, 'confirmation', JSON.stringify(attempt));
+      const { operationId, consent } = attempt;
+      await read(desk, 'answer', { operationId, requestId: consent.requestId, confirmed: true });
+      return until(() => read(desk, 'operation', { operationId }), result =>
+        result.phase !== 'running' && result.phase !== 'confirmation');
+    };
+
+    const detached = await remoteUninstall(replacement);
+    assert.equal(detached.phase, 'succeeded', JSON.stringify(detached));
+    assert.deepEqual(seenCleanup, [first.instanceKey, installed.instanceKey]);
+    await assert.rejects(fs.stat(replacement.dir), { code: 'ENOENT' });
+    assert.equal(receipts.readForRecovery(relId).state, 'missing');
+    const journal = receipts.readPendingMutationSync(relId);
+    assert.equal(journal.state, 'valid');
+    assert.equal(journal.mutation.kind, 'uninstall');
+    assert.equal(journal.mutation.approval, ghostInstallApprovalToken(replacement.approval));
+    assert.equal(journal.mutation.privateStateStoragePart, installed.instanceKey);
+    assert.ok(journal.mutation.trashId);
+    const retry = await confirmReinstall();
+    assert.equal(retry.phase, 'failed', JSON.stringify(retry));
+    assert.equal(retry.errorCode, 'GHOST_REINSTALL_CLEANUP_PENDING');
+    assert.deepEqual(receipts.readPendingMutationSync(relId), journal);
+    await assert.rejects(fs.stat(replacement.dir), { code: 'ENOENT' });
+    blockedCredentialCleanup = undefined;
+    await manager.retryInterruptedMutationsAfterDbReady();
+    assert.equal(receipts.readPendingMutationSync(relId).state, 'missing');
+    assert.deepEqual((await manager.listAsync()).map(g => g.instanceKey), [legacy[1].instanceKey]);
+
+    const reinstall = await confirmReinstall();
+    assert.equal(reinstall.phase, 'succeeded', JSON.stringify(reinstall));
+    const restored = (await manager.listAsync()).find(g => g.instanceKey === installed.instanceKey);
+    assert.equal(restored?.manifest.version, '1.4.0');
+    assert.equal(restored.dir, replacement.dir);
+    blockedCredentialCleanup = installed.instanceKey;
+    const interrupted = await manager.uninstall(relId, { cleanupPrivateState: true });
+    assert.equal(interrupted.rejection?.reason, 'Fixture credential removal unavailable');
+    const quarantined = (await manager.listAsync()).find(g => g.instanceKey === installed.instanceKey);
+    assert.equal(quarantined?.approval.state, 'invalid');
+    const removed = await remoteUninstall(quarantined);
     assert.equal(removed.phase, 'failed', JSON.stringify(removed));
+    assert.equal(removed.errorCode, 'PRECONDITION_FAILED');
     assert.ok((await fs.stat(replacement.dir)).isDirectory());
-    const blocked = await openInstall(desk, await upload(desk, '1.4.0'));
+    const blocked = await openInstall(desk, await upload(desk, '1.5.0'));
     assert.equal(blocked.phase, 'failed', JSON.stringify(blocked));
     assert.equal(blocked.errorCode, 'GHOST_REINSTALL_STARTUP_CLEANUP_PENDING');
     blockedCredentialCleanup = undefined;
     await manager.retryInterruptedMutationsAfterDbReady();
+    assert.equal(receipts.readPendingMutationSync(relId).state, 'missing');
     await assert.rejects(fs.stat(replacement.dir), { code: 'ENOENT' });
     assert.deepEqual((await manager.listAsync()).map(g => g.instanceKey), [legacy[1].instanceKey]);
   });

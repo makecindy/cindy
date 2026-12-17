@@ -1,6 +1,7 @@
 import { mailTextParagraphs } from './mailTextEdit.js';
 import { forwardedRequestDisplayText, isHookSchedulerOrigin } from './messageSource.js';
 import { stripChatQuoteMarkerLines } from './chatQuotes.js';
+import type { AskUserCardClassification } from './interaction.js';
 
 export interface OrcaCommunicationContent {
   orcaSource: 'lead' | 'worker';
@@ -119,11 +120,50 @@ export function isOwnQuestion(source: {
 }
 
 export const NAV_RAIL_PROMPT_MAX_CHARS = 160;
+
+export function answeredQuestionPreview(classification: AskUserCardClassification, imageCount: number) {
+  if (classification.withdrawalReason || (!classification.answeredCount && !imageCount)) return null;
+  const preview = classification.items
+    .filter((item) => item.status === 'answered')
+    .map((item) => item.answerItems.map((answer) => answer.trim()).join(', '))
+    .join(' · ')
+    .slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+  const isOwn = !classification.answeredBy || classification.answeredBy.kind === 'owner';
+  return {
+    preview,
+    isOwn,
+    attachmentsOnly: preview ? undefined : imageCount,
+    responderName: isOwn ? undefined : classification.answeredBy?.displayName,
+  };
+}
+
+const previewWord = new RegExp(`\\S{1,${NAV_RAIL_PROMPT_MAX_CHARS}}`, 'g');
+
+function appendPreviewWords(preview: string, line: string): string {
+  for (const [word] of line.matchAll(previewWord)) {
+    preview += (preview ? ' ' : '') + word;
+    if (preview.length >= NAV_RAIL_PROMPT_MAX_CHARS) return preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+  }
+  return preview;
+}
+
 export function promptPreviewLine(visibleText: string, isOwn = false): string {
-  const lines = stripChatQuoteMarkerLines(visibleText).split('\n');
-  const ownLines = lines.filter((line) => line.trim() && !line.trimStart().startsWith('>'));
-  const own = isOwn ? ownLines.join(' ') : ownLines[0];
-  const anyLine = lines.find((line) => line.trim()) ?? '';
-  const preview = (own || anyLine).replace(/^\s*>\s?/, '').trim();
-  return isOwn ? preview.replace(/\s+/g, ' ').slice(0, NAV_RAIL_PROMPT_MAX_CHARS) : preview;
+  let firstQuote: string | undefined;
+  let preview = '';
+  for (let start = 0; start < visibleText.length;) {
+    const newline = visibleText.indexOf('\n', start);
+    const raw = visibleText.slice(start, newline < 0 ? undefined : newline);
+    start += raw.length + 1;
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('>')) {
+      if (!preview && firstQuote === undefined && stripChatQuoteMarkerLines(raw)) firstQuote = line.slice(1).trim();
+      continue;
+    }
+    if (!isOwn) return line;
+    preview = appendPreviewWords(preview, line);
+    if (preview.length === NAV_RAIL_PROMPT_MAX_CHARS) return preview;
+  }
+  if (preview || !firstQuote) return preview;
+  return isOwn ? appendPreviewWords('', firstQuote) : firstQuote;
 }

@@ -18,6 +18,7 @@ export type DeviceLinkActionsValue = Pick<
   | 'reopenLink'
   | 'getUserCloseEpoch'
   | 'onUserClose'
+  | 'prepareViewPackageLink'
   | 'closeLink'
   | 'invoke'
   | 'subscribe'

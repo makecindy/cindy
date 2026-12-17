@@ -252,6 +252,8 @@
     "retryIn": "Reintento automático en {{seconds}} s"
   },
   "subscriptionAccountError": {
+    "poolCooling": "Las cuentas de este modelo están en período de espera. Vuelve a intentarlo cuando termine.",
+    "poolVerification": "Abre los ajustes del proveedor de modelos en el equipo que ejecuta la tarea, completa la verificación de la cuenta y vuelve a intentarlo.",
     "unreachable": "El servicio de cuentas de Codex no responde.",
     "rechecking": "El servicio de cuentas de Codex no responde. Se reintentará a las {{resetAt}}.",
     "poolModelLimited": "Se ha alcanzado el límite de uso de la suscripción para este modelo. Puedes cambiar de modelo.",

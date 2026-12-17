@@ -176,8 +176,9 @@
       }
     ],
     "messagesContain": [
-      "含有 CSS 动画（无限循环）",
-      "prefers-reduced-motion: reduce"
+      "含有 CSS 动画（源文件设置为无限循环）",
+      "鼠标移入或键盘选中时最多播放一次",
+      "上架审核会显示「含动画」标记"
     ]
   },
   "css-animation-finite.svg": {
@@ -192,7 +193,7 @@
       }
     ],
     "messagesContain": [
-      "含有 CSS 动画（播放 3 次后停止）"
+      "含有 CSS 动画（源文件设置为播放 3 次后停止）"
     ]
   },
   "keyframes-unused.svg": {

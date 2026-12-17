@@ -23,7 +23,6 @@ import {
   Fragment,
   cloneElement,
   createContext,
-  createElement,
   isValidElement,
   type ReactElement,
   useMemo,
@@ -41,7 +40,6 @@ import { useTranslation } from 'react-i18next';
 import {
   richVisualStyle,
   richColor,
-  richVector,
   RichAnswerStream,
   RichInteractionMemory,
   RichSubmissionController,
@@ -60,6 +58,7 @@ import {
   type RichData,
   type RichStepStatus,
   RICH_EXPRESSION_ARGUMENT_LIMIT,
+  RICH_WIDTH,
   type RichSendIssue,
   richAction,
   richChart,
@@ -88,12 +87,14 @@ import {
   type RichValues,
 } from '@cindy/maker-shared/rich-answer';
 import { RichAnnotate, type RichImageResolver } from './RichAnnotate';
+import { RICH_ANSWER_PALETTE, RichVectorSvg } from './RichVectorSvg';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { useAuth } from '@/contexts/AuthContext';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import './rich-answer.css';
 
@@ -103,15 +104,7 @@ export function isInvalidRichImageSource(source: string): boolean {
     && !/^cindy-media:\/\/client-wallpaper\/[a-f0-9]{64}\.(webp|mp4)$/.test(source);
 }
 
-const palette: RichPalette = {
-  primary: 'var(--text-primary)',
-  secondary: 'var(--text-secondary)',
-  tertiary: 'var(--text-tertiary)',
-  success: 'var(--status-success)',
-  warning: 'var(--warning-fg)',
-  danger: 'var(--error-fg)',
-  border: 'var(--border-default)',
-};
+const palette: RichPalette = RICH_ANSWER_PALETTE;
 const answerIcons = {
   mail: Mail,
   calendar: CalendarDays,
@@ -378,8 +371,9 @@ function RichAnswerDocument({
       void memory.flush();
     };
   }, []);
+  const mayReadWidth = useMemo(() => source.includes(RICH_WIDTH) || source.includes('\\u'), [source]);
   const [answerWidth, measureAnswer] = useAnswerWidth();
-  const rootValues = richResolvedValues(doc, richWithWidth(edited, answerWidth));
+  const rootValues = richResolvedValues(doc, mayReadWidth ? richWithWidth(edited, answerWidth) : edited);
   const change = (key: string, v: RichData) => memory.set(stateKey, { [key]: v });
   const nodeAt = (id: string, values: RichValues): RichNode | undefined => {
     const found = doc.nodes.get(id);
@@ -479,22 +473,8 @@ function RichAnswerDocument({
         </div>
       );
     switch (node.kind) {
-      case 'svg': {
-        const vector = richVector(node, palette);
-        return (
-          <svg
-            data-chat-rich-svg
-            role="img"
-            aria-label={label || richString(node, 'alt')}
-            viewBox={vector.viewBox}
-            style={{ width: '100%', height: 'auto', display: 'block', fill: 'currentColor' }}
-          >
-            {vector.shapes.map(({ type, props: { fill, stroke, ...props }, text }, index) =>
-              createElement(type, { ...props, style: { fill, stroke }, key: index }, text),
-            )}
-          </svg>
-        );
-      }
+      case 'svg':
+        return <RichVectorSvg node={node} label={label || richString(node, 'alt')} />;
       case 'heading':
         return <h3 className="rich-answer-heading">{richLabel(node, values)}</h3>;
       case 'text':
@@ -562,15 +542,16 @@ function RichAnswerDocument({
       case 'range': {
         const range = richRange(node, values[bind]);
         return (
-          <div className="rich-answer-control">
-            <div className="rich-answer-control-label">
-              <span>{label}</span>
-              <output>
-                {range.value}
-                {richString(node, 'suffix')}
+          <TrackbarRow
+            label={label}
+            value={
+              <output className="w-[min(10ch,30cqi)] min-w-0 text-right tabular-nums">
+                {range.value}{richString(node, 'suffix')}
               </output>
-            </div>
+            }
+          >
             <Slider
+              data-chat-copy-exclude
               aria-label={label}
               min={range.min}
               max={range.max}
@@ -578,7 +559,7 @@ function RichAnswerDocument({
               value={[range.value]}
               onValueChange={(v) => change(bind, v[0])}
             />
-          </div>
+          </TrackbarRow>
         );
       }
       case 'input': {
@@ -887,14 +868,23 @@ function RichAnswerDocument({
     }
   };
   return (
-    <div ref={measureAnswer} className="rich-answer" data-rich-answer>
+    <div ref={mayReadWidth ? measureAnswer : undefined} className="rich-answer" data-rich-answer>
       {doc.roots.map((id) => (
         <Fragment key={id}>{render(id)}</Fragment>
       ))}
       {doc.issues > 0 && (
-        <p className="rich-answer-caption" role="status">
+        <div className="rich-answer-caption" role="status">
           {t('richAnswer.incomplete')}
-        </p>
+          {doc.rejectedLines.map(({ line, seq, id, reason, field }, index) => (
+            <div key={index}>
+              {[t('richAnswer.rejection.line', { line }), seq !== undefined && `seq=${seq}`,
+                id && `id=${id}`, t(`richAnswer.rejection.${reason}`, { field })].filter(Boolean).join(' · ')}
+            </div>
+          ))}
+          {doc.rejectedCount > doc.rejectedLines.length && (
+            <div>{t('richAnswer.rejection.more', { count: doc.rejectedCount - doc.rejectedLines.length })}</div>
+          )}
+        </div>
       )}
     </div>
   );

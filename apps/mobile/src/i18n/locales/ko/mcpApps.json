@@ -19,6 +19,7 @@
   "serverId": "MCP 서버 ID: {{id}}",
   "exitFullscreen": "전체 화면 종료",
   "mobileUpdateRequired": "이 카드를 열려면 휴대폰의 Cindy를 업데이트하세요.",
+  "webViewUpdateRequired": "이 페이지를 열려면 앱 스토어에서 Android System WebView를 업데이트하세요.",
   "openOnPluginComputer": "이 플러그인이 실행 중인 컴퓨터에서 이 페이지를 여세요.",
   "filesOnExecutionComputer": "파일 내용은 실행 컴퓨터에서 확인해 주세요",
   "source": {

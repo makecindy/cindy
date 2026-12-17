@@ -9,6 +9,7 @@ import {
   type ContactChangeClient,
   type ContactChangeSession,
 } from '../accountContactChange';
+import { withoutLifecycleWriteCheck } from '../accountLifecycleMutationCore.js';
 
 const W = 1;
 
@@ -261,8 +262,9 @@ describe('account-unavailable handling for contact change requests', () => {
       'AuthApiError',
       'invalidateSession',
       'isContactChangeSessionCurrent',
+      'withoutLifecycleWriteCheck',
       `${fn('runProtectedAuthRequest')}\n${fn('runProtectedAccountRequest')}\nreturn runProtectedAccountRequest;`,
-    )(AuthApiError, invalidateSession, isContactChangeSessionCurrent) as <T>(
+    )(AuthApiError, invalidateSession, isContactChangeSessionCurrent, withoutLifecycleWriteCheck) as <T>(
       session: ContactChangeSession,
       request: () => Promise<T>,
     ) => Promise<T>;

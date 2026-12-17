@@ -9,7 +9,18 @@ import type {
   SessionGracefulStopResult,
   SessionTurnControlSnapshot,
 } from '@cindy/maker-core';
-import { assertTaskActionCurrent, bindTaskActionInput, captureTaskActionGuard, captureTaskActionDeliveryGuard, combineInputGuards, hasTaskActionAuthorization, settleTaskActionInput, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
+import {
+  assertTaskActionCurrent,
+  bindTaskActionInput,
+  captureTaskActionGuard,
+  captureTaskActionDeliveryGuard,
+  captureTaskActionSyncGuard,
+  combineInputGuards,
+  preserveLocalTaskActionDeliveryGuard,
+  hasTaskActionAuthorization,
+  settleTaskActionInput,
+  type TaskActionDeliveryGuard,
+} from './taskActionAuthorization.js';
 import { revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import type { SessionQueueBlock } from '@cindy/maker-shared/queue';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
@@ -70,9 +81,9 @@ export type SessionStopResult =
     }
   | Failure<'NOT_FOUND' | 'UNSUPPORTED_CAPABILITY'>;
 
-export type SessionRuntimePendingProjection =
-  | PendingSessionRuntimeMutation
-  | { generation: number; source: 'user'; profile: SessionRuntimeProfile };
+export type SessionRuntimePendingProjection<Kind extends EngineKind = EngineKind> =
+  | (Omit<PendingSessionRuntimeMutation, 'profile'> & { profile: ToolRuntimeProfile<Kind> })
+  | { generation: number; source: 'agent' | 'user'; profile: ToolRuntimeProfile<Kind> };
 
 export interface SessionRuntimeRouteSource {
   kind: 'local' | 'device' | 'share';
@@ -87,6 +98,7 @@ export interface SessionRuntimeDetails extends SessionActivitySnapshot {
   queueBlock?: SessionQueueBlock;
   localAppToolPolicy?: import('../../shared/localAgent.js').LocalAppToolPolicy;
   permissionMode?: PermissionMode;
+  readonly contextTokens?: number;
   runtimeGeneration: number;
   baselineProfile: ToolRuntimeProfile<EngineKind>;
   effectiveProfile: ToolRuntimeProfile<EngineKind>;
@@ -106,7 +118,7 @@ export type SessionRuntimeSetResult<Kind extends EngineKind = AgentKind> =
       effectiveBoundary?: 'next_send';
       generation: number;
       effectiveProfile: ToolRuntimeProfile<Kind>;
-      pendingMutation: SessionRuntimePendingProjection | null;
+      pendingMutation: SessionRuntimePendingProjection<Kind> | null;
       permissionMode?: PermissionMode;
       modelGroup?: string;
       detached?: boolean;
@@ -168,7 +180,8 @@ export interface SessionControlServiceDeps {
     action: 'pause' | 'resume' | 'retry' | 'compact';
     instructions?: string;
     beforeMutation: () => Promise<void>;
-    beforeDelivery?: () => Promise<void>;
+    beforeDelivery?: TaskActionDeliveryGuard;
+    assertCompactAuthority?(): void;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
   sessionExists(sessionId: string): Promise<boolean>;
   isPluginEngineTask(sessionId: string): Promise<boolean>;
@@ -184,7 +197,7 @@ export interface SessionControlServiceDeps {
     preserveModelGroupBinding?: boolean;
     builtinSourceOnly?: true;
     patch: {
-      harness?: AgentKind;
+      harness?: EngineKind;
       agentDeviceId?: string | null;
       model?: string;
       modelGroup?: string;
@@ -302,15 +315,29 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       action: 'pause' | 'resume' | 'retry' | 'compact';
       instructions?: string;
       beforeMutation?: () => Promise<void>;
+      preserveLocalTaskActionBaseline?: boolean;
       remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<{ ok: true; result: unknown } | Failure<string>> {
       const plugin = params.remotePluginCaller ?? deps.getPluginCaller?.();
       await assertTaskActionCurrent();
       const actionGuard = captureTaskActionGuard();
+      const syncGuard = params.action === 'compact' ? captureTaskActionSyncGuard() : undefined;
       const deliveryGuard = captureTaskActionDeliveryGuard();
       const beforeMutation = async () => { await params.beforeMutation?.(); await actionGuard?.(); plugin?.assertCurrent(); };
-      const beforeDelivery = deliveryGuard
-        ? async () => { await params.beforeMutation?.(); await deliveryGuard(); plugin?.assertCurrent(); }
+      const beforeDelivery: TaskActionDeliveryGuard | undefined = deliveryGuard
+        ? (!params.beforeMutation && !plugin
+            ? deliveryGuard
+            : (() => {
+                const wrapped: TaskActionDeliveryGuard = async () => {
+                  await params.beforeMutation?.();
+                  await deliveryGuard();
+                  plugin?.assertCurrent();
+                };
+                if (params.preserveLocalTaskActionBaseline && !plugin) {
+                  preserveLocalTaskActionDeliveryGuard(wrapped, deliveryGuard);
+                }
+                return wrapped;
+              })())
         : beforeMutation;
       const missing = await ensureTarget(params.targetSessionId);
       await beforeMutation();
@@ -325,6 +352,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
           ...(params.instructions !== undefined ? { instructions: params.instructions } : {}),
           beforeMutation,
           beforeDelivery,
+          ...(params.action === 'compact' ? { assertCompactAuthority: () => { syncGuard?.(); plugin?.assertCurrent(); } } : {}),
         });
       } catch (error) {
         const code = error instanceof Error && error.name === 'NotSupportedError' && params.action === 'compact'
@@ -651,7 +679,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       preserveModelGroupBinding?: boolean;
       builtinSourceOnly?: true;
       patch: {
-        harness?: AgentKind;
+        harness?: EngineKind;
         agentDeviceId?: string | null;
         model?: string;
         modelGroup?: string | null;
@@ -688,11 +716,12 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         return { ok: true, status: 'applied', generation: after.runtimeGeneration,
           effectiveProfile: after.effectiveProfile, pendingMutation: after.pendingMutation, detached };
       }
-      const switchesOffPluginEngine = !params.builtinSourceOnly && params.patch.permissionMode === undefined
-        && (params.patch.harness !== undefined || (typeof params.patch.modelGroup === 'string' && params.patch.modelGroup.trim().length > 0));
-      if (!switchesOffPluginEngine && await deps.isPluginEngineTask(params.targetSessionId)) {
-        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
-          message: 'This task runs on a plugin engine; set_session_runtime cannot change it. Change its model in the task\'s model picker.' };
+      if (params.builtinSourceOnly && (params.patch.harness === 'acp' || await deps.isPluginEngineTask(params.targetSessionId))) {
+        return {
+          ok: false,
+          errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'Plugin engines are unavailable for this built-in runtime control.',
+        };
       }
       const runtimeParams = { ...params, patch: params.patch as Omit<typeof params.patch, 'modelGroup'> & { modelGroup?: string } };
       if (runtimeParams.patch.permissionMode !== undefined) {
@@ -810,6 +839,7 @@ export function sessionQueueOriginForDispatcher(params: {
   message: string;
   explicitOrigin?: AgentInputQueuedMessage['origin'];
   pluginReply?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['pluginReply'];
+  dispatchReceipt?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['dispatchReceipt'];
 }): AgentInputQueuedMessage['origin'] | undefined {
   if (params.explicitOrigin) return params.explicitOrigin;
   if (!params.dispatcherSessionId) return undefined;
@@ -825,5 +855,8 @@ export function sessionQueueOriginForDispatcher(params: {
       ? { senderBotId: params.dispatcherBot.id, senderBotName: params.dispatcherBot.name }
       : {}),
     ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
+    ...(params.dispatchReceipt
+      ? { dispatchReceipt: params.dispatchReceipt.status ? { status: params.dispatchReceipt.status } : {} }
+      : {}),
   };
 }

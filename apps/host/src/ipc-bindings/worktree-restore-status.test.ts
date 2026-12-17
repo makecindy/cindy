@@ -165,7 +165,8 @@ async function fixture(context: TestContext, writable = false) {
   const record = await newRecycleRecord(meta('missing', missing));
   const saved = { ...record, phase: 'removed',
     snapshot: { head: git('rev-parse', 'HEAD'), ref: snapshotRefForSession('missing'), untracked: true } };
-  return { changeHoldDuringRestore: () => { changeAtRead = true; }, root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, registry, writeRegistry, saved, client,
+  const remove = (id: string) => db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+  return { changeHoldDuringRestore: () => { changeAtRead = true; }, root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, remove, registry, writeRegistry, saved, client,
     routeResult: () => received, outcomes,
     changes: () => db.prepare('SELECT total_changes()').pluck().get(),
     switchOwner: (id: string) => { owner = { dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1, canEnterApp: true }; },
@@ -503,6 +504,17 @@ test('local client restores an archived task and its untracked bytes through the
   assert.deepEqual(await f.restore(id), { ok: false, reason: 'git-error' });
   checkRefs();
   f.git('worktree', 'remove', occupied);
+  f.add('borrower', checkout);
+  await assert.rejects(f.restore(id), { code: 'WORKTREE_IN_USE' });
+  assert.deepEqual(fs.readdirSync(checkout), []);
+  checkRefs();
+  f.remove('borrower');
+  const stray = path.join(checkout, 'stray.txt');
+  fs.writeFileSync(stray, 'not from the snapshot');
+  await assert.rejects(f.restore(id), { code: 'WORKTREE_STATE_CHANGED' });
+  assert.equal(fs.readFileSync(stray, 'utf8'), 'not from the snapshot');
+  checkRefs();
+  fs.unlinkSync(stray);
   assert.deepEqual(await f.restore(id), { ok: true, snapshotApplied: true });
   assert.deepEqual(fs.readFileSync(path.join(checkout, 'draft16139.txt')), bytes);
   assert.equal(f.git('-C', checkout, 'branch', '--show-current'), branch);
@@ -523,6 +535,7 @@ test('Host preflight holds borrower tasks while a managed directory is being rem
     readBoundWorkingDir: async id => [id === 'live' ? f.live : borrowerDir],
     listActiveSessions: () => [],
     restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   for (const [phase, ownerReady, borrowerReady] of [
@@ -566,6 +579,7 @@ test('Host preflight allows sends after branch-only restore with a discarded rec
     readBoundWorkingDir: async () => [worktreeDir],
     listActiveSessions: () => [],
     restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   assert.deepEqual(await f.invoke(id), { state: 'restorable', worktreePath: worktreeDir, hasSnapshot: false });
@@ -592,6 +606,7 @@ test('Host preflight holds a session with a historical removed record after anot
     readBoundWorkingDir: async id => [id === 'borrower' ? borrowerDir : f.live],
     listActiveSessions: () => [],
     restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   assert.equal(await checkWorkDirExists('live', f.live, 'codex'), true);

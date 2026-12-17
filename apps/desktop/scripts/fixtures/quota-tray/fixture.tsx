@@ -70,6 +70,7 @@ mountPage({
       const modelTokens = days.map(() => modelSlices.map(() => 0));
       const engineTokens = days.map((_, index) => {
         const totals = engineSlices.map(() => 0);
+        if (index === days.length - 2) return totals;
         for (const [model, engine, weight] of activity) {
           const amount = weight * (1 + index % 3) * 1_000_000;
           modelTokens[index][model] += amount;

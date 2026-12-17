@@ -16,6 +16,11 @@ declare module './family-ports.js' {
 const dismiss = 'local-db:sessions:dismiss-pending-alerts';
 const touch = 'local-db:sessions:touchUserSend';
 
+export const sessionActionMessagePublisher = (ownerStamp: HostIpcHandlerContext['owner'], current: () => boolean, send: (event: HostAssemblyEvent) => void) =>
+  (message: { id: string; sessionId: string }) => {
+    if (current()) send({ type: 'message_created', sessionId: message.sessionId, messageId: message.id, message, ownerStamp, sessionAction: true });
+  };
+
 export const sessionActionsFamily = {
   family: 'session-actions',
   ports: { waitForSessionError: 'lazy' },
@@ -40,14 +45,14 @@ export const sessionActionsFamily = {
       const publish = (event: HostAssemblyEvent) => {
         if (current()) ctx.publish({ ...event, ...(event.type !== 'plugin_push' && { sessionAction: true }), ownerStamp: request.owner });
       };
-      return { snapshot, assertCommit, publish };
+      return { snapshot, assertCommit, publish, publishMessage: sessionActionMessagePublisher(request.owner, current, ctx.publish) };
     }
     return {
       async [dismiss]([ids], request) {
         const scope = capture(request);
         return dismissSessionAlerts(ids, { client: scope.snapshot.client, assertCommit: scope.assertCommit,
           waitForError: ctx.waitForSessionError,
-          publishMessage: message => scope.publish({ type: 'message_created', sessionId: message.sessionId, messageId: message.id, message }),
+          publishMessage: scope.publishMessage,
           publishTiming: (sessionId, patch) => scope.publish({ type: 'session_changed', sessionId, patch }),
         });
       },

@@ -748,6 +748,28 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'subscriptionAccounts.refreshUsage', hidden: true })).toBeNull());
   });
 
+  it('shows timeout and retry on the affected row, keeping its last quota while the retry runs', async () => {
+    const view = pluginView([]);
+    view.pluginEngine!.canRefreshUsage = true;
+    view.accounts[0]!.usageRefreshTimedOut = true;
+    view.accounts.push({ ...view.accounts[0]!, id: 'second', usageRefreshTimedOut: undefined });
+    let finish!: (view: SubscriptionPoolView) => void;
+    const retry = new Promise<SubscriptionPoolView>(resolve => { finish = resolve; });
+    const command = vi.fn(async (request: { refreshUsageAccountId?: string }) => request.refreshUsageAccountId ? retry : view);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const [row, other] = await screen.findAllByTestId('subscription-account');
+    expect(within(row!).getByText('subscriptionAccounts.usageTimedOut')).toBeTruthy();
+    expect(within(row!).getByText('providerShare.insights.updated')).toBeTruthy();
+    expect(within(other!).queryByText('subscriptionAccounts.usageTimedOut')).toBeNull();
+    fireEvent.click(within(row!).getByRole('button', { name: 'commonUi.retry', hidden: true }));
+    expect(within(row!).getByText('subscriptionAccounts.readingUsage')).toBeTruthy();
+    expect(within(row!).getByTestId('subscription-account-usage')).toBeTruthy();
+    await act(async () => finish({ ...view, accounts: view.accounts.map(account => ({ ...account, usageRefreshTimedOut: undefined })) }));
+    expect(within(row!).queryByText('subscriptionAccounts.readingUsage')).toBeNull();
+    expect(within(row!).queryByText('subscriptionAccounts.usageTimedOut')).toBeNull();
+  });
+
   it('requests a status probe for the plugin account whose Retry button was clicked', async () => {
     const view = pluginView([]);
     view.accounts[0].status = 'unavailable';

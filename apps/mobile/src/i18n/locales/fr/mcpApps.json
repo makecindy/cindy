@@ -19,6 +19,7 @@
   "serverId": "ID du serveur MCP : {{id}}",
   "exitFullscreen": "Quitter le plein écran",
   "mobileUpdateRequired": "Mettez à jour Cindy sur ce téléphone pour ouvrir cette carte.",
+  "webViewUpdateRequired": "Mettez à jour Android System WebView dans votre boutique d’applications pour ouvrir cette page.",
   "openOnPluginComputer": "Ouvrez cette page sur l’ordinateur qui exécute ce plugin.",
   "filesOnExecutionComputer": "Afficher le contenu du fichier sur l'ordinateur d'exécution",
   "source": {

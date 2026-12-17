@@ -1,3 +1,4 @@
+import { sessionActionMessagePublisher } from '../assembly/session-actions.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,6 +19,9 @@ import {
   createStartupResumeCore, hostStartupResumePorts, listHostInterruptedCandidates, STARTUP_RESUME_SUMMARY_WAIT_MS,
   type StartupResumeDispatcher, type StartupResumeOutcome, type StartupResumeReceipt,
 } from './startupResumeCore.js';
+import { markSessionTurnStartedDurable } from '../../../desktop/src/main/localDb/sessionActiveTurn.js';
+import { imClaimPersistence } from '../message-store.js';
+import { createImUserMessagePersistence } from '../../../desktop/src/main/im/messagePersistenceCore.js';
 import { goalOwnsAutomaticRecovery } from './goal-runtime.js';
 
 const quiet = { info() {} };
@@ -258,12 +262,117 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
   return { state, timers, patches, logs, calls, control, create };
 }
 
+test('a rejected IM claim survives writer loss before or after its message insert', async t => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  const published: Record<string, unknown>[] = [];
+  let current = true;
+  const publication = sessionActionMessagePublisher({ dataOwnerId: 'owner-a', ownerGeneration: 3 }, () => current, event => published.push(event));
+  for (const id of ['saved', 'saving']) {
+    seed(client, id, 2_000);
+    const clientId = id === 'saved' ? 'saved-user' : 'not-yet-inserted';
+    const store = imClaimPersistence(client.drizzle, publication);
+    store.claim(id, clientId);
+    let startedAt: number | undefined;
+    await markSessionTurnStartedDurable(id, () => {}, value => { startedAt = value; }, true);
+    assert.equal((await client.queryOne<{at: number | null}>('SELECT active_turn_started_at AS at FROM sessions WHERE id=?', [id]))?.at, null);
+    const { default: Database } = await import('better-sqlite3');
+    const file = await client.queryOne<{file: string}>("SELECT file FROM pragma_database_list WHERE name='main'");
+    const lock = new Database(file!.file);
+    if (id === 'saving') lock.exec('BEGIN IMMEDIATE');
+    try {
+      const start = performance.now();
+      store.reject(id, clientId, startedAt, { code: 'missing_auth', message: 'Authentication required' }, true);
+      assert.ok(performance.now() - start < 200);
+    }
+    finally { lock.close(); }
+  }
+  await client.dispose();
+  const reopened = await open('owner-a');
+  const claims = imClaimPersistence(reopened.drizzle, publication);
+  claims.recover();
+  claims.recover();
+  const errors = await reopened.query<{ session_id: string; content: string }>("SELECT session_id, content FROM messages WHERE role='error' ORDER BY session_id");
+  assert.deepEqual(errors.map(row => JSON.parse(row.content).code), ['missing_auth', 'SESSION_CLOSED']);
+  assert.equal(JSON.parse(errors[0].content).message, 'Authentication required');
+  const saved = await reopened.queryOne<{id: string}>("SELECT id FROM messages WHERE session_id='saved' AND role='error'");
+  assert.deepEqual(published.map(({ messageId, ownerStamp, sessionAction }) => [messageId, ownerStamp, sessionAction]),
+    [[saved!.id, { dataOwnerId: 'owner-a', ownerGeneration: 3 }, true]]);
+  current = false;
+  claims.claim('saved', 'old-owner-input');
+  claims.reject('saved', 'old-owner-input', undefined, { code: 'missing_auth', message: 'Authentication required' }, true);
+  assert.equal(published.length, 1);
+  const unexpected = () => assert.fail('late persistence must not publish a rejected input');
+  const persist = createImUserMessagePersistence({ ...claims, createMessage: unexpected,
+    patchMessageAgentMeta: unexpected, broadcastMessageAgentMetaUpdate: unexpected, enqueueDurableWrite: unexpected });
+  for (const [id, clientId] of [['saved', 'saved-user'], ['saving', 'not-yet-inserted']]) {
+    assert.ok(claims.rejected(id, clientId));
+    assert.equal(await persist({ sessionId: id, text: 'late', existingClientId: clientId, claimIsNew: true }), null);
+  }
+  const h = harness(root, new Map());
+  const core = h.create();
+  core.start();
+  await core.settled();
+  assert.deepEqual(await core.candidates(), []);
+  assert.deepEqual(h.calls.resume, []);
+  assert.deepEqual(h.patches, []);
+});
+
+test('a claimed IM retry persists an interruptible turn without waiting on the SQLite writer', async t => {
+  const { root, open } = await fixture(t);
+  const writer = await open('owner-a');
+  const id = 'claimed-im-retry';
+  seed(writer, id, 2_000);
+  const claims = imClaimPersistence(writer.drizzle);
+  const dispatch = claims.claim(id, id + '-user');
+  let startedAt: number | undefined;
+  const admit = () => {};
+  let now = 3_000;
+  const stamp = t.mock.method(Date, 'now', () => now);
+  const readMarker = async () => (await writer.queryOne<{ at: number | null }>(
+    'SELECT active_turn_started_at AS at FROM sessions WHERE id = ?', [id],
+  ))?.at;
+  await markSessionTurnStartedDurable(id, admit, value => { startedAt = value; }, true, true);
+  assert.equal(await readMarker(), null);
+  dispatch(startedAt);
+  assert.equal(await readMarker(), startedAt);
+
+  const { default: Database } = await import('better-sqlite3');
+  const file = await writer.queryOne<{ file: string }>("SELECT file FROM pragma_database_list WHERE name = 'main'");
+  const timeout = await writer.queryOne<{ timeout: number }>('PRAGMA busy_timeout');
+  const blocker = new Database(file!.file, { timeout: 0 });
+  blocker.exec('BEGIN IMMEDIATE');
+  try {
+    const started = performance.now();
+    await assert.rejects(markSessionTurnStartedDurable(id, admit, undefined, false, true), { code: 'SQLITE_BUSY' });
+    assert.ok(performance.now() - started < 200);
+    assert.deepEqual(await writer.queryOne('PRAGMA busy_timeout'), timeout);
+    assert.equal(await readMarker(), startedAt);
+  } finally {
+    blocker.close();
+  }
+  now = 4_000;
+  await markSessionTurnStartedDurable(id, admit, undefined, false, true);
+  assert.equal(await readMarker(), 4_000);
+  stamp.mock.restore();
+  await writer.dispose();
+  const reopened = await open('owner-a');
+  imClaimPersistence(reopened.drizzle).recover();
+  const h = harness(root, new Map());
+  const core = h.create();
+  core.start();
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  h.timers.flushStagger();
+  await core.settled();
+  assert.deepEqual(h.calls.resume, [id + ':' + core.receiptId(id)]);
+});
+
 test('production assembly leaves candidates and the summary as on main and dispatches nothing', async (t) => {
   const { root, open } = await fixture(t);
   const client = await open('owner-a');
   seed(client, 'tool-task', 1_000, 'Bash');
   seed(client, 'plain-task', 2_000);
-  const published: unknown[] = [];
+  const published: Record<string, unknown>[] = [];
   const core = createStartupResumeCore(hostStartupResumePorts({
     dispatcher: null, profileDir: root, isHeld: () => false, holdGeneration: () => 0, isDeclared: () => true, companionShadow: () => null,
     canStart: () => true, waitForCompanionShadow: async () => null,

@@ -1,5 +1,5 @@
 import type { CreateSessionOptions } from '@cindy/maker-core';
-import { isManagedCloudInstance, windowUserPrompt } from './personalization.js';
+import { assertSettingsOwner, currentSettingsOwner, isManagedCloudInstance, windowUserPrompt } from './personalization.js';
 
 export async function captureHostPersonalization(opts: Pick<CreateSessionOptions,
   'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning'>): Promise<void> {
@@ -10,4 +10,20 @@ export async function captureHostPersonalization(opts: Pick<CreateSessionOptions
     makerMemoryEnabled: opts.makerMemoryEnabled,
     displayReasoning: opts.displayReasoning,
   };
+}
+
+export async function inheritDesktopOrdinaryUserPrompt(opts: Pick<CreateSessionOptions,
+  'agentKind' | 'userPrompt' | 'agentDeviceId' | 'remoteHostId' | 'deviceHosted' | 'reviewMode' | 'botRuntimeProfile'>,
+  assertCurrent?: () => void): Promise<void> {
+  if (isManagedCloudInstance() || opts.userPrompt !== undefined || opts.agentDeviceId || opts.remoteHostId
+    || opts.deviceHosted || opts.reviewMode || opts.botRuntimeProfile
+    || !['claude-code', 'codex', 'pi'].includes(opts.agentKind)) return;
+  assertCurrent?.();
+  const owner = currentSettingsOwner();
+  if (!owner) return;
+  let prompt: string | undefined;
+  try { prompt = await windowUserPrompt(1); } catch { }
+  assertSettingsOwner(owner);
+  assertCurrent?.();
+  if (prompt !== undefined) opts.userPrompt = prompt;
 }

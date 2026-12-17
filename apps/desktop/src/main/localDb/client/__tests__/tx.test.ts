@@ -1,13 +1,14 @@
 import { createViewStateStorage, reconcileDeletedTaskViewState } from '../../../mcp-apps/viewStateStore.js';
 import { viewStateSnapshot } from '../../../mcp-apps/viewState.js';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { writeGoalEdit } from '../../../goal-host/writeGoalEdit.js';
 import type { GoalState } from '../../../goal-host/types.js';
 import os from 'node:os';
 import path from 'node:path';
 
 import Database from 'better-sqlite3';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { parseToolResultCompactionMarker } from '@cindy/maker-shared/tool-result-compaction';
 
 import { SESSION_SOURCES } from '../../../../shared/sessionSource.js';
@@ -16,6 +17,9 @@ import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../f
 import type { DbClient } from '../DbClient.js';
 import { createDbClient } from '../DbClient.js';
 import type { SkillUsageApplyMutationArgs } from '../tx/types.js';
+import * as currentDb from '../current.js';
+import { readAgentHandoffHistoryPage } from '../../agentHandoffHistory.js';
+import { buildHandoffText } from '../../../maker-ipc/agentHandoff.js';
 
 const INIT_SQL = `
 CREATE TABLE mcp_app_view_states (
@@ -104,6 +108,7 @@ CREATE TABLE sessions (
   user_send_at INTEGER,
   agent_kind TEXT NOT NULL DEFAULT 'cc',
   orca_role TEXT,
+  orca_remote_lead TEXT,
   source TEXT NOT NULL DEFAULT 'desktop',
   im_channel TEXT,
   side_chat_promoted INTEGER NOT NULL DEFAULT 0,
@@ -473,7 +478,6 @@ describe('db worker tx handlers', () => {
       await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
       await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
       await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
-      await client.exec('ALTER TABLE sessions ADD COLUMN orca_remote_lead TEXT');
       await client.exec('ALTER TABLE sessions ADD COLUMN created_by_session TEXT');
       await client.exec('CREATE TABLE schedules (target_session_id TEXT, status TEXT)');
       await client.exec('CREATE TABLE session_goals (session_id TEXT, status TEXT)');
@@ -783,6 +787,12 @@ describe('db worker tx handlers', () => {
         { id: 'mcp', text: JSON.stringify({ isError: true, content: [{ type: 'text',
           text: JSON.stringify({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', message: 'PRIVATE' }) }] }),
           expected: { ok: false, isError: true, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED' } },
+        { id: 'browser-batch', text: JSON.stringify({ isError: true, content: [
+          { type: 'text', text: JSON.stringify({ action: 'batch', ok: false, failedStep: 1, completed: 1, total: 2,
+            steps: [{ ok: true }, { ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', data: { error: 'STALE_REF', message: 'PRIVATE' } }] }) },
+          { type: 'image', data: 'PRIVATE'.repeat(2000), mimeType: 'image/png' },
+        ] }), expected: { ok: false, isError: true, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', browserError: 'STALE_REF',
+          failedStep: 1, completed: 1, total: 2 } },
         { id: 'refused', text: '<tool_use_error>' + JSON.stringify({ ok: false, errorCode: 'STALE_SNAPSHOT',
           data: { message: 'PRIVATE' } }) + '</tool_use_error>', expected: { ok: false, isError: true, errorCode: 'STALE_SNAPSHOT' } },
         { id: 'success', text: JSON.stringify({ ok: true }), expected: { ok: true } },
@@ -2028,6 +2038,27 @@ describe('db worker tx handlers', () => {
   );
 
   it.each([false, true])(
+    'keeps a Worker worktree attached until the remote archive detaches its task (inline=%s)',
+    async useInlineWorker => {
+      await withClient(async client => {
+        await seedSession(client, 'worker', { orcaRole: 'worker' });
+        const remoteLead = { leadDeviceId: 'device-a', leadSessionId: 'lead', teamId: 'team', workerId: 'worker', ownedWorktree: 1 };
+        await client.exec("UPDATE sessions SET orca_remote_lead = ? WHERE id = 'worker'", [JSON.stringify(remoteLead)]);
+
+        await expect(client.tx('sessions.setStatus', { sessionIds: ['worker'], status: 'archived' }))
+          .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('archive_worker') });
+        await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'worker', status: 'deleted' }))
+          .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('archive_worker') });
+        expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'worker'")).toEqual({ status: 'active' });
+
+        await client.exec("UPDATE sessions SET orca_remote_lead = NULL, orca_role = NULL WHERE id = 'worker'");
+        await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'worker', status: 'archived' }))
+          .resolves.toMatchObject({ status: 'archived' });
+      }, { useInlineWorker });
+    },
+  );
+
+  it.each([false, true])(
     'sessions.setTerminalStatus commits the local-close fence atomically (inline=%s)',
     async (useInlineWorker) => {
       await withClient(
@@ -2823,6 +2854,43 @@ describe('db worker tx handlers', () => {
     });
   });
 
+  it.each([false, true])('fork.session keeps child-local refusal anchors in truncated replay (detach=%s)', async detachAgentSwitchSessions => {
+    await withClient(async client => {
+      await seedSession(client, 'src');
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
+        ('plan', 'plan', 'src', 'plan_review', ?, 1),
+        ('user', 'user', 'src', 'user', 'Original fork request.', 2),
+        ('partial', 'partial', 'src', 'assistant', 'Rejected fork fragment.', 2004),
+        ('switch', 'switch', 'src', 'agent_switch', ?, 2005)`,
+      [JSON.stringify({ status: 'approved', plan: 'Keep the normal fork plan.' }),
+        JSON.stringify({ refusedTurnClientId: 'user', consumed: true, fromSdkSessionId: 'parent-sdk' })]);
+      await client.exec(`WITH RECURSIVE tools(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM tools WHERE n < 2000)
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        SELECT 'tool-' || n, 'tool-' || n, 'src', 'tool_result', '"Rejected fork tool fragment"', n + 3 FROM tools`);
+      const source = await client.query<{ client_id: string }>('SELECT client_id FROM messages WHERE session_id = ? ORDER BY created_at, rowid', ['src']);
+      const newMessageIds = source.map(row => ({ id: 'child-' + row.client_id, clientId: 'child-' + row.client_id }));
+      await client.tx('fork.session', {
+        sourceSessionId: 'src', targetCreatedAt: 3000,
+        newSession: sessionRow('forked', { parentSessionId: 'src' }),
+        uuidMap: [], newMessageIds, detachAgentSwitchSessions,
+      });
+      const current = vi.spyOn(currentDb, 'getDbClient').mockReturnValue(client);
+      try {
+        const page = await readAgentHandoffHistoryPage('forked', { limit: 2000, role: 'replay' });
+        const text = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
+        expect(page.complete).toBe(false);
+        expect(text).toContain('Keep the normal fork plan.');
+        expect(text).toContain('Original fork request.');
+        expect(text).not.toMatch(/Rejected fork (tool )?fragment/);
+        expect(page.messages.find(row => row.clientId === 'child-switch')?.content)
+          .toMatchObject({ refusedTurnClientId: 'child-user', consumed: true,
+            fromSdkSessionId: detachAgentSwitchSessions ? null : 'parent-sdk' });
+        expect(await client.queryOne('SELECT content FROM messages WHERE id = ?', ['switch']))
+          .toEqual({ content: JSON.stringify({ refusedTurnClientId: 'user', consumed: true, fromSdkSessionId: 'parent-sdk' }) });
+      } finally { current.mockRestore(); }
+    });
+  });
+
   it('fork.session normalizes legacy Claude transcript parent metadata before remapping', async () => {
     await withClient(async (client) => {
       await seedSession(client, 'src');
@@ -3095,8 +3163,8 @@ describe('db worker tx handlers', () => {
         ['after', 'user', 300],
       ] as const) {
         await client.exec(
-          'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-          [id, id, 's1', role, JSON.stringify(id), createdAt],
+          'INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [id, id, 's1', role, JSON.stringify(id), createdAt, id === 'auto-resume' ? '{"autoResume":true}' : null],
         );
       }
       for (const id of ['target', 'thinking', 'after']) {
@@ -3213,6 +3281,9 @@ describe('db worker tx handlers', () => {
       expect(await client.query('SELECT run_id FROM subagent_transcript_entries')).toEqual([{ run_id: 'next-claude' }]);
       expect(await client.query('SELECT message_id FROM mcp_app_view_states')).toEqual([{ message_id: 'after' }]);
 
+      const outputEvidence = (messageId: string, tool: string | null = null) => JSON.stringify({
+        deleteEvidence: 1, messageId, head: false, round: 'before', tool,
+      });
       await expect(
         client.query<{
           id: string;
@@ -3230,28 +3301,28 @@ describe('db worker tx handlers', () => {
           id: 'target',
           role: 'message_tombstone',
           content: 'null',
-          agent_meta: null,
+          agent_meta: outputEvidence('target'),
           rewind_at: 500,
         },
         {
           id: 'thinking',
           role: 'message_tombstone',
           content: 'null',
-          agent_meta: null,
+          agent_meta: outputEvidence('thinking'),
           rewind_at: 500,
         },
         {
           id: 'auto-resume',
           role: 'message_tombstone',
           content: 'null',
-          agent_meta: null,
+          agent_meta: outputEvidence('auto-resume'),
           rewind_at: 500,
         },
         {
           id: 'tool',
           role: 'message_tombstone',
           content: 'null',
-          agent_meta: null,
+          agent_meta: outputEvidence('tool', createHash('sha256').update('spawn-tool').digest('hex')),
           rewind_at: 500,
         },
         { id: 'after', role: 'user', content: '"after"', agent_meta: null, rewind_at: null },
@@ -3321,7 +3392,7 @@ describe('db worker tx handlers', () => {
   );
 
   for (const inline of [false, true]) {
-    for (const scenario of ['consecutive', 'legacy', 'forward', 'reverse']) {
+    for (const scenario of ['consecutive', 'embedded', 'legacy', 'forward', 'reverse']) {
       it(`Host deletion round evidence: ${scenario}, inline=${inline}`, async () => {
         await withClient(async (initial, reopen) => {
           let client = initial;
@@ -3365,7 +3436,20 @@ describe('db worker tx handlers', () => {
               expect((await snapshot('A2')).slice(2)).toEqual(next.slice(2));
             }
           } else {
-            await erase('U2');
+            if (scenario === 'embedded') {
+              await client.tx('message.delete', {
+                sessionId: 's1', clientIds: ['U2'], updatedAt: 400,
+                contextMarker: { id: 'embedded-context', clientId: 'embedded-context', content: '{}', createdAt: 400 },
+              });
+              client = await reopen();
+              expect(await snapshot('A2')).toEqual(next);
+              expect(await client.query('SELECT role, content, agent_meta FROM messages WHERE id = ?', ['U2']))
+                .toEqual([{ role: 'message_tombstone', content: 'null', agent_meta: JSON.stringify({
+                  deleteEvidence: 1, messageId: 'U2', head: true, round: 'U2', tool: null,
+                }) }]);
+            } else {
+              await erase('U2');
+            }
             if (scenario === 'legacy') {
               await client.exec("UPDATE messages SET agent_meta = NULL WHERE id = 'U2'");
               await expect(client.tx('message.deleteTarget', { sessionId: 's1', clientId: 'A2' }))

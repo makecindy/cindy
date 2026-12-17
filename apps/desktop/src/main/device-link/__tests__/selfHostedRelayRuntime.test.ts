@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RelayConfig } from '../selfHostedRelayConfig';
 import type { SelfHostedRelayCommand, SelfHostedRelayCommandResult } from '../../../shared/selfHostedRelay';
 import { RELAY_VERSION } from '../../../../../../packages/device-link-relay/src/version';
@@ -186,7 +187,7 @@ vi.mock('../agentNetRuntime.js', () => ({
 import {
   buildRelayJoinLink, computeRelayPairProof, createRelayPairSecret, parseRelayAccountOffers, parseRelayJoinLink, relayAccountTag, relayPublicKeyOf,
 } from '@cindy/device-link';
-import { createTenantJoinRequest, generateIdentity } from '@cindy/agent-net-relay';
+import { createJoinRequest, createTenantJoinRequest, generateIdentity } from '@cindy/agent-net-relay';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { nodeRelayAuthCrypto } from '@cindy/device-link/node-relay-crypto';
 import { agentNetSwitchRemoteHandler, getState, notifyRelayAccountPreferenceChanged, registerSelfHostedRelayIpc } from '../selfHostedRelayRuntime';
@@ -214,6 +215,8 @@ async function switchOwner(owner: string) {
   h.authChanged();
   await vi.runAllTimersAsync();
 }
+
+let disposeRelay: () => Promise<void>;
 
 beforeEach(async () => {
   resetClientEndpointsForTest(TEST_CLIENT_ENDPOINTS);
@@ -251,7 +254,7 @@ beforeEach(async () => {
   h.generation += 1;
   h.boundaryPending = false;
   h.config = new Map([['account-a', emptyConfig()], ['account-b', emptyConfig()]]);
-  registerSelfHostedRelayIpc();
+  disposeRelay = registerSelfHostedRelayIpc();
   await vi.runAllTimersAsync();
 });
 
@@ -365,8 +368,7 @@ it('rejects an old account local switch queued behind a remote write without ena
   h.authChanged();
   metadata.resolve();
   await remote;
-  const result = await local;
-  expect.soft(result.error).toBe('NOT_SIGNED_IN');
+  await expect(local).rejects.toThrow('OWNER_CHANGED');
   expect.soft(h.switchSettings.agentNetPendingSwitch).toEqual(pending);
   expect.soft(h.agentNetEnabled).toBe(false);
   expect.soft(h.restart).not.toHaveBeenCalled();
@@ -384,7 +386,7 @@ it('keeps recovery when the account expires while a local cancellation waits to 
   await entered.promise;
   h.invalidated(); h.owner = 'account-b'; h.generation += 1; h.authChanged();
   release.resolve();
-  expect((await local).error).toBe('NOT_SIGNED_IN');
+  await expect(local).rejects.toThrow('OWNER_CHANGED');
   expect(h.switchSettings.agentNetPendingSwitch).toEqual(pending);
   await vi.advanceTimersByTimeAsync(75_000);
   expect(h.agentNetEnabled).toBe(false);
@@ -412,8 +414,7 @@ it('does not discard recovery before applying a local selection when the account
       h.invalidated(); h.owner = 'account-b'; h.generation += 1; h.authChanged();
     }
   });
-  const result = await command({ type: 'set-agent-net', enabled: false });
-  expect(result.error).toBe('NOT_SIGNED_IN');
+  await expect(command({ type: 'set-agent-net', enabled: false })).rejects.toThrow('OWNER_CHANGED');
   await vi.advanceTimersByTimeAsync(75_000);
   expect(h.agentNetEnabled).toBe(false);
 });
@@ -643,8 +644,7 @@ it('does not clear a new account’s settings when an old member leave finishes'
   await switchOwner('account-b');
   h.write.mockClear();
   leaving.resolve(new Response(null, { status: 204 }));
-  const result = await pending;
-  expect(result.error).toBe('NOT_SIGNED_IN');
+  await expect(pending).rejects.toThrow('OWNER_CHANGED');
   expect(h.write).not.toHaveBeenCalled();
   expect(h.deleteSecrets).not.toHaveBeenCalled();
   expect(h.restart).not.toHaveBeenCalled();
@@ -661,7 +661,7 @@ it('closes a local relay that finishes starting after its owner leaves', async (
   await switchOwner('account-b');
   h.write.mockClear();
   starting.resolve({ port: 47820, close });
-  expect((await pending).error).toBe('NOT_SIGNED_IN');
+  await expect(pending).rejects.toThrow('OWNER_CHANGED');
   expect(close).toHaveBeenCalledWith({ retire: false });
   expect(getState().host.running).toBe(false);
   expect(h.write).not.toHaveBeenCalled();
@@ -684,6 +684,23 @@ it('applies the configured public media address and restarts when it changes', a
     expect(h.startServer).toHaveBeenCalledTimes(2);
     expect(close).toHaveBeenCalledTimes(1);
   } finally { await command({ type: 'disable-host' }); }
+});
+
+it('waits for the relay to close once on quit without retiring it', async () => {
+  const closing = deferred<void>();
+  const close = vi.fn(() => closing.promise);
+  h.startServer.mockResolvedValueOnce({ port: 47820, close });
+  h.config.get('account-a')!.host.relayId = 'existing-relay';
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ name: 'Home relay' }))));
+  await command({ type: 'enable-host', port: 47820, listenAll: false, externalUrl: null });
+  const done = vi.fn();
+  const shutdown = disposeRelay().then(done);
+  await disposeRelay();
+  expect(close).toHaveBeenCalledExactlyOnceWith({ retire: false });
+  expect(done).not.toHaveBeenCalled();
+  closing.resolve();
+  await shutdown;
+  expect(done).toHaveBeenCalledOnce();
 });
 
 it('starts the enabled local relay once the sign-in session boundary ends', async () => {
@@ -827,7 +844,13 @@ it('shares the relay with another account only for a request proven to come from
     return new Response('{}', { status: 404 });
   }));
 
-  const shared = await command({ type: 'create-join-link', fresh: true });
+  const event = { senderFrame: {} };
+  const scheduleInterval = globalThis.setInterval;
+  const timerSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation((callback, delay, ...args) =>
+    scheduleInterval(AsyncLocalStorage.bind(callback), delay, ...args));
+  const shared = await h.handlers.get('self-hosted-relay:command')!(event, { type: 'create-join-link', fresh: true })
+    .finally(() => timerSpy.mockRestore());
+  event.senderFrame = {};
   expect(shared.state.joinLink?.otherAccounts).toBe(true);
   const link = parseRelayJoinLink(shared.state.joinLink!.link)!;
   expect(link).toMatchObject({ tenantCode: invite, ownerAccountTag: relayAccountTag(nodeRelayAuthCrypto, 'account-a') });
@@ -1031,4 +1054,89 @@ it('exposes agentNetLocalCredentialsUnreadable and backs up unreadable credentia
   expect(approvalResult.state.agentNetIdentityRefusedReason).toBe('reenrollment-approval');
   expect(h.noteReenrollmentApprovalRequired).toHaveBeenCalledTimes(1);
   expect(h.noteIdentityRefused).toHaveBeenCalledWith('DEVICE_REENROLLMENT_REQUIRES_APPROVAL');
+});
+
+it('completes legacy pairing decision when pending poll removes the completed Agent-Net request mid-flight, while rejecting replacement', async () => {
+  const relayId = '55555555-5555-4555-8555-555555555555';
+  const ownerPublicKey = relayPublicKeyOf(nodeRelayAuthCrypto, 'A'.repeat(43))!;
+  h.config.get('account-a')!.active = {
+    relayId, name: 'Home relay', baseUrl: 'https://203.0.113.10', role: 'owner', origin: 'server', deviceId: 'test-device', ownerPublicKey,
+  };
+  h.secrets.set(relayId, { credential: 'fake-credential', seed: 'A'.repeat(43), agentNet: {} });
+  const joinCode = 'V'.repeat(32);
+  let joinRequests: ReturnType<typeof createJoinRequest>[] = [];
+  let pairRequests: Array<Record<string, string>> = [];
+  const legacyCalls: string[] = [];
+  let onV2Decision: ((method: string, path: string) => Promise<void>) | null = null;
+  h.agentNet.mockImplementation(async (method: string, path: string) => {
+    if (path === '/join-codes') return { joinCode, expiresAt: Date.now() + 300_000 };
+    if (path === '/join-requests') return { requests: joinRequests };
+    if (path === '/tenant-requests') return { requests: [] };
+    if (method === 'POST' && path.startsWith('/join-requests/')) {
+      await onV2Decision?.(method, path);
+      return { ok: true };
+    }
+    return {};
+  });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/agent-net/info') return new Response(JSON.stringify({ features: [] }));
+    if (path.endsWith('/relay/admin/join-codes')) return new Response(JSON.stringify({ code: 'J'.repeat(43) }));
+    if (path.endsWith('/relay/admin/pair-requests')) return new Response(JSON.stringify({ requests: pairRequests }));
+    const match = /pair-requests\/([^/]+)\/(approve|reject)$/.exec(path);
+    if (match) {
+      legacyCalls.push(`${match[2]}:${match[1]}`);
+      pairRequests = pairRequests.filter((request) => request.requestId !== match[1]);
+      return new Response('{}');
+    }
+    return new Response('{}', { status: 404 });
+  }));
+
+  const created = await command({ type: 'create-join-link', fresh: true });
+  const link = parseRelayJoinLink(created.state.joinLink!.link)!;
+  const makePair = (requestId: string, deviceId: string, identity = generateIdentity(deviceId)) => {
+    const v2 = createJoinRequest(identity, 'private:' + relayId, joinCode, deviceId, link.pairSecret);
+    const legacy = {
+      requestId, deviceId, deviceName: deviceId, verifyCode: '1111', publicKey: identity.signingKey,
+      proof: computeRelayPairProof(nodeRelayAuthCrypto, link.pairSecret, { relayId, deviceId, publicKey: identity.signingKey }),
+    };
+    return { identity, v2, legacy };
+  };
+
+  const approved = makePair('11111111-1111-4111-8111-111111111111', 'phone-a');
+  const rejected = makePair('22222222-2222-4222-8222-222222222222', 'phone-b');
+  const replaced = makePair('33333333-3333-4333-8333-333333333333', 'phone-c');
+  pairRequests = [approved.legacy, rejected.legacy, replaced.legacy];
+  joinRequests = [approved.v2, rejected.v2, replaced.v2];
+  await vi.advanceTimersByTimeAsync(2_100);
+
+  for (const [entry, approve, expectedCall] of [
+    [approved, true, `approve:${approved.legacy.requestId}`],
+    [rejected, false, `reject:${rejected.legacy.requestId}`],
+  ] as const) {
+    const v2Gate = deferred<void>();
+    onV2Decision = async () => {
+      joinRequests = joinRequests.filter((r) => r.requestId !== entry.v2.requestId);
+      await v2Gate.promise;
+    };
+    const deciding = command({ type: 'decide', requestId: entry.legacy.requestId, approve });
+    await vi.advanceTimersByTimeAsync(2_100);
+    v2Gate.resolve();
+    const res = await deciding;
+    expect(res.error).toBeUndefined();
+    expect(legacyCalls).toContain(expectedCall);
+  }
+
+  const replacementV2 = createJoinRequest(replaced.identity, 'private:' + relayId, joinCode, 'phone-c-new', link.pairSecret);
+  const replaceGate = deferred<void>();
+  onV2Decision = async () => {
+    joinRequests = [replacementV2];
+    await replaceGate.promise;
+  };
+  const decidingReplaced = command({ type: 'decide', requestId: replaced.legacy.requestId, approve: true });
+  await vi.advanceTimersByTimeAsync(2_100);
+  replaceGate.resolve();
+  expect((await decidingReplaced).error).toBe('FAILED');
+  expect(legacyCalls).not.toContain(`approve:${replaced.legacy.requestId}`);
+  await command({ type: 'use-official' });
 });

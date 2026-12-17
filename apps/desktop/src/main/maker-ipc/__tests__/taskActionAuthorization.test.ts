@@ -9,13 +9,25 @@ import { createDbTransportError, DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, DB_TRA
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { SupportedLocale } from '../../../shared/locale.js';
 import {
+  acceptTaskActionRecoveryCopy,
+  admitPluginTaskAction,
   assertTaskActionCurrent,
   admitTaskAction,
   TaskActionAuthorizationError,
   bindTaskActionInput,
+  copyLocalTaskActionDeliveryBaseline,
+  copyTaskActionDeliveryCallbacks,
+  preserveLocalTaskActionDeliveryGuard,
   createTaskActionAuthorizer,
+  localTaskActionAuthDigest,
+  readPersistedLocalTaskActionAuth,
+  settleTaskActionInput,
+  notifyRecordedTaskActionDispatchRejected,
   taskActionInputGuard,
+  taskActionInputEditGuard,
   hasTaskActionAuthorization,
+  readTaskActionDispatchReceipt,
+  isTaskActionAdmittedByReceiptRoute,
   TASK_ACTION_TOOLS,
   ORCA_TASK_ACTION_TOOLS,
   captureTaskActionSyncGuard,
@@ -24,6 +36,7 @@ import {
   isTaskActionRevoked,
   runTaskActionRewindBoundary,
 } from '../taskActionAuthorization.js';
+import { createSessionControlService, type SessionControlServiceDeps } from '../sessionControlService.js';
 
 function fixture(ownerInput = false, delegated = false) {
   let current = true;
@@ -290,7 +303,10 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: hostFacts.boundaryPending,
 }));
 import { orcaTeams } from '../../localDb/schema.js';
-import { createDesktopTaskActionAuthorizer } from '../taskActionHost.js';
+import {
+  createDesktopTaskActionAuthorizer,
+  createRestoredLocalTaskActionDeliveryGuard,
+} from '../taskActionHost.js';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import * as credentialGrants from '../../remote-agent/executor/credentialGrants.js';
@@ -344,6 +360,7 @@ function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUi
       isCurrent(): boolean;
     },
     orcaSenderSessionId: undefined as string | undefined,
+    dispatcherSessionId: undefined as string | undefined,
     key: 'owner-request',
     ownerInput: kind === 'private',
     automatic: kind !== 'private',
@@ -378,6 +395,7 @@ describe('self rewind admission across its own Stop', () => {
     let running = true;
     let locked = false;
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async () => { throw new Error('unexpected send'); },
       steerToAgent: async () => {},
       abortSession: async () => { running = false; },
@@ -1044,6 +1062,152 @@ describe('Existing execution authority', () => {
   });
 });
 
+describe('dispatch receipt route', () => {
+  const dispatched = () => {
+    const h = desktopFixture('automatic');
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.activeInput.dispatcherSessionId = 'dispatcher';
+    return h;
+  };
+  const reply = (args: Record<string, unknown>) => ({
+    sessionId: 'companion', server: 'cindy_helper' as const, tool: 'send_to_session', args,
+  });
+
+  it('admits a reply to the dispatching task without a live permission flow and tags it as a receipt', async () => {
+    const h = dispatched();
+    for (const [target, status] of [['dispatcher', 'done'], ['local::dispatcher', 'blocked']] as const) {
+      const seen = await withToolCallAuthority(h.authorize,
+        reply({ target_session_id: target, message: 'Finished', receipt_status: status, delivery: 'queue', silent: false }),
+        async () => ({
+          receipt: readTaskActionDispatchReceipt('dispatcher', 'companion'),
+          otherTarget: readTaskActionDispatchReceipt('elsewhere', 'companion'),
+          otherSender: readTaskActionDispatchReceipt('dispatcher', 'someone-else'),
+        }));
+      expect(seen).toEqual({ receipt: { status }, otherTarget: undefined, otherSender: undefined });
+    }
+    expect(await withToolCallAuthority(h.authorize, reply({ target_session_id: 'dispatcher', message: 'Plain reply' }),
+      async () => readTaskActionDispatchReceipt('dispatcher', 'companion'))).toEqual({});
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps every other target, tool and extra argument behind the normal gate with a concrete reason', async () => {
+    const h = dispatched();
+    const effect = vi.fn(async () => 'changed');
+    for (const request of [
+      reply({ target_session_id: 'another-task', message: 'Hi' }),
+      reply({ message: 'New work' }),
+      reply({ target_session_id: 'device-2::dispatcher', message: 'Hi' }),
+      reply({ target_session_id: 'dispatcher', message: 'Files', file_paths: ['/tmp/a'] }),
+      reply({ target_session_id: 'dispatcher', message: 'Later', expires_at: '2026-12-01T10:00:00+08:00' }),
+      { ...reply({ session_id: 'dispatcher', message: 'Change course' }), tool: 'steer_session' },
+      { ...reply({ session_id: 'dispatcher' }), tool: 'stop_session_turn' },
+    ]) {
+      const decision = await h.authorize(request);
+      expect(decision).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED' });
+      expect(await withToolCallAuthority(h.authorize, request, effect)).toMatchObject({ isError: true });
+    }
+    const denied = await h.authorize(reply({ target_session_id: 'another-task', message: 'Hi' }));
+    expect(denied).toMatchObject({ ok: false });
+    if (denied.ok) throw new Error('expected denial');
+    expect(denied.message).toContain('The task permission state is not available right now');
+    expect(denied.message).toContain('target_session_id "dispatcher"');
+    expect(effect).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('rejects a receipt status outside a reply to the dispatching task before any effect', async () => {
+    const h = dispatched();
+    const effect = vi.fn(async () => 'changed');
+    for (const request of [
+      reply({ target_session_id: 'another-task', message: 'Done', receipt_status: 'done' }),
+      reply({ target_session_id: 'dispatcher', message: 'Done', receipt_status: 'maybe' }),
+    ]) {
+      expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(await withToolCallAuthority(h.authorize, request, effect)).toMatchObject({ isError: true });
+    }
+    h.activeInput.dispatcherSessionId = undefined;
+    h.activeInput.ownerInput = true;
+    h.activeInput.automatic = false;
+    const owner = await h.authorize(reply({ target_session_id: 'dispatcher', message: 'Done', receipt_status: 'done' }));
+    expect(owner).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    if (owner.ok) throw new Error('expected rejection');
+    expect(owner.message).toContain('this turn was not started by another task');
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it('expires the receipt admission once the dispatched input is no longer active', async () => {
+    const h = dispatched();
+    const decision = await h.authorize(reply({ target_session_id: 'dispatcher', message: 'Finished' }));
+    if (!decision.ok || !decision.run) throw new Error('missing receipt admission');
+    h.activeInput.key = 'next-input';
+    const effect = vi.fn(async () => 'sent');
+    await expect(decision.run(effect)).rejects.toThrow('AUTHORIZATION_EXPIRED');
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['teammate', (h: ReturnType<typeof desktopFixture>) => { h.caller.botId = 'bot'; h.caller.source = 'bot'; }],
+    ['shared', (h: ReturnType<typeof desktopFixture>) => { h.caller.source = 'shared'; }],
+    ['automation', (h: ReturnType<typeof desktopFixture>) => { h.caller.source = 'scheduler'; }],
+  ] as const)('does not open the receipt route for %s tasks', async (_kind, adjust) => {
+    const h = dispatched();
+    adjust(h);
+    const effect = vi.fn(async () => 'sent');
+    expect(await withToolCallAuthority(h.authorize, reply({ target_session_id: 'dispatcher', message: 'Finished' }), effect))
+      .toMatchObject({ isError: true });
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it('keeps an eligible reply on the receipt route when a permission snapshot changes after admission', async () => {
+    const h = dispatched();
+    let current = true;
+    h.activeInput.permission = { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => current };
+    const receipt = await h.authorize(reply({ target_session_id: 'dispatcher', message: 'Finished', receipt_status: 'done' }));
+    const ordinary = await h.authorize(reply({ target_session_id: 'dispatcher', message: 'Finished', file_paths: ['/tmp/log'] }));
+    if (!receipt.ok || !receipt.run || !ordinary.ok || !ordinary.run) throw new Error('missing admission');
+    current = false;
+    await expect(receipt.run(async () => ({
+      receipt: readTaskActionDispatchReceipt('dispatcher', 'companion'),
+      route: isTaskActionAdmittedByReceiptRoute(),
+    }))).resolves.toEqual({ receipt: { status: 'done' }, route: true });
+    const effect = vi.fn(async () => 'sent');
+    await expect(ordinary.run(effect)).rejects.toThrow('AUTHORIZATION_EXPIRED');
+    expect(effect).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps the receipt tag when ordinary permissions admit the reply', async () => {
+    const h = dispatched();
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    expect(await withToolCallAuthority(h.authorize,
+      reply({ target_session_id: 'dispatcher', message: 'Failed', receipt_status: 'failed', file_paths: ['/tmp/log'] }),
+      async () => [readTaskActionDispatchReceipt('dispatcher', 'companion'), isTaskActionAdmittedByReceiptRoute()]))
+      .toEqual([{ status: 'failed' }, false]);
+  });
+
+  it.each([
+    [{ permissionMode: 'auto', planModeEnabled: true, isCurrent: () => true }, 'Plan mode is on for this task.'],
+    [{ permissionMode: 'plan', planModeEnabled: false, isCurrent: () => true }, 'The task permission mode "plan" does not cover task actions in automatic turns.'],
+    [{ permissionMode: 'auto', planModeEnabled: false, isCurrent: () => false }, 'The task permission or plan mode is changing.'],
+  ])('names the reason an automatic turn was blocked', async (permission, reason) => {
+    const h = dispatched();
+    h.activeInput.permission = permission;
+    const decision = await h.authorize(reply({ target_session_id: 'another-task', message: 'Hi' }));
+    if (decision.ok) throw new Error('expected denial');
+    expect(decision.message).toContain(`Reason: ${reason}`);
+  });
+
+  it('names a shared task as the reason', async () => {
+    const h = dispatched();
+    h.caller.source = 'shared';
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const decision = await h.authorize(reply({ target_session_id: 'another-task', message: 'Hi' }));
+    if (decision.ok) throw new Error('expected denial');
+    expect(decision.message).toContain('This is a shared task');
+  });
+});
+
 describe('teammate turn principal', () => {
   const live = (h: ReturnType<typeof desktopFixture>, permissionMode = 'bypassPermissions') => {
     h.activeInput.permission = { permissionMode, planModeEnabled: false, isCurrent: () => true };
@@ -1148,5 +1312,378 @@ describe('independent Desktop tool invocation', () => {
       expect(effect).not.toHaveBeenCalled();
       expect(hasTaskActionAuthorization('companion')).toBe(true);
     });
+  });
+});
+
+describe('restorable local task action delivery authorization', () => {
+  it('captures local baseline for non-group desktop sessions and re-verifies against live DB across restarts', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.role = 'canonical';
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.caller.clearedAt = 1_700_000_000_000 as unknown as null;
+    h.activeInput.clearBoundaryMs = 1_700_000_000_000;
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const queued = input();
+    queued.origin = { kind: 'session', senderSessionId: 'sender-task', displayText: 'Approved body' };
+
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-task' }, async () => {
+      bindTaskActionInput('target-task', queued);
+    });
+
+    const persistedAuth = readPersistedLocalTaskActionAuth('target-task', queued);
+    expect(persistedAuth).toMatchObject({
+      senderSessionId: 'sender-task',
+      senderClearedAt: 1_700_000_000_000,
+      senderClearBoundaryMs: 1_700_000_000_000,
+    });
+    expect(persistedAuth?.textDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(readPersistedLocalTaskActionAuth('other-target', queued)).toBeUndefined();
+    expect(readPersistedLocalTaskActionAuth('target-task', { ...queued, text: 'tampered' })).toBeUndefined();
+
+    const restoredItem = JSON.parse(JSON.stringify(queued)) as AgentInputQueuedMessage;
+    let senderClearBoundaryMs: number | null = 1_700_000_000_000;
+    const restoredGuard = createRestoredLocalTaskActionDeliveryGuard('target-task', persistedAuth!, {
+      getSenderClearBoundaryMs: () => senderClearBoundaryMs,
+    });
+    expect(restoredGuard).toBeDefined();
+    bindTaskActionInput('target-task', restoredItem, restoredGuard);
+    expect(readPersistedLocalTaskActionAuth('target-task', restoredItem)).toEqual(persistedAuth);
+    await expect(taskActionInputGuard('target-task', restoredItem)!()).resolves.toBeUndefined();
+
+    const retryCopy: AgentInputQueuedMessage = {
+      ...restoredItem,
+      clientId: 'retry-copy-id',
+      chatMessage: { ...restoredItem.chatMessage, clientId: 'retry-copy-id' },
+    };
+    const propagated = taskActionInputGuard('target-task', restoredItem);
+    expect(propagated).toBeDefined();
+    bindTaskActionInput('target-task', retryCopy, propagated);
+    const retryAuth = readPersistedLocalTaskActionAuth('target-task', retryCopy);
+    expect(retryAuth?.senderSessionId).toBe('sender-task');
+    expect(retryAuth?.textDigest).not.toBe(persistedAuth?.textDigest);
+
+    const acceptedCopy = acceptTaskActionRecoveryCopy(restoredItem, { ...restoredItem });
+    expect(readPersistedLocalTaskActionAuth('target-task', acceptedCopy)).toBeUndefined();
+
+    senderClearBoundaryMs = 1_700_000_000_001;
+    await expect(taskActionInputGuard('target-task', restoredItem)!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
+  it.each(['deleted', 'cleared', 'bot-paused', 'bot-archived', 'bot-unlinked', 'bot-omitted', 'group-role', 'orca-changed', 'owner-changed'] as const)(
+    'revokes restored local task action guard when %s occurs',
+    async (mutation) => {
+      const h = desktopFixture('automatic');
+      h.caller.role = 'canonical';
+      h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+      if (mutation === 'orca-changed') {
+        h.caller.botId = null;
+        h.caller.source = 'desktop';
+        h.activeInput.permission = undefined;
+        h.activeInput.orcaSenderSessionId = 'worker-1';
+        h.rows.team = { id: 'team-1' };
+      }
+      if (mutation === 'bot-omitted') {
+        h.caller.botId = null;
+        h.caller.source = 'desktop';
+      }
+      const queued = input();
+      await withToolCallAuthority(
+        h.authorize,
+        mutation === 'orca-changed'
+          ? { sessionId: 'lead-task', server: 'cindy_orca' as const, tool: 'send_to_worker', args: { message: 'go' } }
+          : { ...call('send_to_session'), sessionId: 'companion' },
+        async () => {
+          bindTaskActionInput('target', queued);
+        },
+      );
+      const auth = readPersistedLocalTaskActionAuth('target', queued);
+      expect(auth).toBeDefined();
+      const restored = JSON.parse(JSON.stringify(queued)) as AgentInputQueuedMessage;
+      const guard = createRestoredLocalTaskActionDeliveryGuard('target', auth!, { getSenderClearBoundaryMs: () => null });
+      expect(guard).toBeDefined();
+      bindTaskActionInput('target', restored, guard);
+
+      if (mutation === 'deleted') h.caller.status = 'deleted';
+      if (mutation === 'cleared') h.caller.clearedAt = 1_700_000_123_000 as unknown as null;
+      if (mutation === 'bot-paused') h.caller.botStatus = 'paused';
+      if (mutation === 'bot-archived') h.caller.archivedAt = 1_700_000_123_000 as unknown as null;
+      if (mutation === 'bot-unlinked') h.caller.botId = null;
+      if (mutation === 'bot-omitted') {
+        h.caller.botId = 'bot';
+        h.caller.botStatus = 'paused';
+      }
+      if (mutation === 'group-role') h.caller.role = 'group';
+      if (mutation === 'orca-changed') h.rows.team = { id: 'team-2' };
+      if (mutation === 'owner-changed') hostFacts.getDb.mockReturnValue({});
+
+      const err = await taskActionInputGuard('target', restored)!().then(() => null, (error: unknown) => error);
+      expect(err).toBeInstanceOf(TaskActionAuthorizationError);
+      expect(isTaskActionRevoked(err)).toBe(true);
+    },
+  );
+
+  it('keeps transient account boundary pending non-revoking and rejects restore while DB is unavailable or switched', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.role = 'canonical';
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const queued = input();
+    await withToolCallAuthority(h.authorize, call('send_to_session'), async () => {
+      bindTaskActionInput('target', queued);
+    });
+    const auth = readPersistedLocalTaskActionAuth('target', queued)!;
+    const restored = JSON.parse(JSON.stringify(queued)) as AgentInputQueuedMessage;
+    const activeDb = hostFacts.getDb();
+    const guard = createRestoredLocalTaskActionDeliveryGuard('target', auth, {
+      getSenderClearBoundaryMs: () => null,
+      expectedDb: activeDb,
+    });
+    bindTaskActionInput('target', restored, guard);
+
+    hostFacts.boundaryPending.mockReturnValue(true);
+    const err = await taskActionInputGuard('target', restored)!().then(() => null, (error: unknown) => error);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe('HOST_NOT_READY');
+    expect(isTaskActionRevoked(err)).toBe(false);
+    expect(() => createRestoredLocalTaskActionDeliveryGuard('target', auth, {
+      getSenderClearBoundaryMs: () => null,
+      expectedDb: activeDb,
+    })).toThrow('HOST_NOT_READY');
+
+    hostFacts.boundaryPending.mockReturnValue(false);
+    hostFacts.getDb.mockReturnValue(null);
+    expect(() => createRestoredLocalTaskActionDeliveryGuard('target', auth, {
+      getSenderClearBoundaryMs: () => null,
+      expectedDb: activeDb,
+    })).toThrow('HOST_NOT_READY');
+
+    hostFacts.getDb.mockReturnValue({});
+    expect(() => createRestoredLocalTaskActionDeliveryGuard('target', auth, {
+      getSenderClearBoundaryMs: () => null,
+      expectedDb: activeDb,
+    })).toThrow('OWNER_SCOPE_CHANGED');
+  });
+
+  it('rejects digest mismatch when baseline sender or item metadata is altered and excludes botTaskCoordination', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.role = 'canonical';
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const queued = input();
+    queued.origin = { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' };
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-a' }, async () => {
+      bindTaskActionInput('target', queued);
+    });
+    const auth = readPersistedLocalTaskActionAuth('target', queued)!;
+    expect(localTaskActionAuthDigest('target', queued, { ...auth, senderSessionId: 'sender-b' })).not.toBe(auth.textDigest);
+    expect(localTaskActionAuthDigest('target', { ...queued, silent: true }, auth)).not.toBe(auth.textDigest);
+    expect(readPersistedLocalTaskActionAuth('target', { ...queued, silent: true })).toBeUndefined();
+    for (const tampered of [
+      { ...queued, persistedContent: 'tampered persisted content' },
+      { ...queued, sessionRefs: [{ sessionId: 'other-task' }] },
+      { ...queued, mentions: [{ type: 'file' as const, name: 'other', path: '/other' }] },
+      { ...queued, chatMessage: { ...queued.chatMessage, content: 'tampered rich content' } },
+      { ...queued, origin: { ...queued.origin, displayText: 'tampered visible text' } },
+    ]) {
+      expect(localTaskActionAuthDigest('target', tampered, auth)).not.toBe(auth.textDigest);
+      expect(readPersistedLocalTaskActionAuth('target', tampered)).toBeUndefined();
+    }
+
+    const withInlineImage: AgentInputQueuedMessage = {
+      ...input(),
+      chatMessage: {
+        ...input().chatMessage,
+        images: [{ base64: 'aW1hZ2U=', mimeType: 'image/png' } as never],
+      },
+      origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+    };
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-a' }, async () => {
+      bindTaskActionInput('target', withInlineImage);
+    });
+    expect(readPersistedLocalTaskActionAuth('target', withInlineImage)).toBeUndefined();
+    await expect(taskActionInputGuard('target', withInlineImage)!()).resolves.toBeUndefined();
+
+    const coordinated: AgentInputQueuedMessage = {
+      ...input(),
+      botTaskCoordination: {
+        kind: 'wake',
+        taskId: 'task-1',
+        botId: 'bot-1',
+        runId: 'run-1',
+        originDeviceId: 'peer',
+      } as unknown as NonNullable<AgentInputQueuedMessage['botTaskCoordination']>,
+      origin: { kind: 'session', senderSessionId: 'peer::sender', displayText: 'Approved body' },
+    };
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-a' }, async () => {
+      bindTaskActionInput('target', coordinated);
+    });
+    expect(readPersistedLocalTaskActionAuth('target', coordinated)).toBeUndefined();
+  });
+
+  it('rebinds an edited local item to the full delivery guard instead of a weaker closure', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.role = 'canonical';
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.activeInput.clearBoundaryMs = 1_700_000_000_000;
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const queued = input();
+    queued.origin = { kind: 'session', senderSessionId: 'sender-task', displayText: 'Approved body' };
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-task' }, async () => {
+      bindTaskActionInput('target-task', queued);
+    });
+    const originalAuth = readPersistedLocalTaskActionAuth('target-task', queued)!;
+    const edited = {
+      ...queued,
+      text: 'Edited body',
+      persistedContent: 'Edited body',
+      chatMessage: { ...queued.chatMessage, content: 'Edited body' },
+    };
+    const onSettled = vi.fn(async () => {});
+    const onRecordedDispatchRejected = vi.fn();
+    const rebind = taskActionInputEditGuard('target-task', edited);
+    expect(rebind).toBeDefined();
+    bindTaskActionInput('target-task', edited, preserveLocalTaskActionDeliveryGuard(async () => {
+      await rebind!();
+    }, Object.assign(rebind!, { onSettled, onRecordedDispatchRejected })));
+    const editedAuth = readPersistedLocalTaskActionAuth('target-task', edited)!;
+    expect(editedAuth.textDigest).not.toBe(originalAuth.textDigest);
+    await expect(taskActionInputGuard('target-task', edited)!()).resolves.toBeUndefined();
+    h.activeInput.clearBoundaryMs = 1_700_000_000_001;
+    await expect(taskActionInputGuard('target-task', edited)!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    await settleTaskActionInput(edited);
+    expect(onSettled).toHaveBeenCalledOnce();
+    notifyRecordedTaskActionDispatchRejected(edited);
+    expect(onRecordedDispatchRejected).toHaveBeenCalledOnce();
+  });
+
+  it('does not rebind an item without a local delivery baseline', () => {
+    const queued = input();
+    queued.origin = { kind: 'session', senderSessionId: 'peer::sender', displayText: 'Approved body' };
+    bindTaskActionInput('target-task', queued, async () => {});
+    expect(taskActionInputEditGuard('target-task', { ...queued, text: 'Edited body' })).toBeUndefined();
+  });
+
+  it('preserves delivery callbacks when rebuilding a task-action guard', async () => {
+    const onSettled = vi.fn(async () => {});
+    const onRecordedDispatchRejected = vi.fn();
+    const queued = input();
+    const guard = Object.assign(async () => {}, { onSettled, onRecordedDispatchRejected });
+    bindTaskActionInput('target', queued, guard);
+
+    const rebuilt = taskActionInputGuard('target', queued)!;
+    await settleTaskActionInput(queued);
+    notifyRecordedTaskActionDispatchRejected(queued);
+    await rebuilt();
+
+    expect(onSettled).toHaveBeenCalledOnce();
+    expect(onRecordedDispatchRejected).toHaveBeenCalledOnce();
+  });
+
+  it('preserves delivery callbacks when copying a live guard', async () => {
+    const onSettled = vi.fn(async () => {});
+    const onRecordedDispatchRejected = vi.fn();
+    const source = Object.assign(async () => {}, { onSettled, onRecordedDispatchRejected });
+    const wrapped = copyTaskActionDeliveryCallbacks(
+      Object.assign(async () => {}, { onSettled, onRecordedDispatchRejected }),
+      source,
+    );
+    await wrapped.onSettled?.();
+    wrapped.onRecordedDispatchRejected?.();
+    expect(onSettled).toHaveBeenCalledOnce();
+    expect(onRecordedDispatchRejected).toHaveBeenCalledOnce();
+  });
+
+  it('preserves local task action baseline across Host controlSession retry only when no external beforeMutation or plugin is present', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.role = 'canonical';
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const capturedGuards: Array<Parameters<typeof bindTaskActionInput>[2]> = [];
+    const control = createSessionControlService({
+      sessionExists: async () => true,
+      getLiveSession: () => null,
+      assertExternalInputAllowed: async () => {},
+      runSessionAction: async ({ beforeDelivery }: { beforeDelivery?: Parameters<typeof bindTaskActionInput>[2] }) => {
+        capturedGuards.push(beforeDelivery);
+        return { ok: true, result: {} };
+      },
+    } as unknown as SessionControlServiceDeps);
+
+    await withToolCallAuthority(h.authorize, { ...call('control_session'), sessionId: 'sender-a' }, async () => {
+      await control.controlSession({
+        targetSessionId: 'target',
+        action: 'retry',
+        beforeMutation: async () => {},
+        preserveLocalTaskActionBaseline: true,
+      });
+      await control.controlSession({
+        targetSessionId: 'target',
+        action: 'retry',
+        beforeMutation: async () => {},
+      });
+    });
+
+    const hostRetryItem = input();
+    const externalRetryItem = input();
+    bindTaskActionInput('target', hostRetryItem, capturedGuards[0]);
+    bindTaskActionInput('target', externalRetryItem, capturedGuards[1]);
+    expect(readPersistedLocalTaskActionAuth('target', hostRetryItem)?.senderSessionId).toBe('sender-a');
+    expect(readPersistedLocalTaskActionAuth('target', externalRetryItem)).toBeUndefined();
+  });
+
+  it('does not emit restorable local auth for group-lane, plugin, remote, or custom-wrapped guards', async () => {
+    const h = desktopFixture('group');
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const groupItem = input();
+    await withToolCallAuthority(h.authorize, call('send_to_session'), async () => {
+      bindTaskActionInput('target', groupItem);
+    });
+    expect(readPersistedLocalTaskActionAuth('target', groupItem)).toBeUndefined();
+
+    const pluginItem = input();
+    const pluginDecision = admitPluginTaskAction(
+      {
+        sessionId: undefined,
+        caller: { kind: 'plugin', pluginId: 'ext-plugin', dataOwnerId: 'owner', ownerGeneration: 1 },
+        server: 'cindy_helper',
+        tool: 'send_to_session',
+        args: {},
+      },
+      () => {},
+    );
+    expect(pluginDecision.ok).toBe(true);
+    if (!pluginDecision.ok || !pluginDecision.run) throw new Error('expected plugin grant');
+    await pluginDecision.run(async () => {
+      bindTaskActionInput('target', pluginItem);
+    });
+    expect(readPersistedLocalTaskActionAuth('target', pluginItem)).toBeUndefined();
+
+    const hLocal = desktopFixture('automatic');
+    hLocal.caller.role = 'canonical';
+    hLocal.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const remoteItem: AgentInputQueuedMessage = {
+      ...input(),
+      clientId: 'remote-task-action:receipt-1',
+      origin: { kind: 'session', senderSessionId: 'peer::sender', displayText: 'Approved body' },
+    };
+    const customWrappedItem = input();
+    await withToolCallAuthority(hLocal.authorize, call('send_to_session'), async () => {
+      bindTaskActionInput('target', remoteItem);
+      const liveGuard = captureTaskActionDeliveryGuard()!;
+      bindTaskActionInput('target', customWrappedItem, async () => { await liveGuard(); });
+    });
+    expect(readPersistedLocalTaskActionAuth('target', remoteItem)).toBeUndefined();
+    expect(readPersistedLocalTaskActionAuth('target', customWrappedItem)).toBeUndefined();
+
+    const reboundItem = input();
+    await withToolCallAuthority(hLocal.authorize, call('send_to_session'), async () => {
+      bindTaskActionInput('target', reboundItem);
+    });
+    expect(readPersistedLocalTaskActionAuth('target', reboundItem)).toBeDefined();
+    bindTaskActionInput('target', reboundItem, async () => {});
+    expect(readPersistedLocalTaskActionAuth('target', reboundItem)).toBeUndefined();
   });
 });

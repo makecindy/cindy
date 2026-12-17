@@ -31,7 +31,7 @@ interface SettlementState {
   textProgress: Map<string, ChatExecutionTextProgress>;
   laneContext: (sessionId: string) => { key: string; contextTokens: number } | null;
   failureCodes: Map<string, BotGroupRuntimeFailureCode>;
-  recordLocalFailureDiagnostic: (key: string, diagnostic: BotGroupLocalFailureDiagnostic) => void;
+  recordLocalFailureDiagnostic: (key: string, diagnostic: BotGroupLocalFailureDiagnostic, unsupportedStartEffort?: Running['unsupportedStartEffort']) => void;
   updateExecution: (run: Running, action: string, extra?: Record<string, unknown>) => Promise<unknown>;
   validateExecutionAuthority: (run: Running) => Promise<void>;
   forgetRun: (run: Running) => void;
@@ -46,7 +46,8 @@ function parseSettledMessage(response: unknown, receipt: 'message' | 'execution'
   const nestedExecution = row.execution && typeof row.execution === 'object' && !Array.isArray(row.execution)
     ? row.execution as Record<string, unknown> : null;
   const rawId = nested?.id ?? row.messageId ?? row.resultMessageId ?? row.result_message_id
-    ?? nestedExecution?.result_message_id ?? (receipt === 'message' || Array.isArray(row.content) ? row.id : undefined);
+    ?? row.outputMessageId ?? row.output_message_id ?? nestedExecution?.output_message_id ?? nestedExecution?.result_message_id
+    ?? (receipt === 'message' || Array.isArray(row.content) ? row.id : undefined);
   if (typeof rawId !== 'string' || !rawId) return null;
   const rawRev = nested?.revision ?? row.revision;
   const revision = typeof rawRev === 'number' && Number.isInteger(rawRev) && rawRev > 0 ? rawRev : 1;
@@ -400,7 +401,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               recordLocalFailureDiagnostic(failureKey, {
                 ...terminal.failureDiagnostic,
                 ...(terminal.failureDiagnostic.sessionId ? {} : run.sessionId ? { sessionId: run.sessionId } : {}),
-              });
+              }, run.unsupportedStartEffort);
             }
           }
           const startedTasks = run.startedTasks ?? [];
@@ -509,9 +510,13 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           const s = await snapshot(run.execution.conversation_id);
           const step = run.plan.steps[run.execution.plan_step!];
           const latest = (await api<ServerPlan[]>(`/conversations/${s.room.id}/plans?ids=${run.plan.id}`)).find(p => p.id === run.plan!.id);
-          if (latest?.status !== 'running' && !s.reads?.some(read => read.thread_key === 'main' && read.muted)) ports.onStepSettled?.({ groupId: s.room.id, groupName: s.room.name,
-            memberBotIds: s.members.flatMap(m => localBot(m.id)?.id ?? []), planId: run.plan.id, position: step.position,
-            botName: step.botName, task: step.task, outcome: pending.terminal.outcome === 'error' ? 'failed' : 'done', planDone: latest?.status === 'done' });
+          if (latest?.status !== 'running' && !s.reads?.some(read => read.thread_key === 'main' && read.muted)) {
+            const settledBotId = localBot(run.execution.bot_id)?.id;
+            ports.onStepSettled?.({ groupId: s.room.id, groupName: s.room.name,
+              memberBotIds: s.members.flatMap(m => localBot(m.id)?.id ?? []), planId: run.plan.id, position: step.position,
+              ...(settledBotId ? { botId: settledBotId } : {}),
+              botName: step.botName, task: step.task, outcome: pending.terminal.outcome === 'error' ? 'failed' : 'done', planDone: latest?.status === 'done' });
+          }
         }
       } catch (error) {
         if (error instanceof ChatResponseError && error.message === 'STOP_REQUESTED' && !pending.cancelled) {

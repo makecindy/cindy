@@ -347,3 +347,5 @@ export function mcpAppFrameUrlAllowed(value: string, domains: readonly string[] 
     return false;
   }
 }
+
+export { decodeAssetPath, pluginAssetType } from './mcpAppPackageAssets.js';

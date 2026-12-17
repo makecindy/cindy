@@ -3,8 +3,9 @@ import { createElement as h } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { EventEmitter, once } from 'node:events';
+import { transferableAbortController } from 'node:util';
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from 'electron';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { HOST_MIGRATION_PROGRESS as route } from '@cindy/maker-shared/host-channel-contract';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../../../../shared/windowSlashCommands';
 import { observeHostMigration, readHostMigration } from '../../../../main/localDb/hostMigrationProgress';
@@ -13,9 +14,11 @@ import { SplashScreen } from '../SplashScreen';
 import { LocalDbGate } from '../../auth/LocalDbGate';
 import { startBackup } from './hostMigrationFixture';
 
-const ipc = vi.hoisted(() => ({ invoke: vi.fn(), expose: vi.fn(), on: vi.fn(), removeListener: vi.fn() }));
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), on: vi.fn(), removeListener: vi.fn() }));
+const exposed = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('electron', async importOriginal => ({
-  ...await importOriginal<object>(), contextBridge: { exposeInMainWorld: ipc.expose },
+  ...await importOriginal<object>(),
+  contextBridge: { exposeInMainWorld: (name: string, api: unknown) => { exposed.set(name, api); } },
   ipcRenderer: { ...ipc, sendSync: () => ({}), send: vi.fn() },
 }));
 const progressFields = { phase: 'backing-up', copiedBytes: 0, totalBytes: 33554432, completedMigrations: 0,
@@ -34,7 +37,12 @@ vi.mock('@/contexts/LoginHandoffContext', () => ({ useLoginHandoff: () => ({
 vi.mock('@/hooks/useSplash', async original => ({ ...await original<object>(), useSplash: () => ({
   phase: 'splash_done', downloadInfo: { progress: 0 },
 }) }));
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+const nativeAbortController = transferableAbortController();
+beforeEach(() => {
+  vi.stubGlobal('AbortController', nativeAbortController.constructor);
+  vi.stubGlobal('AbortSignal', nativeAbortController.signal.constructor);
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it('cold main Splash reads the paused real backup before database installation and exits only after release', async context => {
   const { config, home, status, release } = await startBackup(context);
@@ -60,6 +68,7 @@ it('cold main Splash reads the paused real backup before database installation a
   authContext.read.mockImplementation(() => ({ dataOwnerId: delegatedHostAuth.state?.dataOwnerId,
     dataOwnerGeneration: delegatedHostAuth.state?.ownerGeneration }));
   expect(delegatedHostAuth.state).toBeNull();
+  context.onTestFinished(() => { delegatedHostAuth.state = null; });
   let attachment = new AbortController();
   let attached: ReturnType<typeof createHostClient> | undefined;
   registerMigrationWindow({ handle: (k, v) => { handlers.set(k, v); } },
@@ -69,8 +78,8 @@ it('cold main Splash reads the paused real backup before database installation a
     .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   process.argv.push(HOST_CLIENT_MODE_ARGUMENT);
   try { await import('../../../../preload/preload'); } finally { process.argv.pop(); }
-  Object.defineProperty(window, 'electronAPI', { configurable: true, value:
-    ipc.expose.mock.calls.find(([name]) => name === 'electronAPI')![1] });
+  expect(exposed.get('electronAPI')).toBeDefined();
+  vi.stubGlobal('electronAPI', exposed.get('electronAPI'));
 
   const headers = { authorization: 'Bearer ' + config.token, 'x-cindy-host-instance': config.instanceId,
     [route.challenge]: crypto.randomUUID() };
@@ -105,11 +114,11 @@ it('cold main Splash reads the paused real backup before database installation a
   delegatedHostAuth.state = await replacedRefresh;
   expect(readDelegatedMigrationScope(abandoned, instanceId)).toBe(false);
   delegatedHostAuth.state = null;
-  const started = performance.now();
   delegatedHostAuth.state = await refresh();
   expect(await window.electronAPI.localDb.migration.getStartupProgress()).toEqual(status.state);
-  const clock = vi.spyOn(performance, 'now').mockReturnValue(started + 5210);
-  try { await expect(window.electronAPI.localDb.migration.getStartupProgress()).rejects.toThrow(); } finally { clock.mockRestore(); }
+  const expiredAt = performance.now() + 5000;
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(expiredAt);
+  try { await expect(window.electronAPI.localDb.migration.getStartupProgress()).resolves.toEqual(status.state); } finally { clock.mockRestore(); }
   delegatedHostAuth.state = null;
   render(h(MemoryRouter, {}, h(LocalDbGate), h(SplashScreen)));
   await screen.findByText('splash.databaseMigration.phase.backingUp · ' + status.state.progress + '%');
@@ -140,12 +149,12 @@ it('cold main Splash reads the paused real backup before database installation a
     await waitFor(() => expect(screen.queryByTestId('splash-panel')).toBeNull(), { timeout: 750 });
     cleanup();
     delegatedHostAuth.state = attachment === before ? opening : await refresh();
+    await expect(window.electronAPI.localDb.migration.getStartupProgress()).resolves.toEqual(status.state);
     render(h(MemoryRouter, {}, h(LocalDbGate), h(SplashScreen)));
     await screen.findByText('splash.databaseMigration.phase.backingUp · ' + status.state.progress + '%');
   }
-  await waitFor(() => expect(screen.queryByTestId('splash-panel')).toBeNull(), { timeout: 6000 });
-  expect(performance.now() - started).toBeGreaterThanOrEqual(4900);
-  expect(performance.now() - started).toBeLessThan(6100);
+  expect(screen.getByTestId('database-migration-progress-fill').style.width).toBe(status.state.progress + '%');
+  expect(screen.getByTestId('splash-panel')).toBeTruthy();
   cleanup();
   const mirror = { dataOwnerId: abandoned.owner, ownerGeneration: abandoned.generation,
     realm: abandoned.realm, isAuthenticated: true } as NonNullable<typeof delegatedHostAuth.state>;

@@ -813,7 +813,7 @@ describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', (
     fireEvent.click(mergedTab!);
     expect(mergedTab!.textContent?.trim()).toBe('OpenAI');
     expect(mergedTab!.getAttribute('aria-label')).toBe('OpenAI · 路由（4 个来源）');
-    const row = within(list()).getByText('GPT-6.2-Astra').closest('[data-unified-anchor]') as HTMLElement;
+    const row = within(list()).getByText('GPT-6.2 Astra').closest('[data-unified-anchor]') as HTMLElement;
     await act(async () => {
       fireEvent.click(row);
     });

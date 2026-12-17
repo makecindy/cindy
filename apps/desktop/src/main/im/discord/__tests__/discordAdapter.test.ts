@@ -191,18 +191,59 @@ describe('discord ImChannelAdapter characterization', () => {
   });
 
   it('only describes and binds Discord tools when the runtime can serve them', async () => {
+    let ownerId = '1';
+    let originValid = true;
+    const im = {
+      getOwnerUserId: () => ownerId,
+      captureTools: (_lane?: string, assertAccess?: () => void) => ({
+        assertCurrent() {
+          assertAccess?.();
+          if (!originValid) throw new Error('DISCORD_IDENTITY_CHANGED');
+        },
+        history: async () => ({ messages: [], incomplete: false }),
+      }),
+    } as unknown as DiscordIM;
     const event: IMMessageEvent = {
       channelName: 'discord', senderId: '1', chatId: '3', contextId: '2', messageId: '3|4',
       text: 'Hello', attachments: [], unsupported: [],
     };
-    const withoutTools = buildDiscordAdapterCore(fakeIm, CONFIG, {
+    const withoutTools = buildDiscordAdapterCore(im, CONFIG, {
       ...desktopDiscordAdapterPorts,
       supportsChannelTools: false,
     });
     expect(await withoutTools.channelNoteSourceFor?.(event)).toEqual({ chatKind: 'direct', chatId: '3' });
-    expect(withoutTools.channelToolScopeFor?.(event)).toBeUndefined();
+    const withoutToolsScope = withoutTools.channelToolScopeFor?.(event);
+    expect(withoutToolsScope).toEqual({
+      channel: 'discord',
+      botId: '2',
+      laneUserId: '1',
+      chatId: '3',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      companion: false,
+      assertCurrent: expect.any(Function),
+    });
+    expect(withoutToolsScope && 'im' in withoutToolsScope).toBe(false);
+    expect(withoutTools.channelToolScopeFor?.({ ...event, senderId: '999', chatId: '999' })).toMatchObject({
+      channel: 'discord',
+      chatKind: 'direct',
+      requesterIsOwner: false,
+    });
+    expect(withoutTools.channelToolScopeFor?.({ ...event, senderId: 'g/10/20', chatId: '20' })).toMatchObject({
+      channel: 'discord',
+      chatKind: 'group',
+      requesterIsOwner: false,
+    });
+    expect(() => withoutToolsScope?.assertCurrent?.()).not.toThrow();
+    ownerId = '2';
+    expect(() => withoutToolsScope?.assertCurrent?.()).toThrow('DISCORD_OWNER_CHANGED');
+    ownerId = '1';
+    originValid = false;
+    expect(() => withoutToolsScope?.assertCurrent?.()).toThrow('DISCORD_IDENTITY_CHANGED');
     expect(await adapter.channelNoteSourceFor?.(event)).toMatchObject({ toolsHint: expect.stringContaining('cindy_discord') });
     expect(adapter.channelToolScopeFor?.(event)).toMatchObject({ channel: 'discord', requesterIsOwner: true });
+    expect(withoutTools.channelToolScopeFor?.({ ...event, senderId: ' ', chatId: ' ' })).toBeUndefined();
+    expect(adapter.channelToolScopeFor?.({ ...event, senderId: ' ', chatId: ' ' })).toBeUndefined();
   });
 
   it('title, generated title prefix, and processing emoji match Discord contract', () => {

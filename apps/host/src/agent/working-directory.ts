@@ -8,7 +8,10 @@ import {
 } from '../../../desktop/src/main/maker-ipc/externalWorktreeDetection.ts';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
-import { createWorkingDirectoryPreflight } from '../../../desktop/src/main/maker-ipc/workingDirectoryPreflight.ts';
+import {
+  createWorkingDirectoryPreflight,
+  type AttachedWorktreeReadiness,
+} from '../../../desktop/src/main/maker-ipc/workingDirectoryPreflight.ts';
 import {
   allocateDialogueRecoveryWorkspace, clearExternalWorktreeMarker, findDialogueRecoveryWorkspace,
   findMissingDirectoryRecoveryWorkspace, readExternalWorktreeMarker,
@@ -74,6 +77,7 @@ export function createHostWorkingDirectory(deps: {
   isCurrent?: () => boolean;
   isProfileHeld?: () => boolean;
   restoreManagedWorktree(sessionId: string, workingDir: string): Promise<'ready' | 'gone' | 'retry'>;
+  ensureAttachedWorktreeReady(sessionId: string, workingDir: string): Promise<AttachedWorktreeReadiness>;
   log: Pick<Logger, 'debug' | 'info' | 'warn'>;
 }) {
   const stat = deps.stat ?? statWorkingDirectory;
@@ -142,6 +146,8 @@ export function createHostWorkingDirectory(deps: {
         return 'retry';
       }
     },
+    ensureAttachedWorktreeReadyForSession: (sessionId, workingDir) =>
+      deps.ensureAttachedWorktreeReady(sessionId, workingDir),
     findSimilarDirOnDisk: dir => findSimilarWorkingDirectory(dir).catch((error) => {
       if (isUnavailableFilesystemError(error)) throw error;
       return null;

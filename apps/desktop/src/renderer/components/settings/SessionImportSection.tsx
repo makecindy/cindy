@@ -23,6 +23,7 @@ import {
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { emitRefresh } from '@/lib/sessionsBus';
+import { useSessionImportJob } from '@/hooks/useSessionImportJob';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -73,7 +74,7 @@ interface Group {
   name: string;
   path: string | null;
   dialogue: boolean;
-  missingDir: boolean;
+  missingDir: boolean | null;
   items: ImportCandidate[];
   latest: number;
 }
@@ -115,7 +116,7 @@ function buildGroups(candidates: ImportCandidate[]): Group[] {
     }
     g.items.push(c);
     g.latest = Math.max(g.latest, c.updatedAt);
-    if (c.missingDir) g.missingDir = true;
+    if (c.missingDir === true || (c.missingDir === null && g.missingDir === false)) g.missingDir = c.missingDir;
   }
   const groups = [...map.values()];
   for (const g of groups) g.items.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -150,6 +151,10 @@ function dismissedJobId(): string | null {
   }
 }
 
+function acceptImportJob(view: ImportJobView, source: 'progress' | 'status') {
+  return (source === 'status' || view.status === 'running') && view.requestId !== dismissedJobId();
+}
+
 export function SessionImportSection() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -160,7 +165,7 @@ export function SessionImportSection() {
   const [scan, setScan] = useState<ImportScanResult | null>(() => cachedScan);
   const [scanning, setScanning] = useState(false);
   const [scanFailed, setScanFailed] = useState(false);
-  const [job, setJob] = useState<ImportJobView | null>(null);
+  const { job, load: loadImportJob, clear: clearImportJob } = useSessionImportJob(acceptImportJob);
   const [source, setSource] = useState<ImportSourceId | 'all'>('all');
   const [timeRange, setTimeRange] = useState<TimeRangeFilter>('all');
   const [query, setQuery] = useState('');
@@ -170,7 +175,6 @@ export function SessionImportSection() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [starting, setStarting] = useState(false);
   const [shareWizardOpen, setShareWizardOpen] = useState(false);
-  const jobIdRef = useRef<string | null>(null);
 
   const runScan = useCallback(async (force: boolean) => {
     setScanning(true);
@@ -198,24 +202,8 @@ export function SessionImportSection() {
   }, [runScan]);
 
   useEffect(() => {
-    let alive = true;
-    void window.electronAPI.localDb.sessionImport.status().then((view) => {
-      if (alive && view && (view.status === 'running' || view.requestId !== dismissedJobId())) {
-        jobIdRef.current = view.requestId;
-        setJob(view);
-      }
-    }).catch(() => undefined);
-    const off = window.electronAPI.localDb.sessionImport.onProgress((view) => {
-      if (jobIdRef.current && view.requestId !== jobIdRef.current) return;
-      if (!jobIdRef.current && view.status !== 'running') return;
-      jobIdRef.current = view.requestId;
-      setJob(view);
-    });
-    return () => {
-      alive = false;
-      off();
-    };
-  }, []);
+    void loadImportJob().catch(() => undefined);
+  }, [loadImportJob]);
 
   const projectKey = useMemo(() => (projectParam ? platformKey(projectParam) : null), [projectParam]);
   const projectName = useMemo(() => {
@@ -259,7 +247,7 @@ export function SessionImportSection() {
     return selectable.filter((c) => c.updatedAt >= cutoff).map((c) => c.key);
   }, [selectable]);
   const existingDirKeys = useMemo(
-    () => selectable.filter((c) => !c.missingDir).map((c) => c.key),
+    () => selectable.filter((c) => c.missingDir === false).map((c) => c.key),
     [selectable],
   );
   const hasMissingDirSelectable = selectable.length > existingDirKeys.length && existingDirKeys.length > 0;
@@ -297,9 +285,7 @@ export function SessionImportSection() {
     if (keys.length === 0) return;
     setStarting(true);
     try {
-      const view = await window.electronAPI.localDb.sessionImport.start(keys);
-      jobIdRef.current = view.requestId;
-      setJob(view);
+      await loadImportJob({ keys });
       setSelected(new Set());
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('settings.sessionImport.scanFailed'));
@@ -307,7 +293,7 @@ export function SessionImportSection() {
       setStarting(false);
       setConfirmOpen(false);
     }
-  }, [t]);
+  }, [loadImportJob, t]);
 
   const requestImport = useCallback(() => {
     if (selectedList.length === 0) return;
@@ -319,15 +305,14 @@ export function SessionImportSection() {
   }, [selectedBytes, selectedList, startImport]);
 
   const closeJob = useCallback(() => {
-    if (jobIdRef.current) {
+    if (job) {
       try {
-        window.localStorage.setItem(DISMISSED_JOB_KEY, jobIdRef.current);
+        window.localStorage.setItem(DISMISSED_JOB_KEY, job.requestId);
       } catch { }
     }
-    jobIdRef.current = null;
-    setJob(null);
+    clearImportJob();
     void runScan(true);
-  }, [runScan]);
+  }, [clearImportJob, job, runScan]);
 
   const clearProjectFilter = useCallback(() => {
     const next = new URLSearchParams(searchParams);
@@ -717,6 +702,7 @@ function ImportGroup({
             {group.missingDir && (
               <span className="text-[var(--warning-fg)]">{t('settings.sessionImport.missingDir')}{group.path ? ' · ' : ''}</span>
             )}
+            {group.missingDir === null && <>{t('settings.sessionImport.directoryUnconfirmed')}{group.path ? ' · ' : ''}</>}
             {group.path}
           </span>
           <span className="whitespace-nowrap text-right text-12 tabular-nums text-[var(--text-tertiary)]">
@@ -1041,7 +1027,9 @@ function JobRow({
         : t('settings.sessionImport.progress.messages', { count: item.messagesWritten });
   } else if (item.status === 'action') {
     icon = <TriangleAlert size={14} className="text-[var(--warning-fg)]" aria-hidden />;
-    line = t('settings.sessionImport.result.missingDir');
+    line = item.issue === 'directory-unconfirmed'
+      ? t('settings.sessionImport.directoryUnconfirmed')
+      : t('settings.sessionImport.result.missingDir');
   } else if (item.status === 'failed') {
     icon = <CircleX size={14} className="text-[var(--error-fg)]" aria-hidden />;
     line = t(`settings.sessionImport.failure.${item.issue ?? 'read-failed'}`);

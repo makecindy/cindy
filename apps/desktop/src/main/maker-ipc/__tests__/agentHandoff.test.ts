@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { createLocalImSource } from '../../../shared/imMessageSource';
+import { capToolResultTextForPersist, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../../shared/toolResultPersistCap';
 
 import {
   ACP_HANDOFF_MAX_UTF8_BYTES,
@@ -15,10 +18,13 @@ import {
   estimateHandoffTokens,
   extractAgentIslandPromptText,
   extractPlainText,
+  findTrailingRefusedUserClientId,
   handoffPreviewText,
+  hasTrailingSafetyRefusal,
   isPureControlSlashCommand,
   prependHandoffToUserMessage,
   resolvePluginHandoffMaxUtf8Bytes,
+  stripRefusedTurnFragments,
   type HandoffSourceMessage,
   formatIdleGapForHandoff,
 } from '../agentHandoff';
@@ -26,6 +32,307 @@ import {
 function msg(role: string, content: unknown, createdAt = 0): HandoffSourceMessage {
   return { role, content, createdAt };
 }
+
+describe('mixed-source companion replay budget', () => {
+  const options = { fromLabel: 'Pi', toLabel: 'Codex', sessionId: 'S', companion: true, targetContextWindow: 16_000 };
+  const session = (senderSessionId: string, senderSessionTitle: string) => ({ kind: 'session', senderSessionId, senderSessionTitle });
+  const report = (content: string, origin: object) => ({ role: 'user', content, agentMeta: { origin } });
+  const cancel = '取消 X，不执行；不要寄出报价单。';
+  const approve = '批准 X，去执行；现在寄出报价单。';
+  const decision = (action: string) => '关于本周交付。' + '逐项核对规格与计价依据。'.repeat(90) + action + '继续整理内部草稿。'.repeat(150);
+  const late = report('X 已就绪待确认。', session('old-b', '旧寄送检查'));
+  const history = (action: string, agentMeta: unknown = null) => [
+    report('等待批准执行 X：寄出报价单。', session('old-a', '准备报价')),
+    report('建议先做 X，再补核对。', { ...session('buddy-s', '复核建议'), senderBotName: '同伴甲', senderBotId: 'bot-a' }),
+    { role: 'user', content: decision(action), agentMeta },
+    ...Array.from({ length: 14 }, (_, index) => report('核对第' + index + '份附件。' + '仅整理版式。'.repeat(32), session('old-' + index, '附件检查'))), late,
+  ].map((row, index) => ({ ...row, createdAt: index }));
+  const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+  const rows = history(cancel);
+  const pure = Array.from({ length: 18 }, (_, index) => [msg('user', '第' + (index + 1) + '轮校订：' + '请保留这一段的单位与出处。'.repeat(12)), msg('assistant', '第' + (index + 1) + '轮已按原单位整理。')]).flat();
+  const short = [rows[0]!, rows[1]!, msg('user', cancel), rows.at(-1)!];
+
+  it('distinguishes opposite decisions and keeps surviving records in arrival order', () => {
+    const outputs = [cancel, approve].map(action => {
+      const { handoff, handoffCoverage } = buildHandoff(history(action), { ...options, maxUtf8Bytes: 16_000 });
+      expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(16_000);
+      expect(handoffCoverage).toBe('condensed');
+      expect(handoff).toContain('[User]\n' + decision(action));
+      expect(handoff).toContain('[User · 由任务「旧寄送检查」(session_id: old-b) 发送]\nX 已就绪待确认。');
+      const positions = history(action).map(row => handoff.indexOf(row.content.slice(0, 8))).filter(position => position >= 0);
+      expect(positions).toEqual([...positions].sort((left, right) => left - right));
+      expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
+      return digest(handoff);
+    });
+    expect(outputs[0]).not.toBe(outputs[1]);
+  });
+
+  it.each([
+    ['mobile', { sourceDevice: { deviceId: 'mobile', name: 'Phone', platform: 'mobile' } }],
+    ['confirmed IM turn without a speaker field', { imSource: createLocalImSource('slack', decision(cancel)), delivery: 'turn', autoReviewUserText: decision(cancel) }],
+    ['authenticated hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'slack' },
+      delivery: 'turn', autoReviewUserText: decision(cancel) }],
+    ['verified relay', { origin: session('relay', 'Relay'), autoReviewUserText: { kind: 'agent-request',
+      request: { sessionId: 'S', clientId: 'input', plainBody: true, delegatedText: decision(cancel) } } }],
+  ])('protects the latest %s body without dropping the last report', (_, meta) => {
+    const { handoff } = buildHandoff(history(cancel, meta), options);
+    expect(handoff).toContain(decision(cancel));
+    expect(handoff).toContain('X 已就绪待确认。');
+  });
+
+  it.each([
+    ['external hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'webhook' } }],
+    ['IM guest', { imSource: createLocalImSource('slack', 'External event', {}, { sender: { isOwner: false } }) }],
+    ['IM guest with a conflicting receipt', { imSource: createLocalImSource('slack', 'External event', {}, { sender: { isOwner: false } }), delivery: 'turn', autoReviewUserText: 'External event' }],
+    ['IM speaker without a turn receipt', { imSource: createLocalImSource('slack', 'External event', {}, { sender: { isOwner: true } }) }],
+    ['channel without a receipt', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'slack' }, delivery: 'turn' }],
+    ['unknown channel with receipt-like fields', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'other' }, delivery: 'turn', autoReviewUserText: 'External event' }],
+    ['shared task visitor', { sharedTaskAuthor: { memberId: 'guest', displayName: 'Guest' } }],
+  ])('does not displace a direct decision with a later %s', (_, agentMeta) => {
+    const outputs = [cancel, approve].map(action => {
+      const timeline = history(action);
+      timeline.splice(-1, 0, { ...timeline.at(-1)!, content: 'External event', agentMeta });
+      const { handoff } = buildHandoff(timeline, options);
+      expect(handoff).toContain(decision(action));
+      expect(handoff).toContain('old-b) 发送]\nX 已就绪待确认。');
+      expect(handoff.indexOf(decision(action))).toBeLessThan(handoff.indexOf('External event'));
+      expect(handoff.indexOf('External event')).toBeLessThan(handoff.indexOf('X 已就绪待确认。'));
+      expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
+      return handoff;
+    });
+    expect(outputs[0]).not.toBe(outputs[1]);
+  });
+
+  it.each([
+    { window: 8000, inputChars: 400, reportChars: 300, im: false },
+    { window: 16000, inputChars: 1800, reportChars: 1000, im: true },
+  ])('keeps the CJK input and latest ASCII report within the $window window', ({ window, inputChars, reportChars, im }) => {
+    const words = '校'.repeat(inputChars);
+    const reports = Array.from({ length: 19 }, (_, index) => ({
+      ...msg('user', index + ': report ' + 'a'.repeat(reportChars), index), agentMeta: { origin: { kind: 'session', senderSessionId: 's-' + index } },
+    }));
+    const timeline = [...reports.slice(0, 2), { ...msg('user', words, 1), agentMeta: im ? {
+      imSource: createLocalImSource('slack', words, { groupContext: 'b'.repeat(1000) }), delivery: 'turn', autoReviewUserText: words,
+    } : null }, ...reports.slice(2)];
+    for (const maxUtf8Bytes of [undefined, im ? 11_000 : 6000]) {
+      const { handoff } = buildHandoff(timeline, { ...options, targetContextWindow: window, maxUtf8Bytes });
+      expect(handoff).toContain(words);
+      expect(handoff.indexOf('session_id: s-18) 发送]\n18')).toBeGreaterThan(handoff.indexOf(words));
+      expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(window * 0.3);
+      if (maxUtf8Bytes !== undefined) expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+    }
+  });
+
+  it.each(['original guest', 'guest retry', 'owner retry'])('protects the latest direct input: %s', source => {
+    const cancellation = 'a'.repeat(645) + ' CANCEL X ' + 'a'.repeat(645);
+    const answer = 'Answer: '.padEnd(2642, 'b');
+    const clientId = source === 'original guest' ? 'question-reply:answered:q1:digest' : 'b12e1840-5855-438d-82ed-bd2a4ed24619';
+    const agentMeta = source === 'owner retry' ? {} : { channelGuestInput: true };
+    const reports = Array.from({ length: 5 }, (_, index) =>
+      report('R' + index + ': ' + 'z'.repeat(2000), session('s-' + index, 'Worker ' + index)));
+    const history = [msg('user', cancellation), { ...msg('user', answer), clientId, agentMeta }, ...reports];
+    const { handoff } = buildHandoff(history.map((row, createdAt) => ({ ...row, createdAt })), {
+      ...options, targetContextWindow: 8000, maxUtf8Bytes: 6000,
+    });
+    const protectedText = source === 'owner retry' ? answer : cancellation;
+    expect(handoff).toContain('[User]\n' + protectedText);
+    expect(handoff.indexOf('session_id: s-4) 发送]\nR4')).toBeGreaterThan(handoff.indexOf(protectedText));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(6000);
+  });
+
+  it('keeps the direct input and latest report when attachment markers exceed the byte budget', () => {
+    const words = '校'.repeat(100);
+    const reports = Array.from({ length: 20 }, (_, index) => ({
+      ...report('Report ' + index + ': ' + 'a'.repeat(300), { kind: 'session', senderSessionId: 's-' + index }), createdAt: index + 1,
+    }));
+    const timeline = [msg('user', { text: words, files: [{ name: 'report.csv', path: '/report.csv' }] }), ...reports];
+    const { handoff } = buildHandoff(timeline, { ...options, targetContextWindow: 8000, maxUtf8Bytes: 6000 });
+    expect(handoff).toContain(words);
+    expect(handoff.indexOf('session_id: s-19) 发送]\nReport 19:')).toBeGreaterThan(handoff.indexOf(words));
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(6000);
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+  });
+
+  it('reserves only the confirmed IM turn, not its thread, group or reply context', () => {
+    const current = decision(cancel);
+    const background = '群内引用，与本次决定无关。'.repeat(500);
+    const imSource = { ...createLocalImSource('slack', current, { groupContext: background, replyContext: background }, { sender: { isOwner: true } }),
+      threadContext: [{ author: 'Guest', text: background }] };
+    const timeline = history(cancel, { imSource, delivery: 'turn', autoReviewUserText: current });
+    expect(buildHandoff(timeline, { ...options, targetContextWindow: 128_000 }).handoff).toContain(background);
+    const { handoff } = buildHandoff(timeline, options);
+    expect(handoff).toContain('[User · 来自 Slack]\n' + current);
+    expect(handoff).not.toContain('群内引用');
+    expect(handoff.indexOf('old-b) 发送]\nX 已就绪待确认。')).toBeGreaterThan(handoff.indexOf(current));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
+    const tight = buildHandoff(timeline, { ...options, maxUtf8Bytes: 6000 }).handoff;
+    expect(Buffer.byteLength(tight)).toBeLessThanOrEqual(6000);
+    expect(tight).not.toContain(current);
+    expect(tight).toMatch(/omitted/i);
+  });
+
+  it('keeps only the verified words from a legacy relay under pressure', async () => {
+    const { captureAgentRequest } = await import('../forwardedRequest');
+    const words = '核对 X：' + '甲乙丙。'.repeat(24) + '不发送。';
+    const supplement = 'Relay notes. '.repeat(1800);
+    const { legacy } = await captureAgentRequest('S', supplement, { clientId: 'input', authoredText: words }, async () => [], true, true, 'dest');
+    expect(legacy!.message).toContain(supplement);
+    const timeline = history(cancel);
+    timeline[2] = { ...timeline[2]!, content: legacy!.message, agentMeta: { origin: session('relay', 'Relay'), autoReviewUserText: legacy!.autoReviewUserText } };
+    const { handoff } = buildHandoff(timeline, options);
+    expect(handoff).toContain('session_id: relay) 发送]\n' + words);
+    expect(handoff).not.toContain('Relay notes.');
+    expect(handoff.indexOf('X 已就绪待确认。')).toBeGreaterThan(handoff.indexOf(words));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
+    const unverified = timeline.map((row, index) => index === 2 ? { ...row,
+      agentMeta: { origin: session('relay', 'Relay'), autoReviewUserText: { kind: 'agent-request',
+        request: { sessionId: 'S', clientId: 'input', userText: words, ownerVerified: false } } },
+    } : row);
+    expect(buildHandoff(unverified, options).handoff).not.toContain('session_id: relay) 发送]\n' + words);
+  });
+
+  it('keeps the newest direct input even when the last report precedes it', () => {
+    const latest = { ...rows[2]!, content: decision(approve), createdAt: 18 };
+    const { handoff } = buildHandoff([...rows, latest], options);
+    expect(handoff).toContain(decision(approve));
+    expect(handoff).toContain('old-b) 发送]\nX 已就绪待确认。');
+    expect(handoff.indexOf('X 已就绪待确认。')).toBeLessThan(handoff.indexOf(decision(approve)));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
+  });
+
+  it.each([true, false])('distinguishes the same continuation text by autoResume metadata (%s)', autoResume => {
+    const decision = 'a'.repeat(180) + 'CANCEL X' + 'b'.repeat(1112);
+    const reports = Array.from({ length: 10 }, (_, index) => ({
+      ...report('Report ' + index + ': ' + '核对 abc '.repeat(60), session('s-' + index, 'Task')), createdAt: index + 1,
+    }));
+    const timeline = [msg('user', decision), ...reports.slice(0, -1),
+      { ...msg('user', '继续', 9), agentMeta: JSON.stringify(autoResume ? { delivery: 'turn', autoResume: true } : { delivery: 'turn' }) }, reports.at(-1)!];
+    const { handoff } = buildHandoff(timeline, { ...options, targetContextWindow: 8000, maxUtf8Bytes: 6000 });
+    expect(handoff.includes(decision)).toBe(autoResume);
+    const continuation = handoff.indexOf('[User]\n继续');
+    if (!autoResume) expect(continuation).toBeGreaterThan(-1);
+    if (autoResume) expect(handoff.indexOf('session_id: s-9) 发送]')).toBeGreaterThan(handoff.indexOf(decision));
+    expect(handoff.indexOf('session_id: s-9) 发送]\nReport 9:')).toBeGreaterThan(continuation);
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(6000);
+  });
+
+  it('keeps the 8K fallback and its omission notice', () => {
+    const { handoff } = buildHandoff(rows, { ...options, targetContextWindow: 8000 });
+    expect(handoff).toMatch(/omitted/i);
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+    expect(digest(handoff)).toBe('1071888a5ce6037629bc99d2c7c9f40235a4513e36c83aa0d610010d7a7f3404');
+  });
+
+  it.each([
+    ['roomy', rows, { targetContextWindow: 32_000 }, 'e4e4cd6e197b01ee351fe5ea217af05efbc02a10218123c655d7b2fa5d4ad907'],
+    ['short', short, {}, 'acdead391579d0f7dc83b52d0237b7555771c3e01187630a022505b594a993e8'],
+    ['pure', pure, { targetContextWindow: 8000 }, '039ea5c2f5cea443a0142f26ff7d5c4814ca683e23ad90acf7b1e69712668c44'],
+    ['desktop', rows, { companion: false }, 'a029501fbbd44bcca62186b9609c4e38758c96ede889f41a02fd35277f7329fd'],
+    ['serialized unknown origin', history(cancel, JSON.stringify({ origin: { kind: 'unknown_future_source' } })), {}, 'ea77e0b92accc751500b8ad28936b1f213081849b96537714fa81fb3cbb44e5f'],
+    ['delta', rows, { mode: 'delta' as const }, '5c1e0033aeba180405c0bbcc3518e3bb6a5eac1a5d402e60da18b8e3a7703794'],
+    ['reports', history(cancel, { origin: session('other', 'Report') }), {}, 'c99fd3b129344877b0f5e65b577169ddb1986728669393d502de3776e36729d6'],
+    ['unknown', history(cancel, { origin: { kind: 'unknown_future_source' } }), {}, 'ea77e0b92accc751500b8ad28936b1f213081849b96537714fa81fb3cbb44e5f'],
+    ['malformed', history(cancel, '{bad'), {}, 'ea77e0b92accc751500b8ad28936b1f213081849b96537714fa81fb3cbb44e5f'],
+  ] as const)('matches the pre-change %s replay byte for byte', (_, messages, overrides, baseline) => {
+    expect(digest(buildHandoff(messages, { ...options, ...overrides }).handoff)).toBe(baseline);
+  });
+});
+
+describe('source-scoped replay before display formatting', () => {
+  const previous = 'Do not send. ' + 'previous decision '.repeat(65);
+  const words = 'Use @old.png for comparison only. ' + 'retain the decision '.repeat(45) + 'End.';
+  const context = 'Quoted message @evil.png ' + 'untrusted context '.repeat(400);
+  const receipt = { text: 'private receipt', acceptedAt: 2 };
+  const session = { kind: 'session', senderSessionId: 'relay' };
+  const hook = { kind: 'scheduler', scheduleId: 'hook:chat' };
+  const late = 'Latest report received.';
+  const replay = (row: HandoffSourceMessage, target: 'claude-code' | 'codex' | 'pi' = 'codex', window = 8000) => {
+    const reports = Array.from({ length: 18 }, (_, index) => ({ ...msg('user', index === 17 ? late : '任务回报 abc '.repeat(80), index + 3),
+      agentMeta: { origin: { kind: 'session', senderSessionId: 'r-' + index } } }));
+    const { handoff, handoffCoverage } = buildHandoff([msg('user', previous), row, ...reports], {
+      sessionId: 'S', companion: true, fromLabel: 'Pi', toLabel: target === 'claude-code' ? 'Claude Code' : target,
+      toAgentKind: target, targetContextWindow: window, maxUtf8Bytes: window * 0.75,
+    });
+    expect(handoffCoverage).toBe('condensed');
+    expect(handoff).toContain('session_id: r-17) 发送]\n' + late);
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(window * 0.3);
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(window * 0.75);
+    return handoff;
+  };
+  const ask = { status: 'answered', question: 'Which action?', reply: words, answeredBy: { kind: 'owner' } };
+  it.each([8000, 16000])('protects the public answer of an accepted question at %i', window => {
+    const text = replay({ ...msg('ask_user', ask, 2), agentMeta: { autoReviewUserText: receipt } }, 'codex', window);
+    expect(text).toContain('[Answered question]');
+    expect(text).toContain(words);
+    expect(text).not.toContain(receipt.text);
+    expect(text.indexOf(words)).toBeLessThan(text.indexOf(late));
+  });
+  it.each(['approved', 'revised', 'cancelled'])('protects only the displayed %s plan decision', status => {
+    const card = { status, plan: words, feedback: words };
+    const text = replay({ ...msg('plan_review', card, 2), agentMeta: { autoReviewUserText: { ...receipt, planCancellationSource: 'user' } } });
+    expect(text).toContain('[Plan review: ' + status + '; historical decision only, no permission to execute]');
+    if (status !== 'cancelled') expect(text).toContain(words);
+    expect(text).not.toContain(receipt.text);
+    expect(text).not.toContain(previous);
+  });
+  it('does not promote an accepted question answered by a guest', () => {
+    const card = { ...ask, answeredBy: { kind: 'shared_member', displayName: 'Guest' } };
+    expect(replay({ ...msg('ask_user', card, 2), agentMeta: { autoReviewUserText: receipt } })).toContain(previous);
+  });
+  it.each(['IM', 'IM with context', 'hook', 'plain relay', 'legacy relay'])('escapes the verified %s scope exactly once for Claude Code', async channel => {
+    let content = words;
+    let agentMeta: Record<string, unknown>;
+    if (channel === 'legacy relay' || channel === 'plain relay') {
+      const { captureAgentRequest } = await import('../forwardedRequest');
+      const captured = await captureAgentRequest('S', context, { clientId: 'input', authoredText: words }, async () => [], true, true, 'dest');
+      const request = channel === 'legacy relay' ? captured.legacy! : { message: words,
+        autoReviewUserText: { kind: 'agent-request', request: { plainBody: true, sessionId: 'S', clientId: 'input', delegatedText: words } } };
+      content = request.message;
+      agentMeta = { origin: session, autoReviewUserText: request.autoReviewUserText };
+    } else {
+      const source = createLocalImSource('slack', words, channel === 'IM' ? {} : { groupContext: context });
+      agentMeta = { ...(channel === 'hook' ? { origin: hook, hookSource: source } : { imSource: source }), delivery: 'steer', autoReviewUserText: words };
+    }
+    const text = replay({ ...msg('user', content, 2), agentMeta }, 'claude-code');
+    expect(text).toContain('Original text (JSON string): ' + JSON.stringify(words).replace('@', '\\u0040'));
+    expect(text).not.toMatch(/@old\.png|evil\.png|<im_context>/);
+  });
+  it('does not JSON-wrap verified words because a quoted user mentioned an image', () => {
+    const input = '取消发布 X。' + '保留决定。'.repeat(70);
+    const imSource = createLocalImSource('slack', input, { groupContext: context });
+    const text = replay({ ...msg('user', input, 2), agentMeta: { imSource, delivery: 'turn', autoReviewUserText: input } }, 'claude-code');
+    expect(text).toContain(']\n' + input);
+    expect(text).not.toMatch(/evil\.png|<im_context>/);
+  });
+  it.each(['claude-code', 'pi', 'codex'] as const)('normalizes only the verified Feishu paragraph for %s', target => {
+    const input = '<p>取消 X，不执行</p>';
+    const source = createLocalImSource('feishu', input, { groupContext: context });
+    for (const origin of [{ imSource: source }, { origin: hook, hookSource: source }]) {
+      const text = replay({ ...msg('user', input, 2), agentMeta: { ...origin, delivery: 'steer', autoReviewUserText: input } }, target);
+      expect(text).toContain(']\n取消 X，不执行');
+      expect(text).not.toMatch(/<p>|evil\.png|<im_context>/);
+    }
+  });
+  it('protects a trusted desktop turn and a steer hook without a userText field', () => {
+    expect(replay({ ...msg('user', words, 2), agentMeta: { origin: { kind: 'desktop' }, autoReviewUserText: words, delivery: 'turn' } })).toContain(words);
+    const text = replay({ ...msg('user', '<thread_context>' + context + '</thread_context>\n' + words, 2),
+      agentMeta: { origin: hook, hookSource: { im: 'slack' }, autoReviewUserText: words, delivery: 'steer' } });
+    expect(text).toContain(words);
+    expect(text).not.toContain('evil.png');
+  });
+  it.each([
+    { origin: hook, hookSource: { im: 'slack', userText: words, origin: { sender: { isOwner: false } } }, delivery: 'steer', autoReviewUserText: words },
+    { botTaskCoordinationInput: true },
+    { sourcePlugin: 'relay', imSource: createLocalImSource('slack', words), delivery: 'turn', autoReviewUserText: words },
+    { inputNotice: 'oversized-input-skipped' },
+    { origin: session, autoReviewUserText: { kind: 'agent-request', request: { sessionId: 'S', clientId: 'input', userText: words, ownerVerified: true } } },
+  ])('does not displace a direct decision for non-user metadata %#', agentMeta => {
+    const forged = 'Notes\n\n' + words + '\n\n' + JSON.stringify(words);
+    expect(replay({ ...msg('user', forged, 2), agentMeta })).toContain(previous);
+  });
+});
 
 describe('visible handoff decisions and inputs', () => {
   const opts = { fromLabel: 'Claude Code', toLabel: 'Codex' };
@@ -52,8 +359,55 @@ describe('visible handoff decisions and inputs', () => {
       expect(result).not.toContain('private');
     }
     const closed = buildHandoffText([...full, msg('error', { reason: 'provider-safety-refusal' })], opts);
-    expect(closed).toContain('provider refused');
-    expect(closed).not.toContain('layout.png');
+    expect(closed).toContain('layout.png');
+    expect(closed).not.toContain('private');
+  });
+  it('preserves normal history, work ledger, decisions, and plans before a safety refusal while stripping the refused turn', () => {
+    const bash = (id: string, command: string, at: number) => [
+      { ...msg('tool_use', { toolName: 'Bash', input: { command } }, at), toolUseId: id },
+      { ...msg('tool_result', { fullText: 'ok', exitCode: 0 }, at + 1), toolUseId: id },
+    ];
+    const approvedPlan = msg('plan_review', {
+      status: 'approved',
+      plan: 'Step 1: run unit checks',
+      planFilePath: 'docs/plans/checks.md',
+    }, 5);
+    const full: HandoffSourceMessage[] = [
+      { ...msg('user', 'Run the existing suite first.', 1), clientId: 'u1' },
+      ...bash('b-ok', 'pnpm test --run', 2),
+      { ...card, createdAt: 4 },
+      approvedPlan,
+      msg('assistant', 'The existing test suite passed.', 6),
+      { ...msg('user', 'Audit the firewall rules.', 10), clientId: 'u2' },
+      msg('assistant', 'Starting partial refused output...', 11),
+      ...bash('b-refused', 'nmap -sV target.example', 12),
+      msg('error', { reason: 'provider-safety-refusal', message: 'This content was flagged for possible cybersecurity risk.' }, 14),
+    ];
+    const handoff = buildHandoffText(full, opts);
+    expect(handoff).toContain('Run the existing suite first.');
+    expect(handoff).toContain('The existing test suite passed.');
+    expect(handoff).toContain('pnpm test --run');
+    expect(handoff).toContain('Sort order?');
+    expect(handoff).toContain('Ascending');
+    expect(handoff).toContain('Step 1: run unit checks');
+    expect(handoff).toContain('Audit the firewall rules.');
+    expect(handoff).not.toContain('Starting partial refused output');
+    expect(handoff).not.toContain('nmap -sV target.example');
+    expect(handoff).not.toContain('cybersecurity risk');
+
+    const replay = buildUserReplayHandoff(full, opts, 'u2');
+    expect(replay?.userClientId).toBe('u2');
+    expect(buildUserReplayHandoff(full, opts, { sourceClientIds: ['u2'], retryClientId: 'u2-retry' })).toEqual({
+      userClientId: 'u2-retry',
+      text: replay?.text,
+    });
+    expect(replay?.text).toContain('Run the existing suite first.');
+    expect(replay?.text).toContain('The existing test suite passed.');
+    expect(replay?.text).toContain('pnpm test --run');
+    expect(replay?.text).toContain('Step 1: run unit checks');
+    expect(replay?.text).not.toContain('Audit the firewall rules.');
+    expect(replay?.text).not.toContain('Starting partial refused output');
+    expect(replay?.text).not.toContain('nmap -sV target.example');
   });
   it('budgets the human answer ahead of earlier assistant progress', () => {
     const history = Array.from({ length: 102 }, (_, i) => msg('assistant', 'Working on the example '.repeat(9) + i));
@@ -767,6 +1121,40 @@ describe('buildHandoffText', () => {
     expect(text.length).toBeLessThanOrEqual(16000);
   });
 
+  it('omits inline ACP audio bytes only from native recovery text and keeps the tool receipt', () => {
+    const audio = { type: 'audio', mimeType: 'audio/wav', data: 'UklGRgAAAABXQVZF', transcript: 'spoken receipt' };
+    const fullText = JSON.stringify({ content: [audio, { type: 'text', text: 'receipt 42' }, { type: 'audio', data: 'catalog entry' }] }, null, 2);
+    const messages = [msg('user', 'Continue'), msg('tool_result', { fullText })];
+    const original = JSON.stringify(messages);
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const text = buildHandoffText(messages, recovery);
+    expect(text).not.toContain(audio.data);
+    expect(text).toContain('spoken receipt');
+    expect(text).toContain('catalog entry');
+    expect(text).toContain('receipt 42');
+    expect(JSON.stringify(messages)).toBe(original);
+    expect(buildHandoffText(messages, { ...recovery, reason: 'agent-switch' })).toContain(audio.data);
+    expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'codex' })).toContain(audio.data);
+  });
+
+  it('omits ACP audio bytes from truncated tool results in native recovery text', () => {
+    const audioData = 'UklGRgAAAABXQVZF' + 'A'.repeat(13_000);
+    const stored = capToolResultTextForPersist(JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 42' },
+        { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: audioData },
+      ],
+    }));
+    expect(stored).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+    const messages = [msg('user', 'Continue'), msg('tool_result', { fullText: stored })];
+    const text = buildHandoffText(messages, { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' });
+    expect(text).not.toContain('UklGRgAAAABXQVZF');
+    expect(text).not.toContain(audioData.slice(0, 64));
+    expect(text).toContain('[audio omitted]');
+    expect(text).toContain('spoken receipt');
+    expect(text).toContain('receipt 42');
+  });
+
   it.each([
     '{"ok":true,"receiptId":"42"}',
     { ok: true, receiptId: '42' },
@@ -912,6 +1300,23 @@ describe('buildHandoffText', () => {
     }
     const text = buildHandoffText(messages, opts);
     expect(text.length).toBeLessThanOrEqual(16_000);
+  });
+
+  it.each([true, false])('reserves the latest worker reference in an 8K replay (with origin: %s)', withOrigin => {
+    const direct = 'D'.repeat(2625);
+    const raw = 'W'.repeat(1800);
+    const reports = Array.from({ length: 11 }, (_, index) => ({ ...msg('user', 'session-' + index + ' ' + 's'.repeat(300), index + 1),
+      agentMeta: { origin: { kind: 'session', senderSessionId: 's' + index, senderSessionTitle: 'Report' + index } } }));
+    const worker = { ...msg('user', JSON.stringify({ orcaSource: 'worker', content: raw }), 12), clientId: 'last-worker-42',
+      agentMeta: withOrigin ? { origin: { kind: 'orca', senderSessionId: 'w42', senderLabel: 'LastWorker', displayText: raw } } : null };
+    const { handoff, handoffCoverage } = buildHandoff([msg('user', direct), ...reports, worker], {
+      sessionId: 'S', companion: true, fromLabel: 'Pi', toLabel: 'Codex', targetContextWindow: 8000, maxUtf8Bytes: 6000 });
+    expect(handoffCoverage).toBe('condensed');
+    expect(handoff).toContain(direct);
+    expect(handoff).toContain('report_id "last-worker-42"');
+    expect(handoff.indexOf(direct)).toBeLessThan(handoff.indexOf('report_id "last-worker-42"'));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(6000);
   });
 
   it('换模型时 Worker 长回报只带通知与 report_id，短回报照旧带全文', () => {
@@ -1074,6 +1479,60 @@ describe('prependHandoffToUserMessage', () => {
       content: [{ type: 'text', text: 'H' }, { type: 'text', text: '新消息' }],
     });
     expect(original.content).toHaveLength(1);
+  });
+});
+
+describe('Pi to Codex handoff text', () => {
+  const options = {
+    fromLabel: 'Pi', fromAgentKind: 'pi', toLabel: 'Codex', toAgentKind: 'codex', reason: 'agent-switch',
+  } as const;
+
+  it('keeps intact characters and literal escapes in a complete replay', () => {
+    const text = '🔊𠮷 \\ud83d';
+    const result = buildHandoff([msg('assistant', text)], options);
+    expect(result.handoffCoverage).toBe('complete');
+    expect(result.handoff).toContain(text);
+  });
+
+  it('repairs already damaged history before saving a new replay', () => {
+    const result = buildHandoff([msg('assistant', 'before\ud83d after\udd0a 🔊')], options);
+    expect(result.handoff).toContain('before\ufffd after\ufffd 🔊');
+    expect(result.handoffBytes).toBe(Buffer.byteLength(result.handoff));
+    expect(result.handoffTokens).toBe(estimateHandoffTokens(result.handoff));
+  });
+
+  it('omits both split characters at the edges of a condensed assistant reply', () => {
+    const head = '🔊' + 'x'.repeat(107);
+    const tail = 'y'.repeat(107) + '𠮷';
+    const source = [
+      msg('assistant', head + '🔊' + 'z'.repeat(16_000) + '𠮷' + tail),
+      ...Array.from({ length: 4 }, (_, i) => msg('user', `Follow-up ${i}`, i + 1)),
+    ];
+    const result = buildHandoff(source, options);
+    expect(result.handoffCoverage).toBe('condensed');
+    expect(result.handoff).toContain(`${head}\n…(middle omitted)…\n${tail}`);
+    expect(result.handoff.length).toBeLessThanOrEqual(16_000);
+    expect(result.handoffBytes).toBe(Buffer.byteLength(result.handoff));
+  });
+
+  it('keeps command and attachment prefixes within their original limits', () => {
+    const command = 'x'.repeat(119);
+    const file = 'y'.repeat(119 - '…(truncated)'.length);
+    const handoff = buildHandoffText([
+      msg('user', { text: 'Check', files: [{ name: file + '🔊-report-long.txt' }] }),
+      msg('tool_use', { toolName: 'Bash', input: { command: command + '🔊end' } }),
+    ], options);
+    expect(handoff).toContain(command + '…(truncated)');
+    expect(handoff).toContain(file + '…(truncated)');
+    expect(handoff).toContain(command + '🔊end');
+  });
+
+  it('keeps complete code points on both sides of the preview marker', () => {
+    const marker = '\n…(preview shortened)…\n';
+    const room = 2048 - marker.length;
+    const head = 'a'.repeat(Math.ceil(room / 2) - 1);
+    const tail = 'b'.repeat(Math.floor(room / 2) - 1);
+    expect(handoffPreviewText(head + '🔊' + 'c'.repeat(100) + '🔊' + tail)).toBe(head + marker + tail);
   });
 });
 
@@ -1892,5 +2351,263 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
     expect(reviewWire).toEqual({ wire: '/review auth.ts\n\nHANDOFF', attached: true });
     const compactWire = attachHandoffToUserMessage('/compact', 'HANDOFF', 'claude-code');
     expect(compactWire).toEqual({ wire: '/compact', attached: false });
+  });
+
+  it('strips unpersisted refused turn fragments via stripAfterRefusedUserClientId from replay and work ledger', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Inspect build config.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'pnpm typecheck' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'ok', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Build config looks healthy.', createdAt: 4 },
+      { role: 'user', clientId: 'u2', content: 'Audit the firewall rules.', createdAt: 5 },
+      { role: 'tool_use', toolUseId: 't2', content: { toolName: 'Bash', input: { command: 'cat /etc/firewall.conf' } }, createdAt: 6 },
+      { role: 'assistant', content: 'Partial refused answer A.', createdAt: 7 },
+      { role: 'agent_switch', content: { fromAgentKind: 'codex', toAgentKind: 'cc' }, createdAt: 8 },
+      {
+        role: 'user',
+        clientId: 'u2-retry',
+        content: 'Audit the firewall rules.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 9,
+      },
+      { role: 'assistant', content: 'Partial refused answer B.', createdAt: 10 },
+    ];
+    const opts = {
+      fromLabel: 'Codex',
+      toLabel: 'Claude Code',
+      fromAgentKind: 'codex' as const,
+      toAgentKind: 'claude-code' as const,
+      stripAfterRefusedUserClientId: ['u2', 'u2-retry'],
+    };
+    const built = buildHandoff(history, opts);
+    expect(built.handoff).toContain('Inspect build config.');
+    expect(built.handoff).toContain('Build config looks healthy.');
+    expect(built.handoff).toContain('pnpm typecheck');
+    expect(built.handoff).not.toContain('Partial refused answer A.');
+    expect(built.handoff).not.toContain('Partial refused answer B.');
+    expect(built.handoff).not.toContain('/etc/firewall.conf');
+
+    const replay = buildUserReplayHandoff(history, opts, 'u2');
+    expect(replay?.userClientId).toBe('u2');
+    expect(replay?.text).toContain('Build config looks healthy.');
+    expect(replay?.text).not.toContain('Audit the firewall rules.');
+    expect(replay?.text).not.toContain('Partial refused answer A.');
+    expect(replay?.text).not.toContain('Partial refused answer B.');
+    expect(replay?.text).not.toContain('/etc/firewall.conf');
+  });
+
+  it('stops refused fragment stripping at non-editable user boundaries so earlier completed turns stay intact', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Summarize auth module.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'git status' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'clean', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Auth module uses JWT sessions.', createdAt: 4 },
+      {
+        role: 'user',
+        clientId: 'u-auto',
+        content: '[UI_ACTION_TRIGGER] Please continue from where you left off.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 5,
+      },
+      { role: 'assistant', content: 'Partial refused continuation.', createdAt: 6 },
+      { role: 'error', content: { reason: 'provider-safety-refusal', message: 'Blocked' }, createdAt: 7 },
+    ];
+    expect(hasTrailingSafetyRefusal(history)).toBe(true);
+    expect(findTrailingRefusedUserClientId(history)).toBeUndefined();
+    const cleaned = stripRefusedTurnFragments(history);
+    expect(cleaned.some((row) => row.content === 'Auth module uses JWT sessions.')).toBe(true);
+    expect(cleaned.some((row) => row.toolUseId === 't1')).toBe(true);
+    expect(cleaned.some((row) => row.content === 'Partial refused continuation.')).toBe(false);
+    expect(cleaned.some((row) => row.role === 'error')).toBe(false);
+
+    const built = buildHandoff(history, {
+      fromLabel: 'Codex',
+      toLabel: 'Claude Code',
+      fromAgentKind: 'codex',
+      toAgentKind: 'claude-code',
+    });
+    expect(built.handoff).toContain('Auth module uses JWT sessions.');
+    expect(built.handoff).toContain('git status');
+    expect(built.handoff).not.toContain('Partial refused continuation.');
+  });
+
+  it.each(['full', 'delta', 'user-replay'] as const)('strips an orphan refused prefix before a switch without removing the next request (%s)', mode => {
+    const partial = msg('assistant', 'Suppressed truncated output.', 2);
+    const switchRow = msg('agent_switch', JSON.stringify({ refusedTurnClientId: 'omitted-user' }), 3);
+    const retry = { ...msg('user', 'Continue the original request.', 4), clientId: 'retry' };
+    const answer = msg('assistant', 'Completed response.', 5);
+    const history = [partial, switchRow, retry, answer];
+    const opts = { fromLabel: 'A', toLabel: 'B', workStateMessages: history };
+    const text = mode === 'user-replay'
+      ? buildUserReplayHandoff(history, opts, 'retry')?.text
+      : buildHandoffText(mode === 'delta' ? [partial, answer] : history,
+        { ...opts, mode: mode === 'delta' ? 'delta' : 'full', deltaWatermarkCreatedAt: -1 });
+    expect(text).not.toContain('Suppressed truncated output.');
+    expect(text).toContain('Completed response.');
+    expect(stripRefusedTurnFragments(history)).toEqual([switchRow, retry, answer]);
+  });
+
+  it.each([false, true])('cleans a repeated refused attempt after its original user left the window (sealed %s)', sealed => {
+    const first = msg('agent_switch', { refusedTurnClientId: 'missing' }, 2);
+    const partial = msg('assistant', 'Repeated orphan refusal.', 3);
+    const history = [first, partial, ...(sealed ? [msg('agent_switch', { refusedTurnClientId: 'missing' }, 4)] : [])];
+    const options = { fromLabel: 'A', toLabel: 'B', ...(sealed ? {} : { stripAfterRefusedUserClientId: 'missing' }) };
+    expect(buildHandoffText(history, options)).not.toContain('Repeated orphan refusal.');
+  });
+
+  it('retains ordinary prefixes and turns when a switch has no matching refused user', () => {
+    const partial = msg('assistant', 'Keep this partial progress.', 1);
+    const user = { ...msg('user', 'A normal new request.', 2), clientId: 'normal' };
+    const answer = msg('assistant', 'Keep this completed answer.', 3);
+    const unrelated = msg('agent_switch', { refusedTurnClientId: 'absent-older-user' }, 4);
+    const ordinary = msg('agent_switch', { fromAgentKind: 'cc', toAgentKind: 'codex' }, 2);
+    for (const history of [[partial, ordinary], [partial, user, answer, unrelated]]) {
+      expect(stripRefusedTurnFragments(history)).toEqual(history);
+    }
+  });
+
+  it('strips earlier suppressed refused hops recorded on agent_switch boundaries without touching completed turns', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Inspect build config.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'pnpm typecheck' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'ok', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Build config looks healthy.', createdAt: 4 },
+      { role: 'user', clientId: 'u2', content: 'Audit the firewall rules.', createdAt: 5 },
+      { role: 'assistant', content: 'Suppressed refusal partial A.', createdAt: 6 },
+      {
+        role: 'agent_switch',
+        content: {
+          fromAgentKind: 'codex',
+          toAgentKind: 'cc',
+          refusedTurnClientId: 'u2',
+        },
+        createdAt: 7,
+      },
+      {
+        role: 'user',
+        clientId: 'u2-retry',
+        content: 'Audit the firewall rules.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 8,
+      },
+      { role: 'assistant', content: 'Suppressed refusal partial B.', createdAt: 9 },
+    ];
+    const built = buildHandoff(history, {
+      fromLabel: 'Claude Code',
+      toLabel: 'Pi',
+      fromAgentKind: 'claude-code',
+      toAgentKind: 'pi',
+      stripAfterRefusedUserClientId: 'u2-retry',
+    });
+    expect(built.handoff).toContain('Build config looks healthy.');
+    expect(built.handoff).toContain('pnpm typecheck');
+    expect(built.handoff).not.toContain('Suppressed refusal partial A.');
+    expect(built.handoff).not.toContain('Suppressed refusal partial B.');
+  });
+});
+
+describe('agent-switch continuity under pressure', () => {
+  const opts = {
+    reason: 'agent-switch' as const, fromLabel: 'Claude Code', toLabel: 'Codex',
+    sessionId: 'task', targetContextWindow: 128_000, compactMode: true,
+  };
+  const prompt = 'Inspect the pending build. '.repeat(45);
+  const scheduled = (scheduleId: string, text = prompt) => ({
+    ...msg('user', text), agentMeta: { origin: { kind: 'scheduler', scheduleId } },
+  });
+  const use = (id: string) => msg('tool_use', { toolName: 'Bash', toolUseId: id, input: { command: 'run ' + id } });
+  const result = msg('tool_result', { toolUseId: 'a', output: 'build failed on step 3' });
+
+  it('does not trade an answered card image or a plan decision for a recent tool result', () => {
+    const plan = 'Please cancel. ' + 'P'.repeat(600) + ' END';
+    const rows = [
+      use('a'), msg('tool_result', { toolUseId: 'a', output: 'RECENT ' + 'R'.repeat(30000) }),
+      scheduled('check'), scheduled('check'), msg('assistant', 'S'.repeat(700)),
+      msg('plan_review', { status: 'revised', feedback: plan }),
+      msg('ask_user', { status: 'answered', question: 'Which?', reply: 'Reject', answeredBy: { kind: 'im_guest' },
+        images: [{ originalName: 'decision.png', url: 'cindy-media://blobs/decision.png' }] }),
+    ];
+    const budget = { ...opts, targetContextWindow: 32000, maxUtf8Bytes: 6500 };
+    const baseline = buildHandoff(rows, { ...budget, reason: undefined });
+    const switched = buildHandoff(rows, budget);
+    for (const replay of [baseline, switched]) {
+      expect(replay.handoffCoverage).toBe('condensed');
+      expect(replay.handoff).toContain(plan);
+      expect(replay.handoff).toContain('Reject');
+      expect(replay.handoff).toContain('cindy-media://blobs/decision.png');
+      expect(replay.handoffTokens).toBeLessThanOrEqual(8000);
+      expect(replay.handoffBytes).toBeLessThanOrEqual(6500);
+    }
+  });
+
+  it('folds only equivalent schedule triggers while retaining decisions, progress and parallel call IDs', () => {
+    const rows = [
+      msg('user', 'Do not release yet'), scheduled('different'), scheduled('check', 'new event'),
+      ...Array.from({ length: 44 }, () => scheduled('check')),
+      use('a'), use('b'), result, msg('assistant', 'waiting for review'),
+    ];
+    const built = buildHandoff(rows, opts);
+    expect(built.handoffCoverage).toBe('condensed');
+    expect(built.handoffTokens).toBeLessThanOrEqual(8000);
+    expect(built.handoff.split(prompt)).toHaveLength(3);
+    expect(built.handoff.match(/Same scheduled instruction/g)).toHaveLength(43);
+    for (const text of ['Do not release yet', 'new event', 'run a', 'run b', 'build failed on step 3', 'waiting for review']) {
+      expect(built.handoff).toContain(text);
+    }
+  });
+
+  it.each(['before', 'after'])('expands the latest tool result %s repeated triggers without undoing the fold', position => {
+    const triggers = Array.from({ length: 5 }, () => scheduled('check'));
+    const output = 'x'.repeat(500) + 'step 42 failed' + 'y'.repeat(60_000);
+    const tool = [use('a'), msg('tool_result', { toolUseId: 'a', output })];
+    const rows = position === 'before' ? [...tool, ...triggers] : [...triggers, ...tool];
+    const built = buildHandoff(rows, opts);
+    expect(built.handoff.match(/Same scheduled instruction/g)).toHaveLength(4);
+    expect(built.handoff).toContain('step 42 failed');
+    expect(built.handoffTokens).toBeLessThanOrEqual(8000);
+  });
+
+  it('uses the remaining budget for the latest long reply after folding scheduled triggers', () => {
+    const built = buildHandoff([
+      ...Array.from({ length: 5 }, () => scheduled('check')),
+      msg('assistant', 'x'.repeat(500) + 'waiting for approval' + 'y'.repeat(60_000)),
+    ], opts);
+    expect(built.handoff.match(/Same scheduled instruction/g)).toHaveLength(4);
+    expect(built.handoff).toContain('waiting for approval');
+    expect(built.handoffTokens).toBeLessThanOrEqual(8000);
+  });
+
+  it('keeps the latest result and its matching call before filling the budget with status messages', () => {
+    const built = buildHandoff([
+      msg('user', 'Only inspect'), use('a'), use('b'), result,
+      ...Array.from({ length: 15 }, () => msg('assistant', 'progress '.repeat(600))),
+      msg('assistant', 'review pending'),
+    ], { ...opts, maxUtf8Bytes: 12_000 });
+    expect(built.handoffBytes).toBeLessThanOrEqual(12_000);
+    for (const text of ['Only inspect', 'run a', 'run b', 'build failed on step 3', 'review pending']) {
+      expect(built.handoff).toContain(text);
+    }
+  });
+
+  it('leaves complete histories, hooks, ordinary input and rebuilds alone', () => {
+    const pair = [scheduled('check'), scheduled('check')];
+    expect(buildHandoffText(pair, opts).split(prompt)).toHaveLength(3);
+    const large = msg('assistant', 'x'.repeat(60_000));
+    const distinct = [scheduled('hook:a'), scheduled('hook:a'), msg('user', prompt), msg('user', prompt), large];
+    expect(buildHandoffText(distinct, opts).split(prompt)).toHaveLength(5);
+    expect(buildHandoffText([...pair, large], { ...opts, reason: 'message-rewind' }).split(prompt)).toHaveLength(3);
+  });
+
+  it('limits the ledger to changes while away and restores earlier work on fresh fallback', () => {
+    const delta = [use('recent')];
+    const history = [use('before'), ...delta];
+    const input = { ...opts, mode: 'delta' as const, workStateMessages: history };
+    const resumed = buildHandoff(delta, input);
+    expect(resumed.workLedgerCount).toBe(1);
+    expect(resumed.handoff).toContain('run recent');
+    expect(resumed.handoff).not.toContain('run before');
+    const fresh = buildHandoff(delta, { ...input, parkedContextTokens: 99_000 });
+    expect(fresh.effectiveMode).toBe('full');
+    expect(fresh.handoff).toContain('run before');
   });
 });

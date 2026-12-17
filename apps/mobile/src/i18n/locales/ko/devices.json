@@ -137,10 +137,30 @@
       "recheckA11y": "업데이트 다시 확인",
       "checkFailed": "업데이트를 확인할 수 없습니다.",
       "listBadgeA11y": "{{name}}의 Cindy를 {{version}}(으)로 업데이트",
+      "noAvailableNow": "현재 채널에 설치할 수 있는 업데이트가 없습니다",
+      "verifiedAt": "확인 시각 {{time}}",
+      "checkAgain": "업데이트 확인",
+      "unsupported": "이 컴퓨터는 원격 업데이트 확인을 지원하지 않습니다.",
+      "legacyChannel": "이 컴퓨터에서는 현재 채널의 최신 버전을 확인할 수 없습니다.",
+      "downloadedTitle": "버전 {{version}} 다운로드 완료",
+      "computerOffline": "컴퓨터가 오프라인입니다. 다시 연결된 후 확인하세요.",
+      "restartUnverified": "재시작 후 실행 버전을 확인할 수 없습니다. 컴퓨터가 다시 연결된 후 확인하세요.",
+      "installUnverified": "설치 완료를 확인할 수 없습니다. 대상 컴퓨터에서 시스템 권한 확인이나 수동 설치가 필요한지 확인하세요.",
+      "idleInstall": "유휴 상태일 때 업데이트 설치",
+      "windowStart": "시작 시간",
+      "anyTime": "유휴 상태일 때 언제든",
+      "windowDuration": "지속 시간",
+      "windowHours_one": "{{count}}시간",
+      "windowHours_other": "{{count}}시간",
+      "desktopTimeZone": "컴퓨터 시간대: {{zone}}",
+      "savingPolicy": "저장하고 컴퓨터에서 확인 중…",
+      "policyUnverified": "저장된 설정을 확인할 수 없습니다. 컴퓨터를 확인한 후 다시 시도하세요.",
       "confirm": {
         "title": "“{{name}}”의 Cindy를 업데이트할까요?",
         "description": "Cindy가 {{from}}에서 {{to}}(으)로 업데이트되고 해당 기기에서 재시작됩니다. 원격 연결이 잠시 끊깁니다.",
         "busyWarning": "해당 기기에서 작업이나 백그라운드 작업이 실행 중입니다. 재개 조건을 충족하는 대화 작업은 업데이트 재시작 후 자동으로 이어서 진행되지만, 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
+        "interruptionHint": "재시작으로 작업이 중단될 수 있습니다. 백그라운드 명령과 진행 중인 생성이 중지될 수 있습니다.",
+        "localPermissionHint": "시스템에서 권한을 요청하는 경우 대상 컴퓨터에서 확인해야 합니다.",
         "linuxPermissionHint": "관리형 Linux 설치에서는 대상 컴퓨터에서 시스템 비밀번호를 요구할 수 있습니다.",
         "windowsPermissionHint": "보호된 폴더에 설치된 경우 대상 컴퓨터에서 시스템 권한 확인이 필요할 수 있습니다.",
         "action": "지금 업데이트"
@@ -222,6 +242,19 @@
         "handheld": "핸드헬드"
       },
       "defaultDetectedHint": "기본값 · {{label}} 자동 인식"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "이 컴퓨터에서 Agent-Net 활성화",
+      "enableDescription": "\"{{name}}\"이(가) 기존 Device Link를 사용 중입니다. 더 빠르고 안전한 암호화 연결을 위해 Agent-Net을 켜세요.",
+      "enableManualDescription": "\"{{name}}\"이(가) 기존 Device Link를 사용 중입니다. 컴퓨터의 설정 → 원격 연결에서 Agent-Net을 켜세요.",
+      "updateTitle": "Agent-Net 사용을 위해 Cindy 업데이트",
+      "updateDescription": "\"{{name}}\"의 버전이 낮아 기존 Device Link를 사용 중입니다. 해당 컴퓨터에서 Cindy를 업데이트한 뒤 Agent-Net을 켜세요.",
+      "openSettings": "컴퓨터에서 Agent-Net 설정 열기",
+      "openSettingsShort": "열기",
+      "opening": "여는 중…",
+      "openedOnComputer": "\"{{name}}\"에서 원격 연결 설정을 열었습니다.",
+      "openFailed": "설정을 열 수 없습니다. 컴퓨터에서 설정 → 원격 연결을 직접 열어 주세요.",
+      "dismiss": "닫기"
     }
   },
   "common": {
@@ -281,9 +314,12 @@
         "never": "온라인 기록 없음",
         "unknown": "마지막 온라인 시간 알 수 없음",
         "justNow": "방금 온라인",
-        "minutesAgo": "{{count}}분 전 온라인",
-        "hoursAgo": "{{count}}시간 전 온라인",
-        "daysAgo": "{{count}}일 전 온라인",
+        "minutesAgo_one": "{{count}}분 전 온라인",
+        "minutesAgo_other": "{{count}}분 전 온라인",
+        "hoursAgo_one": "{{count}}시간 전 온라인",
+        "hoursAgo_other": "{{count}}시간 전 온라인",
+        "daysAgo_one": "{{count}}일 전 온라인",
+        "daysAgo_other": "{{count}}일 전 온라인",
         "onDate": "마지막 온라인 {{date}}"
       }
     },
@@ -635,6 +671,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "표시 설정의 필터에서 조정하거나 재설정할 수 있습니다.",
       "filterTeammatesHeading": "동반자",
+      "showTeammateTasks": "동반자 작업 표시",
       "filterAnySource": "전체",
       "filterHideAutomations": "자동화 작업 숨기기",
       "filterHideAllTeammates": "모두 숨기기",
@@ -689,7 +726,9 @@
         "pendingSync": "동기화 대기 중",
         "pendingArchiveSync": "컴퓨터가 온라인이 되면 자동 보관",
         "offlineCompleteRejectedDirty": "“{{title}}”을(를) 대기 중으로 되돌렸습니다: worktree에 커밋되지 않은 변경 사항이 있어 확인 후 보관해야 합니다.",
-        "offlineCompleteRejectedNewActivity": "“{{title}}”을(를) 대기 중으로 되돌렸습니다: 오프라인 동안 이 작업에 새 활동이 있었습니다.",
+        "offlineCompleteRejectedNewActivity": "“{{title}}”에 새 활동이 있어 완료로 처리하지 않았습니다.",
+        "offlineNewActivityCount": "작업 {{count}}개에 새 활동이 있어 완료로 처리하지 않았습니다.",
+        "offlineChangesSkipped": "작업 {{count}}개의 변경 사항을 동기화하지 못했습니다. 받은 편지함을 확인하세요.",
         "offlineCompleteRejectedRunning": "“{{title}}”을(를) 대기 중으로 되돌렸습니다: 작업이 현재 실행 중입니다.",
         "offlineCompleteRejectedAttached": "“{{title}}”을(를) 대기 중으로 되돌렸습니다: 연결되었거나 공유 중인 작업이라 자동 보관되지 않았습니다.",
         "offlineCompleteRejectedPreflight": "“{{title}}”을(를) 대기 중으로 되돌렸습니다: 보관 전에 worktree 상태를 확인할 수 없었습니다."
@@ -1045,7 +1084,11 @@
     "mrCount_one": "MR {{count}}개",
     "prMrCount_one": "PR {{count}}개",
     "mrCount_other": "MR {{count}}개",
-    "prMrCount_other": "PR {{count}}개"
+    "prMrCount_other": "PR {{count}}개",
+    "pin": "맨 위에 고정",
+    "unpin": "고정 해제",
+    "pinned": "고정됨",
+    "pinFailed": "동반자 고정 상태를 변경하지 못했습니다."
   },
   "companionProfile": {
     "avatar": "아바타",
@@ -1131,7 +1174,10 @@
       "discord": "Discord"
     },
     "voice": "음성 통화",
-    "wallpaper": "배경화면"
+    "wallpaper": "배경화면",
+    "keepLocalProject": "로컬 프로젝트 폴더 및 자동화 유지",
+    "deleteDescriptionPurge": "{{name}}을(를) 삭제하면 그룹 채팅과 외부 IM 연결이 해제되고 로컬 폴더, 자동화, 대화 기록 및 worktree가 모두 정리됩니다. 이 작업은 되돌릴 수 없습니다.",
+    "deleteDescriptionKeepProject": "{{name}}을(를) 삭제하고 그룹 채팅과 외부 IM 연결을 해제하지만 로컬 프로젝트 폴더, 파일 및 자동화는 일반 프로젝트로 유지합니다."
   },
   "companionImport": {
     "title": "동반자 가져오기",
@@ -1244,7 +1290,7 @@
     "switchFailed": "지금은 주 컴퓨터를 바꿀 수 없습니다. 잠시 후 다시 시도하세요.",
     "skillTargetOutdated": "“{{device}}”에서는 본문이 64 KB를 넘는 스킬을 받아올 수 없습니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
     "skillTargetOutdated_skill": "“{{device}}”에서는 스킬 “{{slug}}”을(를) 받아올 수 없습니다. 본문이 {{bodyBytes, number}}바이트로, 64 KB 한도를 초과합니다. “{{name}}”은(는) 기존 컴퓨터에서 계속 실행됩니다. 다른 컴퓨터를 선택하세요.",
-    "unknownDevice": "다른 컴퓨터",
+    "unknownDevice": "이름 없는 컴퓨터",
     "runsOn": "“{{device}}”에서 실행 중",
     "homeTitle": "주 컴퓨터",
     "moveTo": "“{{device}}”(으)로 옮기기",
@@ -1268,7 +1314,12 @@
     "switchConflict": "{{name}}의 주 컴퓨터가 이미 바뀌어 이번에는 옮기지 않았습니다",
     "homeOutdated": "주 컴퓨터 “{{device}}”의 Cindy가 이전 버전입니다. 업데이트하거나 그 컴퓨터에서 변경하세요",
     "homeUnreachable": "“{{device}}”에 연결할 수 없습니다. 온라인 상태이고 “동일 계정 기기의 이 컴퓨터 제어 허용”이 켜져 있어야 합니다",
-    "sendUnreachable": "메시지가 주 컴퓨터 “{{device}}”에 전달되지 않았습니다. 오프라인일 수 있습니다. 다른 컴퓨터에서 계속할 수 있습니다."
+    "sendUnreachable": "메시지가 주 컴퓨터 “{{device}}”에 전달되지 않았습니다. 오프라인일 수 있습니다. 다른 컴퓨터에서 계속할 수 있습니다.",
+    "deleteAction": "동반자 삭제",
+    "deleteTitle": "“{{name}}”을(를) 삭제할까요?",
+    "deleteConfirm": "동반자 삭제",
+    "deleteDescriptionPurge": "{{name}}을(를) 즉시 삭제하고 그룹 채팅과 외부 IM 연결을 해제합니다. 원래 컴퓨터가 다음에 온라인이 되면 백그라운드에서 로컬 폴더, 자동화, 대화 기록 및 worktree를 자동으로 정리합니다.",
+    "deleteDescriptionKeepProject": "{{name}}을(를) 즉시 삭제하고 그룹 채팅과 외부 IM 연결을 해제합니다. 원래 컴퓨터가 다음에 온라인이 되면 백그라운드에서 로컬 폴더, 파일 및 자동화를 일반 프로젝트로 전환해 유지합니다."
   },
   "sessionImport": {
     "entry": "다른 도구에서 가져오기",
@@ -1284,6 +1335,7 @@
     "emptyDescription": "Cindy는 아래 도구의 작업을 가져올 수 있습니다. 도구를 사용한 뒤 다시 스캔하세요.",
     "noMatch": "조건에 맞는 작업이 없습니다",
     "dialogue": "대화",
+    "folderUnconfirmed": "폴더 상태 미확인",
     "folderMissing": "원래 폴더 없음",
     "groupTasks_one": "작업 {{count}}개",
     "groupTasks_other": "작업 {{count}}개",

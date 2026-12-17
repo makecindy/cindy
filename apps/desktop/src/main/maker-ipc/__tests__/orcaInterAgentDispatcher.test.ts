@@ -227,6 +227,27 @@ describe('sender-chosen steering into an active turn', () => {
     targetSessionId: 'target-session', rawContent: 'Completed work', source: 'worker' as const,
     senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'report-test' },
   };
+  it('queues system follow-up events durably without a Worker report receipt or envelope', async () => {
+    const h = createHarness();
+    const label = '系统转发 · 工程 Worker 的跟进';
+    const text = '[Auto-bridged: 跟进事件]\n\nPR #42 已合并';
+    const isCurrent = () => true;
+    const verify = async () => true;
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      ...report, senderLabel: label, rawContent: 'PR #42 已合并', autoBridge: true, followUpEvent: { agentText: text },
+      silent: true, delivery: 'queue', queueNoticeIfCurrent: isCurrent, verifyQueueNotice: verify,
+      reportClientId: 'hook-orca-follow-up:42',
+    });
+    expect(result).toMatchObject({ ok: true, mode: 'queued' });
+    const item = firstQueuedItem(h.queuedItems);
+    expect(item).toMatchObject({ clientId: 'hook-orca-follow-up:42', silent: true, durableDelivery: true, toolsDisabled: true,
+      text, origin: { autoBridge: true, followUpEvent: true, kind: 'orca', senderLabel: label, displayText: 'PR #42 已合并' } });
+    expect(item.orcaReportDelivery).toBeUndefined();
+    expect(JSON.parse(item.persistedContent)).toEqual({ orcaSource: 'worker', content: 'PR #42 已合并' });
+    expect(h.deps.enqueueQueuedMessage).toHaveBeenCalledWith('target-session', item, expect.any(Function), isCurrent, verify);
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+  });
+
   it('does not silently queue a BYOK relay startup revocation', async () => {
     const h = createHarness({
       useHostSendTransaction: true,
@@ -257,8 +278,10 @@ describe('sender-chosen steering into an active turn', () => {
     const binding = vi.spyOn(sessionBindings, 'readModelGroupBindingForDispatch').mockResolvedValue(null);
     onTestFinished(() => { binding.mockRestore(); });
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (id, _message, _createOpts, opts) => {
         await runModelGroupBeforeSend({
+          commitRoutePick: () => {},
           readSession: async () => ({ source: 'desktop', agentKind: 'pi', providerId: 'a', model }),
           readDeferredChoice: store.read, clearDeferredChoice: store.clear, resolveDeferredSelection: resolve,
           applySameEngineRoute: async args => {
@@ -456,6 +479,7 @@ describe('sender-chosen steering into an active turn', () => {
     let dispatcher!: OrcaInterAgentDispatcher;
     const snapshots: AgentInputQueuedMessage[][] = [];
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (_sid, _message, _opts, sendOpts) => {
         await sendOpts.persistUserMessage?.onPersisted?.();
         for (const fn of listeners) fn({ type: 'text', data: { text: 'Lead reply after retained admission', isFinal: true } } as AgentEvent);
@@ -657,6 +681,7 @@ describe('sender-chosen steering into an active turn', () => {
       });
       const createUserMessage = vi.fn();
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: async (_id, message, _createOpts, opts) => {
           await session.send(message as UserMessage | string);
           await opts.persistUserMessage?.onPersisted?.();
@@ -2163,6 +2188,7 @@ describe('Orca reports in general next-turn batching', () => {
     const discarded = vi.fn();
     const steered = vi.fn(async () => {});
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (_sessionId, message, _createOpts, sendOpts) => {
         dispatchCalls += 1;
         if (opts.failFirstDispatch === 'session-running' && dispatchCalls === 1) {

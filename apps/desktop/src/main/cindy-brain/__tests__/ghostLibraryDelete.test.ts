@@ -39,7 +39,7 @@ const loadDelete = createGhostProductionCallbacks<{
 let directory: string;
 
 function harness() {
-  const state = { owner: { mode: 'cloud', dataOwnerId: 'owner', generation: 1 }, pending: false };
+  const state = { owner: { mode: 'cloud', dataOwnerId: 'owner', generation: 1 }, lifetime: 0, pending: false };
   const scopeKey = () => state.owner.dataOwnerId + ':' + state.owner.generation;
   const userPath = (...parts: string[]) => path.join(directory, state.owner.dataOwnerId, ...parts);
   const ghost = (namespace: string | null = 'acme', revision = 'original'): InstalledGhost => ({
@@ -59,18 +59,20 @@ function harness() {
   const disposeGhost = vi.fn(async () => {});
   const checkMeta = vi.fn(assertLibraryMetaOwner);
   const confirmDialog = deferred<boolean>();
-  const requestHostGhostConfirm = vi.fn(() => confirmDialog.promise);
+  const confirmationRequested = deferred<void>();
+  const requestHostGhostConfirm = vi.fn(() => { confirmationRequested.resolve(); return confirmDialog.promise; });
   const setRelocating = vi.fn();
+  const refreshGrant = vi.fn(async () => {});
   const api = loadDelete({
-    path, ghostInstallApprovalToken, deliveryNamespaceFields, installedGhostMutationTargetToken,
+    path, ghostInstallApprovalToken, deliveryNamespaceFields, installedGhostMutationTargetToken, findInstalledGhostByInstanceId,
     resolvePluginLibraryStorageKey, isGhostInstanceId,
     findGhostForInstanceId: (id: string) => findInstalledGhostByInstanceId(ghosts, id) ?? null,
     activeOwnerScopeKey: scopeKey, isAppSessionBoundaryPending: () => state.pending,
-    getActiveAppSession: () => ({ ...state.owner }), ghostMutationCoordinator: coordinator,
+    getDataOwnerLifetime: () => state.lifetime, getActiveAppSession: () => ({ ...state.owner }), ghostMutationCoordinator: coordinator,
     getGhostManager: () => manager, getGhostLibrarySlot: () => ({ disposeGhost, setRelocating }),
     getGhostLibraryBindingStore: () => binding, assertLibraryMetaOwner: checkMeta,
     ownerScopedUserDataPath: userPath, trashGhostLibrary,
-    refreshMivoLibraryExtraDirGrant: async () => {}, assertTrustedAppRendererEvent: () => {},
+    refreshMivoLibraryExtraDirGrant: refreshGrant, assertTrustedAppRendererEvent: () => {},
     throwIpcError: (code: string, message: string) => { throw new Error(code + ': ' + message); },
     requestHostGhostConfirm,
     t: (key: string) => key, log: { info: vi.fn(), warn: vi.fn() },
@@ -83,8 +85,8 @@ function harness() {
     return root;
   };
   const root = createLibrary();
-  return { ...api, state, ghost, manager, binding, removeBinding, disposeGhost, checkMeta,
-    confirmDialog, requestHostGhostConfirm, setRelocating, coordinator, createLibrary, root, userPath,
+  return { ...api, state, ghost, manager, binding, removeBinding, disposeGhost, checkMeta, refreshGrant,
+    confirmDialog, confirmationRequested, requestHostGhostConfirm, setRelocating, coordinator, createLibrary, root, userPath,
     setGhosts: (next: InstalledGhost[]) => { ghosts = next; },
     invoke: () => api.handler({ sender: { id: 7 } }, 'helper'),
     unchanged: () => {
@@ -102,6 +104,7 @@ describe('Library delete Host confirmation', () => {
   it('does not apply organization confirmation to a root that reuses its physical key', async () => {
     const run = harness();
     const deleting = run.invoke();
+    await run.confirmationRequested.promise;
     expect(run.requestHostGhostConfirm).toHaveBeenCalledWith(
       {
         ghostId: 'helper',
@@ -131,6 +134,7 @@ describe('Library delete Host confirmation', () => {
   it.each(['receipt', 'owner', 'boundary'] as const)('rejects a stale %s after confirmation', async (change) => {
     const run = harness();
     const deleting = run.invoke();
+    await run.confirmationRequested.promise;
     if (change === 'receipt') run.setGhosts([run.ghost('acme', 'replacement')]);
     if (change === 'owner') run.state.owner = { ...run.state.owner, generation: 2 };
     if (change === 'boundary') run.state.pending = true;
@@ -147,6 +151,7 @@ describe('Library delete Host confirmation', () => {
     const competing = run.manager.runExclusiveMutation(async () => { entered.resolve(); await release.promise; });
     await entered.promise;
     const deleting = run.invoke();
+    await run.confirmationRequested.promise;
     run.confirmDialog.resolve(true);
     await Promise.resolve();
     run.setGhosts([run.ghost(null, 'replacement')]);
@@ -198,7 +203,56 @@ describe('Library delete Host confirmation', () => {
     await expect(deleting).resolves.toEqual({ ok: true });
     await competing;
     expect(mutate).toHaveBeenCalledOnce();
-    expect(run.removeBinding).toHaveBeenCalledWith('helper');
+    expect(run.removeBinding).toHaveBeenCalledWith('helper', expect.any(Function));
+  });
+
+  it.each(['hold', 'revision'] as const)('preserves source bytes when %s changes just before rename', async change => {
+    const run = harness();
+    const mkdir = fs.promises.mkdir.bind(fs.promises);
+    const rename = vi.spyOn(fs.promises, 'rename');
+    vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args) => {
+      const result = await mkdir(...args);
+      if (args[0] === run.userPath('libraries-trash')) {
+        if (change === 'hold') run.state.pending = true;
+        else run.setGhosts([run.ghost('acme', 'replacement')]);
+      }
+      return result;
+    });
+    const deleting = run.invoke();
+    await run.confirmationRequested.promise;
+    run.confirmDialog.resolve(true);
+    await expect(deleting).rejects.toThrow(/重新确认/);
+    expect(rename).not.toHaveBeenCalled();
+    expect(fs.readFileSync(path.join(run.root, 'data.txt'), 'utf8')).toBe('organization data');
+    expect(fs.readdirSync(run.userPath('libraries-trash'))).toEqual([]);
+    expect(run.removeBinding).not.toHaveBeenCalled();
+  });
+
+  it.each(['hold', 'active-hold', 'owner', 'round-trip', 'revoked', 'revoked-during-hold'] as const)('settles the committed deletion after %s', async change => {
+    const run = harness();
+    const trash = run.userPath('libraries-trash');
+    run.refreshGrant.mockImplementationOnce(async () => {
+      expect(run.removeBinding).toHaveBeenCalledOnce();
+      if (change === 'hold') run.state.owner.generation++;
+      if (change === 'active-hold' || change === 'revoked-during-hold') {
+        run.state.pending = true;
+        const current = run.ghost();
+        if (change === 'revoked-during-hold') current.approval = { state: 'invalid' };
+        vi.spyOn(run.manager, 'listReadOnly').mockReturnValue([current]);
+      }
+      if (change === 'owner') run.state.owner.dataOwnerId = 'another';
+      if (change === 'round-trip') run.state.lifetime += 2;
+      if (change === 'revoked') run.setGhosts([{ ...run.ghost(), approval: { state: 'invalid' } }]);
+    });
+    const deleting = run.invoke();
+    await run.confirmationRequested.promise;
+    run.confirmDialog.resolve(true);
+    if (change === 'hold' || change === 'active-hold') await expect(deleting).resolves.toEqual({ ok: true });
+    else await expect(deleting).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(fs.existsSync(run.root)).toBe(false);
+    const entries = fs.readdirSync(trash);
+    expect(entries).toHaveLength(1);
+    expect(fs.readFileSync(path.join(trash, entries[0], 'data.txt'), 'utf8')).toBe('organization data');
   });
 
   it.each(['approved', 'invalid', 'legacy-unapproved', 'orphan'] as const)('retains cleanup of a stable %s Library', async (approval) => {
@@ -211,7 +265,10 @@ describe('Library delete Host confirmation', () => {
     expect(fs.existsSync(run.root)).toBe(false);
     const names = fs.readdirSync(run.userPath('libraries-trash'));
     expect(fs.readFileSync(run.userPath('libraries-trash', names[0], 'data.txt'), 'utf8')).toBe('organization data');
-    expect(run.removeBinding).toHaveBeenCalledWith('helper');
+    expect(run.removeBinding).toHaveBeenCalledWith('helper', expect.any(Function));
+    const assertRecord = run.removeBinding.mock.calls[0][1]!;
+    expect(() => assertRecord(null)).not.toThrow();
+    expect(() => assertRecord({ root: run.root, realPathAtGrant: run.root, identity: null, generation: 2, grantedAt: 1 })).toThrow(/binding changed/);
   });
 
   it.each(['invalid', 'legacy-unapproved', 'orphan'] as const)('does not apply stale %s cleanup to a newly installed root', async (approval) => {
@@ -352,7 +409,12 @@ describe('Library legacy reattach Cindy dialogs', () => {
 
   it('asks via Cindy host confirm dialog for settings legacy reattach including unknown provenance warning', async () => {
     const requestHostGhostConfirm = vi.fn(async () => false);
-    const reattachLegacyLibraryForActiveOwner = vi.fn(async () => ({ ok: true as const }));
+    const candidate = { kind: 'candidate', fromId: 'xd-feishu', toId: '_ns__xd__xd-feishu', oldLocation: 'default', provenance: 'unknown' };
+    const findLegacyLibraryCandidate = vi.fn(async () => candidate);
+    const reattachLegacyLibraryForActiveOwner = vi.fn(async (_id, _expected, verify) => {
+      await verify(candidate);
+      return { ok: true as const };
+    });
     const api = loadReattachDialogs({
       assertTrustedAppRendererEvent: () => {},
       isGhostInstanceId,
@@ -363,7 +425,10 @@ describe('Library legacy reattach Cindy dialogs', () => {
         manifest: { name: 'XD Feishu' },
         iconDataUrl: 'data:image/png;base64,ICON',
       }),
-      findLegacyLibraryCandidate: async () => ({ kind: 'candidate', provenance: 'unknown' }),
+      findLegacyLibraryCandidate,
+      path, libraryStorageKeyFor: (id: string) => id, ghostInstallMutationTargetFor: (id: string) => id,
+      ownerScopedUserDataPath: (...parts: string[]) => path.join(directory, ...parts),
+      getGhostLibraryBindingStore: () => ({ getBinding: async () => null }),
       requestHostGhostConfirm,
       beginGhostMutation: () => () => {},
       reattachLegacyLibraryForActiveOwner,
@@ -396,6 +461,19 @@ describe('Library legacy reattach Cindy dialogs', () => {
       ok: true,
     });
     expect(reattachLegacyLibraryForActiveOwner).toHaveBeenCalledTimes(1);
+
+    findLegacyLibraryCandidate.mockImplementationOnce(async () => ({ ...candidate, provenance: 'uninstalled' }));
+    requestHostGhostConfirm.mockResolvedValueOnce(true);
+    await expect(api.reattachHandler({ sender: { id: 25 } }, '_ns__xd__xd-feishu')).resolves.toEqual({
+      ok: false, cancelled: false, message: '请刷新作品库状态后重试',
+    });
+
+    findLegacyLibraryCandidate.mockImplementationOnce(async () => ({ ...candidate, kind: 'in-use' }));
+    requestHostGhostConfirm.mockResolvedValueOnce(true);
+    await expect(api.reattachHandler({ sender: { id: 25 } }, '_ns__xd__xd-feishu')).resolves.toEqual({
+      ok: false, cancelled: false, message: '没有可以接回的作品数据',
+    });
+    expect(reattachLegacyLibraryForActiveOwner).toHaveBeenCalledTimes(2);
   });
 
   it('targets a trusted secondary session window before falling back to main shell windows and ignores sidebar windows', () => {

@@ -5,6 +5,10 @@ import type { createWorkingDirectoryRecovery } from './workingDirectoryRecovery.
 import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnosticId } from '../workdirDiagnostics.js';
 import { probeSessionWorkingDirectory, workdirErrorCode, type SessionWorkingDirectoryStat } from './sessionWorkingDirectoryProbe.js';
 
+export type AttachedWorktreeReadiness =
+  | { status: 'ready' }
+  | { status: 'retry'; worktreePath?: string };
+
 export interface WorkingDirectoryPreflightDeps {
   workingDirectoryRecovery: ReturnType<typeof createWorkingDirectoryRecovery>;
   statWorkingDirectory(dir: string): Promise<SessionWorkingDirectoryStat>;
@@ -14,6 +18,7 @@ export interface WorkingDirectoryPreflightDeps {
   assertCindyMakeWorkspace(userData: string, dir: string): Promise<unknown>;
   getManagedWorktreeBasePath(dir: string): string | null;
   getManagedWorktreeReadinessForSession(sessionId: string, dir: string): Promise<'ready' | 'gone' | 'retry'>;
+  ensureAttachedWorktreeReadyForSession(sessionId: string, dir: string): Promise<AttachedWorktreeReadiness>;
   findSimilarDirOnDisk(dir: string): Promise<string | null>;
   listActiveSessions(): { id: string; workDir: string; remoteHostId?: string | null }[];
   emitWorkDirMissingError(sessionId: string, dir: string, source: AgentKind | undefined, reason: 'not-exist' | 'not-dir', similar?: string | null): void;
@@ -25,7 +30,7 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
   const {
     workingDirectoryRecovery, statWorkingDirectory, readBoundWorkingDir, getUserDataPath,
     isCindyMakeWorktreePath, assertCindyMakeWorkspace, getManagedWorktreeBasePath,
-    getManagedWorktreeReadinessForSession, findSimilarDirOnDisk, listActiveSessions,
+    getManagedWorktreeReadinessForSession, ensureAttachedWorktreeReadyForSession, findSimilarDirOnDisk, listActiveSessions,
     emitWorkDirMissingError, workdirLog, log,
   } = deps;
   return async function checkWorkDirExists(
@@ -63,12 +68,29 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
       }
       const normalizedWorkingDir = path.resolve(workingDir).replace(/\\/g, '/');
       const managedWorktree = getManagedWorktreeBasePath(normalizedWorkingDir) !== null;
-      const ensureManagedWorktreeReady = async (allowRecovery: boolean): Promise<boolean> => {
-        if (!managedWorktree) return true;
+      const ensureManagedWorktreeReady = async (): Promise<boolean> => {
+        if (!managedWorktree) {
+          if (cindyMakeWorkspace) return true;
+          const attached = await ensureAttachedWorktreeReadyForSession(sessionId, workingDir);
+          if (attached.status === 'ready') return true;
+          const missingPath = attached.worktreePath ?? workingDir;
+          (suppress ? workdirLog.debug : workdirLog.warn)('workdir preflight rejected', {
+            ...diagnosticContext,
+            reason: 'attached-worktree-not-ready',
+          });
+          if (suppress) {
+            log.debug('send: attached managed worktree not ready (broadcast suppressed, caller has fallback)', {
+              sessionId,
+              workingDir,
+              worktreePath: attached.worktreePath,
+            });
+          } else {
+            emitWorkDirMissingError(sessionId, missingPath, source, 'not-exist');
+          }
+          return false;
+        }
         const ready = await getManagedWorktreeReadinessForSession(sessionId, workingDir);
         if (ready === 'ready') return true;
-        if (allowRecovery && ready === 'gone' && !suppress &&
-          await workingDirectoryRecovery.recover(sessionId, workingDir, undefined, [], 'unrestored-worktree')) return true;
         (suppress ? workdirLog.debug : workdirLog.warn)('workdir preflight rejected', { ...diagnosticContext, reason: 'managed-worktree-not-ready' });
         if (suppress) {
           log.debug('send: managed worktree not ready (broadcast suppressed, caller has fallback)', {
@@ -93,7 +115,7 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         },
       });
       if (probe.kind === 'bound-timeout') {
-        if (!await ensureManagedWorktreeReady(false)) return false;
+        if (!await ensureManagedWorktreeReady()) return false;
         workingDirectoryRecovery.deferObservationUntilNextProbe(sessionId, workingDir);
         workdirLog.debug('workdir preflight timeout tolerated for bound session', {
           ...diagnosticContext, code: 'WORKDIR_PROBE_TIMEOUT', reason: 'bound-directory',
@@ -114,7 +136,7 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         }
         return false;
       }
-      if (!await ensureManagedWorktreeReady(true)) return false;
+      if (!await ensureManagedWorktreeReady()) return false;
       const preferFallbackOnMissing = opts?.preferFallbackOnMissing === true;
       if (!cindyMakeWorkspace && getManagedWorktreeBasePath(normalizedWorkingDir) === null) {
         if (!await workingDirectoryRecovery.recover(
@@ -178,12 +200,6 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         return true;
       }
       let similar: string | null = null;
-      if (
-        restored === 'gone' && !suppress &&
-        errorCode === 'ENOENT' &&
-        getManagedWorktreeBasePath(path.resolve(workingDir).replace(/\\/g, '/')) !== null &&
-        await workingDirectoryRecovery.recover(sessionId, workingDir, undefined, [], 'unrestored-worktree')
-      ) return true;
       const preferFallbackOnMissing = opts?.preferFallbackOnMissing === true;
       if (
         !suppress &&

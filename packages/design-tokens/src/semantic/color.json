@@ -627,6 +627,46 @@
           "$value": "{reference.defaults.remote-agent-net-accent.dark}"
         }
       },
+      "companion-black-cat-body": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-body.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-body.dark}"
+        }
+      },
+      "companion-black-cat-collar": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-collar.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-collar.dark}"
+        }
+      },
+      "companion-black-cat-eyes": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-eyes.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-eyes.dark}"
+        }
+      },
+      "companion-black-cat-outline": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-outline.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-outline.dark}"
+        }
+      },
       "usage-model-1": {
         "light": {
           "$type": "color",

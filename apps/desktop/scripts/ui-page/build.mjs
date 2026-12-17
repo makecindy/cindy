@@ -1,7 +1,8 @@
+import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
-import { existsSync, globSync } from 'node:fs';
+import { existsSync, globSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import { createHash } from 'node:crypto';
 import esbuild from 'esbuild';
 import postcss from 'postcss';
@@ -9,7 +10,7 @@ import tailwind from 'tailwindcss';
 import loadConfig from 'tailwindcss/loadConfig.js';
 import picomatch from 'picomatch';
 
-export const desktop = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+export const desktop = realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
 export const root = path.resolve(desktop, '../..');
 const renderer = path.join(desktop, 'src/renderer');
 const harness = fileURLToPath(new URL('./harness/', import.meta.url));
@@ -93,6 +94,7 @@ function boundaries(stubs, replaced, overlay) {
     setup(build) {
       build.onResolve({ filter: /.*/ }, (args) => {
         if (args.namespace === 'ui-stub') return undefined;
+        if (args.kind === 'entry-point' && overlay?.has(args.path)) return { path: args.path };
         let candidate;
         if (args.path.startsWith('@/')) candidate = path.join(renderer, args.path.slice(2));
         else if (/^\.\.?\//.test(args.path) && args.resolveDir)
@@ -133,7 +135,7 @@ function boundaries(stubs, replaced, overlay) {
 const sourcePath = (file) =>
   path.resolve(root, file.replace(/^ui-(?:url|inline):/, '').replace(/ with \{[^}]*\}$/, ''));
 
-function urlAssets(overlay) {
+export function urlAssets(overlay) {
   return {
     name: 'ui-page-url-assets',
     setup(build) {
@@ -193,20 +195,64 @@ function entryContents(definition) {
   };
 }
 
-function eagerGlobModules(overlay) {
+async function rewriteWorkerUrls(file, contents, imports, overlay) {
+  const { default: ts } = await import('typescript');
+  const source = ts.createSourceFile(file, contents, ts.ScriptTarget.Latest);
+  const compilerOptions = { allowJs: true, noResolve: true, noLib: true, types: [] };
+  const checker = ts.createProgram([file], compilerOptions, {
+    ...ts.createCompilerHost(compilerOptions),
+    getSourceFile: name => path.resolve(name) === file ? source : undefined,
+  }).getTypeChecker();
+  const dir = path.dirname(file);
+  const base = [renderer, realpathSync(renderer)].find(root => file.startsWith(root + path.sep)) ?? dir;
+  const edits = [];
+  function visit(node) {
+    if (!ts.isNewExpression(node) || node.expression.getText(source) !== 'Worker') {
+      ts.forEachChild(node, visit);
+      return;
+    }
+    const [url, options] = node.arguments ?? [];
+    if (node.arguments?.length !== 2 || !ts.isNewExpression(url) || url.expression.getText(source) !== 'URL'
+      || url.arguments?.length !== 2 || url.arguments[1].getText(source) !== 'import.meta.url'
+      || !ts.isObjectLiteralExpression(options) || options.properties.length !== 1) return;
+    const [type] = options.properties;
+    const [specifier] = url.arguments;
+    if (!ts.isPropertyAssignment(type) || type.name.text !== 'type' || !ts.isStringLiteral(type.initializer)
+      || type.initializer.text !== 'module' || !ts.isStringLiteral(specifier)
+      || !/^(?:\.{1,2}\/)+(?:[\w-]+\/)*[\w.-]+\.worker\.[jt]s$/.test(specifier.text)) return;
+    if (checker.getSymbolAtLocation(node.expression) || checker.getSymbolAtLocation(url.expression)) return;
+    const target = path.resolve(dir, specifier.text);
+    if (!target.startsWith(base + path.sep)) return;
+    if (!overlay?.has(target) && (!statSync(target, { throwIfNoEntry: false })?.isFile()
+      || !realpathSync(target).startsWith(realpathSync(base) + path.sep))) return;
+    let binding = `__ui_worker_${imports.length}`;
+    while (contents.includes(binding)) binding += '_';
+    imports.push(`import ${binding} from ${JSON.stringify(specifier.text + '?worker')};`);
+    edits.push({ start: node.expression.getStart(source), end: options.getStart(source), binding });
+  }
+  visit(source);
+  for (const { start, end, binding } of edits.reverse())
+    contents = contents.slice(0, start) + binding + '(' + contents.slice(end);
+  return contents;
+}
+
+function viteSourceModules(overlay) {
   return {
-    name: 'ui-page-eager-glob',
+    name: 'ui-page-vite-source',
     setup(build) {
       build.onLoad({ filter: /\.[jt]sx?$/, namespace: 'file' }, async ({ path: file }) => {
         if (file.includes(`${path.sep}node_modules${path.sep}`)) return;
         let contents = overlay?.get(file) ?? await readFile(file, 'utf8');
-        if (!contents.includes('import.meta.glob')) return;
-        const dir = path.dirname(file);
+        if (!contents.includes('import.meta.glob') && !contents.includes('.worker.')) return;
         const imports = [];
+        if (contents.includes('.worker.') && contents.includes('import.meta.url'))
+          contents = await rewriteWorkerUrls(file, contents, imports, overlay);
+        if (!imports.length && !contents.includes('import.meta.glob')) return;
+        const dir = path.dirname(file);
         const watchDirs = [];
         contents = contents.replace(
           /import\.meta\.glob(?:<\w+>)?\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*,\s*\{\s*eager:\s*true\s*,\s*(?:query:\s*(['"])\?url\3\s*,\s*)?import:\s*(['"])default\4\s*,?\s*\}\s*\)/g,
-          (_, _quote, pattern, _queryQuote, _importQuote) => {
+          (_, _quote, pattern) => {
             const matches = picomatch(pattern.startsWith('./') ? pattern.slice(2) : pattern);
             const files = overlay?.atRef
               ? [...overlay.atRef].filter(candidate => matches(path.relative(dir, candidate).split(path.sep).join('/')))
@@ -247,6 +293,10 @@ const common = (definition, plugins, overlay) => ({
     'import.meta.env.DEV': 'false',
     'import.meta.env.MODE': '"production"',
     'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(definition.authRegion ?? 'global'),
+    'import.meta.env.VITE_ENDPOINT_MANIFEST_BASE_URL': 'undefined',
+    'import.meta.env.VITE_ENDPOINT_MANIFEST_PEER_BASE_URL': 'undefined',
+    'import.meta.env.VITE_CINDY_ORCA_TEAM_MODE': definition.orcaTeamMode === undefined
+      ? 'undefined' : JSON.stringify(definition.orcaTeamMode ? '1' : '0'),
     'process.env.NODE_ENV': '"production"',
   },
   logLevel: 'silent',
@@ -288,7 +338,7 @@ export async function scanPage(definition) {
   const workerInputs = new Set();
   const { contents } = entryContents(definition);
   const result = await esbuild.build({
-    ...common(definition, [workerModules(definition, undefined, workerInputs, []), eagerGlobModules(), boundaries(stubTable(definition), replaced)]),
+    ...common(definition, [workerModules(definition, undefined, workerInputs, []), viteSourceModules(), boundaries(stubTable(definition), replaced)]),
     stdin: { contents, resolveDir: root, sourcefile: 'ui-page-entry.ts', loader: 'ts' },
     entryNames: 'page',
   });
@@ -304,15 +354,16 @@ export async function scanPage(definition) {
   };
 }
 
-export async function buildPage(definition, overlay) {
+export async function buildPage(definition, overlay, engine = 'electron') {
   const replaced = {};
   const workerInputs = new Set();
   const workerOutputs = [];
   const { contents, entry } = entryContents(definition);
   const result = await esbuild.build({
-    ...common(definition, [workerModules(definition, overlay, workerInputs, workerOutputs), eagerGlobModules(overlay), boundaries(stubTable(definition), replaced, overlay)], overlay),
+    ...common(definition, [workerModules(definition, overlay, workerInputs, workerOutputs), viteSourceModules(overlay), boundaries(stubTable(definition), replaced, overlay)], overlay),
     stdin: { contents, resolveDir: root, sourcefile: 'ui-page-entry.ts', loader: 'ts' },
     entryNames: 'page',
+    minifyWhitespace: engine === 'chromium',
   });
   const inputs = [...new Set([...Object.keys(result.metafile.inputs)
     .filter((file) => !file.startsWith('ui-stub:') && !file.startsWith('ui-worker:') && file !== 'ui-page-entry.ts')

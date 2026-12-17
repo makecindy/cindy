@@ -19,6 +19,7 @@ import {
   managePrRefs,
   listPrRefs,
   listAllPrRefs,
+  listRemoteListablePrRefs,
   recordPrRefsForMessage,
   recordPrRefsForImportedMessages,
   recomputePrRefsForSession,
@@ -26,13 +27,13 @@ import {
   setPrRefsChangedListener,
 } from '../../git-context/prRefsStore';
 
-const h = vi.hoisted(() => ({ client: null as unknown, owner: null as CurrentDbClientSnapshot | null, changed: vi.fn() }));
+const h = vi.hoisted(() => ({ client: null as unknown, owner: null as CurrentDbClientSnapshot | null, changed: vi.fn(), warn: vi.fn() }));
 vi.mock('../client/current', () => ({
   getDbClient: () => h.client,
   getCurrentDbClientSnapshot: () => h.owner,
   getCurrentDbClientUserId: () => 'test',
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: h.warn, info: vi.fn() }) }));
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite);
 h.client = { drizzle: db };
@@ -187,6 +188,48 @@ describe('manual PR management', () => {
       await expect(callGithubHelper('find_pr_sessions', { pr: { ...pr, number: 8 } }, caller, ports))
         .resolves.toMatchObject({ ok: true, sessions: [], has_more: false });
       expect(verify).not.toHaveBeenCalled();
+    } finally {
+      forgetProvisionalSession('draft');
+    }
+  });
+
+  it('lists remote PR references only for tasks the remote sidebar lists, before the row limit', async () => {
+    for (const [id, status, hiddenAt, source, sideChatPromoted] of [
+      ['archived', 'archived', null, 'desktop', false],
+      ['companion-task', 'active', null, 'bot', false],
+      ['deleted', 'deleted', null, 'desktop', false],
+      ['hidden', 'active', 2, 'desktop', false],
+      ['internal-review', 'active', null, 'review', false],
+      ['side-chat', 'active', null, 'side-chat', false],
+      ['promoted-side-chat', 'active', null, 'side-chat', true],
+      ['draft', 'active', null, 'desktop', false],
+    ] as const) {
+      db.insert(sessions).values({ id, title: id, source, status, hiddenAt, sideChatPromoted, workingDir: '/fixture', createdAt: 1, updatedAt: 1 }).run();
+    }
+    db.insert(botProfiles).values({
+      id: 'archived-companion', displayName: 'Archived companion', status: 'archived', createdAt: 1, updatedAt: 1,
+    }).run();
+    db.insert(botSessionLinks).values({
+      id: 'companion-link', botId: 'archived-companion', sessionId: 'companion-task', role: 'routine', createdAt: 1,
+    }).run();
+    const ref = (sessionId: string, prNumber: number, lastSeenAt: number) => ({
+      id: `${sessionId}-${prNumber}`, sessionId, owner: 'example', repo: 'repo', prNumber,
+      url: `https://github.com/example/repo/pull/${prNumber}`, firstSeenAt: 1, lastSeenAt, associationSource: 'explicit',
+    });
+    db.insert(sessionPrRefs).values(['s', 'archived', 'companion-task', 'hidden', 'internal-review', 'side-chat', 'promoted-side-chat', 'draft']
+      .map((id, index) => ref(id, index + 1, 1))).run();
+    db.insert(sessionPrRefs).values({ ...ref('archived', 99, 999), pinned: true }).run();
+    for (let offset = 0; offset < 2000; offset += 500) {
+      db.insert(sessionPrRefs).values(Array.from({ length: 500 }, (_, index) => ref('deleted', 100 + offset + index, 10))).run();
+    }
+    markProvisionalSession('draft');
+    try {
+      const local = await listAllPrRefs();
+      expect(local).toHaveLength(2000);
+      expect(local.every(row => row.sessionId === 'deleted' || row.id === 'archived-99')).toBe(true);
+      const remote = await listRemoteListablePrRefs();
+      expect(remote.map(row => row.sessionId).slice(0, 2).sort()).toEqual(['promoted-side-chat', 's']);
+      expect(remote.map(row => row.id).slice(2)).toEqual(['archived-99', 'archived-2']);
     } finally {
       forgetProvisionalSession('draft');
     }
@@ -781,4 +824,66 @@ describe('native tree navigation PR projection', () => {
       expect(() => assertSessionTreeOwner(owner)).toThrow('account changed');
     },
   );
+
+  it('logs unexpected guarded PR ref recompute failures without warning on expected write revocation', async () => {
+    await seedA();
+    const b = branch('b', 222);
+    const client = h.client as {
+      tx(name: string, args: unknown, transfer?: unknown[], preSend?: () => void): Promise<unknown>;
+      exec?: (sql: string, params?: unknown[], preSend?: () => void) => Promise<{ changes: number; lastInsertRowid: number }>;
+    };
+    const originalTx = client.tx.bind(client);
+    client.tx = async (name, args, _transfer, preSend) => {
+      preSend?.();
+      return originalTx(name, args);
+    };
+    client.exec = async (_sql, _params, preSend) => {
+      preSend?.();
+      throw new Error('pr refs write failed');
+    };
+    h.warn.mockClear();
+    const committed = await navigateAndRehydrateSessionTree(
+      's',
+      h.owner!,
+      async () => b,
+      () => {},
+    );
+    expect(committed.result.draftText).toBe('preserved draft');
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(h.warn).toHaveBeenCalledWith('recompute pr refs failed', {
+      sessionId: 's',
+      err: 'pr refs write failed',
+    });
+
+    h.warn.mockClear();
+    const degraded = await navigateAndRehydrateSessionTree(
+      's',
+      h.owner!,
+      async () => branch('c', 333),
+      ((committedFlag = false, derivedWrite = false) => {
+        if (committedFlag && derivedWrite) throw new Error('writer held');
+      }) as (committed?: boolean) => void,
+    );
+    expect(degraded.result.draftText).toBe('preserved draft');
+    expect(h.warn).not.toHaveBeenCalled();
+
+    h.warn.mockClear();
+    let deliveryRevoked = false;
+    client.exec = async (_sql, _params, preSend) => {
+      preSend?.();
+      deliveryRevoked = true;
+      throw new Error('pr refs write failed after revoke');
+    };
+    await expect(navigateAndRehydrateSessionTree(
+      's',
+      h.owner!,
+      async () => branch('d', 444),
+      ((committedFlag = false, derivedWrite = false) => {
+        if (committedFlag && !derivedWrite && deliveryRevoked) {
+          throw new Error('delivery revoked');
+        }
+      }) as (committed?: boolean) => void,
+    )).rejects.toThrow('delivery revoked');
+    expect(h.warn).not.toHaveBeenCalled();
+  });
 });

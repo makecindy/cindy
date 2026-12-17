@@ -2,14 +2,24 @@
 import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { i18n } from '@/i18n';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { MobileHomePresentation } from '@cindy/maker-shared/mobile-home';
 import type { RemoteSession } from '@/session/types';
 
+const paper = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', visibility: 100 }));
+vi.mock('@/theme/wallpaper', async importOriginal => ({
+  ...await importOriginal<typeof import('@/theme/wallpaper')>(),
+  useWallpaper: () => ({ selected: paper.selected, appearance: { visibility: paper.visibility, blur: 0 } }),
+}));
+
 vi.mock('react-native', () => ({
-  View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
-  Pressable: ({ children, testID, onPress, accessibilityLabel }: any) =>
-    el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, onClick: onPress }, children),
+  View: ({ children, testID, style }: any) => el('div', {
+    'data-testid': testID, 'data-fill': Object.assign({}, ...[style].flat(Infinity)).backgroundColor,
+  }, children),
+  Pressable: ({ children, testID, onPress, accessibilityLabel, style }: any) =>
+    el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, onClick: onPress,
+      'data-height': Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity)).minHeight }, children),
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
   LayoutAnimation: { configureNext: vi.fn(), Presets: { easeInEaseOut: {} } },
 }));
@@ -24,10 +34,6 @@ vi.mock('lucide-react-native', () => ({
 vi.mock('@/session/SessionRightSpinner', () => ({
   SessionRightSpinner: ({ testID }: any) => el('span', { 'data-testid': testID }),
 }));
-vi.mock('react-i18next', () => ({
-  initReactI18next: { type: '3rdParty', init: () => {} },
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }),
-}));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children),
 }));
@@ -38,7 +44,7 @@ vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return {
     ...tokens,
-    useTheme: () => ({ colors: tokens.lightColors }),
+    useTheme: () => ({ colors: tokens.lightColors, mode: 'light' }),
     useThemedStyles: (fn: (c: typeof tokens.lightColors) => unknown) => fn(tokens.lightColors),
   };
 });
@@ -54,9 +60,9 @@ vi.mock('@/session/sessionList', () => ({
 const {
   classifyMobileTeammateTasks,
   groupHomeTeammateTasks,
-  mergeMobileTeammateStatus,
   omitClaimedTeammateTasks,
 } = await import('@/session/teammateWorkspaceTasks');
+const { mergeTeammateTaskStatus } = await import('@cindy/maker-shared/teammate-status');
 const { HomeTeammateNestedTasks, HomeTeammatesStripActiveTasks } = await import(
   '@/session/HomeTeammateTasks'
 );
@@ -96,15 +102,19 @@ function makeTeammateRow(botId: string, deviceId = 'mac-1', mainSessionId = 'mai
 
 let root: Root;
 let container: HTMLDivElement;
+let originalLanguage: string;
 
 beforeEach(() => {
+  originalLanguage = i18n.language;
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  paper.selected = 'none';
   container = document.createElement('div');
   root = createRoot(container);
 });
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  await i18n.changeLanguage(originalLanguage);
 });
 
 describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
@@ -141,13 +151,13 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     expect(summary).toBeDefined();
     expect(summary.sidebarTasks.map((t) => t.session.id)).toEqual([
       't-err',
-      't-unread',
-      't-read',
       't-pinned',
       't-run',
+      't-unread',
+      't-read',
     ]);
     expect(summary.archived).toHaveLength(0);
-    expect(mergeMobileTeammateStatus('idle', summary)).toBe('error');
+    expect(mergeTeammateTaskStatus('idle', summary)).toBe('error');
 
     expect(grouping.claimedSessionKeys.has('mac-1:t-err')).toBe(true);
     expect(grouping.claimedSessionKeys.has('mac-1:t-run')).toBe(true);
@@ -227,7 +237,7 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     expect(cindySummary.snoozed.map((t) => t.session.id)).toEqual(['t-snooze']);
     expect(cindySummary.archived.map((t) => t.session.id)).toEqual(['t-arch']);
     expect(cindySummary.sidebarTasks).toHaveLength(0);
-    expect(mergeMobileTeammateStatus('idle', cindySummary)).toBe('idle');
+    expect(mergeTeammateTaskStatus('idle', cindySummary)).toBe('idle');
 
     const botASummary = grouping.byTeammateKey.get(JSON.stringify(['mac-1', 'bot-a']))!;
     expect(botASummary).toBeDefined();
@@ -236,7 +246,7 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
       ['t-orca', 'awaiting'],
     ]);
     expect(botASummary.working).toHaveLength(0);
-    expect(mergeMobileTeammateStatus('idle', botASummary)).toBe('awaiting');
+    expect(mergeTeammateTaskStatus('idle', botASummary)).toBe('awaiting');
   });
 
   it('attributes modern V2 send_to_session tasks via teammates following links even without legacy taskTeammate', () => {
@@ -327,6 +337,75 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
 });
 
 describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
+  it.each(['list', 'icons'] as const)('expands all 22 tasks and returns to three in %s mode', async mode => {
+    const sessions = Array.from({ length: 22 }, (_, index) =>
+      makeSession({ id: `task-${index}`, title: `Task ${index}` }),
+    );
+    const summary = classifyMobileTeammateTasks(sessions, {
+      runningSessionIds: new Set<string>(), getLiveActivity: () => null,
+    }, Date.now());
+    const onOpenTask = vi.fn();
+    await act(async () => root.render(mode === 'list'
+      ? el(HomeTeammateNestedTasks, {
+          teammateKey: 'cindy', summary, expanded: true, lastPartner: true, onOpenTask,
+        })
+      : el(HomeTeammatesStripActiveTasks, {
+          entries: summary.sidebarTasks.map(item => ({
+            teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1',
+            avatar: undefined, online: true, item,
+          })),
+          expanded: true, onToggleExpand: vi.fn(), onOpenTask,
+        })));
+    const rowPrefix = mode === 'list' ? 'home.teammateTask.' : 'home.teammatesStripTask.';
+    const moreId = mode === 'list' ? 'home.teammateTasksMore.cindy' : 'home.teammatesStripTasksMore';
+    const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>(`[data-testid^="${rowPrefix}"]`));
+    const more = container.querySelector<HTMLButtonElement>(`[data-testid="${moreId}"]`)!;
+    expect(rows()).toHaveLength(3);
+    const previewLabel = more.textContent;
+    await act(async () => more.click());
+    expect(rows().map(row => row.dataset.testid)).toEqual(
+      summary.sidebarTasks.map(item => `${rowPrefix}${item.session.id}`),
+    );
+    expect(previewLabel).toBe(`${i18n.t('devices.glance.showMore')} (19)`);
+    expect(more.textContent).toBe(i18n.t('devices.glance.showLess'));
+    await act(async () => rows()[21]!.click());
+    expect(onOpenTask).toHaveBeenCalledWith(summary.sidebarTasks[21]!.session);
+    await act(async () => more.click());
+    expect(rows()).toHaveLength(3);
+    expect(more.textContent).toBe(`${i18n.t('devices.glance.showMore')} (19)`);
+  });
+
+  it.each([
+    ['zh-CN', 0, 0, null],
+    ['zh-CN', 1, 0, '1 个任务'],
+    ['zh-CN', 2, 1, '2 个任务 · 进行中 1'],
+    ['zh-CN', 2, 2, '进行中 2'],
+    ['en', 1, 0, '1 session'],
+    ['en', 2, 0, '2 sessions'],
+  ] as const)('labels the summary in %s for %i tasks with %i running', async (locale, total, running, label) => {
+    await i18n.changeLanguage(locale);
+    const sessions = Array.from({ length: total }, (_, index) =>
+      makeSession({ id: `task-${index}`, title: `Task ${index}` }),
+    );
+    const summary = classifyMobileTeammateTasks(sessions, {
+      runningSessionIds: new Set(sessions.slice(0, running).map(session => session.id)),
+      getLiveActivity: () => null,
+    }, Date.parse('2026-12-06T10:00:00Z'));
+    const entries = summary.sidebarTasks.map(item => ({
+      teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1', avatar: undefined, online: true, item,
+    }));
+    await act(async () => root.render(el(HomeTeammatesStripActiveTasks, {
+      entries, expanded: false, onToggleExpand: vi.fn(), onOpenTask: vi.fn(),
+    })));
+    const toggle = container.querySelector('[data-testid="home.teammatesStripTasksToggle"]');
+    if (label === null) {
+      expect(container.childElementCount).toBe(0);
+    } else {
+      expect(toggle?.textContent).toBe(label);
+      expect(toggle?.getAttribute('aria-label')).toBe(label);
+    }
+  });
+
   it('renders List Mode nested active tasks without a home-chat row and opens the task directly on tap', async () => {
     const tRun = makeSession({ id: 't-run', title: 'Run unit tests' });
     const tSettled = makeSession({ id: 't-settled', title: 'Old done task', status: 'archived' });
@@ -353,7 +432,8 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(container.textContent).toContain('Run unit tests');
     expect(container.textContent).not.toContain('Old done task');
     const btn = container.querySelector<HTMLButtonElement>('[data-testid="home.teammateTask.t-read"]');
-    expect(btn).toBeTruthy();
+    expect(btn!.dataset.height).toBe('34');
+    expect(container.querySelector('[data-testid="home.teammateTasks.cindy"]')!.hasAttribute('data-fill')).toBe(false);
     await act(async () => btn!.click());
     expect(onOpenTask).toHaveBeenCalledWith(tRead);
 
@@ -372,6 +452,7 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
   });
 
   it('renders Avatar Mode collapsible active tasks strip and opens the tapped task directly', async () => {
+    paper.selected = 'custom';
     const tErr = makeSession({ id: 't-err', title: 'Fix login bug' });
     const summary = classifyMobileTeammateTasks(
       [tErr],
@@ -404,12 +485,19 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
       );
     });
 
-    expect(container.querySelector('[data-testid="home.teammatesStripTasks"]')).toBeTruthy();
+    const { wallpaperReadingFill } = await import('@/theme/wallpaper');
+    const { lightColors } = await import('@/theme/tokens');
+    expect(container.querySelector('[data-testid="home.teammatesStripTasks"]')!.getAttribute('data-fill'))
+      .toBe(wallpaperReadingFill(lightColors.surface, 'light', { visibility: 100, blur: 0 }));
+    expect(container.querySelector('[data-testid="home.teammatesStripTasksSectionToggle.inbox"]')).toBeNull();
     const toggle = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTasksToggle"]');
+    expect(toggle!.dataset.height).toBe('32');
+    expect(toggle!.textContent).toBe(i18n.t('devices.sessionImport.groupTasks', { count: 1 }));
     await act(async () => toggle!.click());
     expect(onToggle).toHaveBeenCalledTimes(1);
 
     const taskBtn = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTask.t-err"]');
+    expect(taskBtn!.dataset.height).toBe('34');
     await act(async () => taskBtn!.click());
     expect(onOpenTask).toHaveBeenCalledWith(tErr);
   });
@@ -522,11 +610,48 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(grouped.claimedSessionKeys.has('mac-1:partner-snoozed')).toBe(true);
     expect(grouped.claimedSessionKeys.has('mac-1:partner-pinned')).toBe(false);
     expect(groupSummary?.snoozed.map(({ session }) => session.id)).toEqual(['group-cindy-snoozed']);
-    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(false);
+    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
     expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-handled')).toBe(false);
     const expired = classifyAt(Date.parse('2026-12-06T18:00:00Z'));
     expect(expired.byGroupId.get('group-1')?.sidebarTasks.map(({ session }) => session.id)).toContain('group-cindy-snoozed');
     expect(expired.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
+
+    const groupSilent = makeSession({
+      id: 'group-cindy-silent',
+      title: 'Silent Group Task',
+      workingDir: '/Users/dev/muted-app',
+      projectDir: '/Users/dev/muted-app',
+      taskTeammate: undefined,
+      userSendAt: '2026-12-06T09:56:00Z',
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'group-1' },
+    });
+    const groupPinned = makeSession({
+      id: 'group-cindy-pinned',
+      title: 'Pinned Group Task',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      pinnedAt: '2026-12-06T09:00:00Z',
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'group-1' },
+    });
+    const mutedGrouped = groupHomeTeammateTasks({
+      sessions: [groupMain, groupSilent, groupPinned],
+      teammates: [teammateRow],
+      groups: [groupRow],
+      cloudIds: new Set(),
+      cindyIds: new Set(),
+      signals: {
+        runningSessionIds: new Set(),
+        getLiveActivity: (sessionId) =>
+          sessionId === 'group-cindy-silent'
+            ? { sessionId, phase: 'completed', compactDetail: '', attention: false, turnInboxPolicy: 'silent' }
+            : null,
+      },
+      nowMs: now,
+    });
+    expect(mutedGrouped.byGroupId.get('group-1')?.sidebarTasks.map((t) => t.session.id)).toEqual(['group-cindy-main']);
+    expect(mutedGrouped.claimedSessionKeys.has('mac-1:group-cindy-silent')).toBe(true);
+    expect(mutedGrouped.claimedSessionKeys.has('mac-1:group-cindy-pinned')).toBe(false);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-main')).toBe(true);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-child')).toBe(true);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
@@ -600,11 +725,10 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
         }),
       );
     });
-    const inboxSection = container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.inbox"]');
-    const workingSection = container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.working"]');
-    expect(inboxSection).not.toBeNull();
-    expect(workingSection).not.toBeNull();
-    expect(inboxSection?.querySelectorAll('[data-testid^="home.teammateTask."]')).toHaveLength(4);
-    expect(workingSection?.querySelector('[data-testid="home.teammateTask.m-working-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.inbox"]')).toBeNull();
+    expect(container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.working"]')).toBeNull();
+    const rows = [...container.querySelectorAll('[data-testid^="home.teammateTask."]')];
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.getAttribute('data-testid')).toBe('home.teammateTask.m-working-1');
   });
 });

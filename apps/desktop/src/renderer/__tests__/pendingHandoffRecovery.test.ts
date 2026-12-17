@@ -126,6 +126,23 @@ describe('交付语义:只有确认交付成功才丢副本', () => {
 
     expect(m.takeRecoverableHandoff('s1', 'message')).toBeNull();
   });
+
+  it('clears only the sending account’s copy if the account changes before acceptance', async () => {
+    const m = await loadModule();
+    const receipt = Promise.withResolvers<boolean>();
+    m.setPendingHandoffOwner('first-owner');
+    m.rememberRecoverableHandoff('same-session', 'message', 'First account draft');
+    const delivery = m.deliverRecoverableHandoff('same-session', () => receipt.promise);
+
+    m.setPendingHandoffOwner('next-owner');
+    m.rememberRecoverableHandoff('same-session', 'message', 'Next account draft');
+    receipt.resolve(true);
+    await delivery;
+
+    expect(m.takeRecoverableHandoff('same-session', 'message')).toBe('Next account draft');
+    m.setPendingHandoffOwner('first-owner');
+    expect(m.takeRecoverableHandoff('same-session', 'message')).toBeNull();
+  });
 });
 
 describe('跨重启与命名空间', () => {

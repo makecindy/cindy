@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated } from './pluginRetirement.js';
 import { randomUUID } from 'node:crypto';
 
 import { GHOST_FORM_TIMEOUT_MS, type GhostFormAnswer, type GhostFormSpec } from '../../shared/ghostForm.js';
@@ -23,6 +24,7 @@ export interface GhostFormDialogBridgeDeps {
 }
 
 interface PendingFormEntry {
+  reject: (error: Error) => void;
   ghostId: string;
   delivery: GhostFormDelivery;
   resolve: (answer: GhostFormAnswer) => void;
@@ -59,7 +61,7 @@ export class GhostFormDialogBridge {
         this.settle(requestId, CANCEL, true);
       }, this.deps.timeoutMs ?? GHOST_FORM_TIMEOUT_MS);
       const stopWatching = delivery.onClosed(() => this.settle(requestId, CANCEL, false));
-      this.pending.set(requestId, { ghostId: params.ghostId, delivery, resolve, timeoutId, stopWatching });
+      this.pending.set(requestId, { ghostId: params.ghostId, delivery, resolve, reject, timeoutId, stopWatching });
     });
   }
 
@@ -76,6 +78,17 @@ export class GhostFormDialogBridge {
     for (const [requestId, entry] of Array.from(this.pending.entries())) {
       if (ghostId !== undefined && entry.ghostId !== ghostId) continue;
       this.settle(requestId, CANCEL, true);
+    }
+  }
+
+  invalidate(ghostId: string): void {
+    for (const [requestId, entry] of this.pending) {
+      if (entry.ghostId !== ghostId) continue;
+      this.pending.delete(requestId);
+      clearTimeout(entry.timeoutId);
+      entry.stopWatching?.();
+      try { entry.delivery.dismiss(requestId); } catch { }
+      entry.reject(new PluginLifecycleInvalidated());
     }
   }
 

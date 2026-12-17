@@ -54,7 +54,11 @@ function setup(t, ownerId) {
     clearCurrentDbClient(client);
     fs.rmSync(profile, { recursive: true, force: true });
   });
-  const pricing = () => createHostUsagePricing({ profileDir: profile, modelAccessApiBaseUrl: () => 'https://model-access.example.test' });
+  const pricing = () => createHostUsagePricing({
+    profileDir: profile,
+    modelAccessApiBaseUrl: () => 'https://model-access.example.test',
+    onLedgerCurrencyChanged: () => {},
+  });
   const rounds = [];
   const fed = [];
   let generation = 1;
@@ -265,4 +269,26 @@ test('another account signing in after a logout cannot read the previous account
   logIn(env, 'pricing-owner-after-switch');
   assert.equal(await usagePricing.getGatewayModelPricing(), null, 'from memory');
   assert.equal(await env.pricing().getGatewayModelPricing(), null, 'or from the snapshot');
+});
+
+test('notifies Host reference pricing listeners when the active ledger currency changes', async t => {
+  const env = setup(t, 'pricing-owner-currency-change');
+  let currencyChanges = 0;
+  const usagePricing = createHostUsagePricing({
+    profileDir: env.profile,
+    modelAccessApiBaseUrl: () => 'https://model-access.example.test',
+    onLedgerCurrencyChanged: () => { currencyChanges += 1; },
+  });
+  const listProviders = env.catalog(usagePricing);
+  env.rounds.push(PRICED);
+  await env.list(listProviders);
+  assert.equal(currencyChanges, 0);
+
+  env.rounds.push([{ id: 'claude-sonnet-4', currency: 'CNY', inputCostPerToken: 0.00002, outputCostPerToken: 0.0001 }]);
+  await env.list(listProviders, true);
+  assert.equal(currencyChanges, 1);
+
+  env.rounds.push([{ id: 'claude-sonnet-4', currency: 'CNY', inputCostPerToken: 0.00002, outputCostPerToken: 0.0001 }]);
+  await env.list(listProviders, true);
+  assert.equal(currencyChanges, 1);
 });
