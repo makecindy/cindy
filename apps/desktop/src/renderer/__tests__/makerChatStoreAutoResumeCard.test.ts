@@ -553,6 +553,7 @@ describe('applyInputProjection 自愈进行中提示', () => {
           backgroundTasksActive: false,
           hasRunningWorkflow: false,
           hasQueuedInput: hasUnpausedQueuedInput({
+            queueHeadFailed: makerChatStore.getLightSnapshot(SID).queueHeadRetry && !!state.error,
             queuedCount: state.pendingQueue.length,
             queuePaused: state.queuePaused,
             queueInteractionLocks: state.queueInteractionLocks,
@@ -571,6 +572,17 @@ describe('applyInputProjection 自愈进行中提示', () => {
     expect(present('error').sidebar).toBe('error');
     expect(present('done').sidebar).toBe('done');
     expect(present('awaiting').sidebar).toBe('awaiting');
+
+    const twoInputs = [...pendingQueue, { clientId: 'queued-2' }];
+    inputProjectionCb!(projection({
+      pendingQueue: twoInputs, error: '[REMOTE_AGENT_TIMEOUT] startup timed out',
+      recovery: { kind: 'queue-head', clientId: 'queued-1' }, errorRetryText: 'original',
+    }));
+    expect(makerChatStore.getLightSnapshot(SID)).toMatchObject({ inputNotDispatched: true, queueHeadRetry: true });
+    expect(present('error')).toEqual({ ...idle, sidebar: 'error' });
+    expect(makerChatStore.hasQueuedInput(SID)).toBe(false);
+    inputProjectionCb!(projection({ pendingQueue: twoInputs.slice(1) }));
+    expect(present()).toEqual({ sidebar: 'queued', composer: { visible: true, queuedWaiting: true } });
 
     inputProjectionCb!(projection({ pendingQueue, queuePaused: true }));
     expect(present()).toEqual(idle);

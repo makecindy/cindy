@@ -182,6 +182,7 @@ export interface StartRemoteAgentDeps {
   recoverSharedReconnect?: boolean;
   sendDiagnosticHop?: RemoteSendHop;
   startupSignal?: AbortSignal;
+  failFastOnOffline?: boolean;
   assertStartupCurrent?(): void;
   onStartupOpenRequest?(): void;
   reconnectAuthorization?(isCurrent: () => boolean, options?: { force?: boolean }): Promise<void>;
@@ -1428,6 +1429,9 @@ async function prepareAndStartRemoteAgentSession(
           return RemoteAgentRunClient.caps(!reconnect && assertQuotaReopenOffer
             ? (args, options) => deps.invoke(args, { ...options, cancelBeforeWrite: signal })
             : deps.invoke);
+        }, {
+          shouldRetry: error => reconnect || !deps.failFastOnOffline
+            || !(error instanceof Error && error.message.startsWith('[REMOTE_AGENT_OFFLINE]')),
         }),
       );
       requireOpen();

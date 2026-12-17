@@ -1998,6 +1998,74 @@ describe('remote agent round trip', () => {
     }
   });
 
+  it.each(['DEVICE_OFFLINE', 'DEVICE_LINK_DEVICE_OFFLINE'])('reports %s on the first probe and sends once after reconnection', async code => {
+    const delivered = vi.fn();
+    const host = createHost(undefined, undefined, input => ({
+      ...fakeHostedAgent(input),
+      async send(message) { delivered(message.content); },
+    }));
+    const { invoke } = makeDeps(host);
+    let online = false;
+    const offline = vi.fn(() => ({ ok: false, error: { code, message: 'offline' } }));
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_device, _channel, args) => online
+        ? { ok: true, result: await invoke(args) }
+        : offline(),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    const open = () => start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+      sessionId: 'recovered-device', workingDir: project, model: 'm',
+    } });
+    try {
+      await expect(open()).rejects.toThrow('[REMOTE_AGENT_OFFLINE]');
+      expect(offline).toHaveBeenCalledTimes(1);
+      expect(hostInputs).toHaveLength(0);
+      online = true;
+      const handle = await open();
+      try {
+        await handle.send({ type: 'user', content: 'run once' });
+        expect(hostInputs).toHaveLength(1);
+        expect(delivered).toHaveBeenCalledExactlyOnceWith('run once');
+      } finally { await handle.close({ reason: 'navigation' }); }
+    } finally { await host.dispose(); }
+  });
+
+  it('closes a late remote start exactly once without sending after the device deadline', async () => {
+    const gate = Promise.withResolvers<void>();
+    const closed = vi.fn();
+    const host = createHost(undefined, undefined, async input => {
+      await gate.promise;
+      const agent = fakeHostedAgent(input);
+      return { ...agent, async close() { closed(); await agent.close(); } };
+    });
+    const { invoke } = makeDeps(host);
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_device, _channel, args) => ({ ok: true, result: await invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const result = start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'late-start', workingDir: project, model: 'm',
+      } });
+      const rejected = expect(result).rejects.toThrow('[REMOTE_AGENT_TIMEOUT]');
+      await vi.waitFor(() => expect(hostInputs).toHaveLength(1), { interval: 1 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await rejected;
+      vi.useRealTimers();
+      gate.resolve();
+      await vi.waitFor(() => expect(host.limitUsage().total).toBe(0));
+      expect(closed).toHaveBeenCalledTimes(1);
+      expect(hostSends).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+      gate.resolve();
+      await host.dispose();
+    }
+  });
+
   it('cancels remote startup after 30 seconds even when the first RPC never settles', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -2012,7 +2080,11 @@ describe('remote agent round trip', () => {
       } });
       const rejected = expect(result).rejects.toThrow('[REMOTE_AGENT_TIMEOUT]');
       await invoked.promise;
-      await vi.advanceTimersByTimeAsync(30_000);
+      const settled = vi.fn();
+      void result.then(settled, settled);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       await rejected;
       expect(hostSends).toHaveLength(0);
     } finally { vi.useRealTimers(); }

@@ -23,6 +23,7 @@ interface HarnessOptions {
   delayMs?: (attempt: number) => number;
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
+  onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
   sendToAgent?: AgentInputCoordinatorDeps['sendToAgent'];
 }
 
@@ -46,6 +47,7 @@ function createHarness(opts: HarnessOptions = {}) {
     createUserMessage: vi.fn(async () => ({}) as never),
     touchUserSend: vi.fn(async () => {}),
     emitProjection,
+    ...(opts.onNetworkRecoverableError ? { onNetworkRecoverableError: opts.onNetworkRecoverableError } : {}),
     ...(opts.onUserEnqueue ? { onUserEnqueue: opts.onUserEnqueue } : {}),
     ...(opts.screenUserMessage ? { screenUserMessage: opts.screenUserMessage } : {}),
     remoteStartupRecovery: {
@@ -124,6 +126,57 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
       expect(sendToAgent).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('preserves the attachment and sends the original input once on concurrent manual retries', async () => {
+    vi.useFakeTimers();
+    const file = { id: 'f', name: 'plan.txt', path: '/repo/plan.txt', ext: 'txt', category: 'file' as const,
+      size: 5, mimeType: 'text/plain', textContent: 'build' };
+    const inline = { ...file, id: 'inline', name: 'notes.txt', path: '/repo/notes.txt', base64: 'YnVpbGQ=' };
+    const input = { ...remoteItem('first', 'peer'), files: [file, inline] };
+    const original = structuredClone(input);
+    const sendToAgent = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>()
+      .mockResolvedValueOnce(createHostSendFailure('LAZY_CREATE_FAILED', '[REMOTE_AGENT_OFFLINE] offline',
+        { remoteAgentDeviceId: 'peer' }))
+      .mockResolvedValue({ kind: 'session-dispatch', source: 'test', dispatched: true });
+    const onPeerRecovered = vi.fn(() => () => {});
+    const onNetworkRecoverableError = vi.fn();
+    const { coordinator } = createHarness({ sendToAgent, onPeerRecovered, onNetworkRecoverableError });
+    coordinator.enqueue('manual', input, { manualUiSend: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const failed = coordinator.getProjection('manual');
+    expect(failed.pendingQueue).toMatchObject([original]);
+    expect(failed.recovery).toMatchObject({ kind: 'queue-head', clientId: 'first' });
+    expect(onPeerRecovered).not.toHaveBeenCalled();
+    expect(onNetworkRecoverableError).not.toHaveBeenCalled();
+    await Promise.all([coordinator.retryLastError('manual'), coordinator.retryLastError('manual')]);
+    await vi.advanceTimersByTimeAsync(REMOTE_STARTUP_WINDOW_MS);
+    expect(sendToAgent).toHaveBeenCalledTimes(2);
+    expect(sendToAgent.mock.calls[1][1]).toEqual(sendToAgent.mock.calls[0][1]);
+    expect(sendToAgent.mock.calls[1][1]).toHaveProperty('content', [
+      { type: 'text', text: original.text },
+      { type: 'file', path: file.path, mimeType: file.mimeType },
+      { type: 'file', base64: inline.base64, mimeType: inline.mimeType },
+    ]);
+    expect(coordinator.getProjection('manual')).toMatchObject({ error: null, pendingQueue: [] });
+  });
+
+  it('automatically resumes a scheduled input when its device returns', async () => {
+    vi.useFakeTimers();
+    const sendToAgent = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>()
+      .mockResolvedValueOnce(createHostSendFailure('LAZY_CREATE_FAILED', '[REMOTE_AGENT_OFFLINE] offline',
+        { remoteAgentDeviceId: 'peer' }))
+      .mockResolvedValue({ kind: 'session-dispatch', source: 'test', dispatched: true });
+    const onPeerRecovered = vi.fn((_device: string, _wake: () => void) => () => {});
+    const { coordinator } = createHarness({ sendToAgent, onPeerRecovered });
+    coordinator.enqueue('scheduled', { ...remoteItem('job', 'peer'),
+      origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'nightly' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('scheduled').autoResumePending).toMatchObject({ attempt: 1 });
+    onPeerRecovered.mock.calls[0][1]();
+    await vi.advanceTimersByTimeAsync(REMOTE_STARTUP_WINDOW_MS);
+    expect(sendToAgent).toHaveBeenCalledTimes(2);
+    expect(coordinator.getProjection('scheduled')).toMatchObject({ error: null, pendingQueue: [] });
+  });
 
   it('schedules silent retry without notice (up to 5 attempts) and wakes immediately when peer recovers', async () => {
     vi.useFakeTimers();

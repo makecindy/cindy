@@ -804,6 +804,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const handle = await startRemoteAgentSession(input.agentKind, opts, {
       readProviderGroupBinding: id => readProviderGroupBinding(id),
       startupSignal: attempt.signal,
+      failFastOnOffline: !shared,
       ...(pinned ? { requiredNativeSessionId: pinned.nativeId } : {}),
       assertStartupCurrent: requireCurrent,
       ...(preparedAdmission ? { onStartupOpenRequest: () => { standbyOpenRequested = true; } } : {}),
