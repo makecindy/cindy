@@ -36,6 +36,35 @@ async function activate(version: string, bytes: string) {
 }
 
 describe('Windows managed media executable', () => {
+  it.each(['root', 'parent'])('accepts the Node-resolved entry with a linked %s', async (kind) => {
+    const parent = path.join(root, 'physical');
+    store = new VersionedDaemonStore(path.join(parent, 'service'));
+    const release = await activate('1', 'new');
+    const entry = await fs.realpath(release.entry);
+    const alias = path.join(root, 'alias');
+    const link = process.platform === 'win32' ? 'junction' : 'dir';
+    await fs.symlink(kind === 'root' ? store.paths.root : parent, alias, link);
+    const aliased = new VersionedDaemonStore(kind === 'root' ? alias : path.join(alias, 'service'));
+    const configured = path.join(aliased.paths.versionsDir, '1', 'daemon.mjs');
+    expect(configured).not.toBe(entry);
+    for (const candidate of [entry, configured]) {
+      const runtime = await prepareWindowsMediaRuntime(aliased, '1', candidate);
+      expect(await fs.realpath(runtime)).toBe(path.join(await fs.realpath(store.paths.stateDir), name));
+      expect(await fs.readFile(runtime, 'utf8')).toBe('new');
+    }
+  });
+
+  it('rejects a redirected version even when its entry exists and is resolved by Node', async () => {
+    const release = await activate('1', 'new');
+    const other = path.join(root, 'redirected');
+    await fs.rename(release.activeDir, other);
+    await fs.symlink(other, release.activeDir, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(prepareWindowsMediaRuntime(store, '1', await fs.realpath(release.entry)))
+      .rejects.toThrow('REMOTE_DAEMON_MEDIA_PATH_INVALID');
+    await expect(release.install()).rejects.toThrow('REMOTE_DAEMON_MEDIA_PATH_INVALID');
+    await expect(fs.stat(path.join(store.paths.stateDir, name))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('keeps one image path across same-size updates and rollback without changing either release', async () => {
     const first = await activate('0.1.189', '189');
     const runtime = await first.install();

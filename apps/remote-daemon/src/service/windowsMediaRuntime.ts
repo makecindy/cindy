@@ -36,11 +36,16 @@ export async function prepareWindowsMediaRuntime(
   const source = path.join(release, 'native', MEDIA);
   const runtime = path.join(paths.stateDir, MEDIA);
   const root = await fs.realpath(paths.root);
+  const expectedRelease = path.join(root, 'versions', version);
+  const actualEntry = await fs.realpath(entry).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
   const checkActive = async () => {
     if (await store.readActiveVersion() !== version) throw new Error('REMOTE_DAEMON_MEDIA_STALE_VERSION');
   };
   if (
-    path.relative(path.join(release, 'daemon.mjs'), entry) ||
+    !actualEntry || path.relative(path.join(expectedRelease, 'daemon.mjs'), actualEntry) ||
     path.relative(path.join(root, 'state'), await fs.realpath(paths.stateDir))
   ) {
     throw new Error('REMOTE_DAEMON_MEDIA_PATH_INVALID');
@@ -52,7 +57,7 @@ export async function prepareWindowsMediaRuntime(
     throw new Error('NATIVE_MEDIA_BINARY_MISSING');
   }
   if (!input.size) throw new Error('REMOTE_DAEMON_MEDIA_FILE_INVALID');
-  if (path.relative(path.join(root, 'versions', version, 'native'), await fs.realpath(path.dirname(source)))) {
+  if (path.relative(path.join(expectedRelease, 'native'), await fs.realpath(path.dirname(source)))) {
     throw new Error('REMOTE_DAEMON_MEDIA_PATH_INVALID');
   }
   const installed = await inspect(runtime);
