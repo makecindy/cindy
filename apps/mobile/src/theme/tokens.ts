@@ -957,3 +957,31 @@ export const projectIconGradientStops = {
     ]
   }
 } as const;
+
+function parseBackdropColor(color: string): [number, number, number, number] | undefined {
+  const hex = /^#([a-f\d]{3}|[a-f\d]{6}|[a-f\d]{8})$/i.exec(color)?.[1];
+  if (hex) {
+    const digits = hex.length === 3 ? hex.replace(/./g, '$&$&') : hex;
+    const byte = (start: number) => parseInt(digits.slice(start, start + 2), 16);
+    return [byte(0), byte(2), byte(4), digits.length === 8 ? byte(6) / 255 : 1];
+  }
+  const match = /^(rgba?)\(([^()]*)\)$/i.exec(color);
+  if (!match) return;
+  const parts = match[2].split(',').map((part) => part.trim());
+  if (parts.length !== (match[1].length === 4 ? 4 : 3) || parts.some((part) => !/^(?:\d+\.?\d*|\.\d+)$/.test(part))) return;
+  const [red, green, blue, alpha = 1] = parts.map(Number);
+  if (Math.max(red, green, blue) > 255 || alpha > 1) return;
+  return [red, green, blue, alpha];
+}
+
+export function compositeAndroidBlurBackdropColor(tint: ThemeMode, intensity: number, overlayColor: string): string {
+  const overlay = parseBackdropColor(overlayColor.trim());
+  if (!overlay) return overlayColor;
+  const [red, green, blue, opacity] = overlay;
+  const tintChannel = tint === 'dark' ? 25 : 249;
+  const tintAlpha = (tint === 'dark' ? 0.69 : 0.78) * Math.min(100, Math.max(0, intensity)) / 100;
+  const remaining = tintAlpha * (1 - opacity);
+  const alpha = opacity + remaining;
+  const channel = (value: number) => alpha === 0 ? value : Math.round((value * opacity + tintChannel * remaining) / alpha);
+  return `rgba(${channel(red)}, ${channel(green)}, ${channel(blue)}, ${Number(alpha.toFixed(8))})`;
+}

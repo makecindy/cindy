@@ -1,3 +1,4 @@
+import { boostAndroidWindowFrameRate } from '@/platform/androidFrameRate';
 import { Modal, StyleSheet, View } from 'react-native';
 import { ModalContentArea } from '@/platform/ModalContentArea';
 import { useTranslation } from 'react-i18next';
@@ -36,6 +37,7 @@ export function RenameDeviceModal({
   const canSave = draft.trim().length > 0 && !saving;
   return (
     <Modal
+      onShow={boostAndroidWindowFrameRate}
       supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}
       animationType="fade"
       transparent

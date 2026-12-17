@@ -1,15 +1,24 @@
 package com.cindy.windowlayout
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import android.util.Log
 import android.view.ViewTreeObserver
+import android.view.Window
+import androidx.core.content.ContextCompat
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.interfaces.ExtraWindowEventListener
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
+import java.util.WeakHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,9 +27,59 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
 class CindyWindowLayoutModule : Module() {
+  private var registeredContext: ReactContext? = null
+  private val extraWindows = WeakHashMap<Window, Unit>()
+  private val extraWindowListener = object : ExtraWindowEventListener {
+    override fun onExtraWindowCreate(window: Window) {
+      val activity = appContext.currentActivity ?: return
+      activity.runOnUiThread {
+        extraWindows[window] = Unit
+        AndroidFrameRateHelper.applyToWindow(activity, window)
+      }
+    }
+
+    override fun onExtraWindowDestroy(window: Window) {
+      extraWindows.remove(window)
+    }
+  }
+
+  private val powerSaveReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      val activity = appContext.currentActivity ?: return
+      runCatching {
+        AndroidFrameRateHelper.applyToActivity(activity)
+        extraWindows.keys.toList().forEach { AndroidFrameRateHelper.applyToWindow(activity, it) }
+        AndroidFrameRateHelper.boostExtraWindows(activity, retries = 0)
+      }
+    }
+  }
+
   override fun definition() = ModuleDefinition {
     Name("CindyWindowLayout")
     Constant("windowLayoutAvailable") { true }
+    OnCreate {
+      (appContext.reactContext as? ReactContext)?.let { context ->
+        context.addExtraWindowEventListener(extraWindowListener)
+        ContextCompat.registerReceiver(
+          context,
+          powerSaveReceiver,
+          IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+          ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        registeredContext = context
+      }
+    }
+    OnDestroy {
+      registeredContext?.let { context ->
+        context.removeExtraWindowEventListener(extraWindowListener)
+        context.unregisterReceiver(powerSaveReceiver)
+        registeredContext = null
+      }
+    }
+    Function("boostWindowFrameRate") {
+      val activity = appContext.currentActivity ?: return@Function Unit
+      activity.runOnUiThread { AndroidFrameRateHelper.boostExtraWindows(activity) }
+    }
     View(CindyWindowLayoutView::class) {
       Events("onGeometryChange")
     }
@@ -46,6 +105,7 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
     lastGeometry = null
     viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
     val activity = appContext.currentActivity ?: return
+    AndroidFrameRateHelper.applyToActivity(activity)
     scope = CoroutineScope(Job() + Dispatchers.Main.immediate).also { observer ->
       observer.launch {
         WindowInfoTracker.getOrCreate(context).windowLayoutInfo(activity)

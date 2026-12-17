@@ -6,6 +6,7 @@ import {
 } from "@expo/ui/jetpack-compose";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, useWindowDimensions } from "react-native";
+import { boostAndroidWindowFrameRate } from "@/platform/androidFrameRate";
 import { GestureHandlerRootView } from "@/platform/gestureHandler";
 import { useTheme } from "@/theme";
 import { spacing } from "@/theme/tokens";
@@ -27,6 +28,9 @@ export function SessionActionSheetFrame({
   onClosedRef.current = onClosed;
   const wasMounted = useRef(mounted);
 
+  useEffect(() => {
+    if (mounted) boostAndroidWindowFrameRate();
+  }, [mounted]);
   useEffect(() => {
     if (visible) {
       setMounted(true);

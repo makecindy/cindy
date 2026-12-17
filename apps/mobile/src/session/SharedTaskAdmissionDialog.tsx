@@ -1,3 +1,4 @@
+import { boostAndroidWindowFrameRate } from '@/platform/androidFrameRate';
 import type { ReactNode } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
@@ -8,7 +9,7 @@ export function SharedTaskAdmissionDialog({ title, onClose, onShow, children }: 
   title: string; onClose(): void; onShow?(): void; children: ReactNode;
 }) {
   const styles = useThemedStyles(makeStyles);
-  return <Modal transparent visible animationType="fade" onRequestClose={onClose} onShow={onShow}>
+  return <Modal transparent visible animationType="fade" onRequestClose={onClose} onShow={() => { boostAndroidWindowFrameRate(); onShow?.(); }}>
     <KeyboardAvoidingView style={styles.backdrop} enabled={Platform.OS === 'ios'} behavior="padding">
       <View style={styles.card} accessibilityViewIsModal testID="sharedTask.admissionDialog">
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content} bounces={false}>

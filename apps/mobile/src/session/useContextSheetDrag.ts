@@ -54,7 +54,12 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
         height.value = Math.min(height.value, next.heights.full);
         return;
       }
-      height.value = withTiming(next.heights[settledSnap.value], {
+      const targetHeight = next.heights[settledSnap.value];
+      if (Math.abs(height.value - targetHeight) < 0.5) {
+        height.value = targetHeight;
+        return;
+      }
+      height.value = withTiming(targetHeight, {
         duration: durationMs,
         easing: Easing.bezier(...motionEasing.move),
       });

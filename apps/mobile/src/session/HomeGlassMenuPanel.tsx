@@ -1,3 +1,4 @@
+import { boostAndroidWindowFrameRate } from '@/platform/androidFrameRate';
 import { GlassView } from 'expo-glass-effect';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { controlRegion } from '@/platform/windowGeometry';
@@ -70,7 +71,7 @@ export function HomeMenuScrim({
   const geometry = useAdaptiveWindow();
   const region = controlRegion(geometry);
   return (
-    <Modal supportedOrientations={["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]} animationType="none" onShow={onShow} transparent visible={visible} onRequestClose={onClose}>
+    <Modal supportedOrientations={["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]} animationType="none" onShow={() => { boostAndroidWindowFrameRate(); onShow(); }} transparent visible={visible} onRequestClose={onClose}>
       <View style={styles.layer}>
         <Animated.View pointerEvents="none" style={[styles.dim, { opacity: progress }]} />
         <Pressable

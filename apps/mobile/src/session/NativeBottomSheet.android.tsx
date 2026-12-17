@@ -6,6 +6,7 @@ import {
 } from "@expo/ui/jetpack-compose";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useWindowDimensions } from "react-native";
+import { boostAndroidWindowFrameRate } from "@/platform/androidFrameRate";
 import { GestureHandlerRootView } from "@/platform/gestureHandler";
 import { PaneViewportProvider } from "@/platform/AdaptiveWindowContext";
 import { useTheme } from "@/theme";
@@ -36,6 +37,9 @@ export function NativeBottomSheet({
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
   const wasMounted = useRef(mounted);
+  useEffect(() => {
+    if (mounted) boostAndroidWindowFrameRate();
+  }, [mounted]);
   useEffect(() => {
     if (visible) {
       setMounted(true);

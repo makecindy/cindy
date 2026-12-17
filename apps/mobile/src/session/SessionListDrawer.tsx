@@ -1,3 +1,4 @@
+import { boostAndroidWindowFrameRate } from '@/platform/androidFrameRate';
 import { TaskDrawerPresentation, useTaskDrawerPresentation } from './TaskDrawerPresentation';
 import { SharedTaskListContent, useSharedTaskList } from './SharedTaskList';
 import { useIsFocused } from 'expo-router/react-navigation';
@@ -569,6 +570,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
     });
   }, []);
   const handleFloatingModalShow = useCallback(() => {
+    boostAndroidWindowFrameRate();
     if (floatingModalVisibleRef.current) floatingModalShownRef.current = true;
     mobileDebugLog('info', 'lifecycle', 'task drawer modal', {
       event: 'show',

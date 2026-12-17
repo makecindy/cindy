@@ -1,3 +1,4 @@
+import { boostAndroidWindowFrameRate } from '@/platform/androidFrameRate';
 import type { ViewInstance } from 'react-native';
 import { Building2, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -59,6 +60,7 @@ import {
 } from '@/update/testFlightUpdateStore';
 import { TestFlightSettingsUpdateDot } from '@/update/TestFlightUpdateIndicators';
 import { TestFlightUpdateDrawerCard } from '@/update/TestFlightUpdateDrawerCard';
+import { DrawerEntranceSettledContext } from './drawerEntranceContext';
 import { confirmLogout } from './confirmLogout';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
@@ -132,6 +134,14 @@ export function HomeChromeDrawer({
   const gestureClosing = useSharedValue(false);
   const targetOpen = useSharedValue(open);
 
+  const [openSettled, setOpenSettled] = useState(!open || reduceMotion !== false);
+  const markOpenSettled = useCallback(() => {
+    if (openRef.current) setOpenSettled(true);
+  }, []);
+  useEffect(() => {
+    if (open) setOpenSettled(reduceMotion !== false);
+  }, [open, reduceMotion]);
+
   const finishClose = useCallback(() => {
     if (openRef.current) return;
     setMounted(false);
@@ -174,11 +184,14 @@ export function HomeChromeDrawer({
       cancelAnimation(progress);
       if (!animate || (!opening && instant)) {
         progress.value = opening ? 1 : 0;
-        if (!opening) runOnJS(finishClose)();
+        if (opening) runOnJS(markOpenSettled)();
+        else runOnJS(finishClose)();
         return;
       }
       progress.value = opening
-        ? withSpring(1, mobileDrawerSpring)
+        ? withSpring(1, mobileDrawerSpring, (finished) => {
+          if (finished && opening) runOnJS(markOpenSettled)();
+        })
         : withTiming(
           0,
           {
@@ -190,7 +203,7 @@ export function HomeChromeDrawer({
           },
         );
     })(open, reduceMotion === false, closeInstant);
-  }, [closeInstant, finishClose, gestureClosing, mounted, open, panelReady, progress, reduceMotion, targetOpen]);
+  }, [closeInstant, finishClose, gestureClosing, markOpenSettled, mounted, open, panelReady, progress, reduceMotion, targetOpen]);
 
   const requestClose = useCallback(() => {
     if (openRef.current) {
@@ -242,7 +255,9 @@ export function HomeChromeDrawer({
             runOnJS(closeFromGesture)();
           } else {
             progress.value = reduceMotion === false
-              ? withSpring(1, { ...mobileDrawerSpring, velocity: releaseVelocity })
+              ? withSpring(1, { ...mobileDrawerSpring, velocity: releaseVelocity }, (finished) => {
+                if (finished) runOnJS(markOpenSettled)();
+              })
               : 1;
           }
         })
@@ -252,10 +267,12 @@ export function HomeChromeDrawer({
           dragging.value = false;
           if (success || !wasDragging || !targetOpen.value || gestureClosing.value) return;
           progress.value = reduceMotion === false
-            ? withSpring(1, mobileDrawerSpring)
+            ? withSpring(1, mobileDrawerSpring, (finished) => {
+              if (finished) runOnJS(markOpenSettled)();
+            })
             : 1;
         }),
-    [closeFromGesture, dragging, dragStartProgress, finishClose, gestureClosing, open, panelWidth, progress, reduceMotion, targetOpen],
+    [closeFromGesture, dragging, dragStartProgress, finishClose, gestureClosing, markOpenSettled, open, panelWidth, progress, reduceMotion, targetOpen],
   );
 
   const scrimStyle = useAnimatedStyle(() => ({
@@ -455,7 +472,7 @@ export function HomeChromeDrawer({
             {showTestFlightCard || footer ? (
               <View style={styles.footerStack}>
                 <TestFlightUpdateDrawerCard onOpen={handleOpenTestFlightUpdate} />
-                {footer}
+                <DrawerEntranceSettledContext.Provider value={openSettled}>{footer}</DrawerEntranceSettledContext.Provider>
               </View>
             ) : null}
             </ScrollView>
@@ -481,6 +498,7 @@ export function HomeChromeDrawer({
 
   return (
     <Modal
+      onShow={boostAndroidWindowFrameRate}
       animationType="none"
       navigationBarTranslucent
       onRequestClose={requestClose}
@@ -513,7 +531,9 @@ const makeStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surfaceElevated,
       borderTopRightRadius: radius.container,
       borderBottomRightRadius: radius.container,
-      boxShadow: [{ offsetX: spacing.xs, offsetY: 0, blurRadius: spacing.xl, color: colors.homeDrawerShadow }],
+      ...(Platform.OS === 'ios'
+        ? { boxShadow: [{ offsetX: spacing.xs, offsetY: 0, blurRadius: spacing.xl, color: colors.homeDrawerShadow }] }
+        : { borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.border, elevation: 8 }),
       bottom: 0,
       left: 0,
       position: "absolute",
