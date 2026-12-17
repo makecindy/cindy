@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "fceea834-cc2f-4202-aad5-49455b9476d9",
+  "id": "c2762734-a653-4afc-bc1c-3a53ab8c3af3",
   "prevId": "061d1ba8-5637-412a-850f-cde79c2c617f",
   "tables": {
     "account_usage_snapshots": {
@@ -2109,13 +2109,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'{}'"
-        },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         },
         "sort_order": {
           "name": "sort_order",
@@ -6670,6 +6663,13 @@
         "last_turn_ended_at": {
           "name": "last_turn_ended_at",
           "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "last_turn_inbox_policy": {
+          "name": "last_turn_inbox_policy",
+          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

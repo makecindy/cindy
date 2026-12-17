@@ -249,11 +249,15 @@ export function RemoteDesktopViewerWindow() {
   }, [api, requestClose]);
   const desktop = !state?.target?.handoff && !state?.target?.screen;
   const stopped = state?.status === 'stopped';
+  const privacyFailed = desktop &&
+    (state?.error === 'privacyStartFailed' || state?.error === 'privacyStartTimeout');
   const connectionLabel = state?.error
     ? 'remoteDesktop.disconnected'
-    : state?.status === 'reconnecting'
-      ? 'remoteDesktop.reconnecting'
-      : 'remoteDesktop.connecting';
+    : state?.status === 'privacyStarting'
+      ? 'remoteDesktop.privacyStarting'
+      : state?.status === 'reconnecting'
+        ? 'remoteDesktop.reconnecting'
+        : 'remoteDesktop.connecting';
   const windowDisplay = desktop && supportsWindowDisplay(state?.caps);
   const systemModes =
     desktop && !windowDisplay && state?.caps?.displayModes && state.caps.resolutionRestore;
@@ -1053,7 +1057,7 @@ export function RemoteDesktopViewerWindow() {
             !state.controlling ||
             state.error ||
             state.status === 'reconnecting') && (
-            <div className="remote-viewer-connection" role="status">
+            <div className="remote-viewer-connection" data-privacy-failed={privacyFailed || undefined} role="status">
               {stopped && state.error !== 'disconnected' && (
                 <span>{t('remoteDesktop.disconnected')}</span>
               )}
@@ -1084,6 +1088,15 @@ export function RemoteDesktopViewerWindow() {
                       ? 'remoteDesktop.takeoverConnection'
                       : 'remoteDesktop.connect',
                   )}
+                </Button>
+              )}
+              {privacyFailed && (
+                <Button
+                  variant="secondary"
+                  className={action}
+                  onClick={() => void controller.current?.preference({ privacyScreen: false })}
+                >
+                  {t('remoteDesktop.connectWithoutPrivacy')}
                 </Button>
               )}
               {!stopped && state?.error === 'permissionHint' && (

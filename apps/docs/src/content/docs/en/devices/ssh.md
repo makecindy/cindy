@@ -4,11 +4,12 @@ description: "Add a host, verify its identity and diagnose key-agent problems."
 sidebar:
   order: 3
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/AddRemoteProjectDialog.tsx"
   - "apps/desktop/src/renderer/components/settings/SshKeySetupDialog.tsx"
   - "packages/maker-remote-ssh/src/sshAuthentication.ts"
   - "packages/maker-remote-ssh/src/bootstrap/installer.ts"
-verified: 2026-12-12
-verifiedRevision: 9e6bb0bc76025e64f0bc2724dd5a26f368e74fae
+verified: 2026-12-17
+verifiedRevision: 30e06038b302f0016e5cf8611d0c7396d0e8d687
 ---
 
 Have the hostname, port, username and an SSH key accepted by the server ready. Get its host-key fingerprint from the administrator or a trusted console.
@@ -16,6 +17,8 @@ Have the hostname, port, username and an SSH key accepted by the server ready. G
 1. Find **Remote machines** in Settings and add a host. Enter its connection details.
 2. For a key held by the system agent, choose **SSH agent (recommended)**. Open **Manage keys** to see whether the key is loaded and unlock it if necessary.
 3. Connect and verify the displayed fingerprint. Once connected, choose the host and a remote working directory in a supported task.
+
+When adding a remote project, if the window asks for access to an existing project, select the project and allow access. If you enter a new subfolder path and press Enter, the path and current listing stay in place. Click **Add project** and confirm to create the folder. Symbolic links in this list cannot be opened. Choose the actual directory instead.
 
 For `SSH_AGENT_UNAVAILABLE`, run `ssh-add -l` in the computer's terminal to list loaded keys. If the host key changed, verify the new fingerprint from the server console before updating trust. [Look up an error code](/docs/en/reference/errors/)
 

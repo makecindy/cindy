@@ -201,6 +201,7 @@ export const sessions = sqliteTable(
     activeTurnStartedAt: integer('active_turn_started_at'),
     activeTurnPid: integer('active_turn_pid'),
     lastTurnEndedAt: integer('last_turn_ended_at'),
+    lastTurnInboxPolicy: text('last_turn_inbox_policy', { enum: ['silent', 'notify'] }),
     listPreview: text('list_preview'),
     listPreviewRole: text('list_preview_role'),
     listMessageCount: integer('list_message_count'),

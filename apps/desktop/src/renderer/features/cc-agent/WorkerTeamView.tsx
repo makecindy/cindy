@@ -37,7 +37,7 @@ import {
   type FavoriteMemberField,
   type WorkerTeamFavoritesContext,
 } from './workerTeamFavoriteDraft';
-import { resolveWorkerDraftRole, type WorkerDraftValues, type WorkerMemberDraft } from './workerFormDraft';
+import { resolveCompanionWorkerRole, resolveWorkerDraftRole, type WorkerDraftValues, type WorkerMemberDraft } from './workerFormDraft';
 import type { WorkerTeamDraftScope } from './workerTeamDraftMemory';
 import { BUILTIN_WORKER_ROLES, resolveCustomWorkerRole } from './workerTemplates';
 import {
@@ -225,7 +225,8 @@ export function WorkerTeamView({
   };
   const memberName = ({ values }: WorkerMemberDraft) => {
     const selected = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) : undefined;
-    if (values.selectedBotKey) return selected?.name ?? t('orca.teamView.companionUnavailable');
+    if (selected) return selected.name.trim() || resolveCompanionWorkerRole(selected);
+    if (values.selectedBotKey) return t('orca.teamView.companionUnavailable');
     return values.selectedRole ? roleLabel(values.selectedRole) : values.customRole;
   };
   const memberIdentities = draft.members.map((member) => {
@@ -257,6 +258,7 @@ export function WorkerTeamView({
       return members === current.members ? current : { ...current, members };
     }),
     setupName: (members) => members.map(memberName).join(' + '),
+    companionByKey,
     validateMember: ({ id, values }) => validateMember(values, id),
     memberAvailable: ({ values }) => unavailableFavoriteMemberFields(values, devices, companions).length === 0,
     deviceAvailable: (deviceId) => {
