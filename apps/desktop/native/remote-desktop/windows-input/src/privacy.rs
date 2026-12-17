@@ -134,6 +134,7 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     CallNextHookEx(std::ptr::null_mut(), code, w, l)
 }
 pub fn run(away: bool) {
+    let Some(_owner) = crate::standby::Owner::acquire() else { return; };
     if away && (!crate::desktop::user_desktop_active() || crate::desktop::locked() != Some(false)) {
         std::process::exit(2);
     }

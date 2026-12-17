@@ -946,10 +946,11 @@ export class RemoteDesktopController {
       if (this.active === active) this.stop(active.peer, undefined, 'user-stop');
     }
   }
-  privacyFailed(): Promise<void> {
+  privacyFailed(terminateOnly = false): Promise<void> {
     const active = this.active;
     if (!active) return Promise.resolve();
-    return this.stop(active.peer, undefined, 'privacy-failed');
+    if (terminateOnly) this.userStopped.set(active.peer, active.lease);
+    return this.stop(active.peer, terminateOnly ? false : undefined, 'privacy-failed');
   }
   private require(peer: string, lease: string) {
     this.tick();

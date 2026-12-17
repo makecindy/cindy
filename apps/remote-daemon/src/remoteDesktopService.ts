@@ -16,6 +16,7 @@ import {
   RemoteDesktopController,
   type DesktopStopReason,
 } from '../../desktop/src/main/remote-desktop/controller.js';
+import type { SessionPrivacy } from './platform/windowsPrivacy.js';
 import type { RemoteCredentialProvider } from './credentials/credentialProvider.js';
 import type { ActiveRemoteDesktopSummary, RemoteDaemonSettings } from './protocol.js';
 import {
@@ -55,6 +56,7 @@ export interface ExternalVideoSink {
 }
 
 export interface PlatformDesktopAdapter {
+  privacy?: SessionPrivacy;
   canCapture?: () => Promise<boolean>;
   hostMute?: {
     available(): Promise<boolean>;
@@ -168,7 +170,19 @@ export class RemoteDesktopService {
         },
       });
 
+    const privacy = this.adapter.platform === 'win32' ? this.adapter.privacy : undefined;
     this.controller = new RemoteDesktopController({
+      ...(privacy ? {
+        privacyScreen: (enabled: boolean, current: () => boolean) =>
+          privacy.set(enabled, current, (local) => {
+            if (!current()) return;
+            const ending = local
+              ? this.controller.stopPrivacyByUser()
+              : this.controller.privacyFailed(true);
+            void ending.catch(() => console.warn('[cindy-remote-daemon] privacy stop failed'));
+          }),
+        stopPrivacyScreen: () => { void privacy.stop(); },
+      } : {}),
       authorized: (peer) => this.isAuthorized(peer),
       ...(this.credentialProvider
         ? {
@@ -186,6 +200,8 @@ export class RemoteDesktopService {
           enabled,
           canControl,
           ...(canControl && await this.adapter.hostMute?.available() ? { hostMute: true } : {}),
+          ...(privacy && canControl && displays.length && await privacy.available()
+            ? { privacyScreen: true } : {}),
           platform: this.adapter.platform,
           displays,
           automaticReconnect: true,
