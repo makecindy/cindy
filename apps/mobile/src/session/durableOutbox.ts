@@ -1,3 +1,4 @@
+import type { OrcaWorkerFormValue } from './orcaTeam';
 import { parseAttachmentOssRef } from '@cindy/device-link';
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
@@ -323,6 +324,7 @@ export interface DurableOutboxRecord {
     failureKind?: OutboxCreationFailureKind;
     modelRoute?: DurableCreationModelRouteIntent;
     worktree?: DurableCreationWorktreeIntent;
+    collabDraft?: OrcaWorkerFormValue | null;
     orcaEnable?: MobileOrcaEnableOptions;
     collabApplied?: boolean;
   };
