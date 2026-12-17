@@ -14364,8 +14364,9 @@ assertRouteCurrent();
           checkedThreadId,
           serverName,
         );
-        if (serverName === 'cindy' && report.state === 'failed' && !closed && isCurrentHost()
-          && threadId === checkedThreadId && Object.keys(expectedRuntimeMcpConfig() ?? {}).some(key => key.startsWith('mcp_servers.cindy.'))) {
+        if ((serverName === 'cindy' || serverName === 'cindy_helper') && report.state === 'failed'
+          && !closed && isCurrentHost() && threadId === checkedThreadId
+          && Object.keys(expectedRuntimeMcpConfig() ?? {}).some(key => key.startsWith(`mcp_servers.${serverName}.`))) {
           expectedMcpNeedsRecheck = true;
         }
         return report;
