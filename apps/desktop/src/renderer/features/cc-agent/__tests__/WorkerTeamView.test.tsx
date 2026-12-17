@@ -18,10 +18,10 @@ import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from '../WorkerTea
 import { WorkerTeamView } from '../WorkerTeamView';
 import { workerTeamAppendDraftScope } from '../workerTeamDraftMemory';
 import { createOrcaEnableRequest } from '../orcaMemberCreation';
-import { createWorkerDraft, type WorkerMemberDraft } from '../workerFormDraft';
+import { createWorkerDraft, type WorkerDraftValues, type WorkerMemberDraft } from '../workerFormDraft';
 import type { SelectableCompanion } from '../WorkerFormFields';
 import { workerTeamMemberDraft, type WorkerTeamDevice, type WorkerTeamDraft, type WorkerTeamExistingMember, type WorkerTeamLimits } from '../workerTeamDraft';
-import { favoriteFieldValue, restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
+import { favoriteFieldValue, restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, workerTeamDraftSignature, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
 
 const recognition = vi.hoisted(() => new Map<string, PromiseWithResolvers<string | null>>());
 const refiningAfterStop = vi.hoisted(() => new Set<string>());
@@ -1228,6 +1228,29 @@ describe('team favorites', () => {
     expect(snapshotWorkerTeamMember(restoreWorkerTeamFavoriteMember(snapshot), companion)).toEqual(snapshot);
     const result = await saveOrcaTeamFavorite(ownerId, { name: 'Release', members: [snapshot] });
     expect(result.ok).toBe(true);
+  });
+
+  it('matches the saved companion role without masking changes to identity, settings or unsent tasks', () => {
+    const values = { ...createWorkerDraft(false), selectedRole: null, selectedBotKey: 'local:release-bot' };
+    const companion = { name: 'Release buddy' };
+    const companionByKey = new Map([[values.selectedBotKey, companion], ['local:other', companion]]);
+    const snapshot = snapshotWorkerTeamMember(values, companion);
+    const restored = restoreWorkerTeamFavoriteMember(snapshot);
+    const saved = workerTeamDraftSignature([{ id: 'saved', values: restored }]);
+    const signature = (changes: Partial<WorkerDraftValues>) =>
+      workerTeamDraftSignature([{ id: 'draft', values: { ...values, ...changes } }], { companionByKey });
+    expect(signature({})).toBe(saved);
+    expect(signature({ selectedRole: 'developer' })).not.toBe(saved);
+    expect(signature({ selectedBotKey: 'local:other' })).not.toBe(saved);
+    expect(signature({ modelSelectionChosen: true, model: 'another-model' })).not.toBe(saved);
+    expect(signature({ permissionChosen: true })).not.toBe(saved);
+    expect(signature({ project: { ...values.project, target: { dialogue: true } } })).not.toBe(saved);
+    expect(signature({ initialTask: 'Keep this task' })).not.toBe(saved);
+    companionByKey.delete(values.selectedBotKey);
+    expect(signature({})).not.toBe(saved);
+    companionByKey.set(values.selectedBotKey, { name: 'Renamed' });
+    expect(signature({})).not.toBe(saved);
+    expect(signature({ selectedRole: companion.name })).toBe(saved);
   });
 
   it('saves a companion model route with an empty provider and optional location fields', async () => {
