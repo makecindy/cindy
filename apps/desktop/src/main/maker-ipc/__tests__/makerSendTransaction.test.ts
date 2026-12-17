@@ -8094,6 +8094,27 @@ describe('session-agent-switch handoff injection', () => {
     expect(consumePendingHandoff).toHaveBeenCalledWith('session-1');
   });
 
+  it('retries a repaired cached handoff until Codex accepts it, then sends only the next input', async () => {
+    const consumed = vi.fn();
+    const pending = createAgentHandoffPendingRegistry(async () => null, consumed);
+    pending.set('session-1', 'full\ud83d', undefined, { userClientId: 'failed', text: 'retry\udd0a 🔊' });
+    const { deps, session } = createDeps({ peekPendingHandoff: pending.peek, consumePendingHandoff: pending.consume });
+    const transaction = createMakerSendTransaction(deps);
+    const retry = (clientId: string) => transaction.sendToAgentAccepted('session-1', 'continue', undefined, {
+      persistUserMessage: { clientId, content: 'continue', handoffRetryClientId: 'failed' },
+    });
+    vi.mocked(session.send).mockResolvedValueOnce({ accepted: false, reason: 'cancelled-before-dispatch' });
+    await expect(retry('one')).resolves.toMatchObject({ accepted: false });
+    expect(consumed).not.toHaveBeenCalled();
+    expect(await pending.peek('session-1')).toBe('full\ufffd');
+    await expect(retry('two')).resolves.toMatchObject({ accepted: true });
+    await transaction.sendToAgentAccepted('session-1', 'next');
+    expect(vi.mocked(session.send).mock.calls.map(([message]) => message)).toEqual([
+      'retry\ufffd 🔊\n\ncontinue', 'retry\ufffd 🔊\n\ncontinue', 'next',
+    ]);
+    expect(consumed).toHaveBeenCalledExactlyOnceWith('session-1');
+  });
+
   it('consumes an empty account replay only after the provider accepts the retry', async () => {
     const history = [{ role: 'user', clientId: 'first', content: 'first request', createdAt: 1 }];
     const options = { fromLabel: 'worker', toLabel: 'local' };
