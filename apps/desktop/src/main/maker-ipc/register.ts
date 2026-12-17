@@ -468,7 +468,9 @@ import {
   createScheduledModelSelectionResolver,
   reconcileResolvedSelectionRoute,
   reconcileScheduledModelRouteBeforeBaseline,
+  recordScheduledBoundByokModel,
   type ScheduledModelSelection,
+  ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelectionLease,
   updateScheduledModelBaselineIfUnchanged,
@@ -1596,7 +1598,7 @@ import {
 } from './agentHandoff.js';
 import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceMessageClientId, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
 import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from './senderMessageAnchor.js';
-import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
+import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin, isKeyedScriptDelivery } from './queuedInputOrigin.js';
 import { deliverRemotePluginTaskReturn } from './remotePluginTaskReturn.js';
 import {
   attemptHandoffSteer,
@@ -1862,6 +1864,7 @@ import {
   peekModelGroupSessionBinding,
   projectModelGroupSessionListBinding,
   readActiveModelGroupBindingForDispatch,
+  readModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
@@ -1947,8 +1950,11 @@ import {
 } from './channelModelGroupFallback.js';
 import {
   createHandleSetModel,
+  piModelSelectionUnderLockOptions,
   type ApplySessionRuntimeSelection,
+  type PiModelSelectionOptions,
 } from './sessionRuntimeSelectionApply.js';
+import { applyScheduledRuntimeModelSelection, runtimeSelectionRequiresModelWindowConfirmation } from './scheduledRuntimeModelSelection.js';
 import {
   createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
@@ -7266,13 +7272,13 @@ let healStaleExplicitProviderRouteHolder: ((
 let applyPiImModelSelectionHolder: ((
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
-  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
+  options?: PiModelSelectionOptions & { scheduledQueuePreparation?: boolean },
 ) => Promise<{ status: 'applied' | 'deferred'; generation?: number; effectiveProviderId?: string | null; effectiveModelId?: string }>) | null = null;
 
 export async function applyPiImModelSelectionUnderLock(
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
-  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
+  options?: PiModelSelectionOptions & { scheduledQueuePreparation?: boolean },
 ): Promise<{ status: 'applied' | 'deferred'; generation?: number; effectiveProviderId?: string | null; effectiveModelId?: string }> {
   if (!applyPiImModelSelectionHolder) throw new Error('Pi model selection is not ready');
   return applyPiImModelSelectionHolder(sessionId, model, providerId, previousRoute, options);
@@ -14404,10 +14410,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             effort: route.effort,
             permissionMode: route.permissionMode,
           };
+          const engines = deviceId ? [] : listPluginEngineViews();
           const admitted = deviceId
             ? await agentSwitchDeps.admitRemotePluginEngineTarget!(deviceId, target)
-            : admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
-          return {
+            : admitPluginEngineSwitchTarget(target, engines, readModelDisableOverrides());
+          return recordScheduledBoundByokModel({
             agentKind: 'acp',
             agentDeviceId: deviceId,
             providerId: route.providerId,
@@ -14418,7 +14425,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(route.permissionMode !== undefined && isScheduledBaselinePermissionMode(admitted.permissionMode)
               ? { permissionMode: admitted.permissionMode }
               : {}),
-          };
+          }, engines);
         } catch (error) {
           if (isIpcError(error)) throw error;
           throwIpcError('MODEL_SELECTION_UNAVAILABLE', error instanceof Error ? error.message : String(error));
@@ -14468,20 +14475,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return result;
     },
     applyModel: async (route) => {
-      if (signal?.aborted) throw new Error('Scheduled model selection aborted');
-      const thinking = route.agentKind === 'pi' ? route.thinking : undefined;
-      const result = await applySessionRuntimeSelection(sessionId, route.model, route.providerId,
-        { effort: route.effort, fastMode: route.fastMode, ...(thinking !== undefined ? { thinking } : {}) },
-        { source: 'user', configStaged: true, sessionLockHeld: true, applyingUserSelectionOnSend: true, assertScheduledModelCurrent: assertModelCurrent }).catch(error => {
-        if (isCredentialModeSwitchBusyError(error)) {
-          throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred', { cause: error });
-        }
-        throw error;
-      });
-      if (result.deferred) throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred');
-      if (result.superseded || runtimeSelectionRequiresModelWindowConfirmation(result)) {
-        throw new Error('Scheduled model selection could not be applied');
-      }
+      const thinking = await applyScheduledRuntimeModelSelection(
+        applySessionRuntimeSelection, sessionId, route, signal, assertModelCurrent,
+      );
       if (thinking !== undefined && !maker.getSession(sessionId)) {
         agentSwitchDeps.rememberThinkingIntent?.({ agentKind: 'pi', model: route.model, providerId: route.providerId, thinking });
       }
@@ -16532,8 +16528,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (durableDelivery) {
           await inputCoordinator.ensureQueueRestored(targetSessionId);
           const persisted = await getPersistedInputClientIds(targetSessionId, [qClientId]);
-          if (persisted.has(qClientId) || inputCoordinator.hasKnownClientId(targetSessionId, qClientId)) {
-            await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+          const scriptDelivery = isKeyedScriptDelivery({ clientId: qClientId, origin: queuedOrigin });
+          const known = persisted.has(qClientId) || inputCoordinator.hasKnownClientId(targetSessionId, qClientId);
+          const mergedOrCancelled = scriptDelivery && !known && (
+            hasInputDeliveryCancellation(targetSessionId, qClientId)
+            || inputCoordinator.hasQueuedItemWhere(targetSessionId,
+              item => item.mergedDeliveryClientIds?.includes(qClientId) === true, { includeRecovery: true })
+          );
+          if (known || mergedOrCancelled) {
+            if (scriptDelivery) {
+              const [receipt] = await readInputDeliveryReceipts(targetSessionId, [qClientId]);
+              if (receipt.state === 'removed') {
+                return { ok: false as const, errorCode: 'REQUEST_CANCELLED' as const, message: 'Scheduled input was removed.' };
+              }
+              if (receipt.state === 'unknown'
+                || (receipt.state === 'pending' && hasInputDeliveryCancellation(targetSessionId, qClientId))) {
+                return { ok: false as const, errorCode: 'AGENT_NOT_READY' as const, message: 'Scheduled input receipt unavailable.' };
+              }
+            } else {
+              await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+            }
             return { ok: true as const, targetSessionId, agentKind: targetAgentKind,
               wakeKind: 'queued' as const, queuedMessageId: qClientId, targetTitle: dbRow.title,
               targetLastUserSendAt: dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null };
@@ -20164,6 +20178,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && params.persistedContent !== `${UI_ACTION_TRIGGER_PREFIX}${params.message}`;
     const queued: AgentInputQueuedMessage = {
       clientId: params.clientId,
+      ...(isKeyedScriptDelivery(params) ? { durableDelivery: true as const } : {}),
       ...(params.expiresAtMs !== undefined ? { expiresAtMs: params.expiresAtMs } : {}),
       text: modelOnlyEnvelope ? params.persistedContent
         : hiddenTriggerForAgent ? `${UI_ACTION_TRIGGER_PREFIX}${params.message}` : params.message,
@@ -20264,6 +20279,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     applyPendingAgentSwitch: (sessionId) =>
       applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true }),
     hasPendingAgentSwitch: (sessionId) => !!agentSwitchPending.get(sessionId),
+    hasLiveModelGroupRoute: async (sessionId) =>
+      !!(await readModelGroupBindingForDispatch(sessionId)) ||
+      ((await readSessionSource(sessionId)) === 'bot' && !(await isModelGroupSessionDetachedForDispatch(sessionId))),
+    prepareLiveModelGroupRoute: (sessionId, hasImages) =>
+      runDesktopModelGroupBeforeSend(sessionId, { bootstrapAfterSwitch: true, hasImages }),
     peekPendingHandoff: (sessionId) => agentHandoffPending.peek(sessionId),
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),
     shouldQueueNewTurn: (sessionId, orcaReport): boolean => inputCoordinator.shouldQueueNewTurn(sessionId, orcaReport),
@@ -21411,12 +21431,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let applySessionRuntimeSelection: ApplySessionRuntimeSelection = async () => {
     throw new Error('session runtime selection is not ready');
   };
-  const runtimeSelectionRequiresModelWindowConfirmation = (result: {
-    contextWindowConfirmationRequired?: number;
-    contextTokensForConfirmation?: number;
-  }): boolean =>
-    result.contextWindowConfirmationRequired !== undefined ||
-    result.contextTokensForConfirmation !== undefined;
   const settlePendingSessionRuntimeControl = createPendingSessionRuntimeControlSettlement({
     applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
     runtimeSelectionRequiresModelWindowConfirmation,
@@ -28206,6 +28220,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const handleSetModel = createHandleSetModel(() => ({
     maker,
+    needsSubscriptionAccountHandoff: (id, row) => needsSubscriptionAccountHandoff(id, row),
     updateRouteEffort,
     agentSwitchPending,
     broadcastSessionRuntimeProjection,
@@ -28263,12 +28278,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   applyPiPendingSelection = createApplyPiPendingSelection({ handleSetModel });
   applyPiImModelSelectionHolder = async (sessionId, model, providerId, previousRoute, options) => {
-    const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
-      source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
-      ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
-      ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
-      ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
-    });
+    const result = await handleSetModel(sessionId, model, providerId, undefined, undefined,
+      piModelSelectionUnderLockOptions(previousRoute, options));
+    if (options?.scheduledQueuePreparation && (result.superseded || runtimeSelectionRequiresModelWindowConfirmation(result))) {
+      throw new ScheduledModelSelectionApplyError(
+        { model, providerId: providerId ?? null },
+        result.superseded ? 'superseded' : 'context-window-confirmation',
+      );
+    }
     if (result.superseded) throw new Error('Pi model selection was superseded');
     if (result.contextWindowConfirmationRequired) {
       throw new Error('Pi model selection needs confirmation for its smaller context window');

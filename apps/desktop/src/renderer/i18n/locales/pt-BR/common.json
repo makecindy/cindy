@@ -2330,6 +2330,7 @@
       "footnote": "Fase A: apenas gerenciamento de conexões SSH. A execução de Agents na máquina remota chegará em uma atualização futura.",
       "viaAuth": "via {{label}}",
       "managedAliasConflict": "Este alias SSH está definido tanto na configuração gerenciada pelo Cindy quanto em uma configuração externa. Os detalhes da conexão são somente leitura e este host não pode ser removido aqui.",
+      "clientModeHint": "No modo cliente, você não pode adicionar, editar ou remover hosts.",
       "readOnlyFromSshConfig": "Os detalhes da conexão vêm da configuração SSH",
       "importedAgentHint": "Autentica por meio do agente local de chaves SSH (ssh-agent). Uma conexão ssh bem-sucedida no terminal não garante que o agente esteja pronto.",
       "agentError": {
@@ -8073,6 +8074,8 @@
           "unlink": "Desvincular WeCom",
           "unlinkConfirmTitle": "Desvincular WeCom (organização)?",
           "unlinkConfirmDescription": "O WeCom não encaminhará mais mensagens a este dispositivo. Seus projetos locais e os outros canais não serão afetados.",
+          "pluginLabel": "Meus documentos e agenda · plugin do WeCom",
+          "pluginOpen": "Abrir",
           "status": {
             "checking": "Verificando suporte do servidor…",
             "unavailable": "Não disponível neste servidor",
@@ -13929,6 +13932,7 @@
       "doneCount_one": "{{count}} concluída",
       "doneCount_other": "{{count}} concluídas",
       "recentTasks": "Tarefas recentes",
+      "activeTasksHint": "Ver o resultado não conclui a tarefa.",
       "unread": "Resultado não lido",
       "outputs": "Resultados",
       "outputMeta": "{{time}} · {{task}}",
@@ -16197,6 +16201,7 @@
       "needsYou": "Precisa de você",
       "inProgress": "Em andamento",
       "openInMain": "Abrir na tela principal",
+      "canContinue": "Pode continuar",
       "prevTask": "Tarefa anterior",
       "nextTask": "Próxima tarefa",
       "summaryNeedsYou_one": "{{count}} precisa de você",
@@ -20427,7 +20432,9 @@
       "connectionAdded": "Endereço de conexão de “{{label}}” adicionado"
     },
     "ghostPreview": {
-      "opened": "Uma página de prévia foi aberta"
+      "opened": "Uma página de prévia foi aberta",
+      "remoteExpiredTitle": "Esta prévia expirou",
+      "remoteExpiredBody": "Volte ao chat e clique novamente no botão do cartão do plugin."
     },
     "sideChat": {
       "returnMain": "Voltar à tarefa principal",
@@ -20554,6 +20561,7 @@
       "limitedUntil": "A conta de assinatura desta tarefa atingiu o limite de uso. Redefinição prevista: {{resetAt}}. Aguarde até lá ou escolha outra origem de modelos.",
       "loginRequired": "A conta de assinatura desta tarefa exige um novo login. Entre novamente no computador que executa a tarefa e tente de novo.",
       "verificationRequired": "A conta do Google desta tarefa precisa ser verificada. Entre no Google com essa conta em um navegador, conclua a verificação e tente de novo. Você também pode trocar para outra conta nas configurações do provedor de modelos.",
+      "sourceUnavailable": "O provedor do modelo atual não está disponível. Escolha outro provedor ou tente novamente mais tarde.",
       "licenseRequired": "A conta do Google desta tarefa não tem licença para este serviço. Se for uma conta de trabalho ou escola, peça ao administrador para atribuir uma licença. Se for uma conta pessoal, atualize o Antigravity para a versão mais recente, entre de novo e tente outra vez. Você também pode trocar para outra conta nas configurações do provedor de modelos.",
       "signingIn": "O login na conta de assinatura desta tarefa está em andamento. Tente de novo quando terminar.",
       "unavailable": "A conta de assinatura atribuída a esta tarefa não pode ser usada nesta solicitação. Verifique a conta nas configurações do provedor de modelos no computador que executa a tarefa ou escolha outra origem de modelos.",

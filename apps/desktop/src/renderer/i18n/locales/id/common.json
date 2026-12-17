@@ -2279,6 +2279,7 @@
       "footnote": "Versi pertama hanya mendukung pengelolaan koneksi SSH. Kemampuan menjalankan Agent di komputer jarak jauh akan ditambahkan di versi berikutnya.",
       "viaAuth": "Diautentikasi lewat {{label}}",
       "managedAliasConflict": "Alias ini dideklarasikan di konfigurasi SSH milik Cindy dan di konfigurasi eksternal. Detail koneksi hanya-baca, dan host ini tidak bisa dihapus di sini.",
+      "clientModeHint": "Dalam mode klien, kamu tidak dapat menambah, mengedit, atau menghapus host.",
       "readOnlyFromSshConfig": "Detail koneksi berasal dari konfigurasi SSH",
       "importedAgentHint": "Melakukan autentikasi lewat agen kunci SSH lokal (ssh-Agent). Koneksi ssh di terminal yang berhasil bukan berarti agen sudah siap.",
       "agentError": {
@@ -7970,6 +7971,8 @@
           "unlink": "Putuskan WeCom",
           "unlinkConfirmTitle": "Putuskan WeCom (Organisasi)?",
           "unlinkConfirmDescription": "WeCom tidak lagi mengirim pesan ke perangkat ini. Proyek lokal dan kanal lainmu tidak terpengaruh.",
+          "pluginLabel": "Dokumen dan kalender saya · Plugin WeCom",
+          "pluginOpen": "Buka",
           "status": {
             "checking": "Memeriksa dukungan server…",
             "unavailable": "Tidak tersedia di server ini",
@@ -13797,6 +13800,7 @@
       "doneCount_one": "{{count}} selesai",
       "doneCount_other": "{{count}} selesai",
       "recentTasks": "Tugas terkini",
+      "activeTasksHint": "Melihat hasil tidak menyelesaikan tugas.",
       "unread": "Hasil belum dibaca",
       "outputs": "Output",
       "outputMeta": "{{time}} · {{task}}",
@@ -16044,6 +16048,7 @@
       "needsYou": "Perlu tindakan",
       "inProgress": "Sedang berjalan",
       "openInMain": "Buka di tampilan utama",
+      "canContinue": "Bisa dilanjutkan",
       "prevTask": "Tugas sebelumnya",
       "nextTask": "Tugas berikutnya",
       "summaryNeedsYou_one": "{{count}} perlu tindakan",
@@ -20234,7 +20239,9 @@
       "connectionAdded": "Alamat koneksi untuk “{{label}}” ditambahkan"
     },
     "ghostPreview": {
-      "opened": "Membuka halaman pratinjau"
+      "opened": "Membuka halaman pratinjau",
+      "remoteExpiredTitle": "Pratinjau ini sudah kedaluwarsa",
+      "remoteExpiredBody": "Kembali ke obrolan dan klik lagi tombol di kartu plugin."
     },
     "sideChat": {
       "returnMain": "Kembali ke tugas utama",
@@ -20322,6 +20329,7 @@
       "limitedUntil": "Akun langganan yang dipakai tugas ini sudah mencapai batas penggunaan. Perkiraan reset: {{resetAt}}. Tunggu sampai waktu itu lalu coba lagi, atau pilih sumber model lain. Tugas ini tetap terikat ke akun semula dan tidak berganti akun otomatis.",
       "loginRequired": "Akun langganan yang dipakai tugas ini perlu masuk ulang. Masuk lagi ke akun tersebut di komputer yang menjalankan tugas, lalu coba lagi.",
       "verificationRequired": "Akun Google yang dipakai tugas ini perlu verifikasi. Buka Google di browser, masuk dengan akun itu dan selesaikan verifikasi, lalu coba lagi",
+      "sourceUnavailable": "Sumber model saat ini tidak tersedia. Pilih sumber lain atau coba lagi nanti.",
       "licenseRequired": "Akun Google yang dipakai tugas ini tidak punya lisensi untuk layanan ini. Untuk akun kantor atau sekolah, minta administrator memberikan lisensi. Untuk akun pribadi, perbarui Antigravity ke versi terbaru, masuk lagi, lalu coba lagi. Kamu juga bisa beralih ke akun lain di pengaturan penyedia model.",
       "signingIn": "Akun langganan yang dipakai tugas ini sedang masuk. Selesaikan proses masuknya lalu coba lagi.",
       "unavailable": "Akun langganan yang terikat pada tugas ini tidak bisa dipakai untuk permintaan ini. Periksa pengaturan akun di penyedia model pada komputer yang menjalankan tugas, atau pilih sumber model lain.",

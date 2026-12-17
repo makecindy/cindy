@@ -110,6 +110,12 @@ export function refreshAnalyticsSettingsFromDisk(): void {
   store.invalidateIfChanged();
 }
 
+export function acknowledgeConsent(): void {
+  store.invalidateIfChanged();
+  recordProbe = probeSettingsFileNow();
+  if (recordProbe !== 'valid' || !store.read().privacyConsentAccepted) throw new Error('Consent receipt unavailable');
+}
+
 export function readAnalyticsSettingsState(): OverrideSettingsState<AnalyticsSettings> {
   probeRecordOnce();
   return store.readState();
