@@ -1,4 +1,5 @@
-import { createFileReadQueue, FILE_PEER_MAX_BYTES } from '@cindy/device-link';
+import { startHtmlResourceServer, sweepInterruptedSnapshots } from './htmlResourceServer';
+import { FILE_PEER_MAX_BYTES } from '@cindy/device-link';
 import { releasePeerMedia } from '@/device-link/peerFileRegistry';
 import { Directory, File, Paths } from 'expo-file-system';
 import { createDownloadResumable } from 'expo-file-system/legacy';
@@ -110,19 +111,6 @@ const MIME: Record<string, string> = {
   woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf',
   mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav', txt: 'text/plain',
 };
-
-let sweptPreviousProcess = false;
-function sweepInterruptedSnapshots() {
-  if (sweptPreviousProcess) return;
-  sweptPreviousProcess = true;
-  const parent = new Directory(Paths.cache, 'html-previews');
-  if (!parent.exists) return;
-  for (const child of parent.list()) {
-    if (child instanceof Directory && /^[a-f0-9]{48}$/.test(child.name)) {
-      try { child.delete(); } catch { }
-    }
-  }
-}
 
 export async function prepareMobileHtmlPreview(absPath: string, deps: HtmlPreviewDeps,
   signal: AbortSignal, onProgress?: ProgressListener, preferCache = true): Promise<MobileHtmlPreview> {
@@ -345,137 +333,36 @@ async function restoreLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
 async function prepareOnDemand(absPath: string, deps: HtmlPreviewDeps,
   signal: AbortSignal, onProgress?: ProgressListener, cache?: MobileHtmlPreviewCache, preferCache = true,
   preparedEntry?: { file: File; mime: string }): Promise<MobileHtmlPreview> {
-  const server = native!;
-  assertHtmlSnapshotActive(signal);
   const { root, entry } = htmlSnapshotLocation(absPath);
-  sweepInterruptedSnapshots();
-  const token = Array.from(getRandomBytes(24), (n) => n.toString(16).padStart(2, '0')).join('');
-  const dir = new Directory(Paths.cache, 'html-previews', token);
-  dir.create({ intermediates: true });
-  let closed = false;
-  let sequence = 0;
-  let requestCount = 0;
-  const requests = new Map<string, AbortController>();
-  const pending = new Set<Promise<unknown>>();
-  const materialized = new Map<string, { filename: string; mime: string }>();
   let entryUpdated: Promise<MobileHtmlPreview | null> | undefined;
-  const queue = createFileReadQueue();
-  const loadResource = async (relative: string, filename: string, requestSignal: AbortSignal) => {
-    const destination = new File(dir, filename);
-    const cached = preferCache ? await restoreCachedResource(cache, relative, destination) : null;
-    assertHtmlSnapshotActive(requestSignal);
-    if (cached) {
-      const { size, mime } = cached;
-      const updatedName = `${filename}-refresh`;
-      const update = materializeResource(deps, root, relative, dir, updatedName, signal, undefined, cache)
-        .then((fresh) => {
-          if (relative !== entry || signal.aborted || fresh.html === undefined || fresh.html === cached.html) return null;
-          return prepareOnDemand(absPath, deps, signal, undefined, cache, false,
-            { file: new File(dir, updatedName), mime: fresh.mime });
-        }).catch(() => null).finally(() => {
-          try { new File(dir, updatedName).delete(); } catch {}
-          pending.delete(update);
-        });
-      pending.add(update);
-      if (relative === entry) entryUpdated = update;
-      return { filename, mime, bytes: size, route: 'cache' };
-    }
-    return materializeResource(deps, root, relative, dir, filename, requestSignal, onProgress, cache);
-  };
-  const requestListener = server.addListener('resourceRequest', (event) => {
-    if (event.token !== token || closed || requests.has(event.id)) return;
-    const controller = new AbortController();
-    requests.set(event.id, controller);
-    const request = ++requestCount;
-    const queuedAt = Date.now();
-    const ext = /\.([a-z0-9]{1,8})$/i.exec(event.path ?? '')?.[1]?.toLowerCase() ?? '';
-    const work = queue('preview', async () => {
-      let destination: File | undefined;
-      let accepted = false;
-      let route = 'unknown';
-      let bytes = 0;
-      const startedAt = Date.now();
-      try {
-        assertHtmlSnapshotActive(controller.signal);
-        const relative = event.path;
-        if (!relative || /[\\:\0\r\n]/.test(relative) || relative.split('/').some((part) => !part || part.startsWith('.')))
-          throw new Error('NOT_FOUND');
-        const reused = materialized.get(relative);
-        if (reused) {
-          accepted = await server.resolveRequest!(token, event.id, reused.filename, reused.mime, 200);
-          mobileDebugLog('debug', 'files', 'html resource reused', { request, ext, accepted });
-          return;
-        }
-        const filename = String(sequence++);
-        destination = new File(dir, filename);
-        const resource = await loadResource(relative, filename, controller.signal);
-        const { mime } = resource;
-        bytes = resource.bytes;
-        route = resource.route;
-        assertHtmlSnapshotActive(controller.signal);
-        accepted = await server.resolveRequest!(token, event.id, filename, mime, 200);
-        if (accepted) materialized.set(relative, { filename, mime });
-        mobileDebugLog('debug', 'files', 'html resource served', {
-          request, ext, route, bytes, accepted,
-          waitMs: startedAt - queuedAt, ms: Date.now() - startedAt,
-        });
-      } catch (error) {
-        const aborted = closed || controller.signal.aborted;
-        const message = error instanceof Error ? error.message : '';
-        const status = /NOT_FOUND|ENOENT|\[MEDIA_SOURCE_MISSING\]/.test(message) ? 404 : 502;
-        mobileDebugLog(aborted ? 'debug' : 'warn', 'files', 'html resource failed', {
-          request, ext, route, bytes,
-          status: aborted ? 'aborted' : status,
-          waitMs: startedAt - queuedAt, ms: Date.now() - startedAt,
-          error: errorText(error),
-        });
-        if (!aborted) {
-          await server.resolveRequest!(token, event.id, '', '', status);
-        }
-      } finally {
-        if (!accepted && destination) { try { destination.delete(); } catch {} }
+  const preview = await startHtmlResourceServer(entry, signal, {
+    prepareEntry: true,
+    async load({ relative, filename, dir, requestSignal, pending }) {
+      if (relative === entry && preparedEntry) {
+        await preparedEntry.file.copy(new File(dir, filename));
+        return { mime: preparedEntry.mime, bytes: preparedEntry.file.size, route: 'refreshed' };
       }
-    }, controller.signal);
-    pending.add(work);
-    void work.catch(() => {}).finally(() => { pending.delete(work); requests.delete(event.id); });
-  });
-  const closedListener = server.addListener('resourceClosed', (event) => {
-    if (event.token === token) requests.get(event.id)?.abort();
-  });
-  let closing: Promise<void> | undefined;
-  const close = () => {
-    if (closing) return closing;
-    closed = true;
-    signal.removeEventListener('abort', abort);
-    requestListener.remove();
-    closedListener.remove();
-    for (const request of requests.values()) request.abort();
-    closing = (async () => {
-      try { await server.stop(token); } finally {
-        await Promise.allSettled([...pending]);
-        try { dir.delete(); } catch {}
+      const destination = new File(dir, filename);
+      const cached = preferCache ? await restoreCachedResource(cache, relative, destination) : null;
+      assertHtmlSnapshotActive(requestSignal);
+      if (cached) {
+        const { size, mime } = cached;
+        const updatedName = `${filename}-refresh`;
+        const update = materializeResource(deps, root, relative, dir, updatedName, signal, undefined, cache)
+          .then((fresh) => {
+            if (relative !== entry || signal.aborted || fresh.html === undefined || fresh.html === cached.html) return null;
+            return prepareOnDemand(absPath, deps, signal, undefined, cache, false,
+              { file: new File(dir, updatedName), mime: fresh.mime });
+          }).catch(() => null).finally(() => {
+            try { new File(dir, updatedName).delete(); } catch {}
+            pending.delete(update);
+          });
+        pending.add(update);
+        if (relative === entry) entryUpdated = update;
+        return { filename, mime, bytes: size, route: 'cache' };
       }
-    })();
-    return closing;
-  };
-  const abort = () => { void close().catch(() => {}); };
-  signal.addEventListener('abort', abort, { once: true });
-  try {
-    assertHtmlSnapshotActive(signal);
-    const filename = String(sequence++);
-    const preparation = preparedEntry ? (async () => {
-      await preparedEntry.file.copy(new File(dir, filename));
-      assertHtmlSnapshotActive(signal);
-      return { filename, mime: preparedEntry.mime };
-    })() : loadResource(entry, filename, signal);
-    pending.add(preparation);
-    try { materialized.set(entry, await preparation); } finally { pending.delete(preparation); }
-    assertHtmlSnapshotActive(signal);
-    const url = await server.startOnDemand!(decodeURIComponent(dir.uri.replace(/^file:\/\//, '')), entry, token, HTML_SNAPSHOT_CSP);
-    if (closed || signal.aborted) {
-      await server.stop(token);
-      throw new Error('PREVIEW_CANCELLED');
-    }
-    return { url, documents: ['/' + entry.split('/').map(encodeURIComponent).join('/')], onDemand: true, updated: entryUpdated, close };
-  } catch (error) { await close(); throw error; }
+      return materializeResource(deps, root, relative, dir, filename, requestSignal, onProgress, cache);
+    },
+  });
+  return { ...preview, updated: entryUpdated };
 }

@@ -1,4 +1,3 @@
-import { sessionStillOwnsCheckout } from '../../../desktop/src/main/worktree/sessionWorktreeSizeCore.js';
 import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import { CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
 import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
@@ -733,6 +732,12 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       if (reason === 'references-unverified') {
         throwIpcError('WORKTREE_REFERENCES_UNVERIFIED', 'Could not verify worktree references');
       }
+      if (reason === 'in-use') {
+        throwIpcError('WORKTREE_IN_USE', 'Another session is still using this worktree');
+      }
+      if (reason === 'state-changed') {
+        throwIpcError('WORKTREE_STATE_CHANGED', 'Worktree no longer matches its saved state');
+      }
       return { ok, ...(snapshotApplied === undefined ? {} : { snapshotApplied }), ...(reason ? { reason } : {}) };
     }),
     'worktree:restore-status': async (args, ctx) => {
@@ -761,9 +766,8 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       if (signal.aborted) return null;
       const scope = await readOwnerWorktreeScope(admission.client, signal);
       return withWorktreeProbeEntry('current-size', () =>
-        deps.getWorktree().browse.currentSize(sessionId, { scope, owner: admission.owner }, signal,
-          async meta => await sessionStillOwnsCheckout(admission.client, meta)
-            && isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()));
+        deps.getWorktree().browse.currentSize(sessionId, { scope, owner: admission.owner, client: admission.client }, signal,
+          () => isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()));
     }),
     'worktree:storage-overview': async (args, ctx) => legacyWorktreeOverview(await storageOverview(args, ctx, false)),
     'worktree:storage-overview:v2': async (args, ctx) => legacyWorktreeOverview(await storageOverview(args, ctx, true)),

@@ -45,6 +45,8 @@
     "alwaysAllow": "本任务总是允许",
     "alwaysAllowAccessibility": "本任务总是允许权限请求",
     "alwaysAllowConfirm": "确认本任务允许",
+    "alwaysAllowForgePlugin": "始终允许",
+    "alwaysAllowForgePluginAccessibility": "始终允许此本地开发的插件安装与更新",
     "allowOnce": "允许一次",
     "allowOnceAccessibility": "允许一次权限请求",
     "allowOnceConfirm": "确认允许一次",

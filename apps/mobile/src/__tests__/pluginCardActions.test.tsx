@@ -632,6 +632,47 @@ describe("rich plugin card hints", () => {
     expect(Alert.alert).not.toHaveBeenCalled();
   });
 
+  it('keeps external link buttons usable while the computer is offline or another action is pending', async () => {
+    let finish!: (value: unknown) => void;
+    h.invoke.mockImplementation((_d: string, _c: string, args: any[]) => args[0]?.actionId === 'retry_after_auth'
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve({ result: { pageId: 'page', confirms: [] } }));
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const render = (revision: string) => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '连接 TapTap Play 账号', data: {
+        pluginId: 'taptap-play', revision, form: null,
+        items: [
+          { id: 'link:0', label: '打开授权页', url: 'https://play.taptap.com/authorize?code=ABCD-1234', disabled: false },
+          { id: 'retry_after_auth', label: '我已确认，继续', disabled: false },
+        ],
+      } }));
+    const link = () => container.querySelector<HTMLButtonElement>('button[role="link"]')!;
+    const retry = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === '我已确认，继续')!;
+    const { Linking } = await import('react-native');
+
+    h.status = 'connecting';
+    await act(async () => render('1'));
+    expect(retry().disabled).toBe(true);
+    expect(link().disabled).toBe(false);
+    vi.mocked(Linking.openURL).mockClear();
+    await act(async () => link().click());
+    expect(Linking.openURL).toHaveBeenCalledExactlyOnceWith('https://play.taptap.com/authorize?code=ABCD-1234');
+
+    h.status = 'online';
+    await act(async () => render('2'));
+    await act(async () => retry().click());
+    expect(retry().disabled).toBe(true);
+    expect(link().disabled).toBe(false);
+    await act(async () => { finish({ result: { pageId: 'page', confirms: [] } }); });
+
+    vi.mocked(Linking.openURL).mockRejectedValueOnce(new Error('no browser'));
+    await act(async () => link().click());
+    expect(container.textContent).toContain('plugins.actionFailed');
+    expect(container.textContent).not.toContain('plugins.pageUnconfirmed');
+    expect(link().disabled).toBe(false);
+  });
+
   it('shows and labels the status when a structured card has nothing else in its header', async () => {
     const container = document.createElement('div'), root = createRoot(container);
     unmount = () => act(() => root.unmount());

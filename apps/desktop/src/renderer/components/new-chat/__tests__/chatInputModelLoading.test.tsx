@@ -2721,6 +2721,20 @@ function companionProps() {
   return { ...props, deviceLinkDeviceId: null, initialModel: 'fixture-chat', initialProviderId: 'openai' };
 }
 
+it('keeps text entered immediately after a plain send in the next draft', async () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  render(<ChatInput {...companionProps()} sessionId="queue-shortcut" onSend={onSend} />);
+  await act(async () => { h.editor!.commands.setContent('<p>First message</p>'); });
+  const send = screen.getByRole('button', { name: 'newChat.sendButton.send' });
+  await act(async () => {
+    fireEvent.click(send);
+    h.editor!.commands.insertContent('Next draft');
+  });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0][0]).toBe('First message');
+  expect(h.editor!.getText()).toBe('Next draft');
+});
+
 it.each(['click', 'Tab', 'Enter'] as const)('keeps a recommendation alongside the call action and accepts it with %s', async (accept) => {
   const onSend = vi.fn().mockResolvedValue(true);
   const onStartVoiceConversation = vi.fn();
@@ -3237,6 +3251,52 @@ it('loads plugin-engine skills for a remote plugin engine session even before it
     expect(calls.every((opts) => opts?.skipAgentSkills === false)).toBe(true);
     expect(calls.every((opts) => opts?.pluginEngineSkills === true)).toBe(true);
     expect(calls.every((opts) => opts?.skipAgentCommands === true)).toBe(true);
+  } finally {
+    roster.onLoad = null;
+    roster.commands = null;
+  }
+});
+
+it('forces palette reads on open when discovery reuse is not bounded locally, while local Pi keeps reusing the roster', async () => {
+  const calls: Array<{ opts?: Record<string, unknown>; deviceId?: string }> = [];
+  roster.commands = [];
+  roster.onLoad = (...args: unknown[]) => {
+    calls.push({
+      opts: args[2] as Record<string, unknown> | undefined,
+      deviceId: args[3] as string | undefined,
+    });
+  };
+  const typeSlash = async () => {
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+  };
+  try {
+    render(<ChatInput {...props} sessionId="device-link-palette" onSend={vi.fn().mockResolvedValue(true)} />);
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls.every(({ opts }) => opts?.forceReload !== true)).toBe(true);
+    calls.length = 0;
+    await typeSlash();
+    expect(calls.some(({ opts }) => opts?.forceReload === true)).toBe(true);
+    expect(calls.every(({ deviceId }) => deviceId === 'test-host')).toBe(true);
+
+    cleanup();
+    calls.length = 0;
+    render(<ChatInput {...props} sessionId="local-codex-palette" runtimeAgentKind="codex" deviceLinkDeviceId={null} onSend={vi.fn().mockResolvedValue(true)} />);
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    calls.length = 0;
+    await typeSlash();
+    expect(calls.some(({ opts }) => opts?.forceReload === true)).toBe(true);
+
+    cleanup();
+    calls.length = 0;
+    render(<ChatInput {...props} sessionId="local-pi-palette" runtimeAgentKind="pi" deviceLinkDeviceId={null} onSend={vi.fn().mockResolvedValue(true)} />);
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    calls.length = 0;
+    await typeSlash();
+    expect(calls.every(({ opts }) => opts?.forceReload !== true)).toBe(true);
   } finally {
     roster.onLoad = null;
     roster.commands = null;

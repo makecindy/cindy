@@ -8,8 +8,9 @@ use windows::{
         },
         UI::Accessibility::{
             CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern,
-            UIA_EditControlTypeId, UIA_ValuePatternId, UIA_E_ELEMENTNOTAVAILABLE,
-            UIA_E_ELEMENTNOTENABLED, UIA_E_NOTSUPPORTED,
+            UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_ValuePatternId,
+            UIA_CONTROLTYPE_ID, UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED,
+            UIA_E_NOTSUPPORTED,
         },
     },
 };
@@ -18,23 +19,43 @@ use windows_sys::Win32::UI::{
     WindowsAndMessaging::{GetAncestor, GetForegroundWindow, WindowFromPoint, GA_ROOT},
 };
 
+fn writable_control(
+    control_type: UIA_CONTROLTYPE_ID,
+    is_enabled: impl FnOnce() -> Result<bool>,
+    is_offscreen: impl FnOnce() -> Result<bool>,
+    is_password: impl FnOnce() -> Result<bool>,
+    is_read_only: impl FnOnce() -> Result<Option<bool>>,
+) -> Result<bool> {
+    if ![UIA_EditControlTypeId, UIA_DocumentControlTypeId].contains(&control_type)
+        || !is_enabled()?
+        || is_offscreen()?
+        || is_password()?
+    {
+        return Ok(false);
+    }
+    Ok(is_read_only()? == Some(false))
+}
+
 fn writable(element: &IUIAutomationElement) -> Result<bool> {
     unsafe {
-        if element.CurrentControlType()? != UIA_EditControlTypeId
-            || !element.CurrentIsEnabled()?.as_bool()
-            || element.CurrentIsOffscreen()?.as_bool()
-            || element.CurrentIsPassword()?.as_bool()
-        {
-            return Ok(false);
-        }
-        let value: IUIAutomationValuePattern = match element
-            .GetCurrentPattern(UIA_ValuePatternId)
-            .and_then(|pattern| pattern.cast())
-        {
-            Err(error) if matches!(error.code(), E_NOINTERFACE | E_NOTIMPL) => return Ok(false),
-            result => result?,
-        };
-        Ok(!value.CurrentIsReadOnly()?.as_bool())
+        writable_control(
+            element.CurrentControlType()?,
+            || Ok(element.CurrentIsEnabled()?.as_bool()),
+            || Ok(element.CurrentIsOffscreen()?.as_bool()),
+            || Ok(element.CurrentIsPassword()?.as_bool()),
+            || {
+                let value: IUIAutomationValuePattern = match element
+                    .GetCurrentPattern(UIA_ValuePatternId)
+                    .and_then(|pattern| pattern.cast())
+                {
+                    Err(error) if matches!(error.code(), E_NOINTERFACE | E_NOTIMPL) => {
+                        return Ok(None);
+                    }
+                    result => result?,
+                };
+                Ok(Some(value.CurrentIsReadOnly()?.as_bool()))
+            },
+        )
     }
 }
 
@@ -133,6 +154,70 @@ pub fn run(check: bool) -> std::result::Result<bool, ()> {
 mod tests {
     use super::*;
     use windows::Win32::Foundation::E_ACCESSDENIED;
+    use windows::Win32::UI::Accessibility::UIA_TextControlTypeId;
+
+    #[test]
+    fn accepts_edit_and_document_with_a_writable_value_pattern() {
+        for control_type in [UIA_EditControlTypeId, UIA_DocumentControlTypeId] {
+            assert!(writable_control(
+                control_type,
+                || Ok(true),
+                || Ok(false),
+                || Ok(false),
+                || Ok(Some(false)),
+            )
+            .unwrap());
+        }
+    }
+
+    #[test]
+    fn rejects_read_only_and_missing_value_patterns_for_edit_and_document() {
+        for control_type in [UIA_EditControlTypeId, UIA_DocumentControlTypeId] {
+            for is_read_only in [Some(true), None] {
+                assert!(!writable_control(
+                    control_type,
+                    || Ok(true),
+                    || Ok(false),
+                    || Ok(false),
+                    || Ok(is_read_only),
+                )
+                .unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn skips_value_patterns_for_disabled_offscreen_and_password_controls() {
+        for control_type in [UIA_EditControlTypeId, UIA_DocumentControlTypeId] {
+            for (enabled, offscreen, password) in [
+                (false, false, false),
+                (true, true, false),
+                (true, false, true),
+            ] {
+                assert!(!writable_control(
+                    control_type,
+                    || Ok(enabled),
+                    || Ok(offscreen),
+                    || Ok(password),
+                    || panic!("unexpected value pattern lookup"),
+                )
+                .unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn skips_properties_for_other_control_types() {
+        let property = || panic!("unexpected control property lookup");
+        assert!(!writable_control(
+            UIA_TextControlTypeId,
+            property,
+            property,
+            property,
+            || panic!("unexpected value pattern lookup"),
+        )
+        .unwrap());
+    }
 
     #[test]
     fn capability_only_initializes_automation() {

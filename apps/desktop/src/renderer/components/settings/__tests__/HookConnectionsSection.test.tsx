@@ -12,6 +12,7 @@ const ipc = vi.hoisted(() => ({
   setLifecycleAnnouncement: vi.fn(),
   setSlackCommunications: vi.fn(),
   providerBindStart: vi.fn(),
+  setProviderEnabled: vi.fn(),
   providerBindCancel: vi.fn(),
   providerBindRevoke: vi.fn(),
   providerBindSelect: vi.fn(),
@@ -27,6 +28,12 @@ const ipc = vi.hoisted(() => ({
   setXCompanion: vi.fn(),
   imDefaultSettingsGet: vi.fn(),
   imDefaultSettingsReset: vi.fn(),
+  pluginMarketLookup: vi.fn(),
+}));
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-router-dom')>()),
+  useNavigate: () => navigate,
 }));
 const dialog = vi.hoisted(() => ({ confirm: vi.fn() }));
 const workspacePrefsEditor = vi.hoisted(() => ({ render: vi.fn() }));
@@ -119,6 +126,8 @@ vi.mock('../TelegramBehaviorSettings', () => ({
 
 import { HookConnectionsSection } from '../HookConnectionsSection';
 import { SettingsSearchNavigationContext } from '../SettingsSearchNavigation';
+import { SettingsTargetProvider, type SettingsTargetApi } from '../settingsTarget';
+import { clearOrgImConnectIntent, requestOrgImConnect } from '../orgImConnectIntent';
 import { resolveSettingsSearchEntry } from '../settingsSearchCatalog';
 import { resetXUsageNoticeMemoryState } from '@/state/xUsageNotice';
 
@@ -284,6 +293,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
         setLifecycleAnnouncement: ipc.setLifecycleAnnouncement,
         setSlackCommunications: ipc.setSlackCommunications,
         providerBindStart: ipc.providerBindStart,
+        setProviderEnabled: ipc.setProviderEnabled,
         providerBindCancel: ipc.providerBindCancel,
         providerBindRevoke: ipc.providerBindRevoke,
         providerBindSelect: ipc.providerBindSelect,
@@ -302,6 +312,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
       },
       openExternal: ipc.openExternal,
       showOpenDirectoryDialog: ipc.showOpenDirectoryDialog,
+      pluginMarket: { lookup: ipc.pluginMarketLookup },
     };
   });
 
@@ -1012,6 +1023,152 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(await card.findByRole('button', { name: 'settings.remoteControl.hook.wecom.retry' })).toBeTruthy();
     expect(card.getAllByText(`settings.remoteControl.hook.wecom.${statusKey}`)).toHaveLength(2);
     expect(card.queryByText('settings.remoteControl.hook.wecom.status.failed')).toBeNull();
+  });
+
+  const officialWecomGhost = {
+    enabled: true,
+    dir: '/plugins/wecom',
+    namespace: null,
+    namespaceState: 'confirmed',
+    approval: { state: 'approved', revision: 'r1' },
+    publishingSource: { kind: 'public-market', pluginId: 'c7235187250e6de49ee15fda2' },
+    manifest: { id: 'wecom', name: 'WeCom', version: '1.1.0', settingsHtml: 'settings.html' },
+  };
+  const wecomOrgHook = { ...BASE_HOOK, wecom: { ...BASE_HOOK.wecom, url: 'wss://feishu-hook.example.test/wecom' } };
+
+  it('企业微信(组织): 卡片里一行打开已安装的官方企业微信插件设置页', async () => {
+    installedGhosts.current = [officialWecomGhost];
+    try {
+      ipc.get.mockResolvedValue({ hook: wecomOrgHook });
+      render(<HookConnectionsSection />);
+      await expandChannelCard(WECOM_CARD);
+      const card = within(document.getElementById('cindy-im-wecom')!);
+      expect(card.getByText('settings.remoteControl.hook.wecom.pluginLabel')).toBeTruthy();
+      fireEvent.click(await card.findByRole('button', { name: 'settings.remoteControl.hook.wecom.pluginOpen' }));
+      expect(navigate).toHaveBeenCalledWith('/plugins?ghost=wecom&section=settings&device=local');
+      expect(ipc.pluginMarketLookup).not.toHaveBeenCalled();
+    } finally { installedGhosts.current = []; }
+  });
+
+  it.each([
+    ['nothing installed', []],
+    ['only a local copy with the same id', [{ ...officialWecomGhost, namespace: 'local', publishingSource: { kind: 'local', source: 'manual' } }]],
+    ['an unrelated public plugin', [{ ...officialWecomGhost, manifest: { ...officialWecomGhost.manifest, id: 'wecom-helper' } }]],
+  ])('企业微信(组织): %s 时插件行打开官方企业微信插件的市场详情', async (_label, ghosts) => {
+    installedGhosts.current = ghosts;
+    ipc.pluginMarketLookup.mockResolvedValue({
+      items: [
+        { pluginId: 'git-copy', ghostId: 'wecom', namespace: null, scope: 'public', sourceType: 'git-market' },
+        { pluginId: 'c7235187250e6de49ee15fda2', ghostId: 'wecom', namespace: null, scope: 'public', sourceType: 'server' },
+      ],
+      unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+    });
+    try {
+      ipc.get.mockResolvedValue({ hook: wecomOrgHook });
+      render(<HookConnectionsSection />);
+      await expandChannelCard(WECOM_CARD);
+      const card = within(document.getElementById('cindy-im-wecom')!);
+      fireEvent.click(await card.findByRole('button', { name: 'settings.remoteControl.hook.wecom.pluginOpen' }));
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/plugins?market=c7235187250e6de49ee15fda2'));
+      expect(ipc.pluginMarketLookup).toHaveBeenCalledWith(['wecom']);
+    } finally { installedGhosts.current = []; }
+  });
+
+  it('企业微信(组织): 远程电脑的设置页不显示本机插件行', async () => {
+    installedGhosts.current = [officialWecomGhost];
+    try {
+      ipc.get.mockResolvedValue({ hook: wecomOrgHook });
+      render(
+        <SettingsTargetProvider target={{ deviceId: 'remote-device', api: {
+          hookControl: window.electronAPI.hookControl,
+          telegramBot: {} as SettingsTargetApi['telegramBot'],
+          imDefaultSettingsGet: ipc.imDefaultSettingsGet,
+          showOpenDirectoryDialog: ipc.showOpenDirectoryDialog,
+        } }}>
+          <HookConnectionsSection />
+        </SettingsTargetProvider>,
+      );
+      await expandChannelCard(WECOM_CARD);
+      const card = within(document.getElementById('cindy-im-wecom')!);
+      expect(await card.findByRole('switch', { name: 'settings.remoteControl.hook.wecom.toggleAria' })).toBeTruthy();
+      expect(card.queryByText('settings.remoteControl.hook.wecom.pluginLabel')).toBeNull();
+      expect(card.queryByRole('button', { name: 'settings.remoteControl.hook.wecom.pluginOpen' })).toBeNull();
+    } finally { installedGhosts.current = []; }
+  });
+
+  describe('企业微信(组织): 从官方插件点「关联企业微信」跳来', () => {
+    const unlinked = {
+      ...wecomOrgHook.wecom,
+      enabled: true,
+      status: 'connected' as const,
+      available: true,
+      capabilityPending: false,
+      binding: null,
+    };
+    const pendingBinding = {
+      provider: 'wecom' as const, state: 'pending' as const, attemptId: 'attempt-w2', bindingId: null,
+      principalId: null, principalName: null, scopeId: 'aib-bot-1', scopeName: 'Org', connectUrl: null,
+      bindCode: 'Q4M2-XD7K', expiresAt: Date.now() + 60_000, reason: null, remediationUrl: null,
+      actions: ['copy_bind_code', 'cancel'],
+    };
+    const confirmedBinding = {
+      ...pendingBinding, state: 'confirmed' as const, attemptId: null, bindingId: 'binding-w2',
+      principalId: 'member-2', bindCode: null, expiresAt: null, actions: ['revoke'],
+    };
+    let writeText: ReturnType<typeof vi.fn>;
+    let pushStatus: (view: SlackHookView) => void;
+
+    beforeEach(() => {
+      writeText = vi.fn(async () => {});
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      ipc.onStatusChanged.mockImplementation((listener) => { pushStatus = listener; return () => {}; });
+    });
+    afterEach(() => clearOrgImConnectIntent('wecom'));
+
+    it('未关联: 自动生成关联码并复制, 只做一次', async () => {
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: unlinked } });
+      ipc.providerBindStart.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: { ...unlinked, binding: pendingBinding } } });
+      requestOrgImConnect('wecom');
+      render(<HookConnectionsSection />);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Q4M2-XD7K'));
+      expect(ipc.providerBindStart).toHaveBeenCalledExactlyOnceWith('wecom');
+      expect(toast.success).toHaveBeenCalledWith('settings.remoteControl.hook.wecom.bindCode.copied');
+      expect(await screen.findByText('Q4M2-XD7K')).toBeTruthy();
+      await act(async () => pushStatus({ ...BASE_HOOK, wecom: unlinked }));
+      expect(ipc.providerBindStart).toHaveBeenCalledOnce();
+      expect(writeText).toHaveBeenCalledOnce();
+    });
+
+    it('开关关着: 先打开开关, 连上后再生成关联码', async () => {
+      const off = { ...unlinked, enabled: false, status: 'disabled' as const, available: false };
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: off } });
+      ipc.setProviderEnabled.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: { ...off, enabled: true, status: 'connecting' } } });
+      ipc.providerBindStart.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: { ...unlinked, binding: pendingBinding } } });
+      requestOrgImConnect('wecom');
+      render(<HookConnectionsSection />);
+      await waitFor(() => expect(ipc.setProviderEnabled).toHaveBeenCalledWith('wecom', true));
+      expect(ipc.providerBindStart).not.toHaveBeenCalled();
+      await act(async () => pushStatus({ ...BASE_HOOK, wecom: unlinked }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Q4M2-XD7K'));
+      expect(ipc.providerBindStart).toHaveBeenCalledExactlyOnceWith('wecom');
+    });
+
+    it('已关联: 不生成新关联码, 也不复制', async () => {
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: { ...unlinked, binding: confirmedBinding } } });
+      requestOrgImConnect('wecom');
+      render(<HookConnectionsSection />);
+      expect(await screen.findByRole('switch', { name: 'settings.remoteControl.hook.wecom.toggleAria' })).toBeTruthy();
+      await act(async () => pushStatus({ ...BASE_HOOK, wecom: unlinked }));
+      expect(ipc.providerBindStart).not.toHaveBeenCalled();
+      expect(writeText).not.toHaveBeenCalled();
+    });
+
+    it('没有跳转意图时打开卡片不会自动生成关联码', async () => {
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: unlinked } });
+      render(<HookConnectionsSection />);
+      expect(await screen.findByRole('switch', { name: 'settings.remoteControl.hook.wecom.toggleAria' })).toBeTruthy();
+      expect(ipc.providerBindStart).not.toHaveBeenCalled();
+    });
   });
 
   it('旧版 Host 的快照没有 wecom 字段时不渲染企业微信(组织)卡片, 其余渠道照常', async () => {

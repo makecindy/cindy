@@ -126,6 +126,17 @@
   padding: 0;
   resize: none;
 }
+.remote-viewer-connection[data-privacy-failed] {
+  width: max-content;
+  flex-wrap: wrap;
+  justify-content: center;
+  text-align: center;
+}
+.remote-viewer-connection-hint {
+  flex-basis: 100%;
+  color: var(--text-secondary);
+  font-size: var(--text-12);
+}
 .remote-viewer-connection {
   position: absolute;
   left: 50%;

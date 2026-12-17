@@ -655,3 +655,114 @@ it('preserves task tags through indexed and cached search projections', () => {
   const page = searchCachedDeviceSessions(studio, { query: 'needle' }, [cached]);
   expect(page.results[0]?.session.tags).toEqual(tags);
 });
+
+describe('online searches of a selected plugin on older hosts', () => {
+  const board = { instanceId: 'board', name: 'Project Board' };
+  const other = { instanceId: 'other', name: 'Other Board' };
+  const cached = (id: string, fields: Partial<RemoteSession> = {}) =>
+    session({ id, title: id, source: 'plugin-page', pluginSession: board, ...fields });
+  const find = (
+    page: ConversationSearchResponse,
+    rows: readonly RemoteSession[],
+    request: ConversationSearchRequest = { query: 'needle', filters: { pluginSource: ['board'] } },
+  ) => searchConversationsAcrossDevices([studio], request, {
+    invoke: vi.fn(async () => page) as ConversationSearchInvoke,
+    getCachedSessions: () => rows,
+  });
+  const pluginPage = (ids: string[]) => {
+    const page = indexedPage(ids);
+    for (const { session: row } of page.results) row.source = 'plugin-page';
+    return page;
+  };
+
+  it('restores the same-host source before filtering without replacing a host hit or inventing one from the cache', async () => {
+    const page = pluginPage(['legacy', 'cross-host', 'newer', 'ordinary', 'no-cache']);
+    const [legacy, , newer, ordinary] = page.results;
+    newer.session.pluginSession = other;
+    ordinary.session.source = 'cc';
+    legacy.contentHit = {
+      messageId: 'message', messageClientId: 'client', role: 'assistant',
+      createdAt: '2026-08-19T00:00:00.000Z', snippet: null, preview: 'Needle', score: 2, ftsRank: null, vectorRank: null,
+    };
+    const result = await find(page, [
+      cached('legacy'),
+      cached('cross-host', { canonicalDeviceId: 'dev-b' }),
+      cached('newer'),
+      cached('ordinary'),
+      cached('only-cached'),
+    ]);
+    expect(result.results).toMatchObject([{
+      session: { id: 'legacy', deviceLinkDeviceId: 'dev-a', pluginSession: board },
+      contentHit: legacy.contentHit,
+      rankScore: legacy.rankScore,
+    }]);
+    expect(legacy.session.pluginSession).toBeUndefined();
+  });
+
+  it('does not replace malformed, contradictory or unconfirmed plugin metadata with a cached name', async () => {
+    const page = pluginPage(['null-host', 'invalid-host', 'invalid-cache', 'ordinary-cache', 'conflicting-cache']);
+    page.results[0].session.pluginSession = null as never;
+    page.results[1].session.pluginSession = { ...board, name: '' };
+    const result = await find(page, [
+      cached('null-host'),
+      cached('invalid-host'),
+      cached('invalid-cache', { pluginSession: { ...board, name: ' ' } }),
+      cached('ordinary-cache', { source: 'cc' }),
+      cached('conflicting-cache'),
+      cached('conflicting-cache', { pluginSession: other }),
+    ]);
+    expect(result.results).toEqual([]);
+  });
+
+  it('rejects malformed indexed rows without switching the whole search to cached sessions', async () => {
+    const page = pluginPage(['']);
+    page.results.push(null as never, { session: null } as never);
+    const getCachedSessions = vi.fn(() => [cached('cache-only', { title: 'Needle' })]);
+    const result = await searchConversationsAcrossDevices([studio], {
+      query: 'needle', filters: { pluginSource: ['board'] },
+    }, {
+      invoke: vi.fn(async () => page) as ConversationSearchInvoke,
+      getCachedSessions,
+    });
+    expect(result.results).toEqual([]);
+    expect(getCachedSessions).not.toHaveBeenCalled();
+  });
+
+  it('keeps explicit old-host query enforcement ahead of the cached identity fallback', async () => {
+    const page = pluginPage(['real-match', 'cache-name-only']);
+    page.results[0].session.title = 'Notes for Project Board';
+    page.results[1].session.title = 'Unrelated task';
+    const result = await find(page, [cached('real-match'), cached('cache-name-only')], {
+      query: '"Project Board"', filters: { pluginSource: ['board'] },
+    });
+    expect(result.results.map(item => item.session.id)).toEqual(['real-match']);
+    expect(result.results[0]?.session.pluginSession).toEqual(board);
+    expect(result.poolCapped).toBe(true);
+  });
+
+  it('does not replace the online source or scan the cache when the selected plugin identity is present', async () => {
+    const page = pluginPage(['modern']);
+    const pluginSession = { ...board, name: 'Newer Board' };
+    page.results[0].session.pluginSession = pluginSession;
+    const getCachedSessions = vi.fn(() => [cached('modern', { pluginSession: other })]);
+    const result = await searchConversationsAcrossDevices([studio], {
+      query: 'needle', filters: { pluginSource: ['board'] },
+    }, {
+      invoke: vi.fn(async () => page) as ConversationSearchInvoke,
+      getCachedSessions,
+    });
+    expect(result.results[0]?.session.pluginSession).toEqual(pluginSession);
+    expect(getCachedSessions).not.toHaveBeenCalled();
+  });
+
+  it('does not substitute cached status or allow a result outside the online request filters', async () => {
+    const page = pluginPage(['wrong-state', 'right-state']);
+    page.results[0].session.status = 'archived';
+    const result = await find(page, [
+      cached('wrong-state'),
+      cached('right-state', { status: 'archived' }),
+    ], { query: 'needle', filters: { pluginSource: ['board'], status: 'active' } });
+    expect(result.results.map(item => item.session.id)).toEqual(['right-state']);
+    expect(result.results[0]?.session.status).toBe('active');
+  });
+});
