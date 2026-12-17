@@ -16,19 +16,6 @@ const directory = { ...object({ document: text, path: location, dev: digits, ino
 export const SESSION_SHARE_IMPORT_IPC = [
   {
     ...native,
-    channel: 'local-db:session-share:inspect',
-    params: [either(object({ start: yes }), object({ ticket: text, selected }))],
-    result: either(object({ ticket: text }),
-      object({ draftId, encrypted: { type: 'boolean' }, preview: { type: 'json', optional: true } })),
-  },
-  {
-    ...native,
-    channel: 'local-db:session-share:unlock',
-    params: [object({ draftId, password: { type: 'string', nonBlank: true, maxLength: 4096 } })],
-    result: { type: 'json' },
-  },
-  {
-    ...native,
     channel: 'local-db:session-share:cancel',
     params: [object({ draftId })],
     result: object({ ok: { type: 'boolean' } }),
@@ -45,5 +32,18 @@ export const SESSION_SHARE_IMPORT_IPC = [
       sessionId: text, fidelity: text, notes: { type: 'array', items: text, maxItems: 64 },
       orcaWorkers: { type: 'number', integer: true },
     }),
+  },
+  {
+    ...native,
+    channel: 'local-db:session-share:inspect',
+    params: [either(object({ start: yes }), object({ ticket: text, selected }))],
+    result: either(object({ ticket: text }),
+      object({ draftId, encrypted: { type: 'boolean' }, preview: { type: 'json', optional: true } })),
+  },
+  {
+    ...native,
+    channel: 'local-db:session-share:unlock',
+    params: [object({ draftId, password: { type: 'string', nonBlank: true, maxLength: 4096 } })],
+    result: { type: 'json' },
   },
 ] as const satisfies readonly HostIpcEntry[];
