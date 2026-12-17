@@ -1095,13 +1095,16 @@ function pluginAccountModelSource(engineKey: string, model: string | undefined):
   return harness.models?.some(item => item.id === model) ? 'declared' : 'reported';
 }
 
-export function accountOffersSwitchModel(providerId: string, accountId: string, model: string): boolean {
+export function accountOffersSwitchModel(
+  providerId: string, accountId: string, model: string, role: 'bound' | 'replacement' = 'replacement',
+): boolean {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref) return false;
   const source = pluginAccountModelSource(ref.engineKey, model);
   const account = listPluginEnginePoolSources(providerId, model)?.find(entry => entry.id === accountId);
-  return !!source && !!account?.admissible && (!!account.supportedModelIds?.has(model)
-    || (source === 'declared' && !!account.inheritsEngineModels));
+  if (!source || !account?.admissible) return false;
+  if (source === 'declared' && role === 'bound') return true;
+  return !!account.supportedModelIds?.has(model) || (source === 'declared' && !!account.inheritsEngineModels);
 }
 
 export async function needsPluginAccountModelHandoff(providerId: string, accountId: string, model: string): Promise<boolean> {
@@ -1113,7 +1116,7 @@ export async function needsPluginAccountModelHandoff(providerId: string, account
     await readStatus(state, ref, accountId);
     assertOwner(state);
   }
-  return !accountOffersSwitchModel(providerId, accountId, model);
+  return !accountOffersSwitchModel(providerId, accountId, model, 'bound');
 }
 
 function offersModel(snapshot: StatusSnapshot | undefined, model: string | undefined): boolean {

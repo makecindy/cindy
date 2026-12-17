@@ -2203,6 +2203,21 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('keeps an unknown original login only for declared models on the current task', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }, { id: 'helium', name: 'Helium' }] }];
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === 'default') }));
+    h.status.delete('default');
+    const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen', sdkSessionId: 'original' };
+    const deps = { isRunning: () => false, rebuild: vi.fn(async () => {}) };
+    expect(await preparePluginEngineModelSwitch('original', row, 'helium', deps)).toBe(false);
+    await expect(preparePluginEngineModelSwitch('original', row, 'neon', deps)).rejects.toThrow('No subscription account is available');
+    h.status.set('default', { state: 'signed-out' });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    await expect(preparePluginEngineModelSwitch('original', row, 'helium', deps)).rejects.toThrow('No subscription account is available');
+    expect(deps.rebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:original')).toBeUndefined();
+  });
+
   it('refreshes an expired bound account before excluding the only account offering Neon', async () => {
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
     h.status.set(A, { state: 'signed-in', models: ['hydrogen', 'neon'] });
