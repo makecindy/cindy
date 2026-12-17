@@ -121,6 +121,7 @@ import {
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
+import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
 import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
 import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
 import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
@@ -204,6 +205,7 @@ type MakerSendOptions = {
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+  peerInbox?: AgentInputQueuedMessage['peerInbox'];
   channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
@@ -2090,7 +2092,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let persistUserMessage = readPersistUserMessageOption(so);
       const startCardReply = so[FEISHU_CARD_REPLY] && persistUserMessage && typeof persistUserMessage.content === 'string'
         ? await (await import('../hook-control/taskCards.js')).prepareFeishuCardReply(sessionId, persistUserMessage.clientId, persistUserMessage.content, so[FEISHU_CARD_REPLY])
-        : undefined;
+        : so.peerInbox
+          ? observePeerInboxReply(sessionId, so.peerInbox.messageId)
+          : undefined;
       const additionalPersistRows = (requestedSendOpts[QUEUED_TURN_BATCH] ?? [])
         .flatMap(row => {
           const parsed = readPersistUserMessageOption({ persistUserMessage: row });
@@ -2146,6 +2150,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           && forwardedReceipt.interrupted === true);
       const interruptedTurnContinuation = !so.origin
         && !so.feishuGuestScope
+        && !so.peerInbox
         && !so.channelGuestInput
         && !persistUserMessage?.sourcePlugin
         && !persistUserMessage?.sharedTaskAuthor
@@ -2180,6 +2185,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           !persistUserMessage?.sharedTaskAuthor &&
           !persistUserMessage?.sourcePlugin &&
           !so.feishuGuestScope &&
+          !so.peerInbox &&
           !so.channelGuestInput &&
           !mainOwnedSendContext?.autoReviewReferences
         ) {
@@ -2351,6 +2357,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
           : assertAppCurrent;
         const withInputPolicy = (dispatch: Parameters<typeof withImTurnPermissions>[1]) => {
+          if (so.peerInbox) {
+            const imSession = getImMaker().getSession(sessionId);
+            if (!imSession || imSession !== sess) throw new Error('PEER_INBOX_SESSION_UNAVAILABLE');
+            return withImTurnPermissions({ session: imSession, policy: createPeerInboxTurnPermissionPolicy(so.peerInbox.messageId) }, dispatch);
+          }
           if (so.feishuGuestScope) {
             const imSession = getImMaker().getSession(sessionId);
             if (!imSession || imSession !== sess) throw new Error('CARD_SESSION_UNAVAILABLE');
@@ -2527,6 +2538,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
                         ...(so.feishuGuestScope && !additionalPersistRows.includes(row) ? { feishuGuestScope: so.feishuGuestScope } : {}),
+                        ...(so.peerInbox && !additionalPersistRows.includes(row) ? { peerInbox: so.peerInbox } : {}),
                         ...(so.channelGuestInput && !additionalPersistRows.includes(row) ? { channelGuestInput: true } : {}),
                         ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
                         ...(allowsEnvironmentNotes && persistUserMessage.voiceDictation === true

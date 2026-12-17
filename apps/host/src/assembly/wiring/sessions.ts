@@ -36,6 +36,7 @@ export function wireSessions(ports: SessionsServices) {
   return {
     sessionMount: sessionControlPorts(ports),
     titlePrompt: ports.hostAutoTitle,
+    peerInbox: () => null,
     applySessionModelPreference: ports.applySessionModelPreference,
     runtimeCreatePorts: ports.runtimeCreatePorts,
     readHostErrorBinding: (id, instance) => ports.inputQueue.readErrorBinding(id, instance),

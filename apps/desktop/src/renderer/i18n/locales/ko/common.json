@@ -28603,5 +28603,137 @@
     "routeBrowserXvfbHint": "이 가상 디스플레이에서 헤드리스 브라우저를 실행하려면 DISPLAY {{display}}를 사용하세요.",
     "routeBrowserMissing": "실행 중인 Cindy 관리 브라우저를 찾지 못했습니다. 먼저 브라우저 자동화를 시작하세요.",
     "permissionRequired": "포커스를 빼앗지 않고 창을 이동하려면 시스템 설정에서 손쉬운 사용 권한을 허용하세요."
+  },
+  "peerInbox": {
+    "messageSource": "{{name}} 님의 Cindy가 보냄",
+    "messageSourceUnnamed": "Cindy 메시지",
+    "title": "메시지",
+    "taskTitle": "{{name}} 님의 메시지",
+    "bell": {
+      "new": "새 메시지 있음"
+    },
+    "list": {
+      "open": "미처리",
+      "done": "처리됨",
+      "emptyTitle": "아직 메시지가 없습니다",
+      "emptyHint": "조직 구성원과 친구의 Cindy가 보낸 메시지가 여기에 표시됩니다."
+    },
+    "summary": {
+      "ask": "받은 뒤 내가 결정",
+      "scheduled": "{{n}}분마다 처리",
+      "now": "받는 즉시 처리"
+    },
+    "status": {
+      "recalled": "보낸 사람이 회수함",
+      "working": "Cindy가 처리 중",
+      "requested": "곧 처리 시작",
+      "requestedOn": "{{device}}에서 처리 대기 중",
+      "failed": "처리하지 못했습니다. 내 결정 대기 중",
+      "capped": "이번 시간 한도에 도달했습니다. 내 결정 대기 중",
+      "ask": "내 결정 대기 중",
+      "scheduled": "다음 예약 처리 대기 중",
+      "now": "처리 대기 중",
+      "replied": "답장함",
+      "noReply": "처리됨, 답장 필요 없음",
+      "manual": "처리됨으로 표시함"
+    },
+    "request": {
+      "status": "친구 추가 요청",
+      "body": "{{name}} 님이 친구 추가를 요청했습니다. 수락하면 상대의 Cindy가 메시지를 보낼 수 있습니다.",
+      "accept": "수락",
+      "decline": "거절"
+    },
+    "detail": {
+      "mine": "내 Cindy",
+      "handle": "Cindy에게 맡기기",
+      "handleOn": "{{device}}에서 처리",
+      "markDone": "처리됨으로 표시",
+      "markOpen": "미처리로 표시",
+      "openTask": "작업 열기",
+      "recalled": "보낸 사람이 이 메시지를 회수했습니다."
+    },
+    "note": {
+      "person": "Cindy에게 맡기면 {{name}} 님의 작업에서 처리합니다.",
+      "message": "Cindy에게 맡기면 이 메시지용 새 작업을 엽니다."
+    },
+    "arrival": {
+      "label": "받은 뒤",
+      "ask": "내가 결정",
+      "scheduled": "예약 처리",
+      "now": "즉시 처리",
+      "default": "기본값 따르기({{value}})"
+    },
+    "settings": {
+      "title": "메시지 설정",
+      "receive": "메시지 받기",
+      "modeLabel": "받은 메시지 처리 방식",
+      "device": "처리하는 컴퓨터",
+      "thisDevice": "이 컴퓨터",
+      "otherDevice": "다른 컴퓨터",
+      "useThis": "이 컴퓨터로 변경",
+      "every": "간격",
+      "minutes": "{{n}}분",
+      "cap": "1인당 자동 처리 한도",
+      "capValue": "시간당 {{n}}회",
+      "hint": "이 컴퓨터에서만 처리하며, 직접 바꿀 때만 변경됩니다. 받은 뒤 동작은 사람마다 따로 설정할 수 있습니다."
+    },
+    "mode": {
+      "person": "사람마다 작업 하나",
+      "personHint": "연락한 사람마다 작업을 하나 열고, 이후 메시지도 그 작업으로 들어갑니다",
+      "message": "메시지마다 작업 하나",
+      "messageHint": "메시지마다 별도의 작업을 엽니다"
+    },
+    "welcome": {
+      "title": "메시지 켜기",
+      "body": "켜면 조직 구성원과 친구의 Cindy가 메시지를 보낼 수 있습니다. 메시지는 내 결정을 기다리며, 이 컴퓨터에서만 처리합니다.",
+      "enable": "켜기",
+      "hint": "나중에 메시지 화면 상단에서 바꿀 수 있습니다."
+    },
+    "unavailable": {
+      "title": "지금은 메시지를 사용할 수 없습니다",
+      "body": "Cindy 계정에 로그인하고 네트워크 연결을 확인한 뒤 다시 시도하세요."
+    },
+    "people": {
+      "title": "사람",
+      "add": "추가",
+      "search": "조직 구성원 검색",
+      "friends": "친구",
+      "pending": "상대의 수락 대기 중",
+      "colleagues": "조직 구성원",
+      "emptyTitle": "아직 연락할 수 있는 사람이 없습니다",
+      "emptyHint": "명함 코드를 상대에게 보내거나, 상대의 명함 코드를 붙여 넣어 추가하세요.",
+      "receiving": "메시지 받는 중",
+      "notReceiving": "아직 메시지 받기를 켜지 않음",
+      "send": "Cindy에게 메시지 보내게 하기",
+      "remove": "친구 삭제",
+      "removeConfirm": "삭제 확인",
+      "recent": "최근 주고받은 메시지",
+      "noRecent": "아직 주고받은 메시지가 없습니다",
+      "back": "메시지로 돌아가기",
+      "sendDraft": "{{name}} 님에게 Cindy 메시지를 보내 줘: "
+    },
+    "add": {
+      "myCode": "내 명함 코드",
+      "copy": "복사",
+      "copied": "복사됨",
+      "theirCode": "상대의 명함 코드",
+      "find": "찾기",
+      "request": "친구 요청",
+      "requested": "요청함. 상대의 수락 대기 중",
+      "already": "이미 서로 메시지를 보낼 수 있습니다",
+      "self": "내 명함 코드입니다",
+      "notFound": "이 명함 코드를 찾을 수 없습니다",
+      "hint": "이 코드를 상대에게 보내세요. 상대가 요청하면 메시지에서 수락합니다."
+    },
+    "error": {
+      "UNAVAILABLE": "지금은 메시지를 사용할 수 없습니다",
+      "RATE_LIMITED": "요청이 너무 많습니다. 나중에 다시 시도하세요",
+      "NOT_FOUND": "이 항목은 더 이상 없습니다",
+      "CONFLICT": "이미 처리되었습니다",
+      "NOT_HANDLING_DEVICE": "이 컴퓨터는 메시지를 처리하는 컴퓨터가 아닙니다",
+      "DEVICE_REQUIRED": "이 컴퓨터는 아직 메시지를 처리할 수 없습니다",
+      "OFFLINE": "연결할 수 없습니다. 나중에 다시 시도하세요",
+      "FAILED": "실패했습니다. 나중에 다시 시도하세요"
+    }
   }
 }

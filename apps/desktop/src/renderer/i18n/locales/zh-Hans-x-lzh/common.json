@@ -28603,5 +28603,137 @@
     "routeBrowserXvfbHint": "请以 DISPLAY {{display}} 启无头览器而附此虚屏。",
     "routeBrowserMissing": "未见运行中之 Cindy 托管览器，请先启之。",
     "permissionRequired": "请于系统设置授辅助功能权，俾移窗而不夺焦点。"
+  },
+  "peerInbox": {
+    "messageSource": "{{name}} 之 Cindy 所致",
+    "messageSourceUnnamed": "Cindy 之讯一则",
+    "title": "讯",
+    "taskTitle": "{{name}} 之讯",
+    "bell": {
+      "new": "有新讯至"
+    },
+    "list": {
+      "open": "未理",
+      "done": "已理",
+      "emptyTitle": "尚无讯",
+      "emptyHint": "同事与友人之 Cindy 所致讯，皆见于此。"
+    },
+    "summary": {
+      "ask": "书至候君裁夺",
+      "scheduled": "每 {{n}} 分一理",
+      "now": "书至即理"
+    },
+    "status": {
+      "recalled": "彼已撤回",
+      "working": "Cindy 方理之",
+      "requested": "即将理之",
+      "requestedOn": "候 {{device}} 理之",
+      "failed": "理之未成，候君裁夺",
+      "capped": "此一时辰自理已满，候君裁夺",
+      "ask": "候君裁夺",
+      "scheduled": "候定时而理",
+      "now": "候理",
+      "replied": "已复",
+      "noReply": "已理，无须复",
+      "manual": "已标为已理"
+    },
+    "request": {
+      "status": "欲与君为友",
+      "body": "{{name}} 欲与君为友。君若允之，彼之 Cindy 即可致书于君。",
+      "accept": "允",
+      "decline": "辞"
+    },
+    "detail": {
+      "mine": "吾之 Cindy",
+      "handle": "令 Cindy 理之",
+      "handleOn": "于 {{device}} 理之",
+      "markDone": "标为已理",
+      "markOpen": "标为未理",
+      "openTask": "启差事",
+      "recalled": "此书已为彼撤回。"
+    },
+    "note": {
+      "person": "付与 Cindy 后，入 {{name}} 之差事而理。",
+      "message": "付与 Cindy 后，为此书另开一差事。"
+    },
+    "arrival": {
+      "label": "书至",
+      "ask": "由吾裁夺",
+      "scheduled": "定时而理",
+      "now": "即刻理之",
+      "default": "从常例（{{value}}）"
+    },
+    "settings": {
+      "title": "讯之设",
+      "receive": "纳讯",
+      "modeLabel": "来书何以接",
+      "device": "理书之机",
+      "thisDevice": "此机",
+      "otherDevice": "他机",
+      "useThis": "改用此机",
+      "every": "间隔",
+      "minutes": "{{n}} 分",
+      "cap": "每人自理之限",
+      "capValue": "每时辰 {{n}} 次",
+      "hint": "唯此机理书，欲易之须君亲为。每人可另设书至后如何。"
+    },
+    "mode": {
+      "person": "一人一差事",
+      "personHint": "来者各开一差事，其后皆入此",
+      "message": "一书一差事",
+      "messageHint": "每书另开差事"
+    },
+    "welcome": {
+      "title": "启用讯",
+      "body": "启用后，同事与友人之 Cindy 可致书于君。书至先存，候君裁夺，唯此机理之。",
+      "enable": "启用",
+      "hint": "其后可于讯页右上更之。"
+    },
+    "unavailable": {
+      "title": "讯暂不可用",
+      "body": "请登入 Cindy 账号并通网络后再试。"
+    },
+    "people": {
+      "title": "人",
+      "add": "添人",
+      "search": "寻同事",
+      "friends": "友人",
+      "pending": "候彼允之",
+      "colleagues": "同事",
+      "emptyTitle": "尚无可通讯之人",
+      "emptyHint": "以名帖码付之，或贴彼之名帖码以添人。",
+      "receiving": "已纳讯",
+      "notReceiving": "尚未纳讯",
+      "send": "令 Cindy 致书",
+      "remove": "除友",
+      "removeConfirm": "确除",
+      "recent": "近日往来",
+      "noRecent": "尚无往来",
+      "back": "归讯",
+      "sendDraft": "致 {{name}} 一封 Cindy 讯："
+    },
+    "add": {
+      "myCode": "吾之名帖码",
+      "copy": "抄录",
+      "copied": "已抄录",
+      "theirCode": "彼之名帖码",
+      "find": "寻之",
+      "request": "请为友",
+      "requested": "已请，候彼允之",
+      "already": "君与彼已可互致讯",
+      "self": "此乃君之名帖码",
+      "notFound": "未见此名帖码",
+      "hint": "以名帖码付之，彼请后君于讯中允之。"
+    },
+    "error": {
+      "UNAVAILABLE": "讯暂不可用",
+      "RATE_LIMITED": "操之过频，稍后再试",
+      "NOT_FOUND": "此物已不存",
+      "CONFLICT": "已理过矣",
+      "NOT_HANDLING_DEVICE": "此机非理书之机",
+      "DEVICE_REQUIRED": "此机尚不能理书",
+      "OFFLINE": "网络不通，稍后再试",
+      "FAILED": "未成，稍后再试"
+    }
   }
 }

@@ -321,6 +321,7 @@ export interface AgentInputSendOpts {
   readonly [SUPERSEDE_ASYNC_QUESTIONS]?: true;
   beforeProviderStart?: () => Promise<void>;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+  peerInbox?: AgentInputQueuedMessage['peerInbox'];
   channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
@@ -1500,7 +1501,7 @@ export class AgentInputCoordinator {
     return !!item
       && !item.sharedTaskAuthor
       && !item.directSessionRecovery
-      && !item.feishuGuestScope
+      && !item.feishuGuestScope && !item.peerInbox
       && !item.channelGuestInput;
   }
 
@@ -1514,7 +1515,7 @@ export class AgentInputCoordinator {
   isActiveInputOwnerContinuation(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;
     const relayed = !!item && !item.directSessionRecovery && !item.sourcePlugin && !item.sharedTaskAuthor
-      && !item.feishuGuestScope && !item.channelGuestInput
+      && !item.feishuGuestScope && !item.peerInbox && !item.channelGuestInput
       && verifiedOwnerRequestText(item.autoReviewUserText) !== undefined;
     return relayed || this.activeInputHasOwnerAuthor(sessionId, true, true);
   }
@@ -1583,7 +1584,7 @@ export class AgentInputCoordinator {
     allowHostEnvelope = false): boolean {
     const originKind = (item?.origin as { kind?: unknown } | undefined)?.kind;
     if (!item || item.directSessionRecovery || (originKind !== undefined && originKind !== 'desktop')) return false;
-    if (item.sourcePlugin || item.sharedTaskAuthor || item.botTaskCoordination || item.feishuGuestScope || item.channelGuestInput) return false;
+    if (item.sourcePlugin || item.sharedTaskAuthor || item.botTaskCoordination || item.feishuGuestScope || item.peerInbox || item.channelGuestInput) return false;
     const continuation = allowContinuation && !!item.retrySourceClientId;
     const hostEnvelope = allowHostEnvelope && item.agentOmitsTriggerPrefix === true
       && item.originalSyntheticTrigger === 'generic';
@@ -3155,6 +3156,7 @@ export class AgentInputCoordinator {
         ...(appMessageGuard ? { [MCP_APP_MESSAGE_GUARD]: appMessageGuard } : {}),
         ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
         ...(item.feishuGuestScope ? { feishuGuestScope: item.feishuGuestScope } : {}),
+        ...(item.peerInbox ? { peerInbox: item.peerInbox } : {}),
         ...(item.channelGuestInput ? { channelGuestInput: item.channelGuestInput } : {}),
         [ASYNC_QUESTION_ANSWER]: item.clientId.startsWith('question-reply:') ? true : undefined,
         [AUTO_REVIEW_SOURCE_CONTENT]: queuedAutoReviewText(item),
@@ -4273,6 +4275,7 @@ export class AgentInputCoordinator {
       if (recovery.item.feishuGuestScope && !item.feishuGuestScope) {
         item.feishuGuestScope = recovery.item.feishuGuestScope;
       }
+      if (recovery.item.peerInbox && !item.peerInbox) item.peerInbox = recovery.item.peerInbox;
       inheritTelegramQuestionRetry(recovery.item, item);
       inheritHostWakeRetry(recovery.item, item);
       if ((opts?.auto && attemptToken !== null) || usageWait || networkWait) {
@@ -7101,6 +7104,7 @@ export class AgentInputCoordinator {
           !head.sessionRefs?.length && !head.mentions?.length && !head.agentReferences?.length &&
           !head.contextFiles?.length && !head.mergedDeliveryClientIds?.length && { [FEISHU_CARD_REPLY]: head.feishuCardReply }),
         ...(head.feishuGuestScope && { feishuGuestScope: head.feishuGuestScope }),
+        ...(head.peerInbox && { peerInbox: head.peerInbox }),
         ...(head.channelGuestInput && { channelGuestInput: head.channelGuestInput }),
         throwOnStartFailure: true,
         onVendorTurnReserved: (generation) =>
@@ -10858,6 +10862,7 @@ export class AgentInputCoordinator {
             uuid: active.messageUuid,
             ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
             ...(item.feishuGuestScope ? { feishuGuestScope: item.feishuGuestScope } : {}),
+            ...(item.peerInbox ? { peerInbox: item.peerInbox } : {}),
             ...(item.channelGuestInput ? { channelGuestInput: true } : {}),
             ...(item.voiceDictation === true && this.voiceDictationNoteAppliedItems.has(item)
               ? { voiceDictation: true }

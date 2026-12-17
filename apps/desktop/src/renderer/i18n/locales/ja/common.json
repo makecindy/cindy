@@ -28603,5 +28603,137 @@
     "routeBrowserXvfbHint": "この仮想ディスプレイでヘッドレスブラウザを実行するには DISPLAY {{display}} を使用してください。",
     "routeBrowserMissing": "実行中の Cindy 管理ブラウザが見つかりません。先にブラウザ自動化を開始してください。",
     "permissionRequired": "フォーカスを奪わずにウィンドウを移動するには、システム設定でアクセシビリティ権限を許可してください。"
+  },
+  "peerInbox": {
+    "messageSource": "{{name}} さんの Cindy から",
+    "messageSourceUnnamed": "Cindy メッセージ",
+    "title": "メッセージ",
+    "taskTitle": "{{name}} からのメッセージ",
+    "bell": {
+      "new": "新着メッセージあり"
+    },
+    "list": {
+      "open": "未処理",
+      "done": "処理済み",
+      "emptyTitle": "メッセージはまだありません",
+      "emptyHint": "同僚や友だちの Cindy から届いたメッセージがここに表示されます。"
+    },
+    "summary": {
+      "ask": "受信後はあなたが判断",
+      "scheduled": "{{n}} 分ごとに処理",
+      "now": "受信後すぐに処理"
+    },
+    "status": {
+      "recalled": "送信者が取り消しました",
+      "working": "Cindy が処理中",
+      "requested": "まもなく処理を開始",
+      "requestedOn": "{{device}} での処理待ち",
+      "failed": "処理できませんでした。あなたの判断待ち",
+      "capped": "この 1 時間の上限に達しました。あなたの判断待ち",
+      "ask": "あなたの判断待ち",
+      "scheduled": "次の定期処理待ち",
+      "now": "処理待ち",
+      "replied": "返信済み",
+      "noReply": "処理済み（返信不要）",
+      "manual": "処理済みにしました"
+    },
+    "request": {
+      "status": "友だち追加のリクエスト",
+      "body": "{{name}} さんが友だち追加をリクエストしています。承認すると、相手の Cindy からメッセージが届くようになります。",
+      "accept": "承認",
+      "decline": "拒否"
+    },
+    "detail": {
+      "mine": "自分の Cindy",
+      "handle": "Cindy に任せる",
+      "handleOn": "{{device}} で処理",
+      "markDone": "処理済みにする",
+      "markOpen": "未処理に戻す",
+      "openTask": "タスクを開く",
+      "recalled": "このメッセージは送信者が取り消しました。"
+    },
+    "note": {
+      "person": "Cindy に任せると、{{name}} さんのタスクで処理します。",
+      "message": "Cindy に任せると、このメッセージ用に新しいタスクを開きます。"
+    },
+    "arrival": {
+      "label": "受信後",
+      "ask": "自分で判断",
+      "scheduled": "定期的に処理",
+      "now": "すぐに処理",
+      "default": "既定に従う（{{value}}）"
+    },
+    "settings": {
+      "title": "メッセージ設定",
+      "receive": "メッセージを受信",
+      "modeLabel": "受信したメッセージの受け方",
+      "device": "処理するパソコン",
+      "thisDevice": "このパソコン",
+      "otherDevice": "別のパソコン",
+      "useThis": "このパソコンに変更",
+      "every": "間隔",
+      "minutes": "{{n}} 分",
+      "cap": "1 人あたりの自動処理上限",
+      "capValue": "1 時間に {{n}} 回",
+      "hint": "処理するのはこのパソコンだけで、変更は手動でのみ行えます。受信後の動作は相手ごとに設定できます。"
+    },
+    "mode": {
+      "person": "相手ごとに 1 つのタスク",
+      "personHint": "相手ごとにタスクを 1 つ開き、以降のメッセージもそこに入ります",
+      "message": "メッセージごとに 1 つのタスク",
+      "messageHint": "メッセージごとに個別のタスクを開きます"
+    },
+    "welcome": {
+      "title": "メッセージをオンにする",
+      "body": "オンにすると、同僚や友だちの Cindy からメッセージが届くようになります。届いたメッセージはあなたの判断を待ち、処理するのはこのパソコンだけです。",
+      "enable": "オンにする",
+      "hint": "あとでメッセージ画面の上部から変更できます。"
+    },
+    "unavailable": {
+      "title": "現在メッセージを利用できません",
+      "body": "Cindy アカウントにログインし、ネットワーク接続を確認してからもう一度お試しください。"
+    },
+    "people": {
+      "title": "連絡先",
+      "add": "追加",
+      "search": "同僚を検索",
+      "friends": "友だち",
+      "pending": "相手の承認待ち",
+      "colleagues": "同僚",
+      "emptyTitle": "連絡できる相手がまだいません",
+      "emptyHint": "名刺コードを相手に送るか、相手の名刺コードを貼り付けて追加します。",
+      "receiving": "受信オン",
+      "notReceiving": "まだ受信をオンにしていません",
+      "send": "Cindy にメッセージを送らせる",
+      "remove": "友だちを削除",
+      "removeConfirm": "削除を確定",
+      "recent": "最近のやり取り",
+      "noRecent": "やり取りはまだありません",
+      "back": "メッセージに戻る",
+      "sendDraft": "{{name}} さんに Cindy メッセージを送って："
+    },
+    "add": {
+      "myCode": "自分の名刺コード",
+      "copy": "コピー",
+      "copied": "コピーしました",
+      "theirCode": "相手の名刺コード",
+      "find": "検索",
+      "request": "リクエストを送信",
+      "requested": "リクエスト済み。相手の承認待ち",
+      "already": "すでにメッセージを送り合えます",
+      "self": "これはあなた自身の名刺コードです",
+      "notFound": "この名刺コードは見つかりません",
+      "hint": "このコードを相手に送ってください。相手がリクエストしたら、メッセージで承認します。"
+    },
+    "error": {
+      "UNAVAILABLE": "現在メッセージを利用できません",
+      "RATE_LIMITED": "操作が多すぎます。しばらくしてからお試しください",
+      "NOT_FOUND": "この項目はもうありません",
+      "CONFLICT": "すでに処理されています",
+      "NOT_HANDLING_DEVICE": "このパソコンはメッセージを処理するパソコンではありません",
+      "DEVICE_REQUIRED": "このパソコンではまだメッセージを処理できません",
+      "OFFLINE": "接続できません。しばらくしてからお試しください",
+      "FAILED": "うまくいきませんでした。しばらくしてからお試しください"
+    }
   }
 }

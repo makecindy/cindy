@@ -28772,5 +28772,137 @@
     "routeBrowserXvfbHint": "This virtual display runs headlessly (DISPLAY {{display}}); Cindy automatically configures display and auth when launching or restarting the Agent browser.",
     "routeBrowserMissing": "No running Cindy managed browser was found. Start Browser Use first.",
     "permissionRequired": "Grant Accessibility permission in System Settings to move windows without stealing focus."
+  },
+  "peerInbox": {
+    "messageSource": "From {{name}}'s Cindy",
+    "messageSourceUnnamed": "A Cindy message",
+    "title": "Messages",
+    "taskTitle": "Messages from {{name}}",
+    "bell": {
+      "new": "New messages"
+    },
+    "list": {
+      "open": "Open",
+      "done": "Done",
+      "emptyTitle": "No messages yet",
+      "emptyHint": "Messages from your colleagues' and friends' Cindy show up here."
+    },
+    "summary": {
+      "ask": "Waits for you",
+      "scheduled": "Handled every {{n}} min",
+      "now": "Handled on arrival"
+    },
+    "status": {
+      "recalled": "Withdrawn by sender",
+      "working": "Cindy is on it",
+      "requested": "Starting soon",
+      "requestedOn": "Waiting for {{device}}",
+      "failed": "Couldn't finish. Waiting for you",
+      "capped": "Hourly limit reached. Waiting for you",
+      "ask": "Waiting for you",
+      "scheduled": "Waiting for the next round",
+      "now": "Waiting to be handled",
+      "replied": "Replied",
+      "noReply": "Handled, no reply needed",
+      "manual": "Marked as done"
+    },
+    "request": {
+      "status": "Wants to add you",
+      "body": "{{name}} wants to add you as a friend. Once you accept, their Cindy can send you messages.",
+      "accept": "Accept",
+      "decline": "Decline"
+    },
+    "detail": {
+      "mine": "My Cindy",
+      "handle": "Let Cindy handle it",
+      "handleOn": "Handle on {{device}}",
+      "markDone": "Mark as done",
+      "markOpen": "Mark as open",
+      "openTask": "Open session",
+      "recalled": "The sender withdrew this message."
+    },
+    "note": {
+      "person": "Cindy will handle it in the session for {{name}}.",
+      "message": "Cindy will open a new session for this message."
+    },
+    "arrival": {
+      "label": "On arrival",
+      "ask": "I decide",
+      "scheduled": "On a schedule",
+      "now": "Right away",
+      "default": "Default ({{value}})"
+    },
+    "settings": {
+      "title": "Message settings",
+      "receive": "Receive messages",
+      "modeLabel": "Where messages go",
+      "device": "Handled on",
+      "thisDevice": "This computer",
+      "otherDevice": "Another computer",
+      "useThis": "Use this computer",
+      "every": "Interval",
+      "minutes": "{{n}} min",
+      "cap": "Auto limit per person",
+      "capValue": "{{n}} per hour",
+      "hint": "Only this computer handles messages, and it changes only when you switch it. You can set what happens on arrival for each person."
+    },
+    "mode": {
+      "person": "One session per person",
+      "personHint": "Each person gets their own session, and their later messages go there",
+      "message": "One session per message",
+      "messageHint": "Every message opens its own session"
+    },
+    "welcome": {
+      "title": "Turn on Messages",
+      "body": "Your colleagues' and friends' Cindy can then send you messages. They wait until you decide, and only this computer handles them.",
+      "enable": "Turn on",
+      "hint": "You can change this later from the top of Messages."
+    },
+    "unavailable": {
+      "title": "Messages aren't available right now",
+      "body": "Sign in to your Cindy account and check your connection, then try again."
+    },
+    "people": {
+      "title": "People",
+      "add": "Add someone",
+      "search": "Search colleagues",
+      "friends": "Friends",
+      "pending": "Waiting for them to accept",
+      "colleagues": "Colleagues",
+      "emptyTitle": "No one to message yet",
+      "emptyHint": "Share your card code, or paste someone else's to add them.",
+      "receiving": "Receiving messages",
+      "notReceiving": "Not receiving messages yet",
+      "send": "Have Cindy message them",
+      "remove": "Remove friend",
+      "removeConfirm": "Confirm removal",
+      "recent": "Recent",
+      "noRecent": "Nothing yet",
+      "back": "Back to Messages",
+      "sendDraft": "Send {{name}} a Cindy message: "
+    },
+    "add": {
+      "myCode": "My card code",
+      "copy": "Copy",
+      "copied": "Copied",
+      "theirCode": "Their card code",
+      "find": "Find",
+      "request": "Send request",
+      "requested": "Request sent. Waiting for them to accept",
+      "already": "You can already message each other",
+      "self": "This is your own card code",
+      "notFound": "No one has this card code",
+      "hint": "Send this code to someone. After they send a request, accept it in Messages."
+    },
+    "error": {
+      "UNAVAILABLE": "Messages aren't available right now",
+      "RATE_LIMITED": "Too many attempts. Try again later",
+      "NOT_FOUND": "This is no longer here",
+      "CONFLICT": "This was already handled",
+      "NOT_HANDLING_DEVICE": "This computer isn't the one handling messages",
+      "DEVICE_REQUIRED": "This computer can't handle messages yet",
+      "OFFLINE": "Can't connect. Try again later",
+      "FAILED": "That didn't work. Try again later"
+    }
   }
 }
