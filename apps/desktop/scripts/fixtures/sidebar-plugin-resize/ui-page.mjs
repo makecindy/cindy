@@ -6,7 +6,19 @@ export default {
   real: 'Sidebar flex layout and PluginUiSidebarSections handle and measured proportional sizing',
   notCovered: 'McpAppCard controller/sandbox rendering and native material; covered by unit tests',
   stubs: {
-    'src/renderer/cindy-brain/PluginUiView': `export const PluginUiView = ({ sidebarHeight }) => <div data-plugin-page style={{ height: sidebarHeight ?? (window.__uiPage.ctx.case === 'clipped' ? 420 : 132), overflowY: 'auto', padding: 12 }}><div style={{ height: 600 }}>Fixture plugin content</div></div>;`,
+    'src/renderer/cindy-brain/PluginUiView': `
+      import { useState } from 'react';
+      export function PluginUiView({ sidebarHeight, sidebarViewportRef }) {
+        const fixtureCase = window.__uiPage.ctx.case;
+        const [approvalPending, setApprovalPending] = useState(fixtureCase === 'approval');
+        return <div>
+          {approvalPending && <button type="button" style={{ display: 'block', height: 96 }} onClick={() => setApprovalPending(false)}>Approve tool</button>}
+          <div ref={sidebarViewportRef} data-plugin-page style={{ height: sidebarHeight ?? (fixtureCase === 'clipped' ? 420 : 132), overflowY: 'auto', padding: 12 }}>
+            <div style={{ height: 600 }}>Fixture plugin content</div>
+          </div>
+        </div>;
+      }
+    `,
     'src/renderer/cindy-brain/pluginUiControls': 'export const usePluginUiControl = () => undefined; export const usePluginUiControlStates = () => new Map();',
     'src/renderer/components/sidebar/SidebarTopNav': 'export const SidebarTopNav = () => null;',
     'src/renderer/components/sidebar/UpdateBanner': 'export const UpdateBanner = () => null;',
@@ -18,16 +30,20 @@ export default {
   cases: {
     default: { about: 'Drag and keyboard resize of an expanded plugin sidebar section' },
     clipped: { about: 'First resize starts at the visible height of a clipped auto-sized section', viewport: { width: 900, height: 600 } },
+    approval: { about: 'A pending approval occupies space without contributing to the saved plugin height', viewport: { width: 900, height: 600 } },
   },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
     await separator.waitFor();
     const pageEl = page.locator('[data-plugin-page]');
     await pageEl.waitFor();
-    if (ui.case === 'clipped') {
+    if (ui.case === 'clipped' || ui.case === 'approval') {
+      const automaticHeight = ui.case === 'clipped' ? 420 : 132;
+      const approval = page.getByRole('button', { name: 'Approve tool' });
+      if (ui.case === 'approval') assert.equal((await approval.boundingBox()).height, 96);
       const handle = await separator.boundingBox();
       const box = await pageEl.boundingBox();
-      assert.equal(Math.round(box.height), 420);
+      assert.equal(Math.round(box.height), automaticHeight);
       const viewportBottom = await separator.evaluate(el => {
         const viewport = el.parentElement.parentElement;
         return viewport.getBoundingClientRect().bottom - parseFloat(getComputedStyle(viewport).paddingBottom);
@@ -47,10 +63,22 @@ export default {
       assert.ok(Math.abs((await separator.boundingBox()).y - handle.y - 8) < 2);
       await separator.focus();
       await page.keyboard.press('Enter');
-      await expectHeight(420);
+      await expectHeight(automaticHeight);
       await page.keyboard.press('ArrowDown');
       await expectHeight(shrunk);
       await ui.capture('clipped-resize');
+      if (ui.case === 'approval') {
+        const savedHeight = () => page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith('height.'))?.[1]);
+        const beforeApproval = await savedHeight();
+        assert.ok(Number(beforeApproval) > 0);
+        await approval.click();
+        await approval.waitFor({ state: 'detached' });
+        await expectHeight(shrunk);
+        assert.equal(await savedHeight(), beforeApproval);
+        await separator.focus();
+        await page.keyboard.press('Enter');
+        await expectHeight(automaticHeight);
+      }
       return;
     }
     const box = await pageEl.boundingBox();

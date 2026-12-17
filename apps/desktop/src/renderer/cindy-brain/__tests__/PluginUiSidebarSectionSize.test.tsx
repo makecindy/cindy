@@ -29,6 +29,8 @@ it('commits a dragged height ratio on release, scales with the window, and clamp
     ({ available, limit, active }) => useSidebarSectionSize('height.panel', available, limit, active, 'Panel'),
     { initialProps: { available: 500, limit: 400, active: true } },
   );
+  expect(result.current.handle).toBe(false);
+  act(() => result.current.viewRef(document.createElement('div')));
   expect(result.current.height).toBe(200);
   act(() => controls(result.current.handle).onPointerDown(pointer(300)));
   act(() => controls(result.current.handle).onPointerMove(pointer(220)));
@@ -53,6 +55,7 @@ it('supports keyboard sizing, cancels a pointer drag on Escape and hides the han
     ({ active }) => useSidebarSectionSize('height.keyboard', 500, 400, active, 'Panel'),
     { initialProps: { active: true } },
   );
+  act(() => result.current.viewRef(document.createElement('div')));
   const current = () => controls(result.current.handle)['aria-valuenow'];
   expect(current()).toBe(16);
   act(() => controls(result.current.handle).onKeyDown(key('ArrowUp')));
@@ -79,21 +82,26 @@ it('supports keyboard sizing, cancels a pointer drag on Escape and hides the han
   expect(result.current.handle).toBe(false);
 });
 
-it('discards an unfinished drag when the section hides and accepts a new drag on return', () => {
+it.each(['hidden section', 'detached viewport'])('discards an unfinished drag on %s and accepts a new drag on return', (scenario) => {
   localStorage.setItem('height.panel', '0.4');
   const { result, rerender } = renderHook(
     (active) => useSidebarSectionSize('height.panel', 500, 400, active, 'Panel'),
     { initialProps: true },
   );
+  const viewport = document.createElement('div');
+  act(() => result.current.viewRef(viewport));
   act(() => controls(result.current.handle).onPointerDown(pointer(300)));
   act(() => controls(result.current.handle).onPointerMove(pointer(220)));
   expect(result.current.height).toBe(280);
 
-  rerender(false);
+  if (scenario === 'hidden section') rerender(false);
+  else act(() => result.current.viewRef(null));
+  expect(result.current.handle).toBe(false);
   expect(result.current.height).toBe(200);
   expect(localStorage.getItem('height.panel')).toBe('0.4');
 
-  rerender(true);
+  if (scenario === 'hidden section') rerender(true);
+  else act(() => result.current.viewRef(viewport));
   act(() => controls(result.current.handle).onPointerMove(pointer(250)));
   expect(result.current.height).toBe(200);
   act(() => controls(result.current.handle).onPointerDown(pointer(250)));

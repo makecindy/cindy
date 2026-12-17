@@ -4,7 +4,7 @@ import { parseMcpAppSource, parseMcpAppCustomMcp, isExceptionalPluginSource } fr
 import { McpAppPermissionPrompt } from './McpAppPermissionPrompt';
 import { isPluginUiElementVisible, subscribePluginUiRegions } from '@/cindy-brain/pluginUiVisibility';
 import { observeHostTheme, readHostColorScheme } from '@/cindy-brain/ghostPanelTheme';
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -192,6 +192,7 @@ interface McpAppCardProps {
   chrome?: 'card' | 'panel';
   sizing?: 'content' | 'fill' | 'sidebar-section';
   sidebarHeight?: number;
+  sidebarViewportRef?: Ref<HTMLDivElement>;
   source?: McpAppResourceSource | 'session';
   pageSessionDeviceId?: string | null;
   petSurface?: ComposerPetSurface;
@@ -242,7 +243,7 @@ export function McpAppCard(props: McpAppCardProps) {
   return <InteractiveMcpAppCard {...props} deviceId={deviceId} />;
 }
 
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content', sidebarHeight }: McpAppCardProps & { deviceId?: string }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content', sidebarHeight, sidebarViewportRef }: McpAppCardProps & { deviceId?: string }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
@@ -939,6 +940,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       )}
       {sidebarSection ? (
         <div
+          ref={mode === 'inline' && !error ? sidebarViewportRef : undefined}
           className={mode === 'fullscreen' ? 'flex min-h-0 flex-1' : manualHeight !== undefined
             ? 'relative flex min-h-0 shrink-0 overflow-hidden'
             : 'relative shrink-0 overflow-hidden transition-[height] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none'}

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useState } from 'react';
+import { act, createRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { webcrypto } from 'node:crypto';
 import type { Editor } from '@tiptap/core';
@@ -2194,15 +2194,17 @@ it('keeps a saved manual sidebar height and restores the plugin’s one-time mea
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
+  const viewportRef = createRef<HTMLDivElement>();
   const section = (sidebarHeight?: number) => (
     <McpAppCard sessionId={null} clientId="plugin:sidebar" title="Sidebar"
       chrome="panel" sizing="sidebar-section" composerPlacement="panel"
-      sidebarHeight={sidebarHeight} source={{ instanceId: 'plugin', viewId: 'sidebar' }} />
+      sidebarHeight={sidebarHeight} sidebarViewportRef={viewportRef} source={{ instanceId: 'plugin', viewId: 'sidebar' }} />
   );
   const wrapper = () => container.querySelector<HTMLElement>('dialog > div:last-child')!;
   const dialog = () => container.querySelector<HTMLDialogElement>('dialog')!;
   try {
     await act(async () => root.render(section(280)));
+    expect(viewportRef.current).toBe(wrapper());
     await act(async () => state.intersections.get(dialog())!([{ isIntersecting: true }]));
     const controller = state.controllers.at(-1)!;
     await act(async () => {
@@ -2218,7 +2220,9 @@ it('keeps a saved manual sidebar height and restores the plugin’s one-time mea
     await act(async () => controller.message({ method: 'ui/notifications/host-context-changed', params: { displayMode: 'fullscreen' } }));
     expect(wrapper().classList).toContain('min-h-0');
     expect(wrapper().style.height).toBe('');
+    expect(viewportRef.current).toBeNull();
     await act(async () => controller.message({ method: 'ui/notifications/host-context-changed', params: { displayMode: 'inline' } }));
+    expect(viewportRef.current).toBe(wrapper());
     expect(wrapper().style.height).toBe('360px');
     await act(async () => root.render(section()));
     expect(wrapper().style.height).toBe('132px');
