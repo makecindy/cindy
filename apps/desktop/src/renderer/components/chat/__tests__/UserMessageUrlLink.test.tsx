@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { parseSessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
+import {
+  parseSessionPrUrl,
+  prStatusKey,
+  type PrStatusResult,
+  type SessionPrRef,
+} from '@cindy/maker-shared';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const prState = vi.hoisted(() => ({
   refs: [] as SessionPrRef[],
+  statuses: new Map<string, PrStatusResult>(),
   session: { id: 'session-a' } as { id: string; deviceLinkDeviceId?: string } | null,
   sticky: undefined as string | undefined,
   invalidate: vi.fn(),
@@ -16,6 +22,10 @@ const prState = vi.hoisted(() => ({
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrRefsForSession: () => prState.refs,
+  usePrStatuses: () => ({
+    statuses: prState.statuses,
+    successfulStatuses: prState.statuses,
+  }),
   usePrActions: () => ({ invalidateRemotePrRefs: prState.invalidate }),
 }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: () => prState.session } }));
@@ -90,6 +100,7 @@ describe('UserMessageUrlLink', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prState.refs = [];
+    prState.statuses = new Map();
     prState.session = { id: 'session-a' };
     prState.sticky = undefined;
     prState.manage.mockReset().mockResolvedValue([]);
@@ -295,6 +306,43 @@ describe('UserMessageUrlLink', () => {
       expect(screen.queryByText('chat.markdownRenderer.prAlreadyInHeader')).toBeNull();
     },
   );
+
+  it('reports a merged PR as saved while unfinished PRs fill the header', async () => {
+    const open = [1, 2, 3].map(
+      (prNumber) =>
+        ({ owner: 'o', repo: 'r', prNumber, lastSeenAt: prNumber }) as SessionPrRef,
+    );
+    const merged = { owner: 'o', repo: 'r', prNumber: 7, lastSeenAt: 4 } as SessionPrRef;
+    prState.refs = open;
+    prState.statuses = new Map([
+      [
+        prStatusKey(merged),
+        {
+          ok: true,
+          owner: 'o',
+          repo: 'r',
+          prNumber: 7,
+          status: 'merged',
+          title: 'merged pull request',
+          htmlUrl: 'https://github.com/o/r/pull/7',
+          branch: 'feature',
+          unresolvedCount: 0,
+        } satisfies PrStatusResult,
+      ],
+    ]);
+    prState.manage.mockResolvedValueOnce([merged, ...open]);
+    render(<UserMessageUrlLink url="https://github.com/o/r/pull/7" sessionId="session-a" />);
+    fireEvent.contextMenu(screen.getByRole('link'));
+    fireEvent.click(screen.getByText('chat.markdownRenderer.addPrToHeader'));
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledWith('chat.markdownRenderer.prSavedNotInHeader'),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    prState.refs = [...open].reverse().concat(merged);
+    fireEvent.contextMenu(screen.getByRole('link'));
+    expect(screen.getByText('chat.markdownRenderer.prAssociatedNotInHeader')).toBeTruthy();
+    expect(screen.queryByText('chat.markdownRenderer.prAlreadyInHeader')).toBeNull();
+  });
 
   it('keeps the legacy success fallback when a remote host returns no list', async () => {
     prState.sticky = 'host-a';
