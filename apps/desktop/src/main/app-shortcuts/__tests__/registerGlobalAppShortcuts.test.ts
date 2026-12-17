@@ -54,7 +54,7 @@ function setOverride(id: string, code: string | null) {
   return setBinding({}, id, code === null ? null : key(code));
 }
 function record(active: boolean) {
-  setRecording({ sender: { once: vi.fn() } }, active);
+  setRecording({ sender: { on: vi.fn() } }, active);
 }
 function snapshot(): { overrides: AppShortcutOverrides; globalFailures: string[] } {
   const event = { returnValue: undefined };
@@ -275,6 +275,7 @@ describe('desktop global shortcuts', () => {
     expect(disk()).toEqual({ 'show-main-window': key('F17'), 'region-screenshot': key('F18') });
     native.keys.delete('F17');
     await swap();
+    expect(native.keys.size).toBe(0);
     record(false);
     native.keys.get('F18')!();
     native.keys.get('F17')!();
@@ -452,7 +453,25 @@ describe('desktop global shortcuts', () => {
     expect(showMainWindow).toHaveBeenCalledTimes(2);
   });
 
-  it('releases a tentative key on disk failure, then holds the successful key through recorder cleanup', async () => {
+  it('reports an external claim made after a Host commit while recording', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    await setOverride('show-main-window', 'F17');
+    record(true);
+    await expect(commitHostBinding('F19')).resolves.toMatchObject({ status: 'ready', applicationFailed: false });
+    expect(disk()['show-main-window']).toEqual(key('F19'));
+    expect(native.keys.size).toBe(0);
+
+    const external = vi.fn();
+    native.keys.set('F19', external);
+    record(false);
+    expect(native.keys.get('F19')).toBe(external);
+    expect(snapshot().globalFailures).toEqual(['show-main-window']);
+    native.keys.get('F18')!();
+    expect(captureRegion).toHaveBeenCalledOnce();
+    expect(showMainWindow).not.toHaveBeenCalled();
+  });
+
+  it('releases a tentative key on disk failure and gives the recorder the saved key until cleanup', async () => {
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
     await setOverride('show-main-window', 'F17');
     vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
@@ -462,11 +481,9 @@ describe('desktop global shortcuts', () => {
     native.keys.get('F17')!();
     record(true);
     await setOverride('show-main-window', 'F19');
-    const reserved = native.keys.get('F19')!;
-    reserved();
+    expect(native.keys.has('F19')).toBe(false);
     expect(showMainWindow).toHaveBeenCalledTimes(1);
     record(false);
-    expect(native.keys.get('F19')).toBe(reserved);
     native.keys.get('F19')!();
     expect(showMainWindow).toHaveBeenCalledTimes(2);
     expect(native.keys.has('F17')).toBe(false);

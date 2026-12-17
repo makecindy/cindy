@@ -57,6 +57,10 @@ export function registerGlobalAppShortcuts(
   }
 
   function sync(): void {
+    if (isAppShortcutRecordingActive()) {
+      for (const accelerator of registered.keys()) release(accelerator);
+      return;
+    }
     const desired = new Map<string, { id: AppShortcutId; perform: () => void }>();
     const failures: AppShortcutId[] = [];
     for (const [id, perform] of actions) {
@@ -71,8 +75,6 @@ export function registerGlobalAppShortcuts(
       if (action) registered.set(accelerator, action.perform);
       else release(accelerator);
     }
-    if (isAppShortcutRecordingActive()) return;
-
     for (const [accelerator, { id, perform }] of desired) {
       if (!registered.has(accelerator) && !claim(id, accelerator, perform)) failures.push(id);
     }
@@ -86,13 +88,7 @@ export function registerGlobalAppShortcuts(
   };
   voiceShortcutRegistration.on('released', onVoiceReleased);
   const unsubscribeStore = store.subscribe(sync);
-  const unsubscribeRecording = subscribeAppShortcutRecording((active) => {
-    if (active) {
-      for (const accelerator of registered.keys()) release(accelerator);
-    } else {
-      sync();
-    }
-  });
+  const unsubscribeRecording = subscribeAppShortcutRecording(sync);
   store.setGlobalShortcutReservation((previous, next) => {
     const before = store.getEffectiveMap(undefined, previous);
     const after = store.getEffectiveMap(undefined, next);
