@@ -55,29 +55,34 @@ if CommandLine.arguments.count == 2 && ["--clipboard-selection", "--clipboard-co
   let root = AXUIElementCreateApplication(app.processIdentifier)
   var focused: CFTypeRef?
   guard AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-    let focused = focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { exit(2) }
+    let focused = focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+    guard let latest = CGSessionCopyCurrentDictionary() as? [String: Any],
+      !(latest["CGSSessionScreenIsLocked"] as? Bool ?? false) else { exit(2) }
+    print("{\"text\":\"\"}"); exit(0)
+  }
   let element = focused as! AXUIElement
   var subrole: CFTypeRef?
   _ = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-  guard subrole as? String != "AXSecureTextField" else { exit(2) }
+  guard subrole as? String != "AXSecureTextField" else { exit(3) }
   var raw: CFTypeRef?
   let selectionResult = AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &raw)
-  var role: CFTypeRef?
-  _ = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-  let nonText = CommandLine.arguments[1] == "--clipboard-content-selection"
-    && selectionResult == .attributeUnsupported
-    && ["AXImage", "AXButton", "AXGroup", "AXScrollArea", "AXList", "AXTable", "AXOutline", "AXRow", "AXCell"].contains(role as? String ?? "")
-  guard selectionResult == .success || selectionResult == .noValue || nonText else { exit(2) }
-  let selectionText: String? = (selectionResult == .noValue || nonText) ? "" : raw as? String
-  guard let text = selectionText, text.utf16.count <= 16384,
-    NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-    let data = try? JSONSerialization.data(withJSONObject: ["text": text]),
-    let json = String(data: data, encoding: .utf8) else { exit(2) }
-  var current: CFTypeRef?
+  let text: String
+  if selectionResult == .success, let value = raw as? String {
+    text = value
+  } else {
+    text = ""
+  }
+  guard text.utf16.count <= 16384 else { exit(4) }
   guard let latest = CGSessionCopyCurrentDictionary() as? [String: Any],
     !(latest["CGSSessionScreenIsLocked"] as? Bool ?? false),
-    AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &current) == .success,
-    let current = current, CFEqual(current, element) else { exit(2) }
+    let data = try? JSONSerialization.data(withJSONObject: ["text": text]),
+    let json = String(data: data, encoding: .utf8) else { exit(2) }
+  if !text.isEmpty {
+    var current: CFTypeRef?
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+      AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &current) == .success,
+      let current = current, CFEqual(current, element) else { exit(2) }
+  }
   print(json); exit(0)
 }
 
@@ -167,6 +172,9 @@ func key(_ code: CGKeyCode, _ down: Bool) {
   if down { keys.insert(code) } else { keys.remove(code) }
   deliver(makeKeyEvent(code, down))
   usleep(8000)
+}
+func prewarmMouseEventCreation() {
+  _ = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left)
 }
 func mouse(_ button: Int, _ down: Bool) {
   let b: CGMouseButton = button == 2 ? .right : button == 1 ? .center : .left
@@ -279,6 +287,177 @@ func applyEvent(_ event: [String: Any]) {
   }
 }
 
+func windowDisplay(_ frame: CGRect, _ screens: [(CGDirectDisplayID, CGRect)]) -> CGDirectDisplayID? {
+  var area: CGFloat = 0
+  var target: CGDirectDisplayID?
+  for (id, bounds) in screens {
+    let overlap = frame.intersection(bounds)
+    if !overlap.isEmpty && overlap.width * overlap.height > area {
+      area = overlap.width * overlap.height
+      target = id
+    }
+  }
+  return target
+}
+
+func activeWindowDisplays() -> [(CGDirectDisplayID, CGRect)] {
+  var count: UInt32 = 0
+  guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+  var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+  guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
+  return ids.prefix(Int(count)).map { ($0, CGDisplayBounds($0)) }
+}
+
+struct RemoteFocusedWindow {
+  let pid: pid_t
+  let element: AXUIElement
+  static func current() -> RemoteFocusedWindow? {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.12)
+    guard let app = handoffElement(handoffAttr(system, kAXFocusedApplicationAttribute)) else { return nil }
+    var pid: pid_t = 0
+    AXUIElementSetMessagingTimeout(app, 0.12)
+    guard AXUIElementGetPid(app, &pid) == .success, pid > 0,
+      NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular,
+      let window = handoffElement(handoffAttr(app, kAXFocusedWindowAttribute)) else { return nil }
+    AXUIElementSetMessagingTimeout(window, 0.12)
+    return RemoteFocusedWindow(pid: pid, element: window)
+  }
+  func frame() -> CGRect? {
+    guard handoffString(element, kAXRoleAttribute) == kAXWindowRole,
+      handoffBool(element, kAXMinimizedAttribute) != true,
+      let rect = handoffFrame(element), rect.allSatisfy({ $0.isFinite }),
+      rect[2] > 0, rect[3] > 0 else { return nil }
+    return CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])
+  }
+  func move(to id: CGDirectDisplayID) -> Bool {
+    guard let bounds = frame(), handoffBool(element, "AXFullScreen") != true,
+      let screen = NSScreen.screens.first(where: {
+        ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
+      }) else { return false }
+    let visible = screen.visibleFrame
+    let top = CGDisplayBounds(CGMainDisplayID()).height - visible.maxY
+    var point = CGPoint(x: max(visible.minX, visible.midX - bounds.width / 2).rounded(),
+                        y: (top + max(0, (visible.height - bounds.height) / 2)).rounded())
+    guard let value = AXValueCreate(.cgPoint, &point), let focused = Self.current(),
+      CFEqual(focused.element, element),
+      AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, value) == .success,
+      let moved = frame() else { return false }
+    return windowDisplay(moved, activeWindowDisplays()) == id
+  }
+}
+
+func dockApplication(at point: CGPoint) -> URL? {
+  var hit: AXUIElement?
+  let system = AXUIElementCreateSystemWide()
+  AXUIElementSetMessagingTimeout(system, 0.12)
+  var pid: pid_t = 0
+  guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+    let item = hit, AXUIElementGetPid(item, &pid) == .success,
+    NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock",
+    handoffString(item, kAXSubroleAttribute) == "AXApplicationDockItem",
+    let url = handoffAttr(item, kAXURLAttribute) as? URL else { return nil }
+  return url.standardizedFileURL
+}
+
+enum WindowIntent {
+  case dock(URL)
+  case switched(pid_t)
+  case opened(AXUIElement)
+
+  func matches(_ target: RemoteFocusedWindow) -> Bool {
+    switch self {
+    case .dock(let url):
+      return NSRunningApplication(processIdentifier: target.pid)?.bundleURL?.standardizedFileURL == url
+    case .switched(let pid): return target.pid != pid
+    case .opened(let window): return !CFEqual(target.element, window)
+    }
+  }
+}
+
+final class RemoteWindowFollower {
+  private let probes = DispatchQueue(label: "remote.window-display")
+  private var generation = 0
+  private var shortcut: WindowIntent?
+  private var click: (point: CGPoint, intent: WindowIntent)?
+
+  private func probe(_ intent: WindowIntent, serial: Int) {
+    let revision = generation
+    for delay in [0.12, 0.35, 0.75, 1.5] {
+      probes.asyncAfter(deadline: .now() + delay) { [self] in
+        lock.lock()
+        let current = revision == generation
+        lock.unlock()
+        guard current, let window = RemoteFocusedWindow.current(), intent.matches(window),
+          let rect = window.frame(), let display = windowDisplay(rect, activeWindowDisplays()) else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard revision == generation else { return }
+        generation += 1
+        print("focus \(serial) \(display)"); fflush(stdout)
+      }
+    }
+  }
+
+  func observe(_ event: [String: Any]) {
+    if let match = gesture(event) {
+      probe(match.intent, serial: match.serial)
+    }
+  }
+
+  func gesture(_ event: [String: Any], dockAt: (CGPoint) -> URL? = dockApplication,
+    focusedPid: () -> pid_t? = confineFocusedPid) -> (intent: WindowIntent, serial: Int)? {
+    guard let kind = event["kind"] as? String else { return nil }
+    if kind == "move" {
+      if let click = click, let horizontal = event["x"] as? Double, let vertical = event["y"] as? Double,
+        hypot(horizontal - click.point.x, vertical - click.point.y) > 5 { self.click = nil }
+      return nil
+    }
+    generation += 1
+    guard let serial = event["windowSequence"] as? Int else { shortcut = nil; click = nil; return nil }
+    if kind == "button", event["button"] as? Int == 0, keys.isEmpty,
+      let horizontal = event["x"] as? Double, let vertical = event["y"] as? Double {
+      shortcut = nil
+      let point = CGPoint(x: horizontal, y: vertical)
+      if event["down"] as? Bool == true {
+        click = nil
+        if let url = dockAt(point) {
+          click = (point, .dock(url))
+        } else if lastClickButton == 0, clickCount == 1, Date().timeIntervalSince(lastClickAt) < 0.5,
+          hypot(horizontal - lastClickLocation.x, vertical - lastClickLocation.y) < 5,
+          let before = RemoteFocusedWindow.current(),
+          NSRunningApplication(processIdentifier: before.pid)?.bundleIdentifier == "com.apple.finder" {
+          click = (point, .opened(before.element))
+        }
+      } else {
+        defer { click = nil }
+        if let click = click, hypot(horizontal - click.point.x, vertical - click.point.y) <= 5 {
+          return (click.intent, serial)
+        }
+      }
+      return nil
+    }
+    click = nil
+    guard kind == "key", let code = event["code"] as? String, let down = event["down"] as? Bool else {
+      shortcut = nil
+      return nil
+    }
+    if down && keys.contains(55) && keys.isSubset(of: [55, 56, 48])
+      && (code == "Tab" || (keys.count == 1 && ["KeyO", "ArrowDown"].contains(code))) {
+      if shortcut == nil {
+        if code == "Tab", let before = focusedPid() { shortcut = .switched(before) }
+        else if code != "Tab", let before = RemoteFocusedWindow.current(),
+          code == "KeyO" || NSRunningApplication(processIdentifier: before.pid)?.bundleIdentifier == "com.apple.finder" {
+          shortcut = .opened(before.element)
+        }
+      }
+    } else if !down, let intent = shortcut, keys.subtracting([keyCodes[code] ?? 0]).isEmpty {
+      shortcut = nil
+      return (intent, serial)
+    } else if down && code != "ShiftLeft" { shortcut = nil }
+    return nil
+  }
+}
+
 struct PointerNotice {
   static let interval = 2.0
   private var lastAt = -Double.infinity
@@ -358,8 +537,18 @@ struct LockKeyGate {
   static let touchIDSubtype: Int16 = 16
   static let debounce = 0.8
   static let ackTimeout = 2.0
+  static let idleCheckInterval = 2.0
+  static let pendingCheckInterval = 0.25
   private var lastPress = -Double.infinity
   private var pendingSince: Double?
+
+  var hasPending: Bool {
+    pendingSince != nil
+  }
+
+  var pollInterval: Double {
+    pendingSince != nil ? Self.pendingCheckInterval : Self.idleCheckInterval
+  }
 
   static func isTouchIDTap(rawType: UInt32, subtype: Int16) -> Bool {
     rawType == PrivacyExtraEvent.systemDefined && subtype == touchIDSubtype
@@ -389,9 +578,21 @@ struct LockKeyGate {
   }
 }
 
+struct LockKeyHealthSchedule {
+  static let interval = 1.5
+  private var lastCheck = -Double.infinity
+
+  mutating func due(now: Double) -> Bool {
+    guard now - lastCheck >= Self.interval else { return false }
+    lastCheck = now
+    return true
+  }
+}
+
 final class LockKeys {
   var tap: CFMachPort?
   var gate = LockKeyGate()
+  var onPendingChange: (() -> Void)?
   private(set) var ended = false
   private let onFinish: (Bool, Int32) -> Void
   init(onFinish: @escaping (Bool, Int32) -> Void) {
@@ -420,6 +621,8 @@ struct ExternalRemoteDesktopMatcher {
     "/System/Library/CoreServices/RemoteManagement/",
   ]
   static let bundleIdentifiers: Set<String> = [
+    "com.apple.screensharing.agent",
+    "com.apple.screensharing.daemon",
     "com.apple.ScreensharingAgent",
     "com.apple.screensharingd",
     "com.apple.AppleVNCServer",
@@ -441,6 +644,11 @@ struct ExternalRemoteDesktopMatcher {
     "dev.lizardbyte.app.Sunshine",
     "com.zuler.deskin",
     "com.edovia.screens.connect",
+    "com.netease.uuremote",
+    "com.netease.uuremote.server",
+    "com.netease.uuremote.agent",
+    "com.netease.uuremote.daemon",
+    "com.netease.uuremote.helper",
   ]
   static let executableNames: Set<String> = [
     "ScreensharingAgent",
@@ -461,13 +669,19 @@ struct ExternalRemoteDesktopMatcher {
     "nxnode",
     "sunshine",
     "DeskIn",
+    "UURemote",
+    "UURemoteServer",
   ]
   private var cache: [Int32: (matched: Bool, checkedAt: Double)] = [:]
 
   static func matches(path: String?, bundleId: String?) -> Bool {
-    if let bundleId = bundleId, bundleIdentifiers.contains(bundleId) { return true }
+    if let bundleId = bundleId,
+      bundleIdentifiers.contains(bundleId) || bundleId.hasPrefix("com.netease.uuremote.") {
+      return true
+    }
     guard let path = path, !path.isEmpty else { return false }
     if pathPrefixes.contains(where: { path.hasPrefix($0) }) { return true }
+    if path.contains("/UURemote.app/Contents/") || path.contains("/UU远程.app/Contents/") { return true }
     let name = URL(fileURLWithPath: path).lastPathComponent
     return executableNames.contains(name)
   }
@@ -500,7 +714,32 @@ struct PrivacyInputGate {
   var phase = 0
   var swallowed = Set<Int64>()
   var pointer = PointerNotice()
+  var remoteMatcher = ExternalRemoteDesktopMatcher()
   var tap: CFMachPort?
+  mutating func isExternalRemote(
+    physical: Bool,
+    pid: Int32,
+    now: Double,
+    resolve: (Int32) -> (path: String?, bundleId: String?) = { pid in
+      (ExternalRemoteDesktopMatcher.processPath(pid), NSRunningApplication(processIdentifier: pid)?.bundleIdentifier)
+    }
+  ) -> Bool {
+    !physical && remoteMatcher.isMatch(pid: pid, now: now, resolve: resolve)
+  }
+  static func triggersExit(
+    _ type: CGEventType,
+    flags: CGEventFlags,
+    externalRemote: Bool
+  ) -> Bool {
+    switch type {
+    case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
+      return true
+    case .flagsChanged:
+      return !externalRemote || !flags.intersection(AwayInputGate.modifiers).isEmpty
+    default:
+      return false
+    }
+  }
   mutating func consume(
     physical: Bool,
     press: Int64?,
@@ -1347,10 +1586,17 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
         }
         print("error"); fflush(stdout); exit(2)
       }
+      let now = ProcessInfo.processInfo.systemUptime
       let physical = isPhysicalPrivacyEvent(type, event)
+      let externalRemote = state.pointee.isExternalRemote(
+        physical: physical,
+        pid: pid_t(event.getIntegerValueField(.eventSourceUnixProcessID)),
+        now: now
+      )
+      let operatorInput = physical || externalRemote
       let rawType = type.rawValue
       if PrivacyExtraEvent.isGesture(rawType) || rawType == PrivacyExtraEvent.systemDefined {
-        if !physical { return state.pointee.phase == 2 ? nil : Unmanaged.passUnretained(event) }
+        if !operatorInput { return state.pointee.phase == 2 ? nil : Unmanaged.passUnretained(event) }
         let nsEvent = rawType == PrivacyExtraEvent.systemDefined ? NSEvent(cgEvent: event) : nil
         let gestureType = rawType == PrivacyExtraEvent.gesture
           ? event.getIntegerValueField(PrivacyExtraEvent.gestureTypeField) : 0
@@ -1372,12 +1618,13 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
       let mouseUp = [.leftMouseUp, .rightMouseUp, .otherMouseUp].contains(type)
       let press: Int64? = key ? event.getIntegerValueField(.keyboardEventKeycode)
         : (mouseDown || mouseUp ? 100000 + event.getIntegerValueField(.mouseEventButtonNumber) : nil)
-      let (consume, notify) = state.pointee.consume(physical: physical, press: press,
-        down: type == .keyDown || mouseDown, trigger: type == .keyDown || mouseDown || type == .flagsChanged,
+      let (consume, notify) = state.pointee.consume(physical: operatorInput, press: press,
+        down: type == .keyDown || mouseDown,
+        trigger: PrivacyInputGate.triggersExit(type, flags: event.flags, externalRemote: externalRemote),
         scroll: type == .scrollWheel, swallowPassive: PointerNotice.isMove(type))
       if notify { print("local-input"); fflush(stdout) }
-      else if physical && PointerNotice.isMove(type)
-        && state.pointee.pointer.due(ProcessInfo.processInfo.systemUptime) {
+      else if operatorInput && PointerNotice.isMove(type)
+        && state.pointee.pointer.due(now) {
         print("pointer"); fflush(stdout)
       }
       return consume ? nil : Unmanaged.passUnretained(event)
@@ -1553,6 +1800,23 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--lock-keys"] {
     terminations.append(source)
   }
   var heartbeat = ProcessInfo.processInfo.systemUptime
+  var healthSchedule = LockKeyHealthSchedule()
+  let timer = DispatchSource.makeTimerSource(queue: .main)
+  var timerInterval = LockKeyGate.idleCheckInterval
+  let scheduleTimer: (Double) -> Void = { interval in
+    timerInterval = interval
+    timer.schedule(
+      deadline: .now() + interval,
+      repeating: interval,
+      leeway: .milliseconds(interval < 1 ? 50 : 250)
+    )
+  }
+  let syncTimerInterval = {
+    let next = keys.gate.pollInterval
+    if next != timerInterval {
+      scheduleTimer(next)
+    }
+  }
   let mask = CGEventMask(1) << CGEventMask(PrivacyExtraEvent.systemDefined)
   guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
     options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, info in
@@ -1570,12 +1834,16 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--lock-keys"] {
       guard isPhysicalPrivacyEvent(type, event), let nsEvent = NSEvent(cgEvent: event),
         LockKeyGate.isTouchIDTap(rawType: type.rawValue, subtype: nsEvent.subtype.rawValue),
         !sessionScreenLocked() else { return Unmanaged.passUnretained(event) }
-      if keys.gate.press(now: ProcessInfo.processInfo.systemUptime) { print("touch-id"); fflush(stdout) }
+      if keys.gate.press(now: ProcessInfo.processInfo.systemUptime) {
+        print("touch-id"); fflush(stdout)
+        keys.onPendingChange?()
+      }
       return nil
     }, userInfo: Unmanaged.passUnretained(keys).toOpaque()), let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
       print("error"); fflush(stdout); exit(2)
     }
   keys.tap = tap
+  keys.onPendingChange = syncTimerInterval
   CFRunLoopAddSource(CFRunLoopGetMain(), runSource, .commonModes)
   CGEvent.tapEnable(tap: tap, enable: true)
   print("ready"); fflush(stdout)
@@ -1589,23 +1857,27 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--lock-keys"] {
         heartbeat = ProcessInfo.processInfo.systemUptime
         switch command {
         case "ping": break
-        case "ack": keys.gate.acknowledge()
+        case "ack":
+          keys.gate.acknowledge()
+          syncTimerInterval()
         default: keys.finish(code: 2)
         }
       }
     }
     DispatchQueue.main.async { keys.finish(code: 0) }
   }
-  let timer = DispatchSource.makeTimerSource(queue: .main)
-  timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+  scheduleTimer(LockKeyGate.idleCheckInterval)
   timer.setEventHandler {
     let now = ProcessInfo.processInfo.systemUptime
     if keys.gate.overdue(now: now) {
       keys.finish(code: 0, fallback: true)
       return
     }
-    if now - heartbeat > 10 || inputCaller.code() == nil || !AXIsProcessTrusted() {
-      keys.finish(code: 2)
+    syncTimerInterval()
+    if healthSchedule.due(now: now) {
+      if now - heartbeat > 10 || inputCaller.code() == nil || !AXIsProcessTrusted() {
+        keys.finish(code: 2)
+      }
     }
   }
   timer.resume()
@@ -1633,17 +1905,29 @@ watchdog.setEventHandler {
   if Date().timeIntervalSince(lastSeen) > 5 { releaseAll() }
 }
 watchdog.resume()
+let follower = confine == nil && CommandLine.arguments.dropFirst() == ["--follow-display"] ? RemoteWindowFollower() : nil
 signal(SIGTERM, SIG_IGN)
 let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
 termination.setEventHandler { lock.lock(); releaseAll(); lock.unlock(); exit(0) }
 termination.resume()
+if confine == nil && CommandLine.arguments.count == 1 {
+  prewarmMouseEventCreation()
+}
 while let line = readLine() {
   guard inputCaller.code() != nil else { lock.lock(); releaseAll(); lock.unlock(); exit(77) }
   guard line.utf8.count <= 65536, let data = line.data(using: .utf8), let events = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { continue }
   lock.lock(); lastSeen = Date()
-  for event in events { apply(event) }
+  var applied = true
+  for event in events {
+    follower?.observe(event)
+    if follower != nil, event["kind"] as? String == "moveWindowHere" {
+      applied = (event["displayId"] as? String).flatMap { UInt32($0) }.map {
+        RemoteFocusedWindow.current()?.move(to: $0) == true
+      } ?? false
+    } else { apply(event) }
+  }
+  print(applied ? "ok" : "unmoved"); fflush(stdout)
   lock.unlock()
-  print("ok"); fflush(stdout)
 }
 lock.lock(); releaseAll(); lock.unlock()
 #endif

@@ -1,5 +1,7 @@
 import { formatLocalAgentConnectionCode, type LocalAgentDeveloperConnection } from '../shared/localAgent.js';
 import fs from 'node:fs';
+import path from 'node:path';
+import { pinDirectory, replacePinnedSibling } from './utils/pinnedDirectory.js';
 import { randomUUID } from 'node:crypto';
 import { validLlamaCppRepo } from '../shared/llamaCpp.js';
 import { selectGgufShards, type HfRepository } from './local-model-runtime/llamaCppAssetsCore.js';
@@ -12,15 +14,20 @@ export function acceptLegalTerms(version: string, ports: {
   persistFailed(error: unknown): void;
 }, check: () => void) {
   check();
-  ports.acceptSession(version);
   try {
-    if (ports.alreadySaved()) return;
+    if (ports.alreadySaved()) {
+      check();
+      ports.acceptSession(version);
+      return;
+    }
     check();
     ports.save(version);
+    ports.acceptSession(version);
     ports.saved();
   } catch (error) {
     check();
     ports.persistFailed(error);
+    ports.acceptSession(version);
   }
 }
 
@@ -47,19 +54,64 @@ export function createLspPreferences(filePath: () => string, log: {
     }
     return cached = { enabled: false };
   }
-  function write(enabled: boolean, check: () => void) {
+  function writePinned(file: string, bytes: string, parent: Pick<fs.BigIntStats, 'dev' | 'ino'>, check: () => void) {
+    const directory = path.dirname(file);
+    const pinned = pinDirectory(directory, directory);
+    const target = path.join(pinned.path, path.basename(file));
+    const tmp = target + '.' + randomUUID() + '.tmp';
+    let identity: fs.BigIntStats | undefined;
+    let published = false;
+    function checkParent() {
+      check();
+      const now = fs.lstatSync(directory, { bigint: true });
+      if (filePath() !== file || !now.isDirectory() || !parent.ino || parent.dev !== pinned.stat.dev
+          || parent.ino !== pinned.stat.ino || now.dev !== parent.dev || now.ino !== parent.ino)
+        throw new Error('LSP settings directory changed');
+    }
+    function ownedTemporary() {
+      const current = fs.lstatSync(tmp, { bigint: true, throwIfNoEntry: false });
+      return identity && current?.isFile() && identity.ino !== 0n && current.ino === identity.ino
+        && current.dev === identity.dev && current.birthtimeNs === identity.birthtimeNs;
+    }
+    try {
+      checkParent();
+      const fd = fs.openSync(tmp, 'wx', 0o600);
+      try {
+        identity = fs.fstatSync(fd, { bigint: true });
+        checkParent();
+        if (!ownedTemporary()) throw new Error('LSP settings temporary file changed');
+        fs.writeFileSync(fd, bytes);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      checkParent();
+      if (!ownedTemporary()) throw new Error('LSP settings temporary file changed');
+      replacePinnedSibling(tmp, target, identity.ino, true);
+      published = true;
+    } finally {
+      try {
+        if (!published && identity && ownedTemporary()) fs.unlinkSync(tmp);
+      } finally { pinned.close(); }
+    }
+  }
+  function write(enabled: boolean, check: () => void, parent?: Pick<fs.BigIntStats, 'dev' | 'ino'>) {
     if (typeof enabled !== 'boolean') throw new Error('INVALID_PARAMS');
     check();
-    read(check);
+    if (!parent) read(check);
     const file = filePath();
-    const tmp = file + '.' + randomUUID() + '.tmp';
-    check();
-    fs.writeFileSync(tmp, JSON.stringify({ enabled }, null, 2), { flag: 'wx', mode: 0o600 });
-    try {
+    const bytes = JSON.stringify({ enabled }, null, 2);
+    if (parent) writePinned(file, bytes, parent, check);
+    else {
+      const tmp = file + '.' + randomUUID() + '.tmp';
       check();
-      fs.renameSync(tmp, file);
-    } finally {
-      fs.rmSync(tmp, { force: true });
+      fs.writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o600 });
+      try {
+        check();
+        fs.renameSync(tmp, file);
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
     }
     cached = { enabled };
     log.info('lsp mode setting written', { enabled });

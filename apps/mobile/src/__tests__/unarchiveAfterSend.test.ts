@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
 import type { RemoteSession } from '@/session/types';
 
@@ -17,85 +17,64 @@ const statusOf = (id: string) => remoteSessionStore.getSessions().find((item) =>
 describe('unarchiveSessionAfterSend', () => {
   beforeEach(() => remoteSessionStore.clear());
 
-  it('writes status active to the host once the message is accepted', async () => {
+  it('reads the accepted task from the host without a second lifecycle write', async () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
-    const invoke = vi.fn(async () => ({}));
+    const invoke = vi.fn(async () => session('s1', { status: 'active' }));
     await unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
-    expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:sessions:patch-meta', ['s1', { status: 'active' }], { preSend: expect.any(Function) });
+    expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:sessions:get', ['s1']);
     expect(statusOf('s1')).toBe('active');
   });
 
-  it('keeps the task archived when the host write fails, without surfacing an error', async () => {
+  it('leaves an archived task intact on host failure and refreshes on a second send', async () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
-    const invoke = vi.fn(async () => { throw new Error('HOST_REJECTED'); });
+    const invoke = vi.fn(async () => session('s1', { status: 'active' })).mockRejectedValueOnce(new Error('HOST_REJECTED'));
     await expect(unarchiveSessionAfterSend('s1', 'dev-1', invoke as never)).resolves.toBeUndefined();
     expect(statusOf('s1')).toBe('archived');
-  });
-
-  it('lets a later archive win: the stale unarchive neither retries nor rolls the row back', async () => {
-    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
-    let fail: (error: Error) => void = () => {};
-    const invoke = vi.fn((_d: string, _c: string, _a?: unknown[], options?: { preSend?: () => void }) => {
-      options?.preSend?.();
-      return new Promise((_resolve, reject) => { fail = reject; });
-    });
-    const pending = unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
-    sessionMetaWriteGuard.begin('s1', ['status']);
-    fail(new Error('HOST_REJECTED'));
-    await pending;
+    await unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
     expect(statusOf('s1')).toBe('active');
   });
 
-  it('asks the host when the cache no longer has the row, then writes active and reconciles', async () => {
-    const reseed = vi.spyOn(remoteSessionStore, 'requestReseed');
-    const invoke = vi.fn(async () => ({}));
-    await unarchiveSessionAfterSend('s1', 'dev-1', invoke as never, async () => session('s1'));
-    expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:sessions:patch-meta', ['s1', { status: 'active' }], { preSend: expect.any(Function) });
-    expect(reseed).toHaveBeenCalledWith('dev-1');
-    expect(remoteSessionStore.getSessions()).toHaveLength(0);
-    reseed.mockRestore();
-  });
-
-  it('does nothing when the cache has no row and the host says the task is not archived', async () => {
-    const invoke = vi.fn(async () => ({}));
-    await unarchiveSessionAfterSend('s1', 'dev-1', invoke as never, async () => session('s1', { status: 'active' }));
-    expect(invoke).not.toHaveBeenCalled();
-  });
-
-  it('reconciles when another controller archived it while the write was in flight', async () => {
+  it.each(['archived', 'deleted'] as const)('does not undo a newer %s state during a host read', async (status) => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
-    const reseed = vi.spyOn(remoteSessionStore, 'requestReseed');
     const invoke = vi.fn(async () => {
-      sessionPendingWrites.filterPatch('s1', { status: 'archived' }, { status: 'active' });
-      return {};
+      remoteSessionStore.applySessionPatch('dev-1', 's1', { status, updatedAt: '2026-02-01T00:00:00.000Z' });
+      return session('s1', { status: 'active' });
     });
     await unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
-    expect(reseed).toHaveBeenCalledWith('dev-1');
-    reseed.mockRestore();
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(statusOf('s1')).not.toBe('active');
   });
 
-  it('does not reconcile needlessly after a clean write', async () => {
+  it('respects pending local archive writes', async () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+    const release = sessionPendingWrites.track('s1', ['status']);
+    const invoke = vi.fn();
+    try {
+      await unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(statusOf('s1')).toBe('archived');
+    } finally { release(); }
+  });
+
+  it.each(['archived', 'active'] as const)('reconciles a missing outbox row only if the host restored it (%s)', async (status) => {
+    const reseed = vi.spyOn(remoteSessionStore, 'requestReseed');
+    const invoke = vi.fn();
+    try {
+      await unarchiveSessionAfterSend('s1', 'dev-1', invoke as never, async () => session('s1', { status }));
+      expect(invoke).not.toHaveBeenCalled();
+      expect(reseed).toHaveBeenCalledTimes(status === 'active' ? 1 : 0);
+      expect(remoteSessionStore.getSessions()).toHaveLength(0);
+    } finally { reseed.mockRestore(); }
+  });
+
+  it('keeps a later host archive and asks for a new snapshot', async () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     const reseed = vi.spyOn(remoteSessionStore, 'requestReseed');
-    await unarchiveSessionAfterSend('s1', 'dev-1', (async () => ({})) as never);
-    expect(reseed).not.toHaveBeenCalled();
-    reseed.mockRestore();
-  });
-
-  it('gives a second accepted message its own attempt when the first unarchive fails', async () => {
-    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
-    let failFirst: (error: Error) => void = () => {};
-    const invoke = vi.fn()
-      .mockImplementationOnce(() => new Promise((_resolve, reject) => { failFirst = reject; }))
-      .mockResolvedValue({});
-    const first = unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
-    const second = unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
-    failFirst(new Error('HOST_REJECTED'));
-    await Promise.all([first, second]);
-    expect(invoke).toHaveBeenCalledTimes(2);
-    expect(statusOf('s1')).toBe('active');
+    try {
+      await unarchiveSessionAfterSend('s1', 'dev-1', (async () => session('s1')) as never);
+      expect(statusOf('s1')).toBe('archived');
+      expect(reseed).toHaveBeenCalledWith('dev-1');
+    } finally { reseed.mockRestore(); }
   });
 
   it('retires the row instead of reinserting a ghost when the host reports the task gone', async () => {
@@ -105,7 +84,7 @@ describe('unarchiveSessionAfterSend', () => {
     expect(remoteSessionStore.getSessions().some((item) => item.id === 's1' && item.status === 'archived')).toBe(false);
   });
 
-  it('reconciles the optimistic row with the host reply', async () => {
+  it('uses the host timestamp after a confirmed restoration', async () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     const invoke = vi.fn(async () => session('s1', { status: 'active', updatedAt: '2026-02-02T00:00:00.000Z' }));
     await unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
@@ -113,6 +92,7 @@ describe('unarchiveSessionAfterSend', () => {
   });
 
   it.each([
+    ['a deleted task', session('s1', { status: 'deleted' })],
     ['an active task', session('s1', { status: 'active' })],
     ['a Bot-managed task', session('s1', { source: 'bot' })],
     ['a collaboration worker', session('s1', { orcaRole: 'worker' })],

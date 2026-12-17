@@ -5,6 +5,7 @@ import type { PLUGIN_ENGINE_AGENT_KIND } from '../../shared/pluginEngines';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import * as sessionService from '@/lib/sessionService';
@@ -161,7 +162,10 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
     [],
   );
 
-  const refreshSessions = useCallback(() => sessionsStore.forceRefresh(filter), [filter]);
+  const refreshSessions = useCallback(() => {
+    const owner = getDataOwnerGeneration();
+    return sessionsStore.forceRefresh(filter, () => isDataOwnerIdCurrent(owner));
+  }, [filter]);
 
   const patchLocal = useCallback(
     (id: string, patch: Partial<Session>) => {
@@ -221,7 +225,10 @@ export function useCCSessionById(
 
 export function useCCSessionActions(filter: ListStatusFilter = 'active') {
   const patchOwner = getDataOwnerGeneration();
-  const refreshSessions = useCallback(() => sessionsStore.forceRefresh(filter), [filter]);
+  const refreshSessions = useCallback(() => {
+    const owner = getDataOwnerGeneration();
+    return sessionsStore.forceRefresh(filter, () => isDataOwnerIdCurrent(owner));
+  }, [filter]);
   const patchLocal = useCallback(
     (id: string, patch: Partial<Session>) => {
       if (!isDataOwnerGenerationCurrent(patchOwner) || getStickySessionDeviceId(id)) return;

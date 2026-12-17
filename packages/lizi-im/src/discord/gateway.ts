@@ -37,7 +37,7 @@ export interface DiscordGatewayEvents {
 }
 
 export interface DiscordGateway {
-  connect(token: string, beforeActivate?: () => void): Promise<void>;
+  connect(token: string, beforeActivate?: () => void, checkHandshake?: () => void): Promise<void>;
   destroy(): Promise<void>;
   readonly client: Client | null;
   readonly appId: string;
@@ -136,7 +136,8 @@ class DiscordJsGateway implements DiscordGateway {
     return this.#pendingActivation ? '' : this.#botTag;
   }
 
-  async connect(token: string, beforeActivate?: () => void): Promise<void> {
+  async connect(token: string, beforeActivate?: () => void, checkHandshake?: () => void): Promise<void> {
+    checkHandshake?.();
     if (this.#connectPromise) return this.#connectPromise;
     if (this.#client?.isReady()) return;
 
@@ -153,12 +154,18 @@ class DiscordJsGateway implements DiscordGateway {
       ],
       partials: [Partials.Channel],
       allowedMentions: { parse: [], repliedUser: false },
-      rest: { makeRequest: makeDiscordRequest(makeRequest ? (url, init) => makeRequest(url, init, sdkRequest) : sdkRequest) },
+      rest: { makeRequest: makeDiscordRequest((url, init) => {
+        checkHandshake?.();
+        return makeRequest ? makeRequest(url, init, sdkRequest) : sdkRequest(url, init);
+      }) },
       ...(createWebSocket && { ws: {
         buildStrategy: manager => {
           const strategy = DefaultWebSocketManagerOptions.buildStrategy(manager);
           if (!(strategy instanceof SimpleShardingStrategy)) throw new Error('Discord Gateway socket factory requires SimpleShardingStrategy');
-          manager.options.createWebSocket = (url, options) => createWebSocket(url, options, () => this.#client === client);
+          manager.options.createWebSocket = (url, options) => createWebSocket(url, options, () => {
+            checkHandshake?.();
+            return this.#client === client;
+          });
           return strategy;
         },
       } }),
@@ -171,9 +178,11 @@ class DiscordJsGateway implements DiscordGateway {
     const connectPromise = client
       .login(token)
       .then(() => {
-        if (!beforeActivate) return;
+        checkHandshake?.();
+        if (!beforeActivate) { checkHandshake = undefined; return; }
         if (this.#client !== client) throw new Error('Discord Gateway connection changed');
         beforeActivate();
+        checkHandshake = undefined;
         this.#pendingActivation = null;
         if (this.#botTag) this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
       })

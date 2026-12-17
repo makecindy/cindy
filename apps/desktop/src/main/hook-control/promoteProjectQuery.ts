@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Maker } from '@cindy/maker-core';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
@@ -11,7 +11,7 @@ import { buildHandoffText } from '../maker-ipc/agentHandoff.js';
 import type { createAgentHandoffPending } from '../maker-ipc/agentHandoffPending.js';
 import { prepareHandoffWorktree, type HandoffWorktreeDeps } from '../maker-ipc/handoffWorktree.js';
 import { bindHookWorktree } from './bindHookWorktree.js';
-import { hasInboxBinding, imRouteColumns, isBoundInboxSession, isInboxImSource } from './inboxBinding.js';
+import { hasInboxBinding, imRouteColumns, isInboxImSource } from './inboxBinding.js';
 import { queryRoot } from './projectAccess.js';
 
 interface OrdinarySendPorts {
@@ -21,9 +21,15 @@ interface OrdinarySendPorts {
   assertCurrent?(): void;
   pending: Pick<ReturnType<typeof createAgentHandoffPending>, 'set' | 'readGeneration'>;
   worktree(assertCurrent: () => void): Omit<HandoffWorktreeDeps, 'createId'>;
-  discard(path: string, assertCurrent: () => void): Promise<unknown>;
+  discard(path: string, guards: { canRemove(): Promise<boolean>; assertWriteAllowed(): void }): Promise<unknown>;
   activated(patch: { workingDir: string; worktreePath: string; sdkSessionId: null }): void;
 }
+
+const routeColumns = {
+  ...imRouteColumns(sessions), source: sessions.source, workspaceKind: sessions.workspaceKind,
+  orcaRole: sessions.orcaRole, orcaRemoteLead: sessions.orcaRemoteLead,
+};
+const routeKeys = Object.keys(routeColumns) as (keyof typeof routeColumns)[];
 
 export async function promoteProjectQuery(
   id: string, signal: AbortSignal | undefined, ports: OrdinarySendPorts,
@@ -35,42 +41,56 @@ export async function promoteProjectQuery(
     && /^\d{4}-\d{2}-\d{2}$/.test(path.basename(path.dirname(dir)));
   if (!live?.imProjectQuery && requestedDir && !scratch(requestedDir) && !scratch(live?.workDir)) return;
   const owner = getCurrentDbClientSnapshot();
-  if (!owner && !live?.imProjectQuery) return;
-  const check = () => {
+  if (!owner) {
+    if (live?.imProjectQuery) throw new Error('Project account changed');
+    return;
+  }
+  const checkOwner = () => {
     ports.assertCurrent?.();
+    if (owner !== getCurrentDbClientSnapshot()) throw new Error('Project account changed');
+  };
+  const check = () => {
     signal?.throwIfAborted();
-    if (!owner || owner !== getCurrentDbClientSnapshot()) throw new Error('Project account changed');
+    checkOwner();
   };
   check();
-  const read = () => owner!.client.drizzle.select({
-    id: sessions.id, ...imRouteColumns(sessions),
-    workingDir: sessions.workingDir, projectDir: sessions.projectDir, status: sessions.status, source: sessions.source,
-    workspaceKind: sessions.workspaceKind, worktreePath: sessions.worktreePath, remoteHostId: sessions.remoteHostId,
-    orcaRole: sessions.orcaRole, orcaRemoteLead: sessions.orcaRemoteLead,
+  const read = () => owner.client.drizzle.select({
+    id: sessions.id, ...routeColumns,
+    workingDir: sessions.workingDir, projectDir: sessions.projectDir, status: sessions.status,
+    worktreePath: sessions.worktreePath, remoteHostId: sessions.remoteHostId,
   }).from(sessions).where(eq(sessions.id, id)).get();
-  const original = read();
+  const original = await read();
+  check();
   const root = queryRoot(id, original ?? null);
   if (!root) {
     if (live?.imProjectQuery) throw new Error('The project query binding changed');
     if (original?.worktreePath && original.workingDir === original.worktreePath
       && scratch(requestedDir) && requestedDir !== original.workingDir
-      && getManagedWorktreeBasePath(original.workingDir.replace(/\\/g, '/')) && isBoundInboxSession(original)) {
+      && isInboxImSource(original)) {
+      const base = getManagedWorktreeBasePath(original.workingDir.replaceAll('\\', '/'));
+      if (!base) return;
+      if (!original.projectDir || path.resolve(base) !== path.resolve(original.projectDir)
+        || original.status !== 'active' || original.remoteHostId || original.orcaRole || original.orcaRemoteLead
+        || !hasInboxBinding(id, original)) throw new Error('Project authorization changed');
       return original.workingDir;
     }
     return;
   }
   if (!original || (!live?.imProjectQuery && !isInboxImSource(original))) return;
-  const authorized = () => {
+  const authorized = async () => {
     check();
-    const row = read();
+    const row = await read();
+    check();
     if (!row || row.workingDir !== original.workingDir || row.remoteHostId || row.orcaRole || row.orcaRemoteLead
+      || routeKeys.some(key => row[key] !== original[key])
       || row.status !== 'active' || queryRoot(id, row) !== root || !isInboxImSource(row) || !hasInboxBinding(id, row)) {
       throw new Error('Project authorization changed');
     }
     return row;
   };
   const promote = async () => {
-    const row = authorized();
+    const row = await authorized();
+    check();
     if (!row.workingDir) throw new Error('The project query binding changed');
     const current = ports.maker.getSession(id);
     if (current && (current.workDir !== row.workingDir ||
@@ -81,25 +101,31 @@ export async function promoteProjectQuery(
     const generation = ports.pending.readGeneration(id);
     const history = await listMessagesForAgentHandoff(id, 400);
     const handoff = history.length ? buildHandoffText(history, { fromLabel: 'Cindy', toLabel: 'Cindy' }) : '';
-    authorized();
-    const worktree = ports.worktree(check);
+    await authorized();
+    const assertAuthorized = () => {
+      check();
+      if (!hasInboxBinding(id, row)) throw new Error('Project authorization changed');
+    };
+    const worktree = ports.worktree(assertAuthorized);
     const verifyRepo = async (baseRepo: string) => {
       if (!path.isAbsolute(root) || !path.isAbsolute(baseRepo) || path.resolve(baseRepo) !== path.resolve(root)
         || await realpath(root) !== path.resolve(root) || await realpath(baseRepo) !== path.resolve(root)) {
         throw new Error('The repository root does not match the authorized project');
       }
-      authorized();
+      await authorized();
     };
     const prepared = await prepareHandoffWorktree({
       ...worktree,
       createId: () => id,
       suggestName: async baseRepo => {
         await verifyRepo(baseRepo);
+        assertAuthorized();
         return worktree.suggestName(baseRepo);
       },
       createWorktree: async (req, opts) => {
         if (req.sessionId !== id) throw new Error('The project query binding changed');
         await verifyRepo(req.baseRepo);
+        assertAuthorized();
         return worktree.createWorktree(req, opts);
       },
     }, undefined, root, { signal });
@@ -111,21 +137,23 @@ export async function promoteProjectQuery(
         || path.resolve(destination) === path.resolve(root)) {
         throw new Error('Unable to isolate the project checkout');
       }
-      authorized();
-      if (ports.maker.getSession(id)) throw new Error('The project query restarted during checkout');
-      await bindHookWorktree(id, row.workingDir, root, destination, authorized);
+      const assertReady = () => {
+        assertAuthorized();
+        if (ports.maker.getSession(id)) throw new Error('The project query restarted during checkout');
+      };
+      const sameRoute = and(...routeKeys.map(key => sql`${routeColumns[key]} is ${original[key]}`));
+      await bindHookWorktree(id, row.workingDir, root, destination, assertReady, { authorize: authorized, sameRoute });
     } catch (error) {
-      const cleanupGuard = () => {
-        ports.assertCurrent?.();
-        if (owner !== getCurrentDbClientSnapshot()) throw new Error('Project account changed');
-        const current = read();
-        if (current?.worktreePath === destination || current?.workingDir === destination) {
-          throw new Error('The checkout is already in use');
-        }
+      const canRemove = async () => {
+        checkOwner();
+        const current = await read();
+        checkOwner();
+        return ![current?.worktreePath, current?.workingDir, ports.maker.getSession(id)?.workDir]
+          .some(dir => dir && path.relative(dir, destination) === '');
       };
       if (owner === getCurrentDbClientSnapshot() && prepared.sessionId === id && managed
-        && path.resolve(destination) !== path.resolve(root)) {
-        await ports.discard(destination, cleanupGuard).catch(() => undefined);
+        && path.resolve(managed) === path.resolve(root) && path.resolve(destination) !== path.resolve(root)) {
+        await ports.discard(destination, { canRemove, assertWriteAllowed: checkOwner }).catch(() => undefined);
       }
       throw error;
     }

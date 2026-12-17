@@ -4,6 +4,8 @@ import { EditorView } from '@codemirror/view';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
+import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
+import { dispatchForwardedAppShortcut } from '@/lib/desktopShortcutCommands';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { FileBrowserBody } from '../FileBrowserBody';
 import type { FileBrowserState } from '../index';
@@ -86,6 +88,41 @@ it('reopens the saved directory even when its tree was collapsed before handoff'
   await waitFor(() => expect(listDir).toHaveBeenCalledWith(expect.objectContaining({ relPath: 'docs' })));
   expect(reopened.queryByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toBeNull();
   reopened.unmount();
+});
+
+it.each([
+  { form: 'NFD', filename: '资料 (cafe\u0301).TXT', query: 'CAFÉ' },
+  { form: 'NFC', filename: '资料 (café).TXT', query: 'CAFE\u0301' },
+])('filters the current directory across Unicode forms and opens the original $form path', async ({ form, filename, query }) => {
+  const plain = '资料 (cafe).TXT';
+  const entries = [plain, filename].map(name => ({ name, relPath: name, type: 'file', size: 4, mtimeMs: 1 }));
+  const readFile = vi.fn(async () => ({
+    ok: true, data: { relPath: filename, content: 'text', size: 4, mtimeMs: 1, truncated: false },
+  }));
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir: async () => entries, readFile, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
+  const save = vi.fn();
+  let view: ReturnType<typeof mountBrowser> | undefined;
+  try {
+    view = mountBrowser(`/unicode-${form}`, { selectedFilePath: null }, save);
+    await view.findByText(filename);
+    const input = view.getByPlaceholderText(i18n.t('ccAgent.workdirBrowse.filterDirectory'));
+    fireEvent.change(input, { target: { value: 'cafe' } });
+    expect(view.queryByText(filename)).toBeNull();
+    expect(view.getByText(plain)).toBeTruthy();
+    fireEvent.change(input, { target: { value: query } });
+    expect(view.queryByText(plain)).toBeNull();
+    fireEvent.click(view.getByText(filename));
+    await waitFor(() => expect(readFile).toHaveBeenCalledWith(expect.objectContaining({ relPath: filename })));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ selectedFilePath: filename }));
+  } finally {
+    view?.unmount();
+    height.mockRestore();
+  }
 });
 
 it('restores the selected HTML view after the preview must be recreated', async () => {
@@ -361,5 +398,52 @@ it.each(['A', 'B'])('preserves the draft through a failed focus recheck and reco
   } finally {
     view.unmount();
     vi.useRealTimers();
+  }
+});
+
+it.each(['keyboard', 'forwarded'])('routes %s save to the visible file rather than a retained tab', async source => {
+  const writeFile = vi.fn().mockResolvedValue({ ok: true, size: 7, mtimeMs: 2 });
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: {
+      listDir: async () => [], startWatch: vi.fn(), stopWatch: vi.fn(), onEvent: () => () => {}, writeFile,
+      readFile: async ({ relPath }: { relPath: string }) => ({
+        ok: true, data: { relPath, content: 'A', size: 1, mtimeMs: 1, truncated: false },
+      }),
+    },
+    search: { onEvent: () => () => {} }, onSelectionContextMenuAddToChat: () => () => {},
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const tabs = (active: number, shellVisible = true) => ['first.txt', 'second.txt'].map((path, index) => (
+    <FileBrowserBody key={path} state={{ selectedFilePath: path }} active={active === index} shellVisible={shellVisible}
+      ctx={{ sessionId: 'shortcut', tabId: path, remoteHostId: null, deviceLinkDeviceId: null, workdir: '/keys-' + source,
+        patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }} />
+  ));
+  const view = render(<>{tabs(0)}</>);
+  const edit = (index: number) => {
+    const node = view.container.querySelectorAll<HTMLElement>('.cm-editor')[index];
+    const editor = EditorView.findFromDOM(node)!;
+    act(() => { editor.dispatch({ changes: { from: 1, insert: ' ' + index } }); });
+  };
+  const active = source === 'keyboard' ? 1 : 0;
+  const metaKey = getAppShortcutPlatform() === 'darwin';
+  const save = () => source === 'keyboard'
+    ? !fireEvent.keyDown(window, { key: 's', code: 'KeyS', metaKey, ctrlKey: !metaKey })
+    : dispatchForwardedAppShortcut('save-file');
+  try {
+    await act(async () => {});
+    edit(0);
+    await act(async () => { view.rerender(<>{tabs(1)}</>); });
+    edit(1);
+    await act(async () => { view.rerender(<>{tabs(active)}</>); });
+    await act(async () => { expect(save()).toBe(true); });
+    expect(writeFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      relPath: active ? 'second.txt' : 'first.txt', content: 'A ' + active,
+    }));
+    await act(async () => { view.rerender(<>{tabs(active, false)}</>); });
+    expect(save()).toBe(false);
+    expect(dispatchForwardedAppShortcut('search-in-project')).toBe(false);
+    expect(writeFile).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
   }
 });

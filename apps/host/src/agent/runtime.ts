@@ -96,7 +96,7 @@ import { createMacosHeadlessChromeShellGuardHooks } from '../../../desktop/src/m
 import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
-import { readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
+import { isCurrentCodexImport, readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
 import { buildPiRuntimeConfig, claudeUpstreamEndpoint, createAgentRuntimeConfigs } from '../../../desktop/src/main/maker-host/runtimeConfigsCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import type { HostAuxiliaryModels } from './auxiliary-models.js';
@@ -125,6 +125,7 @@ export interface HostAgentGraphOptions {
   userDataDir: string;
   providerConfig: HostProviderConfig;
   deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
+  readProviderGroupBinding?: Parameters<typeof createHostScheduleAgentStarter>[0]['readProviderGroupBinding'];
   mcpRuntime: ReturnType<typeof createHostMcpRuntime>;
   codexRuntime?: ReturnType<typeof createHostCodexRuntime> | null;
   sshCodex?: ReturnType<typeof createHostSshCodex>;
@@ -639,6 +640,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     codexAccountState: id => options.providerConfig.codexAccounts.codexAccountState(id),
   });
   const startOptions = createHostStartOptions({
+    assertWritable: options.assertWritable, profileHoldGeneration: options.profileHoldGeneration,
     modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
     ensureProviderCatalog: options.ensureProviderCatalog,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
@@ -763,6 +765,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         auth: codexAuth,
         ...options.mcpRuntime.codexDeps,
         ...codexRuntimePorts,
+        isCurrentCodexImport: input => isCurrentCodexImport(path.join(options.userDataDir, 'codex-home'), input),
+        registerCodexDescendantMcpProbe: undefined,
         createCodexAuthTokenReader: createHostCodexAuthTokenReader({
           codexAuthAdapter: codexAuth,
           readOneShotCreds: providerId => options.codexRuntime?.native.readOneShotCreds(providerId) ?? null,
@@ -950,6 +954,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     listFallbackPluginEngineSkills: undefined,
     startDeviceAgentSession: options.deviceLink && createHostScheduleAgentStarter({
       link: options.deviceLink,
+      readProviderGroupBinding: options.readProviderGroupBinding,
       rgPath: runtimeConfigs.getRipgrepBinaryPath,
       codexPath: codexBinaryPath,
       mcpProviders,

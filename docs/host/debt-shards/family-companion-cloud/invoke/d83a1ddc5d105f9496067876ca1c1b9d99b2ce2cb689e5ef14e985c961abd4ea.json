@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:companion-cloud:delete",
+  "row": "| `maker:companion-cloud:delete` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

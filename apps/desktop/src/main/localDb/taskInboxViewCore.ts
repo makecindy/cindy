@@ -1,3 +1,4 @@
+import { createSilentGroupRunLookup, scheduledPreviewRun } from './scheduledGroupPreview.js';
 import { imRouteColumns, isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import path from 'node:path';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
@@ -5,6 +6,7 @@ import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-prese
 import {
   isTeammateOwnInboxTask,
   liveTaskPriorityRank,
+  parseTurnInboxPolicy,
   taskInboxSection,
   taskSnoozeUntil,
   type TaskInboxSection,
@@ -71,6 +73,7 @@ export interface TaskInboxRow {
   projectDir: string | null;
   remoteHostId?: string | null;
   summary: string | null;
+  scheduledPreviewRun?: string | null;
   listPreview: string | null;
   pinnedAt: number | null;
   snoozedUntil: number | null;
@@ -81,6 +84,7 @@ export interface TaskInboxRow {
   inboxHandledAt: number | null;
   activeTurnStartedAt: number | null;
   lastTurnEndedAt: number | null;
+  lastTurnInboxPolicy?: string | null;
   clearedAt: number | null;
   createdAt: number;
   updatedAt?: number | null;
@@ -493,6 +497,7 @@ export async function queryVisibleTaskInboxRows(
       projectDir: sessions.projectDir,
       remoteHostId: sessions.remoteHostId,
       summary: includeContent ? sessions.summary : sql<null>`NULL`,
+      scheduledPreviewRun: includeContent ? scheduledPreviewRun(false) : sql<null>`NULL`,
       listPreview: includeContent ? sessions.listPreview : sql<null>`NULL`,
       pinnedAt: sessions.pinnedAt,
       snoozedUntil: sessions.snoozedUntil,
@@ -503,6 +508,7 @@ export async function queryVisibleTaskInboxRows(
       inboxHandledAt: sessions.inboxHandledAt,
       activeTurnStartedAt: sessions.activeTurnStartedAt,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
+      lastTurnInboxPolicy: sessions.lastTurnInboxPolicy,
       clearedAt: sessions.clearedAt,
       createdAt: sessions.createdAt,
       updatedAt: sessions.updatedAt,
@@ -596,6 +602,7 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
   const needle = input.query?.trim().toLowerCase() ?? '';
   const nowMs = (deps.now ?? Date.now)();
   const followingIds = deps.followingSessionIds;
+  const isSilentGroupRun = createSilentGroupRunLookup();
   const teammateFiltered = Boolean(input.teammateId?.trim());
   const offset = input.cursor !== undefined ? (decodeTaskInboxCursor(input.cursor) ?? 0) : 0;
 
@@ -679,6 +686,7 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
                 lastActivityAt: toIso(row.lastActivityAt),
                 inboxHandledAt: toIso(row.inboxHandledAt),
                 imInboxBound: isBoundInboxSession(row),
+                lastTurnInboxPolicy: parseTurnInboxPolicy(row.lastTurnInboxPolicy),
               },
               {
                 waiting: waiting || errored,
@@ -724,7 +732,7 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
         : (activity?.currentActionSummary ?? '').trim().slice(0, 100) || undefined;
       const preview = isShared
         ? undefined
-        : (row.summary || row.listPreview || '').trim().slice(0, 120) || undefined;
+        : (row.summary || (isSilentGroupRun(row.scheduledPreviewRun) ? '' : row.listPreview) || '').trim().slice(0, 120) || undefined;
       const inProcessedSection = section === 'archived';
       const sortAt = inProcessedSection
         ? Math.max(

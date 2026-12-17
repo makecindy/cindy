@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import * as botRuntime from '../shared/botImConnectionRuntime';
 import { createSerializedConnectionLifecycle } from '../connectionLifecycle';
+
+vi.mock('../../localDb/ipc/bots', () => ({ archiveBotChannelLanes: vi.fn() }));
+vi.mock('../../localDb/client/current', () => ({ getDbClient: vi.fn() }));
+vi.mock('../ownerScopedStorage', () => ({ ownerScopedImSecrets: {} }));
+vi.mock('../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+vi.mock('electron', () => ({ ipcMain: {}, BrowserWindow: { getAllWindows: () => [] } }));
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -198,4 +205,12 @@ describe('serialized IM connection lifecycle', () => {
 
     expect(events).toEqual(['start', 'save:begin', 'save:end', 'stop']);
   });
+});
+
+it('freezes new bot starts and rejects queued connection adds when the profile retires', async () => {
+  const queued = botRuntime.addBotImConnection({ botId: 'fixture', channel: 'telegram', token: 'fixture', ownerUserId: '1' });
+  const drain = botRuntime.beginBotImRetirement();
+  await expect(queued).rejects.toThrow('IM_RETIRED');
+  await drain;
+  await expect(botRuntime.startBotImConnections()).rejects.toThrow('IM_RETIRED');
 });

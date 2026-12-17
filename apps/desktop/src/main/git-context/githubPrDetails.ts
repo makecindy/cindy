@@ -18,7 +18,7 @@ const COMMENT = 'id databaseId body createdAt updatedAt url author { login }';
 const CHECK =
   '__typename ... on CheckRun { id databaseId name status conclusion startedAt completedAt detailsUrl checkSuite { id workflowRun { workflow { name } } } } ... on StatusContext { id context state targetUrl createdAt }';
 const PANEL_CHECK = CHECK.replace('checkSuite { id workflowRun { workflow { name } } }',
-  'checkSuite { id databaseId app { slug } workflowRun { workflow { databaseId name } } }');
+  'checkSuite { id databaseId conclusion app { slug } workflowRun { event runNumber workflow { databaseId name } } }');
 const PANEL_REVIEW = 'state submittedAt createdAt author { login }';
 const FIELDS = {
   comments: COMMENT,

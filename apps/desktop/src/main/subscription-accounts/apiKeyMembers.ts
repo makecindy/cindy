@@ -91,8 +91,14 @@ export function apiKeyPoolMembers(providerId?: string): ApiKeyPoolMember[] {
   return Object.values(read().members).filter(member => providerId === undefined || member.providerId === providerId);
 }
 
-export function apiKeySessionAccountNumber(accountId: string, routeNativeCount: number, members: readonly ApiKeyPoolMember[]): number {
-  return routeNativeCount + members.findIndex(member => member.id === accountId) + 1;
+export function poolSessionAccountNumber(
+  providerId: string,
+  accountId: string,
+  native: readonly { id: string }[],
+  apiKeys: readonly ApiKeyPoolMember[],
+): number {
+  const members = poolDispatchOrder(providerId, [...native, ...apiKeys]);
+  return members.findIndex(member => member.id === accountId) + 1;
 }
 
 export function hasApiKeyPoolWithMultipleMembers(): boolean {
@@ -124,7 +130,33 @@ export function legacyApiKeyPoolBinding(sessionId: string | undefined, source: s
     return apiKeyMemberForConnection(binding.connectionId)?.id;
 }
 
+export async function clearLegacyApiKeyPoolBinding(
+  sessionId: string,
+  assertCurrent: () => void,
+): Promise<(() => Promise<void>) | undefined> {
+  if (!Object.hasOwn(read().legacyBindings ?? {}, sessionId)) return;
+  let removed: NonNullable<MembershipFile['legacyBindings']>[string] | undefined;
+  await store.updateAtomic(({ value }) => {
+    const bindings = value.legacyBindings;
+    if (!bindings || !Object.hasOwn(bindings, sessionId)) return null;
+    removed = bindings[sessionId];
+    const legacyBindings = { ...bindings };
+    delete legacyBindings[sessionId];
+    return { legacyBindings };
+  }, { assertWritable: assertCurrent });
+  const previous = removed;
+  if (!previous) return;
+  return async () => {
+    await store.updateAtomic(({ value }) => {
+      const bindings = value.legacyBindings ?? {};
+      if (Object.hasOwn(bindings, sessionId)) return null;
+      return { legacyBindings: { ...bindings, [sessionId]: previous } };
+    }, { assertWritable: assertCurrent });
+  };
+}
+
 export function poolDispatchOrder<T extends { id: string }>(providerId: string, members: T[]): T[] {
+  if (members.length < 2) return members;
   const order = read().order[providerId];
   if (!order?.length) return members;
   const position = new Map(order.map((id, index) => [id, index]));

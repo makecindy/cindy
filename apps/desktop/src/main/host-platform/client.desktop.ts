@@ -1,8 +1,11 @@
+import { answerSetupWindow } from '../setup-migration/setupWindowCore.js';
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { createSessionPreferenceWindow } from './session-model-preference.desktop.js';
 import { checkedTransferStatus } from '../../shared/pluginTransferStatusCore.js';
 import { contributionTransferStatus } from '../plugin-contributions/host.js';
 import { readOwnedPublisherTransfer } from '../plugin-publisher/host.js';
 import { requestWindowReview, consumeWindowReview, releaseWindowReview } from '../reviewer/windowReviewStart.js';
+import { answerCindyFileWindow } from '../cindy-files/cindyFileWindowCore.js';
 import { isSshWindowConfirmation } from '@cindy/maker-shared/host-ssh-window';
 import { registeredDesktopClientId } from '../devStartupStatus.js';
 import { runSshWindowRequest } from './ssh-window.desktop.js';
@@ -11,6 +14,7 @@ import { app, webContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { COMPUTER_TOOL_NAMES } from '@cindy/mcps/computer';
+import { encodeComputerRpcError } from '../mcp-integrations/computer-contract.js';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import type { HostDelegationConfig } from '../host-delegation.js';
 import { getAuthState } from '../authManager.js';
@@ -50,11 +54,12 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
     if (closed || isAppSessionBoundaryPending() || (ownerId && (getAuthState().user?.id !== ownerId || activeOwnerScopeKey() !== ownerScope)))
       throw Error('PLATFORM_OWNER_CHANGED');
   };
-  const guarded = new Set<Electron.WebContents>();
+  const guarded = new Map<Electron.WebContents, () => void>();
   const beforeAttach = (event: Electron.Event) => { if (pause) event.preventDefault(); };
   const guard = (contents: Electron.WebContents) => {
-    guarded.add(contents); contents.on('will-attach-webview', beforeAttach);
-    contents.once('destroyed', () => guarded.delete(contents));
+    if (guarded.has(contents)) return;
+    contents.on('will-attach-webview', beforeAttach);
+    guarded.set(contents, onceWebContentsEvent(contents, 'destroyed', () => guarded.delete(contents)));
   };
   const created = (_event: Electron.Event, contents: Electron.WebContents) => guard(contents);
   app.on('web-contents-created', created);
@@ -107,6 +112,8 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
+        case 'cindy.file': return answerCindyFileWindow(op, signal);
+        case 'setup.window': return answerSetupWindow(op, signal);
         case 'preference.prepareSessionModel':
         case 'preference.applySessionModel': {
           if (!applyPreference || op.owner?.dataOwnerId !== ownerId) throw Error('PLATFORM_OWNER_CHANGED');
@@ -169,7 +176,8 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
         case 'computer.call':
           if (typeof op.name !== 'string' || !COMPUTER_TOOL_NAMES.some(name => name === op.name) || !op.args || typeof op.args !== 'object' || Array.isArray(op.args)) throw Error('PLATFORM_OPERATION_INVALID');
           if (typeof op.context?.sessionId === 'string' && op.context.sessionId.trim()) computerSessions.add(op.context.sessionId.trim());
-          return computer.callTool(op.name as Parameters<typeof computer.callTool>[0], op.args, { ...op.context, signal });
+          return computer.callTool(op.name as Parameters<typeof computer.callTool>[0], op.args, { ...op.context, signal })
+            .catch(encodeComputerRpcError);
         case 'browser.call':
           return browser.call(op.request);
         case 'browser.dispose':
@@ -209,7 +217,10 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
     computerSessions.clear();
     resume();
     app.removeListener('web-contents-created', created);
-    for (const contents of guarded) if (!contents.isDestroyed()) contents.removeListener('will-attach-webview', beforeAttach);
+    for (const [contents, dispose] of guarded) {
+      dispose();
+      if (!contents.isDestroyed()) contents.removeListener('will-attach-webview', beforeAttach);
+    }
     guarded.clear();
     const failures = cleanup.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, 'Platform client cleanup failed');

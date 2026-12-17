@@ -1,8 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { createHostService, HOST_PATHS_ALLOWED_WHILE_HELD } from './service.mjs';
 import { createHostWriteAdmission } from './agent/profile-hold.ts';
+import { configureHostOwner } from './agent/claude-auth.mjs';
+import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
+import { setBroadcastTapListener, tapWindowBroadcast } from '../../desktop/src/main/device-link/broadcast-tap.ts';
+import { createModelGroupHandlers } from '../../desktop/src/main/model-groups/handlersCore.ts';
+import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.ts';
 
 const HELD = 'HOST_PROFILE_IN_USE_BY_DESKTOP: held for this test';
 
@@ -84,6 +92,14 @@ test('while held, an install consent can be declined but not accepted; a plugin 
   const answer = (path, confirmed) => invoke(path, { requestId: 'request', confirmed }, { caller: 'device:test' });
   await assert.rejects(answer('/api/ghosts/install-consent/resolve', true), isHeldRefusal);
   assert.deepEqual(calls, [], 'the acceptance reached no handler');
+  const resolved = [];
+  const cancel = await invoke('/api/ghosts/install-consent/resolve', { requestId: 'request', cancel: true }, {
+    caller: 'native:test',
+    trustedNativeClient: true,
+    resolveDocumentConfirmation(...args) { resolved.push(args); return true; },
+  });
+  assert.deepEqual(cancel, { status: 200, body: { handled: true } });
+  assert.deepEqual(resolved, [['install', 'request', undefined, true]]);
   assert.equal((await answer('/api/ghosts/install-consent/resolve', false)).status, 200);
   assert.equal((await answer('/api/ghosts/confirm/resolve', true)).status, 200);
   assert.equal((await answer('/api/ghosts/confirm/resolve', false)).status, 200);
@@ -94,7 +110,8 @@ test('owner drain admits reads without opening desktop hold write exceptions', a
   const { reason } = createHostWriteAdmission(() => null, () => true);
   const { invoke, calls } = stubbedService(reason);
   for (const path of ['/api/ghosts/set-enabled', '/api/auth/refresh', '/api/plugin-engines/refresh',
-    '/api/notifications/clear-session-attention', '/api/input/enqueue']) {
+    '/api/notifications/clear-session-attention', '/api/notifications/mark-session-unread',
+    '/api/notifications/list-manual-unread', '/api/input/enqueue']) {
     await assert.rejects(invoke(path), { code: 'PRECONDITION_FAILED', reason: 'HOST_OWNER_WRITE_DRAINING' });
   }
   assert.deepEqual(calls, []);
@@ -138,9 +155,56 @@ test('while held, every other path is refused, typed, before its handler runs; o
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
 });
 
+test('a Host local smart routing save emits one shared-setter notification per account', async (t) => {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-model-groups-service-'));
+  const pushes = [];
+  let serviceAnnouncements = 0;
+  setBroadcastTapListener((channel, payload, ownerStamp) => {
+    pushes.push({ channel, payload, ownerStamp });
+    return true;
+  });
+  t.after(() => {
+    setBroadcastTapListener(null);
+    configureHostOwner({ userDataDir, ownerId: null });
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  });
+
+  const modelGroups = createModelGroupHandlers({
+    runtime: () => ({}),
+    isDeviceLink: () => false,
+    deviceLinkOrigin: () => undefined,
+    readSessionTarget: async () => null,
+    readTaskAccount: () => undefined,
+    routeNotePorts: {},
+  });
+  const invoke = createHostService({
+    readOwnerStamp: () => getActiveDataOwnerPushStamp(),
+    modelGroups,
+    modelGroupsChanged: (ownerStamp) => {
+      serviceAnnouncements += 1;
+      tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, ownerStamp);
+    },
+  });
+  const expected = [];
+  for (const ownerId of ['owner-a', 'owner-b']) {
+    configureHostOwner({ userDataDir, ownerId });
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    expected.push({ channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {}, ownerStamp });
+    const saved = await invoke('/api/model-groups/set', { config: { routes: [] } });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.body.routes, []);
+  }
+
+  assert.deepEqual(pushes, expected);
+  assert.equal(serviceAnnouncements, 0);
+});
+
 test('a remote smart routing save without the revision it was read at is refused before it writes', async () => {
   const calls = [];
+  const owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
   const invoke = createHostService({
+    readOwnerStamp: () => owner,
+    modelGroupsChanged: () => { assert.fail('remote saves notify in DeviceLink'); },
     modelGroups: { saveForSettings: async (...args) => { calls.push(args); return { revision: 'r2', config: { routes: [] } }; } },
   });
   for (const revision of [undefined, '', 7]) {
@@ -152,6 +216,64 @@ test('a remote smart routing save without the revision it was read at is refused
   assert.equal(saved.status, 200);
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1].expectedRevision, 'r1');
+});
+
+test('remote smart routing save rechecks profile hold, hold generation, owner stamp, and caller guard before commit', async () => {
+  let held = null;
+  let holdGeneration = 1;
+  let ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  let ownerReady = true;
+  let callerAllowed = true;
+  let commitAction = null;
+
+  const invoke = createHostService({
+    profileHold: () => held,
+    profileHoldGeneration: () => holdGeneration,
+    readOwnerStamp: () => ownerStamp,
+    isOwnerReady: () => ownerReady,
+    modelGroups: {
+      saveForSettings: async (_update, options) => {
+        commitAction?.();
+        options.assertCurrent();
+        return { revision: 'r2', config: { routes: [] } };
+      },
+    },
+  });
+
+  const runSave = () => invoke(
+    '/api/model-groups/settings-save',
+    { update: { routes: [] }, revision: 'r1' },
+    {
+      assertCurrent: () => {
+        if (!callerAllowed) throw new Error('[OWNER_CHANGED] caller lost ownership');
+      },
+    },
+  );
+
+  commitAction = () => { held = HELD; };
+  await assert.rejects(runSave(), isHeldRefusal);
+
+  held = null;
+  commitAction = () => { holdGeneration += 1; };
+  await assert.rejects(runSave(), /\[PRECONDITION_FAILED\]/);
+
+  commitAction = () => { ownerStamp = { dataOwnerId: 'owner-b', ownerGeneration: 1 }; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  commitAction = () => { ownerStamp = { dataOwnerId: ownerStamp.dataOwnerId, ownerGeneration: ownerStamp.ownerGeneration + 1 }; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  commitAction = () => { ownerReady = false; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  ownerReady = true;
+  commitAction = () => { callerAllowed = false; };
+  await assert.rejects(runSave(), /\[OWNER_CHANGED\]/);
+
+  callerAllowed = true;
+  commitAction = null;
+  const ok = await runSave();
+  assert.equal(ok.status, 200);
 });
 
 test('/api/input/move forwards the move options so the queue can resolve a neighbour anchor', async () => {

@@ -270,7 +270,7 @@ it('shows a plugin-only BYOK model’s own directory rates without an engine quo
   const pluginOnlyModel = {
     ...chatModel, id: 'byok-a/plugin-only', agents: [], perAgent: {},
     pluginEngine: { wireProtocol: 'anthropic-messages' as const },
-    inputCostPerToken: 0.000001, outputCostPerToken: 0.000002,
+    inputCostPerToken: 0.000002, outputCostPerToken: 0.000004, costDiscount: 0.5,
   };
   const free = { ...pluginOnlyModel, id: 'byok-a/free', inputCostPerToken: 0, outputCostPerToken: 0 };
   const unknown = { ...pluginOnlyModel, id: 'byok-a/unknown', outputCostPerToken: undefined };
@@ -280,6 +280,7 @@ it('shows a plugin-only BYOK model’s own directory rates without an engine quo
     models: [chatModel, pluginOnlyModel, free, unknown],
   };
   const projected = buildByokProvider({ provider: directory, credential });
+  expect(projected.byokPluginModels?.find(model => model.id === pluginOnlyModel.id)?.costDiscount).toBe(0.5);
   const referencePricing = buildByokPricing([directory]);
   const priceOf = (modelId: string) => resolveModelPricePresentation({
     providerId: directory.id, modelId, agent: null, providers: [{ ...projected, connected: true }],

@@ -1858,7 +1858,9 @@ function handleMcpToolCall(
   ctx.rt.emittedToolUse.delete(item.id);
   const isError = item.status === 'failed' || !!item.error;
   let fullText = '';
-  if (item.error?.message) {
+  if (isError && ctx.approvalDenialReason) {
+    fullText = ctx.approvalDenialReason;
+  } else if (item.error?.message) {
     fullText = item.error.message;
   } else if (item.result) {
     fullText = mcpToolCallResultToFullText(item.result);

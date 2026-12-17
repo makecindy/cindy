@@ -106,6 +106,9 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
       const hasEpochApi = typeof remoteSessionStore.getSessionActivityIncomingEpoch === 'function';
       const incomingEpoch = optimistic?.incomingEpoch;
       const receiptVersion = optimistic?.receiptVersion;
+      const activityForToken = optimistic?.previous ?? attention;
+      const expectedCompletionToken =
+        activityForToken?.phase === 'completed' ? activityForToken.completionToken : undefined;
       const isCurrent = () => {
         const activityUnchanged = hasEpochApi && incomingEpoch !== undefined
           ? isMobileRemoteAttentionReceiptCurrent(targetSessionId, incomingEpoch, receiptVersion)
@@ -114,7 +117,9 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
       };
       void withTransientRemoteRetry(() => {
         if (!isCurrent()) throw new Error('RECEIPT_SUPERSEDED');
-        return maker.clearSessionAttention(targetSessionId, 'passive');
+        return expectedCompletionToken
+          ? maker.clearSessionAttention(targetSessionId, 'passive', expectedCompletionToken)
+          : maker.clearSessionAttention(targetSessionId, 'passive');
       })
         .then(() => {
           if (!isCurrent()) return;
@@ -124,7 +129,14 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
         .catch((err) => {
           if (!isCurrent()) return;
           if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
-            enqueueMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch, receiptVersion);
+            enqueueMobileRemoteAttentionReplay(
+              targetDeviceId,
+              targetSessionId,
+              'passive',
+              incomingEpoch,
+              receiptVersion,
+              expectedCompletionToken,
+            );
             return;
           }
           rejectedReceipt.current = { owner, key: receiptKey, epoch: incomingEpoch ?? 0 };

@@ -776,6 +776,45 @@ describe('message render shared model', () => {
     expect(summary.children.filter((child) => child.type === 'work_group')).toHaveLength(3);
   });
 
+  it('flags hasRunningTools on an active-turn collapsed work group only while a tool has toolSettled=false', () => {
+    const at = (seconds: number) => new Date(Date.UTC(2026, 5, 24, 0, 0, seconds)).toISOString();
+    const mkToolMsg = (id: string, toolSettled: boolean, sec: number) => message({
+      kind: 'tool',
+      toolSettled,
+      ...(toolSettled ? { secondaryBody: 'ok' } : {}),
+      source: {
+        id,
+        clientId: id,
+        role: 'tool_use',
+        toolUseId: `tu-${id}`,
+        content: { toolName: 'Bash', input: { command: id } },
+        createdAt: at(sec),
+      },
+      body: `Bash(${id})`,
+      label: 'Bash',
+    });
+    const rows = [
+      message({ kind: 'user', source: { id: 'u1', clientId: 'u1', role: 'user', content: 'check', createdAt: at(0) }, body: 'check', label: 'user' }),
+      mkToolMsg('done-1', true, 1),
+      mkToolMsg('bg-1', false, 2),
+      message({ kind: 'assistant', source: { id: 'a1', clientId: 'a1', role: 'assistant', content: 'Answer.', createdAt: at(5) }, body: 'Answer.', label: 'assistant', isStreaming: true }),
+    ];
+
+    const streaming = buildMessageRenderItems(rows, { isSessionStreaming: true });
+    const group = expectType(streaming[1], 'work_group');
+    expect(group.isStreaming).toBe(false);
+    expect(group.hasRunningTools).toBe(true);
+
+    const idle = buildMessageRenderItems(rows, { isSessionStreaming: false });
+    expect(expectType(idle[1], 'work_group').hasRunningTools).toBeUndefined();
+
+    const settled = buildMessageRenderItems(
+      [rows[0], rows[1], mkToolMsg('bg-1', true, 2), rows[3]],
+      { isSessionStreaming: true },
+    );
+    expect(expectType(settled[1], 'work_group').hasRunningTools).toBeUndefined();
+  });
+
   it.each([
     {
       name: 'a single phase keeps its own group',

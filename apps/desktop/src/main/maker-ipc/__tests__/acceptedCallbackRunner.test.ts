@@ -83,6 +83,28 @@ describe('queued acceptance settlement', () => {
     expect(rollback).not.toHaveBeenCalled();
     expect(commit).not.toHaveBeenCalled();
   });
+
+  it('passes recovery context and refreshed createOpts permissions when rebinding a recovery item', async () => {
+    const callbacks = createQueuedAcceptedCallbacks();
+    const accepted = vi.fn();
+    callbacks.register(item.clientId, accepted);
+    const recoveryItem: AgentInputQueuedMessage = {
+      ...item,
+      clientId: 'recovered-1',
+      autoResume: true,
+      createOpts: {
+        ...item.createOpts,
+        permissionMode: 'bypassPermissions',
+        planMode: false,
+      },
+    };
+    await callbacks.run('s', recoveryItem, item.clientId);
+    expect(accepted).toHaveBeenCalledExactlyOnceWith({
+      recovered: true,
+      permissionMode: 'bypassPermissions',
+      planMode: false,
+    });
+  });
 });
 
 describe('runAcceptedCallback', () => {

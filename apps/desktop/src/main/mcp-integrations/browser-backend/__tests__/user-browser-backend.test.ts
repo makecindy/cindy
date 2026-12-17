@@ -1596,6 +1596,86 @@ describe('automatic browser startup', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('wakes a macOS browser with only offscreen or minimized windows after reconnect grace', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients, version: '0.4.77' });
+      fake.responses.set('open', (payload) => ({ ok: true, tabId: 12, url: payload.url }));
+      const startBrowser = vi.fn(async () => {
+        setTimeout(() => clients.push('client-aaaaaaaa'), 200);
+      });
+      const inspectBrowserState = vi.fn(async () => ({
+        running: true,
+        hasWindow: true,
+        hasVisibleWindow: false,
+      }));
+      const logger = { info: vi.fn(), warn: vi.fn() };
+      const b = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        startBrowser,
+        inspectBrowserState,
+        reconnectWaitMs: 1_000,
+        startupWaitMs: 2_000,
+        logger,
+      });
+
+      const pending = b.call({ action: 'open', url: 'https://example.test/' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(startBrowser).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect((await pending).ok).toBe(true);
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+      expect(logger.info).toHaveBeenCalledWith(
+        'user-browser running with no visible windows; waking browser in background',
+      );
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reports the host device name and window probe details when skipping launch on a visible browser', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeControl({ clients: [] });
+      const startBrowser = vi.fn(async () => {});
+      const logger = { info: vi.fn(), warn: vi.fn() };
+      const b = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        getDeviceName: () => 'Dash的Mac Studio',
+        startBrowser,
+        inspectBrowserState: async () => ({
+          running: true,
+          hasWindow: true,
+          hasVisibleWindow: true,
+        }),
+        reconnectWaitMs: 500,
+        logger,
+      });
+
+      expect(await b.call({ action: 'status' })).toMatchObject({
+        ok: true,
+        data: {
+          connected: false,
+          deviceName: 'Dash的Mac Studio',
+          message: expect.stringContaining('当前任务电脑（Dash的Mac Studio）'),
+        },
+      });
+
+      const pending = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const result = await pending;
+      expect(result).toMatchObject({
+        ok: false,
+        errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+        message: expect.stringContaining('当前任务电脑（Dash的Mac Studio）：检测到用户浏览器已在运行'),
+      });
+      expect(startBrowser).not.toHaveBeenCalled();
+      expect(logger.info).toHaveBeenCalledWith(
+        'user-browser already running while extension disconnected; skipping launch',
+        { hasWindow: true, hasVisibleWindow: true, hadConnected: false },
+      );
+    } finally { vi.useRealTimers(); }
+  });
+
   it('enforces a cooldown after a timed-out launch and resets once an extension connects', async () => {
     vi.useFakeTimers();
     try {
@@ -1738,6 +1818,135 @@ describe('automatic browser startup', () => {
       const match = calls.find(([kind]) => kind === action);
       expect(match?.[2]).toEqual({ taskId: 'task-1' });
       expect('taskId' in (match?.[1] ?? {})).toBe(false);
+    }
+  });
+
+  it('reclaims active recipe sessions when a tab is closed or the browser boot changes', async () => {
+    const fake = fakeControl({
+      version: '0.4.68',
+      tabs: {
+        'client-aaaaaaaa': [
+          { id: 7, url: 'https://example.test/a', title: 'A', active: true },
+          { id: 8, url: 'https://example.test/b', title: 'B', active: false },
+        ],
+      },
+    });
+    let currentBoot = 'boot-1';
+    const origConnected = fake.control.bridge.connectedClients.bind(fake.control.bridge);
+    fake.control.bridge.connectedClients = () =>
+      origConnected().map((c) => ({ ...c, boot: currentBoot }));
+    fake.responses.set('cdp', () => ({ ok: true }));
+    fake.responses.set('close', () => ({ ok: true }));
+
+    const b = backend(fake.control);
+    const internals = b as unknown as {
+      recipePumps: Map<string, unknown>;
+    };
+    try {
+      await call(b, { action: 'tabs' });
+      const b1 = await call(b, {
+        action: 'recipeCommand',
+        targetId: 't1',
+        recipeCommand: { method: 'Cindy.begin' },
+      });
+      const b2 = await call(b, {
+        action: 'recipeCommand',
+        targetId: 't2',
+        recipeCommand: { method: 'Cindy.begin' },
+      });
+      expect(b1.ok && b2.ok).toBe(true);
+      expect(internals.recipePumps.size).toBe(2);
+
+      expect((await call(b, { action: 'close', targetId: 't1' })).ok).toBe(true);
+      expect(internals.recipePumps.size).toBe(1);
+      expect(fake.jobs.some(([action, payload]) => action === 'cdp' && payload.op === 'end')).toBe(true);
+
+      currentBoot = 'boot-2';
+      expect((await call(b, { action: 'tabs' })).ok).toBe(true);
+      expect(internals.recipePumps.size).toBe(0);
+    } finally {
+      await b.dispose();
+    }
+  });
+
+  it('reclaims active recipe sessions on act:close, TAB_CLOSED error, tabs reconciliation, and non-parity missing tab', async () => {
+    const tabList: Tab[] = [
+      { id: 7, url: 'https://example.test/a', title: 'A', active: true },
+      { id: 8, url: 'https://example.test/b', title: 'B', active: false },
+      { id: 9, url: 'https://example.test/c', title: 'C', active: false },
+    ];
+    const fake = fakeControl({
+      version: '0.4.68',
+      tabs: { 'client-aaaaaaaa': tabList },
+    });
+    fake.responses.set('cdp', () => ({ ok: true }));
+    fake.responses.set('close', () => ({ ok: true }));
+    fake.responses.set('snapshot', () => ({ ok: false, error: 'TAB_CLOSED', message: 'tab closed' }));
+
+    const b = backend(fake.control);
+    const internals = b as unknown as {
+      recipePumps: Map<string, unknown>;
+      recipeSessions: { size: number };
+    };
+    try {
+      await call(b, { action: 'tabs' });
+      for (const targetId of ['t1', 't2', 't3']) {
+        expect((await call(b, {
+          action: 'recipeCommand',
+          targetId,
+          recipeCommand: { method: 'Cindy.begin' },
+        })).ok).toBe(true);
+      }
+      expect(internals.recipePumps.size).toBe(3);
+      expect(internals.recipeSessions.size).toBe(3);
+
+      expect((await call(b, { action: 'act', targetId: 't1', request: { kind: 'close' } })).ok).toBe(true);
+      expect(internals.recipePumps.size).toBe(2);
+      expect(internals.recipeSessions.size).toBe(2);
+
+      expect((await call(b, { action: 'snapshot', targetId: 't2' })).ok).toBe(false);
+      expect(internals.recipePumps.size).toBe(1);
+      expect(internals.recipeSessions.size).toBe(1);
+
+      tabList.splice(0, tabList.length);
+      expect((await call(b, { action: 'tabs' })).ok).toBe(true);
+      expect(internals.recipePumps.size).toBe(0);
+      expect(internals.recipeSessions.size).toBe(0);
+    } finally {
+      await b.dispose();
+    }
+
+    const legacyTabs: Tab[] = [
+      { id: 11, url: 'https://example.test/legacy', title: 'Legacy', active: true },
+    ];
+    const legacyFake = fakeControl({
+      version: '0.4.23',
+      tabs: { 'client-aaaaaaaa': legacyTabs },
+    });
+    const legacyBackend = backend(legacyFake.control);
+    const legacyInternals = legacyBackend as unknown as {
+      recipeSessions: {
+        begin(scope: string, transport: { send: () => Promise<unknown>; subscribe: () => () => void; dispose: () => void }): string;
+        size: number;
+      };
+    };
+    const legacyDispose = vi.fn();
+    try {
+      const legacyListed = await call(legacyBackend, { action: 'tabs' });
+      const canonicalTargetId = (legacyListed.data as { tabs: Array<{ targetId: string }> }).tabs[0].targetId;
+      legacyInternals.recipeSessions.begin(JSON.stringify(['', '', canonicalTargetId]), {
+        send: async () => ({}),
+        subscribe: () => () => {},
+        dispose: legacyDispose,
+      });
+      expect(legacyInternals.recipeSessions.size).toBe(1);
+
+      legacyTabs.splice(0, legacyTabs.length);
+      expect((await call(legacyBackend, { action: 'snapshot', targetId: canonicalTargetId })).ok).toBe(false);
+      expect(legacyInternals.recipeSessions.size).toBe(0);
+      expect(legacyDispose).toHaveBeenCalledOnce();
+    } finally {
+      await legacyBackend.dispose();
     }
   });
 });

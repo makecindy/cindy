@@ -56,3 +56,24 @@
   overflow-wrap: normal;
   word-break: normal;
 }
+
+@keyframes thread-replies-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.thread-panel [data-replies-revealing='true'] [data-thread-window-row]:not([data-thread-window-row='root']),
+.thread-panel [data-thread-follow-floating] {
+  animation: thread-replies-reveal 140ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-panel [data-replies-revealing='true'] [data-thread-window-row]:not([data-thread-window-row='root']),
+  .thread-panel [data-thread-follow-floating] {
+    animation: none;
+  }
+}

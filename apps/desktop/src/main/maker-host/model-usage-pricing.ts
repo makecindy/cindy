@@ -58,29 +58,36 @@ export function clearUsagePricing(sessionId: string): void {
   sessions.delete(sessionId);
 }
 
+export function readResponseUsage(value: unknown) {
+  const body = recordOf(value);
+  if (!body) return;
+  if (typeof body.type === 'string' && body.type.startsWith('response.')
+    && body.type !== 'response.completed' && body.type !== 'response.incomplete') return;
+  const response = recordOf(body.response) ?? body;
+  const usage = recordOf(response.usage);
+  if (!usage) return;
+  const inputTokens = usage.input_tokens ?? usage.prompt_tokens;
+  const outputTokens = usage.output_tokens ?? usage.completion_tokens;
+  const cacheReadTokens =
+    recordOf(usage.input_tokens_details)?.cached_tokens ??
+    recordOf(usage.prompt_tokens_details)?.cached_tokens ??
+    usage.cache_read_input_tokens ??
+    usage.prompt_cache_hit_tokens ??
+    0;
+  const validCount = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  if (!validCount(inputTokens) || !validCount(outputTokens) || !validCount(cacheReadTokens)) return;
+  return { responseId: response.id, inputTokens, outputTokens, cacheReadTokens, model: response.model };
+}
+
 export function captureUsagePricing(sessionId: string, priceVariant?: PriceVariant, threadId?: string) {
   const receipts = sessions.get(sessionId);
   return (value: unknown): void => {
-    if (!receipts || !value || typeof value !== 'object') return;
-    const body = recordOf(value);
-    if (!body) return;
-    if (typeof body.type === 'string' && body.type.startsWith('response.')
-      && body.type !== 'response.completed' && body.type !== 'response.incomplete') return;
-    const response = recordOf(body.response) ?? body;
-    const usage = recordOf(response.usage);
+    if (!receipts) return;
+    const usage = readResponseUsage(value);
     if (!usage) return;
-    const inputTokens = usage.input_tokens ?? usage.prompt_tokens;
-    const outputTokens = usage.output_tokens ?? usage.completion_tokens;
-    const cacheReadTokens =
-      recordOf(usage.input_tokens_details)?.cached_tokens ??
-      recordOf(usage.prompt_tokens_details)?.cached_tokens ??
-      usage.cache_read_input_tokens ??
-      usage.prompt_cache_hit_tokens ??
-      0;
-    const validCount = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
-    if (!validCount(inputTokens) || !validCount(outputTokens) || !validCount(cacheReadTokens)) return;
+    const { inputTokens, outputTokens, cacheReadTokens } = usage;
     if (receipts.length >= 64) receipts.shift();
-    const model = typeof response.model === 'string' && response.model.length <= 256 ? response.model.trim() || undefined : undefined;
+    const model = typeof usage.model === 'string' && usage.model.length <= 256 ? usage.model.trim() || undefined : undefined;
     receipts.push({ threadId, inputTokens, outputTokens, cacheReadTokens, priceVariant, model });
   };
 }
@@ -125,6 +132,7 @@ export function createUsagePricingObserver(
   contentType: string,
   record: (value: unknown) => void,
   contentEncoding = '',
+  field: 'usage' | 'id' = 'usage',
 ): ResponseObserverSink {
   const encoding = parseContentEncoding(contentEncoding);
   if (encoding === 'unsupported') return { onData: () => {}, onEnd: () => {} };
@@ -134,7 +142,7 @@ export function createUsagePricingObserver(
   let pending = '';
   let overflow = false;
   const parse = (value: string): void => {
-    if (!value.includes('"usage"')) return;
+    if (!value.includes(`"${field}"`)) return;
     try { record(JSON.parse(value)); } catch { }
   };
   const ingest = (text: string): void => {

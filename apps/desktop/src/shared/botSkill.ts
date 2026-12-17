@@ -6,6 +6,10 @@ export interface BotSkillSummary {
   enabled?: boolean;
 }
 
+export interface BotSkillListItem extends BotSkillSummary {
+  unreadable?: true;
+}
+
 export interface BotSkillDetail extends BotSkillSummary {
   body: string;
 }

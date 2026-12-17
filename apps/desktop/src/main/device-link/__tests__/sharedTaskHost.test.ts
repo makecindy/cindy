@@ -1128,4 +1128,118 @@ describe('task host sharedTask lifecycle', () => {
     await expect(host.refresh('sharedTask')).rejects.toThrow('offline');
     expect(canRead()).toBe(true);
   });
+  it('closes an unaccepted local share using journal identity even when restore never admitted it', async () => {
+    await options.journal.recordAuthority(detail(3));
+    api.get.mockRejectedValue(new Error('Conflicting sharedTask revision'));
+    await expect(host.restore()).rejects.toThrow('Conflicting sharedTask revision');
+    expect(host.activeSharedTaskIds()).toEqual([]);
+    await host.close('sharedTask');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(options.revoke).toHaveBeenCalledWith('sharedTask');
+    expect(options.changed).toHaveBeenCalledWith('sharedTask');
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
+  it('closes an unaccepted local share resolved from server list even without a prior journal entry', async () => {
+    await host.close('sharedTask');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(options.revoke).toHaveBeenCalledWith('sharedTask');
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
+  it('still refuses to close a share hosted on another device', async () => {
+    api.list.mockResolvedValue([{ ...detail(1), hostDeviceId: 'other-desktop' }]);
+    await expect(host.close('sharedTask')).rejects.toThrow('SharedTask is not hosted here');
+    expect(api.close).not.toHaveBeenCalled();
+  });
+  it('revokes captured guest access when refresh accepts the share while unaccepted close is resolving identity', async () => {
+    let resolveList!: (items: SharedTaskDetail[]) => void;
+    api.list.mockImplementationOnce(() => new Promise<SharedTaskDetail[]>((resolve) => { resolveList = resolve; }));
+    const closing = host.close('sharedTask');
+    await vi.waitFor(() => expect(resolveList).toBeDefined());
+    await host.refresh('sharedTask');
+    const captured = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'));
+    expect(captured?.isCurrent()).toBe(true);
+    expect(captured?.authorize('input.send')).toBe(true);
+    resolveList([detail(1)]);
+    await closing;
+    expect(captured?.isCurrent()).toBe(false);
+    expect(captured?.authorize('input.send')).toBe(false);
+    expect(host.detail('sharedTask')?.status).toBe('closed');
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('sharedTask');
+  });
+  it('accepts same-version additive guest devices without revoking existing captures and revokes on version-bumped removal', async () => {
+    await host.open('session');
+    const a = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))!;
+    const b = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-b', 'phone-b'))!;
+    serverDetail = {
+      ...detail(2),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, deviceIds: [...member.deviceIds, 'second-phone'] } : member),
+    };
+    await host.refresh('sharedTask');
+    expect(a.isCurrent()).toBe(true);
+    expect(b.isCurrent()).toBe(true);
+    expect(options.revoke).not.toHaveBeenCalled();
+    expect(records.get('sharedTask')?.snapshot?.revision).toBe(2);
+    const second = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))!;
+    expect(second.isCurrent()).toBe(true);
+    expect(host.peerStatus(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))).toBe('available');
+    expect(host.peerStatus(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))).toBe('available');
+
+    serverDetail = {
+      ...detail(3),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, version: 2, deviceIds: ['second-phone'] } : member),
+    };
+    await host.refresh('sharedTask');
+    expect(options.revoke).toHaveBeenCalledWith('sharedTask', 'member-a');
+    expect(a.isCurrent()).toBe(false);
+    expect(second.isCurrent()).toBe(false);
+    expect(b.isCurrent()).toBe(true);
+    expect(host.peerStatus(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))).toBe('revoked');
+    expect(host.peerStatus(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))).toBe('available');
+    expect(host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))?.isCurrent()).toBe(true);
+  });
+  it('rejects same-version guest device removal or replacement without mutating persisted authority', async () => {
+    await host.open('session');
+    serverDetail = {
+      ...detail(2),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, deviceIds: ['phone-a', 'second-phone'] } : member),
+    };
+    await host.refresh('sharedTask');
+    serverDetail = {
+      ...detail(3),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, deviceIds: ['phone-a'] } : member),
+    };
+    await expect(host.refresh('sharedTask')).rejects.toThrow('Invalid sharedTask member revision');
+    serverDetail = {
+      ...detail(3),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, deviceIds: ['phone-a', 'third-phone'] } : member),
+    };
+    await expect(host.refresh('sharedTask')).rejects.toThrow('Invalid sharedTask member revision');
+    expect(records.get('sharedTask')?.snapshot?.revision).toBe(2);
+    expect(host.detail('sharedTask')?.revision).toBe(2);
+    expect(host.peerStatus(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))).toBe('available');
+  });
+  it('heals a persisted single-device snapshot when restoring a same-version multi-device task after restart', async () => {
+    await options.journal.recordAuthority(detail(1));
+    serverDetail = {
+      ...detail(2),
+      guests: detail().guests.map((member) => member.memberId === 'member-a'
+        ? { ...member, deviceIds: ['phone-a', 'second-phone'] } : member),
+    };
+    host = new SharedTaskHost(options);
+    await host.restore();
+    expect(records.get('sharedTask')?.snapshot?.revision).toBe(2);
+    expect(host.detail('sharedTask')?.revision).toBe(2);
+    expect(host.activeSharedTaskIds()).toEqual(['sharedTask']);
+    expect(options.revoke).not.toHaveBeenCalled();
+    expect(host.authorize('sharedTask', { accountId: 'guest-a', deviceId: 'phone-a' }, 'session', 'history.read').allowed).toBe(true);
+    expect(host.authorize('sharedTask', { accountId: 'guest-a', deviceId: 'second-phone' }, 'session', 'history.read').allowed).toBe(true);
+    expect(host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))?.isCurrent()).toBe(true);
+    expect(host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))?.isCurrent()).toBe(true);
+  });
 });

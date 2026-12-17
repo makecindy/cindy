@@ -256,10 +256,18 @@ function codexAccountState(providerId: string): AuthState {
   }
 }
 
-async function prepareCodexAccountHome(providerId: string, managedRoots: readonly string[], managedSkills: Awaited<ReturnType<NonNullable<AgentDeps['getManagedSkills']>>>): Promise<string> {
+async function prepareCodexAccountHome(
+  providerId: string,
+  managedRoots: readonly string[],
+  managedSkills: Awaited<ReturnType<NonNullable<AgentDeps['getManagedSkills']>>>,
+  appDataDir?: string,
+): Promise<string> {
   if (!codexAccountState(providerId).authenticated) throw new Error('Codex account requires login');
   const home = codexAccountHome(providerId);
-  await Promise.all([prepareCodexGlobalSkillsLinks(home, { managedRoots, managedSkills }), prepareCodexGlobalRulesCopy(home)]);
+  await Promise.all([
+    prepareCodexGlobalSkillsLinks(home, { managedRoots, appDataDir, managedSkills }),
+    prepareCodexGlobalRulesCopy(home),
+  ]);
   const plugins = await prepareCodexGlobalPluginsBridge(home, {
     capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
   });
@@ -285,7 +293,7 @@ async function loginCodexAccount(
   providerId: string,
   isCurrent: () => boolean,
   onBrowserUrl?: (url: string | null) => void,
-  options?: { mode?: CodexLoginMode; onProgress?(text: string): void },
+  options?: { mode?: CodexLoginMode; onProgress?(text: string): void; beforeCommit?(): Promise<void> },
 ): Promise<{
   ok: boolean;
   reason?: string;
@@ -391,6 +399,8 @@ async function loginCodexAccount(
     const raw = await fsp.readFile(path.join(staging, 'auth.json'), 'utf8');
     const identity = parseCodexAccountIdentity(raw);
     if (!identity) return { ok: false, reason: 'invalid_account' };
+    if (options?.beforeCommit) await options.beforeCommit();
+    if (!current()) return { ok: false, reason: 'login_cancelled' };
     broadcastCodexAccountAuthStarted(providerId);
     accountAuthTransitionStarted = true;
     await retireAccount(providerId);
@@ -512,7 +522,8 @@ async function loginCodexAccount(
   }
 }
 
-async function logoutCodexAccount(providerId: string): Promise<void> {
+async function logoutCodexAccount(providerId: string, guard?: () => void): Promise<void> {
+  guard?.();
   const owner = getActiveAppSession();
   const home = codexAccountHome(providerId);
   if (disconnecting.has(home)) throw new Error('Codex account disconnect is already in progress');
@@ -521,9 +532,17 @@ async function logoutCodexAccount(providerId: string): Promise<void> {
     const login = logins.get(home);
     login?.cancel();
     await login?.done;
-    await fsp.mkdir(home, { recursive: true, mode: 0o700 });
-    await fsp.writeFile(path.join(home, 'disconnected'), '', { mode: 0o600 });
-    await fsp.rm(path.join(home, 'auth.json'), { force: true });
+    if (guard) {
+      guard();
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+      guard();
+      fs.writeFileSync(path.join(home, 'disconnected'), '', { mode: 0o600 });
+      fs.rmSync(path.join(home, 'auth.json'), { force: true });
+    } else {
+      await fsp.mkdir(home, { recursive: true, mode: 0o700 });
+      await fsp.writeFile(path.join(home, 'disconnected'), '', { mode: 0o600 });
+      await fsp.rm(path.join(home, 'auth.json'), { force: true });
+    }
     if (getActiveAppSession().generation === owner.generation) await retireAccount(providerId);
   } finally {
     disconnecting.delete(home);

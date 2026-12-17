@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import Database from 'better-sqlite3';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { parseToolResultCompactionMarker } from '@cindy/maker-shared/tool-result-compaction';
 
 import { SESSION_SOURCES } from '../../../../shared/sessionSource.js';
@@ -17,6 +17,9 @@ import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../f
 import type { DbClient } from '../DbClient.js';
 import { createDbClient } from '../DbClient.js';
 import type { SkillUsageApplyMutationArgs } from '../tx/types.js';
+import * as currentDb from '../current.js';
+import { readAgentHandoffHistoryPage } from '../../agentHandoffHistory.js';
+import { buildHandoffText } from '../../../maker-ipc/agentHandoff.js';
 
 const INIT_SQL = `
 CREATE TABLE mcp_app_view_states (
@@ -105,6 +108,7 @@ CREATE TABLE sessions (
   user_send_at INTEGER,
   agent_kind TEXT NOT NULL DEFAULT 'cc',
   orca_role TEXT,
+  orca_remote_lead TEXT,
   source TEXT NOT NULL DEFAULT 'desktop',
   im_channel TEXT,
   side_chat_promoted INTEGER NOT NULL DEFAULT 0,
@@ -119,6 +123,7 @@ CREATE TABLE sessions (
   remote_host_id TEXT,
   active_turn_started_at INTEGER,
   last_turn_ended_at INTEGER,
+  last_turn_inbox_policy TEXT,
   workspace_kind TEXT NOT NULL DEFAULT 'project',
   codex_history_has_product_prompt INTEGER,
   codex_plan_json TEXT,
@@ -474,7 +479,6 @@ describe('db worker tx handlers', () => {
       await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
       await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
       await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
-      await client.exec('ALTER TABLE sessions ADD COLUMN orca_remote_lead TEXT');
       await client.exec('ALTER TABLE sessions ADD COLUMN created_by_session TEXT');
       await client.exec('CREATE TABLE schedules (target_session_id TEXT, status TEXT)');
       await client.exec('CREATE TABLE session_goals (session_id TEXT, status TEXT)');
@@ -1917,6 +1921,30 @@ describe('db worker tx handlers', () => {
   );
 
   it.each([false, true])(
+    'sessions.setStatus clears the persisted silent turn policy only when restoring (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(
+        async (client) => {
+          await seedSession(client, 'restored');
+          await seedSession(client, 'archived');
+          await client.exec("UPDATE sessions SET last_turn_inbox_policy = 'silent'");
+          await client.tx('sessions.setStatus', { sessionIds: ['restored', 'archived'], status: 'archived' });
+          await expect(client.query('SELECT id, last_turn_inbox_policy AS policy FROM sessions ORDER BY id')).resolves.toEqual([
+            { id: 'archived', policy: 'silent' },
+            { id: 'restored', policy: 'silent' },
+          ]);
+          await client.tx('sessions.setStatus', { sessionIds: ['restored'], status: 'active' });
+          await expect(client.query('SELECT id, last_turn_inbox_policy AS policy FROM sessions ORDER BY id')).resolves.toEqual([
+            { id: 'archived', policy: 'silent' },
+            { id: 'restored', policy: null },
+          ]);
+        },
+        { useInlineWorker },
+      );
+    },
+  );
+
+  it.each([false, true])(
     'sessions.setStatus rejects Bot tasks atomically (inline=%s)',
     async (useInlineWorker) => {
       await withClient(
@@ -2031,6 +2059,27 @@ describe('db worker tx handlers', () => {
         },
         { useInlineWorker },
       );
+    },
+  );
+
+  it.each([false, true])(
+    'keeps a Worker worktree attached until the remote archive detaches its task (inline=%s)',
+    async useInlineWorker => {
+      await withClient(async client => {
+        await seedSession(client, 'worker', { orcaRole: 'worker' });
+        const remoteLead = { leadDeviceId: 'device-a', leadSessionId: 'lead', teamId: 'team', workerId: 'worker', ownedWorktree: 1 };
+        await client.exec("UPDATE sessions SET orca_remote_lead = ? WHERE id = 'worker'", [JSON.stringify(remoteLead)]);
+
+        await expect(client.tx('sessions.setStatus', { sessionIds: ['worker'], status: 'archived' }))
+          .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('archive_worker') });
+        await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'worker', status: 'deleted' }))
+          .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('archive_worker') });
+        expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'worker'")).toEqual({ status: 'active' });
+
+        await client.exec("UPDATE sessions SET orca_remote_lead = NULL, orca_role = NULL WHERE id = 'worker'");
+        await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'worker', status: 'archived' }))
+          .resolves.toMatchObject({ status: 'archived' });
+      }, { useInlineWorker });
     },
   );
 
@@ -2827,6 +2876,43 @@ describe('db worker tx handlers', () => {
         handoff: 'carry context',
         consumed: false,
       });
+    });
+  });
+
+  it.each([false, true])('fork.session keeps child-local refusal anchors in truncated replay (detach=%s)', async detachAgentSwitchSessions => {
+    await withClient(async client => {
+      await seedSession(client, 'src');
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
+        ('plan', 'plan', 'src', 'plan_review', ?, 1),
+        ('user', 'user', 'src', 'user', 'Original fork request.', 2),
+        ('partial', 'partial', 'src', 'assistant', 'Rejected fork fragment.', 2004),
+        ('switch', 'switch', 'src', 'agent_switch', ?, 2005)`,
+      [JSON.stringify({ status: 'approved', plan: 'Keep the normal fork plan.' }),
+        JSON.stringify({ refusedTurnClientId: 'user', consumed: true, fromSdkSessionId: 'parent-sdk' })]);
+      await client.exec(`WITH RECURSIVE tools(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM tools WHERE n < 2000)
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        SELECT 'tool-' || n, 'tool-' || n, 'src', 'tool_result', '"Rejected fork tool fragment"', n + 3 FROM tools`);
+      const source = await client.query<{ client_id: string }>('SELECT client_id FROM messages WHERE session_id = ? ORDER BY created_at, rowid', ['src']);
+      const newMessageIds = source.map(row => ({ id: 'child-' + row.client_id, clientId: 'child-' + row.client_id }));
+      await client.tx('fork.session', {
+        sourceSessionId: 'src', targetCreatedAt: 3000,
+        newSession: sessionRow('forked', { parentSessionId: 'src' }),
+        uuidMap: [], newMessageIds, detachAgentSwitchSessions,
+      });
+      const current = vi.spyOn(currentDb, 'getDbClient').mockReturnValue(client);
+      try {
+        const page = await readAgentHandoffHistoryPage('forked', { limit: 2000, role: 'replay' });
+        const text = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
+        expect(page.complete).toBe(false);
+        expect(text).toContain('Keep the normal fork plan.');
+        expect(text).toContain('Original fork request.');
+        expect(text).not.toMatch(/Rejected fork (tool )?fragment/);
+        expect(page.messages.find(row => row.clientId === 'child-switch')?.content)
+          .toMatchObject({ refusedTurnClientId: 'child-user', consumed: true,
+            fromSdkSessionId: detachAgentSwitchSessions ? null : 'parent-sdk' });
+        expect(await client.queryOne('SELECT content FROM messages WHERE id = ?', ['switch']))
+          .toEqual({ content: JSON.stringify({ refusedTurnClientId: 'user', consumed: true, fromSdkSessionId: 'parent-sdk' }) });
+      } finally { current.mockRestore(); }
     });
   });
 

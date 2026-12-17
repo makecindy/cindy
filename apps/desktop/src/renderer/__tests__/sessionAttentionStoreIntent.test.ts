@@ -5,20 +5,26 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import {
   addSessionAttention,
   applyMainSessionAttentionCleared,
+  applyMainSessionAttentionMarked,
   clearSessionAttention,
   clearSessionAttentionMany,
   clearSystemSessionAttention,
   flushPendingRemoteReceiptsForDevice,
   getSessionAttentionKind,
   hasSessionAttention,
+  isManualUnreadHeld,
+  markSessionUnread,
   noteRemoteSessionSyncCompleted,
   noteRemoteSessionSyncStarted,
+  registerActiveViewedSession,
+  registerViewedSessionSource,
+  releaseManualUnreadHold,
   setRemoteReceiptDisplayReady,
   setRemoteTerminalErrorProbe,
 } from '@/lib/sessionAttentionStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   applyRemoteSessionActivity,
   getRemoteSessionActivity,
@@ -29,7 +35,7 @@ import {
 
 const ipcClearMock = vi.fn(() => Promise.resolve());
 const ipcMarkMock = vi.fn(() => Promise.resolve());
-const deviceLinkInvokeMock = vi.fn(() => Promise.resolve());
+const deviceLinkInvokeMock = vi.fn<(...args: unknown[]) => Promise<unknown>>(() => Promise.resolve());
 
 describe('sessionAttentionStore clear intents', () => {
   beforeEach(() => {
@@ -399,7 +405,7 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       expect(getRemoteSessionActivity('rs1', 'dev1')).toMatchObject({ attention: true, completionToken: 'second' });
 
       clearSystemSessionAttention('rs1', 'explicit');
-      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', 'explicit']);
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', 'explicit', 'second']);
       await vi.advanceTimersByTimeAsync(0);
     } finally {
       removeRemoteSessionActivityEntry('rs1', 'dev1');
@@ -543,7 +549,7 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
         'dev1',
         'notification:clear-session-attention',
-        ['rs1', 'explicit'],
+        ['rs1', 'explicit', 'tok-1'],
       );
 
       applyRemoteSessionActivity('dev1', { ...completed, completionToken: 'tok-2', compactDetail: 'Turn 2 done' });
@@ -564,14 +570,14 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     applyRemoteSessionActivity('dev1', completed);
     let resolveFirst!: () => void;
     deviceLinkInvokeMock
-      .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise<void>(resolve => { resolveFirst = resolve; }))
       .mockRejectedValueOnce(new Error('PERMISSION_DENIED'));
     try {
       setRemoteReceiptDisplayReady('rs1', true);
       clearSystemSessionAttention('rs1', intent);
       noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
       clearSystemSessionAttention('rs1', 'explicit');
-      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', intent]);
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', intent, 'overlap']);
       expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
       resolveFirst();
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -640,7 +646,7 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith(
         'dev1',
         'notification:clear-session-attention',
-        ['rs1', 'explicit'],
+        ['rs1', 'explicit', 'tok-unresp'],
       );
     } finally {
       unresponsiveDevicesStore.clearAll();
@@ -859,5 +865,423 @@ describe('sessionAttentionStore and remoteSessionActivityStore 4-hour error TTL'
     applyRemoteSessionActivity('dev-exp', { ...activity, phase: 'running', attention: false });
     applyRemoteSessionActivity('dev-exp', { ...activity, lastActivityAtMs: undefined });
     expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+  });
+});
+
+describe('markSessionUnread manual unread and active-view hold', () => {
+  beforeEach(() => {
+    setDataOwnerGeneration('manual-unread-owner', 1);
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      notificationClearSessionAttention: ipcClearMock,
+      notificationMarkSessionAttention: ipcMarkMock,
+      deviceLink: { invoke: deviceLinkInvokeMock },
+    };
+  });
+
+  afterEach(() => {
+    clearSessionAttentionMany(['mu-closed', 'mu-open', 'mu-remote', 'mu-shared'], { intent: 'explicit' });
+    clearSessionAttentionMany(['mu-remote', 'mu-shared'], { intent: 'explicit', deviceId: 'dev-mu' });
+    clearSessionAttentionMany(['mu-shared'], { intent: 'explicit', deviceId: 'dev-a' });
+    clearSessionAttentionMany(['mu-shared'], { intent: 'explicit', deviceId: 'dev-b' });
+    remoteProjectsStore.setDeviceSessions('dev-mu', 'Dev', []);
+    vi.clearAllMocks();
+  });
+
+  it('marks a non-viewed read session unread and clears it on later passive open', () => {
+    expect(markSessionUnread('mu-closed')).toBe(true);
+    expect(getSessionAttentionKind('mu-closed')).toBe('done');
+    expect(isManualUnreadHeld('mu-closed')).toBe(false);
+    expect(ipcMarkMock).toHaveBeenCalledWith('mu-closed');
+
+    expect(markSessionUnread('mu-closed')).toBe(false);
+
+    expect(clearSessionAttention('mu-closed')).toBe(true);
+    expect(hasSessionAttention('mu-closed')).toBe(false);
+    expect(ipcClearMock).toHaveBeenCalledWith('mu-closed', 'passive');
+  });
+
+  it('protects a currently viewed session from passive clears until it is left or explicitly cleared', () => {
+    const leaveView = registerActiveViewedSession('mu-open');
+    expect(markSessionUnread('mu-open')).toBe(true);
+    expect(getSessionAttentionKind('mu-open')).toBe('done');
+    expect(isManualUnreadHeld('mu-open')).toBe(true);
+    ipcClearMock.mockClear();
+
+    expect(clearSessionAttention('mu-open')).toBe(false);
+    expect(clearSessionAttentionMany(['mu-open'])).toBe(0);
+    clearSystemSessionAttention('mu-open', 'passive');
+    applyMainSessionAttentionCleared('mu-open', 'passive');
+    expect(getSessionAttentionKind('mu-open')).toBe('done');
+    expect(ipcClearMock).not.toHaveBeenCalled();
+
+    leaveView();
+    expect(isManualUnreadHeld('mu-open')).toBe(false);
+    expect(getSessionAttentionKind('mu-open')).toBe('done');
+
+    expect(clearSessionAttention('mu-open')).toBe(true);
+    expect(hasSessionAttention('mu-open')).toBe(false);
+    expect(ipcClearMock).toHaveBeenCalledWith('mu-open', 'passive');
+  });
+
+  it('clears a held manual unread on explicit clear or hold release', () => {
+    const leaveView = registerActiveViewedSession('mu-open');
+    markSessionUnread('mu-open');
+    expect(clearSessionAttention('mu-open', { intent: 'explicit' })).toBe(true);
+    expect(hasSessionAttention('mu-open')).toBe(false);
+    expect(isManualUnreadHeld('mu-open')).toBe(false);
+
+    markSessionUnread('mu-open');
+    expect(isManualUnreadHeld('mu-open')).toBe(true);
+    releaseManualUnreadHold('mu-open');
+    expect(clearSessionAttention('mu-open')).toBe(true);
+    expect(hasSessionAttention('mu-open')).toBe(false);
+
+    markSessionUnread('mu-open');
+    addSessionAttention('s2', 'error');
+    expect(clearSessionAttentionMany(['mu-open', 's2'], { releaseManualHold: true })).toBe(1);
+    expect(hasSessionAttention('mu-open')).toBe(false);
+    expect(hasSessionAttention('s2')).toBe(true);
+    clearSessionAttention('s2', { intent: 'explicit' });
+    leaveView();
+  });
+
+  it('isolates remote manual unread across devices and syncs via remote RPC with rollback and hold release on running', async () => {
+    deviceLinkInvokeMock.mockResolvedValue({ marked: true, completionToken: 'manual:remote-a' });
+    expect(markSessionUnread('mu-shared', { deviceId: 'dev-a' })).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(deviceLinkInvokeMock).toHaveBeenCalledWith('dev-a', 'notification:mark-session-unread', ['mu-shared']);
+    expect(getRemoteSessionActivity('mu-shared', 'dev-a')).toMatchObject({
+      phase: 'completed',
+      attention: true,
+      completionToken: 'manual:remote-a',
+      completionNotification: 'silent',
+    });
+    expect(getRemoteSessionActivity('mu-shared', 'dev-b')).toBeUndefined();
+    expect(getSessionAttentionKind('mu-shared')).toBeUndefined();
+    expect(hasSessionAttention('mu-shared')).toBe(false);
+
+    deviceLinkInvokeMock.mockResolvedValueOnce({ marked: true, completionToken: 'manual:remote-b' });
+    expect(markSessionUnread('mu-shared', { deviceId: 'dev-b' })).toBe(true);
+    expect(markSessionUnread('mu-shared')).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getRemoteSessionActivity('mu-shared', 'dev-b')?.completionToken).toBe('manual:remote-b');
+    expect(getSessionAttentionKind('mu-shared')).toBe('done');
+
+    expect(clearSessionAttention('mu-shared', { deviceId: 'dev-b' })).toBe(true);
+    expect(getRemoteSessionActivity('mu-shared', 'dev-b')).toBeUndefined();
+    expect(getRemoteSessionActivity('mu-shared', 'dev-a')?.completionToken).toBe('manual:remote-a');
+    expect(getSessionAttentionKind('mu-shared')).toBe('done');
+
+    expect(clearSessionAttention('mu-shared')).toBe(true);
+    expect(getSessionAttentionKind('mu-shared')).toBeUndefined();
+    expect(getRemoteSessionActivity('mu-shared', 'dev-a')?.completionToken).toBe('manual:remote-a');
+
+    expect(clearSessionAttention('mu-shared', { deviceId: 'dev-a' })).toBe(true);
+    expect(getRemoteSessionActivity('mu-shared', 'dev-a')).toBeUndefined();
+
+    deviceLinkInvokeMock.mockResolvedValueOnce({ marked: false });
+    expect(markSessionUnread('mu-refused', { deviceId: 'dev-a', holdWhileViewed: true })).toBe(true);
+    expect(getRemoteSessionActivity('mu-refused', 'dev-a')?.attention).toBe(true);
+    expect(isManualUnreadHeld('mu-refused', 'dev-a')).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getRemoteSessionActivity('mu-refused', 'dev-a')).toBeUndefined();
+    expect(isManualUnreadHeld('mu-refused', 'dev-a')).toBe(false);
+
+    const leaveDevA = registerActiveViewedSession('mu-run', 'dev-a');
+    const leaveDevB = registerActiveViewedSession('mu-run', 'dev-b');
+    deviceLinkInvokeMock.mockResolvedValue({ marked: true, completionToken: 'manual:run' });
+    expect(markSessionUnread('mu-run', { deviceId: 'dev-a' })).toBe(true);
+    expect(markSessionUnread('mu-run', { deviceId: 'dev-b' })).toBe(true);
+    expect(isManualUnreadHeld('mu-run', 'dev-a')).toBe(true);
+    expect(isManualUnreadHeld('mu-run', 'dev-b')).toBe(true);
+    applyRemoteSessionActivity('dev-a', {
+      sessionId: 'mu-run',
+      phase: 'running',
+      attention: false,
+      compactDetail: 'Working',
+    });
+    expect(isManualUnreadHeld('mu-run', 'dev-a')).toBe(false);
+    expect(isManualUnreadHeld('mu-run', 'dev-b')).toBe(true);
+    leaveDevA();
+    leaveDevB();
+    removeRemoteSessionActivityEntry('mu-run', 'dev-a');
+    removeRemoteSessionActivityEntry('mu-run', 'dev-b');
+    removeRemoteSessionActivityEntry('mu-shared', 'dev-a');
+    removeRemoteSessionActivityEntry('mu-shared', 'dev-b');
+  });
+
+  it('applies main-originated manual unread without downgrading error or awaiting states', () => {
+    const leaveViewed = registerActiveViewedSession('mu-sync-local');
+    applyMainSessionAttentionMarked('mu-sync-local');
+    expect(getSessionAttentionKind('mu-sync-local')).toBe('done');
+    expect(isManualUnreadHeld('mu-sync-local')).toBe(true);
+    leaveViewed();
+    clearSessionAttention('mu-sync-local', { intent: 'explicit' });
+
+    addSessionAttention('mu-err-guard', 'error');
+    applyMainSessionAttentionMarked('mu-err-guard');
+    expect(getSessionAttentionKind('mu-err-guard')).toBe('error');
+    clearSessionAttention('mu-err-guard', { intent: 'explicit' });
+  });
+
+  it('scopes active-view holds by device and releases hold when viewed source becomes hidden', () => {
+    const leaveDevA = registerActiveViewedSession('mu-shared', 'dev-a');
+    expect(markSessionUnread('mu-shared', { deviceId: 'dev-a' })).toBe(true);
+    expect(markSessionUnread('mu-shared', { deviceId: 'dev-b' })).toBe(true);
+    expect(isManualUnreadHeld('mu-shared', 'dev-a')).toBe(true);
+    expect(isManualUnreadHeld('mu-shared', 'dev-b')).toBe(false);
+
+    expect(clearSessionAttention('mu-shared', { deviceId: 'dev-a' })).toBe(false);
+    expect(clearSessionAttention('mu-shared', { deviceId: 'dev-b' })).toBe(true);
+    expect(getRemoteSessionActivity('mu-shared', 'dev-a')?.phase).toBe('completed');
+
+    leaveDevA();
+    expect(isManualUnreadHeld('mu-shared', 'dev-a')).toBe(false);
+    expect(clearSessionAttention('mu-shared', { deviceId: 'dev-a' })).toBe(true);
+    removeRemoteSessionActivityEntry('mu-shared', 'dev-a');
+    removeRemoteSessionActivityEntry('mu-shared', 'dev-b');
+
+    const owner = getDataOwnerGeneration();
+    const stopVisibleSource = registerViewedSessionSource('mu-open', 'desktop', owner, {
+      visible: true,
+    });
+    expect(markSessionUnread('mu-open')).toBe(true);
+    expect(isManualUnreadHeld('mu-open')).toBe(true);
+    stopVisibleSource();
+
+    const stopHiddenSource = registerViewedSessionSource('mu-open', 'desktop', owner, {
+      visible: false,
+    });
+    expect(isManualUnreadHeld('mu-open')).toBe(false);
+    expect(clearSessionAttention('mu-open')).toBe(true);
+    stopHiddenSource();
+  });
+
+  it('clears an open local task green dot on confirmed cross-device passive clear while keeping local passive protection', async () => {
+    const leaveViewedOnA = registerActiveViewedSession('mu-cross-open');
+    const markUnreadMock = vi.fn().mockResolvedValueOnce({
+      marked: true,
+      completionToken: 'manual:a-open-1',
+    });
+    const prevApi = (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI;
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      ...prevApi,
+      notificationMarkSessionUnread: markUnreadMock,
+    };
+    try {
+      expect(markSessionUnread('mu-cross-open')).toBe(true);
+      await Promise.resolve();
+      expect(markUnreadMock).toHaveBeenCalledWith('mu-cross-open');
+      expect(getSessionAttentionKind('mu-cross-open')).toBe('done');
+      expect(isManualUnreadHeld('mu-cross-open')).toBe(true);
+
+      expect(clearSessionAttention('mu-cross-open', { intent: 'passive' })).toBe(false);
+      applyMainSessionAttentionCleared('mu-cross-open', 'passive');
+      expect(getSessionAttentionKind('mu-cross-open')).toBe('done');
+      expect(isManualUnreadHeld('mu-cross-open')).toBe(true);
+
+      applyMainSessionAttentionCleared('mu-cross-open', 'passive', {
+        completionToken: 'manual:older',
+        fromRemote: true,
+      });
+      expect(getSessionAttentionKind('mu-cross-open')).toBe('done');
+      expect(isManualUnreadHeld('mu-cross-open')).toBe(true);
+
+      applyRemoteSessionActivity('dev-a', {
+        sessionId: 'mu-cross-open',
+        phase: 'completed',
+        attention: true,
+        compactDetail: '',
+        completionToken: 'manual:a-open-1',
+        completionNotification: 'silent',
+      });
+      deviceLinkInvokeMock.mockResolvedValueOnce(undefined);
+      expect(clearSessionAttention('mu-cross-open', { intent: 'passive', deviceId: 'dev-a' })).toBe(true);
+      expect(getRemoteSessionActivity('mu-cross-open', 'dev-a')?.attention).toBeFalsy();
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+        'dev-a',
+        'notification:clear-session-attention',
+        ['mu-cross-open', 'passive', 'manual:a-open-1'],
+      );
+
+      applyMainSessionAttentionCleared('mu-cross-open', 'passive', {
+        completionToken: 'manual:a-open-1',
+        fromRemote: true,
+      });
+      expect(getSessionAttentionKind('mu-cross-open')).toBeUndefined();
+      expect(isManualUnreadHeld('mu-cross-open')).toBe(false);
+    } finally {
+      (window as unknown as { electronAPI: unknown }).electronAPI = prevApi;
+      leaveViewedOnA();
+      removeRemoteSessionActivityEntry('mu-cross-open', 'dev-a');
+    }
+  });
+
+  it('restricts local mark-unread rollback and token writes to the originating request', async () => {
+    const leaveViewed = registerActiveViewedSession('mu-local-race');
+    const firstMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    const secondMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    const markUnreadMock = vi
+      .fn()
+      .mockReturnValueOnce(firstMark.promise)
+      .mockReturnValueOnce(secondMark.promise);
+    const prevApi = (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI;
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      ...prevApi,
+      notificationMarkSessionUnread: markUnreadMock,
+    };
+    try {
+      expect(markSessionUnread('mu-local-race')).toBe(true);
+      expect(clearSessionAttention('mu-local-race', { intent: 'explicit' })).toBe(true);
+      expect(markSessionUnread('mu-local-race')).toBe(true);
+
+      secondMark.resolve({ marked: true, completionToken: 'manual:second-ok' });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      firstMark.resolve({ marked: false });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(getSessionAttentionKind('mu-local-race')).toBe('done');
+      expect(isManualUnreadHeld('mu-local-race')).toBe(true);
+
+      applyMainSessionAttentionCleared('mu-local-race', 'passive', {
+        completionToken: 'manual:second-ok',
+        fromRemote: true,
+      });
+      expect(getSessionAttentionKind('mu-local-race')).toBeUndefined();
+      expect(isManualUnreadHeld('mu-local-race')).toBe(false);
+    } finally {
+      (window as unknown as { electronAPI: unknown }).electronAPI = prevApi;
+      leaveViewed();
+    }
+  });
+
+  it('resolves confirmed token from an in-flight remote mark before dispatching an immediate clear', async () => {
+    const pendingMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    deviceLinkInvokeMock.mockReset();
+    deviceLinkInvokeMock.mockImplementation((_deviceId, channel) => {
+      if (channel === 'notification:mark-session-unread') return pendingMark.promise;
+      return Promise.resolve(undefined);
+    });
+
+    expect(markSessionUnread('mu-pending-clear', { deviceId: 'dev-a' })).toBe(true);
+    expect(clearSessionAttention('mu-pending-clear', { intent: 'explicit', deviceId: 'dev-a' })).toBe(true);
+
+    expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
+    expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+      'dev-a',
+      'notification:mark-session-unread',
+      ['mu-pending-clear'],
+    );
+
+    pendingMark.resolve({ marked: true, completionToken: 'manual:remote-confirmed-1' });
+    await vi.waitFor(() => {
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+        'dev-a',
+        'notification:clear-session-attention',
+        ['mu-pending-clear', 'explicit', 'manual:remote-confirmed-1'],
+      );
+    });
+
+    removeRemoteSessionActivityEntry('mu-pending-clear', 'dev-a');
+
+    remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', [
+      { id: 'mu-pending-indexed', title: 'Indexed', updatedAt: '2026-12-12T00:00:00.000Z' } as never,
+    ]);
+    const pendingIndexedMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    deviceLinkInvokeMock.mockReset();
+    deviceLinkInvokeMock.mockImplementation((_deviceId, channel) => {
+      if (channel === 'notification:mark-session-unread') return pendingIndexedMark.promise;
+      return Promise.resolve(undefined);
+    });
+    expect(markSessionUnread('mu-pending-indexed', { deviceId: 'dev-a' })).toBe(true);
+    expect(clearSessionAttention('mu-pending-indexed', { intent: 'explicit', deviceId: 'dev-a' })).toBe(true);
+    pendingIndexedMark.resolve({ marked: true, completionToken: 'manual:remote-confirmed-2' });
+    await vi.waitFor(() => {
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+        'dev-a',
+        'notification:clear-session-attention',
+        ['mu-pending-indexed', 'explicit', 'manual:remote-confirmed-2'],
+      );
+    });
+    removeRemoteSessionActivityEntry('mu-pending-indexed', 'dev-a');
+    remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', []);
+  });
+
+  it('dispatches waiting indexed clear when host pushes mark confirmation before RPC resolves, and scopes remote hold rollback to the failed mark', async () => {
+    remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', [
+      { id: 'mu-push-first', title: 'Push First', updatedAt: '2026-12-12T00:00:00.000Z' } as never,
+    ]);
+    const pendingPushMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    deviceLinkInvokeMock.mockReset();
+    deviceLinkInvokeMock.mockImplementation((_deviceId, channel) => {
+      if (channel === 'notification:mark-session-unread') return pendingPushMark.promise;
+      return Promise.resolve(undefined);
+    });
+
+    expect(markSessionUnread('mu-push-first', { deviceId: 'dev-a' })).toBe(true);
+    expect(clearSessionAttention('mu-push-first', { intent: 'explicit', deviceId: 'dev-a' })).toBe(true);
+
+    applyRemoteSessionActivity('dev-a', {
+      sessionId: 'mu-push-first',
+      phase: 'completed',
+      attention: true,
+      compactDetail: '',
+      completionToken: 'manual:pushed-before-reply',
+      completionNotification: 'silent',
+    });
+    expect(getRemoteSessionActivity('mu-push-first', 'dev-a')?.completionToken).toBe(
+      'manual:pushed-before-reply',
+    );
+
+    pendingPushMark.resolve({ marked: true, completionToken: 'manual:pushed-before-reply' });
+    await vi.waitFor(() => {
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+        'dev-a',
+        'notification:clear-session-attention',
+        ['mu-push-first', 'explicit', 'manual:pushed-before-reply'],
+      );
+    });
+    expect(getRemoteSessionActivity('mu-push-first', 'dev-a')?.attention).toBeFalsy();
+    removeRemoteSessionActivityEntry('mu-push-first', 'dev-a');
+    remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', []);
+
+    const leaveRemoteViewed = registerActiveViewedSession('mu-remote-hold-race', 'dev-a');
+    const firstRemoteMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    const secondRemoteMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    let markCall = 0;
+    deviceLinkInvokeMock.mockReset();
+    deviceLinkInvokeMock.mockImplementation((_deviceId, channel) => {
+      if (channel === 'notification:mark-session-unread') {
+        markCall += 1;
+        return markCall === 1 ? firstRemoteMark.promise : secondRemoteMark.promise;
+      }
+      return Promise.resolve(undefined);
+    });
+
+    expect(markSessionUnread('mu-remote-hold-race', { deviceId: 'dev-a' })).toBe(true);
+    expect(clearSessionAttention('mu-remote-hold-race', { intent: 'explicit', deviceId: 'dev-a' })).toBe(true);
+    expect(markSessionUnread('mu-remote-hold-race', { deviceId: 'dev-a' })).toBe(true);
+    expect(isManualUnreadHeld('mu-remote-hold-race', 'dev-a')).toBe(true);
+
+    firstRemoteMark.resolve({ marked: false });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(isManualUnreadHeld('mu-remote-hold-race', 'dev-a')).toBe(true);
+    expect(getRemoteSessionActivity('mu-remote-hold-race', 'dev-a')?.attention).toBe(true);
+
+    secondRemoteMark.resolve({ marked: true, completionToken: 'manual:second-remote' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clearSessionAttention('mu-remote-hold-race', { intent: 'passive', deviceId: 'dev-a' })).toBe(false);
+    expect(isManualUnreadHeld('mu-remote-hold-race', 'dev-a')).toBe(true);
+
+    leaveRemoteViewed();
+    removeRemoteSessionActivityEntry('mu-remote-hold-race', 'dev-a');
   });
 });

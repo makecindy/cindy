@@ -367,7 +367,7 @@ export function RailBotsPanel({
             deviceLabelOverride ??
             botDeviceLabel({ deviceId: bot.deviceId, name: bot.deviceName }, rosterDevices),
           quietOffline,
-          pinned: false,
+          pinned: bot.pinned === true,
           selected: bot.id === botId && bot.deviceId === deviceId,
           status: mergeTeammateTaskStatus(
             remoteTeammateStatus(bot, isRemoteBotUnread(bot), quietOffline),

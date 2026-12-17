@@ -321,9 +321,9 @@ export function createOfficialTelegramTurnCarrier(
   }
 
   return {
-    update(markdown) {
+    update(markdown, options) {
       if (!isProgressLive()) return;
-      carrier.replace(markdown);
+      carrier.replace(markdown, options);
     },
     finish() {
       if (closed) return;

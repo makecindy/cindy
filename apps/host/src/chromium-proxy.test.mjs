@@ -289,10 +289,11 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
 
   const source = fs.readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
-  const preparation = source.slice(source.indexOf('const command ='), source.indexOf("if (command === '--help'"));
+  const preparation = source.slice(source.indexOf('const command ='), source.indexOf("if (command === 'providers') {"));
   const listener = source.slice(source.indexOf("server.on('error'"), source.indexOf('let shuttingDown ='));
   const ports = {
     server, PORT: 0, profileDir, instanceId: 'fixture', account: {}, runtime: {}, shuttingDown: false,
+    profileOccupancy: { admission: null }, apiToken: 'fixture-token', listenForCutoverClient: async () => () => {},
     migrationProgress: { finish() {} },
     process: { argv: ['node', 'main.ts', 'serve'], env: {}, stdout: { write() {} }, memoryUsage: process.memoryUsage },
     createLogger: () => ({ info() {}, warn }),
@@ -306,6 +307,7 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
     resolveHostAppDataDir: () => profileDir,
     discoverHostOwner: () => ({}), readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
     resolveHostStartupOwner, createDesktopScanner: () => async () => [],
+    localModeCutover: null, localAdmission: null, hasLocalModeTransition: () => false, readsLocalStartup: () => false,
     configureUserDataDir() {}, configureAppDataDir() {},
     reconcileHostSkillProjectionOwner: async () => undefined,
     warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },

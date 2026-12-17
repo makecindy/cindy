@@ -36,6 +36,7 @@ import type {
 } from '../../../shared/providerShare';
 import { ProviderShareLinkDialog } from './ProviderShareLinkDialog';
 import { ProviderShareMemberNoteDialog } from './ProviderShareMemberNoteDialog';
+import { ProviderShareMemberTokenLimitDialog } from './ProviderShareMemberTokenLimitDialog';
 import { providerShareMemberName } from '../../../shared/providerShareMemberNote';
 import { pendingResharesFromOwned, sharesClaudeLoginEmail, type ProviderShareGate, type ProviderSharePendingRequest } from './providerShareFormat';
 import { ProviderUsageSection, type ProviderUsageStatus } from './ProviderUsageSection';
@@ -87,7 +88,9 @@ export function ProviderShareManagePage({
   const state = rosterRead?.state ?? null;
   const [noteMemberId, setNoteMemberId] = useState<string | null>(null);
   const [modelMemberId, setModelMemberId] = useState<string | null>(null);
+  const [tokenLimitMemberId, setTokenLimitMemberId] = useState<string | null>(null);
   const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const tokenLimitTriggerRef = useRef<HTMLButtonElement | null>(null);
   const noteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadErrorKey, setLoadErrorKey] = useState<string | null>(null);
@@ -330,10 +333,12 @@ export function ProviderShareManagePage({
     onRemove: (member) => void removeMember(member),
     onEditNote: (member, trigger) => { noteTriggerRef.current = trigger; setNoteMemberId(member.memberId); },
     onModelAccess: (member, trigger) => { modelTriggerRef.current = trigger; setModelMemberId(member.memberId); },
+    onTokenLimit: (member, trigger) => { tokenLimitTriggerRef.current = trigger; setTokenLimitMemberId(member.memberId); },
     onReshare: (member, reshare, decision) => void decideReshare(reshare, providerShareMemberName(member), decision),
   }), [busy, decideReshare, loadFailed, providerClassificationReady, removeMember, setMember]);
   const noteMember = members.find((member) => member.memberId === noteMemberId);
   const modelMember = members.find((member) => member.memberId === modelMemberId);
+  const tokenLimitMember = members.find((member) => member.memberId === tokenLimitMemberId);
 
   return (
     <div
@@ -582,6 +587,16 @@ export function ProviderShareManagePage({
         providerId={providerId} deviceId={deviceId} memberId={modelMember.memberId}
         memberName={providerShareMemberName(modelMember)} returnFocusTo={modelTriggerRef.current}
         onClose={() => setModelMemberId(null)} />}
+      {tokenLimitMember && <ProviderShareMemberTokenLimitDialog key={`${deviceId ?? 'local'}:${tokenLimitMember.memberId}`}
+        providerId={providerId} deviceId={deviceId} memberId={tokenLimitMember.memberId}
+        memberName={providerShareMemberName(tokenLimitMember)} returnFocusTo={tokenLimitTriggerRef.current}
+        onClose={() => setTokenLimitMemberId(null)}
+        onSaved={() => {
+          setTokenLimitMemberId(null);
+          loadSeq.current += 1;
+          remoteLoading.current = false;
+          void load();
+        }} />}
     </div>
   );
 }

@@ -251,7 +251,8 @@ describe('OrcaWorkflowRoute source invariants', () => {
   it('starts manual collaboration through the detailed worker form', () => {
     expect(sessionViewSource).toContain('<OrcaTeamEnableDialog');
     expect(sessionViewSource).toContain('onOpenDetails');
-    expect(sessionViewSource).toContain('label: createWorkerLabel(form.role, [])');
+    expect(sessionViewSource).toContain('requestWorkerLabelSuggestions([form.role])');
+    expect(sessionViewSource).toContain('label: createWorkerLabel(workerRoleForLabel(form.role, suggestions), [])');
     expect(chatInputSource).toContain('if (collaboration) {');
     expect(chatInputSource).toContain('collaboration.onOpenDetails();');
   });
@@ -426,8 +427,9 @@ describe('OrcaWorkflowRoute source invariants', () => {
 
   it('shows the Lead identity bar only in the plain Orca Lead route', () => {
     expect(sessionViewSource).toContain(
-      'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
+      'const isPrimarySessionView = routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode);',
     );
+    expect(sessionViewSource).toContain('const ownsRoute = paneFocused && isPrimarySessionView;');
     expect(sessionViewSource).toContain('const collabEnabled = isOrcaLeadSessionView;');
     expect(sessionViewSource).toContain('const showOrcaLeadIdentityBar = ownsRoute && collabEnabled;');
     expect(sessionViewSource).toContain("t('orca.split.leadLabel', {");
@@ -474,7 +476,6 @@ describe('OrcaWorkflowRoute source invariants', () => {
   });
 
   it('uses a request id so repeated jumps to the same message re-run focus', () => {
-    expect(sessionViewSource).toContain('requestFocusMessage(searchJump.messageClientId)');
     expect(sessionViewSource).toContain('focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}');
     expect(messageStreamSource).toContain('focusMessageRequestId?: number;');
     expect(messageStreamSource).toContain('lastAppliedFocusRef.current === focusRequestKey');

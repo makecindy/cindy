@@ -36,6 +36,24 @@ function fixture(platform = 'win32', arch = 'x64') {
   return { buildPath, packageDir, prebuildDir, files };
 }
 
+function seedBundledConptyCopies(packageDir) {
+  const files = [
+    ['third_party', 'conpty', '1.23.251008001', 'win10-x64', 'conpty.dll'],
+    ['third_party', 'conpty', '1.23.251008001', 'win10-x64', 'OpenConsole.exe'],
+    ['third_party', 'conpty', '1.23.251008001', 'win10-arm64', 'conpty.dll'],
+    ['third_party', 'conpty', '1.23.251008001', 'win10-arm64', 'OpenConsole.exe'],
+    ['build', 'Release', 'conpty', 'conpty.dll'],
+    ['build', 'Release', 'conpty', 'OpenConsole.exe'],
+    ['build', 'Debug', 'conpty', 'conpty.dll'],
+    ['build', 'Debug', 'conpty', 'OpenConsole.exe'],
+  ].map((parts) => path.join(packageDir, ...parts));
+  for (const file of files) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'redundant conpty binary');
+  }
+  return files;
+}
+
 describe('native dependency packaging', () => {
   it.each([
     ['win32', 'x64'],
@@ -132,14 +150,62 @@ describe('native dependency packaging', () => {
     }
   });
 
+  it.each([
+    ['win32', 'arm64'],
+    ['win32', 'x64'],
+    ['darwin', 'arm64'],
+    ['darwin', 'x64'],
+  ])(
+    'prunes third_party/conpty and build conpty copies for %s/%s while retaining target prebuilds',
+    (platform, arch) => {
+      const f = fixture(platform, arch);
+      const redundant = seedBundledConptyCopies(f.packageDir);
+      const neighbor = path.join(f.packageDir, 'build', 'Release', 'keep.txt');
+      fs.writeFileSync(neighbor, 'keep');
+      const expected = {
+        rebuild: false,
+        nativePath: path.join(f.prebuildDir, 'pty.node'),
+      };
+      expect(preparePackagedNodePty(f.buildPath, platform, arch)).toEqual(expected);
+      expect(preparePackagedNodePty(f.buildPath, platform, arch)).toEqual(expected);
+      expect(redundant.every((file) => !fs.existsSync(file))).toBe(true);
+      expect(fs.existsSync(path.join(f.packageDir, 'third_party'))).toBe(false);
+      expect(fs.existsSync(path.join(f.packageDir, 'build', 'Release', 'conpty'))).toBe(false);
+      expect(fs.existsSync(path.join(f.packageDir, 'build', 'Debug', 'conpty'))).toBe(false);
+      expect(fs.readFileSync(neighbor, 'utf8')).toBe('keep');
+      for (const file of f.files) {
+        expect(fs.readFileSync(path.join(f.prebuildDir, file), 'utf8')).toBe('fixture binary');
+      }
+    },
+  );
+
+  it('preserves non-conpty third_party entries when pruning third_party/conpty', () => {
+    const f = fixture('win32', 'arm64');
+    seedBundledConptyCopies(f.packageDir);
+    const notice = path.join(f.packageDir, 'third_party', 'NOTICE');
+    fs.writeFileSync(notice, 'third party notice');
+    preparePackagedNodePty(f.buildPath, 'win32', 'arm64');
+    expect(fs.existsSync(path.join(f.packageDir, 'third_party', 'conpty'))).toBe(false);
+    expect(fs.readFileSync(notice, 'utf8')).toBe('third party notice');
+  });
+
+  it('does not prune third_party/conpty or build/conpty when required prebuild files are missing', () => {
+    const f = fixture('win32', 'arm64');
+    const redundant = seedBundledConptyCopies(f.packageDir);
+    fs.unlinkSync(path.join(f.prebuildDir, 'conpty', 'conpty.dll'));
+    expect(() => preparePackagedNodePty(f.buildPath, 'win32', 'arm64')).toThrow('conpty.dll');
+    expect(redundant.every((file) => fs.existsSync(file))).toBe(true);
+  });
+
   it('rejects a missing macOS spawn-helper before changing the package', () => {
     const f = fixture('darwin', 'arm64');
     fs.unlinkSync(path.join(f.prebuildDir, 'spawn-helper'));
     expect(() => preparePackagedNodePty(f.buildPath, 'darwin', 'arm64')).toThrow('spawn-helper');
   });
 
-  it.each(['x64', 'arm64'])('keeps the existing Linux/%s source build', (arch) => {
+  it.each(['x64', 'arm64'])('keeps the existing Linux/%s source build and prunes bundled conpty copies', (arch) => {
     const f = fixture('linux', arch);
+    const redundant = seedBundledConptyCopies(f.packageDir);
     const source = path.join(f.packageDir, 'src', 'unix', 'pty.cc');
     fs.mkdirSync(path.dirname(source), { recursive: true });
     fs.writeFileSync(source, 'build input');
@@ -148,6 +214,10 @@ describe('native dependency packaging', () => {
       nativePath: path.join(f.packageDir, 'build', 'Release', 'pty.node'),
     });
     expect(fs.existsSync(f.prebuildDir)).toBe(false);
+    expect(redundant.every((file) => !fs.existsSync(file))).toBe(true);
+    expect(fs.existsSync(path.join(f.packageDir, 'third_party'))).toBe(false);
+    expect(fs.existsSync(path.join(f.packageDir, 'build', 'Release', 'conpty'))).toBe(false);
+    expect(fs.existsSync(path.join(f.packageDir, 'build', 'Debug', 'conpty'))).toBe(false);
     expect(fs.readFileSync(source, 'utf8')).toBe('build input');
   });
 

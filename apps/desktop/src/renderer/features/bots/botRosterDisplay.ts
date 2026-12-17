@@ -133,7 +133,7 @@ export type VisibleTeammateChatEntry =
       kind: 'bot';
       bot: BotProfile | RemoteBot;
       pinned: boolean;
-      localPinnedAt: number;
+      pinnedAt: number;
       pinTieKey: string;
       activityAt: number;
     }
@@ -141,14 +141,14 @@ export type VisibleTeammateChatEntry =
       kind: 'group';
       group: BotGroupSummary;
       pinned: boolean;
-      localPinnedAt: number;
+      pinnedAt: number;
       pinTieKey: string;
       activityAt: number;
     }
   | {
       kind: 'cindy';
       pinned: boolean;
-      localPinnedAt: number;
+      pinnedAt: number;
       pinTieKey: string;
       activityAt: number;
     };
@@ -164,9 +164,9 @@ export function buildVisibleTeammateChats(input: {
     ...input.visibleBots.map((bot) => ({
       kind: 'bot' as const,
       bot,
-      pinned: 'pinnedAt' in bot && Boolean(bot.pinnedAt),
-      localPinnedAt: 'deviceId' in bot ? 0 : bot.pinnedAt ?? 0,
-      pinTieKey: bot.id,
+      pinned: 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt),
+      pinnedAt: bot.pinnedAt ?? 0,
+      pinTieKey: 'deviceId' in bot ? remoteBotKey(bot) : bot.id,
       activityAt: 'activityAt' in bot ? bot.activityAt : bot.lastMessageAt ?? bot.createdAt,
     })),
     ...input.visibleGroups.map((group) => {
@@ -175,7 +175,7 @@ export function buildVisibleTeammateChats(input: {
         kind: 'group' as const,
         group,
         pinned: groupPinnedAt > 0,
-        localPinnedAt: groupPinnedAt,
+        pinnedAt: groupPinnedAt,
         pinTieKey: group.id,
         activityAt: botGroupActivityAt(group),
       };
@@ -184,10 +184,10 @@ export function buildVisibleTeammateChats(input: {
       ? [
           {
             kind: 'cindy' as const,
-            pinned: input.cindyOptions.some(
-              (option) => 'pinnedAt' in option.bot && Boolean(option.bot.pinnedAt),
+            pinned: input.cindyOptions.some(({ bot }) =>
+              'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt),
             ),
-            localPinnedAt: 0,
+            pinnedAt: 0,
             pinTieKey: 'cindy-devices',
             activityAt: Math.max(
               ...input.cindyOptions.map((option) =>
@@ -201,18 +201,18 @@ export function buildVisibleTeammateChats(input: {
       : []),
   ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.activityAt - a.activityAt);
 
-  const localPinnedChats = visibleChats
-    .filter((entry) => entry.localPinnedAt > 0)
+  const datedPins = visibleChats
+    .filter((entry) => entry.pinnedAt > 0)
     .sort(
       (a, b) =>
-        b.localPinnedAt - a.localPinnedAt ||
+        b.pinnedAt - a.pinnedAt ||
         a.pinTieKey.localeCompare(b.pinTieKey) ||
         a.kind.localeCompare(b.kind),
     );
-  let localPinnedIndex = 0;
+  let nextDatedPin = 0;
   visibleChats.forEach((entry, index) => {
-    if (entry.localPinnedAt > 0) {
-      visibleChats[index] = localPinnedChats[localPinnedIndex++]!;
+    if (entry.pinnedAt > 0) {
+      visibleChats[index] = datedPins[nextDatedPin++]!;
     }
   });
 

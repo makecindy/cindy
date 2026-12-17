@@ -13,7 +13,8 @@ const clean = (value: string) => {
   while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
   return value.slice(0, end);
 };
-const keepPiEndpoint = (presetId: string, agent: AgentKind) => presetId === 'zhipu-glm-cn' && agent === 'pi';
+const keepPiEndpoint = (presetId: string, agent: AgentKind) =>
+  (presetId === 'zhipu-glm-cn' || presetId === 'zhipu-glm-global') && agent === 'pi';
 export const MODEL_INTERFACE_CAPABILITIES = [
   ...PI_MODEL_APIS.map(api => `api:${api}`), 'kimi-tool-ids-v1', 'chat-image-v1',
 ] as const;
@@ -143,6 +144,16 @@ export function hasDeclaredProviderInterface(model: ProviderRuntimeModelConfig, 
 }
 
 export function modelWithInterface(model: CatalogModel, selected?: ModelInterfaceSnapshot): CatalogModel {
-  return selected ? { ...applyModelMetadata(model, selected.defaults), interfaceUnavailable: false, api: selected.api, piApi: selected.api,
-    route: selected.route, selectedInterface: selected } : model;
+  if (!selected) return model;
+  const defaults = selected.defaults;
+  const metadata = model.reasoningOverride ? {
+    ...defaults,
+    efforts: defaults.supportsReasoning === false ? [] : model.efforts,
+    defaultEffort: model.defaultEffort,
+    supportsReasoning: defaults.supportsReasoning !== false && model.supportsReasoning,
+  } : defaults;
+  const resolved = applyModelMetadata(model, metadata);
+  if (model.reasoningOverride) resolved.displayEfforts = resolved.efforts;
+  return { ...resolved, interfaceUnavailable: false, api: selected.api, piApi: selected.api,
+    route: selected.route, selectedInterface: selected };
 }

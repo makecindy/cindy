@@ -173,7 +173,7 @@ function setup(options: {
       agentDeviceId: options.currentAgentDeviceId, remoteHostId: options.remoteHostId,
       source: 'user', status: options.status ?? 'active', workingDir: '/repo' }, sessionId: 'session-1',
     folderPickerOpen: false, sessionHandoffPreparing: false, isOrcaLeadSession: () => false,
-    isRunningRef: { current: false }, confirmRebalance: vi.fn(), t: (key: string) => key,
+    isRunningRef: { current: false }, confirmSessionAction: vi.fn(), t: (key: string) => key,
     offerSessionRebalance: async () => (options.rebalance ? recordRebalance : undefined),
     botChatIdentity: null, readSendFollowCancelGeneration: () => 0, requestFollowLatest: vi.fn(),
     sendMessage: storeSend, steerMessage: storeSend,

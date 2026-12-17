@@ -507,7 +507,7 @@ describe('RailBotsPanel', () => {
     expect(screen.getByRole('menuitem', { name: /Local Room/ }).textContent).not.toContain('1');
   });
 
-  it('merges nested workspace task attention into idle local bots, remote bots, and groups', () => {
+  it('merges nested workspace task attention into idle local and remote bots while keeping group status scoped to group state', () => {
     mocks.profiles = [makeLocalBot({ id: 'bot-a', name: 'Alpha', lastMessageAt: 3_000 })];
     mocks.remoteBots = [
       makeRemoteBot({
@@ -559,8 +559,30 @@ describe('RailBotsPanel', () => {
     expect(
       screen
         .getByRole('menuitem', { name: /Design Room/ })
-        .querySelector('[data-teammate-status="awaiting"]'),
-    ).not.toBeNull();
+        .querySelector('[data-teammate-status]'),
+    ).toBeNull();
+  });
+
+  it('sorts pinned remote bots ahead of more active unpinned local bots and shows the pin marker', () => {
+    mocks.profiles = [makeLocalBot({ id: 'bot-local', name: 'Local Active', lastMessageAt: 9_000 })];
+    mocks.remoteBots = [
+      makeRemoteBot({
+        id: 'bot-remote-pin',
+        deviceId: 'dev-mini',
+        deviceName: 'Mac mini',
+        name: 'Pinned Remote',
+        pinned: true,
+        pinnedAt: 5_000,
+        activityAt: 1_000,
+      }),
+    ];
+
+    render(<RailBotsPanel onClose={vi.fn()} />);
+
+    const items = screen.getAllByRole('menuitem');
+    expect(items[0]?.textContent).toContain('Pinned Remote');
+    expect(items[1]?.textContent).toContain('Local Active');
+    expect(items[0]?.querySelector('[aria-label="bots.list.pinned"]')).not.toBeNull();
   });
 
   it('forwards the snooze-aware inboxNow clock to useGroupNestedTasksMap', () => {

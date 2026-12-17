@@ -336,6 +336,8 @@ function setup(random = 0) {
     removeSafe: vi.fn(),
     resetLoginFlowState: vi.fn(),
     canaryFlagStore: { clear: vi.fn() },
+    invalidateCanaryFlagCache: vi.fn(),
+    invalidateAccountDeletionReceiptPresenceCache: vi.fn(),
     clearPerAccountIntegrationsInBackground: vi.fn(),
     commitActiveAppSession: vi.fn(),
     isOwnerChangeShellPending: () => false,
@@ -1262,8 +1264,12 @@ describe('delegated Host owner state', () => {
     const h = setup();
     await expect(h.dispatchLoginAction({ type: 'not-an-action' }))
       .resolves.toMatchObject({ success: false, code: 'INVALID_AUTH_ACTION' });
-    await h.enterLocalMode();
+    const documentCurrent = () => true;
+    await h.enterLocalMode(documentCurrent);
     expect(h.deps.withAccountFreeOwnerCommit).toHaveBeenCalledOnce();
+    expect(h.deps.withAccountFreeOwnerCommit).toHaveBeenCalledWith(expect.objectContaining({
+      nextMode: 'local', validateBeforeCommit: documentCurrent,
+    }));
   });
 
   it('rejects an event without explicit Host mode', () => {
