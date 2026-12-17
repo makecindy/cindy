@@ -7,7 +7,10 @@ import { byokModelRelayErrorReason } from '@cindy/maker-shared/error-redaction';
 import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
-import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
+import {
+  CodexAccountReadDeferred, codexAccountReadRetryAttempt, codexAccountReadRetryIdentities,
+  codexAccountReadRetryIdentityChanged,
+} from '../subscription-accounts/accountServiceError.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
@@ -826,6 +829,12 @@ function startupFailureMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+function codexAccountReadDeferredSendResult(code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED', error: CodexAccountReadDeferred) {
+  const outcome = createHostSendFailure(code, error.message, { accountReadRetryAt: error.retryAt });
+  if (error.identity) codexAccountReadRetryIdentities.set(outcome, error.identity);
+  return toCompatibleMakerSendResult(outcome);
+}
+
 function startupAdmissionForError(error: unknown) {
   if (error instanceof AgentStartupCleanupPendingError) return 'no-automatic-replay';
   const cause = error instanceof AgentStartupStoppedError || error instanceof AgentStartupResourcesReleasedError ? error.cause : error;
@@ -1105,9 +1114,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
       if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
-        return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('REHYDRATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
-        ) };
+        return { kind: 'failure', result: codexAccountReadDeferredSendResult('REHYDRATE_FAILED', err) };
       }
       const admission = startupAdmissionForError(startupError);
       if (admission && err instanceof Error) {
@@ -1247,9 +1254,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         return { kind: 'failure', result: toCompatibleMakerSendResult(outcome) };
       }
       if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
-        return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
-        ) };
+        return { kind: 'failure', result: codexAccountReadDeferredSendResult('LAZY_CREATE_FAILED', err) };
       }
       const admission = startupAdmissionForError(startupError);
       if (admission && err instanceof Error) {
@@ -1737,6 +1742,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         recovery?.onReplacementSession(sess);
       }
 
+      const codexReadRetry = codexAccountReadRetryAttempt.getStore();
+      if (codexReadRetry && !codexReadRetry.assertDispatchable) {
+        return toCompatibleMakerSendResult(createHostSendFailure('LAZY_CREATE_FAILED', codexAccountReadRetryIdentityChanged().message));
+      }
       if (!retryCurrent() || (retryGeneration !== undefined && sess.agentKind !== 'acp')) return supersededAcpRetry();
       if (sess.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
@@ -2336,6 +2345,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ?? (so[PI_CACHE_RECOVERY_EXPECTATION] ? so.retryUserClientId : undefined);
         const assertRetryCurrent = () => {
           if (!retryCurrent()) throw new Error('Session route changed before ACP startup retry');
+          codexReadRetry?.assertDispatchable?.();
         };
         const beforeProviderStart = recovery || deps.beforeProviderStart || retryGeneration !== undefined
           ? async () => {

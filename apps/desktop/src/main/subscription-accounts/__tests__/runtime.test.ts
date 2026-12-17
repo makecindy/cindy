@@ -10461,12 +10461,11 @@ describe('shared subscription recovery through controller and account allocation
 describe('unreachable account service', () => {
   const unreachable = () => new AccountServiceUnreachableError('Codex account request failed');
 
-  it('coalesces local Codex account retries and dispatches only the surviving original inputs', async () => {
-    vi.useFakeTimers();
+  function createCodexAccountRetryHarness(queueStore?: Pick<AgentInputCoordinatorDeps, 'loadQueueSnapshot' | 'persistQueueSnapshot'>) {
     const sessions = new Map<string, Session>();
     const sent: Array<[string, unknown]> = [];
     const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
-    const nativeStart: BaseAgent['startSession'] = async opts => {
+    const nativeStart = vi.fn<BaseAgent['startSession']>(async opts => {
       let finish!: () => void;
       const closed = new Promise<void>(resolve => { finish = resolve; });
       return { id: opts.sessionId!, agentKind: 'codex', model: opts.model!, steer: vi.fn(), getUsageSnapshot: vi.fn(),
@@ -10474,8 +10473,8 @@ describe('unreachable account service', () => {
         close: async () => finish(), abort: async () => {}, events: async function* () { await closed; },
         setInteractionResolver() {},
       };
-    };
-    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: nativeStart } as BaseAgent);
+    });
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: nativeStart } as unknown as BaseAgent);
     const persisted = vi.fn(async () => {});
     const transaction = sharedAccountSendTransaction({
       getSession: id => sessions.get(id),
@@ -10491,6 +10490,7 @@ describe('unreachable account service', () => {
       createDbMessage: persisted,
     });
     const coordinator = new AgentInputCoordinator({
+      ...queueStore,
       closeSessionForRebuild: async () => {},
       sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
       steerToAgent: async () => {}, abortSession: async () => {}, touchUserSend: async () => {},
@@ -10498,9 +10498,20 @@ describe('unreachable account service', () => {
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
       getTurnGeneration: () => null, emitProjection() {},
     });
+    return { coordinator, nativeStart, persisted, sent, sessions };
+  }
+
+  it('coalesces local Codex account retries and dispatches only the surviving original inputs', async () => {
+    vi.useFakeTimers();
+    const { coordinator, persisted, sent, sessions } = createCodexAccountRetryHarness();
     try {
       h.pools.openai = { strategy: 'order', accounts: [account('second')] };
-      h.read.mockRejectedValue(unreachable());
+      h.tokens.mockImplementation(async (directory: string) => ({
+        identity: 'account', chatgptAccountId: directory, canDispatch: () => true,
+      }));
+      await refreshSubscriptionPool('openai', true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      h.read.mockClear().mockRejectedValue(unreachable());
       const enqueue = (id: string) => {
         h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
         coordinator.enqueue(id, { clientId: id, text: id, persistedContent: id, model: 'gpt-6',
@@ -10530,6 +10541,109 @@ describe('unreachable account service', () => {
       expect(h.read).toHaveBeenCalledTimes(4);
       expect(sent).toHaveLength(2);
     } finally {
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { profile: 'managed', email: 'second@example.test', workspace: 'second-account', shouldSend: false },
+    { profile: 'linked', email: 'second@example.test', workspace: 'second-account', shouldSend: false },
+    { profile: 'managed', email: 'first@example.test', workspace: 'second-account', shouldSend: false },
+    { profile: 'managed', email: 'first@example.test', workspace: 'first-account', shouldSend: true },
+    { profile: 'managed', email: 'second@example.test', workspace: 'second-account', shouldSend: false, restart: true },
+  ])('keeps the original queue head tied to the confirmed identity across a $profile sign-in ($email, $workspace, restart=$restart)', async ({
+    profile, email, workspace, shouldSend, restart,
+  }) => {
+    vi.useFakeTimers();
+    type QueueSnapshot = Awaited<ReturnType<NonNullable<AgentInputCoordinatorDeps['loadQueueSnapshot']>>>;
+    let savedQueue: QueueSnapshot = [];
+    const queueStore: Pick<AgentInputCoordinatorDeps, 'loadQueueSnapshot' | 'persistQueueSnapshot'> = {
+      loadQueueSnapshot: async () => savedQueue,
+      persistQueueSnapshot: (_id, items, orcaReportsStopped = false, queuePausedByUser) => {
+        savedQueue = structuredClone({ items, orcaReportsStopped, queuePausedByUser });
+      },
+    };
+    const { coordinator, nativeStart, persisted, sent, sessions } = createCodexAccountRetryHarness(queueStore);
+    const id = 'first';
+    const clientId = 'original-head';
+    const firstEmail = 'first@example.test';
+    const firstWorkspace = 'first-account';
+    let identity = firstEmail;
+    let chatgptAccountId = firstWorkspace;
+    let offline = false;
+    h.read.mockImplementation(async () => {
+      if (offline) throw unreachable();
+      return { authenticated: true, identity };
+    });
+    h.tokens.mockImplementation(async () => ({ identity, chatgptAccountId, canDispatch: () => true }));
+    h.login.mockImplementation(async () => {
+      identity = email;
+      chatgptAccountId = workspace;
+      offline = false;
+    });
+    h.pools.openai = { strategy: 'order', accounts: [{
+      ...account('second'),
+      ...(profile === 'linked' ? { linkedLogin: { directory: '/fixture/linked', identity: firstEmail } } : {}),
+    }] };
+    try {
+      await refreshSubscriptionPool('openai', true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      offline = true;
+      await coordinator.ensureQueueRestored(id);
+      for (const key of ['task:' + id, 'native:native-' + id]) {
+        h.bindings.set(key, { providerId: 'openai', accountId: 'second' });
+      }
+      coordinator.enqueue(id, { clientId, text: clientId, persistedContent: clientId, model: 'gpt-6',
+        effort: 'medium', workingDir: '/work', permissionMode: 'default',
+        createOpts: { agentKind: 'codex', providerId: 'openai', model: 'gpt-6', workingDir: '/work' },
+        chatMessage: { role: 'user', clientId, content: clientId, isStreaming: false, createdAt: new Date().toISOString() },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getProjection(id).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+      expect(nativeStart).not.toHaveBeenCalled();
+      expect(persisted).not.toHaveBeenCalled();
+
+      const login = runSubscriptionAccountCommand({ action: 'login', providerId: 'openai', accountId: 'second', loginKey: 'retry-profile' });
+      if (profile === 'linked') await expect(login).rejects.toThrow('account_mismatch');
+      else await login;
+      expect(h.login).toHaveBeenCalledTimes(1);
+      expect(sent).toEqual([]);
+      if (restart) {
+        expect(savedQueue).toMatchObject({ queuePausedByUser: true });
+        const snapshot = savedQueue;
+        coordinator.clearSession(id);
+        savedQueue = snapshot;
+        const restored = createCodexAccountRetryHarness(queueStore);
+        try {
+          await restored.coordinator.ensureQueueRestored(id);
+          expect(restored.coordinator.resumeRestoredQueueForStartup(id)).toBe(false);
+          await vi.advanceTimersByTimeAsync(120_000);
+          expect(restored.coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([clientId]);
+          expect(restored.sent).toEqual([]);
+          expect(restored.persisted).not.toHaveBeenCalled();
+          expect(restored.nativeStart).not.toHaveBeenCalled();
+        } finally {
+          restored.coordinator.clearSession(id);
+          await Promise.all([...restored.sessions.values()].map(session => session.close()));
+        }
+        return;
+      }
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      if (shouldSend) {
+        expect(sent).toEqual([[id, { type: 'user', content: clientId }]]);
+        expect(persisted).toHaveBeenCalledTimes(1);
+        expect(nativeStart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resumeSessionId: 'native-' + id }));
+        expect(coordinator.getProjection(id).pendingQueue).toEqual([]);
+      } else {
+        expect(sent).toEqual([]);
+        expect(persisted).not.toHaveBeenCalled();
+        expect(nativeStart).not.toHaveBeenCalled();
+        expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([clientId]);
+      }
+    } finally {
+      coordinator.clearSession(id);
       await Promise.all([...sessions.values()].map(session => session.close()));
       vi.useRealTimers();
     }

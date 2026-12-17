@@ -19,6 +19,7 @@ import { CHATGPT_MODEL_PREFIX } from '@cindy/model-providers/classification';
 import type { ProviderGroupBinding } from '../provider-group/bindings.js';
 import { readModelGroupReserveForDispatch } from '../model-groups/sessionBindings.js';
 import { assertOpenAiDefaultAvailable, watchOpenAiPause } from './openAiPause.js';
+import { codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged } from './accountServiceError.js';
 import { assertCodexSourceReselectionCurrent, finishCodexSourceReselection, readCodexSourceReselection } from './codexSourceReselection.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
 import { isSubscriptionProvider, type SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
@@ -539,7 +540,9 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
         };
       if (property === 'startSession')
         return async (options: StartSessionOptions) => {
+          const retryAttempt = codexAccountReadRetryAttempt.getStore();
           const startLegacy = async () => {
+            if (retryAttempt) throw new AgentStartupStoppedError(codexAccountReadRetryIdentityChanged());
             const owner = activeOwnerScopeKey();
             const provider = await providerFor(target, options, auth, true);
             assertOwnerCurrent(owner);
@@ -715,6 +718,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               );
               if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
               assertReselection?.();
+              if (retryAttempt) current.assertDispatchable();
               handle = await target.startSession(startOptions);
               if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
               const nativeKey = `native:${handle.id}`;
@@ -728,6 +732,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
                 }
               } : undefined);
               if (reselection && reselectionTask) await finishCodexSourceReselection(reselectionTask, reselection);
+              if (retryAttempt) retryAttempt.assertDispatchable = current.assertDispatchable;
               return guardAccountSwitch(wrapHandle(handle, current, unregister, options.model,
                 target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? target.kind : undefined,
                 current.apiConnectionId || mixedOpenAiPool ? poolTurn : undefined), target, {

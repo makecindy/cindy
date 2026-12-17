@@ -103,6 +103,9 @@ import { isQueueEditConfirmation, sameEditDocument, type QueueEditConfirmation, 
 import type { AgentInputQueueSnapshotItem, AgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
 import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
 import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '../maker-host/send-outcome.js';
+import {
+  codexAccountReadRetryAttempt, codexAccountReadRetryIdentities, type CodexAccountReadRetryIdentity,
+} from '../subscription-accounts/accountServiceError.js';
 import { sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
@@ -1356,6 +1359,7 @@ export class AgentInputCoordinator {
   private readonly closedSessionLru = new Set<string>();
   private static readonly MAX_CLOSED_SESSION_STATES = 256;
   private readonly queueHeadWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
+  private readonly codexAccountReadRetries = new WeakMap<AgentInputQueuedMessage, CodexAccountReadRetryIdentity>();
   private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
   private readonly emittedTailRecoveries = new WeakMap<SessionInputState, string>();
   private readonly tailRecoveryIds = new WeakMap<SessionInputState, {
@@ -4669,6 +4673,8 @@ export class AgentInputCoordinator {
     const deliveryIds = [...new Set([...(current.mergedDeliveryClientIds ?? []), ...(replacement.mergedDeliveryClientIds ?? [])])];
     if (deliveryIds.length) replacement.mergedDeliveryClientIds = deliveryIds;
     if (current.clientId === replacement.clientId) {
+      const codexReadRetryIdentity = this.codexAccountReadRetries.get(current);
+      if (codexReadRetryIdentity) this.codexAccountReadRetries.set(replacement, codexReadRetryIdentity);
       const batchPhase = this.orcaBatchDispatch.get(current);
       if (batchPhase) {
         this.orcaBatchDispatch.set(replacement, batchPhase);
@@ -5890,7 +5896,14 @@ export class AgentInputCoordinator {
     if (!state) return;
     const items = this.computeQueueSnapshotItems(sessionId, state);
     const orcaReportsStopped = state.orcaReportsStopped === true;
-    const queuePausedByUser = items.length > 0 && state.queuePaused && !state.queuePausedByRestore;
+    const heldAccountRetry = (item: AgentInputQueuedMessage) => this.codexAccountReadRetries.has(item)
+      && items.some(saved => saved.clientId === item.clientId);
+    const activeItem = state.activeTurn?.item;
+    // A restored queue cannot revalidate an in-memory account pin. Keep that head paused on startup.
+    const accountRetryPausedOnRestore = (activeItem != null && heldAccountRetry(activeItem))
+      || state.pendingQueue.some(heldAccountRetry);
+    const queuePausedByUser = items.length > 0
+      && ((state.queuePaused && !state.queuePausedByRestore) || accountRetryPausedOnRestore);
     const json = JSON.stringify([items, orcaReportsStopped, queuePausedByUser]);
     if (this.lastQueueSnapshotJson.get(sessionId) === json) return;
     this.lastQueueSnapshotJson.set(sessionId, json);
@@ -7026,7 +7039,8 @@ export class AgentInputCoordinator {
         ? head.autoResumeInfo?.sessionTotal : undefined;
       const retryToken = head.autoResume ? head.autoResumeInfo?.sessionTotal : queueHeadAttemptToken;
       const retryRun = head.origin?.kind === 'scheduler' ? head.origin.runId : undefined;
-      const result = await withRemoteSendDiagnosticScope(sendDiagnostic, () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
+      const codexReadRetryIdentity = this.codexAccountReadRetries.get(head);
+      const send = () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(retryRun && retryToken !== undefined && this.deps.bindSchedulerRetryDispatch ? {
           onSchedulerRetryDispatching: turn => this.deps.bindSchedulerRetryDispatch?.(
             sessionId, retryRun, retryToken, head.clientId, head.autoResume === true, turn,
@@ -7146,7 +7160,9 @@ export class AgentInputCoordinator {
         ...(head.sourceDevice ? { sourceDevice: head.sourceDevice } : {}),
         persistUserMessage: persistRow(head),
         ...(items.length > 1 ? { [QUEUED_TURN_BATCH]: items.slice(1).map(persistRow), [QUEUED_TURN_BATCH_ATTEMPT]: batchAttempt } : {}),
-      }));
+      });
+      const result = await withRemoteSendDiagnosticScope(sendDiagnostic, () =>
+        codexAccountReadRetryAttempt.run(codexReadRetryIdentity ? { identity: codexReadRetryIdentity } : undefined, send));
       active.liveQuotaSendPending = false;
       clearAttachedStartupRemainingMs();
       if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) return;
@@ -7696,6 +7712,8 @@ export class AgentInputCoordinator {
       }
       if (result.kind === 'host-send' && result.accountReadRetryAt !== undefined && !latest.queueAbortPending
         && latest.pendingQueue[0] === item) {
+        const identity = codexAccountReadRetryIdentities.get(result);
+        if (identity && !this.codexAccountReadRetries.has(item)) this.codexAccountReadRetries.set(item, identity);
         if (latest.remoteStartupLease?.clientId === item.clientId) this.cancelRemoteStartupLease(latest, { clearProjection: true });
         const recovery = latest.recovery;
         this.queueHeadWaits.set(recovery, null);
