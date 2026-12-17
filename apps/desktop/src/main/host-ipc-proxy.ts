@@ -1,3 +1,4 @@
+import { invokeQuotaProxy, isQuotaChannel } from './host-window-adapters/providerQuotaProxyCore.js';
 import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
@@ -852,6 +853,20 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       document?.signal.throwIfAborted();
       const before = { instanceId, owner: { ...deps.readOwner() } };
       if (entry.channel === 'maker:review:start' && (args[0] as { step?: string } | null)?.step === 'observe') manifest = null;
+      if (isQuotaChannel(entry.channel)) {
+        const stream = deps.modelConnection?.();
+        const { dataOwnerId, ownerGeneration } = before.owner;
+        if (!document?.id || !stream || !dataOwnerId || !before.owner.canEnterApp || args.length !== 1 ||
+            !matchesHostIpcOwnerStamp(before.owner, stream.owner) || deps.isOwnerBoundaryPending?.()) throw unsupported(entry);
+        const { binding } = await openDocument(document.id, document.signal, stream.instance, before.owner, stream);
+        if (!binding) throw unsupported(entry);
+        return invokeQuotaProxy({
+          sender: binding.senderId, signal: binding.signal, check: binding.check, owner: { dataOwnerId, ownerGeneration },
+        }, entry.channel, args, target => {
+          binding.check();
+          return attempt(entry, [args[0], target], before.owner, document, stream.instance);
+        });
+      }
       if (isModelPageChannel(entry.channel)) {
         const stream = deps.modelConnection?.();
         if (!document?.id || !stream || !matchesHostIpcOwnerStamp(before.owner, stream.owner)

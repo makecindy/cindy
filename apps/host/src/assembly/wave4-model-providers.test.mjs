@@ -1,6 +1,8 @@
 import '../boot-settings.ts';
+import { createQuotaProxy } from '../../../desktop/src/main/host-window-adapters/providerQuotaProxyCore.ts';
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { hostOutbound } from '../outbound.mjs';
+import { generateKeyPairSync, sign, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import os from 'node:os';
@@ -32,7 +34,7 @@ import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.ts';
 import { hostAssemblySources } from './wiring/index.ts';
 import { createHostModelAccess } from '../agent/model-access.ts';
 import { createProviderCatalog } from '../agent/providers.mjs';
-import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.ts';
+import { createWave4RuntimeOwners, createWave4WindowRegistrar } from '../agent/wave4/runtimeOwners.ts';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.ts';
@@ -62,6 +64,12 @@ const sessionId = 'session';
 const providerId = 'acp-plugin:test:harness';
 const offer = { agentKind: 'acp', model: 'new', providerId, groupName: 'g', crossEngine: false,
   modelName: 'New', sourceName: 'Plugin', fromLabel: 'Old · Plugin', selection: { type: 'route', id: 'g' } };
+const usage = 'maker:provider:account-usage';
+const bailian = 'maker:provider:bailian-quota-connection';
+const qianfan = 'maker:provider:qianfan-quota-connection';
+const quotaCommands = [[usage, [{ providerId: 'q' }, { sender: 1 }]],
+  [bailian, [{ providerId: 'c', action: 'connect' }, { sender: 1 }]],
+  [qianfan, [{ providerId: 'q', action: 'disconnect' }, { sender: 1 }]]];
 const commands = [[rotate, []], [refresh, ['xd']], [rediscover, ['xd']], [auto, ['providers-open']],
   [apply, [{ sessionId, offer }]]];
 
@@ -147,7 +155,7 @@ async function fixture(context) {
   const taskWriteAdmission = { assertWritable, profileHoldGeneration,
     readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending };
   const services = { profileDir: profile, runtime: { state: 'ready', owner: 'fixture' }, account: { authenticated: true, realm: 'global' },
-    providerConfig, taskWriteAdmission, sessionControlAdmission, admission: gate.admission, eventHub: events,
+    providerConfig, hostWriteRefusal: () => held ? "hold" : null, taskWriteAdmission, sessionControlAdmission, admission: gate.admission, eventHub: events,
     assertHostIpcWritable: assertWritable, inputQueue: { profileHoldGeneration }, hostSessionStop: { ipc: {} },
     generatedImages: {}, interactionBroker: {}, profileHolds: {}, ownerBoundary: {},
     hostAuxiliaryModels: { ipc: {} }, hostLog: console };
@@ -187,7 +195,7 @@ async function fixture(context) {
     heldReason: () => held ? 'held' : null, maker: () => null, orca: () => null,
     captureDocument: (req, lease) => controllers.captureDocument(req, getActiveDataOwnerPushStamp, lease),
   });
-  const controllers = owners.bindConfirmations(createHostConfirmations({ current }));
+  const controllers = owners.bindConfirmations(createHostConfirmations({ current, onRegistered: createWave4WindowRegistrar(owners.registerSessionWindow) }));
   Object.assign(services, { captureWave4: owners.capture, listProviders, layout: { ...layout, configDir: root },
     agentGraph: { maker: { refreshAgentLocalModels: () => assert.fail('unexpected external model request') } } });
   const batch = batchOneSources(services, {
@@ -212,7 +220,8 @@ async function fixture(context) {
       if (record.outcome === 'result_mismatch') mismatches.push(record);
       control.onReply?.(record);
     } });
-  const base = await listen(t, createHostServer({ instanceId, token, ipcRoute: route, events,
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const base = await listen(t, createHostServer({ instanceId, token, ipcRoute: route, events, nativeWindowPublicKey: publicKey,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => true,
     connectController(caller, send) {
       const disconnect = controllers.connect(caller, send);
@@ -224,7 +233,12 @@ async function fixture(context) {
   const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': randomUUID(),
     'x-cindy-host-owner': owner.dataOwnerId, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
   const ready = Promise.withResolvers();
-  const stream = startHostEventStream({ confirmations: true,
+  const connection = { id: headers['x-cindy-model-connection'], owner, signal: new AbortController().signal };
+  let challenge;
+  const stream = startHostEventStream({ confirmations: true, wallpaperProgress: {
+    owner: getActiveDataOwnerPushStamp, connection: () => connection,
+    onReady: port => { challenge = port.windowChallenge; },
+  },
     open: (query, signal) => fetch(base + '/events' + query, { headers, signal }),
     onState(state) { if (state.status === 'connected') ready.resolve(); }, onError: ready.reject, onEvent() {} });
   t.after(() => stream.stop());
@@ -236,8 +250,20 @@ async function fixture(context) {
         ...(entry && { 'x-cindy-ipc-contract': hostIpcFingerprint(entry) }) }, body: JSON.stringify({ owner, ...body }) });
     return { status: res.status, ...await res.json() };
   }
-  async function open(document) {
-    const response = await post(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+  async function open(document, windowRole) {
+    const born = Date.now();
+    let windowBinding;
+    if (windowRole) {
+      assert.ok(challenge);
+      const ts = born.toString(16).padStart(12, '0');
+      document = ts.slice(0, 8) + '-' + ts.slice(8) + '-7' + randomUUID().slice(15);
+      const streamId = headers['x-cindy-model-connection'];
+      const message = ['cindy-window-open', 1, 2, instanceId, streamId, challenge, 1, document, born,
+        owner.dataOwnerId, owner.ownerGeneration, windowRole];
+      windowBinding = { version: 1, streamId, connectionGeneration: 1, documentId: document, ownerStamp: owner,
+        windowRole, proof: sign(null, Buffer.from(JSON.stringify(message)), privateKey).toString('base64url') };
+    }
+    const response = await post(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born, windowBinding });
     assert.equal(response.status, 200, JSON.stringify(response));
     const call = (channel, args, name = document, options) => post(name, channel, { args, documentTicket: response.result }, options);
     return { call, async run(channel, args) {
@@ -246,7 +272,7 @@ async function fixture(context) {
       return reply.result;
     }, retire: () => post(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket: response.result }) };
   }
-  return { t, owner, control, release: gate.release, owners, key: () => providerConfig.builtinStore.get('xd'),
+  return { t, owner, control, providerConfig, release: gate.release, owners, key: () => providerConfig.builtinStore.get('xd'),
     model: () => opened.db.prepare('SELECT model FROM sessions WHERE id=?').pluck().get(sessionId),
     source, login, open, pushes, bindings, hold(value) { held = value; generation++; },
     observe(fn) { onPush = fn; } };
@@ -300,7 +326,7 @@ test('native provider documents isolate draft tickets, outbound probes and commi
   assert.equal(f.pushes.length, 1);
   assert.deepEqual(f.pushes[0].ownerStamp, f.owner);
   const cases = [[scan, []], [edit, [id, changes]], [preview, [id]], [cancel, [id]], [probe, [connection]],
-    [list, [spec]], [detect, [detection]], [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands];
+    [list, [spec]], [detect, [detection]], [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands, ...quotaCommands];
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
     assert.equal(entry.documentScope, 'connection');
@@ -454,3 +480,203 @@ test('switching account during a model request leaves the original projection un
   assert.equal(f.control.fetches, 1);
   assert.deepEqual(f.control.catalogs, []);
 });
+
+async function quotaFixture(context) {
+  const f = await fixture(context);
+  const catalog = getActiveCatalog().providers;
+  function provider(id, upstream, catalogPresetId) {
+    const row = { id, source: 'user', auth: { method: 'apiKey' },
+      routing: { codex: { upstream, catalogPresetId, authStrategy: 'api-key-header' } } };
+    catalog.push(row);
+    f.t.after(() => catalog.splice(catalog.indexOf(row), 1));
+    return row;
+  }
+  provider('q', 'https://qianfan.baidubce.com/v2/tokenplan/personal');
+  provider('c', 'https://coding.dashscope.aliyuncs.com/v1', 'aliyun-bailian-coding');
+  provider('b', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'aliyun-bailian-token-plan-cn');
+  provider('ds', 'https://api.deepseek.com');
+  let key = 'synthetic';
+  f.providerConfig.mutationSecrets.writeKey('c', 'codex', key);
+  const rotateKey = () => f.providerConfig.mutationSecrets.writeKey('c', 'codex', key += '-next');
+  const calls = [];
+  const proxy = createQuotaProxy({
+    open(plan, id, binding, live) {
+      assert.ok(live());
+      const read = async () => {
+        calls.push('read-' + id);
+        return { status: 'ready', snapshot: { kind: plan === 'qianfan' ? 'qianfan-personal-quota' : 'bailian-coding-quota',
+          fetchedAt: 1, windows: [], used: 1 }, stale: false };
+      };
+      return {
+        async connect() {
+          calls.push('connect-' + id);
+          await f.control.before('connect');
+          return read();
+        },
+        read,
+        async clear() { calls.push('clear-' + id); return true; },
+      };
+    },
+    changed(plan, id) { calls.push('changed-' + id); },
+  });
+  async function open(id, sender) {
+    const w = await f.open(id, sender === 1 ? 'main' : 'secondary');
+    const controller = new AbortController();
+    f.t.after(() => controller.abort());
+    const origin = { sender, owner: f.owner, signal: controller.signal, check: () => controller.signal.throwIfAborted() };
+    return { ...w, abort: () => controller.abort(), quota: (channel, input) => proxy(origin, channel, [input],
+      async target => {
+        const answer = await w.run(channel, [input, target]);
+        await f.control.grant?.(input, target);
+        return answer;
+      }) };
+  }
+  return { ...f, calls, change: rotateKey, a: await open('quota-a', 1), b: await open('quota-b', 2) };
+}
+
+test('quota document binds real Host grants, local sessions and one-time confirmations to the original window', async t => {
+  const { a, b, calls } = await quotaFixture(t);
+  const connect = { providerId: 'c', action: 'connect' };
+  const pending = await a.quota(bailian, connect);
+  const confirmationId = pending.bailianCodingBinding.confirmationId;
+  const confirm = { providerId: 'c', action: 'confirm', confirmationId };
+  assert.equal((await a.quota(usage, { providerId: 'c' })).bailianCodingBinding.confirmationId, confirmationId);
+  await assert.rejects(b.quota(bailian, confirm));
+  await assert.rejects(a.quota(bailian, { ...confirm, confirmationId: randomUUID() }));
+  assert.equal((await a.quota(bailian, confirm)).bailianCodingBinding.state, 'confirmed');
+  await assert.rejects(a.quota(bailian, confirm));
+  assert.equal((await b.quota(usage, { providerId: 'c' })).error, 'no-credentials');
+  assert.equal((await a.quota(qianfan, { providerId: 'q', action: 'connect' })).status, 'ready');
+  assert.equal((await a.quota(usage, { providerId: 'q' })).status, 'ready');
+  assert.equal((await a.quota(qianfan, { providerId: 'q', action: 'disconnect' })).error, 'no-credentials');
+  assert.equal((await a.quota(bailian, { providerId: 'b', action: 'connect' })).status, 'ready');
+  assert.equal(calls.filter(c => c === 'connect-c').length, 1);
+  assert.equal(calls.filter(c => c === 'changed-c').length, 2);
+  await a.retire();
+  await assert.rejects(a.quota(usage, { providerId: 'c' }));
+});
+
+test('quota document rejects another registration, sender, action, route or receipt replay', async t => {
+  const { a, b, hold, change } = await quotaFixture(t);
+  const input = { providerId: 'c', action: 'connect' };
+  const target = { sender: 1 };
+  const grant = () => a.run(bailian, [input, target]);
+  const value = await grant();
+  const claim = { ...target, receipt: value.ticket };
+  assert.equal(JSON.stringify(value).includes('synthetic'), false);
+  assert.equal((await b.call(bailian, [input, claim])).ok, false);
+  assert.equal((await a.call(bailian, [input, { ...claim, sender: 2 }])).ok, false);
+  assert.equal((await a.call(bailian, [{ ...input, action: 'disconnect' }, claim])).ok, false);
+  assert.equal((await a.run(bailian, [input, claim])).kind, 'accepted');
+  assert.equal((await a.call(bailian, [input, claim])).ok, false);
+  assert.equal((await a.call(qianfan, [input, target])).ok, false);
+  assert.equal((await a.call(usage, [input, target])).ok, false);
+  const next = await grant();
+  change();
+  assert.equal((await a.call(bailian, [input, { ...target, receipt: next.ticket }])).ok, false);
+  hold(true);
+  assert.equal((await a.call(bailian, [input, target])).ok, false);
+});
+
+for (const mode of ['hold', 'credentials', 'retire', 'abort', 'release', 'owner', 'disconnect']) {
+  test('quota document invalidates late native completion on ' + mode, async t => {
+    const f = await quotaFixture(t);
+    const started = Promise.withResolvers(), finish = Promise.withResolvers();
+    f.control.before = () => { started.resolve(); return finish.promise; };
+    const input = { providerId: 'c', action: 'connect' };
+    const pending = f.a.quota(bailian, input);
+    await Promise.race([pending, started.promise]);
+    if (mode === 'hold') { f.hold(true); f.hold(false); }
+    if (mode === 'credentials') f.change();
+    if (mode === 'retire') await f.a.retire();
+    if (mode === 'abort') f.a.abort();
+    if (mode === 'release') await f.release();
+    if (mode === 'owner') { f.login('other'); f.login('fixture'); }
+    if (mode === 'disconnect') await f.a.quota(bailian, { ...input, action: 'disconnect' });
+    finish.resolve();
+    await assert.rejects(pending);
+    assert.equal(f.calls.filter(c => c === 'changed-c').length, mode === 'disconnect' ? 1 : 0);
+    assert.equal(f.calls.filter(c => c === 'clear-c').length, 1);
+  });
+}
+
+test('quota document rejects an unsigned document even with the original sender number', async t => {
+  const f = await quotaFixture(t);
+  const other = await f.open('unsigned');
+  assert.equal((await other.call(usage, [{ providerId: 'q' }, { sender: 1 }])).ok, false);
+});
+
+test('quota document does not open a late connection after a newer disconnect', async t => {
+  const f = await quotaFixture(t);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  f.control.grant = input => {
+    if (input.action === 'connect') { started.resolve(); return finish.promise; }
+  };
+  const pending = f.a.quota(qianfan, { providerId: 'q', action: 'connect' });
+  await Promise.race([pending, started.promise]);
+  await f.a.quota(qianfan, { providerId: 'q', action: 'disconnect' });
+  finish.resolve();
+  await assert.rejects(pending);
+  assert.deepEqual(f.calls, ['changed-q']);
+});
+
+test('quota document reads scoped credentials only through the host transport and fences credential replacement', async t => {
+  const f = await quotaFixture(t);
+  const change = () => f.providerConfig.mutationSecrets.writeKey('ds', 'codex', randomUUID());
+  change();
+  let requests = 0;
+  t.mock.method(hostOutbound, 'outboundFetch', async (url, options, check) => {
+    assert.equal(url, 'https://api.deepseek.com/user/balance');
+    assert.equal(options.redirect, 'error');
+    check();
+    if (++requests === 2) change();
+    return Response.json({ is_available: true, balance_infos: [] });
+  });
+  const input = { providerId: 'ds', agent: 'codex', forceRefresh: true };
+  const result = await f.a.quota(usage, input);
+  assert.equal(result.snapshot.kind, 'deepseek-balance');
+  assert.equal(result.dashboardUrl, 'https://platform.deepseek.com/usage');
+  await assert.rejects(f.b.quota(usage, input));
+  assert.equal(requests, 2);
+  assert.deepEqual(f.calls, []);
+});
+
+test('quota document disallows reads while native login is not yet acknowledged and retires an old confirmation', async t => {
+  const f = await quotaFixture(t);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  f.control.grant = (input, target) => {
+    if (target.receipt && input.action === 'connect') {
+      started.resolve();
+      return finish.promise;
+    }
+  };
+  const input = { providerId: 'c', action: 'connect' };
+  const pending = f.a.quota(bailian, input);
+  await Promise.race([pending, started.promise]);
+  await assert.rejects(f.a.quota(usage, { providerId: 'c' }));
+  finish.resolve();
+  const previous = (await pending).bailianCodingBinding.confirmationId;
+  const replacement = (await f.a.quota(bailian, input)).bailianCodingBinding.confirmationId;
+  await assert.rejects(f.a.quota(bailian, { ...input, action: 'confirm', confirmationId: previous }));
+  const confirmed = await f.a.quota(bailian, { ...input, action: 'confirm', confirmationId: replacement });
+  assert.equal(confirmed.bailianCodingBinding.state, 'confirmed');
+});
+
+for (const cause of ['hold', 'credential', 'owner']) {
+  test('quota document checks the original authority at final acceptance on ' + cause, async t => {
+    const f = await quotaFixture(t);
+    let replies = 0;
+    f.control.onReply = event => {
+      if (event.channel !== bailian || event.outcome !== 'ok' || ++replies !== 2) return;
+      if (cause === 'hold') f.hold(true);
+      if (cause === 'credential') f.change();
+      if (cause === 'owner') f.login('other');
+    };
+    const pending = f.a.quota(bailian, { providerId: 'c', action: 'connect' });
+    if (cause === 'hold') assert.equal((await pending).bailianCodingBinding.state, 'pending');
+    else await assert.rejects(pending);
+    assert.equal(replies, 2);
+    assert.equal(f.calls.filter(c => c === 'connect-c').length, 1);
+    assert.equal(f.calls.filter(c => c === 'changed-c').length, cause === 'hold' ? 1 : 0);
+  });
+}

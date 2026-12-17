@@ -5,7 +5,8 @@ import { EventEmitter } from 'node:events';
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
-import { createHostIpcDocumentPolicy, HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { installQuotaProxy } from '../host-window-adapters/providerQuotaProxyCore.js';
+import { findHostIpcEntry, createHostIpcDocumentPolicy, HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL } from '../../shared/appearanceSettings.js';
 import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
 import { DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
@@ -25,6 +26,8 @@ const entries = [image, video, other].map((channel): HostIpcEntry => ({
   channel, contractVersion: 1, access: 'write', documentScope: 'connection', nativeOnly: true,
   audience: ['local'], sender: 'trusted-app-renderer', params: [{ type: 'json' }], result: { type: 'boolean' },
 }));
+const quota = 'maker:provider:qianfan-quota-connection';
+entries.push(findHostIpcEntry(quota)!);
 const progress = { kind: 'image', wallpaperId: 'cindy-neon', loaded: 33, total: 100 };
 
 async function fixture(negotiate = true, challenge = randomBytes(32).toString('base64url')) {
@@ -88,6 +91,11 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       calls.push(call);
       if (call.operation === 'open') await opening();
       if (call.args) beforeWrite();
+      if (decodeURIComponent(String(url)).endsWith(quota)) {
+        const target = call.args?.[1] as { receipt?: string };
+        return Response.json({ ok: true, result: target.receipt ? { kind: 'accepted' } :
+          { kind: 'native', ticket: 'one', binding: 'current', generation: 0, plan: 'qianfan' } });
+      }
       if (call.args && decodeURIComponent(String(url)).includes('ensure-wallpaper')) {
         const gate = Promise.withResolvers<void>();
         pending.push(gate);
@@ -103,7 +111,7 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
   function page(role: 'main' | 'secondary' | 'unknown' = 'main', url = role === 'secondary' ? app + '?secondaryWindow=1' : app) {
     let destroyed = false;
     const frame = { url, parent: null, detached: false, send: vi.fn(), isDestroyed: () => destroyed };
-    const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => destroyed });
+    const sender = Object.assign(new EventEmitter(), { id: windows.size + 1, mainFrame: frame, isDestroyed: () => destroyed });
     const win = { webContents: sender, isDestroyed: () => destroyed } as unknown as BrowserWindow;
     markAppContentWindow(win);
     windows.set(win.webContents, win);
@@ -124,7 +132,8 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
         documentId: call.documentId, downloadId: call.downloadId, progress: { ...progress, kind: channel === image ? 'image' : 'video' } };
       return { packet, finish() { gate.resolve(); return result; } };
     }
-    return { sender, frame, event, invoke, download, destroy };
+    const connect = (...args: unknown[]) => handlers.get(quota)!(event, ...args);
+    return { sender, frame, event, invoke, download, destroy, connect };
   }
   return { calls, open, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge };
 }
@@ -287,4 +296,37 @@ it.each(['navigate', 'destroy', 'replace', 'owner', 'frame', 'invalidate', 'clos
   expect(a.frame.send).not.toHaveBeenCalled();
   if (!['close', 'owner', 'invalidate'].includes(change)) expect(b.frame.send).toHaveBeenCalledOnce();
   await Promise.allSettled([left.finish(), right.finish()]);
+});
+
+it('injects the quota target from the attested original window, never the renderer', async () => {
+  const f = await fixture();
+  const a = f.page(), b = f.page('secondary');
+  const cleared = vi.fn(async () => true), changed = vi.fn();
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const input = { providerId: 'q', action: 'connect' };
+  installQuotaProxy({
+    open: () => ({
+      async connect() {
+        started.resolve();
+        await release.promise;
+        return { status: 'unavailable', error: 'no-credentials' };
+      },
+      async read() { throw new Error('Unexpected read'); },
+      clear: cleared,
+    }),
+    changed,
+  });
+  await expect(a.connect(input, { sender: b.sender.id })).rejects.toThrow();
+  const pending = Promise.resolve(a.connect(input));
+  await Promise.race([started.promise, pending]);
+  expect(f.calls[0]?.windowBinding?.windowRole).toBe('main');
+  expect(f.calls[1]?.args).toEqual([input, { sender: a.sender.id }]);
+  a.destroy();
+  release.resolve();
+  await expect(pending).rejects.toThrow();
+  expect(cleared).toHaveBeenCalledTimes(1);
+  expect(changed).not.toHaveBeenCalled();
+  await expect(b.connect(input)).resolves.toMatchObject({ error: 'no-credentials' });
+  expect(f.calls.at(-1)?.args).toEqual([input, { sender: b.sender.id, receipt: 'one' }]);
+  expect(changed).toHaveBeenCalledTimes(1);
 });

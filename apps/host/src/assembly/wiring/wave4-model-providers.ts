@@ -6,13 +6,14 @@ import { createProviderDiscoveryImport } from '../../agent/m7/providerDiscoveryI
 import { createProviderDraftMemory, type ProviderAuthority } from '../../agent/m7/providerDraftMemory.js';
 import { createProviderFetchSources } from '../../agent/m7/providerFetchSources.js';
 import { bindProviderShareOwner } from '../../agent/m7/providerShareOwner.js';
+import { createQuotaGrantCore } from '../../agent/wave4/providerQuotaGrantCore.js';
 import { assertHostTaskOwner } from '../../agent/provisional-session-commit.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import type { ProfileModelsServices } from './profile-models.js';
 import type { SharedWiringServices } from './services.js';
 
 export type Wave4ModelProvidersServices = Pick<SharedWiringServices,
-  'account' | 'admission' | 'captureWave4' | 'eventHub' | 'sessionControlAdmission' | 'taskWriteAdmission'
+  'account' | 'admission' | 'captureWave4' | 'eventHub' | 'sessionControlAdmission' | 'taskWriteAdmission' | 'hostWriteRefusal'
 > & Pick<ProfileModelsServices, 'providerConfig'>;
 
 function retired(): never {
@@ -69,7 +70,7 @@ function bindDocument(ports: Wave4ModelProvidersServices, life: AbortSignal, cal
     holdGeneration: () => authority.profileHoldGeneration(), readOwner: () => authority.readOwnerStamp(),
     authRealm: () => ports.account.realm ?? '', notesChanged: stamp => publish(PROVIDER_SHARE_IPC.NOTES_CHANGED, stamp),
   }));
-  return { lease, memory, imports, diagnostics, setNote: notes['provider-share:set-received-note'] };
+  return { lease, memory, imports, diagnostics, quota: createQuotaGrantCore(ports, life, lease), setNote: notes['provider-share:set-received-note'] };
 }
 
 export function wireWave4ModelProviders(ports: Wave4ModelProvidersServices) {
