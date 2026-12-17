@@ -768,8 +768,10 @@ export class DeviceLinkClient {
     return (this.ws?.bufferedAmount ?? 0) > SOCKET_DATA_LOW_WATER_BYTES
       || (peer?.pendingBytes ?? 0) > SOCKET_DATA_LOW_WATER_BYTES
       || (peer?.pending.size ?? 0) >= MAX_TRANSPORT_REASSEMBLIES / 2;
-  }, (dst, reason, snapshot) => {
-    this.stallDiagnostics.record('admission', { dst: diagnosticRef(dst), reason, ...snapshot, transport: this.transportDiagnostic(dst) });
+  }, {
+    report: (dst, reason, snapshot) => this.stallDiagnostics.record('admission', { reason }, () => ({
+      dst: diagnosticRef(dst), ...snapshot(), transport: this.transportDiagnostic(dst),
+    })),
   }, () => this.monotonicNow());
   private readonly opts: DeviceLinkClientOptions;
   private readonly timing: DeviceLinkTiming;

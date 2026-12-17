@@ -205,6 +205,38 @@ describe('host transport policy', () => {
 });
 
 describe('outbound invoke admission', () => {
+  it('skips suppressed admission snapshots while retaining counts and resuming after flush', async () => {
+    vi.useFakeTimers();
+    const info = vi.fn();
+    const { client } = makeHarness({ logger: { info, debug: vi.fn(), warn: vi.fn(), error: vi.fn() } });
+    const scheduler = client['invokeScheduler'];
+    const snapshot = vi.spyOn(scheduler, 'snapshot');
+    const transport = vi.spyOn(client as unknown as { transportDiagnostic(dst: string): unknown }, 'transportDiagnostic');
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const pending = Array.from({ length: 140 }, () => scheduler.run('peer', false, 90_000, () => blocked).catch(error => error));
+    const refused = vi.fn(async () => 1);
+    try {
+      for (let index = 0; index < 20; index++) {
+        await expect(scheduler.run('peer', false, 30_000, refused)).rejects.toMatchObject({ code: 'BACKPRESSURE' });
+      }
+      expect(snapshot).toHaveBeenCalledTimes(4);
+      expect(transport).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('"admission:full":16'));
+      await expect(scheduler.run('peer', false, 30_000, refused)).rejects.toMatchObject({ code: 'BACKPRESSURE' });
+      expect(snapshot).toHaveBeenCalledTimes(5);
+      expect(transport).toHaveBeenCalledTimes(5);
+      expect(refused).not.toHaveBeenCalled();
+    } finally {
+      scheduler.clear(new DeviceLinkError('NOT_CONNECTED', 'stop'));
+      release();
+      await Promise.all(pending);
+      client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps group and shared quota displays behind task traffic on the same physical host', async () => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
