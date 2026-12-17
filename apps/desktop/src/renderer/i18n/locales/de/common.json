@@ -22003,6 +22003,8 @@
       "cleanBatch": "Diese Gruppe bereinigen",
       "retryScanLater": "Diese Prüfung wurde nicht fortgesetzt. Später erneut versuchen.",
       "measurementProgress": "In dieser Gruppe erfasst {{measured}}/{{total}}",
+      "measuring": "Wird gemessen",
+      "measuringTip": "Speicherplatz des aktuellen Worktrees wird gemessen",
       "notCounted": "Nicht erfasst",
       "notMeasured": "Nicht geschätzt",
       "lastMeasured": "Zuletzt geschätzt {{time}}",
