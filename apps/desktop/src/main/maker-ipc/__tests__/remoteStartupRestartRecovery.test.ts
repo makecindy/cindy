@@ -149,6 +149,7 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     });
     expect(firstProj.autoResumePending?.providerRestarting).toBeUndefined();
     expect(firstProj.error).toBeNull();
+    expect(firstProj.pendingQueue[0]?.waitingForRemoteAccount).toBe(true);
     expect(wakeCb).toBeTypeOf('function');
 
     wakeCb!();
@@ -164,6 +165,7 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     }
     expect(coordinator.getProjection('sess-1').autoResumePending).toBeUndefined();
     expect(coordinator.getProjection('sess-1').error).toContain('still offline');
+    expect(coordinator.getProjection('sess-1').pendingQueue[0]?.waitingForRemoteAccount).toBeUndefined();
     expect(unsubSpy).toHaveBeenCalledTimes(REMOTE_STARTUP_DEFAULT_MAX_ATTEMPTS);
     coordinator.disposeRemoteStartupRecoveries();
   });
@@ -234,6 +236,7 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     await vi.advanceTimersByTimeAsync(0);
     expect(coordinator.getProjection('sess-term').autoResumePending).toBeUndefined();
     expect(coordinator.getProjection('sess-term').error).toContain(errorText);
+    expect(coordinator.getProjection('sess-term').pendingQueue[0]?.waitingForRemoteAccount).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
     coordinator.disposeRemoteStartupRecoveries();
   });
@@ -482,6 +485,8 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     coordinator.wakeSession('sess-move', 'idle');
     await vi.advanceTimersByTimeAsync(0);
     expect(coordinator.getProjection('sess-move').autoResumePending).toMatchObject({ attempt: 1 });
+    expect(coordinator.getProjection('sess-move').pendingQueue.map(item => [item.clientId, item.waitingForRemoteAccount]))
+      .toEqual([['c-head', true], ['c-second', undefined]]);
     expect(unsubs).toHaveLength(2);
     expect(unsubs[1]).not.toHaveBeenCalled();
     shouldSucceed = true;
@@ -490,6 +495,7 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     await vi.advanceTimersByTimeAsync(0);
     expect(coordinator.getProjection('sess-move').autoResumePending).toBeUndefined();
     expect(coordinator.getProjection('sess-move').pendingQueue.map((item) => item.clientId)).toEqual(['c-head']);
+    expect(coordinator.getProjection('sess-move').pendingQueue[0]?.waitingForRemoteAccount).toBeUndefined();
     coordinator.clearSession('sess-move');
 
     shouldSucceed = false;
