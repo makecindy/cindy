@@ -7,7 +7,8 @@ export type BotGroupMentionSegments = (text: string) => readonly MentionSegment[
 
 type InlinePart = { node: ElementContent; start: number; end: number; children?: InlinePart[] };
 
-const FORMATTING = new Set(['strong', 'em', 'del', 'b', 'i', 's', 'span', 'sub', 'sup']);
+export const BOT_GROUP_MENTION_FORMATTING_TAGS = new Set(['strong', 'em', 'del', 'b', 'i', 's', 'span', 'sub', 'sup']);
+const FORMATTING = BOT_GROUP_MENTION_FORMATTING_TAGS;
 const BARRIERS = new Set(['blockquote', 'pre', 'code', 'a', 'img', 'br', 'math', 'svg', 'input', 'button']);
 const CAPSULE = 'inline-block max-w-full whitespace-normal rounded px-1 align-baseline font-medium [overflow-wrap:anywhere]';
 const MENTION_CLASSES = {

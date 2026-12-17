@@ -154,6 +154,32 @@ describe('FindInPageBar', () => {
     expect(getHighlight(MATCH_HIGHLIGHT_NAME)).toBeUndefined();
   });
 
+  it('matches mentions inside split inline formatting while respecting barriers and hidden nodes', async () => {
+    const page = document.createElement('main');
+    page.innerHTML = [
+      '<p><strong>before<br>hello </strong><span data-bot-group-mention="self" style="display:inline-block"><strong><em>@Alex</em></strong></span><strong> bye<br>after</strong></p>',
+      '<p><strong>hi </strong><span data-bot-group-mention="plain"><strong>@Al</strong>ex</span> done</p>',
+      '<p>see <code>code</code> <span data-bot-group-mention="plain">@Alex</span> <span class="katex">x</span> <span style="display:block">blk</span><span data-bot-group-mention="plain">@Sam</span></p>',
+      '<p><span style="display:inline-block">badge</span><span data-bot-group-mention="plain">@Sam</span></p>',
+      '<p>left <span hidden>secret</span><span data-bot-group-mention="plain">@Kai</span> ok<span hidden>tail</span></p>',
+    ].join('');
+    const input = await openFindBar(page);
+
+    fireEvent.change(input, { target: { value: 'hello @Alex' } });
+    expect(getHighlight(MATCH_HIGHLIGHT_NAME)?.ranges.map(range => range.toString())).toEqual(['hello @Alex']);
+    fireEvent.change(input, { target: { value: '@Alex bye' } });
+    expect(getHighlight(MATCH_HIGHLIGHT_NAME)?.ranges.map(range => range.toString())).toEqual(['@Alex bye']);
+    fireEvent.change(input, { target: { value: 'hi @Alex done' } });
+    expect(getHighlight(MATCH_HIGHLIGHT_NAME)?.ranges.map(range => range.toString())).toEqual(['hi @Alex done']);
+    fireEvent.change(input, { target: { value: '@Kai ok' } });
+    expect(getHighlight(MATCH_HIGHLIGHT_NAME)?.ranges.map(range => range.toString())).toEqual(['@Kai ok']);
+
+    for (const blocked of ['beforehello', 'byeafter', 'afterhi', 'code @Alex', '@Alex x', 'blk@Sam', 'badge@Sam', 'left @Kai', 'secret']) {
+      fireEvent.change(input, { target: { value: blocked } });
+      expect(getHighlight(MATCH_HIGHLIGHT_NAME), blocked).toBeUndefined();
+    }
+  });
+
   it('requests full logical text only while open and releases on close or unmount', async () => {
     expect(isPageTextAccessActive()).toBe(false);
     await openFindBar();
