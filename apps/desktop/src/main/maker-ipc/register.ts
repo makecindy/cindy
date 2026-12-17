@@ -465,6 +465,7 @@ import { and, asc, desc, eq, gte, inArray, isNull, like, lt, ne, or, sql } from 
 import {
   applyScheduledModelSelection,
   createScheduledModelScope,
+  clearNoopScheduledModelBaseline,
   createScheduledModelSelectionResolver,
   reconcileResolvedSelectionRoute,
   reconcileScheduledModelRouteBeforeBaseline,
@@ -14579,6 +14580,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!updated.length) return false;
       await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
       return true;
+    },
+    clearNoop: async (sessionId, raw, baseline) => {
+      const owner = captureSessionRuntimeControlOwnerEpoch();
+      const cleared = await clearNoopScheduledModelBaseline(getDbClient(), sessionId, raw, baseline);
+      if (!sessionRuntimeControlOwnerEpochMatches(owner)) throw new Error('Account changed during scheduled model selection');
+      if (cleared) await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
+      return cleared;
     },
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||
       isUserPendingAgentSwitchIntent(agentSwitchPending.get(sessionId)),
