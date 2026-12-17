@@ -10,6 +10,18 @@ const flag = { type: 'boolean' } as const;
 
 export const LOCAL_AGENT_IPC = [
   {
+    ...native, channel: 'local-agent:confirmation:answer', access: 'write', timeoutMs: 30_000,
+    params: [{ type: 'oneOf', variants: [
+      { type: 'object', properties: { wait: { type: 'boolean', literal: true } } },
+      { type: 'object', properties: { ticket: text, accepted: flag } },
+    ] }],
+    result: { type: 'oneOf', variants: [
+      flag, { type: 'object', properties: {
+        ticket: text, title: copy, message: copy, detail: copy, confirmText: copy, cancelText: copy,
+      } },
+    ] },
+  },
+  {
     ...native, channel: 'local-agent:connections', access: 'read', params: [],
     result: { type: 'array', maxItems: 32, items: { type: 'object', properties: {
       id: text, name: text, clientId: { ...text, optional: true }, createVisibleSessions: { ...flag, optional: true },
@@ -27,17 +39,5 @@ export const LOCAL_AGENT_IPC = [
   },
   {
     ...native, channel: 'local-agent:set-create-visible-sessions', access: 'write', params: [text, flag], result: flag,
-  },
-  {
-    ...native, channel: 'local-agent:confirmation:answer', access: 'write', timeoutMs: 30_000,
-    params: [{ type: 'oneOf', variants: [
-      { type: 'object', properties: { wait: { type: 'boolean', literal: true } } },
-      { type: 'object', properties: { ticket: text, accepted: flag } },
-    ] }],
-    result: { type: 'oneOf', variants: [
-      flag, { type: 'object', properties: {
-        ticket: text, title: copy, message: copy, detail: copy, confirmText: copy, cancelText: copy,
-      } },
-    ] },
   },
 ] as const satisfies readonly HostIpcEntry[];

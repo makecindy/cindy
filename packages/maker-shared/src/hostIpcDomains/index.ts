@@ -3,6 +3,7 @@ export { families as catalogsCredentials } from './catalogs-credentials.js';
 export { families as devicesOrca } from './devices-orca.js';
 export { families as imConnections } from './im-connections.js';
 export { families as im } from './im.js';
+export { families as localAgent } from './local-agent.js';
 export { families as modelsSsh } from './models-ssh.js';
 export { families as pluginOperations } from './plugin-operations.js';
 export { families as plugins } from './plugins.js';

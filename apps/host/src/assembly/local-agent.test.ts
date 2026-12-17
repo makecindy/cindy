@@ -42,7 +42,7 @@ import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, isS
 import { createHostMessageStore } from '../message-store.js';
 import { createHostAgentHandoffPending } from '../agent/handoff-pending.js';
 
-const [list, dev, revoke, preference, control] = LOCAL_AGENT_IPC;
+const [control, list, dev, revoke, preference] = LOCAL_AGENT_IPC;
 type Doc = { id: string; signal: AbortSignal };
 async function fixture(t: TestContext, packaged = false, visible = false) {
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-read-')));

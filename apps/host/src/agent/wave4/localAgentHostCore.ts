@@ -18,7 +18,8 @@ import { captureSessionRequest, type SessionRequestScope } from './helpAskRuntim
 import { createLocalAgentConsent } from './localAgentConsentCore.js';
 import { createLocalAgentReadOwner, type LocalAgentReadPorts } from './localAgentReadOwner.js';
 
-import type { Maker } from '@cindy/maker-core';
+import { LOCAL_AGENT_CLIENT, type Maker } from '@cindy/maker-core';
+import type { LocalAgentExecutionRoute } from '../../../../desktop/src/main/local-agent/groupRoute.js';
 import { createLocalAgentVisibleHost, type LocalAgentVisiblePorts } from './localAgentVisibleCore.js';
 
 export interface LocalAgentHostPorts extends Omit<LocalAgentReadPorts, 'current'> {
@@ -37,9 +38,34 @@ function deny(): never {
 
 let epoch = 0;
 
+export function refuseRemoteLocalAgentRoute(route: Partial<LocalAgentExecutionRoute> & { agentDeviceId?: string | null }) {
+  if (route.agentDeviceId || route.groupAssigned || route.groupBinding)
+    throw new Error('[REMOTE_AGENT_UNAVAILABLE] Host local applications run on this computer only');
+}
+
+export type ExecutionMaker = NonNullable<ReturnType<LocalAgentHostPorts['graph']>>['maker'];
+export function localAgentLocalExecution(maker: ExecutionMaker): ExecutionMaker {
+  return Object.freeze({
+    listAvailableAgents: () => maker.listAvailableAgents(),
+    recyclePiRuntimeIfResourcesDrifted: (...args: Parameters<ExecutionMaker['recyclePiRuntimeIfResourcesDrifted']>) =>
+      maker.recyclePiRuntimeIfResourcesDrifted(...args),
+    getSession: (id: string) => maker.getSession(id),
+    startLocalAgentSession(...args: Parameters<ExecutionMaker['startLocalAgentSession']>) {
+      refuseRemoteLocalAgentRoute(args[1][LOCAL_AGENT_CLIENT] ?? {});
+      return maker.startLocalAgentSession(...args);
+    },
+    createSession(...args: Parameters<ExecutionMaker['createSession']>) {
+      const [options] = args;
+      refuseRemoteLocalAgentRoute({ agentDeviceId: options.agentDeviceId, ...options[LOCAL_AGENT_CLIENT] });
+      return maker.createSession(...args);
+    },
+  });
+}
+
 export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
   const graph = ports.graph() ?? deny();
   const maker = graph.maker;
+  const execution = localAgentLocalExecution(maker);
   const db = getCurrentDbClientSnapshot() ?? deny();
   const lease = ports.admission() ?? deny();
   const session = getActiveAppSession();
@@ -76,8 +102,8 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
   const initial = ports.holdGeneration();
   let ready = false;
   const server = startLocalAgentService({
-    ...environment, maker,
-    visible: assertRun => createLocalAgentVisibleHost(visible, maker, db, assertRun, () => {
+    ...environment, maker: execution,
+    visible: assertRun => createLocalAgentVisibleHost(visible, execution, db, assertRun, () => {
       assertInstalled();
       lease.assertCurrent();
     }, () => ports.holdGeneration()),

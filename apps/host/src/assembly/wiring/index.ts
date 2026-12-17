@@ -6,6 +6,7 @@ import { wireDevicesOrca, type DevicesOrcaServices } from './devices-orca.js';
 import { wireGroupChat, type GroupChatServices } from './group-chat.js';
 import { wireImConnections, type ImConnectionsServices } from './im-connections.js';
 import { wireIm, type ImServices } from './im.js';
+import { wireLocalAgent, type LocalAgentWiringServices } from './local-agent.js';
 import { wirePluginOperations, type PluginOperationsServices } from './plugin-operations.js';
 import { wirePlugins, type PluginsServices } from './plugins.js';
 import { wirePrivacyConsent, type PrivacyConsentServices } from './privacy-consent.js';
@@ -40,6 +41,7 @@ type HostWiringServices =
   & CoreServices
   & GroupChatServices
   & ImServices
+  & LocalAgentWiringServices
   & PluginsServices
   & PrivacyConsentServices
   & ProfileModelsServices
@@ -87,6 +89,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireCatalogsCredentials(ports),
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
+    ...wireLocalAgent(ports),
     ...wirePluginOperations(ports),
     ...wirePrivacyConsent(ports),
     ...wireSessionRecords(ports),

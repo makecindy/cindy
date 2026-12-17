@@ -9,6 +9,7 @@ import type { PluginsServices } from './wiring/plugins.js';
 import type { SharedWiringServices } from './wiring/services.js';
 import { startHostLocalAgent, type LocalAgentHostPorts } from '../agent/wave4/localAgentHostCore.js';
 import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
+import type { HostFamilyAssembly } from './context.js';
 import type { LocalAgentPrompt } from '../../../desktop/src/main/local-agent/serviceCore.js';
 
 export const localAgentPromptFields = {
@@ -91,3 +92,30 @@ export function captureLocalAgentServices(ports: LocalAgentServices) {
     visible,
   } satisfies Pick<LocalAgentHostPorts, 'graph' | 'writeRefused' | 'admission' | 'holdGeneration' | 'captureDocument' | 'visible'>;
 }
+
+type LocalAgentSource = ReturnType<typeof import('./wiring/local-agent.js').wireLocalAgent>;
+declare module './family-ports.js' {
+  interface HostFamilySources extends LocalAgentSource {}
+}
+
+export const localAgentFamily = {
+  family: 'local-agent',
+  ports: { localAgent: 'lazy' },
+  resultFields: {
+    'local-agent:connections': {
+      'result[]': { id: 'required', name: 'required', clientId: 'optional', createVisibleSessions: 'optional' },
+    },
+    'local-agent:developer-connection': { result: { state: 'required', code: 'required' } },
+    'local-agent:confirmation:answer': { 'result|1': localAgentPromptFields },
+  },
+  bind(ctx: LocalAgentSource) {
+    const bindings = () => ctx.localAgent.bindings;
+    return {
+      'local-agent:connections': (args, caller) => bindings()['local-agent:connections'](args, caller),
+      'local-agent:developer-connection': (args, caller) => bindings()['local-agent:developer-connection'](args, caller),
+      'local-agent:revoke': (args, caller) => bindings()['local-agent:revoke'](args, caller),
+      'local-agent:set-create-visible-sessions': (args, caller) => bindings()['local-agent:set-create-visible-sessions'](args, caller),
+      'local-agent:confirmation:answer': (args, caller) => bindings()['local-agent:confirmation:answer'](args, caller),
+    };
+  },
+} satisfies HostFamilyAssembly;
