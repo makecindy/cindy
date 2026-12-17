@@ -1,5 +1,6 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { Directory } from 'expo-file-system';
+import { Platform } from 'react-native';
 import type { SharePayload } from 'expo-sharing';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -114,8 +115,23 @@ export function rejectUnreadableSharedPayloads(): void {
   native?.rejectUnreadableSnapshot?.();
 }
 
+const MANAGED_SHARE_FILE_URI = /^(file:\/\/.*)\/(cindy-share-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})\/([^/]+)$/i;
+
+export function persistSharedPayloadFileRemoval(expected: SharePayload[], uri: string): Promise<void> | undefined {
+  if (Platform.OS !== 'android' || !shareIds.has(expected)) return;
+  const match = MANAGED_SHARE_FILE_URI.exec(uri);
+  const container = getShareContainerUri()?.replace(/\/+$/, '');
+  if (!match || !container || match[1] !== container || !expected.some((payload) => payload.value === uri)) {
+    return Promise.reject(new Error('INCOMING_SHARE_REMOVE_FAILED'));
+  }
+  return import('expo-file-system/legacy').then(async ({ deleteAsync }) => {
+    await deleteAsync(`${match[1]}/${match[2]}`, { idempotent: true });
+    if (!isMissingShareCopy(uri)) throw new Error('INCOMING_SHARE_REMOVE_FAILED');
+  });
+}
+
 function isMissingShareCopy(uri: string): boolean {
-  const match = /^(file:\/\/.*)\/(cindy-share-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})\/([^/]+)$/i.exec(uri);
+  const match = MANAGED_SHARE_FILE_URI.exec(uri);
   if (!match) return false;
   try {
     const root = new Directory(match[1]!);

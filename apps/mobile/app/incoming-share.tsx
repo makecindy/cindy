@@ -115,11 +115,13 @@ function isUrlText(text: string): boolean {
 function IncomingShareGroupTile({
   row,
   online,
+  handoffPending,
   subtitle,
   onPress,
 }: {
   row: HostedRemoteCollectionItem;
   online: boolean;
+  handoffPending: boolean;
   subtitle: string;
   onPress(): void;
 }) {
@@ -135,11 +137,12 @@ function IncomingShareGroupTile({
       accessibilityRole="button"
       accessibilityLabel={`${name}, ${subtitle}`}
       accessibilityHint={online ? undefined : t('composer.incomingShare.unavailable')}
-      disabled={!online}
+      disabled={!online || handoffPending}
+      accessibilityState={{ disabled: !online || handoffPending }}
       testID={`incomingShare.group.${row.host.deviceId}.${row.item.ref.id}`}
       style={({ pressed }) => [
         styles.companion,
-        !online && styles.disabledTile,
+        (!online || handoffPending) && styles.disabledTile,
         pressed && mobileInteractionStyles.pressed,
       ]}
       onPress={onPress}
@@ -161,6 +164,21 @@ export default function IncomingShareScreen() {
     ? unassignedBatches.find((item) => item.id === selectedBatchId) ?? null
     : null;
   const activeBatch = pinnedBatch ?? selectedBatch ?? unassignedBatches[0];
+  const activeBatchToken = activeBatch?.stageToken ?? activeBatch;
+  const activeBatchTokenRef = useRef(activeBatchToken);
+  activeBatchTokenRef.current = activeBatchToken;
+  const removalsRef = useRef<ReadonlyMap<object, number>>(new Map());
+  const [removals, setRemovals] = useState(removalsRef.current);
+  const [removeErrorToken, setRemoveErrorToken] = useState<object | null>(null);
+  const removingIndex = activeBatchToken === undefined ? undefined : removals.get(activeBatchToken);
+  const handoffPending = removingIndex !== undefined;
+  const setRemoval = (token: object, index?: number) => {
+    const next = new Map(removalsRef.current);
+    if (index === undefined) next.delete(token);
+    else next.set(token, index);
+    removalsRef.current = next;
+    setRemovals(next);
+  };
   const hasActiveBatch = !!activeBatch;
   const activeQueueIndex = activeBatch
     ? Math.max(0, unassignedBatches.findIndex((item) => item.id === activeBatch.id))
@@ -339,13 +357,16 @@ export default function IncomingShareScreen() {
   const [leaving, setLeaving] = useState(false);
   const [releaseError, setReleaseError] = useState(false);
   const cancelReleasedRef = useRef(false);
+  const chooserLeavingRef = useRef(false);
   useEffect(() => {
     if (focused) {
       handoffBatchIdRef.current = null;
       setHandoffBatchId(null);
       cancelReleasedRef.current = false;
+      chooserLeavingRef.current = false;
       setLeaving(false);
       setReleaseError(false);
+      setRemoveErrorToken(null);
       setPickedDeviceId(null);
     }
   }, [focused]);
@@ -353,7 +374,8 @@ export default function IncomingShareScreen() {
   const isChooserClosing = () => handoffBatchIdRef.current !== null || cancelReleasedRef.current;
 
   const choose = (destination: string, action: () => void, newSessionDevice?: NewSessionDeviceOption) => {
-    if (!activeBatch || !navigation.isFocused() || isChooserClosing()) return;
+    if (!activeBatch || !activeBatchToken || !navigation.isFocused()
+      || isChooserClosing() || removalsRef.current.has(activeBatchToken)) return;
     handoffBatchIdRef.current = activeBatch.id;
     setHandoffBatchId(activeBatch.id);
     if (selectIncomingShareDestination(activeBatch.id, destination, newSessionDevice)) action();
@@ -364,6 +386,7 @@ export default function IncomingShareScreen() {
   };
 
   usePreventRemove(!!activeBatch && !leaving, ({ repeat }) => {
+    chooserLeavingRef.current = true;
     setLeaving(true);
     leaveIncomingShareChooser(
       isChooserClosing() ? null : (activeBatch?.id ?? null),
@@ -395,22 +418,36 @@ export default function IncomingShareScreen() {
   };
 
   const removeItem = (payloadIndex: number) => {
-    if (!activeBatch || isChooserClosing()) return;
+    if (!activeBatch || !activeBatchToken || isChooserClosing() || removalsRef.current.has(activeBatchToken)) return;
+    const { id } = activeBatch;
     const isLastPayload = activeBatch.payloads.length <= 1;
     const hasAnotherQueued = unassignedBatches.length > 1;
+    const finish = (removed: boolean) => {
+      setReleaseError(!removed);
+      if (removed && isLastPayload && !hasAnotherQueued) {
+        cancelReleasedRef.current = true;
+        back();
+      }
+    };
+    setRemoveErrorToken(null);
     try {
-      if (!removeIncomingSharePayload(activeBatch.id, payloadIndex)) {
-        setReleaseError(true);
+      const result = removeIncomingSharePayload(id, payloadIndex);
+      if (typeof result === 'boolean') {
+        finish(result);
         return;
       }
+      setRemoval(activeBatchToken, payloadIndex);
+      setReleaseError(false);
+      const complete = (removed: boolean) => {
+        setRemoval(activeBatchToken);
+        if (!removed && !chooserLeavingRef.current && navigation.isFocused()
+          && activeBatchTokenRef.current === activeBatchToken && !isChooserClosing()) {
+          setRemoveErrorToken(activeBatchToken);
+        }
+      };
+      void result.then(complete, () => complete(false));
     } catch {
-      setReleaseError(true);
-      return;
-    }
-    setReleaseError(false);
-    if (isLastPayload && !hasAnotherQueued) {
-      cancelReleasedRef.current = true;
-      back();
+      finish(false);
     }
   };
 
@@ -474,8 +511,8 @@ export default function IncomingShareScreen() {
         <Text style={styles.emptyState}>{t('composer.incomingShare.empty')}</Text>
       ) : (
         <View style={styles.content}>
-          {releaseError && (
-            <Text accessibilityRole="alert" style={styles.releaseError} testID="incomingShare.releaseError">
+          {(releaseError || (removeErrorToken !== null && removeErrorToken === activeBatchToken)) && (
+            <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.releaseError} testID="incomingShare.releaseError">
               {t('composer.attachments.tryAgain')}
             </Text>
           )}
@@ -516,11 +553,15 @@ export default function IncomingShareScreen() {
                             accessibilityRole="button"
                             accessibilityLabel={t('composer.attachments.removeAttachment', { name: fileName })}
                             testID={`incomingShare.removeItem.${payloadIndex}`}
+                            disabled={removingIndex !== undefined}
+                            accessibilityState={{ disabled: removingIndex !== undefined, busy: removingIndex === payloadIndex }}
                             hitSlop={REMOVE_BADGE_HIT_SLOP}
                             style={({ pressed }) => [styles.removeBadge, pressed && mobileInteractionStyles.pressed]}
                             onPress={() => removeItem(payloadIndex)}
                           >
-                            <X color={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.bold} />
+                            {removingIndex === payloadIndex
+                              ? <ActivityIndicator color={colors.ctaText} size="small" />
+                              : <X color={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.bold} />}
                           </Pressable>
                         </View>
                       );
@@ -636,8 +677,9 @@ export default function IncomingShareScreen() {
                       <Pressable
                         accessibilityRole="button"
                         testID="incomingShare.newTask"
-                        disabled={!selectedDevice}
-                        style={({ pressed }) => [styles.newTaskMain, pressed && styles.pressed]}
+                        disabled={!selectedDevice || handoffPending}
+                        accessibilityState={{ disabled: !selectedDevice || handoffPending }}
+                        style={({ pressed }) => [styles.newTaskMain, handoffPending && styles.disabledTile, pressed && styles.pressed]}
                         onPress={openNewTask}
                       >
                         <View style={styles.newTaskIcon}>
@@ -676,8 +718,8 @@ export default function IncomingShareScreen() {
                       <Pressable
                         accessibilityElementsHidden
                         importantForAccessibility="no-hide-descendants"
-                        disabled={!selectedDevice}
-                        style={styles.newTaskChevron}
+                        disabled={!selectedDevice || handoffPending}
+                        style={[styles.newTaskChevron, handoffPending && styles.disabledTile]}
                         onPress={openNewTask}
                       >
                         <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
@@ -707,6 +749,7 @@ export default function IncomingShareScreen() {
                             key={`group:${groupRow.key}`}
                             row={groupRow}
                             online={groupOnline}
+                            handoffPending={handoffPending}
                             subtitle={subtitle}
                             onPress={() => {
                               if (!groupOnline) return;
@@ -729,10 +772,11 @@ export default function IncomingShareScreen() {
                           accessibilityRole="button"
                           accessibilityLabel={`${name}, ${item.host.deviceName}`}
                           accessibilityHint={available ? undefined : t('composer.incomingShare.unavailable')}
-                          disabled={!available}
+                          disabled={!available || handoffPending}
+                          accessibilityState={{ disabled: !available || handoffPending }}
                           style={({ pressed }) => [
                             styles.companion,
-                            !available && styles.disabledTile,
+                            (!available || handoffPending) && styles.disabledTile,
                             pressed && mobileInteractionStyles.pressed,
                           ]}
                           onPress={() => {
@@ -776,7 +820,9 @@ export default function IncomingShareScreen() {
               return (
                 <Pressable
                   accessibilityRole="button"
-                  style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+                  disabled={handoffPending}
+                  accessibilityState={{ disabled: handoffPending }}
+                  style={({ pressed }) => [styles.row, handoffPending && styles.disabledTile, pressed && styles.pressed]}
                   onPress={() => choose(incomingShareDestination(item.deviceId, item.session.id), () => router.dismissTo({
                     pathname: '/sessions/[sessionId]',
                     params: { deviceId: item.deviceId, deviceName: item.deviceName, sessionId: item.session.id },

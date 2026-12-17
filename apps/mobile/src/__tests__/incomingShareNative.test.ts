@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import {
   __resetIncomingShareForTest, consumeIncomingShareBatch, currentIncomingShareBatch,
   discardIncomingShareBatch, hydrateIncomingShareLedger, receiveIncomingShare,
-  selectIncomingShareDestination, watchIncomingShareAccount,
+  selectIncomingShareDestination, watchIncomingShareAccount, removeIncomingSharePayload,
 } from '@/session/incomingShare';
-import { setMobileAuthOwner, __testing as authOwnerTesting } from '@/auth/authOwnerGeneration';
+import { invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner, __testing as authOwnerTesting } from '@/auth/authOwnerGeneration';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const native = vi.hoisted(() => ({
@@ -20,6 +20,8 @@ const native = vi.hoisted(() => ({
 const storage = vi.hoisted(() => new Map<string, string>());
 const onStorageWrite = vi.hoisted(() => vi.fn<(value: string) => void>());
 const deletedUris = vi.hoisted(() => [] as string[]);
+const platform = vi.hoisted(() => ({ os: 'ios' as 'ios' | 'android' }));
+const settleCopy = vi.hoisted(() => vi.fn<(uri: string) => Promise<void>>());
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: async (key: string) => storage.get(key) ?? null,
@@ -30,7 +32,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 vi.mock('expo-file-system/legacy', () => ({
-  deleteAsync: async (uri: string) => { deletedUris.push(uri); },
+  deleteAsync: async (uri: string) => { deletedUris.push(uri); await settleCopy(uri); },
 }));
 const fs = vi.hoisted(() => {
   const listings = new Map<string, Array<{ uri: string; name: string }> | Error>();
@@ -49,6 +51,7 @@ const fs = vi.hoisted(() => {
   }
   return { Directory, listings };
 });
+vi.mock('react-native', () => ({ Platform: { get OS() { return platform.os; } } }));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => native }));
 vi.mock('expo-file-system', () => ({ Directory: fs.Directory }));
 import {
@@ -66,6 +69,8 @@ import {
 beforeEach(() => {
   vi.resetAllMocks();
   deletedUris.length = 0;
+  platform.os = 'ios';
+  settleCopy.mockResolvedValue(undefined);
   native.readSnapshot.mockReturnValue(null);
   getSharedPayloads();
   native.readSnapshot.mockReset();
@@ -587,6 +592,60 @@ it.each(['refresh', 'consume', 'late-after-handoff'] as const)(
       }
       expect(slot).toBeNull();
       await vi.waitFor(() => expect(deletedUris).toContain(dir.uri));
+    } finally {
+      __resetIncomingShareForTest();
+      authOwnerTesting.reset();
+    }
+  },
+);
+
+it.each(['during-switch', 'after-return'] as const)(
+  'settles Android partial deletion on the same retained stage when disk cleanup finishes %s',
+  async (completion) => {
+    platform.os = 'android';
+    authOwnerTesting.reset();
+    setMobileAuthOwner('fixture-account', 'global');
+    storage.clear();
+    __resetIncomingShareForTest();
+    const sibling = new fs.Directory(root + '/cindy-share-62345678-1234-1234-1234-123456789abc');
+    const keptUri = sibling.uri + '/keep.pdf';
+    fs.listings.set(root, [directory, sibling]);
+    fs.listings.set(directory.uri, [{ uri, name: 'report.pdf' }]);
+    fs.listings.set(sibling.uri, [{ uri: keptUri, name: 'keep.pdf' }]);
+    const raw = JSON.stringify({ version: 1, id: 'owner-rollback-partial', createdAt: Date.now(),
+      payloads: [{ type: 'file', value: uri }, { type: 'file', value: keptUri }] });
+    native.getShareContainerUri.mockReturnValue(root);
+    native.readSnapshot.mockReturnValue(raw);
+    native.readSnapshotAsync.mockResolvedValue(raw);
+    let finish!: () => void;
+    settleCopy.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finish = () => {
+        fs.listings.set(root, [sibling]);
+        resolve();
+      };
+    }));
+    try {
+      const adapter = await import('@/session/incomingShareNative');
+      await receiveIncomingShare(adapter);
+      const stage = currentIncomingShareBatch()!;
+      const completionResult = vi.fn();
+      const action = Promise.resolve(removeIncomingSharePayload(stage.id, 0)).then(completionResult);
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+      invalidateMobileAuthOwnerForSwitch();
+      if (completion === 'during-switch') {
+        finish();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(completionResult).not.toHaveBeenCalled();
+        expect(selectIncomingShareDestination(stage.id, 'ignored-during-switch')).toBe(false);
+      }
+      setMobileAuthOwner('fixture-account', 'global');
+      if (completion === 'after-return') finish();
+      await action;
+      expect(completionResult).toHaveBeenCalledExactlyOnceWith(true);
+      expect(currentIncomingShareBatch()?.stageToken).toBe(stage.stageToken);
+      expect(currentIncomingShareBatch()?.payloads.map((item) => item.value)).toEqual([keptUri]);
+      expect(native.clearSnapshot).not.toHaveBeenCalled();
+      expect(native.discardSnapshot).not.toHaveBeenCalled();
     } finally {
       __resetIncomingShareForTest();
       authOwnerTesting.reset();
