@@ -4,10 +4,12 @@ import { redactDiagnosticText } from '@cindy/maker-shared/diagnostic-events';
 import { BUNDLED_CATALOG, LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID, actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
 import { resolveCompatibleSessionRuntimeEffort } from './sessionRuntimeControl';
-import { normalizeScheduledBaselineModelGroupId, parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import { isNoopScheduledModelBaseline, normalizeScheduledBaselineModelGroupId, parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
+import { fastModeToStorage } from '@cindy/maker-shared';
+import { makerToDbEngineKind } from '../../shared/agentKindConversion';
 import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement';
@@ -169,6 +171,7 @@ export function createScheduledModelScope(deps: {
     pendingModelChoice?: string | null;
   } | null>;
   write: (sessionId: string, baseline: ScheduledModelBaseline | null, profileRevision?: string | null, expectedBaseline?: string | null, restoredProfile?: ScheduledModelSelection) => Promise<void | boolean>;
+  clearNoop?: (sessionId: string, raw: string, baseline: ScheduledModelBaseline) => Promise<boolean>;
   isBusy: (sessionId: string) => boolean;
   apply: (sessionId: string, profile: ScheduledModelSelection) => Promise<void | ScheduledModelSelection>;
   createId: () => string;
@@ -253,6 +256,12 @@ export function createScheduledModelScope(deps: {
       const baseline = parseScheduledModelBaseline(row?.baseline);
       if (!baseline || (expectedScopeId && baseline.scopeId !== expectedScopeId)) return;
       if (baseline.pendingBotProfileVersion) return;
+      if (row && deps.clearNoop && isNoopScheduledModelBaseline(baseline, row.profile)) {
+        const cleared = await deps.clearNoop(sessionId, row.baseline!, baseline);
+        assertOwner(owner);
+        if (!cleared) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
+        return;
+      }
       const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
       if (choice?.kind === 'route' || choice?.kind === 'manual') return;
       const restoreProfile = deps.resolveRestoreProfile ? deps.resolveRestoreProfile(baseline) : baseline;
@@ -320,6 +329,22 @@ export function retargetScheduledModelBaseline(
     ...(target.agentDeviceId !== undefined ? { agentDeviceId: target.agentDeviceId } : {}),
     ...(target.accountId !== undefined ? { accountId: target.accountId } : { accountId: null }),
   };
+}
+
+export async function clearNoopScheduledModelBaseline(
+  db: { exec: (sql: string, params: unknown[]) => Promise<{ changes: number }> },
+  sessionId: string,
+  raw: string,
+  baseline: ScheduledModelBaseline,
+): Promise<boolean> {
+  const { changes } = await db.exec(`UPDATE sessions SET scheduled_model_baseline = NULL
+    WHERE id = ? AND status = 'active' AND scheduled_model_baseline = ?
+      AND agent_kind = ? AND agent_device_id IS ? AND model = ? AND provider_id IS ?
+      AND NULLIF(effort, '') IS ? AND fast_mode = ? AND (? IS NULL OR permission_mode = ?)`,
+  [sessionId, raw, makerToDbEngineKind(baseline.agentKind), baseline.agentDeviceId, baseline.model,
+    baseline.providerId, baseline.effort, fastModeToStorage(baseline.fastMode),
+    baseline.permissionMode ?? null, baseline.permissionMode ?? null]);
+  return changes === 1;
 }
 
 export async function writeScheduledModelBaselineIfProfileCurrent(
