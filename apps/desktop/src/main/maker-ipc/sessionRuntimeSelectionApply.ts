@@ -54,7 +54,6 @@ import type { createColdPiRehydrationForWindowVerification } from './coldPiRehyd
 import type { createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { applyScheduledBaselineSelection } from './scheduledBaselineSelection.js';
-import { needsSubscriptionAccountHandoff } from '../subscription-accounts/runtime.js';
 import { captureCodexSourceReselection, clearCodexSourceReselection, codexSourceReselectionReceipt, readCodexSourceReselection, recordCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
 import type { ScheduledModelPreferencePatch } from './scheduledModelSelection.js';
@@ -121,6 +120,7 @@ export type ApplySessionRuntimeSelection = (
 
 export interface SessionRuntimeSelectionPorts {
   maker: Maker;
+  needsSubscriptionAccountHandoff: typeof import('../subscription-accounts/runtime.js').needsSubscriptionAccountHandoff | undefined;
   agentSwitchPending: PendingAgentSwitchRegistry;
   broadcastSessionRuntimeProjection: (sessionId: string, baselineOverride?: SessionRuntimeProfile) => Promise<void>;
   assertReviewSettingsUnlocked: (sessionId: string, sendLockHeld?: boolean) => Promise<void>;
@@ -198,6 +198,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
   ): ReturnType<ApplySessionRuntimeSelection> => {
     const {
       maker: makerPort,
+      needsSubscriptionAccountHandoff,
       agentSwitchPending,
       broadcastSessionRuntimeProjection: publishProjection,
       assertReviewSettingsUnlocked,
@@ -1531,7 +1532,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         const retainedCodexThread = !codexReselection && routeExplicit && runtimeAgentKind === 'codex' &&
           !transferStatus.remoteHostId && !!transferStatus.sdkSessionId;
         const deferForAccountHandoff = retainedCodexThread && internalOptions.applyingUserSelectionOnSend &&
-          !transferStatus.agentDeviceId && await needsSubscriptionAccountHandoff(sessionId, {
+          !transferStatus.agentDeviceId && await needsSubscriptionAccountHandoff?.(sessionId, {
             agentKind: 'codex', providerId: targetRouteProviderId, model, sdkSessionId: transferStatus.sdkSessionId,
           });
         const canTransferThread = retainedCodexThread && !deferForAccountHandoff;
