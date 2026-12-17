@@ -16305,6 +16305,7 @@
     }
   },
   "common": {
+    "windowsMachineIdUnavailable": "A Cindy não conseguiu ler o identificador do dispositivo Windows. Verifique as permissões de leitura de MachineGuid e reinicie a Cindy.",
     "save": "Guardar",
     "dismiss": "Fechar"
   },

@@ -6,6 +6,8 @@ import './personalLaunchCwd.js';
 import fixPath from 'fix-path';
 import { ensureMacPackageManagerPath } from './agentToolPath.js';
 import { app, dialog, protocol, utilityProcess } from 'electron';
+import { existsSync } from 'node:fs';
+import { readWindowsMachineId, windowsMachineIdBinary, WindowsMachineIdUnavailable } from './windowsMachineId.js';
 import { configureGhostSnapshotProcess } from './cindy-brain/ghostSnapshotCapability.js';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -70,6 +72,10 @@ if (isPackagedNativeAbiSmoke()) {
 } else {
   void launchDesktop(protocol, startDesktop).catch((err) => {
     stderr.write(`[cindy] fatal: ${(err as Error).stack ?? err}\n`);
+    if (err instanceof WindowsMachineIdUnavailable) {
+      const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+      dialog.showErrorBox(app.getName(), t('common.windowsMachineIdUnavailable'));
+    }
     exit(1);
   });
 }
@@ -348,7 +354,11 @@ async function startDesktop(): Promise<void> {
     let isolatedDeviceId: string;
     try {
       const hashBudget = 60 - nameSegment.length;
-      isolatedDeviceId = `dev-${nameSegment}${machineIdSync().slice(0, hashBudget)}`;
+      const binary = windowsMachineIdBinary(path.join(app.getAppPath(), 'resources'));
+      const machineId = process.platform === 'win32' && existsSync(binary)
+        ? readWindowsMachineId(binary)
+        : machineIdSync();
+      isolatedDeviceId = `dev-${nameSegment}${machineId.slice(0, hashBudget)}`;
     } catch {
       isolatedDeviceId = `isolated-dev${devFlags.isolationName ? `-${devFlags.isolationName}` : ''}`;
     }

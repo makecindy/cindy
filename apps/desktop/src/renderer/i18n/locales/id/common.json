@@ -16139,6 +16139,7 @@
     }
   },
   "common": {
+    "windowsMachineIdUnavailable": "Cindy tidak dapat membaca ID perangkat Windows. Periksa izin baca MachineGuid, lalu mulai ulang Cindy.",
     "save": "Simpan",
     "dismiss": "Tutup"
   },

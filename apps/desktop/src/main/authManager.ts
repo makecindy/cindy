@@ -26,6 +26,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import { machineIdSync } from 'node-machine-id';
+import { readWindowsMachineId, windowsMachineIdBinary } from './windowsMachineId.js';
 import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
 import {
   cloudGuestAuthorization,
@@ -342,9 +343,16 @@ function isOwnerChangeShellPending(): boolean {
 const deviceIdentity = resolveDesktopDeviceIdentity();
 const deviceId = deviceIdentity.deviceId;
 
+function readDesktopMachineId(): string {
+  if (process.platform !== 'win32' || !process.versions.electron) return machineIdSync();
+  if (app.isPackaged) return readWindowsMachineId(windowsMachineIdBinary(process.resourcesPath));
+  const binary = windowsMachineIdBinary(path.join(app.getAppPath(), 'resources'));
+  return fs.existsSync(binary) ? readWindowsMachineId(binary) : machineIdSync();
+}
+
 function resolveDesktopDeviceIdentity() {
   const profileDir = profileDirForDeviceIdentity();
-  return resolveRuntimeDeviceIdentity(machineIdSync, undefined, profileDir, {
+  return resolveRuntimeDeviceIdentity(readDesktopMachineId, undefined, profileDir, {
     shouldProvisionReplacement: () =>
       Boolean(profileDir) && !isPassiveSharedUserDataInstance() && isFreshCloudDesktopProfile(profileDir!),
   });

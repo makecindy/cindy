@@ -16078,6 +16078,7 @@
     }
   },
   "common": {
+    "windowsMachineIdUnavailable": "Cindy 無法讀取 Windows 裝置識別碼。請檢查 MachineGuid 的讀取權限，然後重新啟動 Cindy。",
     "save": "儲存",
     "dismiss": "關閉"
   },

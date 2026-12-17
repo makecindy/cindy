@@ -16078,6 +16078,7 @@
     }
   },
   "common": {
+    "windowsMachineIdUnavailable": "Cindy에서 Windows 장치 ID를 읽을 수 없습니다. MachineGuid 읽기 권한을 확인한 후 Cindy를 다시 시작하세요.",
     "save": "저장",
     "dismiss": "닫기"
   },

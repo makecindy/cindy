@@ -122,7 +122,12 @@ export type StageWindowsAtomicRenameOptions = {
   compile?: (rustc: string, args: string[]) => void;
 };
 
-export async function stageWindowsAtomicRenameHelper(
+export function stageWindowsAtomicRenameHelper(options: StageWindowsAtomicRenameOptions) {
+  return stageWindowsNativeHelper('windows-atomic-rename', options);
+}
+
+export async function stageWindowsNativeHelper(
+  name: 'windows-atomic-rename' | 'windows-machine-id',
   options: StageWindowsAtomicRenameOptions,
 ): Promise<{ cached: boolean; binaryPath: string; cacheKey: string }> {
   const rustTarget = windowsAtomicRenameTarget(options.arch);
@@ -138,16 +143,17 @@ export async function stageWindowsAtomicRenameHelper(
     .update(sourceBytes)
     .digest('hex');
   const cacheEntryDir = path.join(options.cacheDir, cacheKey);
-  const cachedBinary = path.join(cacheEntryDir, 'cindy-windows-atomic-rename.exe');
+  const binaryName = `cindy-${name}.exe`;
+  const cachedBinary = path.join(cacheEntryDir, binaryName);
   await mkdir(path.dirname(options.destination), { recursive: true });
   try {
-    assertWindowsPeBinary(await readFile(cachedBinary), options.arch, 'windows-atomic-rename');
+    assertWindowsPeBinary(await readFile(cachedBinary), options.arch, name);
     await copyFile(cachedBinary, options.destination);
     return { cached: true, binaryPath: options.destination, cacheKey };
   } catch {
   }
-  const buildDir = await mkdtemp(path.join(os.tmpdir(), 'cindy-host-atomic-rename-build-'));
-  const built = path.join(buildDir, 'cindy-windows-atomic-rename.exe');
+  const buildDir = await mkdtemp(path.join(os.tmpdir(), `cindy-host-${name}-build-`));
+  const built = path.join(buildDir, binaryName);
   try {
     const args = [
       options.source, '--edition=2021',
@@ -159,7 +165,7 @@ export async function stageWindowsAtomicRenameHelper(
     } else {
       execFileSync(rustc, args, { timeout: 180_000, windowsHide: true, stdio: 'inherit' });
     }
-    assertWindowsPeBinary(await readFile(built), options.arch, 'windows-atomic-rename');
+    assertWindowsPeBinary(await readFile(built), options.arch, name);
     await mkdir(cacheEntryDir, { recursive: true });
     const staged = `${cachedBinary}.${process.pid}.${randomUUID()}.tmp`;
     try {
@@ -167,7 +173,7 @@ export async function stageWindowsAtomicRenameHelper(
       await rename(staged, cachedBinary).catch(async (error: unknown) => {
         const existing = await readFile(cachedBinary).catch(() => null);
         if (!existing) throw error;
-        assertWindowsPeBinary(existing, options.arch, 'windows-atomic-rename');
+        assertWindowsPeBinary(existing, options.arch, name);
       });
     } finally {
       await rm(staged, { force: true });

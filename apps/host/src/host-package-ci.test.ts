@@ -12,6 +12,7 @@ import {
   resolvePnpmInvocation,
   sqliteVecLipoArgs,
   stageWindowsAtomicRenameHelper,
+  stageWindowsNativeHelper,
   unpackVerifiedHostPackages,
   writeHostPackageCiOutputs,
 } from '../scripts/host-package-ci.ts';
@@ -244,4 +245,26 @@ test('writeHostPackageCiOutputs skips missing CI env vars and appends when confi
   assert.match(summary, new RegExp(`Commit \`${commit}\``));
   assert.match(summary, /cindy-host-unversioned-win32-arm64-cn\.tar\.gz/);
   assert.match(summary, /cindy-host-unversioned-win32-arm64-global\.tar\.gz/);
+});
+
+test('Windows machine ID and atomic rename helpers keep separate binaries even with identical cache inputs', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'host-native-cache-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'main.rs');
+  await writeFile(source, 'fn main() {}\n');
+  const stage = (name: 'windows-atomic-rename' | 'windows-machine-id') => stageWindowsNativeHelper(name, {
+    source,
+    destination: path.join(root, `cindy-${name}.exe`),
+    cacheDir: path.join(root, 'cache'),
+    arch: 'x64',
+    resolveRustc: () => 'fake-rustc',
+    rustcVersion: () => 'rustc test',
+    compile: (_, args) => writeFileSync(args[args.indexOf('-o') + 1], syntheticPe(0x8664, name)),
+  });
+  for (const name of ['windows-atomic-rename', 'windows-machine-id'] as const) {
+    assert.equal((await stage(name)).cached, false);
+    const hit = await stage(name);
+    assert.equal(hit.cached, true);
+    assert.deepEqual(await readFile(hit.binaryPath), syntheticPe(0x8664, name));
+  }
 });

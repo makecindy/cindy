@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { lstat, readdir, readlink, realpath } from 'node:fs/promises';
 import type { BigIntStats } from 'node:fs';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
+import { readHostMachineId } from '../auth/read-machine-id.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
 import type { LockedWalIndex, ProfileCutover, RetirementEvidence } from './handover-admission.js';
@@ -36,7 +36,7 @@ export interface RebootWitnessStore {
 
 export async function localWriterBoot(): Promise<WriterBoot> {
   const boot = await readSchemaMigrationBootIdentity();
-  const machine: unknown = createRequire(import.meta.url)('node-machine-id').machineIdSync();
+  const machine = readHostMachineId();
   if (!boot || typeof machine !== 'string' || !/^[0-9a-f]{64}$/.test(machine)) throw new AdmissionError('HANDOVER_UNVERIFIED');
   return { machine, boot };
 }

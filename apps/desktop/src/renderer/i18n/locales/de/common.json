@@ -16159,6 +16159,7 @@
     }
   },
   "common": {
+    "windowsMachineIdUnavailable": "Cindy konnte die Windows-Geräte-ID nicht lesen. Prüfe die Leseberechtigung für MachineGuid und starte Cindy neu.",
     "save": "Speichern",
     "dismiss": "Schließen"
   },

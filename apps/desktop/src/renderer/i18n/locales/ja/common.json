@@ -16078,6 +16078,7 @@
     }
   },
   "common": {
+    "windowsMachineIdUnavailable": "Windows のデバイス ID を読み取れませんでした。MachineGuid の読み取り権限を確認し、Cindy を再起動してください。",
     "save": "保存",
     "dismiss": "閉じる"
   },
