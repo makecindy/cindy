@@ -162,11 +162,22 @@
     "retry": "Recarregar tarefa",
     "back": "Voltar"
   },
+  "recovery": {
+    "partial": "Não foi possível carregar algumas opções",
+    "listFailed": "Não foi possível carregar a lista",
+    "checking": "A verificar a nova tentativa…",
+    "followingPaused": "Envio das mensagens seguintes em pausa",
+    "retained": "Não enviada · Mensagem guardada",
+    "creation": "Tarefa não criada · Mensagem guardada",
+    "reviewAutomation": "Ver automatização",
+    "runUnconfirmed": "O computador ainda não respondeu. A tarefa pode já ter começado. Consulte primeiro o histórico de execuções.",
+    "runAgain": "A última execução não foi confirmada. Voltar a executar pode duplicar a tarefa. Continuar?"
+  },
   "failedScheduleNotice": {
     "modelCatalogUnconfirmed": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualiza a lista de modelos e tenta novamente.",
     "actionScheduled": "A autorização para esta ação expirou. A próxima execução continua agendada.",
     "actionExpired": "A autorização da tarefa para esta ação expirou. Consulte a execução mais recente da automatização.",
-    "modelRebuildRetry": "A instrução não foi enviada. Abra a automatização no computador e selecione «Executar agora» para tentar novamente.",
+    "modelRebuildRetry": "A instrução não foi enviada após a mudança de modelo. Abra a automatização e toque em «Executar agora» para tentar novamente.",
     "modelOverloaded": "O serviço do modelo selecionado esteve temporariamente sobrecarregado e uma execução automática não pôde ser concluída.",
     "actionRecovered": "A autorização para esta ação expirou. A mesma automatização foi executada com sucesso mais tarde.",
     "text": "Uma execução automática falhou.",
@@ -780,6 +791,8 @@
     "acpExecutorStepInterrupted": "O motor do plugin encontrou um erro interno de estado de execução, interrompendo esta resposta. Tente novamente ou continue nesta tarefa para iniciar um novo processo do motor.",
     "companionModelRequired": "Não há um modelo disponível para este amigo no computador principal. Nesse computador, selecione um modelo ativo em Definições → Fornecedores de modelos → Encaminhamento inteligente → Modelos dos amigos e tente enviar novamente a mensagem original.",
     "replyFailed": "Não foi possível concluir a resposta",
+    "geminiSwitchSuggestion": "O fornecedor recomenda mudar para o Gemini. Escolha um modelo e reenvie a mensagem.",
+    "thirdPartyUsageLimit": "Limite de modelos de terceiros atingido",
     "usageLimitReached": "A conta do modelo atingiu o limite de utilização",
     "showErrorDetails": "Detalhes do erro",
     "hideErrorDetails": "Ocultar detalhes",

@@ -864,6 +864,7 @@ export interface AgentDeps {
   ) => Promise<T>;
   registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean) => () => void;
   registerCodexMcpThreadContext?: (args: CodexMcpThreadContextArgs) => void;
+  registerCodexDescendantMcpProbe?: (args: { threadId: string; sessionInstanceId: string; workingDir: string; probe: () => Promise<boolean> }) => void;
   resolveDisabledBuiltinPluginIds?: (workingDir: string) => string[];
   prepareCodexMcpToolCancellation?: (
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'threadId'> & { sessionInstanceId: string },
@@ -1633,6 +1634,10 @@ export interface AgentSessionHandle {
 
   getCloseDiagnostics?(): Record<string, string | number | boolean | null> | undefined;
 
+  readCurrentContext?(): {
+    routeGeneration: string;
+    sample?: { usedTokens: number; sampledAt: number; contextWindow?: number };
+  };
   getUsageSnapshot(): UsageSnapshot;
   getPendingTurnUsage?(): Record<string, unknown> | undefined;
   isCompactingDeliveredReply?(): boolean;

@@ -159,11 +159,22 @@
     "retry": "Muat ulang tugas",
     "back": "Kembali"
   },
+  "recovery": {
+    "partial": "Beberapa opsi gagal dimuat",
+    "listFailed": "Daftar gagal dimuat",
+    "checking": "Memeriksa status percobaan ulang…",
+    "followingPaused": "Pesan berikutnya dijeda",
+    "retained": "Belum terkirim · Pesan disimpan",
+    "creation": "Tugas belum dibuat · Pesan disimpan",
+    "reviewAutomation": "Lihat otomasi",
+    "runUnconfirmed": "Komputer belum merespons. Tugas mungkin sudah dimulai. Periksa riwayat eksekusi dahulu.",
+    "runAgain": "Eksekusi terakhir belum dikonfirmasi. Menjalankannya lagi bisa menggandakan tugas. Lanjutkan?"
+  },
   "failedScheduleNotice": {
     "modelCatalogUnconfirmed": "Daftar model tidak dapat dikonfirmasi. Model pilihan kamu tetap disimpan. Muat ulang daftar model lalu coba lagi.",
     "actionScheduled": "Otorisasi tugas untuk operasi ini telah kedaluwarsa. Putaran berikutnya tetap berjalan sesuai jadwal.",
     "actionExpired": "Otorisasi tugas untuk operasi ini telah kedaluwarsa. Lihat hasil eksekusi terakhir otomatisasi.",
-    "modelRebuildRetry": "Instruksi tidak terkirim. Buka otomasi di komputermu dan pilih “Jalankan sekarang” untuk mencoba lagi.",
+    "modelRebuildRetry": "Instruksi tidak terkirim setelah model berganti. Buka otomasi dan ketuk “Jalankan sekarang” untuk mencoba lagi.",
     "modelOverloaded": "Layanan model yang dipilih untuk sementara mencapai kapasitas maksimum, sehingga proses otomatis tidak dapat diselesaikan.",
     "actionRecovered": "Otorisasi untuk operasi ini telah kedaluwarsa. Otomatisasi yang sama kemudian berhasil dijalankan.",
     "text": "Sebelumnya ada eksekusi otomatis yang gagal.",
@@ -774,6 +785,8 @@
     "acpExecutorStepInterrupted": "Mesin Plugin mengalami kesalahan status eksekusi internal sehingga balasan ini terputus. Coba lagi atau lanjutkan di tugas ini untuk memulai proses mesin yang baru.",
     "companionModelRequired": "Tidak ada model yang tersedia untuk rekan ini di komputer utamanya. Di komputer tersebut, pilih model yang aktif di Pengaturan → Penyedia Model → Perutean Cerdas → Model Rekan, lalu coba kirim lagi pesan awal.",
     "replyFailed": "Balasan belum selesai",
+    "geminiSwitchSuggestion": "Penyedia menyarankan beralih ke Gemini. Pilih model, lalu kirim ulang pesan.",
+    "thirdPartyUsageLimit": "Batas penggunaan model pihak ketiga tercapai",
     "usageLimitReached": "Akun model ini sudah mencapai batas pemakaian",
     "showErrorDetails": "Detail error",
     "hideErrorDetails": "Sembunyikan detail",

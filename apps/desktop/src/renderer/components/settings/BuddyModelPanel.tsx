@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useId, useMemo } from 'react';
 
 import { Select } from '@/components/ui/select';
 import { SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
@@ -48,13 +48,16 @@ export function BuddyModelPanel({
   const { t } = useBotTranslation();
   const own = buddies.filter((buddy) => !followsDefaultModel(buddy.capabilities));
   const following = buddies.filter((buddy) => followsDefaultModel(buddy.capabilities));
+  const addHintId = useId();
+  const hasDefault = defaultChain.length > 0;
+  const canAdd = hasDefault && !disabled;
+  const addHint = !hasDefault
+    ? t('modelGroups.buddies.chooseDefaultFirst')
+    : own.length === 0 ? t('modelGroups.buddies.allFollow') : undefined;
   const addOptions = useMemo(
     () => following.map((buddy) => ({ value: buddy.id, label: buddy.name })),
     [following],
   );
-  const addHint = defaultChain.length === 0
-    ? t('modelGroups.buddies.chooseDefaultFirst')
-    : own.length === 0 ? t('modelGroups.buddies.allFollow') : undefined;
   const editorProps = {
     ...(deviceId ? { deviceId } : {}),
     ...(hostModelGroups ? { hostModelGroups } : {}),
@@ -103,16 +106,18 @@ export function BuddyModelPanel({
             {following.length > 0 ? (
               <SettingsRow
                 title={t('modelGroups.buddies.addOwn')}
-                hint={addHint}
+                hint={addHint && <span id={addHintId}>{addHint}</span>}
                 trailing={
                   <Select
+                    key={canAdd ? 'enabled' : 'disabled'}
                     data-settings-search-action="Gives a buddy that follows the default its own model"
                     label={t('modelGroups.buddies.addOwn')}
+                    aria-describedby={addHint ? addHintId : undefined}
                     value=""
                     options={addOptions}
-                    disabled={disabled || defaultChain.length === 0}
+                    disabled={!canAdd}
                     width="sm"
-                    onValueChange={(id) => { if (defaultChain.length) onSetBuddy(id, defaultChain); }}
+                    onValueChange={(id) => { if (canAdd) onSetBuddy(id, defaultChain); }}
                   />
                 }
               />

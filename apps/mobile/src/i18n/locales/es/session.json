@@ -162,11 +162,22 @@
     "retry": "Recargar tarea",
     "back": "Volver"
   },
+  "recovery": {
+    "partial": "No se pudieron cargar algunas opciones",
+    "listFailed": "No se pudo cargar la lista",
+    "checking": "Comprobando el reintento…",
+    "followingPaused": "Envío de mensajes posteriores en pausa",
+    "retained": "Sin enviar · Mensaje conservado",
+    "creation": "No se creó la tarea · Mensaje conservado",
+    "reviewAutomation": "Ver automatización",
+    "runUnconfirmed": "El equipo aún no ha respondido. Puede que la tarea ya se haya iniciado. Revisa el historial de ejecuciones.",
+    "runAgain": "No se ha confirmado la última ejecución. Volver a iniciarla podría duplicarla. ¿Continuar?"
+  },
   "failedScheduleNotice": {
     "modelCatalogUnconfirmed": "No se ha podido confirmar la lista de modelos. Se ha conservado el modelo seleccionado. Actualiza la lista de modelos y vuelve a intentarlo.",
     "actionScheduled": "La autorización para esta acción caducó. La próxima ejecución sigue programada.",
     "actionExpired": "La autorización de la tarea para esta acción ha caducado. Consulta la última ejecución de la automatización.",
-    "modelRebuildRetry": "No se envió la instrucción. Abre la automatización en tu ordenador y selecciona «Ejecutar ahora» para volver a intentarlo.",
+    "modelRebuildRetry": "La instrucción no se envió tras cambiar de modelo. Abre la automatización y toca «Ejecutar ahora» para reintentar.",
     "modelOverloaded": "El servicio del modelo seleccionado estuvo temporalmente saturado y una ejecución automática no pudo completarse.",
     "actionRecovered": "La autorización para esta acción caducó. La misma automatización se ejecutó correctamente más tarde.",
     "text": "Error en la ejecución automática.",
@@ -780,6 +791,8 @@
     "acpExecutorStepInterrupted": "El motor del complemento encontró un error interno de estado de ejecución e interrumpió esta respuesta. Vuelve a intentarlo o continúa en esta tarea para iniciar un nuevo proceso del motor.",
     "companionModelRequired": "No hay un modelo disponible para este amigo en su ordenador principal. Allí, elige un modelo habilitado en Ajustes → Proveedores de modelos → Enrutamiento inteligente → Modelos de amigos y vuelve a intentar enviar el mensaje original.",
     "replyFailed": "No se pudo completar la respuesta",
+    "geminiSwitchSuggestion": "El proveedor recomienda cambiar a Gemini. Elige un modelo y vuelve a enviar el mensaje.",
+    "thirdPartyUsageLimit": "Se alcanzó el límite de modelos de terceros",
     "usageLimitReached": "La cuenta del modelo alcanzó su límite de uso",
     "showErrorDetails": "Detalles del error",
     "hideErrorDetails": "Ocultar detalles",

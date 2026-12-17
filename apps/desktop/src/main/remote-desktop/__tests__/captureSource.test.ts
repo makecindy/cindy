@@ -1,7 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { desktopCaptureSource, enumerateDesktopSources } from '../captureSource';
+import { desktopCaptureSource, desktopDisplayList, enumerateDesktopSources } from '../captureSource';
 
 afterEach(() => vi.useRealTimers());
+
+it('offers the primary display first without mutating the native capture order', () => {
+  const size = { width: 2560, height: 1440 };
+  const screens = [{ id: 48, size }, { id: 12, label: 'DELL', size }, { id: 67, size }];
+  expect(desktopDisplayList(screens, 12)).toEqual([
+    { id: '12', name: 'DELL', ...size },
+    { id: '48', name: 'Display 2', ...size },
+    { id: '67', name: 'Display 3', ...size },
+  ]);
+  expect(screens.map(d => d.id)).toEqual([48, 12, 67]);
+  expect(desktopDisplayList(screens, 90).map(d => d.id)).toEqual(['48', '12', '67']);
+  expect(desktopDisplayList([], undefined)).toEqual([]);
+});
 it.each([2000, 5000])('bounds enumeration at %s ms and ignores late completion', async (timeout) => {
   vi.useFakeTimers();
   let resolve!: (value: string[]) => void;
