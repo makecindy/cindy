@@ -1455,7 +1455,7 @@ setInterval(() => {}, 1000);
   const priorArchivedAt = quietRun.firedAt - 1_000;
   let lastUserActionAt = null;
   const archive = createHostQuietRunArchive({
-    assertOwner() {}, lastUserActionAt: () => lastUserActionAt,
+    assertOwner() {}, getLiveSession: () => undefined, lastUserActionAt: () => lastUserActionAt,
     isBusy: () => false, hasPendingInput: () => false, hasInflightScheduledRun: () => false, publish() {},
   });
   const readOne = database.queryOne;
