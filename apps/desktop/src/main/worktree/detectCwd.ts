@@ -299,7 +299,7 @@ export async function isRepositorySubdirectory(directory: string, repoRoot: stri
     const [physicalDir, physicalRoot] = await Promise.all([fs.realpath(directory), fs.realpath(repoRoot)]);
     const dirs = listIntermediateDirsToRepoRoot(physicalDir, physicalRoot);
     if (!dirs?.length || dirs.some(dir => path.basename(dir).toLowerCase() === '.git')) return false;
-    return (await fs.lstat(physicalDir)).isDirectory() && allDotGitAbsent(dirs);
+    return (await fs.lstat(physicalDir, { bigint: true })).isDirectory() && allDotGitAbsent(dirs);
   }, performance.now() + DETECT_CWD_VALIDATION_TIMEOUT_MS, false);
 }
 
