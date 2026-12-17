@@ -9,12 +9,8 @@ import { commitContextRebuildWithPorts } from '../../../desktop/src/main/localDb
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import type Database from 'better-sqlite3';
 import { pendingAcpRebuild } from '../../../desktop/src/main/localDb/manualAcpRebuild.js';
-import {
-  buildManualAcpCompactionHandoff,
-  runManualSessionCompaction,
-  type ManualCompactionPorts,
-  type ManualHandoff,
-} from '../../../desktop/src/main/maker-ipc/manualSessionCompactionCore.js';
+import { buildHandoff } from '../../../desktop/src/main/maker-ipc/agentHandoff.js';
+import { runManualSessionCompaction, type ManualCompactionPorts, type ManualHandoff } from '../../../desktop/src/main/maker-ipc/manualSessionCompactionCore.js';
 import type { ForkOrchestration } from '../../../desktop/src/main/maker-orchestration/fork.js';
 import type { openHostForkRequests } from '../agent/fork-request-recovery.js';
 import type { HostRecoveryPorts } from '../agent/context-recovery-assembly.js';
@@ -58,12 +54,9 @@ export async function compactHostAcpSession(id: string, instructions: string | u
       const source = (await listMessagesForAgentHandoff(id, null, undefined, 'replay')).filter(m => m.role !== 'error');
       check();
       if (!source.length) return { noop: true };
-      const built = buildManualAcpCompactionHandoff(source, {
-        sessionId: id,
-        targetContextWindow: usage?.contextWindow || original.contextWindow,
-        instructions: focus,
-      });
-      const text = built.handoff;
+      const built = buildHandoff(source, { sessionId: id, fromLabel: 'the plugin engine', toLabel: 'the plugin engine',
+        fromAgentKind: 'acp', targetContextWindow: usage?.contextWindow || original.contextWindow, reason: 'native-session-recovery' });
+      const text = focus?.trim() ? built.handoff + '\n\n[Compaction Focus]\n' + focus.trim() : built.handoff;
       await close();
       check();
       let reused = false;

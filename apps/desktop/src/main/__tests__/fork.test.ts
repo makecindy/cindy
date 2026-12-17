@@ -21,7 +21,6 @@ import { createRemoteAgentHost } from '../remote-agent/host/runHost';
 import { RemoteAgentPoller, RemoteAgentRunClient } from '../remote-agent/controller/runClient';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { projectSessionContextWindow } from '../../shared/sessionContextWindow';
-import { capToolResultTextForPersist } from '../../shared/toolResultPersistCap';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
 import { findPendingAgentHandoff } from '../localDb/agentHandoffPendingQueries.js';
 import { commitContextRebuildWithPorts } from '../localDb/contextRebuildPersistence.js';
@@ -1070,6 +1069,57 @@ describe('forkSessionAtMessage', () => {
       }
     },
   );
+  it('omits ACP audio bytes from fork recovery handoff text', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      for (const table of [sessions, messages]) {
+        const config = getTableConfig(table);
+        sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
+          `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`,
+        ).join(', ')})`);
+      }
+      const db = drizzle(sqlite, { schema });
+      db.insert(sessions).values({ id: 'src-session', title: 'Audio', sdkSessionId: 'native-source',
+        agentDeviceId: 'device-b', agentKind: 'acp', model: 'audio-model',
+        providerId: 'acp-plugin:fixture:engine', createdAt: 1, updatedAt: 1 }).run();
+      const audioData = 'UklGRgAAAABXQVZF';
+      db.insert(messages).values([
+        { id: 'q', clientId: 'q', sessionId: 'src-session', role: 'user', content: '"question"', createdAt: 1000 },
+        { id: 't', clientId: 't', sessionId: 'src-session', role: 'tool_result',
+          content: JSON.stringify({ fullText: JSON.stringify({ content: [
+            { type: 'text', text: 'receipt 42' },
+            { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: audioData },
+          ] }) }), createdAt: 1001 },
+        { id: 'a', clientId: 'a', sessionId: 'src-session', role: 'assistant', content: '"answer"',
+          agentMeta: JSON.stringify({ uuid: 'missing-anchor' }), createdAt: 1002 },
+      ]).run();
+      snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
+      commitContextRebuildMock.mockImplementationOnce((sessionId, handoff, meta) => commitContextRebuildWithPorts({
+        now: Date.now, createId: randomUUID, tx: (name, args) => snapshotClient!.tx(name, args),
+      }, sessionId, handoff, meta));
+      createMessageMock.mockImplementationOnce(async (sessionId, body) => {
+        const { row } = await writeMessageRow(snapshotClient!, sessionId, body);
+        return messageToCamel(row);
+      });
+      remoteInvokeMock.mockImplementation(async (_device, _channel, [request]) => request.op === 'caps'
+        ? { ok: true, result: { version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024,
+            maxPayloadBytes: 2048, nativeFork: true } }
+        : { ok: false, error: { code: 'REMOTE_AGENT_FORK_FAILED', message: 'native history unavailable' } });
+      const child = await forkSessionAtMessage('src-session', 'a');
+      const markerRow = sqlite.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'context_rebuild'")
+        .get(child.id) as { content: string };
+      const marker = JSON.parse(markerRow.content);
+      expect(marker.sourceAgentKind).toBe('acp');
+      expect(marker.handoff).not.toContain(audioData);
+      expect(marker.handoff).toContain('[audio omitted]');
+      expect(marker.handoff).toContain('spoken receipt');
+      expect(marker.handoff).toContain('receipt 42');
+    } finally {
+      await snapshotClient?.dispose();
+      snapshotClient = null;
+      sqlite.close();
+    }
+  });
   it.each([
     ['append', 'inproc'], ['rewind', 'inproc'], ['delete', 'inproc'], ['edit', 'inproc'], ['unchanged', 'inproc'],
     ['append', 'file'], ['append', 'inline'], ['remote-append', 'inproc'],
@@ -2796,53 +2846,6 @@ describe('forkSessionAtMessage', () => {
       sourceModel: 'deepseek-v4-pro',
       sourceProviderId: PLUGIN_PROVIDER,
     });
-  });
-
-  it('omits short and over-8KB truncated ACP tool audio base64 from fork recovery handoff', async () => {
-    const shortData = 'UklGRgAAAABXQVZF';
-    const longPrefix = 'UklGRkZPUktMT05H';
-    const shortToolResult = JSON.stringify({
-      fullText: JSON.stringify({
-        content: [
-          { type: 'text', text: 'receipt 42' },
-          { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: shortData },
-        ],
-      }, null, 2),
-    });
-    const longToolResult = JSON.stringify({
-      fullText: capToolResultTextForPersist(JSON.stringify({
-        content: [
-          { type: 'text', text: 'receipt 84' },
-          { type: 'audio', mimeType: 'audio/wav', transcript: 'long fork transcript', data: longPrefix + 'QRST'.repeat(3500) },
-        ],
-      }, null, 2)),
-    });
-    const priorUser = makeMessageRow({ id: 'u1', clientId: 'u1-client', role: 'user', createdAt: 2000, rowid: 10, agentKind: 'acp' });
-    const shortResultRow = makeMessageRow({ id: 'tr1', clientId: 'tr1-client', role: 'tool_result', content: shortToolResult, createdAt: 2100, rowid: 11, agentKind: 'acp' });
-    const longResultRow = makeMessageRow({ id: 'tr2', clientId: 'tr2-client', role: 'tool_result', content: longToolResult, createdAt: 2200, rowid: 12, agentKind: 'acp' });
-    const target = makeMessageRow({
-      id: 'a1', clientId: 'a1-client', role: 'assistant', content: '"done"', createdAt: 2500, rowid: 20, agentKind: 'acp',
-    });
-    selectQueue.push(
-      [makeSourceRow({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', sdkSessionId: 'acp-native' })],
-      [target],
-      [],
-      [priorUser, shortResultRow, longResultRow, target],
-      [makeSourceRow({ id: 'forked-id', agentKind: 'acp', sdkSessionId: null, parentSessionId: 'src-session' })],
-    );
-    queryOneMock.mockResolvedValueOnce(null);
-
-    await forkSessionAtMessage('src-session', 'a1-client');
-
-    const recovery = forkRecoveryContentFromTx() as { handoff?: string; reason?: string; sourceAgentKind?: string };
-    expect(recovery).toMatchObject({ reason: 'native-session-recovery', sourceAgentKind: 'acp' });
-    expect(recovery.handoff).not.toContain(shortData);
-    expect(recovery.handoff).not.toContain(longPrefix);
-    expect(recovery.handoff).toContain('[audio omitted]');
-    expect(recovery.handoff).toContain('spoken receipt');
-    expect(recovery.handoff).toContain('long fork transcript');
-    expect(recovery.handoff).toContain('receipt 42');
-    expect(recovery.handoff).toContain('receipt 84');
   });
 
   it('forks a plugin engine task before its first message without queuing a handoff', async () => {

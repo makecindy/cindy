@@ -648,7 +648,9 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
     mode === 'acp-recovery' ? withoutAudioDataUrls(withoutImageData(text)) : withoutImageData(text);
   let value = content;
   if (typeof content === 'string' && !serializeInput) {
-    if (!/^[{\[]/.test(content.trimStart())) return sanitizeInlineText(content);
+    if (!/^[{\[]/.test(content.trimStart())) {
+      return sanitizeInlineText(mode === 'acp-recovery' ? withoutAudioData(content) : content);
+    }
     try { value = JSON.parse(content); } catch {
       return sanitizeInlineText(mode === 'acp-recovery' ? omitTruncatedAcpAudioData(content) : content);
     }
@@ -692,6 +694,15 @@ function withoutAudioDataUrls(text: string): string {
     { headerPattern: /^audio\/[\w.+-]+$/, payloadMode: 'loose' },
     () => '[audio omitted]',
   );
+}
+
+function withoutAudioData(text: string): string {
+  const redact = (block: string): string => /"mimeType"\s*:\s*"audio\/[\w.+-]+"/.test(block)
+    ? block.replace(/("data"\s*:\s*")[^"\r\n]*(?:"|(?=[\r\n]|$))/, '$1[audio omitted]"')
+    : block;
+  return text
+    .replace(/\{[^{}]*"type"\s*:\s*"audio"[^{}]*\}/g, redact)
+    .replace(/\{[^{}]*"type"\s*:\s*"audio"[^{}]*$/, redact);
 }
 
 interface TruncatedAudioObjectFrame {

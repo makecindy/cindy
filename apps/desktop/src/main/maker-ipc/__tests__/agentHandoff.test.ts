@@ -1137,29 +1137,26 @@ describe('buildHandoffText', () => {
     expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'codex' })).toContain(audio.data);
   });
 
-  it('omits truncated over-8KB ACP audio base64 from native recovery while keeping receipt, transcript, and suffix', () => {
-    const audioPrefix = 'UklGRgAAAABXQVZF';
-    const longAudioData = audioPrefix + 'ABCD'.repeat(3500);
-    const rawJson = JSON.stringify({
+  it('omits ACP audio bytes from truncated tool results in native recovery text', () => {
+    const audioData = 'UklGRgAAAABXQVZF' + 'A'.repeat(13_000);
+    const stored = capToolResultTextForPersist(JSON.stringify({
       content: [
         { type: 'text', text: 'receipt 42' },
-        { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: longAudioData },
+        { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: audioData },
       ],
-    }, null, 2);
-    const capped = capToolResultTextForPersist(rawJson);
-    expect(capped).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.trim());
-    expect(() => JSON.parse(capped)).toThrow();
-
-    const messages = [msg('user', 'Continue'), msg('tool_result', { fullText: capped })];
+    }));
+    expect(stored).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+    const messages = [msg('user', 'Continue'), msg('tool_result', { fullText: stored })];
     const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
     const text = buildHandoffText(messages, recovery);
-    expect(text).not.toContain(audioPrefix);
+    expect(text).not.toContain('UklGRgAAAABXQVZF');
+    expect(text).not.toContain(audioData.slice(0, 64));
     expect(text).toContain('[audio omitted]');
     expect(text).toContain('spoken receipt');
     expect(text).toContain('receipt 42');
     expect(text).toContain('[tool result truncated: stored first 8KB]');
-    expect(buildHandoffText(messages, { ...recovery, reason: 'agent-switch' })).toContain(audioPrefix);
-    expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'codex' })).toContain(audioPrefix);
+    expect(buildHandoffText(messages, { ...recovery, reason: 'agent-switch' })).toContain('UklGRgAAAABXQVZF');
+    expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'codex' })).toContain('UklGRgAAAABXQVZF');
   });
 
   it('handles truncated ACP audio blocks with data-before-mimeType, nested objects, catalog entries, and audio data URLs', () => {
