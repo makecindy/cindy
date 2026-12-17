@@ -140,6 +140,8 @@ import { buildClaudeFlagSettings } from './flag-settings.js';
 import { normalizeClaudeContextUsage } from './context-usage.js';
 import { materializeClaudeFlagSettings } from './flag-settings-file.js';
 import {
+  CINDY_ASYNC_QUESTION_TOOL_NAME,
+  CINDY_MANAGE_QUESTIONS_TOOL_NAME,
   buildClaudeAskUserQuestionCallerProvenanceHooks,
   buildClaudeDisallowedTools,
   buildClaudeOrcaCallerProvenanceHooks,
@@ -2933,6 +2935,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (!planTurnActive && !sdkInPlanMode) return false;
       const toolName = (hosted && deviceHostedBuiltinToolName(name)) || name;
       if (isReadOnlyClaudeTool(toolName)) return false;
+      if (
+        (toolName === CINDY_ASYNC_QUESTION_TOOL_NAME || toolName === CINDY_MANAGE_QUESTIONS_TOOL_NAME)
+        && hostMcpServerNames.has('cindy_helper')
+      ) return false;
       if (toolName.startsWith('mcp__') && claudeAllowedTools?.includes(toolName)) return false;
       if (toolName !== 'Bash') return true;
       const command = (input as { command?: unknown } | null)?.command;
