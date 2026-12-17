@@ -13,6 +13,7 @@ import {
 import {
   buildPluginEngineGroups,
   CONTROLLED_CATALOG_FAILURE_BACKOFF_MS,
+  CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY,
   formatPluginEngineModelQuota,
   formatPluginEnginePickerQuota,
   MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
@@ -1135,12 +1136,12 @@ it('keeps the retry budget while every slot holds a read that is still in flight
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
   setMobileAuthOwner('acct-catalog-retry-inflight-budget');
+  const pending = new Map<string, (reason?: unknown) => void>();
   try {
     const timeoutError = () => Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
     const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
     const seedInvoke = vi.fn(async () => offered) as unknown as RemoteInvoke;
     const reads = new Map<string, number>();
-    const pending = new Map<string, (reason?: unknown) => void>();
     const invokeMock = vi.fn((deviceId: string) => {
       reads.set(deviceId, (reads.get(deviceId) ?? 0) + 1);
       if (reads.get(deviceId) === 2) {
@@ -1162,7 +1163,7 @@ it('keeps the retry budget while every slot holds a read that is still in flight
     }
 
     await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
-    expect(pending.size).toBe(routeCount - 1);
+    expect(pending.size).toBe(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
 
     for (let index = 0; index < 10; index += 1) {
       await loadControlledPluginEngines(`host-inflight-late-${index}`, 'studio', seedInvoke, { isActive: () => true });
@@ -1174,6 +1175,52 @@ it('keeps the retry budget while every slot holds a read that is still in flight
     expect(reads.get('host-inflight-late-0')).toBe(1);
   } finally {
     setMobileAuthOwner(null);
+    for (const reject of pending.values()) reject(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+    for (let index = 0; index < 1000; index += 1) await Promise.resolve();
+    vi.useRealTimers();
+  }
+});
+
+it('bounds automatic controlled catalogue retries by the fetch concurrency', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+  setMobileAuthOwner('acct-catalog-retry-concurrency');
+  try {
+    const timeoutError = () => Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seedInvoke = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    const seen = new Set<string>();
+    const gates: Array<() => void> = [];
+    const invokeMock = vi.fn((deviceId: string) => {
+      if (!seen.has(deviceId)) {
+        seen.add(deviceId);
+        return Promise.reject(timeoutError());
+      }
+      return new Promise((resolve) => { gates.push(() => resolve(offered)); });
+    });
+    const invoke = invokeMock as unknown as RemoteInvoke;
+    const routeCount = 20;
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-retry-conc-${index}`, 'studio', seedInvoke, { isActive: () => true });
+      invalidateControlledPluginEnginesCache(`host-retry-conc-${index}`, 'studio');
+      await loadControlledPluginEngines(`host-retry-conc-${index}`, 'studio', invoke, { isActive: () => true });
+    }
+
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+    expect(gates).toHaveLength(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+    gates.splice(0).forEach((release) => release());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gates).toHaveLength(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+    let rounds = 0;
+    while (gates.length > 0 && rounds < routeCount) {
+      gates.splice(0).forEach((release) => release());
+      await vi.advanceTimersByTimeAsync(0);
+      rounds += 1;
+    }
+    expect(rounds).toBe(routeCount / CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY - 1);
+  } finally {
+    setMobileAuthOwner(null);
+    await vi.advanceTimersByTimeAsync(0);
     vi.useRealTimers();
   }
 });

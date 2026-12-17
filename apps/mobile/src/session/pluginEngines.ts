@@ -1082,6 +1082,8 @@ const pendingResumeNotifyHostIds = new Set<string>();
 const trailingReadTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const controlledRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const controlledRetryAttempts = new Map<string, { generation: number; attempt: number }>();
+const controlledRetryQueue: Array<{ retryKey: string; work: () => Promise<unknown> }> = [];
+let controlledRetryActive = 0;
 const STALE_READ_RETRY_DELAYS_MS = [1_500, 4_000, 8_000] as const;
 const staleReadRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const staleReadRetryAttempts = new Map<string, { generation: number; attempt: number }>();
@@ -1340,11 +1342,35 @@ function reserveControlledRetryBudget(
   return true;
 }
 
+function drainControlledRetryQueue(): void {
+  while (controlledRetryActive < CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY && controlledRetryQueue.length > 0) {
+    const next = controlledRetryQueue.shift()!;
+    controlledRetryActive += 1;
+    let running: Promise<unknown>;
+    try {
+      running = Promise.resolve(next.work());
+    } catch {
+      running = Promise.resolve();
+    }
+    void running
+      .catch(() => undefined)
+      .finally(() => {
+        controlledRetryActive -= 1;
+        drainControlledRetryQueue();
+      });
+  }
+}
+
+function enqueueControlledRetry(retryKey: string, work: () => Promise<unknown>): void {
+  controlledRetryQueue.push({ retryKey, work });
+  drainControlledRetryQueue();
+}
+
 function scheduleControlledRetryAfterBackoff(
   retryKey: string,
   generation: number,
   delayMs: number,
-  work: () => void,
+  work: () => Promise<unknown>,
 ): void {
   if (controlledRetryTimers.has(retryKey)) return;
   const recorded = controlledRetryAttempts.get(retryKey);
@@ -1353,7 +1379,7 @@ function scheduleControlledRetryAfterBackoff(
   if (!reserveControlledRetryBudget(retryKey, { generation, attempt: attempt + 1 })) return;
   const timer = setTimeout(() => {
     if (controlledRetryTimers.get(retryKey) === timer) controlledRetryTimers.delete(retryKey);
-    work();
+    enqueueControlledRetry(retryKey, work);
   }, Math.max(0, delayMs));
   (timer as unknown as { unref?: () => void })?.unref?.();
   controlledRetryTimers.set(retryKey, timer);
@@ -1364,6 +1390,9 @@ function clearControlledRetry(retryKey: string): void {
   if (timer) clearTimeout(timer);
   controlledRetryTimers.delete(retryKey);
   controlledRetryAttempts.delete(retryKey);
+  for (let index = controlledRetryQueue.length - 1; index >= 0; index -= 1) {
+    if (controlledRetryQueue[index]?.retryKey === retryKey) controlledRetryQueue.splice(index, 1);
+  }
 }
 
 function scheduleCoalescedInvalidationNotify(key: string, bumpTargets: () => void): void {
@@ -1689,12 +1718,12 @@ export function loadControlledPluginEngines(
               `catalog:${key}`,
               startGen,
               retryAfter - Date.now(),
-              () => {
+              async () => {
                 if (!isMobileAuthOwnerCurrent(owner)) return;
                 const checkActive = options?.isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
                 if (!checkActive()) return;
                 if (!isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)) return;
-                void loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
+                await loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
               },
             );
           }
@@ -1833,19 +1862,18 @@ export function loadControlledPluginEngineLocations(
             `locations:${controlledDeviceId}`,
             startGen,
             retryAfter - Date.now(),
-            () => {
+            async () => {
               if (!isMobileAuthOwnerCurrent(owner)) return;
               const checkActive = isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
               if (!checkActive()) return;
               if (!isControlledLocationsCacheStale(controlledDeviceId)) return;
-              void loadControlledPluginEngineLocations(controlledDeviceId, invoke, false, isActive).then((nextLocs) => {
-                if (!isMobileAuthOwnerCurrent(owner) || nextLocs.length === 0) return;
-                controlledNotifyVersion.set(
-                  controlledDeviceId,
-                  (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1,
-                );
-                for (const listener of invalidationListeners) listener();
-              });
+              const nextLocs = await loadControlledPluginEngineLocations(controlledDeviceId, invoke, false, isActive);
+              if (!isMobileAuthOwnerCurrent(owner) || nextLocs.length === 0) return;
+              controlledNotifyVersion.set(
+                controlledDeviceId,
+                (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1,
+              );
+              for (const listener of invalidationListeners) listener();
             },
           );
         }
