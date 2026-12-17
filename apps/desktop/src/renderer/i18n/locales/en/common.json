@@ -21646,7 +21646,7 @@
           "pin": "Pin to Header",
           "unpin": "Unpin PR",
           "pinLimit": "Pin up to 3 PRs",
-          "reorderHint": "Use Alt+↑/↓ to reorder within the pinned or unpinned group.",
+          "reorderHint": "Drag to reorder within the pinned or unpinned group.",
           "dragHandle": "Drag to reorder {{repo}} {{numberLabel}}",
           "remove": "Remove PR",
           "errors": {
