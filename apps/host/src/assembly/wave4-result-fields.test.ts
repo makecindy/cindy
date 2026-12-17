@@ -97,3 +97,42 @@ test('draft results preserve arbitrary document nodes but reject malformed attac
   contract('maker:composer-draft:mutate', { ...clear, applied: true, draft: { ...record, richDoc: null }, attachment },
     { ...clear, attachment: { ...attachment, category: 'other' } });
 });
+
+test('plugin interaction results validate remote cards, pending snapshots, mail previews, task routing and answer calls', () => {
+  const pending = { clickId: 'clk1', actionId: 'send', phase: 'pending', label: 'Sending', note: 'step 1' };
+  const card = { ghostId: 'local:mail', html: '<p>Hi</p>', height: 240, revision: '1', externalLinks: true, mailUpload: false, pending };
+  contract('ghosts:card:get-remote', { card }, { card: { ...card, pending: { clickId: 'clk1', actionId: 'send', phase: 'bogus' } } },
+    { card: { ...card, height: '240' } });
+  contract('ghosts:card:get-remote', { card: null, unsupported: true }, { card: null, failed: 'yes' });
+  const pendingEntry = findHostIpcEntry('ghosts:card:pending-snapshot');
+  assert.ok(pendingEntry);
+  assert.equal(checkHostIpcValue(pendingEntry.result, {}, 'ghosts:card:pending-snapshot'), null);
+  assert.equal(checkHostIpcValue(pendingEntry.result, { c1: pending }, 'ghosts:card:pending-snapshot'), null);
+  assert.notEqual(checkHostIpcValue(pendingEntry.result, { c1: { ...pending, phase: 'unknown' } }, 'ghosts:card:pending-snapshot'), null);
+  assert.notEqual(checkHostIpcValue(pendingEntry.result, null, 'ghosts:card:pending-snapshot'), null);
+  const message = {
+    accountId: 'acc1', messageId: 'm1', from: 'a@example.test', to: 'b@example.test', cc: '', bcc: '',
+    subject: 'Hi', date: '2026-12-17', bodyText: 'Hello', bodyHtml: '<p>Hello</p>',
+    attachments: [{ key: 'k1', filename: 'a.txt', bytes: 5 }],
+    participantPhotos: [{ email: 'a@example.test', url: 'https://example.invalid/a.png' }],
+    conversation: { threadId: 't1', messages: [{ messageId: 'm1', url: 'cindy-mail://m1', from: 'a@example.test', date: '2026-12-17', subject: 'Hi', snippet: 'Hello' }] },
+  };
+  contract('ghosts:mail-preview', { supported: true, message, draftCallId: 'd1' },
+    { supported: true, message: { ...message, attachments: [{ key: 'k1' }] } },
+    { supported: true, providers: [{ id: 'p1', name: 'Mail' }] });
+  contract('ghosts:mail-preview', { supported: false, error: 'MAIL_PROVIDER_AMBIGUOUS', providers: [{ id: 'p1', name: 'Mail', namespace: 'local' }] },
+    { supported: 'yes' });
+  const recordEntry = findHostIpcEntry('ghosts:record-view-activation');
+  assert.ok(recordEntry);
+  assert.equal(checkHostIpcValue(recordEntry.result, undefined, 'ghosts:record-view-activation'), null);
+  assert.notEqual(checkHostIpcValue(recordEntry.result, { ok: true }, 'ghosts:record-view-activation'), null);
+  contract('ghosts:start-task:route', {
+    outcome: 'routed', pluginName: 'Router',
+    route: { agentKind: 'codex', model: 'm1', providerId: 'p1', effort: 'high', fastMode: false },
+    modelName: 'Model One', reason: 'matched',
+  }, { outcome: 'routed', pluginName: 'Router', route: { agentKind: 'unknown', model: 'm1', providerId: 'p1' }, modelName: 'Model One', reason: null });
+  contract('ghosts:start-task:route', { outcome: 'kept', pluginName: 'Router', why: 'unavailable-route', modelName: 'Model One' },
+    { outcome: 'kept', pluginName: 'Router', why: 'other', modelName: 'Model One' });
+  contract('maker:answer-plugin-call:v1', { ok: true, result: { saved: true } }, { ok: true });
+  contract('maker:answer-plugin-call:v1', { ok: false, message: 'declined' }, { ok: false, message: 123 });
+});
