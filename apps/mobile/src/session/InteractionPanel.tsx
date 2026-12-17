@@ -3,10 +3,12 @@ import type { ScrollViewInstance } from 'react-native';
 import { IssueConfirmCard, type MobileIssueConfirmRequest } from './IssueConfirmCard';
 import { clearIssueConfirmDraft, clearPluginPublishDraft } from './interactionDraftStore';
 import {
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   askAnswerError,
   askQuestionOptions,
   encodeSingleSelectAnswer,
+  hasPluginInstallAlwaysAllowForge,
   matchSpokenAskOptionIndices,
   parseRecommendedOptionLabel,
   type AskQuestionContextTarget,
@@ -1013,7 +1015,27 @@ function PermissionCard({
       variant="secondary"
     />
   );
-  const alwaysButton = !isPluginInstall && permissionState.canShowAlwaysAllow ? (
+  const canAlwaysAllowForgePlugin =
+    isPluginInstall &&
+    allowTrustShare &&
+    !installSourceUnverified &&
+    (isFirstInstall || !installSummary) &&
+    hasPluginInstallAlwaysAllowForge(item.request.suggestions);
+  const alwaysButton = canAlwaysAllowForgePlugin ? (
+    <ResolveButton
+      key="always"
+      accessibilityLabel={t('interaction.permission.alwaysAllowForgePluginAccessibility')}
+      busy={busy}
+      label={t('interaction.permission.alwaysAllowForgePlugin')}
+      onPress={() => onDecision(
+        buildPermissionDecision('allow', { permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE] }),
+      )}
+      requestId={requestId}
+      touchStyle={resolveButtonLayoutStyle(touchLayout, 'secondary', companion)}
+      testID="interaction.permission.alwaysAllowButton"
+      variant="secondary"
+    />
+  ) : !isPluginInstall && permissionState.canShowAlwaysAllow ? (
     <ResolveButton
       key="always"
       accessibilityLabel={t('interaction.permission.alwaysAllowAccessibility')}

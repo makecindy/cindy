@@ -2333,6 +2333,22 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
     expect(storedAtSend).toEqual({ handoff: 'HANDOFF', consumed: true, fromAgentKind: 'cc' });
   });
 
+  it('repairs a legacy handoff and its matching retry on read without rewriting SQLite', async () => {
+    const row = {
+      handoff: 'before\ud83d after 🔊 \\ud83d',
+      accountReplay: { userClientId: 'attempt', text: 'retry\udd0a 🔊' },
+      consumed: false,
+    };
+    const { stored, sends } = open(row);
+    const restore = () => createAgentHandoffPending({ markLatestAgentHandoffConsumed, log: { warn: vi.fn() } });
+    const pending = restore();
+    expect(await pending.peek('s1', 'other')).toBe('before\ufffd after 🔊 \\ud83d');
+    expect(await pending.peek('s1', 'attempt')).toBe('retry\ufffd 🔊');
+    expect(await restore().peek('s1', 'attempt')).toBe('retry\ufffd 🔊');
+    expect(stored()).toEqual(row);
+    expect(sends).toHaveLength(0);
+  });
+
   it('bounds list and push bodies while keeping the complete pending handoff', async () => {
     const handoff = `Record start\n${'新'.repeat(24_000)}\n== End of handoff note; the user's new message follows ==`;
     const accountReplay = { userClientId: 'attempt', text: 'private retry history' };

@@ -11,7 +11,7 @@ import type { ProviderModelsFetchSpec, ProviderModelsFetchResult } from '../../.
 import { VALID_AGENTS } from '../../../../desktop/src/main/maker-ipc/providerMutationCore.js';
 import { assertProviderImportModels, beginProviderImportConfirm, cancelProviderImport, checkLocalProviderImportSource,
   equivalentLocalProvider, finishProviderImportConfirm, importKeysForCurrentConfig, isLocalProviderImport,
-  localProviderImportDraft, needsLocalProviderDestinationConsent } from '../../../../desktop/src/main/provider-import/providerImport.js';
+  localProviderImportDraft, needsLocalProviderDestinationConsent, pendingProviderDestination } from '../../../../desktop/src/main/provider-import/providerImport.js';
 import { createProviderImportCommands } from '../../../../desktop/src/main/provider-import/providerImportCommandsCore.js';
 import { builtinApiKeyPresentationId } from '../../../../desktop/src/main/secrets/builtinApiKeyBridge.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -33,9 +33,9 @@ export interface ProviderImportPorts extends Omit<ProviderAuthority, 'captureDoc
   admin: Pick<HostProviderAdmin, 'run'>;
   retired: AbortSignal;
   scope(caller: Caller): RequestDocumentScope | null;
-  pick(registration: DocumentRegistration, signal: AbortSignal): Promise<Selection | null>;
-  approve(request: Approval, signal: AbortSignal): Promise<Approval & { accepted: boolean } | null>;
-  fetchModels(spec: ProviderModelsFetchSpec, signal: AbortSignal): Promise<ProviderModelsFetchResult>;
+  pick(registration: DocumentRegistration, signal: AbortSignal, caller: Caller): Promise<Selection | null>;
+  approve(request: Approval, signal: AbortSignal, caller: Caller): Promise<Approval & { accepted: boolean } | null>;
+  fetchModels(spec: ProviderModelsFetchSpec, signal: AbortSignal, check: () => void): Promise<ProviderModelsFetchResult>;
   builtinChanged(id: string): Promise<void>;
   settle(result: Settlement): void;
 }
@@ -91,7 +91,7 @@ export function createProviderImportCommit(ports: ProviderImportPorts) {
   };
   const discovery = createProviderDiscoveryImport({ ...scoped, async pick(caller) {
     const registration = scopes.get(caller)!.registration;
-    const result = await ports.pick(registration, AbortSignal.any([caller.signal, registration.signal, getHostDocumentLifetime(caller), closed.signal]));
+    const result = await ports.pick(registration, AbortSignal.any([caller.signal, registration.signal, getHostDocumentLifetime(caller), closed.signal]), caller);
     if (result === null) return null;
     requireImport(result.registration === registration && result.document === registration.document);
     const selected = Object.freeze({ ...result });
@@ -151,7 +151,7 @@ export function createProviderImportCommit(ports: ProviderImportPorts) {
       check();
       const request = Object.freeze({ registration, document: doc.document, importId: id, providerId, revision,
         interrupt: interrupt === true, destination });
-      const result = await ports.approve(request, signal);
+      const result = await ports.approve(request, signal, caller);
       check();
       requireImport(result?.accepted === true && result.registration === registration && result.document === doc.document &&
         result.importId === id && result.revision === revision && result.providerId === providerId &&
@@ -235,7 +235,7 @@ export function createProviderImportCommit(ports: ProviderImportPorts) {
             try {
               const fetched = await ports.fetchModels({ agent, baseUrl: runtime.baseUrl, authMethod: preview.authMethod,
                 wireProtocol: runtime.wireProtocol, modelsUrl: runtime.modelsUrl ?? null, apiKey: draft.keys[agent] ?? null,
-                headers: runtime.headers, redirect: 'error', responseByteLimit: 1048576 }, signal);
+                headers: runtime.headers, redirect: 'error', responseByteLimit: 1048576 }, signal, write);
               if (!fetched.ok || !fetched.models?.length) pending = true;
               else {
                 assertProviderImportModels(fetched.models);
@@ -301,8 +301,9 @@ export function createProviderImportCommit(ports: ProviderImportPorts) {
       ticket.revision = undefined;
       return discovery.edit(caller, id, input);
     },
-    async preview(caller: Caller, id: string, target?: string) {
+    async preview(caller: Caller, id: string, target?: unknown) {
       const { ticket } = own(caller, id);
+      requireImport(target === undefined || typeof target === 'string');
       ticket.verify?.();
       const result = await discovery.preview(caller, id, target);
       requireImport(!ticket.busy && tickets.get(id) === ticket);
@@ -313,6 +314,14 @@ export function createProviderImportCommit(ports: ProviderImportPorts) {
       const { ticket } = own(caller, id);
       discovery.cancel(caller, id);
       ticket.dispose();
+    },
+    intent(caller: Caller, id: string, target?: string, interrupt?: true) {
+      const { doc, ticket } = own(caller, id);
+      const { preview, revision } = ticket;
+      requireImport(preview && revision && ticket.target === target && (!interrupt || ticket.interrupted));
+      ticket.verify?.();
+      const { providerId, action } = preview;
+      return { revision, providerId, action, destination: pendingProviderDestination(id, doc.scope) };
     },
     confirm, close,
   };

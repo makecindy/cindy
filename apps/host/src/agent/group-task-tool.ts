@@ -48,6 +48,7 @@ export function createHostGroupTaskTool(ports: {
     silent,
     idempotencyKey: _idempotencyKey,
     signal,
+    onLocalSessionAllocationChanged,
     filePaths: _filePaths,
     expiresAtMs: _expiresAtMs,
     ...options
@@ -136,6 +137,7 @@ export function createHostGroupTaskTool(ports: {
           messageClientId: senderMessageClientId,
         }) ?? undefined,
         ...(signal ? { signal } : {}),
+        ...(onLocalSessionAllocationChanged ? { onLocalSessionAllocationChanged } : {}),
       });
       if (!result.ok) {
         const errorCode =
@@ -162,6 +164,7 @@ export function createHostGroupTaskTool(ports: {
     try {
       const delivery: SessionHandoffSendParams = {
         targetSessionId: id, ...forwarded, clientId: randomUUID(),
+        ...(created ? { handoffFirstInput: true as const } : {}),
         ...(target && requestedDelivery === 'steer' ? { delivery: 'steer' as const } : {}),
         origin: { kind: 'session', senderSessionId: dispatcherSessionId, senderSessionTitle: source.title, displayText: message,
           ...(senderMessageClientId ? { senderMessageClientId } : {}),
