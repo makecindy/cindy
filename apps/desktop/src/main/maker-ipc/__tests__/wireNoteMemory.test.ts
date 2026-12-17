@@ -140,6 +140,21 @@ describe('wireNoteMemory', () => {
     expect(memory.plan('same', phone).notes).toEqual({});
   });
 
+  it('records a replayed remote device after recovery without adding local-only notes', () => {
+    const memory = createWireNoteMemory();
+    const stale = memory.plan('same', {}, { confirmedLocal: true });
+    memory.reset('same', PHONE);
+    stale.commit();
+    expect(memory.plan('same', { 'client-environment': PHONE }).notes).toEqual({});
+    const local = memory.plan('same', {}, { confirmedLocal: true });
+    expect(local.notes['client-environment']).toContain('切回本机');
+    local.commit();
+    expect(memory.plan('same', {}, { confirmedLocal: true }).notes).toEqual({});
+    memory.reset('local-only');
+    memory.plan('local-only', {}, { confirmedLocal: true }).commit();
+    expect(memory.plan('local-only', {}, { confirmedLocal: true }).notes).toEqual({});
+  });
+
   it('records a phone accepted after native compaction without accepting a reset-stale plan', async () => {
     const memory = createWireNoteMemory();
     using phone = await memory.reserve('same', { 'client-environment': PHONE });

@@ -14,7 +14,7 @@ interface WireNoteReservation extends WireNotePlan, Disposable {
 export interface WireNoteMemory {
   plan(sessionId: string, notes: RepeatableWireNotes, opts?: { force?: boolean; confirmedLocal?: boolean }): WireNotePlan;
   reserve(...args: Parameters<WireNoteMemory['plan']>): Promise<WireNoteReservation>;
-  reset(sessionId: string): void;
+  reset(sessionId: string, replayedDeviceNote?: string): void;
   compact(sessionId: string): void;
   markDeviceForReassertion(sessionId: string): void;
 }
@@ -101,13 +101,14 @@ export function createWireNoteMemory(): WireNoteMemory {
         },
       };
     },
-    reset(sessionId) {
+    reset(sessionId, replayedDeviceNote) {
       tails.delete(sessionId);
       uncertainDevice.delete(sessionId);
       lastDeviceWasRemote.delete(sessionId);
       lastSent.delete(sessionId);
       resetEpoch.set(sessionId, resetEpochOf(sessionId) + 1);
       compactEpoch.delete(sessionId);
+      if (replayedDeviceNote) memory.plan(sessionId, { 'client-environment': replayedDeviceNote }).commit();
     },
     compact(sessionId) {
       lastSent.delete(sessionId);

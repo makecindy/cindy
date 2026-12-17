@@ -1,5 +1,6 @@
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
-import { replayContextRecoveryWithPorts, type ReplayContextRecoveryPorts } from '../contextRecoveryAssembly.js';
+import { contextRecoveryRebuilt, replayContextRecoveryWithPorts, type ReplayContextRecoveryPorts } from '../contextRecoveryAssembly.js';
+import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { describe, expect, it, vi } from 'vitest';
 import { CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON, CODEX_HISTORY_OVERSIZED_REASON, CONTEXT_OVERFLOW_REASON, UNSUPPORTED_REQUEST_OPTION_REASON } from '@cindy/maker-core';
@@ -726,7 +727,7 @@ describe('createContextOverflowRollover', () => {
 
   it('continues a direct companion image failure once without replaying a completed tool', async () => {
     const deps = makeDeps([
-      msg('user', 'save the game and then test it', 'u1'),
+      { ...msg('user', 'save the game and then test it', 'u1'), agentMeta: { sourceDevice: { deviceId: 'phone', platform: 'mobile' } } },
       { ...msg('tool_result', { fullText: 'Game saved successfully' }, 'r1'), toolUseId: 'write-1' },
     ]);
     deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', botRole: 'canonical', agentKind: 'codex' });
@@ -735,6 +736,7 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', CODEX_HISTORY_CONTINUE_MESSAGE, undefined,
       expect.objectContaining({ continueFromHistory: true, sourceUserClientId: 'u1' }));
     expect(deps.setPendingHandoff.mock.calls[0]![1]).toContain('Game saved successfully');
+    expect(deps.onRebuilt).toHaveBeenCalledExactlyOnceWith('s1');
     await expect(rollover.tryRecover('s1', { reason: 'codex_history_oversized' })).resolves.toBe(false);
     expect(deps.replayUserMessage).toHaveBeenCalledTimes(1);
   });
@@ -1549,6 +1551,27 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', '再做 B', undefined, { signal: expect.any(AbortSignal) });
   });
 
+  it.each(['phone', 'local', 'rejected'] as const)('remembers only accepted device notes on overflow replay: %s', async phase => {
+    const source = msg('user', 'retry', 'u2', 2);
+    if (phase !== 'local') source.agentMeta = { sourceDevice: { deviceId: 'phone-1', platform: 'mobile' } };
+    const deps = makeDeps([msg('user', 'earlier', 'u1', 1), source]);
+    const memory = createWireNoteMemory();
+    const onRebuilt: NonNullable<ContextOverflowRolloverDeps['onRebuilt']> = (id, origin) =>
+      contextRecoveryRebuilt({ getCoordinator: () => null, resetWireNotes: memory.reset }, id, origin);
+    deps.onRebuilt.mockImplementation(onRebuilt);
+    deps.replayUserMessage.mockResolvedValueOnce({ accepted: phase !== 'rejected' });
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    expect(await rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).toBe(phase !== 'rejected');
+    if (phase === 'rejected') expect(deps.onRebuilt).not.toHaveBeenCalled();
+    if (phase === 'phone') expect(JSON.stringify(deps.replayUserMessage.mock.calls[0][2])).toContain('phone-1');
+    const back = memory.plan('s1', {}, { confirmedLocal: true });
+    if (phase === 'phone') expect(back.notes['client-environment']).toContain('切回本机');
+    else expect(back.notes).toEqual({});
+    back.commit();
+    expect(memory.plan('s1', {}, { confirmedLocal: true }).notes).toEqual({});
+  });
+
   it('rebuilds once, injects handoff, and wire-replays the same user content', async () => {
     const deps = makeDeps([
       msg('user', '先做 A', 'u1', 1),
@@ -1842,6 +1865,7 @@ describe('createContextOverflowRollover', () => {
       expect(JSON.stringify(call?.[2])).toContain('[客户端说明]');
       expect(JSON.stringify(call?.[2])).toContain('phone-1');
       expect(call?.[3]).toMatchObject({ continueFromHistory: true, sourceCapabilitySelectionText: 'original text' });
+      expect(deps.onRebuilt).toHaveBeenCalledWith('s1', { replayedDeviceNote: expect.stringContaining('phone-1') });
     });
 
     it.each([{ instanceId: 'i2', generation: 1 }, { instanceId: 'i1', generation: 2 }])('keeps a fast replay failure after a new terminal aborts old recovery: %j', async next => {

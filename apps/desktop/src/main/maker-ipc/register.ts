@@ -6651,6 +6651,10 @@ export async function releaseSessionAfterHistoryAction(
   await sessionActionRuntime?.release(sessionId, opts);
 }
 
+export function markDeviceForReassertion(sessionId: string): void {
+  wireNoteMemory.markDeviceForReassertion(sessionId);
+}
+
 export async function withSessionInputStoppedForRewind<T>(
   sessionId: string,
   action: () => Promise<T>,
@@ -24643,7 +24647,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     hasPendingUnconsumedHandoff: async (sessionId) => Boolean(await agentHandoffPending.peek(sessionId)),
     onRebuilt: (sessionId, source) => contextRecoveryRebuilt({
       getCoordinator: () => agentInputCoordinatorHolder,
-      resetWireNotes: id => wireNoteMemory.reset(id),
+      resetWireNotes: wireNoteMemory.reset,
     }, sessionId, source),
     getRecoveryAbortSignal: (sessionId, claim) => desktopContextRecoveryAbortSignal({
       getCoordinator: () => agentInputCoordinatorHolder,

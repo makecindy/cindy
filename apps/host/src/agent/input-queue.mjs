@@ -932,7 +932,7 @@ export function createInputQueue(deps) {
         },
         drainHistories: () => executor.drainHistories(),
         behindDurableWrites: (...args) => executor.behindDurableWrites(...args),
-        resetWireNotes: id => executor.resetWireNotes(id),
+        resetWireNotes: (id, deviceNote) => executor.resetWireNotes(id, deviceNote),
         readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
         noteRebuilt: id => executor.noteRecoveryRebuilt(id),
         coordinator: {

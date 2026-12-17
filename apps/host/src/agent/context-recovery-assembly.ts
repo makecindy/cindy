@@ -79,7 +79,7 @@ export interface HostRecoveryRuntimePorts {
   assertCurrent(): void;
   drainHistories(): Promise<void>;
   behindDurableWrites(sessionId: string, label: string, write: () => Promise<void>): Promise<void>;
-  resetWireNotes(sessionId: string): void;
+  resetWireNotes: RecoveryCallbackPorts['resetWireNotes'];
   readAutoReviewHistory: ReplayContextRecoveryPorts['readAutoReviewHistory'];
   coordinator: NonNullable<ReturnType<RecoveryCallbackPorts['getCoordinator']>>;
   noteRebuilt(sessionId: string): void;
@@ -91,7 +91,7 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
   }, sessionId);
   const callbacks: RecoveryCallbackPorts = explicitPorts<RecoveryCallbackPorts>({
     getCoordinator: () => runtime.coordinator,
-    resetWireNotes: id => runtime.resetWireNotes(id),
+    resetWireNotes: (id, deviceNote) => runtime.resetWireNotes(id, deviceNote),
     persistSkippedOversizedInput: (sessionId, clientId) => {
       const owner = getCurrentDbClientSnapshot();
       if (!owner) return;
