@@ -7738,7 +7738,11 @@ export class AgentInputCoordinator {
       const startupModelGroupRecoverable = !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
         && !!startupFailureSignals
         && this.isResumableTurnErrorCandidate(sessionId, message, startupFailureSignals, item);
-      const remoteStartupTakeover = !blockStartupRecovery && !modelNotFound && !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
+      const manualRemoteFailure = this.manualUiInputs.has(item) && result.kind === 'host-send'
+        && result.code === 'LAZY_CREATE_FAILED'
+        && !!(result.remoteAgentDeviceId || item.createOpts?.agentDeviceId)
+        && isRemoteStartupRestartRecoverableError(message);
+      const remoteStartupTakeover = !manualRemoteFailure && !blockStartupRecovery && !modelNotFound && !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
         && !startupAdmission && !startupModelGroupRecoverable && !item.orcaReportDelivery
         && result.kind === 'host-send' && result.code === 'LAZY_CREATE_FAILED'
         && latest.pendingQueue[0] === item
@@ -7792,7 +7796,7 @@ export class AgentInputCoordinator {
         !latest.autoResumePending &&
         !isUsageLimitCandidateCurrent(latest) &&
         !isNetworkRecoveryCandidateCurrent(latest) &&
-        !scheduledQuotaAdmission && !blockStartupRecovery && !modelNotFound
+        !scheduledQuotaAdmission && !manualRemoteFailure && !blockStartupRecovery && !modelNotFound
       ) {
         const failureCode =
           parseAgentErrorCode(result.message)?.code ??

@@ -107,6 +107,24 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(remoteStartupRestartBackoffMs(1, 10_000, () => 5_000)).toBe(5_000);
   });
 
+  it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE'])(
+    'surfaces manual %s immediately and keeps both messages in order', async code => {
+      vi.useFakeTimers();
+      const sendToAgent = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async () =>
+        createHostSendFailure('LAZY_CREATE_FAILED', `[${code}] peer unavailable`, { remoteAgentDeviceId: 'peer' }));
+      const { coordinator } = createHarness({ sendToAgent, restarting: () => true });
+      coordinator.enqueue('manual', remoteItem('first', 'peer'), { manualUiSend: true });
+      coordinator.enqueue('manual', remoteItem('second', 'peer'), { manualUiSend: true });
+      await vi.advanceTimersByTimeAsync(0);
+      const projection = coordinator.getProjection('manual');
+      expect(projection.error).toContain(code);
+      expect(projection.autoResumePending).toBeUndefined();
+      expect(projection.pendingQueue.map(item => item.clientId)).toEqual(['first', 'second']);
+      await vi.advanceTimersByTimeAsync(REMOTE_STARTUP_WINDOW_MS);
+      expect(sendToAgent).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('schedules silent retry without notice (up to 5 attempts) and wakes immediately when peer recovers', async () => {
     vi.useFakeTimers();
     let wakeCb: (() => void) | null = null;
