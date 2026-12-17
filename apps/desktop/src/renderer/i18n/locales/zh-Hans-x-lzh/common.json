@@ -20217,6 +20217,7 @@
       "retryIn": "{{seconds}} 秒后自试"
     },
     "subscriptionAccountError": {
+      "originalSubscriptionRequired": "此差事系于他号。请复用原订阅账号，重发待发之讯。",
       "poolCooling": "此模型订阅账号尚在冷却，期满可再试。",
       "poolVerification": "请于行此任务之机开启模型供应商设置，验明订阅账号后再试。",
       "unreachable": "Codex 账号服务暂不可达。",

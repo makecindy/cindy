@@ -20217,6 +20217,7 @@
       "retryIn": "{{seconds}} 秒後に自動で再試行"
     },
     "subscriptionAccountError": {
+      "originalSubscriptionRequired": "この会話は別のアカウントに紐づいています。元のサブスクリプションを選び、送信待ちのメッセージを再送してください。",
       "poolCooling": "このモデルのアカウントはクールダウン中です。終了後に再試行してください。",
       "poolVerification": "タスクを実行しているコンピューターのモデルプロバイダー設定でアカウントの確認を完了してから、再試行してください。",
       "unreachable": "一時的に Codex アカウントサービスに接続できません。",

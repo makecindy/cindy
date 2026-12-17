@@ -20310,6 +20310,7 @@
       "retryIn": "Mencoba ulang otomatis dalam {{seconds}} dtk"
     },
     "subscriptionAccountError": {
+      "originalSubscriptionRequired": "Percakapan ini terhubung ke akun lain. Pilih langganan semula dan coba kirim lagi pesan dalam antrean.",
       "poolCooling": "Akun untuk model ini sedang dalam masa tunggu. Coba lagi setelah masa tunggu berakhir.",
       "poolVerification": "Buka pengaturan penyedia model di komputer yang menjalankan tugas, selesaikan verifikasi akun, lalu coba lagi.",
       "unreachable": "Layanan akun Codex sementara tidak terjangkau.",

@@ -20542,6 +20542,7 @@
       "retryIn": "Reintento automático en {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "originalSubscriptionRequired": "Esta conversación está vinculada a otra cuenta. Selecciona la suscripción original y vuelve a enviar el mensaje en cola.",
       "poolCooling": "Las cuentas de este modelo están en período de espera. Vuelve a intentarlo cuando termine.",
       "poolVerification": "Abre los ajustes del proveedor de modelos en el equipo que ejecuta la tarea, completa la verificación de la cuenta y vuelve a intentarlo.",
       "unreachable": "El servicio de cuentas de Codex no responde.",

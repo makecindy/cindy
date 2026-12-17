@@ -235,6 +235,7 @@
     "retryIn": "{{seconds}} 秒後自動重試"
   },
   "subscriptionAccountError": {
+    "originalSubscriptionRequired": "此任務已綁定其他帳號。請切回原本的訂閱帳號，再重試佇列中的訊息。",
     "poolCooling": "此模型的訂閱帳號正在冷卻。請在冷卻結束後重試。",
     "poolVerification": "請在執行任務的電腦上開啟模型供應商設定，完成訂閱帳號驗證後重試。",
     "unreachable": "暫時無法連上 Codex 帳號服務。",

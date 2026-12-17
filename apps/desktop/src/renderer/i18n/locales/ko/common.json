@@ -20217,6 +20217,7 @@
       "retryIn": "{{seconds}}초 후 자동 재시도"
     },
     "subscriptionAccountError": {
+      "originalSubscriptionRequired": "이 대화는 다른 계정에 연결되어 있습니다. 원래 구독을 선택한 후 대기 중인 메시지를 다시 보내세요.",
       "poolCooling": "이 모델의 계정은 대기 중입니다. 대기 시간이 끝나면 다시 시도하세요.",
       "poolVerification": "작업을 실행하는 컴퓨터의 모델 제공자 설정에서 계정 인증을 완료한 후 다시 시도하세요.",
       "unreachable": "현재 Codex 계정 서비스에 연결할 수 없습니다.",

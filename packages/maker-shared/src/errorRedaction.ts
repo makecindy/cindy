@@ -832,6 +832,9 @@ export function pluginPoolUnavailableMessage(reason: PluginPoolRejection, resetA
     + '\nCause: Error: No subscription account is available';
 }
 
+export const ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE =
+  'This thread is bound to a different account. Select the original subscription and retry the queued message.';
+
 export function localizeSubscriptionAccountError(
   message: string,
   translate: (key: string, options?: { resetAt: string }) => string,
@@ -839,6 +842,9 @@ export function localizeSubscriptionAccountError(
 ): string | null {
   const parsed = parseAgentErrorCode(message);
   switch (parsed?.code) {
+    case 'MODEL_SELECTION_UNAVAILABLE':
+      return parsed.fallback.trim() === ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE
+        ? translate('chat.subscriptionAccountError.originalSubscriptionRequired') : null;
     case 'PLUGIN_ENGINE_POOL_UNAVAILABLE': {
       const reason = parsed.fallback.split('\n', 1)[0];
       if (reason === 'login') return translate('chat.subscriptionAccountError.loginRequired');

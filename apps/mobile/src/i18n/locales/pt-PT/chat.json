@@ -252,6 +252,7 @@
     "retryIn": "Nova tentativa automática dentro de {{seconds}} s"
   },
   "subscriptionAccountError": {
+    "originalSubscriptionRequired": "Esta conversa está associada a outra conta. Selecione a subscrição original e tente enviar novamente a mensagem em espera.",
     "poolCooling": "As contas deste modelo estão num período de espera. Tente novamente quando terminar.",
     "poolVerification": "Abra as definições do fornecedor de modelos no computador que executa a tarefa, conclua a verificação da conta e tente novamente.",
     "unreachable": "O serviço de contas do Codex está temporariamente indisponível.",

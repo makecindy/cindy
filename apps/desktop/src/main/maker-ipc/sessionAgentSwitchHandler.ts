@@ -14,7 +14,7 @@ import {
 } from '@cindy/device-link';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
-import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -2370,7 +2370,7 @@ export function applyPendingAgentSwitchIfIdle(
               row.sdkSessionId && row.model === intent.model && row.providerId === 'openai' &&
               conflictsWithBoundCodexSubscription(sessionId, row.sdkSessionId, intent.providerId)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE',
-              'This thread is bound to a different account. Select the original subscription and retry the queued message.');
+              ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE);
           }
         }
         const applyIntent = { ...intent, preserveModelGroupBinding, modelChoiceCommit: intent.modelChoiceCommit ?? modelChoiceCommit };

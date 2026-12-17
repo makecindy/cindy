@@ -235,6 +235,7 @@
     "retryIn": "Retrying automatically in {{seconds}} s"
   },
   "subscriptionAccountError": {
+    "originalSubscriptionRequired": "This conversation uses a different account. Select the original subscription and retry the queued message.",
     "poolCooling": "Accounts for this model are cooling down. Retry when the cooldown ends.",
     "poolVerification": "Open model provider settings on the computer running the session and complete account verification, then retry.",
     "unreachable": "The Codex account service is temporarily unreachable.",
