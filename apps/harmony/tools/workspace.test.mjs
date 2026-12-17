@@ -3669,6 +3669,69 @@ test('an online companion call honors microphone permission, mute, owner scope a
   app.ready=false;await assert.rejects(app.beginCompanionCall());
 });
 
+test('a recovered companion session publishes the call entry only after attachTask completes',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  globalThis.harmonyPorts={};
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#companion-call-recovery');
+  let view;
+  const views=[];
+  const app=new Workspace(state=>{view=state;views.push(state);});
+  app.session={id:'owner'};app.id='phone';app.locale='zh-CN';app.token=async()=>'test-only';
+  app.cache={read:async()=>undefined,write:async()=>{},forget:async()=>{}};
+  app.devices=async()=>{};
+  const operations=[];
+  let gated=false,gateStartedResolve,gateResolve;
+  const gateStarted=new Promise(resolve=>{gateStartedResolve=resolve;});
+  const gate=new Promise(resolve=>{gateResolve=resolve;});
+  app.invoke=async(channel)=>{
+    if(channel==='local-db:sessions:list')return [{id:'session',title:'Session',status:'active'}];
+    if(channel==='maker:remote-resources:get')return {ref:{collectionId:'teammates',kind:'bot',id:'bot'},links:[{rel:'conversation',target:{kind:'session',sessionId:'session'}}]};
+    if(channel==='local-db:sessions:get'){
+      if(gated){gated=false;gateStartedResolve();await gate;}
+      return {id:'session',source:'bot',status:'active',agentKind:'codex'};
+    }
+    if(channel==='local-db:messages:list'||channel==='maker:get-pending-interactions'||channel==='maker:list-active')return [];
+    if(channel==='maker:get-session-agent-switch-intent')return null;
+    if(channel==='maker:input:get-projection')return {pendingQueue:[],queuePaused:false,inputDeliveryVersion:1};
+    return {};
+  };
+  app.client={
+    openLink:async(peer,hello)=>{assert.equal(peer,'computer');assert.ok(hello.protocolVersion);return {};},
+    closeLink(){},
+    async invoke(peer,{args:[op]},_timeout,opts){
+      opts?.beforeDispatch?.();assert.equal(peer,'computer');operations.push(op);
+      return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:'session',inputGeneration:1,modelName:'fixture',voice:'fixture'}:{}};
+    }
+  };
+  const companion={id:'bot',host:'computer',title:'Buddy'};
+  app.show({relay:'online',devices:[{id:'computer',title:'Computer'}],device:'computer',linked:true});
+  await app.enterTask('session',companion);
+  assert.equal(view.linked,true);
+  assert.equal(view.companionCallAvailable,true);
+  app.peerClosed('computer','transport-timeout');
+  assert.equal(view.linked,false);
+  assert.equal(view.companionCallAvailable,false);
+  gated=true;
+  const recovering=app.recover();
+  await gateStarted;
+  assert.equal(view.linked,true);
+  assert.equal(view.taskCompanion?.id,'bot');
+  assert.equal(view.companionCallAvailable,false);
+  assert.ok(views.some(state=>state.linked&&state.taskCompanion?.id==='bot'&&state.companionCallAvailable===false));
+  await assert.rejects(app.beginCompanionCall(),error=>error.feedbackKey==='action_unavailable');
+  gateResolve();
+  await recovering;
+  assert.equal(view.companionCallAvailable,true);
+  app.native={callPermission:async()=>'granted',callAudio:async()=>({stop:async()=>{},setCaptureMuted:async()=>{},stopPlayback:async()=>({itemId:null,playedMs:0}),playCue:async()=>{}})};
+  await app.beginCompanionCall();
+  assert.equal(view.callPhase,'listening');
+  await app.endCompanionCall();
+  assert.deepEqual(operations.map(op=>op.op),['start','end']);
+  app.peerClosed('computer','offline');
+  assert.equal(view.linked,false);
+  assert.equal(view.companionCallAvailable,false);
+});
+
 test('backgrounding pauses a companion call and aborts in-flight audio startup',async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
   const app=await roomFixture('companion-call-background',async()=>assert.fail());

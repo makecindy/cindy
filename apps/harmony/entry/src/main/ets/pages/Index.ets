@@ -87,7 +87,7 @@ struct Index {
   @StorageProp('messageTypeScale') private messageScale: number = 1;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @State view: ViewState = { companionsCollapsed: false, showCollapsedCompanionAvatars: true, retryable: false, attachments: [], voice: '', transfer: '', pushStatus: '', pushEnabled: false,
-    shareLabel: '', cards: [], activity: '', delivery: '', draft: '', linked: false, paused: false, moreTasks: false,
+    shareLabel: '', cards: [], activity: '', delivery: '', draft: '', companionCallAvailable: false, linked: false, paused: false, moreTasks: false,
     hasOlder: false, running: false, ssoWaiting: false, ssoMethods: [], verification: '', accounts: [], account: '',
     relay: '', devices: [], tasks: [], messages: [], live: '', device: '', task: '', error: '' };
   @StorageProp('interfaceLocale') @Watch('localeChanged') private interfaceLocale: string = 'zh-CN';
@@ -2316,7 +2316,7 @@ struct Index {
   taskMenu() {
     Row() {
       if(this.view.taskCompanion && this.view.linked) {
-        IconAction({icon:$r('sys.symbol.phone'),label:$r('app.string.buddy_call_start'),controlId:'buddy-call',
+        IconAction({icon:$r('sys.symbol.phone'),label:$r('app.string.buddy_call_start'),controlId:'buddy-call',available:this.view.companionCallAvailable,
           onTap:()=>{this.panel='buddy-call';this.run(()=>this.workspace.beginCompanionCall());}})
         IconAction({icon:$r('sys.symbol.person'),label:$r('app.string.companion_profile_title'),controlId:'buddy-profile',
           onTap:()=>{this.panel='companion-profile';}})
