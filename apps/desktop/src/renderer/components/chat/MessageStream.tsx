@@ -481,6 +481,8 @@ interface MessageStreamProps {
   hasMoreMessages?: boolean;
   historyWindowHasIsland?: boolean;
   bottomPadding?: number;
+  wallpaperViewport?: boolean;
+  prioritizeViewport?: boolean;
   bottomCenterClearanceOffset?: number;
   contentWidth?: CSSProperties['maxWidth'];
   getContentWidth?: () => number;
@@ -3038,6 +3040,8 @@ export function MessageStream({
   hasMoreMessages: fullHasMoreMessages,
   historyWindowHasIsland = false,
   bottomPadding,
+  wallpaperViewport,
+  prioritizeViewport,
   bottomCenterClearanceOffset,
   contentWidth,
   getContentWidth,
@@ -6671,6 +6675,8 @@ export function MessageStream({
             <div
               ref={scrollRef}
               data-scroll-container=""
+              data-wallpaper-scroll={wallpaperViewport ? '' : undefined}
+              style={wallpaperViewport ? { '--wallpaper-composer-height': `${resolvedBottomPadding}px` } as CSSProperties : undefined}
               onCopy={copyChatSelection}
               className="h-full w-full overflow-y-auto overflow-x-hidden [contain:size_layout_style] [scrollbar-gutter:stable_both-edges]"
               onScroll={handleScroll}
@@ -6696,6 +6702,7 @@ export function MessageStream({
                 <GeneratedImagesShownOutsideContext.Provider value>
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
+                  prioritizeViewport,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
                   initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
                   disabled: shareSelectionActive,
