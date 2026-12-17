@@ -367,25 +367,62 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     openHandoff: (id, ref) => handoff.openForPage(id, ref),
     libraryPath: (id, file) => library.resolvePanelFilePath(id, file), libraryMime: mediaTypeForLibraryPath,
   });
+  const isHostWritable = () => {
+    try {
+      options.assertWritable?.();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const canPersistCardFor = (ghostId: string) =>
+    canWritePluginProjection()
+    && !options.maintenance?.closed
+    && retirement.admit(ghostId) === null
+    && isHostWritable();
+  const cardWriteJobs = new Set<Promise<unknown>>();
+  const cardWriteJobsByGhost = new Map<string, Set<Promise<unknown>>>();
+  const trackCardWrite = <T>(ghostId: string, work: Promise<T>): Promise<T> => {
+    let bucket = cardWriteJobsByGhost.get(ghostId);
+    if (!bucket) {
+      bucket = new Set();
+      cardWriteJobsByGhost.set(ghostId, bucket);
+    }
+    cardWriteJobs.add(work);
+    bucket.add(work);
+    const cleanup = () => {
+      cardWriteJobs.delete(work);
+      bucket.delete(work);
+      if (bucket.size === 0 && cardWriteJobsByGhost.get(ghostId) === bucket) {
+        cardWriteJobsByGhost.delete(ghostId);
+      }
+    };
+    void work.then(cleanup, cleanup);
+    return work;
+  };
   const cards = new GhostCardService({
     hasCardSlot: id => { const ghost = getGhost(id); return Boolean(ghost?.enabled && ghost.manifest.card); },
     sanitize: sanitizeGhostCardHtml,
-    persist: async row => {
-      if (activeOwnerScopeKey() !== owner) throw new Error('PLUGIN_OWNER_CHANGED');
-      await upsertGhostCard(row);
-      if (current()) trackCardPrRefs(row);
+    persist: row => {
+      if (activeOwnerScopeKey() !== owner) return Promise.reject(new Error('PLUGIN_OWNER_CHANGED'));
+      if (!canPersistCardFor(row.ghostId)) return Promise.reject(new Error('PLUGIN_CARD_WRITE_BLOCKED'));
+      return trackCardWrite(row.ghostId, (async () => {
+        await upsertGhostCard(row);
+        if (canPersistCardFor(row.ghostId)) trackCardPrRefs(row);
+      })());
     },
-    broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); }, log,
+    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); }, log,
   });
   const mailCards = new MailCardService({
     cards,
     read: async callId => (activeOwnerScopeKey() === owner ? getGhostCard(callId) : null),
     list: async sessionId => (activeOwnerScopeKey() === owner ? listGhostCardsBySession(sessionId) : []),
-    persist: async row => {
-      if (activeOwnerScopeKey() !== owner) throw new Error('PLUGIN_OWNER_CHANGED');
-      await upsertGhostCard(row);
+    persist: row => {
+      if (activeOwnerScopeKey() !== owner) return Promise.reject(new Error('PLUGIN_OWNER_CHANGED'));
+      if (!canPersistCardFor(row.ghostId)) return Promise.reject(new Error('PLUGIN_CARD_WRITE_BLOCKED'));
+      return trackCardWrite(row.ghostId, upsertGhostCard(row));
     },
-    broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); },
+    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); },
     records: mailRecords,
     legacyKv: kv,
     log,
@@ -620,6 +657,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     maintenanceClosed: () => options.maintenance?.closed === true,
     pauseFailure: pluginPauseFailure,
     canWriteProjection: canWritePluginProjection,
+    isWritable: isHostWritable,
+    hasCardDeliveryReceiver: () => cardDelivery.hasReceiver(),
+    flushCardWrites: id => {
+      const jobs = id === undefined ? [...cardWriteJobs] : [...(cardWriteJobsByGhost.get(id) ?? [])];
+      if (jobs.length === 0) return null;
+      return Promise.allSettled(jobs).then(() => cards.flushWrites());
+    },
     isCurrent,
     isAvailableForSession: id => current() && identityLookup.isGhostAvailableForActiveSession(id),
     admit: id => retirement.admit(id),

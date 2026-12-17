@@ -1,4 +1,5 @@
 import type { Session } from '@cindy/maker-core';
+import { GHOST_CARD_ACTION_ACK_TYPE } from '@cindy/maker-shared/ghost-card-action';
 import {
   buildGhostHostCapabilities,
   GHOST_FEATURE_MODELS_PUBLIC_PRICES,
@@ -34,6 +35,9 @@ export interface HostPluginPipePorts {
   maintenanceClosed?(): boolean;
   pauseFailure(): { ok: false; errorCode: string; message?: string; [key: string]: unknown } | null;
   canWriteProjection(): boolean;
+  isWritable?(): boolean;
+  hasCardDeliveryReceiver?(): boolean;
+  flushCardWrites?(id?: string): Promise<void> | null;
   isCurrent(ghost: InstalledGhost): boolean;
   isAvailableForSession(id: string): boolean;
   admit(id: string): string | null;
@@ -56,7 +60,7 @@ export interface HostPluginPipePorts {
       sourceCallId: string,
       target: { ghostId: string; sessionId: string | null },
     ): boolean;
-    handleCardUpdate(id: string, payload: unknown): void;
+    handleCardUpdate(id: string, payload: unknown): { accepted: boolean } | void;
   };
   readCard(callId: string): Promise<HostPluginPipeCardRecord | null>;
   boundCallSession(id: string, callId: string): string | null;
@@ -98,6 +102,12 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
   });
 
   const isRuntimeStopped = () => closed || ports.isClosed();
+  const isWritable = () => ports.canWriteProjection() && (ports.isWritable?.() ?? true);
+  const rejectionMessage = () => {
+    if (isRuntimeStopped()) return HOST_PLUGIN_PIPE_STOPPED_MESSAGE;
+    if (ports.maintenanceClosed?.()) return maintenanceRetryMessage;
+    return HOST_PLUGIN_PIPE_UNAVAILABLE_MESSAGE;
+  };
 
   const trackInFlight = <T>(id: string, work: Promise<T>): Promise<T> => {
     let bucket = inFlightByPlugin.get(id);
@@ -205,36 +215,65 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
     if (refusal) return Promise.resolve(refusal);
     const request = payload as { type?: unknown; kind?: unknown; items?: unknown; callId?: unknown; sourceCallId?: unknown } | null;
     const type = request?.type;
-    const hasCardSourceReopen = type === 'card-update' && request?.sourceCallId !== undefined;
-    if (!hasCardSourceReopen) {
-      const card = ports.receiveCardDelivery(ghost, payload);
-      if (card) return Promise.resolve(card);
+    if (type === GHOST_CARD_ACTION_ACK_TYPE) {
+      const ack = ports.receiveCardDelivery(ghost, payload);
+      return Promise.resolve(ack ?? { ok: false });
+    }
+    const isLive = makeLiveGuard(ghost, id, signal, capturedEpoch);
+    const canWrite = () => isLive() && isWritable();
+    if (type === 'card-update') {
+      const cardRefusal = () => {
+        const paused = ports.pauseFailure();
+        if (paused) return paused;
+        if (ports.hasCardDeliveryReceiver?.()) return { ok: false };
+        throw new Error(rejectionMessage());
+      };
+      if (!canWrite()) {
+        const paused = ports.pauseFailure();
+        if (paused) return Promise.resolve(paused);
+        if (ports.hasCardDeliveryReceiver?.()) return Promise.resolve({ ok: false });
+        return Promise.reject(new Error(rejectionMessage()));
+      }
+      const hasCardSourceReopen = request?.sourceCallId !== undefined;
+      if (!hasCardSourceReopen) {
+        const delivered = ports.receiveCardDelivery(ghost, payload);
+        if (delivered) return Promise.resolve(delivered);
+        if (!canWrite()) {
+          const paused = ports.pauseFailure();
+          if (paused) return Promise.resolve(paused);
+          return Promise.reject(new Error(rejectionMessage()));
+        }
+        const result = ports.cards.handleCardUpdate(id, payload);
+        return Promise.resolve({ ok: result ? result.accepted : true });
+      }
+      return trackInFlight(id, (async (): Promise<unknown> => {
+        if (typeof request?.sourceCallId !== 'string' || typeof request?.callId !== 'string') {
+          return { ok: false };
+        }
+        const target = ports.cards.callInfoOf(request.callId) ?? await ports.readCard(request.callId);
+        if (!canWrite()) return cardRefusal();
+        if (!target) return { ok: false };
+        if (!ports.cards.reopenForTool(id, request.callId, request.sourceCallId, {
+          ghostId: target.ghostId,
+          sessionId: target.sessionId ?? null,
+        })) {
+          return { ok: false };
+        }
+        if (!canWrite()) return cardRefusal();
+        const delivered = ports.receiveCardDelivery(ghost, payload);
+        if (delivered) return delivered;
+        if (!canWrite()) return cardRefusal();
+        const result = ports.cards.handleCardUpdate(id, payload);
+        return { ok: result ? result.accepted : true };
+      })());
     }
     if (isRuntimeStopped()) return Promise.reject(new Error(HOST_PLUGIN_PIPE_STOPPED_MESSAGE));
     if (ports.maintenanceClosed?.()) {
       return Promise.reject(new Error(maintenanceRetryMessage));
     }
-    const isLive = makeLiveGuard(ghost, id, signal, capturedEpoch);
     if (!isLive()) return Promise.reject(new Error(HOST_PLUGIN_PIPE_UNAVAILABLE_MESSAGE));
 
     const dispatch = async (): Promise<unknown> => {
-      if (hasCardSourceReopen) {
-        if (typeof request?.sourceCallId !== 'string' || typeof request?.callId !== 'string') {
-          return { ok: true };
-        }
-        const target = ports.cards.callInfoOf(request.callId) ?? await ports.readCard(request.callId);
-        if (!target || !isLive()) return { ok: true };
-        if (!ports.cards.reopenForTool(id, request.callId, request.sourceCallId, {
-          ghostId: target.ghostId,
-          sessionId: target.sessionId ?? null,
-        })) {
-          return { ok: true };
-        }
-        const delivered = ports.receiveCardDelivery(ghost, payload);
-        if (delivered) return delivered;
-        ports.cards.handleCardUpdate(id, payload);
-        return { ok: true };
-      }
       const coreResult = ports.executeCore(id, payload, isLive);
       if (coreResult !== undefined) return await coreResult;
 
@@ -242,7 +281,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         return await ports.handleBrowserExtension(id, payload);
       }
       if (type === 'event-verdict') {
-        if (!isLive()) throw new Error(HOST_PLUGIN_PIPE_UNAVAILABLE_MESSAGE);
+        if (!isLive()) throw new Error(rejectionMessage());
         ports.handleEventVerdict(id, payload);
         return { ok: true };
       }
@@ -251,17 +290,12 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         if (!liveGhost?.enabled || (liveGhost.manifest as { mail?: unknown }).mail !== true) {
           return { ok: false };
         }
-        const isMailCurrent = () => isLive() && ports.canWriteProjection();
+        const isMailCurrent = () => canWrite();
         return type === 'mail-draft-read'
           ? await ports.mailCards.restore(id, payload, isMailCurrent)
           : type === 'mail-draft-records'
             ? await ports.mailCards.handleRecords(id, payload, isMailCurrent)
             : await ports.mailCards.handle(id, payload, isMailCurrent);
-      }
-      if (type === 'card-update') {
-        if (!isLive()) throw new Error(HOST_PLUGIN_PIPE_UNAVAILABLE_MESSAGE);
-        ports.cards.handleCardUpdate(id, payload);
-        return { ok: true };
       }
       if (type === 'context-usage-request') {
         if (!isLive() || !ports.isDbOwnerCurrent()) {
@@ -283,11 +317,11 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         return buildCapabilities(ghost);
       }
       if (type === 'notify') {
-        if (!isLive()) throw new Error(HOST_PLUGIN_PIPE_UNAVAILABLE_MESSAGE);
+        if (!isLive()) throw new Error(rejectionMessage());
         return ports.handleNotify(id, payload);
       }
       if (type === 'badge') {
-        if (!isLive()) throw new Error(HOST_PLUGIN_PIPE_UNAVAILABLE_MESSAGE);
+        if (!canWrite()) throw new Error(rejectionMessage());
         return ports.handleBadge(id, payload);
       }
       if (type === 'form-request' && ports.pluginWindowPrompts) {
@@ -299,7 +333,7 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
       if (type === 'recommendations-update') {
         const liveGhost = ports.getGhost(id);
         if (!liveGhost || !liveGhost.enabled) return { ok: false, errorCode: 'GHOST_ASLEEP' };
-        if (!isLive() || !ports.canWriteProjection()) {
+        if (!canWrite()) {
           return ports.pauseFailure() ?? { ok: false, errorCode: 'PRECONDITION_FAILED' };
         }
         const updated = ports.replaceRecommendations(id, request?.items);
@@ -317,12 +351,10 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
 
   async function drain(id?: string, timeoutMs?: number): Promise<boolean> {
     const deadline = timeoutMs !== undefined ? Date.now() + Math.max(0, timeoutMs) : undefined;
-    for (;;) {
-      const active = id === undefined ? [...inFlightAll] : [...(inFlightByPlugin.get(id) ?? [])];
-      if (active.length === 0) return true;
+    const waitStep = async (work: Promise<unknown>): Promise<boolean> => {
       if (deadline === undefined) {
-        await Promise.allSettled(active);
-        continue;
+        await work;
+        return true;
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) return false;
@@ -330,13 +362,26 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
       const handle = setTimeout(() => timer.resolve('timeout'), remaining);
       try {
         const outcome = await Promise.race([
-          Promise.allSettled(active).then(() => 'settled' as const),
+          work.then(() => 'settled' as const, () => 'settled' as const),
           timer.promise,
         ]);
-        if (outcome === 'timeout') return false;
+        return outcome === 'settled';
       } finally {
         clearTimeout(handle);
       }
+    };
+    for (;;) {
+      const active = id === undefined ? [...inFlightAll] : [...(inFlightByPlugin.get(id) ?? [])];
+      if (active.length > 0) {
+        if (!await waitStep(Promise.allSettled(active))) return false;
+        continue;
+      }
+      const pendingCardWrites = ports.flushCardWrites?.(id);
+      if (pendingCardWrites) {
+        if (!await waitStep(pendingCardWrites)) return false;
+        continue;
+      }
+      return true;
     }
   }
 

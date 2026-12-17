@@ -116,6 +116,7 @@ async function createRuntimeFixture(
   opts: {
     requiresCindyAccount?: boolean;
     maintenance?: { closed: boolean; assertAccepting(): void };
+    assertWritable?: () => void;
     sessionContext?: { routeGeneration: string; sample: { usedTokens: number; sampledAt: number; contextWindow: number } };
   } = {},
 ) {
@@ -188,6 +189,7 @@ async function createRuntimeFixture(
     manager,
     log: silentLog,
     maintenance: opts.maintenance,
+    assertWritable: opts.assertWritable,
     isProfileHeld: () => desktopHeld,
     assets: { bridgeSource: '', executablePath: undefined, nodeWorker: '', libraryWorker: '', close: async () => {} },
     credentials: { read: () => null, write() {}, remove: () => true },
@@ -544,4 +546,476 @@ test('createHostPluginPipeCore enforces epoch, context usage, drain timeout, and
   assert.equal(core.isBusy('pipe-unit'), false);
   await assert.rejects(core.ping(ghost), /PLUGIN_RUNTIME_STOPPED/);
   await assert.rejects(core.send(ghost, { type: 'notify', text: 'late' }), /PLUGIN_RUNTIME_STOPPED/);
+});
+
+for (const cut of ['none', 'maintenance', 'admission', 'hold', 'unwritable'] as const) {
+  test(`mounted card delivery fences fresh card-update under ${cut}`, async t => {
+    const browser = installSandboxSubstitute(t);
+    const maintenance = { closed: false, assertAccepting() {} };
+    let writable = true;
+    const f = await createRuntimeFixture(t, {
+      maintenance,
+      assertWritable: () => {
+        if (!writable) throw new Error('HOST_PROFILE_READ_ONLY');
+      },
+    });
+    const called: string[] = [];
+    f.runtime.mountCardDelivery(() => ({
+      updated(_id, _g, call) { called.push(call); },
+      acknowledge() { return false; },
+      retire() {},
+      close() {},
+    }));
+    const loaded = browser.waitForPage(1);
+    await f.runtime.reconcile();
+    const page = await loaded;
+    assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+    f.runtime.cards.registerCall('registered', {
+      ghostId: f.id,
+      sessionId: 'sess-active',
+      toolUseId: null,
+      logicalGhostId: f.id,
+      remoteHostId: null,
+    });
+    const release = cut === 'admission' ? f.runtime.builtinChanges.hold(f.id) : () => {};
+    if (cut === 'maintenance') maintenance.closed = true;
+    if (cut === 'hold') f.setHeld(true);
+    if (cut === 'unwritable') writable = false;
+    try {
+      if (cut === 'maintenance' || cut === 'admission') {
+        await assert.rejects(page.send('ping'));
+      }
+      const result = await page.send('send', {
+        type: 'card-update',
+        callId: 'registered',
+        html: '<p>after</p>',
+        v: 2,
+      });
+      await f.runtime.cards.flushWrites();
+      const html = (await getGhostCard('registered'))?.html;
+      assert.deepEqual(result, { ok: cut === 'none' });
+      assert.equal(html, cut === 'none' ? '<p>after</p>' : undefined);
+      assert.deepEqual(called, cut === 'none' ? ['registered'] : []);
+      assert.equal(
+        f.pushes.some(push => push.channel === 'ghosts:card-updated'),
+        cut === 'none',
+      );
+    } finally {
+      release();
+      maintenance.closed = false;
+      writable = true;
+      f.setHeld(false);
+    }
+    assertSlowFsObserved(t);
+  });
+}
+
+for (const cut of ['none', 'held', 'pause', 'maintenance', 'admission', 'unwritable'] as const) {
+  test(`unmounted persisted card reopen via sourceCallId enforces write authority under ${cut}`, async t => {
+    const browser = installSandboxSubstitute(t);
+    const maintenance = { closed: false, assertAccepting() {} };
+    let writable = true;
+    const f = await createRuntimeFixture(t, {
+      maintenance,
+      assertWritable: () => {
+        if (!writable) throw new Error('HOST_PROFILE_READ_ONLY');
+      },
+    });
+    const loaded = browser.waitForPage(1);
+    await f.runtime.reconcile();
+    const page = await loaded;
+    assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+    await upsertGhostCard({
+      callId: 'older',
+      ghostId: f.id,
+      sessionId: 'sess-active',
+      html: '<p>initial</p>',
+      height: 120,
+      v: 1,
+      updatedAt: Date.now(),
+    });
+    f.runtime.cards.registerCall('src', {
+      ghostId: f.id,
+      sessionId: 'sess-active',
+      toolUseId: null,
+      logicalGhostId: f.id,
+      remoteHostId: null,
+    });
+    const release = cut === 'admission' ? f.runtime.builtinChanges.hold(f.id) : () => {};
+    if (cut === 'held' || cut === 'pause') f.setHeld(true);
+    if (cut === 'pause') f.runtime.pauseForDesktop(HOLD_MESSAGE);
+    if (cut === 'maintenance') maintenance.closed = true;
+    if (cut === 'unwritable') writable = false;
+    try {
+      if (cut === 'none') {
+        assert.deepEqual(
+          await page.send('send', {
+            type: 'card-update',
+            callId: 'older',
+            sourceCallId: 'src',
+            html: '<p>changed</p>',
+            v: 2,
+          }),
+          { ok: true },
+        );
+      } else {
+        await assert.rejects(
+          page.send('send', {
+            type: 'card-update',
+            callId: 'older',
+            sourceCallId: 'src',
+            html: '<p>changed</p>',
+            v: 2,
+          }),
+        );
+      }
+      await f.runtime.cards.flushWrites();
+      const html = (await getGhostCard('older'))?.html;
+      assert.equal(html, cut === 'none' ? '<p>changed</p>' : '<p>initial</p>');
+      assert.equal(
+        f.pushes.some(push => push.channel === 'ghosts:card-updated'),
+        cut === 'none',
+      );
+    } finally {
+      release();
+      maintenance.closed = false;
+      writable = true;
+      f.setHeld(false);
+    }
+    assertSlowFsObserved(t);
+  });
+}
+
+for (const cut of ['held', 'maintenance', 'admission', 'pause', 'close', 'unwritable'] as const) {
+  test(`mid-await cut during persisted card reopen blocks reopen, persist, and broadcast under ${cut}`, async t => {
+    const browser = installSandboxSubstitute(t);
+    const maintenance = { closed: false, assertAccepting() {} };
+    let writable = true;
+    const f = await createRuntimeFixture(t, {
+      maintenance,
+      assertWritable: () => {
+        if (!writable) throw new Error('HOST_PROFILE_READ_ONLY');
+      },
+    });
+    const loaded = browser.waitForPage(1);
+    await f.runtime.reconcile();
+    const page = await loaded;
+    await upsertGhostCard({
+      callId: 'mid-card',
+      ghostId: f.id,
+      sessionId: 'sess-active',
+      html: '<p>before-mid</p>',
+      height: 120,
+      v: 1,
+      updatedAt: Date.now(),
+    });
+    f.runtime.cards.registerCall('mid-src', {
+      ghostId: f.id,
+      sessionId: 'sess-active',
+      toolUseId: null,
+      logicalGhostId: f.id,
+      remoteHostId: null,
+    });
+
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    let intercepted = false;
+    const originalSelect = f.dbClient.drizzle.select.bind(f.dbClient.drizzle);
+    t.mock.method(f.dbClient.drizzle, 'select', (...args: Parameters<typeof originalSelect>) => {
+      const query = originalSelect(...args);
+      if (intercepted) return query;
+      intercepted = true;
+      const originalFrom = query.from.bind(query);
+      query.from = ((...fromArgs: Parameters<typeof originalFrom>) => {
+        const fromQuery = originalFrom(...fromArgs);
+        const originalWhere = fromQuery.where.bind(fromQuery);
+        fromQuery.where = ((...whereArgs: Parameters<typeof originalWhere>) => {
+          const whereQuery = originalWhere(...whereArgs);
+          const originalLimit = whereQuery.limit.bind(whereQuery);
+          whereQuery.limit = (async (...limitArgs: Parameters<typeof originalLimit>) => {
+            readStarted.resolve();
+            await releaseRead.promise;
+            return await originalLimit(...limitArgs);
+          }) as typeof whereQuery.limit;
+          return whereQuery;
+        }) as typeof fromQuery.where;
+        return fromQuery;
+      }) as typeof query.from;
+      return query;
+    });
+
+    const inFlight = page.send('send', {
+      type: 'card-update',
+      callId: 'mid-card',
+      sourceCallId: 'mid-src',
+      html: '<p>after-mid</p>',
+      v: 2,
+    });
+    await readStarted.promise;
+
+    let closing: Promise<void> | null = null;
+    const release = cut === 'admission' ? f.runtime.builtinChanges.hold(f.id) : () => {};
+    if (cut === 'held' || cut === 'pause') f.setHeld(true);
+    if (cut === 'pause') f.runtime.pauseForDesktop(HOLD_MESSAGE);
+    if (cut === 'maintenance') maintenance.closed = true;
+    if (cut === 'unwritable') writable = false;
+    if (cut === 'close') closing = f.runtime.close();
+
+    try {
+      releaseRead.resolve();
+      await assert.rejects(inFlight);
+      if (closing) await closing;
+      await f.runtime.cards.flushWrites();
+      assert.equal(f.runtime.cards.callInfoOf('mid-card'), null);
+      assert.equal((await getGhostCard('mid-card'))?.html, '<p>before-mid</p>');
+      assert.equal(f.pushes.some(push => push.channel === 'ghosts:card-updated'), false);
+    } finally {
+      release();
+      maintenance.closed = false;
+      writable = true;
+      f.setHeld(false);
+    }
+    assertSlowFsObserved(t);
+  });
+}
+
+test('runtime.close and pauseForDesktop drain already-admitted card persistence while rejecting post-cut updates', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+
+  let persistStarted = Promise.withResolvers<void>();
+  let releasePersist = Promise.withResolvers<void>();
+  let interceptNextInsert = false;
+  const originalInsert = f.dbClient.drizzle.insert.bind(f.dbClient.drizzle);
+  t.mock.method(f.dbClient.drizzle, 'insert', (...args: Parameters<typeof originalInsert>) => {
+    const query = originalInsert(...args);
+    if (!interceptNextInsert) return query;
+    interceptNextInsert = false;
+    const originalValues = query.values.bind(query);
+    query.values = ((...valuesArgs: Parameters<typeof originalValues>) => {
+      const valuesQuery = originalValues(...valuesArgs);
+      const originalOnConflict = valuesQuery.onConflictDoUpdate.bind(valuesQuery);
+      valuesQuery.onConflictDoUpdate = (async (...conflictArgs: Parameters<typeof originalOnConflict>) => {
+        persistStarted.resolve();
+        await releasePersist.promise;
+        return await originalOnConflict(...conflictArgs);
+      }) as typeof valuesQuery.onConflictDoUpdate;
+      return valuesQuery;
+    }) as typeof query.values;
+    return query;
+  });
+
+  f.runtime.cards.registerCall('drain-pause-card', {
+    ghostId: f.id,
+    sessionId: 'sess-active',
+    toolUseId: null,
+    logicalGhostId: f.id,
+    remoteHostId: null,
+  });
+  f.runtime.cards.registerCall('post-pause-card', {
+    ghostId: f.id,
+    sessionId: 'sess-active',
+    toolUseId: null,
+    logicalGhostId: f.id,
+    remoteHostId: null,
+  });
+  interceptNextInsert = true;
+  assert.deepEqual(
+    await page.send('send', {
+      type: 'card-update',
+      callId: 'drain-pause-card',
+      html: '<p>flushed-before-pause</p>',
+      v: 2,
+    }),
+    { ok: true },
+  );
+  await persistStarted.promise;
+
+  f.setHeld(true);
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  await assert.rejects(
+    page.send('send', {
+      type: 'card-update',
+      callId: 'post-pause-card',
+      html: '<p>blocked-during-pause</p>',
+      v: 2,
+    }),
+    { code: 'PRECONDITION_FAILED' },
+  );
+
+  f.setHeld(false);
+  let resumedDone = false;
+  const resuming = f.runtime.resumeAfterDesktop().then(value => {
+    resumedDone = true;
+    return value;
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(resumedDone, false, 'resumeAfterDesktop must wait for admitted card persist drain');
+
+  const resumedPagePromise = browser.waitForPage(2);
+  releasePersist.resolve();
+  assert.equal(await resuming, true);
+  const resumedPage = await resumedPagePromise;
+  assert.equal((await getGhostCard('drain-pause-card'))?.html, '<p>flushed-before-pause</p>');
+  assert.equal(await getGhostCard('post-pause-card'), null);
+
+  persistStarted = Promise.withResolvers<void>();
+  releasePersist = Promise.withResolvers<void>();
+  f.runtime.cards.registerCall('drain-close-card', {
+    ghostId: f.id,
+    sessionId: 'sess-active',
+    toolUseId: null,
+    logicalGhostId: f.id,
+    remoteHostId: null,
+  });
+  f.runtime.cards.registerCall('post-close-card', {
+    ghostId: f.id,
+    sessionId: 'sess-active',
+    toolUseId: null,
+    logicalGhostId: f.id,
+    remoteHostId: null,
+  });
+  interceptNextInsert = true;
+  assert.deepEqual(
+    await resumedPage.send('send', {
+      type: 'card-update',
+      callId: 'drain-close-card',
+      html: '<p>flushed-before-close</p>',
+      v: 2,
+    }),
+    { ok: true },
+  );
+  await persistStarted.promise;
+
+  let closeDone = false;
+  const closing = f.runtime.close().then(() => { closeDone = true; });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(closeDone, false, 'runtime.close must wait for admitted card persist drain');
+
+  await assert.rejects(
+    resumedPage.send('send', {
+      type: 'card-update',
+      callId: 'post-close-card',
+      html: '<p>blocked-after-close</p>',
+      v: 2,
+    }),
+    /PLUGIN_PAGE_UNAVAILABLE|PLUGIN_RUNTIME_STOPPED/,
+  );
+
+  releasePersist.resolve();
+  await closing;
+  assert.equal((await getGhostCard('drain-close-card'))?.html, '<p>flushed-before-close</p>');
+  assert.equal(await getGhostCard('post-close-card'), null);
+  assertSlowFsObserved(t);
+});
+
+test('mounted delivery distinguishes old-request card-action-ack settlement from fresh card-update writes and stopInstallation drains admitted writes', async t => {
+  const browser = installSandboxSubstitute(t);
+  const maintenance = { closed: false, assertAccepting() {} };
+  const f = await createRuntimeFixture(t, { maintenance });
+  const acks: unknown[] = [];
+  const updates: string[] = [];
+  f.runtime.mountCardDelivery(() => ({
+    acknowledge(_id, _generation, payload) {
+      acks.push(payload);
+      return true;
+    },
+    updated(_id, _generation, callId) {
+      updates.push(callId);
+    },
+    retire() {},
+    close() {},
+  }));
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  f.runtime.cards.registerCall('distinguish-call', {
+    ghostId: f.id,
+    sessionId: 'sess-active',
+    toolUseId: null,
+    logicalGhostId: f.id,
+    remoteHostId: null,
+  });
+
+  maintenance.closed = true;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-action-ack', clickId: 'clk-maint', callId: 'distinguish-call', status: 'done' }),
+    { ok: true },
+  );
+  assert.deepEqual(
+    await page.send('send', { type: 'card-update', callId: 'distinguish-call', html: '<p>blocked-maint</p>', v: 2 }),
+    { ok: false },
+  );
+  maintenance.closed = false;
+
+  const releaseHold = f.runtime.builtinChanges.hold(f.id);
+  try {
+    assert.deepEqual(
+      await page.send('send', { type: 'card-action-ack', clickId: 'clk-admit', callId: 'distinguish-call', status: 'done' }),
+      { ok: true },
+    );
+    assert.deepEqual(
+      await page.send('send', { type: 'card-update', callId: 'distinguish-call', html: '<p>blocked-admit</p>', v: 2 }),
+      { ok: false },
+    );
+  } finally {
+    releaseHold();
+  }
+
+  f.setHeld(true);
+  assert.deepEqual(
+    await page.send('send', { type: 'card-action-ack', clickId: 'clk-held', callId: 'distinguish-call', status: 'done' }),
+    { ok: false },
+  );
+  f.setHeld(false);
+
+  assert.equal(acks.length, 2);
+  assert.deepEqual(updates, []);
+  await f.runtime.cards.flushWrites();
+  assert.equal(await getGhostCard('distinguish-call'), null);
+
+  const persistStarted = Promise.withResolvers<void>();
+  const releasePersist = Promise.withResolvers<void>();
+  let intercepted = false;
+  const originalInsert = f.dbClient.drizzle.insert.bind(f.dbClient.drizzle);
+  t.mock.method(f.dbClient.drizzle, 'insert', (...args: Parameters<typeof originalInsert>) => {
+    const query = originalInsert(...args);
+    if (intercepted) return query;
+    intercepted = true;
+    const originalValues = query.values.bind(query);
+    query.values = ((...valuesArgs: Parameters<typeof originalValues>) => {
+      const valuesQuery = originalValues(...valuesArgs);
+      const originalOnConflict = valuesQuery.onConflictDoUpdate.bind(valuesQuery);
+      valuesQuery.onConflictDoUpdate = (async (...conflictArgs: Parameters<typeof originalOnConflict>) => {
+        persistStarted.resolve();
+        await releasePersist.promise;
+        return await originalOnConflict(...conflictArgs);
+      }) as typeof valuesQuery.onConflictDoUpdate;
+      return valuesQuery;
+    }) as typeof query.values;
+    return query;
+  });
+
+  assert.deepEqual(
+    await page.send('send', { type: 'card-update', callId: 'distinguish-call', html: '<p>admitted-before-stop</p>', v: 2 }),
+    { ok: true },
+  );
+  await persistStarted.promise;
+
+  let stopDone = false;
+  const stopping = f.runtime.builtinChanges.stop(f.id).then(() => { stopDone = true; });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(stopDone, false, 'stopInstallation must drain already-admitted card persist writes');
+
+  releasePersist.resolve();
+  await stopping;
+  assert.equal((await getGhostCard('distinguish-call'))?.html, '<p>admitted-before-stop</p>');
+  assertSlowFsObserved(t);
 });
