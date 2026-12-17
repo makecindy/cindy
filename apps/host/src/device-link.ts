@@ -1,5 +1,5 @@
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
-import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
+import { SETUP_SNAPSHOT_CHANNEL, COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
   COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, CREATE_SESSION_AND_ENQUEUE_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
 import {
   createDispatchBackedSessionCreateAndEnqueuePorts,
@@ -2817,11 +2817,48 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   };
   let onDaemonSettingsSync: ((patch: { remoteControlEnabled: boolean; remoteDesktopEnabled: boolean; revokedControllers: string[] }) => void) | null = null;
+  const setupWindows = new Map<AbortSignal, {
+    pending: number; peers: Map<string, number>; release(): void;
+  }>();
+  function releaseSetupWindows() {
+    for (const window of setupWindows.values()) window.release();
+  }
+  function holdSetupConnection(signal: AbortSignal, peer: string) {
+    signal.throwIfAborted();
+    const release = () => {
+      signal.removeEventListener('abort', release);
+      setupWindows.delete(signal);
+      if (!setupWindows.size && !closed && !settings.readDeviceLinkSettings().remoteControlEnabled) client.stop();
+    };
+    const window = setupWindows.get(signal) ?? { pending: 0, peers: new Map<string, number>(), release };
+    if (!setupWindows.has(signal)) {
+      setupWindows.set(signal, window);
+      signal.addEventListener('abort', release, { once: true });
+      client.start();
+    }
+    window.pending++;
+    return (success: boolean) => {
+      if (setupWindows.get(signal) !== window) return;
+      if (success) window.peers.set(peer, Date.now() + 30 * 60_000);
+      if (--window.pending === 0 && !window.peers.size) window.release();
+    };
+  }
   const sync = () => {
-    if (!current()) return;
+    if (!current()) {
+      releaseSetupWindows();
+      return;
+    }
     sshAccess?.settingsChanged();
     const value = settings.readDeviceLinkSettings();
     access.syncRemoteControlAccessGeneration();
+    if (delegatedToDaemon || !deps.canRegister() || value.remoteControlEnabled || issue === 'device-removed') releaseSetupWindows();
+    for (const window of setupWindows.values()) {
+      for (const [peer, expires] of window.peers) {
+        if (expires <= Date.now() || value.disabledControlDeviceIds.includes(peer) || value.revokedControllers.includes(peer) ||
+            client.isOutboundExplicitlyClosed(peer)) window.peers.delete(peer);
+      }
+      if (!window.pending && !window.peers.size) window.release();
+    }
     for (const id of value.revokedControllers) {
       dispatch.purgeRevokedController(id);
       if (appCallers.has(id)) releaseAppsInBackground([id]);
@@ -2844,7 +2881,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return;
     }
     if (!value.remoteControlEnabled || !deps.canRegister()) {
-      dispatch.dropAllControllers(client, 'toggle-off'); client.stop();
+      dispatch.dropAllControllers(client, 'toggle-off');
+      if (!setupWindows.size) client.stop();
       releaseAppsInBackground();
     } else {
       client.start();
@@ -2950,7 +2988,29 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       })), ...(result.encryptedOnly !== true && result.accountDirectory !== false && deps.canRegister()
         ? { accountDirectory: true as const } : {}) };
     },
-    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void, noResultCache?: boolean) {
+    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void,
+      noResultCache?: boolean, setupWindow?: AbortSignal) {
+      if (channel === SETUP_SNAPSHOT_CHANNEL && setupWindow && assertRequestCurrent) {
+        const generation = access.remoteControlAccessGeneration();
+        const check = () => {
+          setupWindow.throwIfAborted();
+          if (delegatedToDaemon || issue === 'device-removed' || client.isOutboundExplicitlyClosed(peer) ||
+              !access.isControllerAccessAllowed(peer) || access.remoteControlAccessGeneration() !== generation)
+            throwIpcError('PERMISSION_DENIED', 'Migration connection is unavailable');
+          assertRequestCurrent();
+        };
+        check();
+        const finish = readControlForGuardedRequest().remoteControlEnabled ? undefined : holdSetupConnection(setupWindow, peer);
+        let success = false;
+        try {
+          await client.waitUntilOnline(5_000);
+          const reply = await invokeSameAccountDevice(peer, channel, args, false, check, noResultCache);
+          success = reply.ok;
+          return reply;
+        } finally {
+          finish?.(success);
+        }
+      }
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);
     },
     getRemoteLinkCloseEpoch: (deviceId: string) => remoteLinkCloseEpochs.get(deviceId) ?? 0,
@@ -3204,7 +3264,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async stop() {
       if (closed) return;
-      closed = true; cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
+      closed = true; releaseSetupWindows(); cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
       usageAndPlugins.dispose();
       deps.companionEntry?.dispose();
       groupEntry?.dispose?.();
