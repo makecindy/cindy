@@ -51,6 +51,27 @@ export function createPlatformClientBridge(options: {
         throw Error('PLATFORM_WINDOW_UNAVAILABLE');
       return gate.call(request, { signal });
     },
+    captureCindyFileWindow() {
+      const client = current;
+      function check() {
+        options.assertCurrent();
+        const state = gate.status();
+        if (!client || client !== current || client.socket.readyState !== WebSocket.OPEN || !state.attached || state.paused)
+          throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      }
+      check();
+      return {
+        check,
+        async call(ticket: string, document: string, action: 'take' | 'theme' | 'publish', signal: AbortSignal) {
+          check();
+          signal.throwIfAborted();
+          const reply = await gate.call({ method: 'cindy.file', ticket, document, action }, { signal });
+          check();
+          signal.throwIfAborted();
+          return reply as Record<string, unknown>;
+        },
+      };
+    },
     async readPluginTransfer(method: 'plugin.publisherStatus' | 'plugin.contributionStatus', transferId: string,
       signal: AbortSignal) {
       options.assertCurrent();
