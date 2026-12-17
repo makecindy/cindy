@@ -30,7 +30,7 @@ export interface HostSilentStopPorts<Turn> {
   adoptGeneration(turn: Turn, generation: number): void;
   rollbackGeneration(turn: Turn, generation: number): void;
   finalizeChangeSet(sessionId: string, turn: Turn): void;
-  endTurn(sessionId: string, turn: Turn, reason: SilentStopSettleReason): void;
+  endTurn(sessionId: string, turn: Turn, reason: SilentStopSettleReason, error?: string): void;
   usageTrackers(): Pick<HostUsageRecording, 'productTurnWallClockTracker' | 'productTurnUsageTargetTracker'> | null;
   log: SilentStopTurnEndPorts['log'];
 }
@@ -57,7 +57,7 @@ export function createHostSilentStop<Turn>(ports: HostSilentStopPorts<Turn>) {
       sessionTurnActivityTracker: { scheduleIdleAfterTerminalBroadcast: () => {} },
       noteClaudeSessionTurnState,
       agentInputCoordinatorHolder: {
-        onTurnEvent: () => ports.endTurn(sessionId, turn, reason),
+        onTurnEvent: (_id, _type, error) => ports.endTurn(sessionId, turn, reason, error),
         onExternalTurnSettled: () => {},
       },
       settlePendingCredentialSwitch: () => {},

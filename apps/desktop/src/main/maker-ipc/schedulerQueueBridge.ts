@@ -45,7 +45,7 @@ export interface SchedulerQueuedPromptRequest {
   origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string; replyRequest?: { sessionId: string; clientId: string } };
   signal?: AbortSignal;
   onQueuedPermissions?: (permissions: QueuedRoutinePermissions) => void;
-  onPreparing?: (reason?: 'model-switched') => Promise<void>;
+  onPreparing?: (reason?: 'model-switched') => ReturnType<SchedulerQueuedPreparation['onPreparing']>;
   onPreparationFailed?: (error: unknown) => void;
   onPersistedFailure?: (message: string, recovering: boolean) => void;
   onAccepted: (queuedPermissions?: QueuedRoutinePermissions & { recovered?: boolean }) => void | Promise<void>;

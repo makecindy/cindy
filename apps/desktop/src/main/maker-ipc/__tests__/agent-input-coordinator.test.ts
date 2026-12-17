@@ -8083,9 +8083,9 @@ describe('AgentInputCoordinator send transaction', () => {
     const onPreparing = vi.fn(async () => { throw error; });
     const preparations = new Map([['scheduled', { onPreparing, onPreparationFailed }]]);
     const dispatched: string[] = [];
-    h.sendToAgent.mockImplementation(async (sessionId, _message, _create, opts) => {
+    h.sendToAgent.mockImplementation(async (sessionId, message, _create, opts) => {
       const clientId = opts.persistUserMessage?.clientId;
-      await runSchedulerQueuedPreparation(clientId, preparations, () => {});
+      await runSchedulerQueuedPreparation(clientId, preparations, () => {}, message);
       await persistQueuedUserMessage(sessionId, opts);
       dispatched.push(clientId!);
       return sendSuccess();
@@ -8111,14 +8111,14 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(dispatched).toEqual(['following']);
   });
 
-  it('preserves scheduled preparation across a SESSION_RUNNING retry and reports whether preparation ran', async () => {
+  it('prepares the scheduled message only after a SESSION_RUNNING retry can dispatch', async () => {
     const h = createHarness();
     const sid = 'scheduler-preparation-session-running-retry';
-    const onPreparing = vi.fn(async () => undefined);
+    const onPreparing = vi.fn(async () => () => 'Completion guidance');
     const preparations = new Map([['scheduled', { onPreparing }]]);
-    const prepResults: boolean[] = [];
+    const prepResults: unknown[] = [];
     let busyOnce = true;
-    h.sendToAgent.mockImplementation(async (sessionId, _message, _create, opts) => {
+    h.sendToAgent.mockImplementation(async (sessionId, message, _create, opts) => {
       const clientId = opts.persistUserMessage?.clientId;
       if (busyOnce && clientId && preparations.has(clientId)) {
         busyOnce = false;
@@ -8127,7 +8127,7 @@ describe('AgentInputCoordinator send transaction', () => {
           code: 'SESSION_RUNNING',
         });
       }
-      prepResults.push(await runSchedulerQueuedPreparation(clientId, preparations, () => {}));
+      prepResults.push(await runSchedulerQueuedPreparation(clientId, preparations, () => {}, message));
       await persistQueuedUserMessage(sessionId, opts);
       return sendSuccess();
     });
@@ -8141,9 +8141,9 @@ describe('AgentInputCoordinator send transaction', () => {
 
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
-    await vi.waitFor(() => expect(onPreparing).toHaveBeenCalledOnce());
-    expect(prepResults).toEqual([true]);
-    await expect(runSchedulerQueuedPreparation('missing', preparations, () => {})).resolves.toBe(false);
+    await vi.waitFor(() => expect(prepResults).toEqual([{ type: 'user', content: 'scheduled work\n\nCompletion guidance' }]));
+    expect(onPreparing).toHaveBeenCalledOnce();
+    await expect(runSchedulerQueuedPreparation('missing', preparations, () => {}, 'other work')).resolves.toBe('other work');
   });
 
   it.each([true, false])('waits for the account device before sending the original queue head (cancel=%s)', async cancel => {
@@ -18113,7 +18113,7 @@ describe('Bot subscription startup admission', () => {
         expect(failed).not.toHaveBeenCalled();
         h.onAcceptedQueuedMessage.mockImplementation(async () => { await accept(); });
         h.sendToAgent.mockImplementation(async (...args) => {
-          await runSchedulerQueuedPreparation(args[3].persistUserMessage?.clientId, h.preparations, () => {});
+          args[1] = await runSchedulerQueuedPreparation(args[3].persistUserMessage?.clientId, h.preparations, () => {}, args[1]);
           if (mode === 'backup-refused' && h.session.agentKind === 'pi') {
             return { kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED',
               startupAdmission: 'no-automatic-replay', message: 'Backup refused startup' };

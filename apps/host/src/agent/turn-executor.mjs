@@ -135,7 +135,7 @@ export function createTurnExecutor(deps) {
       turn.silentStopPending = true;
     },
     finalizeChangeSet: (id, turn) => { if (turn.changeRecordStarted) void finalizeTurnChangeSet(id, null, 'complete'); },
-    endTurn: (id, turn, reason) => endSilentStopTurn(id, turn, reason),
+    endTurn: endSilentStopTurn,
     usageTrackers: () => deps.usage ?? null,
     log,
   }) : null;
@@ -164,9 +164,10 @@ export function createTurnExecutor(deps) {
       }),
       broadcast: (data, persistId) => {
         if (!stillCurrent() || turn.terminal) return;
+        const committed = instance && persistId && errorReceipts.commit(session, instance, persistId, ownerStamp);
+        if (committed) turn.silentStopErrorInstanceId = instance;
         turn.publishSilentStopFailure = () => {
           if (!stillCurrent()) return false;
-          const committed = instance && persistId && errorReceipts.commit(session, instance, persistId, ownerStamp);
           publishAgentEvent(deps.hub, id, { type: 'error', source: 'claude-code', data: {
             ...data, hostProjectionVersion: nextHostProjectionVersion(), ...(committed ? { errorInstanceId: instance } : {}),
           } }, { ...turnStreamFields(turn), ...(ownerStamp?.dataOwnerId ? { ownerStamp } : {}) });
@@ -375,7 +376,7 @@ export function createTurnExecutor(deps) {
     if (turn.session) deps.memoryReceipts?.sealTurn(turn.session, event, consumed);
     history.flushOrphanToolResults(sessionId, event?.agentMeta ?? null);
     sealLastReply(sessionId, history, Boolean(error), event);
-    if (error && !recoveryOwnsError) {
+    if (error && !recoveryOwnsError && turn.silentStopDoneAt === undefined) {
       if (event && deps.isSessionErrorSuppressed?.(sessionId, event) === true && deps.holdSuppressedError) {
         history.saveTurnStartedAtForDeferred(sessionId);
         const orcaTerminal = productOwner && isTerminalTurnErrorEvent(event)
@@ -483,6 +484,7 @@ export function createTurnExecutor(deps) {
 
   function settleSilentStopSegment(sessionId, turn, session, history, event, usageSlot = null) {
     turn.silentStopOwnerStamp = deps.readOwnerStamp?.();
+    turn.terminalMeta = { sessionTurnGeneration: event.sessionTurnGeneration, sessionInstanceId: event.sessionInstanceId };
     turn.silentStopPending = true;
     turn.silentStopDoneAt = Date.now();
     settleTurnBoundary(sessionId, history, event, usageSlot);
@@ -490,15 +492,23 @@ export function createTurnExecutor(deps) {
   }
 
   const silentStopSettled = new EventEmitter();
-  function endSilentStopTurn(sessionId, turn, reason) {
+  function endSilentStopTurn(sessionId, turn, reason, failure) {
     const ownerStamp = turn.silentStopOwnerStamp;
     turn.silentStopPending = false;
     if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
-    void finish(sessionId, turn).then(() => {
+    const error = failure && !turn.abortRequested && deps.isCurrent() && isSilentStopOwnerCurrent(ownerStamp)
+      ? failure : undefined;
+    if (error && !turn.direct && deps.handTerminal) {
+      deps.handTerminal(sessionId, 'error', error, {
+        reason: 'silent-stop-exhausted', errorInstanceId: turn.silentStopErrorInstanceId,
+      }, turn.terminalMeta);
+      turn.terminalHandedOver = true;
+    }
+    void finish(sessionId, turn, error).then(() => {
       const publishFailure = turn.publishSilentStopFailure;
       turn.publishSilentStopFailure = undefined;
       let surfaced = false;
-      if (reason === 'exhausted' && publishFailure) {
+      if (error && publishFailure) {
         try { surfaced = publishFailure(); }
         catch { log.warn('Silent-stop failure publication failed'); }
       }
