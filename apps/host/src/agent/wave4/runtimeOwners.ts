@@ -948,7 +948,7 @@ const roomCommands: readonly RoomAction[] = [
   'maker:chat-server:reply', 'maker:chat-server:shareToMain',
 ];
 const reads = ['thread', 'listThreads', 'previewInvite', 'readers', 'reactors'] as const;
-const projectActions = new Map<string, Exclude<keyof ReturnType<typeof createProjectOperationRuntime>, 'retire'>>([
+const projectActions = new Map<string, Exclude<keyof ReturnType<typeof createProjectOperationRuntime>, 'retire' | 'runProjectMutation'>>([
   ['worktree:checkout', 'checkout'], ['worktree:sync-branch', 'syncBranch'],
   ['maker:project-automation:pending-imports', 'pendingImports'], ['maker:project-automation:reconcile', 'reconcile'],
   ['maker:project-automation:upsert-schedule', 'upsertSchedule'], ['maker:project-automation:remove-schedule', 'removeSchedule'],
@@ -1307,7 +1307,11 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       return result;
     };
   }
-  return { bind: originalDocument, schedule, async close() {
+  return { bind: originalDocument, schedule,
+    runProjectMutation<T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+      return projects().runProjectMutation(directory, mutation, signal);
+    },
+    async close() {
     maintenance?.retire();
     const done = await Promise.allSettled([project?.retire(), imports?.drain(), plugin?.dispose()]);
     for (const result of done) if (result.status === 'rejected') throw result.reason;
@@ -1571,7 +1575,13 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         },
       };
     }
-    return { capture, registerOwnerPorts, async close() {
+    return { capture, registerOwnerPorts,
+      runProjectMutation<T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+        verify();
+        if (!third) retired();
+        return third.runProjectMutation(directory, mutation, signal);
+      },
+      async close() {
       life.abort();
       await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
         try { batch?.close(); } finally { (await receipts?.catch(() => undefined))?.close(); }
@@ -1640,6 +1650,10 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       active ??= attach(null, ++next, lease, { ...owner });
     },
     capture(req: Request) { return active?.capture(req) ?? null; },
+    runProjectMutation<T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+      if (!active) retired();
+      return active.runProjectMutation(directory, mutation, signal);
+    },
     registerMedia(profile: string, original: Media) {
       if (profile !== ports.profileDir || (media && original !== media)) retired();
       media = original;

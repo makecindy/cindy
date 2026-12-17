@@ -328,7 +328,7 @@ export interface MakerScheduleRunnerDeps {
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   onUndispatchedUserTurn?: (sessionId: string) => void;
   resolveBillingFallback?: (sessionId: string, model: string, providerId: string) => Promise<ScheduledModelSelection | null>;
-  resolveInheritedModel?: (schedule: Schedule) => Promise<Partial<Schedule> | null>;
+  resolveInheritedModel?: (schedule: Schedule, signal: AbortSignal) => Promise<Partial<Schedule> | null>;
   findUsageLimitWait?: (scheduleId: string) => Promise<string | null>;
   acquirePendingAgentSwitch?: (
     sessionId: string,
@@ -1562,12 +1562,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
 
     if (!ctx.resumeSessionId && !schedule.model?.trim()) {
-      const inherited = await this.deps.resolveInheritedModel?.(schedule);
+      const inherited = await this.deps.resolveInheritedModel?.(schedule, ctx.signal);
       ctx.assertFireContext?.();
       throwIfFireAborted(ctx.signal, 'inherited model resolution');
       if (inherited) schedule = { ...schedule, ...inherited };
     }
 
+    let boundGroupCovered = false;
     const boundGroupId = !ctx.resumeSessionId && (schedule.executionMode ?? 'agent') !== 'script'
       ? schedule.modelGroup?.trim()
       : undefined;
@@ -1577,6 +1578,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throwIfFireAborted(ctx.signal, 'credential switch setup');
       if (liveTarget) boundTarget = liveTarget;
       if (liveTarget && liveTarget.status !== 'deleted' && liveTarget.status !== 'archived') {
+        boundGroupCovered = true;
         if (this.deps.resolveBoundModelGroup) {
           let boundResolution: BoundScheduleModelGroupResolution | null = null;
           try {
@@ -1634,6 +1636,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
           schedule = effectiveScheduledTargetModel(schedule, true);
         }
       }
+    }
+
+    const introducedGroup = !ctx.resumeSessionId && (schedule.executionMode ?? 'agent') !== 'script'
+      && !!this.deps.modelGroupStart && !!schedule.modelGroup?.trim() && !savedDefinition.modelGroup?.trim()
+      && !holder.modelGroupStart && !boundGroupCovered;
+    if (introducedGroup) {
+      schedule = await this.prepareModelGroupForNewTask(schedule, ctx, holder);
     }
 
     const billingProvider = schedule.providerId || boundTarget?.providerId;

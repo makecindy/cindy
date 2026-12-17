@@ -2,6 +2,7 @@ import { lstatSync, promises as fs } from 'node:fs';
 import { pinDirectory } from '../utils/pinnedDirectory.js';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 
 import { and, eq, isNotNull } from 'drizzle-orm';
 
@@ -10,6 +11,7 @@ import type {
   Logger,
   Schedule,
   ScheduleNotifyConfig,
+  ScheduleMutationGuard,
   Scheduler,
   UpdateScheduleInput,
 } from '@cindy/maker-scheduler';
@@ -61,6 +63,11 @@ export interface ProjectScheduleConfig {
   notify?: { desktop?: boolean; feishu?: boolean; wecomGroup?: boolean };
 }
 
+export type ProjectRunModelRoute =
+  | { kind: 'explicit'; route: ReturnType<typeof scheduleModelFields> }
+  | { kind: 'follow' | 'default' }
+  | { kind: 'group'; modelGroup: string };
+
 export interface ReconcileResult {
   workingDir: string;
   inserted: number;
@@ -105,7 +112,7 @@ export class ProjectAutomationLoader {
     private readonly deps: {
       scheduler: Scheduler;
       storage: Pick<DrizzleScheduleStorage, 'list'>;
-      runProjectMutation?<T>(workingDir: string, mutation: () => Promise<T>): Promise<T>;
+      runProjectMutation?<T>(workingDir: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T>;
       getDb: () => SchedulerDrizzleDb;
       logger: Logger;
       getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
@@ -127,11 +134,41 @@ export class ProjectAutomationLoader {
   }
 
   async followsTeammateModel(workingDir: string, id: string): Promise<boolean> {
+    const config = await this.readProjectScheduleConfig(workingDir, id);
+    return config.followTeammateModel === true && !config.model?.trim();
+  }
+
+  async readModelRouteForRun(schedule: Schedule, signal?: AbortSignal): Promise<ProjectRunModelRoute> {
+    const { workingDir, projectConfigId } = schedule;
+    if (schedule.source !== 'project' || !workingDir || !projectConfigId) return { kind: 'default' };
+    return this.serializeProjectMutation(workingDir, async () => {
+      const current = await this.deps.scheduler.get(schedule.id);
+      signal?.throwIfAborted();
+      if (current?.source !== 'project' || current.workingDir !== workingDir ||
+          current.projectConfigId !== projectConfigId || current.targetSessionId !== schedule.targetSessionId ||
+          current.persistentSession !== schedule.persistentSession || current.executionMode !== schedule.executionMode) {
+        throw new Error('schedule route unavailable: project automation changed before model resolution');
+      }
+      if (current.model?.trim()) return { kind: 'explicit', route: scheduleModelFields(current) };
+      const config = await this.readProjectScheduleConfig(workingDir, projectConfigId);
+      signal?.throwIfAborted();
+      if (config.model?.trim()) {
+        throw new Error('schedule route unavailable: project model has not been synchronized');
+      }
+      const modelGroup = current.modelGroup?.trim();
+      if (modelGroup) {
+        return config.followTeammateModel === true ? { kind: 'group', modelGroup } : { kind: 'default' };
+      }
+      return { kind: config.followTeammateModel === true ? 'follow' : 'default' };
+    }, signal);
+  }
+
+  private async readProjectScheduleConfig(workingDir: string, id: string): Promise<ProjectScheduleConfig> {
     const read = await this.readProjectAutomationsFromDisk(workingDir);
     if (read.kind !== 'loaded') throw new Error('schedule route unavailable: project automation config unreadable');
     const config = read.schedules.find(item => item.id === id);
     if (!config) throw new Error('schedule route unavailable: project automation was removed');
-    return config.followTeammateModel === true && !config.model?.trim();
+    return config;
   }
 
   computeHash(content: string): string {
@@ -341,6 +378,68 @@ export class ProjectAutomationLoader {
     return { workingDir, inserted, updated, deleted: 0, skipped: null };
   }
 
+  async updateScheduleModelRoute(
+    id: string,
+    buildPatch: (current: Schedule) => Promise<UpdateScheduleInput>,
+    expected: ScheduleMutationGuard | undefined,
+    assertCurrent: () => void,
+  ): Promise<Schedule> {
+    const scheduler = this.deps.scheduler;
+    assertCurrent();
+    const initial = await scheduler.get(id);
+    assertCurrent();
+    const guardedPatch = async (current: Schedule) => {
+      assertCurrent();
+      const patch = await buildPatch(current);
+      assertCurrent();
+      return patch;
+    };
+    if (initial?.source !== 'project' || !initial.workingDir || !initial.projectConfigId) {
+      return scheduler.updateFromCurrent(id, guardedPatch, expected);
+    }
+    const { workingDir, projectConfigId } = initial;
+    return this.serializeProjectMutation(workingDir, () => scheduler.updateFromCurrent(id, guardedPatch, expected,
+      async (candidate, current) => {
+        assertCurrent();
+        if (current.source !== 'project' || current.workingDir !== workingDir || current.projectConfigId !== projectConfigId) {
+          throw new Error('Project automation changed; retry the model update');
+        }
+        if (candidate.workingDir !== workingDir || candidate.projectConfigId !== projectConfigId) return;
+        if (JSON.stringify(scheduleModelFields(candidate)) === JSON.stringify(scheduleModelFields(current))) return;
+        const read = await this.readProjectAutomationsFromDisk(workingDir);
+        const previous = read.kind === 'loaded' && read.schedules.find(item => item.id === projectConfigId);
+        if (!previous || read.kind !== 'loaded') {
+          throw new Error('Project automation config is unreadable or missing');
+        }
+        const projectAgentKind = candidate.modelAgentKind === 'acp' || candidate.agentKind === 'acp'
+          ? candidate.modelAgentKind ?? 'claude-code'
+          : candidate.agentKind;
+        const config: ProjectScheduleConfig = {
+          ...previous,
+          ...scheduleModelFields(candidate),
+          ...(candidate.model?.trim() ? { followTeammateModel: undefined } : {}),
+          agentKind: projectAgentKind,
+        };
+        if (!isProjectScheduleConfig(config)) {
+          throwInvalidParams('model route cannot be saved in project automation config');
+        }
+        assertCurrent();
+        if (JSON.stringify(previous) === JSON.stringify(config)) return;
+        const written = await this.writeProjectAutomationsFile(workingDir, {
+          version: 1,
+          schedules: read.schedules.map(item => item.id === projectConfigId ? config : item),
+        }, assertCurrent);
+        const rollback = () => this.restoreProjectAutomationsFile(workingDir, read, written);
+        try {
+          assertCurrent();
+        } catch (err) {
+          await rollback();
+          throw err;
+        }
+        return rollback;
+      }));
+  }
+
   async removeSchedule(workingDir: string, id: string): Promise<ReconcileResult> {
     return this.serializeProjectMutation(workingDir, () => this.removeScheduleUnlocked(workingDir, id));
   }
@@ -420,25 +519,29 @@ export class ProjectAutomationLoader {
     });
   }
 
-  private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
-    const run = () => this.enqueueProjectMutation(workingDir, mutation);
-    return this.deps.runProjectMutation ? this.deps.runProjectMutation(workingDir, run) : run();
+  private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
+    const run = () => this.enqueueProjectMutation(workingDir, mutation, signal);
+    return this.deps.runProjectMutation ? this.deps.runProjectMutation(workingDir, run, signal) : run();
   }
 
-  private async enqueueProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
+  private async enqueueProjectMutation<T>(workingDir: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const key = workingDirKey(workingDir);
     const previous = this.mutationTails.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const tail = previous.then(() => gate);
     this.mutationTails.set(key, tail);
-    await previous;
+    void tail.then(() => {
+      if (this.mutationTails.get(key) === tail) this.mutationTails.delete(key);
+    });
     try {
+      await waitForProjectTurn(previous, signal);
+      signal?.throwIfAborted();
       assertProjectWrite();
       return await mutation();
     } finally {
       release();
-      if (this.mutationTails.get(key) === tail) this.mutationTails.delete(key);
     }
   }
 
@@ -548,7 +651,8 @@ export class ProjectAutomationLoader {
   private async writeProjectAutomationsFile(
     workingDir: string,
     file: ProjectAutomationsFile,
-  ) {
+    assertCurrent?: () => void,
+  ): Promise<{ content: string; identity: { dev: bigint; ino: bigint } | null }> {
     const logical = path.join(workingDir, AUTOMATIONS_REL_PATH);
     let filePath = projectOperationPath(logical);
     const content = `${JSON.stringify(file, null, 2)}\n`;
@@ -594,6 +698,7 @@ export class ProjectAutomationLoader {
       try {
         const identity = scoped ? await fs.lstat(tmpPath, { bigint: true }) : null;
         verify();
+        assertCurrent?.();
         await fs.rename(tmpPath, filePath);
         this.cache.delete(path.resolve(workingDir));
         return { content, identity };
@@ -686,6 +791,24 @@ type ProjectUpdateScheduleInput = UpdateScheduleInput & {
   source: 'project';
   projectConfigId: string;
 };
+
+function scheduleModelFields(schedule: Schedule) {
+  const { agentKind, modelAgentKind, modelAgentDeviceId, model, providerId, agentDeviceId, effort, fastMode, modelGroup } = schedule;
+  return { agentKind, modelAgentKind, modelAgentDeviceId, model, providerId, agentDeviceId, effort, fastMode, modelGroup };
+}
+
+async function waitForProjectTurn(previous: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return previous;
+  let abort: ReturnType<typeof addAbortListener> | undefined;
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    abort = addAbortListener(signal, () => reject(signal.reason));
+  });
+  try {
+    await Promise.race([previous, cancelled]);
+  } finally {
+    abort?.[Symbol.dispose]();
+  }
+}
 
 function scheduleConfigToCreateInput(
   config: ProjectScheduleConfig,

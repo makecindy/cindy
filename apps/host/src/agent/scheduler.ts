@@ -25,6 +25,7 @@ import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../.
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState, readOwnTeammateProject } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
+import type { ProjectRunModelRoute } from '../../../desktop/src/main/scheduler-host/project-automation-loader.js';
 import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { FeishuScheduleStorage as DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/feishuScheduleStorage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
@@ -118,6 +119,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   };
   provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
   readyWaitMs?: number;
+  projectMutation?: <T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   getGroupChatService?: () => GroupChatAgentService | null | undefined;
   listScheduleGroupRooms?: Parameters<typeof createScheduleGroupDeliveryWindowOperations>[0]['listRooms'];
@@ -359,9 +361,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           notifier,
           projectForNewTask,
           ...(projects ? {
-            async resolveInheritedModel(schedule: Schedule) {
+            async resolveInheritedModel(schedule: Schedule, signal: AbortSignal) {
               const inherited = await resolveTeammateScheduleModel(schedule, {
                 follows: (dir, id): Promise<boolean> => host.getProjectAutomationLoader().followsTeammateModel(dir, id),
+                readRoute: (): Promise<ProjectRunModelRoute> => host.getProjectAutomationLoader().readModelRouteForRun(schedule, signal),
                 isOwnProject: async dir => (await ownTeammateProjectState(dir)) === 'active',
                 primaryModel: dir => ownTeammateProjectPrimaryModel(dir, projects.readModelChain),
               });
@@ -545,6 +548,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
     projectAutomations: 'explicit',
+    ...(ports.projectMutation ? { runProjectMutation: ports.projectMutation } : {}),
     ...(projects ? {
       getTeammateProjectState: ownTeammateProjectState,
       supportsProjectDesktopNotification: supportsScheduleDesktopNotification,
@@ -567,7 +571,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         assertActive();
         assertSupportedSchedule(schedule);
         const inherited = await resolveTeammateScheduleModel(schedule, {
-          follows: async () => config.followTeammateModel === true,
+          readRoute: async () => ({ kind: config.followTeammateModel === true ? 'follow' : 'default' }),
           isOwnProject: async () => true,
           primaryModel: dir => ownTeammateProjectPrimaryModel(dir, projects.readModelChain),
         });
@@ -800,9 +804,19 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     mcp: {
       getScheduler, listModels, supportsScheduleDesktopNotification, hookScript,
+      ...(projects ? { updateProjectScheduleModelRoute: ((scheduler, id, buildPatch, expected) => {
+        const assertOwner = captureScheduledOwnerGuard();
+        const loader = host.getProjectAutomationLoader();
+        const assertCurrent = () => {
+          assertOwner();
+          if (getScheduler() !== scheduler) throw new Error('Scheduler changed');
+        };
+        assertCurrent();
+        return loader.updateScheduleModelRoute(id, buildPatch, expected, assertCurrent);
+      }) as NonNullable<SchedulerMcpDeps['updateProjectScheduleModelRoute']> } : {}),
       ...(ports.provisionDedicatedSession ? { provisionDedicatedSession: ports.provisionDedicatedSession } : {}),
     } satisfies
-      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>,
+      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession' | 'updateProjectScheduleModelRoute'>,
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
       if (stopping || !host.getSchedulerIfInitialized()) return null;
       assertActive();

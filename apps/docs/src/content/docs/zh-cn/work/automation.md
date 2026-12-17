@@ -11,6 +11,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/workdir-browse/WorkdirBrowseRoute.tsx"
   - "apps/desktop/src/main/scheduler-host/quietRunArchive.ts"
   - "apps/desktop/src/main/scheduler-host/runner.ts"
+  - "apps/desktop/src/main/scheduler-host/project-automation-loader.ts"
+  - "apps/desktop/src/main/scheduler-host/teammateScheduleModel.ts"
   - "apps/desktop/src/main/scheduler-host/pre-run-hook.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"

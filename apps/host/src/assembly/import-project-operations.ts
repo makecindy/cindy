@@ -25,6 +25,7 @@ export function createImportProjectOperations(ports: {
   lockRoot: string;
   capture(): { lease: DomainAdmissionLease & { assertReply(): void }; client: DbClient };
   pin(directory: string): ProjectOperationResource;
+  pinProjectAutomation?(workingDir: string): ProjectOperationResource;
   bindAttachment?(file: string): BoundImportAttachment | null;
   pinImport?(directory: string): ProjectOperationResource;
   pinGit?(checkout: string): ProjectOperationResource;
@@ -79,6 +80,17 @@ export function createImportProjectOperations(ports: {
         resource.assertCurrent();
       } };
   } });
+  const projectAutomationResources = ports.pinProjectAutomation ? createProjectOperationLease({
+    lockRoot: ports.lockRoot, capture: () => current().assertWrite, pin(directory) {
+      const active = current();
+      const resource = ports.pinProjectAutomation!(directory);
+      return { identity: resource.identity, pathFor: path => resource.pathFor(path), close: () => resource.close(),
+        assertCurrent() {
+          if (active.committedReadFailure) throw active.committedReadFailure.error;
+          resource.assertCurrent();
+        } };
+    },
+  }) : resources;
   const importResources = ports.pinImport ? createProjectOperationLease({
     lockRoot: ports.lockRoot, capture: () => current().assertWrite, pin: ports.pinImport,
   }) : resources;
@@ -109,7 +121,27 @@ export function createImportProjectOperations(ports: {
       return result;
     }));
   }
+  function runProjectMutationScoped<T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const active = current();
+    return projectAutomationResources.run(directory, () => runWithScheduleWriteGuard({
+      assertOwner: active.assertReply, assertHold: assertWrite,
+    }, () => withCommittedProjectScheduleRead(async read => {
+      try {
+        active.assertReply();
+        projectOperationPath(directory, true);
+        const result = await read(guardedDb(active.client, active.assertReply));
+        active.assertReply();
+        return result;
+      } catch (error) {
+        active.committedReadFailure = { error };
+        throw error;
+      }
+    }, mutation)), signal);
+  }
   return {
+    runProjectMutation<T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+      return execute(() => runProjectMutationScoped(directory, mutation, signal));
+    },
     confirmLegacy(sender: unknown) {
       return execute(async () => {
         if (!ports.confirmLegacy) throw Error('Original migration window unavailable');
@@ -242,23 +274,7 @@ export function createImportProjectOperations(ports: {
       }, replyOrigins);
     },
     projectAutomation(deps: Omit<LoaderPorts, 'getDb' | 'runProjectMutation'>) {
-      const loader = new ProjectAutomationLoader({ ...deps, getDb, runProjectMutation(directory, mutation) {
-        const active = current();
-        return resources.run(directory, () => runWithScheduleWriteGuard({
-          assertOwner: active.assertReply, assertHold: assertWrite,
-        }, () => withCommittedProjectScheduleRead(async read => {
-          try {
-            active.assertReply();
-            projectOperationPath(directory, true);
-            const result = await read(guardedDb(active.client, active.assertReply));
-            active.assertReply();
-            return result;
-          } catch (error) {
-            active.committedReadFailure = { error };
-            throw error;
-          }
-        }, mutation)));
-      } });
+      const loader = new ProjectAutomationLoader({ ...deps, getDb, runProjectMutation: runProjectMutationScoped });
       return {
         pendingImports: () => execute(() => loader.listPendingImports()),
         reconcile: (...args: Parameters<typeof loader.reconcile>) => execute(() => loader.reconcile(...args)),
@@ -268,7 +284,7 @@ export function createImportProjectOperations(ports: {
     },
     async drain() {
       retired = true;
-      await Promise.all([resources.drain(), gitResources.drain(), importResources.drain()]);
+      await Promise.all([resources.drain(), projectAutomationResources.drain(), gitResources.drain(), importResources.drain()]);
       await Promise.allSettled([...pending]);
     },
   };

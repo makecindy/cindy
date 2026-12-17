@@ -275,7 +275,9 @@ export function registerScheduleUpdateTool(
         const authorizeGroupDelivery = getSessionContext && patch.groupDelivery
           ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
           : undefined;
-        const update = () => scheduler.updateFromCurrent(id, async (existing) => {
+        const hasModelRoutePatch = ['agentKind', 'modelAgentKind', 'modelAgentDeviceId', 'model',
+          'providerId', 'agentDeviceId', 'effort', 'fastMode', 'modelGroup'].some(key => Object.hasOwn(input, key));
+        const buildPatch: Parameters<typeof scheduler.updateFromCurrent>[1] = async (existing) => {
           const nextUseWorktree = Object.prototype.hasOwnProperty.call(input, 'useWorktree')
             ? input.useWorktree
             : existing.useWorktree;
@@ -313,7 +315,10 @@ export function registerScheduleUpdateTool(
               deps.hookScript.resolveSessionWorkDir ?? (async () => undefined),
             stabilizeCommand: deps.hookScript.stabilizeCommand,
           });
-        }, expected);
+        };
+        const update = () => hasModelRoutePatch && deps.updateProjectScheduleModelRoute
+          ? deps.updateProjectScheduleModelRoute(scheduler, id, buildPatch, expected)
+          : scheduler.updateFromCurrent(id, buildPatch, expected);
         const caller = getSessionContext?.().sessionId;
         const updated = await (bindToCurrentSession && caller && deps.withReplyOrigin
           ? deps.withReplyOrigin(caller, update) : update());

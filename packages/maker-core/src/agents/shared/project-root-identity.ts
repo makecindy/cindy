@@ -57,6 +57,27 @@ export async function captureProjectRoot(root: string, allowSystemAlias = true):
   return { path: root, canonical, ancestors };
 }
 
+export function captureProjectRootSync(root: string, allowSystemAlias = true): ProjectRootIdentity {
+  const absolute = resolveProjectPath(root);
+  const alias = systemAlias(absolute);
+  const ancestors: string[] = [];
+  let physical = absolute;
+  if (alias) {
+    const entry = lstatSync(alias, { bigint: true });
+    if (entry.isSymbolicLink()) {
+      if (!allowSystemAlias || realpathSync.native(alias) !== '/private' + alias) throw registrationError();
+      ancestors.push(entry.dev + ':' + entry.ino);
+      physical = '/private' + absolute;
+    }
+  }
+  for (const directory of directoryPaths(physical)) {
+    ancestors.push(directoryIdentity(lstatSync(directory, { bigint: true })));
+  }
+  const canonical = realpathSync.native(absolute);
+  if (path.relative(physical, canonical)) throw registrationError();
+  return { path: root, canonical, ancestors };
+}
+
 export async function assertProjectRoot(root: ProjectRootIdentity): Promise<void> {
   const now = await captureProjectRoot(root.path).catch(() => { throw registrationError(); });
   if (now.canonical !== root.canonical || now.ancestors.length !== root.ancestors.length
