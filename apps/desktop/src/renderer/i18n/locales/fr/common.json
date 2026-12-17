@@ -24919,6 +24919,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "Revenir au canevas",
       "appendTitle": "Ajouter des membres à l’équipe",
       "alreadyOnTeam": "Déjà dans l’équipe",
       "existingCount_one": "{{count}} dans l’équipe",

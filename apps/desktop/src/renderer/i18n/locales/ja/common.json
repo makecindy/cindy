@@ -24504,6 +24504,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "キャンバスに戻る",
       "appendTitle": "チームメンバーを追加",
       "alreadyOnTeam": "チームに参加済み",
       "existingCount_other": "参加済み {{count}} 人",

@@ -24641,6 +24641,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "Back to canvas",
       "appendTitle": "Add team members",
       "existingCount_one": "{{count}} on team",
       "existingCount_other": "{{count}} on team",

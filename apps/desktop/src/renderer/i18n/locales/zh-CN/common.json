@@ -24504,6 +24504,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "返回画布",
       "appendTitle": "添加团队成员",
       "existingCount_one": "已有 {{count}} 人",
       "existingCount_other": "已有 {{count}} 人",

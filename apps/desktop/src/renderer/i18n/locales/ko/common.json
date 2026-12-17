@@ -24504,6 +24504,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "캔버스로 돌아가기",
       "appendTitle": "팀 구성원 추가",
       "alreadyOnTeam": "팀에 참여 중",
       "existingCount_other": "기존 {{count}}명",
