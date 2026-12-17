@@ -29,7 +29,7 @@ import { resolveHostRegion } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { createHostAssemblyContext } from './context.js';
-import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.js';
+import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from './manifest.js';
 import { requiresNativeOwnerEvent } from './native-owner-events.js';
 import type { DocumentRegistration } from './request-document.js';
 import { createSessionControlAdmission } from './wiring/services.js';
@@ -54,6 +54,7 @@ interface FixtureState {
   writes: number;
   picks: number;
   grants: number;
+  afterRoute?: (channel: string, result: unknown) => ((status: number, outcome: string) => void) | undefined;
   stream?: string;
   selection?: () => void;
   decision?: (destination?: string) => boolean | Promise<boolean>;
@@ -166,6 +167,7 @@ async function fixture(t: TestContext) {
   const entries = names.flatMap(name => HOST_IPC_FAMILIES[name]);
   const reports: Array<{ outcome?: string }> = [];
   const route = createHostIpcRoute({
+    captureReplyScope: createHostReplyScopes(ctx, families, []),
     instanceId: 'host', entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable: ctx.assertWritable,
     log: (report: { outcome?: string }) => reports.push(report),
   });
@@ -173,7 +175,23 @@ async function fixture(t: TestContext) {
   const token = randomUUID();
   assert.equal(nativeWindowPublicKey.asymmetricKeyType, 'ed25519');
   const server = createHostServer({
-    instanceId: 'host', token, nativeWindowPublicKey, ipcRoute: route, events, requiresNativeOwnerEvent,
+    instanceId: 'host', token, nativeWindowPublicKey, events, requiresNativeOwnerEvent,
+    ipcRoute: {
+      ...route,
+      async handle(request: Parameters<typeof route.handle>[0]) {
+        const response = await route.handle(request);
+        const observe = response.body.ok && state.afterRoute?.(request.channel, response.body.result);
+        if (!observe) return response;
+        return { ...response, async prepareReply() {
+          const finish = await response.prepareReply();
+          return () => {
+            const final = finish();
+            observe(final.status, final.body.ok ? 'ok' : final.body.error.code);
+            return final;
+          };
+        } };
+      },
+    },
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: current,
     connectController(caller: string, send: () => boolean) {
       const off = controllers.connect(caller, send), attach = off.registerDocument;
@@ -724,3 +742,54 @@ test('OAuth subscription keeps native defaults private and clears only the selec
   await assert.rejects(fs.stat(selected), { code: 'ENOENT' });
   assert.equal(await fs.readFile(other, 'utf8'), '[]');
 });
+
+for (const channel of [pick, confirm, login, stop, logout]) {
+  for (const boundary of ['generation', 'switch', 'hold']) {
+    test(`signed ${channel} checks ${boundary} after the final action before HTTP delivery`, async t => {
+      const f = await imported(t);
+      const { a, providerId, args } = f;
+      let action: () => Promise<unknown>;
+      let drain: Promise<boolean> | undefined;
+      if (channel === confirm) {
+        await fs.writeFile(f.file, PROVIDER_IMPORT_EXAMPLE_JSON);
+        const draft = await a.send<string>(pick);
+        await a.send(preview, [draft]);
+        action = () => a.send(confirm, [draft]);
+      } else if (channel === pick) {
+        action = () => a.send(pick);
+      } else if (channel === stop) {
+        const { done } = await f.run();
+        drain = done.then(result => !!result.ok, () => false);
+        action = () => a.send(stop, [providerId, { ...args[1] as { ownerId: string }, releaseOwner: true }]);
+      } else {
+        f.exchange.resolve();
+        if (channel === logout) assert.deepEqual(await a.send(login, args), { ok: true });
+        action = () => a.send(channel, channel === login ? args : [providerId]);
+      }
+      let hits = 0;
+      const deliveries: Array<[number, string]> = [];
+      f.state.afterRoute = (key, result) => {
+        if (key !== channel || !result || typeof result !== 'object' ||
+            !(channel === pick ? 'ids' in result : 'ok' in result && result.ok === true)) return;
+        hits++;
+        if (boundary === 'hold') f.changeHold();
+        else commitVolatileAppSession('cloud', boundary === 'switch' ? 'other' : 'owner', true);
+        return (status, outcome) => { deliveries.push([status, outcome]); };
+      };
+      try {
+        if (boundary === 'hold') {
+          const result = await action();
+          if (channel === pick) assert.equal(typeof result, 'string');
+          else assert.equal((result as { ok: boolean }).ok, true);
+          assert.equal(f.state.held, true);
+        } else await assert.rejects(action(), { code: channel === login ? 'PERMISSION_DENIED' : 'RESULT_UNKNOWN' });
+        assert.deepEqual(deliveries, [boundary === 'hold' ? [200, 'ok'] : [409, 'owner_scope_changed']]);
+        assert.equal(hits, 1);
+      } finally {
+        f.exchange.resolve();
+        if (drain) assert.equal(await drain, false);
+        if (boundary === 'switch') commitVolatileAppSession('cloud', 'owner', true);
+      }
+    });
+  }
+}

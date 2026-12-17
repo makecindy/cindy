@@ -37,12 +37,17 @@ export interface ProfileModelsServices extends Pick<SharedWiringServices,
 type Writers = import('../provider-custom.js').HostProviderCustomAssemblyPorts;
 export type WriterSource = Pick<ProfileModelsServices, 'hostProviderSettings' | 'providerConfig' | 'agentGraph'
   | 'hostProviderGroups' | 'hostProviderBindings' | 'profileWritableListeners' | 'inputQueue'>;
-const writers = new WeakMap<WriterSource, Writers>();
+const writers = new WeakMap<WriterSource, { settings: WriterSource['hostProviderSettings']; value: Writers }>();
 export function providerWriters(ports: WriterSource) {
+  const settings = ports.hostProviderSettings;
   const existing = writers.get(ports);
-  if (existing) return existing;
+  if (existing && existing.settings === settings &&
+      existing.value.providerSettingsQueues === settings?.providerSettingsQueues &&
+      existing.value.withAvailabilityPolicyMutation === settings?.withAvailabilityPolicyMutation &&
+      existing.value.broadcastProviderChanged === settings?.broadcastProviderChanged &&
+      existing.value.broadcastReferenceModelPricingChanged === settings?.broadcastReferenceModelPricingChanged) return existing.value;
   const source: Writers = {
-    ...ports.hostProviderSettings,
+    ...settings,
     providerCustom: {
       getConfig: () => ports.providerConfig,
       codexHostChange: () => ports.agentGraph?.codexCustomProviderHostChange ?? null,
@@ -60,7 +65,7 @@ export function providerWriters(ports: WriterSource) {
     profileHoldGeneration: () => ports.inputQueue.profileHoldGeneration(),
   };
   const result = { ...source, admin: providerAdminFor(source, source.providerSettingsQueues) };
-  writers.set(ports, result);
+  writers.set(ports, { settings, value: result });
   return result;
 }
 
