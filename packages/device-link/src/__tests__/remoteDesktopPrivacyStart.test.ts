@@ -85,7 +85,11 @@ it.each([
   expect(session.lease).toBeNull();
 });
 
-it.each([{ privacyActive: undefined }, { privacyActive: 1 }, { controlling: false }])(
+it.each([
+  { privacyActive: undefined }, { privacyActive: 1 }, { controlling: false },
+  { display: { ...display, id: "other" } }, { display: undefined },
+  { window: { app: "other" } }, { screen: { plugin: "demo", id: "preview" } },
+])(
   "retires an unconfirmed lease without exposing it %o",
   async (reply) => {
     const { session, send } = setup(caps, () => ({ ...confirmed, ...reply }));
@@ -133,6 +137,145 @@ it("never retries an expired protection handshake as a normal start", async () =
   await expect(session.connect({ ...options, resume: true })).rejects.toThrow("DESKTOP_PRIVACY_TIMEOUT");
   expect(send.mock.calls.map(([r]) => r.op)).toEqual(["capabilities", "start"]);
   expect(session.lease).toBeNull();
+});
+
+it.each([
+  [new Error("INVOKE_TIMEOUT"), "DESKTOP_PRIVACY_TIMEOUT"],
+  [Object.assign(new Error("transport"), { code: "DEVICE_LINK_TIMEOUT" }), "DESKTOP_PRIVACY_TIMEOUT"],
+  [new Error("DESKTOP_BUSY"), "DESKTOP_BUSY"],
+  [new Error("ACCESS_REVOKED"), "ACCESS_REVOKED"],
+])("distinguishes protected start timeouts from other failures %o", async (failure, code) => {
+  const { session, send } = setup(caps, () => { throw failure; });
+  await expect(session.connect(options)).rejects.toThrow(code);
+  expect(send.mock.calls.map(([r]) => r.op)).toEqual(["capabilities", "start"]);
+  expect(session.lease).toBeNull();
+});
+
+it("times out an unanswered protected start and retires only its late lease", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: (result: typeof confirmed) => void;
+    let beforeSend!: () => void;
+    const late = new Promise<typeof confirmed>((resolve) => { finish = resolve; });
+    const next = { ...confirmed, lease: "new" };
+    const stops: string[] = [];
+    const session = new RemoteDesktopViewerSession((async (r, check) => {
+      if (r.op === "capabilities") return caps;
+      if (r.op === "stop") return stops.push(r.lease);
+      if (r.op !== "start") throw new Error("unexpected operation");
+      if (r.takeover) return next;
+      beforeSend = check!;
+      return late;
+    }) as DesktopViewerRequest);
+    const failure = vi.fn();
+    const pending = session.connect(options).catch(failure);
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(failure).not.toHaveBeenCalled();
+    expect(beforeSend).not.toThrow();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failure).toHaveBeenCalledWith(new Error("DESKTOP_PRIVACY_TIMEOUT"));
+    await pending;
+    expect(beforeSend).toThrow();
+    expect(session.lease).toBeNull();
+    await session.connect({ ...options, takeover: true });
+    finish(confirmed);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stops).toEqual([confirmed.lease]);
+    expect(session.lease).toBe(next);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("cannot start after an unresolved privacy preference times out", async () => {
+  vi.useFakeTimers();
+  try {
+    const { session, send } = setup();
+    let decide!: (value: boolean) => void;
+    const preference = new Promise<boolean>((resolve) => { decide = resolve; });
+    const failure = vi.fn();
+    void session.connect({ ...options, requirePrivacy: () => preference }).catch(failure);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(failure).toHaveBeenCalledWith(new Error("DESKTOP_PRIVACY_TIMEOUT"));
+    decide(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send.mock.calls.map(([r]) => r.op)).toEqual(["capabilities"]);
+    expect(session.lease).toBeNull();
+    await session.stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("bounds a cancelled protection cleanup and forwards the explicit lock request", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const send = vi.fn(async (r: RemoteDesktopRequest) => {
+      if (r.op === "capabilities") return caps;
+      if (r.op === "start") {
+        await pending;
+        return confirmed;
+      }
+      return new Promise(() => {});
+    });
+    const session = new RemoteDesktopViewerSession(send as DesktopViewerRequest);
+    const failure = vi.fn();
+    void session.connect(options).catch(failure);
+    await vi.advanceTimersByTimeAsync(1);
+    const closed = vi.fn();
+    void session.stop(true).then(closed);
+    finish();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(send.mock.calls[2][0]).toEqual({ op: "stop", lease: confirmed.lease, lockScreen: true });
+    expect(failure).toHaveBeenCalledWith(new Error("DESKTOP_VIDEO_STOPPED"));
+    expect(closed).toHaveBeenCalledOnce();
+    expect(session.lease).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("fails closed even when an unconfirmed host never replies to stop", async () => {
+  vi.useFakeTimers();
+  try {
+    const send = vi.fn(async (r: RemoteDesktopRequest) => {
+      if (r.op === "capabilities") return caps;
+      if (r.op === "start") return { ...confirmed, privacyActive: false };
+      return new Promise(() => {});
+    });
+    const session = new RemoteDesktopViewerSession(send as DesktopViewerRequest);
+    const failure = vi.fn();
+    void session.connect(options).catch(failure);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send.mock.calls.map(([r]) => r.op)).toEqual(["capabilities", "start", "stop"]);
+    expect(failure).toHaveBeenCalledWith(new Error("DESKTOP_PRIVACY_UNAVAILABLE"));
+    expect(session.lease).toBeNull();
+    await session.stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("leaves the normal transport deadline in place for an unprotected start", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: () => void;
+    const wait = new Promise<void>((resolve) => { finish = resolve; });
+    const { session } = setup(caps, async () => {
+      await wait;
+      return { display, lease: "normal", controlling: true };
+    });
+    const pending = session.connect({ ...options, requirePrivacy: () => false });
+    await vi.advanceTimersByTimeAsync(15_000);
+    finish();
+    await expect(pending).resolves.toMatchObject({ lease: { lease: "normal" } });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("leaves ordinary connections unchanged and identifies terminal protection errors", async () => {

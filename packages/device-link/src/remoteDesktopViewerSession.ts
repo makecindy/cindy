@@ -8,6 +8,38 @@ import type {
 } from "./remoteDesktop.js";
 
 export const REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS = 60_000;
+// Give the host's eight-second mask check time to return over the relay.
+const PRIVACY_CONFIRMATION_TIMEOUT_MS = 12_000;
+
+async function withPrivacyDeadline<T>(
+  pending: Promise<T>,
+  retireLate?: (reply: T) => Promise<void>,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      if (retireLate) void pending.then(retireLate).catch(() => {});
+      reject(new Error("DESKTOP_PRIVACY_TIMEOUT"));
+    }, PRIVACY_CONFIRMATION_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([pending, deadline]);
+  } catch (error) {
+    const code =
+      (error as { code?: unknown } | null)?.code ??
+      (error instanceof Error ? error.message : error);
+    if (
+      code === "INVOKE_TIMEOUT" ||
+      code === "REQUEST_TIMEOUT" ||
+      code === "DEVICE_LINK_TIMEOUT" ||
+      code === "DESKTOP_CONNECTION_TIMEOUT"
+    )
+      throw new Error("DESKTOP_PRIVACY_TIMEOUT");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export type DesktopViewerRequest = <T>(
   request: RemoteDesktopRequest,
@@ -98,7 +130,7 @@ export class RemoteDesktopViewerSession {
     await options.onCapabilities?.(caps);
     check();
     const protectedStart = options.requirePrivacy
-      ? await options.requirePrivacy(caps)
+      ? await withPrivacyDeadline(Promise.resolve(options.requirePrivacy(caps)))
       : false;
     check();
     if (
@@ -121,9 +153,28 @@ export class RemoteDesktopViewerSession {
     check();
     const starting = { lockScreen: false };
     this.starting = starting;
+    const retire = async (reply: RemoteDesktopLease) => {
+      if (
+        typeof reply?.lease !== "string" ||
+        !reply.lease ||
+        reply.lease === this.active?.lease
+      )
+        return;
+      try {
+        await this.request({
+          op: "stop",
+          lease: reply.lease,
+          ...(starting.lockScreen && !options.handoff && !options.screen
+            ? { lockScreen: true }
+            : {}),
+        });
+      } catch {
+        // No heartbeat or media may be started for this lease. Let it expire.
+      }
+    };
     let lease: RemoteDesktopLease;
     try {
-      lease = await this.request<RemoteDesktopLease>(
+      const start = this.request<RemoteDesktopLease>(
         {
           op: "start",
           displayId: display.id,
@@ -149,25 +200,35 @@ export class RemoteDesktopViewerSession {
               }
             : {}),
         },
-        check,
+        () => {
+          check();
+          if (this.starting !== starting)
+            throw new Error("DESKTOP_VIDEO_STOPPED");
+        },
       );
+      lease = protectedStart
+        ? await withPrivacyDeadline(start, retire)
+        : await start;
     } finally {
       if (this.starting === starting) this.starting = null;
     }
     const cancelled = generation !== this.generation || !options.isCurrent();
-    const unprotected = protectedStart &&
-      (lease?.privacyActive !== true || lease.controlling !== true ||
-        !lease.lease || typeof lease.lease !== "string" || !!lease.window || !!lease.screen);
+    const unprotected =
+      protectedStart &&
+      (lease?.privacyActive !== true ||
+        lease.controlling !== true ||
+        lease.display?.id !== display.id ||
+        !lease.lease ||
+        typeof lease.lease !== "string" ||
+        !!lease.window ||
+        !!lease.screen);
     if (cancelled || unprotected) {
-      if (typeof lease?.lease === "string" && lease.lease)
-        await this.request({
-          op: "stop",
-          lease: lease.lease,
-          ...(starting.lockScreen && !options.handoff && !options.screen
-            ? { lockScreen: true }
-            : {}),
-        }).catch(() => {});
-      throw new Error(cancelled ? "DESKTOP_VIDEO_STOPPED" : "DESKTOP_PRIVACY_UNAVAILABLE");
+      const cleanup = retire(lease);
+      if (!protectedStart) await cleanup;
+      else if (cancelled) await withPrivacyDeadline(cleanup).catch(() => {});
+      throw new Error(
+        cancelled ? "DESKTOP_VIDEO_STOPPED" : "DESKTOP_PRIVACY_UNAVAILABLE",
+      );
     }
     if (
       options.handoff !== undefined &&
