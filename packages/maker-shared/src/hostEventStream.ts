@@ -283,10 +283,28 @@ export function startHostEventStream(input: {
           return;
         }
         if (frame.type === 'host_prompt') {
-          if (!input.confirmations || !versioned || !ready
-            || !['ghosts:confirm-request', 'ghosts:confirm-dismissed', 'ghosts:install-consent:request', 'ghosts:install-consent:dismissed'].includes(String(frame.channel))
-            || !frame.payload || typeof frame.payload !== 'object'
-            || typeof (frame.payload as { requestId?: unknown }).requestId !== 'string') throw new Error('Invalid Host confirmation frame');
+          const channel = String(frame.channel);
+          const payload = frame.payload && typeof frame.payload === 'object'
+            ? frame.payload as { requestId?: unknown; dismissed?: unknown }
+            : null;
+          const isRequestOrDismissChannel = [
+            'ghosts:confirm-request',
+            'ghosts:confirm-dismissed',
+            'ghosts:install-consent:request',
+            'ghosts:install-consent:dismissed',
+            'ghosts:form-request',
+            'ghosts:form-dismissed',
+            'ghosts:model-picker:request',
+            'ghosts:model-picker:dismissed',
+          ].includes(channel);
+          const isPublisherConfirm = channel === 'plugin-publisher:confirm';
+          const validPayload = !!payload && (
+            (isRequestOrDismissChannel && typeof payload.requestId === 'string')
+            || (isPublisherConfirm && (typeof payload.requestId === 'string' || typeof payload.dismissed === 'string'))
+          );
+          if (!input.confirmations || !versioned || !ready || !validPayload) {
+            throw new Error('Invalid Host confirmation frame');
+          }
           input.onEvent({ type: 'plugin_push', channel: frame.channel, payload: frame.payload });
           return;
         }

@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type {
   SubscriptionAccountCommand,
   SubscriptionPoolConfig,
@@ -428,6 +430,11 @@ import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel.js';
 import { clearSessionProvider, getSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
 import { setCustomProviderKeyReader } from '../../maker-host/provider-route.js';
 import { prepareSubscriptionAccountForSend } from '../prepareSend.js';
+import { captureCodexSourceReselection, recordCodexSourceReselection } from '../codexSourceReselection.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import * as localDbSchema from '../../localDb/schema.js';
+import { createSessionModelChoiceStore } from '../../localDb/sessionModelChoice.js';
 import { getActiveCatalog, getActiveCatalogWithCodexModels, setActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog.js';
 import { refreshCatalogDerivedModels } from '../../maker-host/catalog-to-descriptors.js';
 import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.js';
@@ -6629,6 +6636,131 @@ describe('native account assignment on the executing computer', () => {
     delete h.placement[`${kind}:second`];
     expect(await readSubscriptionSessionAccount(kind, { sessionId: 'old-task', model }))
       .not.toHaveProperty('account.ownerProviderId');
+  });
+  it.each([true, false])('hands an explicitly reselected Codex task to the remaining account (task binding=%s)', async taskBound => {
+    const sessionId = 'explicit-openai-reselection';
+    const oldNative = 'old-codex-account-thread';
+    const newNative = 'new-codex-account-thread';
+    const model = 'gpt-6.1-sol';
+    h.pools.openai = { strategy: 'order', accounts: ['second', 'third'].map(account) };
+    h.read.mockImplementation(async (_kind: string, directory: string) => ({ authenticated: true, identity: directory }));
+    h.usage.mockImplementation(async () => ({ codexUsage: { appServerBuckets: { codex: {
+      limitId: 'codex', updatedAt: Date.now(),
+      primary: { usedPercent: 10, windowMinutes: 300, resetsAt: Date.now() / 1000 + 3600 },
+      secondary: null,
+    } }, webSnapshot: null } }));
+    const lease = await acquireSubscriptionAccount('openai', model, [], false, { accountId: 'second' });
+    await lease!.bind([`native:${oldNative}`, ...(taskBound ? [`task:${sessionId}`] : [])]);
+    lease!.release();
+    await runSubscriptionAccountCommand({ action: 'place', providerId: 'openai', accountId: 'second', target: null });
+
+    const row = { status: 'active', agentKind: 'codex', providerId: 'openai', model, sdkSessionId: oldNative as string | null } as SessionRowSnapshot;
+    const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => {
+      assertCurrent();
+      row.sdkSessionId = null;
+    });
+    const prepare = () => prepareSubscriptionAccountForSend(sessionId, { readSession: async () => row, isRunning: () => false, rebuild });
+    expect(await prepare()).toBe(false);
+    const choice = captureCodexSourceReselection(sessionId, model, oldNative);
+    expect(choice && recordCodexSourceReselection(sessionId, choice)).toBe(true);
+    expect(await prepare()).toBe(true);
+
+    const start = vi.fn(async (_options: StartSessionOptions) => ({ id: newNative, close: async () => {} }))
+      .mockRejectedValueOnce(new AgentStartupStoppedError(new Error('synthetic startup failure')));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent);
+    const options = { providerId: 'openai', sessionId, model } as StartSessionOptions;
+    await expect(agent.startSession({ ...options, resumeSessionId: oldNative })).rejects.toThrow('account changed');
+    expect(start).not.toHaveBeenCalled();
+    await expect(agent.startSession(options)).rejects.toThrow('synthetic startup failure');
+    expect(readAccountBinding(`task:${sessionId}`, 'openai')?.accountId).toBe('second');
+    expect(readAccountBinding(`native:${newNative}`, 'openai')).toBeUndefined();
+    expect(await prepare()).toBe(true);
+    expect(rebuild).toHaveBeenCalledOnce();
+
+    const handle = await agent.startSession(options);
+    try {
+      expect(start.mock.calls.map(([call]) => [call[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir, call.resumeSessionId]))
+        .toEqual([['openai/third', undefined], ['openai/third', undefined]]);
+      expect(readAccountBinding(`task:${sessionId}`, 'openai')?.accountId).toBe('third');
+      expect(readAccountBinding(`native:${newNative}`, 'openai')?.accountId).toBe('third');
+      expect(readAccountBinding(`native:${oldNative}`, 'openai')?.accountId).toBe('second');
+      expect(await prepare()).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+  it.each([false, true])('retires an invalid cold Codex choice while preserving a concurrent pick (%s)', async concurrentPick => {
+    const sessionId = 'cold-openai-reselection';
+    const oldNative = 'original-codex-thread';
+    const model = 'gpt-6.1-sol';
+    const separateProvider = 'openai-sub-12345678';
+    const original = { providerId: 'openai' as const, accountId: 'second' };
+    h.pools.openai = { strategy: 'order', accounts: ['second', 'third'].map(account) };
+    h.read.mockImplementation(async (_kind: string, directory: string) => ({ authenticated: true, identity: directory }));
+    h.bindings.set(`task:${sessionId}`, original);
+    h.bindings.set(`native:${oldNative}`, original);
+    h.created[separateProvider] = { kind: 'openai', name: 'Separate', account: original.accountId };
+
+    const database = new Database(':memory:');
+    const client = { drizzle: drizzle(database, { schema: localDbSchema }) } as unknown as DbClient;
+    const store = createSessionModelChoiceStore(() => client);
+    setCurrentDbClient(client, h.owner);
+    try {
+      database.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, pending_model_choice TEXT, scheduled_model_baseline TEXT)');
+      const insertSession = database.prepare('INSERT INTO sessions (id, status) VALUES (?, ?)');
+      insertSession.run(sessionId, 'active');
+      const intent = {
+        targetAgentKind: 'codex', targetAgentDeviceId: null, providerId: 'openai', model, sameAgentSelection: true,
+      } as const;
+      const staged = await store.write(sessionId, { kind: 'manual', intent: { ...intent, reselectBuiltinCodexSource: true } });
+      await store.commit(sessionId, { expected: staged, binding: null, codexSourceReselection: {
+        dataOwnerId: h.owner, model, accountId: original.accountId, accountProvider: separateProvider, nativeSessionId: oldNative,
+      } });
+
+      let replacement: string | null = null;
+      if (concurrentPick) {
+        insertSession.run('replacement', 'active');
+        replacement = await store.write('replacement', { kind: 'manual', intent: { ...intent, model: 'gpt-6' } });
+        const update = client.drizzle.update.bind(client.drizzle);
+        vi.spyOn(client.drizzle, 'update').mockImplementationOnce(table => {
+          database.prepare('UPDATE sessions SET pending_model_choice = ? WHERE id = ?').run(replacement, sessionId);
+          return update(table);
+        });
+      }
+
+      const row = { status: 'active', agentKind: 'codex', providerId: 'openai', model, sdkSessionId: oldNative } as SessionRowSnapshot;
+      const rebuild = vi.fn(async () => {});
+      const send = vi.fn(async () => {});
+      const start = vi.fn(async (_options: StartSessionOptions) => ({ id: oldNative, send, close: async () => {} }));
+      const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent);
+      const resume = async () => {
+        expect(await prepareSubscriptionAccountForSend(sessionId, {
+          readSession: async () => row, isRunning: () => false, rebuild,
+        })).toBe(false);
+        const handle = await agent.startSession({ sessionId, providerId: 'openai', model, resumeSessionId: oldNative } as StartSessionOptions);
+        try {
+          await handle.send({ type: 'user', content: 'Ordinary continuation' });
+        } finally {
+          await handle.close();
+        }
+      };
+
+      await resume();
+      expect((await store.read(sessionId))?.raw ?? null).toBe(replacement);
+      await runSubscriptionAccountCommand({ action: 'place', providerId: 'openai', accountId: original.accountId, target: null });
+      expect(h.placement['openai:second']).toBe(separateProvider);
+      await resume();
+      expect(start.mock.calls.map(([options]) => [options[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir, options.resumeSessionId]))
+        .toEqual([['openai/second', oldNative], ['openai/second', oldNative]]);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(rebuild).not.toHaveBeenCalled();
+      expect((await store.read(sessionId))?.raw ?? null).toBe(replacement);
+      expect(readAccountBinding(`task:${sessionId}`, 'openai')).toEqual(original);
+      expect(readAccountBinding(`native:${oldNative}`, 'openai')).toEqual(original);
+    } finally {
+      clearCurrentDbClient(client);
+      database.close();
+    }
   });
   it.each(['anthropic', 'openai'] as const)('hands off within a created %s provider after failure or pause', async kind => {
     const providerId = `${kind}-sub-12345678`;

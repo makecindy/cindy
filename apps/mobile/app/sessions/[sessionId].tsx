@@ -16189,7 +16189,9 @@ function SessionComposerInput({
   const composerDock = useComposerDock();
   const [composerFocused, setComposerFocused] = useState(false);
   const focusComposer = () => composerInputRef.current?.focus();
-  const composerPillOpen = useComposerPillOpen(composerDock.enabled && canUseComposer, focusComposer);
+  const composerPillOpen = useComposerPillOpen(composerDock.enabled, focusComposer);
+  const composerCollapsedPress = canUseComposer ? composerPillOpen.onCollapsedPress : undefined;
+  const composerOpenForEdit = canUseComposer ? composerPillOpen.openForEdit : undefined;
   const { composerDragOpen, handleComposerDragOpenChange, handleComposerDragOpenCommit } =
     useComposerDragOpen(composerFocused, focusComposer);
   const [composerInputContentHeight, setComposerInputContentHeight] = useState(COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT);
@@ -16281,9 +16283,9 @@ function SessionComposerInput({
       composerPillOpen.finishOpening();
       onHoldToTalkStart();
     },
-    onAction: action => onHoldToTalkAction(action, composerPillOpen.openForEdit),
+    onAction: action => onHoldToTalkAction(action, composerOpenForEdit),
     onHoldActiveChange: onHoldToTalkActiveChange,
-    onShortPress: composerPillOpen.onCollapsedPress ?? focusComposer,
+    onShortPress: composerCollapsedPress ?? focusComposer,
     hybridDriver: holdToTalkHybridDriver,
     testID: 'session.holdToTalk',
   });
@@ -16614,7 +16616,7 @@ function SessionComposerInput({
                         bodyScrollEnabled={composerScrollEnabled}
                         collapsedHeight={composerDock.enabled ? composerDock.pillHeight : undefined}
                         collapsedOverflowText={collapsedDraftPreview}
-                        onCollapsedPress={composerPillOpen.onCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
+                        onCollapsedPress={composerCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
                         accessibilityLabel={t('session.screen.composerPlaceholder')}
                         accessibilityHint={composerLayout.input.disabledReason ?? undefined}
                         accessoryAbove={controls.attachmentTray}

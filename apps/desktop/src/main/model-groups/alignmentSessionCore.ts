@@ -100,11 +100,17 @@ function alignmentDetails(
   const pending: ModelGroupAlignmentDetails['pending'] = [];
   const unchanged: ModelGroupAlignmentTaskView[] = [];
   const unchangedCounts = new Map<ModelGroupAlignmentStayReason, number>();
-  const view = (row: typeof rows[number], task?: AlignmentTask): ModelGroupAlignmentTaskView => ({
-    sessionId: row.id, title: row.title, model: row.model ?? '', agentKind: normalizeDbEngineKind(row.agentKind),
-    ...(row.providerId ? { providerId: row.providerId } : {}),
-    activeAt: lastUsedAt(row), running: task?.running ?? false,
-  });
+  const view = (row: typeof rows[number], task?: AlignmentTask, fallbackSource?: string): ModelGroupAlignmentTaskView => {
+    const source = task?.currentSource ?? task?.source ?? fallbackSource;
+    return {
+      sessionId: row.id, title: row.title, model: row.model ?? '', agentKind: normalizeDbEngineKind(row.agentKind),
+      ...(row.providerId ? { providerId: row.providerId } : {}),
+      ...(source ? { source } : {}),
+      ...((task && isRetiringAlignmentTask(task, retiringKeys)) || (source && retiringKeys.has(source))
+        ? { fromDisabledSource: true as const } : {}),
+      activeAt: lastUsedAt(row), running: task?.running ?? false,
+    };
+  };
   const destination = (sessionId: string, key: string, source?: string) => {
     const binding = selected.get(sessionId)!;
     const resolved = modelGroupRouteFor(config, binding.selection, now);
@@ -122,7 +128,14 @@ function alignmentDetails(
     const binding = selected.get(row.id);
     if (binding?.alignment && !modelGroupAlignmentExpired(binding.alignment, now, lastUsedAt(row))) {
       const target = destination(row.id, binding.alignment.targetKey);
-      pending.push({ ...view(row, task), planId: binding.alignment.id, destination: target });
+      const fallback = row.providerId && row.model ? {
+        providerId: row.providerId, model: row.model, agentKind: normalizeDbEngineKind(row.agentKind),
+        agentDeviceId: row.agentDeviceId ?? undefined, accountId: modelGroupCandidateAccountId(binding.pickedKey),
+      } : undefined;
+      const current = fallback && route.sourceKey(fallback);
+      const fallbackSource = current && route.sources.some(item => item.key === current)
+        ? current : fallback && route.sourceKey({ ...fallback, accountId: undefined });
+      pending.push({ ...view(row, task, fallbackSource), planId: binding.alignment.id, destination: target });
       if (task && !isRetiringAlignmentTask(task, retiringKeys) && task.activeAt > since && task.source === target.source && before.has(target.source)) {
         const from = task.currentSource;
         if (from !== target.source) {
@@ -159,8 +172,7 @@ function alignmentDetails(
       && !other.running && !other.pending && other.targets.some(target => target.key === move.targetKey)
       && other.contextTokens > task.contextTokens)) reasons.push('shorter');
     if (task.targets.find(target => target.key === move.targetKey)?.accountOnly) reasons.push('account-only');
-    return { ...view(rowById.get(move.sessionId)!, task), destination: destination(move.sessionId, move.targetKey, move.to), reasons,
-      ...(retiring ? { fromDisabledSource: true as const } : {}) };
+    return { ...view(rowById.get(move.sessionId)!, task), destination: destination(move.sessionId, move.targetKey, move.to), reasons };
   });
   return {
     older: rows.filter(row => lastUsedAt(row) <= since && !taskById.has(row.id)

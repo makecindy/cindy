@@ -1021,6 +1021,67 @@ describe('AcpSession turns', () => {
     }
   });
 
+  const disabledServiceNotice = [
+    '⚠ This service has been disabled in this account for violation of Terms of Service.',
+    'Please submit an appeal to continue using this product.',
+    'Submit Appeal: https://antigravity.google.com/appeal',
+  ].join('\n');
+  const agyProvider = 'acp-plugin:cindy-antigravity-acp:agy';
+
+  it('keeps a split Antigravity service notice out of live and final assistant text across idle flushes', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent, { providerId: agyProvider + ':account:demo' });
+      await session.send({ type: 'user', content: 'hello' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const notice = disabledServiceNotice.replace('⚠', '⚠️').replaceAll('\n', '\r\n');
+      for (const text of ['⚠', notice.slice(1, 45), notice.slice(45)]) {
+        agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text } });
+        await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
+        expect(events.filter(event => event.type === 'text')).toEqual([]);
+      }
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
+        type: 'error',
+        data: { isTerminal: true, reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' },
+      }));
+      expect(events.some(event => event.type === 'text' || event.type === 'done')).toBe(false);
+      expect(JSON.stringify(events)).not.toContain('antigravity.google.com/appeal');
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['notice only', agyProvider, [[disabledServiceNotice]], 'error'],
+    ['quoted in a reply', agyProvider, [['Example:\n', disabledServiceNotice]], 'done'],
+    ['after a separate answer', agyProvider, [['Example:'], [disabledServiceNotice]], 'done'],
+    ['answer continues', agyProvider, [[disabledServiceNotice, '\nHere is what it means.']], 'done'],
+    ['separate follow-up', agyProvider, [[disabledServiceNotice], ['More context']], 'done'],
+    ['incomplete notice', agyProvider, [[disabledServiceNotice.split('\n')[0]!]], 'done'],
+    ['other engine', 'acp-plugin:demo:other', [[disabledServiceNotice]], 'done'],
+  ] as const)('checks the full response before classifying a disabled service (%s)', async (_label, providerId, messages, terminal) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { providerId });
+    await session.send({ type: 'user', content: 'hello' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    for (const [index, chunks] of messages.entries()) {
+      for (const text of chunks) {
+        agent.update({ sessionUpdate: 'agent_message_chunk', messageId: String(index), content: { type: 'text', text } });
+      }
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminal));
+    const expected = terminal === 'done' ? messages.flat().join('') : '';
+    const textEvents = events.filter(event => event.type === 'text').map(event => event.data as { text: string; isFinal: boolean });
+    for (const isFinal of [false, true]) {
+      expect(textEvents.filter(event => event.isFinal === isFinal).map(event => event.text).join('')).toBe(expected);
+    }
+    await session.close();
+  });
+
   it('refreshes a running tool when only its ACP kind or locations arrive', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);

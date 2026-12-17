@@ -176,6 +176,7 @@ interface ForgeScaffoldInput {
   id: string;
   name: string;
   description?: string;
+  whenToUse?: string;
   minCindyVersion: string;
 }
 
@@ -215,13 +216,13 @@ function staleForgeGrant(
 }
 
 function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
+  const description = input.description?.trim();
+  const whenToUse = input.whenToUse?.trim();
   const common = {
     schemaVersion: 3,
     minCindyVersion: input.minCindyVersion,
     id: input.id,
     name: input.name,
-    description: input.description?.trim() || `${input.name} 插件`,
-    whenToUse: input.description?.trim() || `需要使用 ${input.name} 提供的能力时`,
     version: '1.0.0',
     kind: 'chip',
     entry: 'main.js',
@@ -229,6 +230,8 @@ function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
   if (input.template === 'agent-action') {
     return {
       ...common,
+      description: description || '用一张卡片选择继续当前对话、从这里分叉或新建任务。',
+      whenToUse: whenToUse || `用户想试用「${input.name}」的操作卡片，选择继续、分叉或新建任务时`,
       card: {},
       agent: {},
       tools: [
@@ -243,6 +246,8 @@ function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
   if (input.template === 'node-json-rpc') {
     return {
       ...common,
+      description: description || '把输入的文字原样返回，检查本地进程能否正常响应。',
+      whenToUse: whenToUse || `用户想测试「${input.name}」的本地进程通信或文字回传时`,
       tools: [
         {
           name: 'node_echo',
@@ -265,6 +270,8 @@ function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
   if (input.template === 'node-mcp') {
     return {
       ...common,
+      description: description || '把输入的文字原样返回，检查本地 MCP 服务是否连通。',
+      whenToUse: whenToUse || `用户想测试「${input.name}」的 MCP 服务连接或文字回传时`,
       tools: [
         {
           name: 'echo_via_mcp',
@@ -286,6 +293,8 @@ function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
   }
   return {
     ...common,
+    description: description || '发送一句问候，检查插件能否正常响应。',
+    whenToUse: whenToUse || `用户想测试「${input.name}」是否正常运行或查看问候示例时`,
     tools: [
       {
         name: 'hello',
@@ -749,7 +758,7 @@ export async function scaffoldGhostDir(
     nextSteps: [
       '按 Forge 手册 §0 把已确定的入口、权限和验收条件对应到本次实现；后续修改先从会话和当前源码恢复这些决定。',
       '骨架未设置列表图标。沿用用户已选的图片、生成方案或默认符号；还没选时先给出具体推荐。用户同意后才生成插件列表图标。',
-      '按需要修改 ghost.json、main.js 和 worker 源码。',
+      '修改 ghost.json、main.js 和所需的 worker。按 §2 将 description 写成给用户的一句话，whenToUse 单独写真实使用场景。交付前按 §7.2 核对文案和首次使用路径。',
       '只交付 .cindy 时调用 ghost_forge_pack。用户要求安装或更新时调用 ghost_forge_install，它会校验并打包。',
       'Node 模板不允许在安装或首次运行时执行 npm install、npx 或 postinstall。',
     ],
