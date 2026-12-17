@@ -3,7 +3,7 @@ import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageSquareQuote, X } from 'lucide-react-native';
-import { Modal, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { Text } from '@/components/AppText';
 import { quoteSourceDisplayLabel, type ChatQuote } from '@cindy/maker-shared/chat-quotes';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -43,13 +43,20 @@ export function QuoteCapsule({ quotes, variant, onClear, testIDPrefix = 'quoteCa
   if (quotes.length === 0) return null;
 
   const cardWidth = Math.min(PREVIEW_MAX_WIDTH, screenWidth - spacing.lg * 2);
+  const maxHeight = Platform.OS === 'android'
+    ? Math.min(PREVIEW_MAX_HEIGHT, Math.max(0, screenHeight - spacing.lg * 2))
+    : PREVIEW_MAX_HEIGHT;
+  const maxAnchorOffset = Platform.OS === 'android'
+    ? Math.max(spacing.lg, screenHeight - spacing.lg - maxHeight)
+    : Infinity;
+  const positionOffset = (offset: number) => Math.min(maxAnchorOffset, Math.max(spacing.lg, offset));
   const placeBelow = previewAnchor !== null
-    && previewAnchor.y - spacing.lg < PREVIEW_MAX_HEIGHT + spacing.sm;
+    && previewAnchor.y - spacing.lg < maxHeight + spacing.sm;
   const anchorStyle = previewAnchor
     ? {
       ...(placeBelow
-        ? { top: Math.max(spacing.lg, previewAnchor.y + previewAnchor.height + spacing.sm) }
-        : { bottom: Math.max(spacing.lg, screenHeight - previewAnchor.y + spacing.sm) }),
+        ? { top: positionOffset(previewAnchor.y + previewAnchor.height + spacing.sm) }
+        : { bottom: positionOffset(screenHeight - previewAnchor.y + spacing.sm) }),
       ...(variant === 'bubble'
         ? {
           right: Math.min(
@@ -103,7 +110,7 @@ export function QuoteCapsule({ quotes, variant, onClear, testIDPrefix = 'quoteCa
             testID={`${testIDPrefix}.previewBackdrop`}
           >
             <View
-              style={[styles.previewCard, { maxWidth: cardWidth }, anchorStyle]}
+              style={[styles.previewCard, { maxWidth: cardWidth, maxHeight }, anchorStyle]}
               testID={`${testIDPrefix}.preview`}
             >
               <ScrollView bounces={false} style={styles.previewScroll}>
@@ -171,7 +178,6 @@ function makeQuoteCapsuleStyles(colors: ThemeColors) {
       borderColor: colors.border,
       borderRadius: radius.container,
       borderWidth: 1,
-      maxHeight: PREVIEW_MAX_HEIGHT,
       position: 'absolute' as const,
     },
     previewScroll: {
