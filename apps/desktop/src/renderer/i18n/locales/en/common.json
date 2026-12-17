@@ -21146,6 +21146,7 @@
         "compactFailed": "Compaction failed",
         "compactResumeFirst": "Send a message to resume this session before compacting its context.",
         "compactNothing": "Nothing to compact yet",
+        "compactNothingAfterLargeRequest": "Nothing to compact. The last request was too large and may have included earlier images. To continue, start a new session and paste only your text summary.",
         "sessionBranches": "Session branches",
         "copySessionLink": "Copy session link",
         "mutedByProject": "From project"

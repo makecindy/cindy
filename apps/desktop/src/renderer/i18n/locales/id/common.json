@@ -21130,6 +21130,7 @@
         "compactFailed": "Pemadatan gagal",
         "compactResumeFirst": "Kirim pesan dulu untuk melanjutkan tugas sebelum memadatkan konteks.",
         "compactNothing": "Belum ada yang bisa dipadatkan",
+        "compactNothingAfterLargeRequest": "Tidak ada yang bisa dipadatkan. Permintaan terakhir terlalu besar dan mungkin memuat gambar sebelumnya. Mulai tugas baru dan tempelkan ringkasan dalam bentuk teks saja.",
         "sessionBranches": "Branch tugas",
         "copySessionLink": "Salin tautan tugas",
         "mutedByProject": "Dari proyek"

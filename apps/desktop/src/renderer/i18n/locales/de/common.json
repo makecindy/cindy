@@ -21148,6 +21148,7 @@
         "compactFailed": "Komprimierung fehlgeschlagen",
         "compactResumeFirst": "Sende zuerst eine Nachricht, um diese Aufgabe fortzusetzen, bevor du den Kontext komprimierst.",
         "compactNothing": "Noch nichts zu komprimieren",
+        "compactNothingAfterLargeRequest": "Nichts zu komprimieren. Die letzte Anfrage war zu groß und enthielt eventuell frühere Bilder. Starte eine neue Aufgabe und füge nur eine Textzusammenfassung ein.",
         "sessionBranches": "Aufgabenzweige",
         "copySessionLink": "Aufgabenlink kopieren",
         "mutedByProject": "Vom Projekt"

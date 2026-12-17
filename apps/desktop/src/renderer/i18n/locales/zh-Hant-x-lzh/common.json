@@ -21037,6 +21037,7 @@
         "compactFailed": "壓縮未成",
         "compactResumeFirst": "請先遣一訊以續此差事，再壓縮上下文。",
         "compactNothing": "無可壓縮者",
+        "compactNothingAfterLargeRequest": "暫無可縮者。前請過大，或含舊圖。可另起一事，僅錄以文，續其所為。",
         "sessionBranches": "差事分支",
         "copySessionLink": "錄差事連結",
         "mutedByProject": "隨業"

@@ -21037,6 +21037,7 @@
         "compactFailed": "压缩失败",
         "compactResumeFirst": "请先发送一条消息恢复任务，再压缩上下文。",
         "compactNothing": "暂无可压缩内容",
+        "compactNothingAfterLargeRequest": "暂无可压缩内容。上次请求过大，可能包含之前的图片。可新建任务，只粘贴文字进度后继续。",
         "sessionBranches": "任务分支",
         "copySessionLink": "复制任务链接",
         "mutedByProject": "跟随项目"

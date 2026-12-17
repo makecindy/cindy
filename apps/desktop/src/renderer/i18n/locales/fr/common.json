@@ -21376,6 +21376,7 @@
         "compactFailed": "Échec de la compaction",
         "compactResumeFirst": "Envoyez un message pour reprendre cette tâche avant de compacter son contexte.",
         "compactNothing": "Rien à compacter pour l'instant",
+        "compactNothingAfterLargeRequest": "Rien à compacter. La dernière requête était trop volumineuse, peut-être à cause des images précédentes. Créez une tâche et collez uniquement un résumé en texte.",
         "sessionBranches": "Branches de la tâche",
         "copySessionLink": "Copier le lien de la tâche",
         "mutedByProject": "Du projet"

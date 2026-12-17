@@ -21037,6 +21037,7 @@
         "compactFailed": "壓縮失敗",
         "compactResumeFirst": "請先傳送一則訊息恢復任務，再壓縮上下文。",
         "compactNothing": "暫無可壓縮內容",
+        "compactNothingAfterLargeRequest": "暫無可壓縮的內容。上次請求過大，可能包含先前的圖片。可建立新任務，只貼上文字進度後繼續。",
         "sessionBranches": "任務分支",
         "copySessionLink": "複製任務連結",
         "mutedByProject": "跟隨專案"

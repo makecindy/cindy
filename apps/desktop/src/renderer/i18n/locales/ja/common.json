@@ -21037,6 +21037,7 @@
         "compactFailed": "圧縮に失敗しました",
         "compactResumeFirst": "先にメッセージを送信してタスクを再開してから、コンテキストを圧縮してください。",
         "compactNothing": "圧縮できる内容がまだありません",
+        "compactNothingAfterLargeRequest": "圧縮できる内容はありません。前回のリクエストは大きすぎました。以前の画像が含まれていた可能性があります。新しいタスクに進捗の要約をテキストだけで貼り付けて続けてください。",
         "sessionBranches": "タスク分岐",
         "copySessionLink": "タスクリンクをコピー",
         "mutedByProject": "プロジェクト設定"
