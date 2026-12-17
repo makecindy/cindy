@@ -103,17 +103,23 @@ async function selectPoolModel(
     logger: log,
   });
   const resolveWindow = vi.fn(budget.resolveConfiguredContextWindow);
-  const closeSession = vi.fn();
+  const closeSession = vi.fn(async () => { active = undefined; });
+  const requiresCodexThreadHostTransfer = vi.fn(async () => false);
+  const needsSubscriptionAccountHandoff = vi.fn(async () => false);
   const choices = testModelChoiceStore(() => 'fixture-owner');
   const { createCanApplyAutomaticRuntimeSelection } = await import('../sessionRuntimeSelectionLanding.js');
   const pendingSwitches = createPendingAgentSwitchRegistry(choices);
   const select = createHandleSetModel(() => ({
-    maker: { getSession: () => active, getSessionMeta: async () => row, closeSession },
+    maker: {
+      getSession: () => active, getSessionMeta: async () => row, closeSession, requiresCodexThreadHostTransfer,
+      listActiveSessions: () => active ? [active] : [],
+    },
+    needsSubscriptionAccountHandoff,
     agentSwitchPending: pendingSwitches, agentSwitchDeps: {}, log,
     canApplyAutomaticRuntimeSelection: createCanApplyAutomaticRuntimeSelection({ agentSwitchPending: pendingSwitches }),
     assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
     captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
-    getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false,
+    getSessionDbAgentKind: () => row.agentKind, isSessionInTurn: () => false,
     getCodexProxyAuthInjectionState: () => null,
     readStoredSessionContextWindowBudget: async () => null,
     resolveConfiguredContextWindow: resolveWindow,
@@ -130,7 +136,8 @@ async function selectPoolModel(
   } as unknown as SessionRuntimeSelectionPorts));
   setCurrentDbClient({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } } as never, 'fixture-owner');
   setSessionProvider(id, 'openai');
-  return { catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices, select,
+  return { select, pendingSwitches, needsSubscriptionAccountHandoff, requiresCodexThreadHostTransfer, getSession: () => active,
+    catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices,
     stage: (configStaged: boolean) => select(id, target, 'openai', undefined, undefined,
       { source: 'user', configStaged }),
     applyStored: () => select(id, target, 'openai', undefined, undefined,
@@ -139,6 +146,51 @@ async function selectPoolModel(
       { source: 'user', applyingUserSelectionOnSend: true,
         ...(origin === 'owner' ? { deviceLinkModelSelectionOrigin: origin } : {}) }) };
 }
+
+describe('local Codex subscription changes before send', () => {
+  it.each(['live', 'cold', 'unavailable', 'same-account'] as const)('handles a staged source change (%s)', async scenario => {
+    const f = await selectPoolModel('hot', 'local', { cold: scenario === 'cold' || scenario === 'same-account' });
+    const { id } = f.row;
+    const model = 'gpt-5.4';
+    const providerId = 'openai-second';
+    Object.assign(f.row, { agentKind: 'codex', model, contextTokens: 100 });
+    Object.assign(f.live, { agentKind: 'codex', model });
+    const openai = f.catalog.providers.find(item => item.id === 'openai')!;
+    const codex: CatalogModel[] = [{ id: model, name: model, contextWindow: 272_000, efforts: ['high'], defaultEffort: 'high' }];
+    const provider = { ...openai, id: providerId, connected: true, models: { codex } };
+    f.catalog.providers.push(provider);
+    const handoff = scenario !== 'same-account';
+    const probe = f.needsSubscriptionAccountHandoff.mockResolvedValue(handoff);
+    if (scenario === 'unavailable') probe.mockRejectedValue(new Error('No subscription account is available'));
+    const bootstrapSwitchedSession = vi.fn();
+    const deps = {
+      pendingSwitches: f.pendingSwitches, getLiveSession: f.getSession, log: f.log,
+      selectSameAgentModel: createSelectSameAgentModel({
+        applySessionRuntimeSelection: (task, next, source, selection, options) =>
+          f.select(task, next, source, undefined, selection, options),
+      }),
+      bootstrapSwitchedSession,
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    await f.pendingSwitches.set(id, { targetAgentKind: 'codex', providerId, model,
+      sameAgentSelection: true, configStaged: true, effort: 'high', fastMode: false });
+    const apply = applyPendingAgentSwitchIfIdle(deps, id, { bootstrapAfterSwitch: true });
+    if (scenario === 'unavailable') {
+      await expect(apply).rejects.toThrow('No subscription account is available');
+      expect(f.pendingSwitches.get(id)?.providerId).toBe(providerId);
+      expect(f.row.providerId).toBe('openai');
+      expect(f.closeSession).not.toHaveBeenCalled();
+      expect(bootstrapSwitchedSession).not.toHaveBeenCalled();
+      return;
+    }
+    await apply;
+    expect(f.closeSession).toHaveBeenCalledTimes(scenario === 'live' ? 1 : 0);
+    expect(bootstrapSwitchedSession).toHaveBeenCalledTimes(handoff ? 0 : 1);
+    expect(probe).toHaveBeenCalledWith(id, expect.objectContaining({ providerId, model, sdkSessionId: 'native-history' }));
+    expect(f.requiresCodexThreadHostTransfer).toHaveBeenCalledTimes(handoff ? 0 : 1);
+    expect(f.pendingSwitches.get(id)).toBeUndefined();
+    expect(f.row).toMatchObject({ providerId, sdkSessionId: 'native-history' });
+  });
+});
 
 describe('Pi model changes under the session lock', () => {
   it.each([
