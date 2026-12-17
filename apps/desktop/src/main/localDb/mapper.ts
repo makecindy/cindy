@@ -4,6 +4,7 @@ import { projectHandoffPreview } from '../maker-ipc/agentHandoff.js';
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
+import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { getHostAutoContinuePending, getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
 import { readTaskMoveStateSafely } from '../task-migration/moveFence';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
@@ -294,6 +295,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     createdBySession: parseSessionCreatedBy(row.createdBySession ?? null),
     activeTurnStartedAt: row.activeTurnStartedAt ?? null,
     lastTurnEndedAt: row.lastTurnEndedAt ?? null,
+    lastTurnInboxPolicy: parseTurnInboxPolicy(row.lastTurnInboxPolicy),
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
     _count: { messages: row.messageCount },

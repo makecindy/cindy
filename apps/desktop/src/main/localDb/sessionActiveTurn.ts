@@ -1,5 +1,6 @@
 import type { AgentEvent } from '@cindy/maker-core';
 import { sessionErrorAttentionCutoffMs } from '@cindy/maker-shared/session-activity';
+import { parseTurnInboxPolicy, type TurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 
@@ -44,9 +45,17 @@ export function isEndedWriteSuppressed(): boolean {
 const turnTimingFields = {
   activeTurnStartedAt: sessions.activeTurnStartedAt,
   lastTurnEndedAt: sessions.lastTurnEndedAt,
+  lastTurnInboxPolicy: sessions.lastTurnInboxPolicy,
 };
-type PersistedTurnTiming = { activeTurnStartedAt: number | null; lastTurnEndedAt: number | null };
-type TurnEndedListener = (sessionId: string, patch: PersistedTurnTiming & { lastTurnEndedAt: number }, context: unknown) => void;
+type PersistedTurnTiming = {
+  activeTurnStartedAt: number | null;
+  lastTurnEndedAt: number | null;
+  lastTurnInboxPolicy?: TurnInboxPolicy | null;
+};
+type TurnPersistedPatch =
+  | (PersistedTurnTiming & { lastTurnEndedAt: number })
+  | { lastTurnInboxPolicy: TurnInboxPolicy | null };
+type TurnEndedListener = (sessionId: string, patch: TurnPersistedPatch, context: unknown) => void;
 
 let _onTurnEndedPersisted: TurnEndedListener | null = null;
 let _captureTurnEndedPersistedContext: (() => unknown) | null = null;
@@ -76,6 +85,7 @@ function notifyTurnEndedPersisted(sessionId: string, row: PersistedTurnTiming | 
     _onTurnEndedPersisted(sessionId, {
       activeTurnStartedAt: row.activeTurnStartedAt,
       lastTurnEndedAt: row.lastTurnEndedAt,
+      ...(row.lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy: parseTurnInboxPolicy(row.lastTurnInboxPolicy) } : {}),
     }, context);
   } catch (notifyErr) {
     log.warn('onTurnEndedPersisted notify failed', {
@@ -207,6 +217,32 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
       if (durable) throw err;
     }
   }, durable);
+}
+
+export function recordSessionTurnInboxPolicy(sessionId: string, policy: TurnInboxPolicy | null): Promise<void> {
+  if (_quitFrozen) return Promise.resolve();
+  const db = captureMarkerDb();
+  const notifyContext = captureTurnEndedPersistedContext();
+  return chainWrite(sessionId, () => writeTurnInboxPolicy(sessionId, policy, db, notifyContext));
+}
+
+async function writeTurnInboxPolicy(
+  sessionId: string, policy: TurnInboxPolicy | null, db: ReturnType<typeof captureMarkerDb>, notifyContext: unknown,
+): Promise<void> {
+  if (!db) return;
+  try {
+    const result = await db.update(sessions)
+      .set({ lastTurnInboxPolicy: policy })
+      .where(and(eq(sessions.id, sessionId), sql`${sessions.lastTurnInboxPolicy} IS NOT ${policy}`))
+      .run();
+    if (result.changes === 0 || !_onTurnEndedPersisted) return;
+    _onTurnEndedPersisted(sessionId, { lastTurnInboxPolicy: policy }, notifyContext);
+  } catch (err) {
+    log.warn('record turn inbox policy failed', {
+      sessionId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 export async function markSessionSilentContinuationStarted(
