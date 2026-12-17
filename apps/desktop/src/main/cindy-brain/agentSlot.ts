@@ -52,6 +52,10 @@ export type GhostAgentTurnRunner = (
 
 export interface GhostAgentSlotDeps {
   getGhost(id: string): InstalledGhost | null;
+  isSharedGuestCall?(ghostId: string): boolean;
+  getOwnerScopeKey?(): string;
+  isOwnerBoundaryPending?(): boolean;
+  isDispatchedSessionActive?(sessionId: string): boolean;
   runner?: GhostAgentTurnRunner | null;
   now?: () => number;
   createToken?: () => string;
@@ -73,14 +77,17 @@ function invalid(message: string): GhostPipeAgentResult {
 export class GhostAgentSlot {
   private readonly grants = new Map<string, UserActionGrant>();
   private readonly associatedSessions = new Map<string, Set<string>>();
+  private readonly dispatchedGuestSessions = new Map<string, Set<{ sessionId: string; ownerScopeKey?: string }>>();
   private readonly inFlightGhosts = new Set<string>();
   private readonly lastBackgroundAt = new Map<string, number>();
   private runner: GhostAgentTurnRunner | null;
   private onRevealSession: ((sessionId: string) => void) | null;
+  private isDispatchedSessionActive: ((sessionId: string) => boolean) | null;
 
   constructor(private readonly deps: GhostAgentSlotDeps) {
     this.runner = deps.runner ?? null;
     this.onRevealSession = deps.onRevealSession ?? null;
+    this.isDispatchedSessionActive = deps.isDispatchedSessionActive ?? null;
   }
 
   setRunner(runner: GhostAgentTurnRunner | null): void {
@@ -91,8 +98,34 @@ export class GhostAgentSlot {
     this.onRevealSession = reveal;
   }
 
+  setDispatchedSessionActiveChecker(check: ((sessionId: string) => boolean) | null): void {
+    this.isDispatchedSessionActive = check;
+  }
+
+  hasPendingSharedGuestWorkFor(ghostId: string): boolean {
+    if (this.deps.isOwnerBoundaryPending?.() === true) return false;
+    const ownerScopeKey = this.deps.getOwnerScopeKey?.();
+    const sessions = this.dispatchedGuestSessions.get(ghostId);
+    if (!sessions) return false;
+    for (const entry of [...sessions]) {
+      if (ownerScopeKey !== undefined && entry.ownerScopeKey !== undefined && entry.ownerScopeKey !== ownerScopeKey) {
+        sessions.delete(entry);
+        continue;
+      }
+      if (this.isDispatchedSessionActive) {
+        if (this.isDispatchedSessionActive(entry.sessionId)) return true;
+        sessions.delete(entry);
+        continue;
+      }
+      return true;
+    }
+    if (sessions.size === 0) this.dispatchedGuestSessions.delete(ghostId);
+    return false;
+  }
+
   clearGhost(ghostId: string): void {
     this.associatedSessions.delete(ghostId);
+    this.dispatchedGuestSessions.delete(ghostId);
     this.lastBackgroundAt.delete(ghostId);
     for (const [token, grant] of this.grants) {
       if (grant.ghostId === ghostId) this.grants.delete(token);
@@ -280,6 +313,8 @@ export class GhostAgentSlot {
 
     this.inFlightGhosts.add(ghostId);
     try {
+      const sharedGuest = this.deps.isSharedGuestCall?.(ghostId) === true;
+      const ownerScopeKey = this.deps.getOwnerScopeKey?.();
       const result = await this.runner({
         ghostId,
         ghostVersion: ghost.manifest.version,
@@ -290,6 +325,14 @@ export class GhostAgentSlot {
         ...(typeof payload.title === 'string' ? { title: payload.title.trim() } : {}),
       });
       if (!result.ok) return this.mapRunnerFailure(result);
+      if (sharedGuest && this.deps.isOwnerBoundaryPending?.() !== true) {
+        const active = this.dispatchedGuestSessions.get(ghostId) ?? new Set<{ sessionId: string; ownerScopeKey?: string }>();
+        active.add({
+          sessionId: result.sessionId,
+          ...(ownerScopeKey !== undefined ? { ownerScopeKey } : {}),
+        });
+        this.dispatchedGuestSessions.set(ghostId, active);
+      }
       this.deps.log?.info('ghost agent turn accepted', {
         ghostId,
         sourceSessionId,

@@ -2142,6 +2142,7 @@ import {
   setGhostAgentTurnRunner,
   setGhostSessionRevealer,
   setGhostErrandRunner,
+  setGhostDispatchedSessionActiveChecker,
   setGhostWorkspaceSessionService,
   setGhostLibraryExtraDirSync,
   setGhostAgentModelLocationSources,
@@ -19942,6 +19943,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         warn: (message, meta) => log.warn(message, meta),
       },
     }),
+  );
+  setGhostDispatchedSessionActiveChecker((sessionId) =>
+    isSessionTurnDispatchBoundaryBusy(sessionTurnActivityTracker, sessionId, maker.getSession(sessionId))
+    || agentInputCoordinatorHolder?.shouldQueueNewTurn(sessionId) === true
+    || agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId) === true
+    || agentInputCoordinatorHolder?.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true }) === true,
   );
 
   setGhostLibraryExtraDirSync(syncLibraryReadonlyExtraDir);

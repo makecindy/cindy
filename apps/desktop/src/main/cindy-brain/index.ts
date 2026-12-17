@@ -3207,6 +3207,7 @@ export function getPendingGhostCallLookup(): PendingGhostCallLookup | null {
       fsSlotSingleton,
       pluginDownloads,
       errandSlotSingleton,
+      agentSlotSingleton,
       cindySlotSingleton,
       getDesktopHostTerminalService(false),
       sharedGuestPipeInflight,
@@ -3310,6 +3311,10 @@ export function getGhostAgentSlot(): GhostAgentSlot {
   if (!agentSlotSingleton) {
     agentSlotSingleton = new GhostAgentSlot({
       getGhost: findGhostForInstanceId,
+      isSharedGuestCall: (ghostId) =>
+        isPluginHostToolSharedGuestCaller(ghostId, undefined, getPendingGhostCallLookup(), isSharedGuestTurnActive),
+      getOwnerScopeKey: activeOwnerScopeKey,
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
       log,
     });
   }
@@ -3447,6 +3452,8 @@ export function getGhostErrandSlot(): GhostErrandSlot {
       resolveSourceSessionId: getPluginTaskSourceSessionId,
       isSharedGuestCall: (ghostId, callId) =>
         isPluginHostToolSharedGuestCaller(ghostId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
+      getOwnerScopeKey: activeOwnerScopeKey,
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
       getGhost: findGhostForInstanceId,
       holdPipeCall: (ghostId, callId, budgetMs) =>
         getGhostPipeDispatcher().holdCall(ghostId, callId, budgetMs),
@@ -3469,6 +3476,13 @@ export function hasRunningGhostCindyWork(ghostId: string): boolean {
 
 export function setGhostErrandRunner(runner: GhostErrandRunner | null): void {
   getGhostErrandSlot().setRunner(runner);
+}
+
+export function setGhostDispatchedSessionActiveChecker(
+  check: ((sessionId: string) => boolean) | null,
+): void {
+  getGhostErrandSlot().setDispatchedSessionActiveChecker(check);
+  getGhostAgentSlot().setDispatchedSessionActiveChecker(check);
 }
 
 export function noteGhostUserGesture(ghostId: string): void {

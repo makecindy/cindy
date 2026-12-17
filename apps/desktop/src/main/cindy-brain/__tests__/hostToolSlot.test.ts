@@ -49,6 +49,8 @@ import { createRuntimePluginInputHooks } from '../../maker-ipc/runtimePluginTask
 import { isSharedGuestTurnActive, markSharedGuestSteer, wasSharedGuestTurn, withSharedGuestInput, withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { GhostSessionActivityTracker } from '../ghostSessionActivity.js';
 import { GhostErrandSlot } from '../errandSlot.js';
+import { GhostAgentSlot } from '../agentSlot.js';
+import { createGhostErrandRunner } from '../../maker-ipc/ghostErrandRunner.js';
 import { GhostCindySlot } from '../cindySlot.js';
 import { GhostFsSlot } from '../fsSlot.js';
 import { GhostNetworkSlot } from '../networkSlot.js';
@@ -2995,6 +2997,296 @@ it('retains shared-guest isolation while a direct host-tool call or companion wa
   } finally {
     companionHub.dispose();
   }
+});
+
+it('retains shared-guest isolation after non-terminal errand timeout/queued failures and background agent turns until the dispatched session settles', async () => {
+  const ROOM_ID = '20000000-0000-4000-8000-000000000101';
+  const SELF_ID = '10000000-0000-4000-8000-000000000101';
+  const f = fixture();
+  f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.agent!.errand = true;
+  f.ghost.manifest.agent!.background = true;
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+
+  const posted: string[] = [];
+  const sentToolCallIds: string[] = [];
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
+    sendToGhost: (_id, p) => {
+      sentToolCallIds.push((p as { callId: string }).callId);
+      return true;
+    },
+  });
+
+  const activeSessions = new Set<string>();
+  let runnerWakeKind: 'woken' | 'queued' = 'woken';
+  let runnerPreBusy = false;
+  let storedSessionId: string | null = 'errand-session-1';
+  const activeRow = {
+    status: 'active',
+    agentKind: 'cc',
+    model: 'claude-x',
+    providerId: null,
+    effort: null,
+    fastMode: false,
+    agentDeviceId: null,
+    permissionMode: 'plan' as const,
+    workingDir: '/dialogues/x',
+    workspaceKind: 'dialogue',
+  };
+  const runner = createGhostErrandRunner({
+    readConfig: () => ({}),
+    readSessionId: () => storedSessionId,
+    writeSessionId: (_ghostId, sessionId) => { storedSessionId = sessionId; },
+    getSessionRow: async () => activeRow,
+    createSession: async () => 'errand-session-1',
+    getGhostName: () => 'Dashboard',
+    resolveExecution: async () => ({ agentKind: 'claude-code', model: 'claude-x', fastMode: false }),
+    captureOwner: () => () => {},
+    normalizeWorkingDir: (dir) => dir.replace(/\/+$/, ''),
+    isUserPickedDir: () => false,
+    isSessionBusy: () => runnerPreBusy,
+    dispatch: async ({ targetSessionId }) => {
+      activeSessions.add(targetSessionId);
+      return { ok: true, wakeKind: runnerWakeKind };
+    },
+    getObservableSession: (id) => ({ id, onEvent: () => () => {}, onStatusChange: () => () => {} }) as never,
+    onSilentStopSettled: () => () => undefined,
+    readLatestAssistantText: async () => null,
+    turnTimeoutMs: 15,
+    log: { info: () => {}, warn: () => {} },
+  });
+
+  let nowMs = 1_000_000;
+  let errandSlot!: GhostErrandSlot;
+  let agentSlot!: GhostAgentSlot;
+  const lookup = composePendingGhostCallLookup(
+    dispatcher,
+    null,
+    null,
+    [
+      { hasPendingSharedGuestWorkFor: id => errandSlot.hasPendingSharedGuestWorkFor(id) },
+      { hasPendingSharedGuestWorkFor: id => agentSlot.hasPendingSharedGuestWorkFor(id) },
+    ],
+  )!;
+  errandSlot = new GhostErrandSlot({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    getOwnerScopeKey: () => 'owner-scope-1',
+    isOwnerBoundaryPending: () => false,
+    isDispatchedSessionActive: sid => activeSessions.has(sid),
+    runner,
+    now: () => nowMs,
+  });
+  agentSlot = new GhostAgentSlot({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    isSharedGuestCall: id => isPluginHostToolSharedGuestCaller(id, undefined, lookup, isSharedGuestTurnActive),
+    getOwnerScopeKey: () => 'owner-scope-1',
+    isOwnerBoundaryPending: () => false,
+    isDispatchedSessionActive: sid => activeSessions.has(sid),
+    runner: async () => {
+      activeSessions.add('agent-bg-session-1');
+      return { ok: true, sessionId: 'agent-bg-session-1', disposition: 'created' };
+    },
+    now: () => nowMs,
+  });
+
+  const room = {
+    id: ROOM_ID,
+    name: 'Ops',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group',
+    state: 'joined',
+    archived: false,
+    response_mode: 'mentioned',
+    speaking_mode: 'auto',
+    updated_at: '2026-12-17T16:00:00Z',
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const groupTools = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({ independentReplies: true, supportsMemberMentionAll: true, supportsMentionAudiences: true, supportsPersonalMentionHistory: true }),
+    api: async (route) => (route.startsWith('/conversations?') ? [room] : []) as never,
+    postMessage: async (_roomId, body, _actorId, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push(body.content);
+      return { id: `30000000-0000-4000-8000-0000000008${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
+    },
+    postReaction: async () => ({ ok: true } as never),
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [] } as never),
+    quoteSnapshot: async () => ({} as never),
+    projection: { memberName: m => m.displayName || m.name, shownMessages: msgs => msgs, isAssistant: m => m.kind === 'assistant' },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => groupTools,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      if (plugin.sharedGuest) return true;
+      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, lookup, isSharedGuestTurnActive);
+    },
+  });
+  const ports: PluginHostToolPorts = {
+    ...f.ports,
+    isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    createRuntime: (_server, caller) => {
+      const helper = createXdtHelperMcpServer({
+        groupChat,
+        authorizeCall: authorizePluginHostToolCall,
+      }, { agentKind: 'codex', workingDir: '', hostCaller: caller });
+      return { ...helper.hostTools, close: () => helper.close() };
+    },
+  };
+  const sendGroup = (text: string) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request',
+    server: 'cindy_helper',
+    tool: 'send_group_message',
+    args: { group_id: ROOM_ID, text },
+  }, () => true, ports);
+
+  const timeoutGuestCall = dispatcher.callGhostTool({
+    ghostId: 'dashboard',
+    tool: 'run_page_action',
+    args: {},
+    sessionId: 'shared-page-errand-timeout',
+    sharedGuest: true,
+  });
+  await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(1));
+  const submittedTimeout = await errandSlot.handleRequest('dashboard', {
+    type: 'agent-errand-request',
+    kind: 'run',
+    task: 'run long errand',
+  }) as { ok: boolean; jobId?: string };
+  expect(submittedTimeout.ok).toBe(true);
+  dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { jobId: submittedTimeout.jobId } });
+  await expect(timeoutGuestCall).resolves.toMatchObject({ ok: true });
+
+  await vi.waitFor(async () => {
+    const polled = await errandSlot.handleRequest('dashboard', {
+      type: 'agent-errand-request',
+      kind: 'query',
+      jobId: submittedTimeout.jobId,
+    }) as { ok: boolean; errorCode?: string };
+    expect(polled.ok).toBe(false);
+    expect(polled.errorCode).toBe('TIMEOUT');
+  });
+  expect(errandSlot.hasActiveErrandFor('dashboard')).toBe(false);
+  expect(errandSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+  expect(code(await sendGroup('after errand timeout while session active'))).toBe('PERMISSION_DENIED');
+  expect(posted).toHaveLength(0);
+
+  activeSessions.delete('errand-session-1');
+  expect(errandSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+  expect(payload(await sendGroup('owner after timed out errand settled'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(posted).toHaveLength(1);
+
+  nowMs += 60_000;
+  runnerWakeKind = 'queued';
+  const queuedGuestCall = dispatcher.callGhostTool({
+    ghostId: 'dashboard',
+    tool: 'run_page_action',
+    args: {},
+    sessionId: 'shared-page-errand-queued',
+    sharedGuest: true,
+  });
+  await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(2));
+  const submittedQueued = await errandSlot.handleRequest('dashboard', {
+    type: 'agent-errand-request',
+    kind: 'run',
+    task: 'queued errand',
+  }) as { ok: boolean; jobId?: string };
+  expect(submittedQueued.ok).toBe(true);
+  dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { jobId: submittedQueued.jobId } });
+  await expect(queuedGuestCall).resolves.toMatchObject({ ok: true });
+
+  await vi.waitFor(async () => {
+    const polled = await errandSlot.handleRequest('dashboard', {
+      type: 'agent-errand-request',
+      kind: 'query',
+      jobId: submittedQueued.jobId,
+    }) as { ok: boolean; errorCode?: string };
+    expect(polled.ok).toBe(false);
+    expect(polled.errorCode).toBe('BUSY');
+  });
+  expect(errandSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+  expect(code(await sendGroup('after queued BUSY while session active'))).toBe('PERMISSION_DENIED');
+  expect(posted).toHaveLength(1);
+
+  activeSessions.delete('errand-session-1');
+  expect(errandSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+  expect(payload(await sendGroup('owner after queued errand settled'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(posted).toHaveLength(2);
+
+  nowMs += 60_000;
+  runnerPreBusy = true;
+  const preBusyGuestCall = dispatcher.callGhostTool({
+    ghostId: 'dashboard',
+    tool: 'run_page_action',
+    args: {},
+    sessionId: 'shared-page-errand-pre-busy',
+    sharedGuest: true,
+  });
+  await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(3));
+  const preBusyRes = await errandSlot.handleRequest('dashboard', {
+    type: 'agent-errand-request',
+    kind: 'run',
+    task: 'pre-dispatch busy',
+    mode: 'wait',
+  }) as { ok: boolean; errorCode?: string };
+  expect(preBusyRes.ok).toBe(false);
+  expect(preBusyRes.errorCode).toBe('BUSY');
+  dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[2]!, ok: true, result: { busy: true } });
+  await expect(preBusyGuestCall).resolves.toMatchObject({ ok: true });
+  expect(errandSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+  expect(payload(await sendGroup('owner after pre-dispatch busy refusal'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(posted).toHaveLength(3);
+
+  nowMs += 60_000;
+  agentSlot.issueUserActionToken('dashboard', 'src-session-1');
+  const bgAgentGuestCall = dispatcher.callGhostTool({
+    ghostId: 'dashboard',
+    tool: 'run_page_action',
+    args: {},
+    sessionId: 'shared-page-agent-bg',
+    sharedGuest: true,
+  });
+  await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(4));
+  const agentRes = await agentSlot.handleRequest('dashboard', {
+    type: 'agent-request',
+    trigger: 'background',
+    mode: 'new',
+    sessionId: 'src-session-1',
+    promptTemplate: 'Task: {{user_message}}',
+    userMessage: 'guest background prompt',
+  }) as { ok: boolean };
+  expect(agentRes.ok).toBe(true);
+  dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[3]!, ok: true, result: { started: true } });
+  await expect(bgAgentGuestCall).resolves.toMatchObject({ ok: true });
+  expect(agentSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+  expect(code(await sendGroup('while guest agent background session active'))).toBe('PERMISSION_DENIED');
+  expect(posted).toHaveLength(3);
+
+  activeSessions.delete('agent-bg-session-1');
+  expect(agentSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+  expect(payload(await sendGroup('owner after guest agent background session settled'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(posted).toHaveLength(4);
 });
 
 it('requires usage permission and suppresses a quota result after plugin revocation', async () => {

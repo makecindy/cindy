@@ -210,14 +210,22 @@ export function createGhostErrandRunner(deps: GhostErrandRunnerDeps): GhostErran
         ghostId: request.ghostId,
         sessionId,
       });
-      return failure(
-        'BUSY',
-        '目标任务恰好正忙，本次输入已排队但结果无法自动取回；请稍后打开任务查看结果',
-      );
+      return {
+        ...failure(
+          'BUSY',
+          '目标任务恰好正忙，本次输入已排队但结果无法自动取回；请稍后打开任务查看结果',
+        ),
+        sessionId,
+        stillActive: true,
+      };
     }
     const session = deps.getObservableSession(sessionId);
     if (!session) {
-      return failure('SESSION_UNAVAILABLE', '任务进程不可用，请稍后再试');
+      return {
+        ...failure('SESSION_UNAVAILABLE', '任务进程不可用，请稍后再试'),
+        sessionId,
+        stillActive: true,
+      };
     }
     hooks?.onDispatched?.(sessionId);
     const observer = observeHookTurn(session, {
@@ -241,10 +249,18 @@ export function createGhostErrandRunner(deps: GhostErrandRunnerDeps): GhostErran
     } catch (err) {
       observer.stop();
       if (timedOut) {
-        return failure('TIMEOUT', '任务超时（可能仍在继续运行，可打开任务查看）');
+        return {
+          ...failure('TIMEOUT', '任务超时（可能仍在继续运行，可打开任务查看）'),
+          sessionId,
+          stillActive: true,
+        };
       }
       const message = err instanceof Error ? err.message : String(err);
-      return failure('TURN_FAILED', `任务执行失败：${message}。请在任务中检查模型和供应商连接，修复后重试；不会自动更换模型。`);
+      return {
+        ...failure('TURN_FAILED', `任务执行失败：${message}。请在任务中检查模型和供应商连接，修复后重试；不会自动更换模型。`),
+        sessionId,
+        ...(deps.isSessionBusy(sessionId) ? { stillActive: true } : {}),
+      };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
