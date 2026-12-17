@@ -2,8 +2,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createWindowsDiagnosticLog } from '../platform/windowsDiagnostics.js';
 import { superviseDaemon } from '../service/supervisor.js';
 import {
+  classifyWindowsSupervisorSyncError,
   prepareWindowsNodeRuntime,
   syncWindowsDaemonSupervisor,
   WINDOWS_DAEMON_NODE,
@@ -202,6 +204,54 @@ describe('Windows managed supervisor sync', () => {
     await fs.symlink(other, store.paths.stateDir, process.platform === 'win32' ? 'junction' : 'dir');
     await expect(second.syncSupervisor()).rejects.toThrow('REMOTE_DAEMON_SUPERVISOR_PATH_INVALID');
     expect(await fs.readFile(target, 'utf8')).toBe('keep');
+  });
+
+  it('persists bounded allowlisted diagnostics on supervisor sync failure without leaking raw errors', async () => {
+    const release = await activate('0.1.191', null, 'export const v = "0.1.191";\n');
+    const logFile = path.join(store.paths.logsDir, 'supervisor-sync.log');
+    const report = createWindowsDiagnosticLog(store.paths.logsDir, 'supervisorSync');
+
+    expect(await syncWindowsDaemonSupervisor(store, '0.1.191', release.entry, { onFailure: report }))
+      .toBe(store.paths.supervisorFile);
+    await expect(fs.stat(logFile)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await expect(syncWindowsDaemonSupervisor(store, '0.1.191', path.join(root, 'secret-entry.mjs'), {
+      onFailure: report,
+    })).rejects.toThrow('REMOTE_DAEMON_SUPERVISOR_PATH_INVALID');
+
+    await fs.writeFile(store.paths.supervisorFile, 'old');
+    vi.spyOn(fs, 'copyFile').mockImplementationOnce(async (_, file) => {
+      await fs.writeFile(file, 'corrupted');
+    });
+    await expect(syncWindowsDaemonSupervisor(store, '0.1.191', release.entry, { onFailure: report }))
+      .rejects.toThrow('REMOTE_DAEMON_SUPERVISOR_DIGEST_MISMATCH');
+
+    vi.spyOn(fs, 'rename').mockRejectedValue(
+      Object.assign(new Error('EPERM: operation not permitted C:\\Users\\secret\\supervisor.mjs'), { code: 'EPERM' }),
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const failure = syncWindowsDaemonSupervisor(store, '0.1.191', release.entry, { onFailure: report })
+        .catch((error) => error);
+      await vi.runAllTimersAsync();
+      expect(await failure).toMatchObject({ code: 'EPERM' });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await vi.waitFor(async () => {
+      const content = await fs.readFile(logFile, 'utf8');
+      expect(content).not.toContain('secret');
+      expect(content.trim().split('\n')).toEqual([
+        '{"level":"warn","operation":"supervisorSync","stage":"validate","code":"PATH_INVALID"}',
+        '{"level":"warn","operation":"supervisorSync","stage":"copy","code":"DIGEST_MISMATCH"}',
+        '{"level":"warn","operation":"supervisorSync","stage":"replace","code":"PERMISSION_DENIED"}',
+      ]);
+    });
+
+    expect(classifyWindowsSupervisorSyncError(Object.assign(new Error('busy'), { code: 'EBUSY' }))).toBe('BUSY');
+    expect(classifyWindowsSupervisorSyncError(Object.assign(new Error('missing'), { code: 'ENOENT' }))).toBe('NOT_FOUND');
+    expect(classifyWindowsSupervisorSyncError(new Error('unexpected'))).toBe('IO_ERROR');
   });
 
   it.runIf(process.platform === 'win32')('rolls back when a newly activated Windows release has an invalid node binary', async () => {

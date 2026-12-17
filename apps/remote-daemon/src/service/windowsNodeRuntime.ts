@@ -9,6 +9,35 @@ import type { VersionedDaemonStore } from '../upgrade/versionedStore.js';
 const SOURCE_NODE = 'node.exe';
 export const WINDOWS_DAEMON_NODE = 'daemon-node.exe';
 
+export type WindowsSupervisorSyncStage = 'validate' | 'copy' | 'replace';
+export type WindowsSupervisorSyncCode =
+  | 'PATH_INVALID'
+  | 'STALE_VERSION'
+  | 'FILE_INVALID'
+  | 'DIGEST_MISMATCH'
+  | 'BUSY'
+  | 'PERMISSION_DENIED'
+  | 'NOT_FOUND'
+  | 'IO_ERROR';
+export type WindowsSupervisorSyncFailure = (
+  stage: WindowsSupervisorSyncStage,
+  code: WindowsSupervisorSyncCode,
+) => void;
+
+export function classifyWindowsSupervisorSyncError(error: unknown): WindowsSupervisorSyncCode {
+  if (error instanceof Error) {
+    if (error.message === 'REMOTE_DAEMON_SUPERVISOR_PATH_INVALID') return 'PATH_INVALID';
+    if (error.message === 'REMOTE_DAEMON_SUPERVISOR_STALE_VERSION') return 'STALE_VERSION';
+    if (error.message === 'REMOTE_DAEMON_SUPERVISOR_FILE_INVALID') return 'FILE_INVALID';
+    if (error.message === 'REMOTE_DAEMON_SUPERVISOR_DIGEST_MISMATCH') return 'DIGEST_MISMATCH';
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EBUSY' || code === 'EEXIST') return 'BUSY';
+    if (code === 'EPERM' || code === 'EACCES') return 'PERMISSION_DENIED';
+    if (code === 'ENOENT') return 'NOT_FOUND';
+  }
+  return 'IO_ERROR';
+}
+
 async function digest(file: string): Promise<string> {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -34,8 +63,10 @@ async function syncManagedFile(options: {
   invalidError: string;
   digestError: string;
   checkActive: () => Promise<void>;
+  onStage?: (stage: WindowsSupervisorSyncStage) => void;
 }): Promise<string> {
-  const { source, target, stateDir, tempPrefix, invalidError, digestError, checkActive } = options;
+  const { source, target, stateDir, tempPrefix, invalidError, digestError, checkActive, onStage } = options;
+  onStage?.('validate');
   const input = await inspect(source, invalidError);
   if (!input || !input.size) throw new Error(invalidError);
   const installed = await inspect(target, invalidError);
@@ -45,6 +76,7 @@ async function syncManagedFile(options: {
     return target;
   }
 
+  onStage?.('copy');
   const temporary = path.join(stateDir, tempPrefix + '.' + randomUUID() + '.tmp');
   await fs.copyFile(source, temporary, constants.COPYFILE_EXCL);
   try {
@@ -52,6 +84,7 @@ async function syncManagedFile(options: {
     if (!copy || copy.size !== input.size || await digest(temporary) !== expected) {
       throw new Error(digestError);
     }
+    onStage?.('replace');
     for (let attempt = 0; ; attempt++) {
       await checkActive();
       try {
@@ -109,37 +142,47 @@ export async function syncWindowsDaemonSupervisor(
   store: VersionedDaemonStore,
   version: string,
   entry: string,
+  options: { onFailure?: WindowsSupervisorSyncFailure } = {},
 ): Promise<string> {
-  const { paths } = store;
-  const release = versionDirectoryFor(paths, version);
-  const source = path.join(release, 'daemon.mjs');
-  const target = paths.supervisorFile;
-  const root = await fs.realpath(paths.root);
-  const expectedRelease = path.join(root, 'versions', version);
-  const actualEntry = await fs.realpath(entry).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
+  let stage: WindowsSupervisorSyncStage = 'validate';
+  try {
+    const { paths } = store;
+    const release = versionDirectoryFor(paths, version);
+    const source = path.join(release, 'daemon.mjs');
+    const target = paths.supervisorFile;
+    const root = await fs.realpath(paths.root);
+    const expectedRelease = path.join(root, 'versions', version);
+    const actualEntry = await fs.realpath(entry).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    const checkActive = async () => {
+      if (await store.readActiveVersion() !== version) throw new Error('REMOTE_DAEMON_SUPERVISOR_STALE_VERSION');
+    };
+    if (
+      !actualEntry || path.relative(path.join(expectedRelease, 'daemon.mjs'), actualEntry) ||
+      path.relative(path.join(root, 'state'), await fs.realpath(paths.stateDir))
+    ) {
+      throw new Error('REMOTE_DAEMON_SUPERVISOR_PATH_INVALID');
+    }
+    await checkActive();
+    if (path.relative(expectedRelease, await fs.realpath(path.dirname(source)))) {
+      throw new Error('REMOTE_DAEMON_SUPERVISOR_PATH_INVALID');
+    }
+    return await syncManagedFile({
+      source,
+      target,
+      stateDir: paths.stateDir,
+      tempPrefix: path.basename(target),
+      invalidError: 'REMOTE_DAEMON_SUPERVISOR_FILE_INVALID',
+      digestError: 'REMOTE_DAEMON_SUPERVISOR_DIGEST_MISMATCH',
+      checkActive,
+      onStage: (next) => {
+        stage = next;
+      },
+    });
+  } catch (error) {
+    options.onFailure?.(stage, classifyWindowsSupervisorSyncError(error));
     throw error;
-  });
-  const checkActive = async () => {
-    if (await store.readActiveVersion() !== version) throw new Error('REMOTE_DAEMON_SUPERVISOR_STALE_VERSION');
-  };
-  if (
-    !actualEntry || path.relative(path.join(expectedRelease, 'daemon.mjs'), actualEntry) ||
-    path.relative(path.join(root, 'state'), await fs.realpath(paths.stateDir))
-  ) {
-    throw new Error('REMOTE_DAEMON_SUPERVISOR_PATH_INVALID');
   }
-  await checkActive();
-  if (path.relative(expectedRelease, await fs.realpath(path.dirname(source)))) {
-    throw new Error('REMOTE_DAEMON_SUPERVISOR_PATH_INVALID');
-  }
-  return syncManagedFile({
-    source,
-    target,
-    stateDir: paths.stateDir,
-    tempPrefix: path.basename(target),
-    invalidError: 'REMOTE_DAEMON_SUPERVISOR_FILE_INVALID',
-    digestError: 'REMOTE_DAEMON_SUPERVISOR_DIGEST_MISMATCH',
-    checkActive,
-  });
 }

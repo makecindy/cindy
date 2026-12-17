@@ -10,6 +10,7 @@ import { createRecoveryStore, forgetGrant, markDeviceRemoved, readGrantedSetting
 import { createDesktopMenu } from './platform/desktopMenu.js';
 import { RemoteDaemonEdgeManager } from './edge/edgeManager.js';
 import { createDefaultPlatformAdapter } from './platform/defaultAdapter.js';
+import { createWindowsDiagnosticLog } from './platform/windowsDiagnostics.js';
 import { buildPlatformServiceSpec } from './service/platformService.js';
 import {
   installPlatformService,
@@ -120,11 +121,10 @@ export async function runCli(argv: string[]): Promise<number> {
       throw error;
     });
     if (managed && process.platform === 'win32') {
-      await syncWindowsDaemonSupervisor(store, version, entry).catch((error) => {
-        process.stderr.write(
-          `[cindy-remote-daemon] supervisor sync skipped: ${error instanceof Error ? error.message : String(error)}\n`,
-        );
-      });
+      const reportSupervisorSync = createWindowsDiagnosticLog(store.paths.logsDir, 'supervisorSync');
+      await syncWindowsDaemonSupervisor(store, version, entry, {
+        onFailure: reportSupervisorSync,
+      }).catch(() => undefined);
     }
     if (grant) {
       let last = JSON.stringify(initialSettings);
