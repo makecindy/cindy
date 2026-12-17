@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import JSZip from 'jszip';
-import type { IpcMainInvokeEvent } from 'electron';
 import { captureProjectRoot } from '@cindy/maker-core/project-root-identity';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
@@ -190,7 +189,7 @@ async function fixture(context: TestContext) {
     const frame = { detached: false, parent: null, isDestroyed: () => false };
     const contents = { id: ++senders, mainFrame: frame, isDestroyed: () => false };
     const win = { isDestroyed: () => false, webContents: contents };
-    const event = { sender: contents, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+    const event = { sender: contents, senderFrame: frame } as unknown as Parameters<typeof invokeSessionShareImport>[0];
     const signal = new AbortController();
     const calls: string[] = [];
     windows.set(contents, win);
