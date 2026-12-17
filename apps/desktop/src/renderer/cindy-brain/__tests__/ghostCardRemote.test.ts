@@ -7,8 +7,8 @@ import {
 } from '@cindy/device-link';
 
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
-const sidebar = vi.hoisted(() => ({ open: vi.fn(async () => undefined) }));
-vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({ openUrlInSidebarBrowser: sidebar.open }));
+const sidebar = vi.hoisted(() => ({ open: vi.fn(async (): Promise<'opened' | 'failed' | 'routed'> => 'opened') }));
+vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({ openPluginPreviewInSidebar: sidebar.open }));
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getToastSnapshot, toast } from '@/lib/toast';
@@ -226,7 +226,7 @@ describe('remote plugin cards', () => {
       return { effects: [] };
     });
 
-    retainRemoteCardSession('host', 'session');
+    const release = retainRemoteCardSession('host', 'session');
     ensureRemoteCard('host', 'session', 'preview-card');
     await vi.advanceTimersByTimeAsync(0);
     expect(await dispatchGhostCardAction('preview-card', 'open_wall')).toEqual({ ok: true });
@@ -236,15 +236,24 @@ describe('remote plugin cards', () => {
     expect(openRemotePreview).toHaveBeenCalledWith({ deviceId: 'host', pluginId: 'cindy-github', pageId: 'page-1', intentId: 'intent-1', url: intent.url });
     expect(sidebar.open).toHaveBeenCalledTimes(1);
     expect(sidebar.open).toHaveBeenCalledWith('session', 'http://127.0.0.1:5555/token/', {
-      userInitiated: false,
-      pluginPreview: { instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 } },
+      instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 },
     });
     expect(getToastSnapshot()).toEqual([expect.objectContaining({ variant: 'info', source: { name: 'TapTap Play' } })]);
 
     const polls = poll.mock.calls.length;
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(poll.mock.calls.length).toBeGreaterThan(polls + 30);
+    release();
+    await vi.advanceTimersByTimeAsync(6_000);
+    const pausedPolls = poll.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(poll).toHaveBeenCalledTimes(pausedPolls);
+    retainRemoteCardSession('host', 'session');
+    expect(await dispatchGhostCardAction('preview-card', 'refresh_status')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(poll.mock.calls.length).toBeGreaterThan(pausedPolls);
     expect(openRemotePreview).toHaveBeenCalledTimes(1);
+    expect(sidebar.open).toHaveBeenCalledTimes(1);
   });
 
   it('acknowledges a public HTTPS preview and surfaces a failed HTTPS loopback relay without opening it locally', async () => {
@@ -280,12 +289,37 @@ describe('remote plugin cards', () => {
     await vi.advanceTimersByTimeAsync(4_000);
 
     expect(sidebar.open).toHaveBeenCalledWith('session', 'https://demo.example.dev/build', {
-      userInitiated: false,
-      pluginPreview: { instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 } },
+      instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 },
     });
     expect(sidebar.open).toHaveBeenCalledTimes(1);
     expect(acks).toEqual(['web', 'local']);
     expect(getToastSnapshot()).toEqual(expect.arrayContaining([expect.objectContaining({ variant: 'error' })]));
+  });
+
+  it.each(['failed', 'routed'] as const)('does not announce success for a %s sidebar open', async (outcome) => {
+    vi.useFakeTimers();
+    sidebar.open.mockClear();
+    sidebar.open.mockResolvedValueOnce(outcome);
+    const { api } = stubApi();
+    const intent = { id: 'loopback-1', kind: 'preview', pluginId: 'cindy-github', ghostName: 'Preview', url: 'http://localhost:3000/' };
+    Object.assign(api.ghosts, { openRemotePreview: vi.fn(async () => ({ url: 'http://127.0.0.1:5555/token/' })) });
+    const invoke = api.deviceLink.invoke.getMockImplementation()!;
+    const acks: string[] = [];
+    api.deviceLink.invoke.mockImplementation(async (device, channel, args) => {
+      const request = args[0] as { actionId: string; input: { intentId?: string } };
+      if (request.actionId === 'poll') return { result: { intents: [intent] } };
+      if (request.actionId === 'intent:ack') acks.push(String(request.input.intentId));
+      return invoke(device, channel, args);
+    });
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'preview-card');
+    await vi.advanceTimersByTimeAsync(0);
+    await dispatchGhostCardAction('preview-card', 'open');
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(sidebar.open).toHaveBeenCalledTimes(1);
+    expect(getToastSnapshot()).toEqual([]);
+    expect(acks).toEqual(outcome === 'failed' ? ['loopback-1'] : []);
   });
 
   it('displays plugin notifications from remote card polls with resolved identity and deduplication', async () => {

@@ -2,6 +2,19 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const messages = vi.hoisted(() => ({ warn: vi.fn(), error: vi.fn() }));
+vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
+vi.mock('@/lib/toast', () => ({ toast: { error: messages.error } }));
+vi.mock('@/lib/logger', async (importOriginal) => {
+  const logger = await importOriginal<typeof import('@/lib/logger')>();
+  return {
+    ...logger,
+    createLogger: (scope: string) => scope === 'rightSidebar.pluginPreview'
+      ? { ...logger.createLogger(scope), warn: messages.warn }
+      : logger.createLogger(scope),
+  };
+});
+
 vi.mock('../../store', async (importOriginal) => {
   const store = await importOriginal<typeof import('../../store')>();
   return { ...store, addTab: vi.fn(store.addTab), ensureHydrated: vi.fn(store.ensureHydrated) };
@@ -18,6 +31,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { requestRightSidebarVisibility } from '../sidebarCommands';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
 import {
+  openPluginPreviewInSidebar,
   openUrlInSidebarBrowser,
   pathToFileUrl,
   fileUrlToAbsPath,
@@ -167,6 +181,27 @@ describe('openUrlInSidebarBrowser', () => {
     vi.mocked(addTab).mockRejectedValueOnce(new Error('boom'));
     await expect(openUrlInSidebarBrowser('s1', 'https://example.com/')).rejects.toThrow('boom');
     expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('reports a full sidebar as a failed plugin preview and limits duplicate diagnostics', async () => {
+    await ensureHydrated('s1');
+    for (let index = 0; index < 20; index++) {
+      await addTab('s1', 'web-browser', { url: `https://example.com/${index}` });
+    }
+    const pluginPreview = previewOptions().pluginPreview;
+    const url = 'http://127.0.0.1:5555/preview/';
+    await expect(openPluginPreviewInSidebar('s1', url, pluginPreview)).resolves.toBe('failed');
+    await expect(openPluginPreviewInSidebar('s1', url, pluginPreview)).resolves.toBe('failed');
+
+    expect(getBucket('s1').tabs).toHaveLength(20);
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+    expect(messages.error.mock.calls).toEqual([
+      ['ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS'],
+      ['ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS'],
+    ]);
+    expect(messages.warn.mock.calls).toEqual([
+      ['preview open failed', { stage: 'sidebar', code: 'RIGHT_SIDEBAR_TOO_MANY_TABS' }],
+    ]);
   });
 
   it('routes detached open to the sidebar window without touching the main renderer store', async () => {

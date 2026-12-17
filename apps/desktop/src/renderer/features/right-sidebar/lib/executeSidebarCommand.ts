@@ -16,7 +16,7 @@ import {
 import { openBackgroundTasksTab } from './openBackgroundTasksTab';
 import { openSubagentsTab } from './openSubagentsTab';
 import { openTurnReview } from './openTurnReview';
-import { openUrlInSidebarBrowser } from './openInSidebarBrowser';
+import { openPluginPreviewInSidebar, openUrlInSidebarBrowser } from './openInSidebarBrowser';
 
 export async function executeSidebarCommand(
   command: RsbWindowCommand,
@@ -48,10 +48,7 @@ export async function executeSidebarCommand(
   }
   if (command.type === 'open-web-browser') {
     if (command.pluginPreview) {
-      await openUrlInSidebarBrowser(command.sessionId, command.url, {
-        pluginPreview: command.pluginPreview,
-        userInitiated: false,
-      });
+      await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview);
     } else {
       await openUrlInSidebarBrowser(command.sessionId, command.url);
     }
