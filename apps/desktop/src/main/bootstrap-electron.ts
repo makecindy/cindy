@@ -781,8 +781,11 @@ import {
   type ReadSpreadsheetPreviewParams,
   type SpreadsheetPreviewData,
 } from '../shared/spreadsheetPreview.js';
-import { copyPngToClipboard } from './pngClipboard.js';
-import { COPY_PNG_TO_CLIPBOARD_CHANNEL } from '../shared/pngClipboard.js';
+import { copyPngToClipboard, readImageFromClipboard } from './pngClipboard.js';
+import {
+  COPY_PNG_TO_CLIPBOARD_CHANNEL,
+  READ_IMAGE_FROM_CLIPBOARD_CHANNEL,
+} from '../shared/pngClipboard.js';
 import { copyTextToClipboard } from './textClipboard.js';
 import {
   copyFileToClipboardLinux,
@@ -9582,6 +9585,16 @@ const registerIpcHandlers = () => {
       write: (data) => clipboard.write(data),
     }),
   );
+
+  if (process.platform === 'win32') {
+    ipcMain.handle(READ_IMAGE_FROM_CLIPBOARD_CHANNEL, (event, ...args) =>
+      readImageFromClipboard(event, args, {
+        assertTrustedSender: assertTrustedAppRendererEvent,
+        isFocusedSender: ({ sender }) => isFocusedAppContentWindow(BrowserWindow.fromWebContents(sender)),
+        readImage: () => clipboard.readImage(),
+      }),
+    );
+  }
 
   ipcMain.handle(COPY_TEXT_TO_CLIPBOARD_CHANNEL, (event, params) =>
     copyTextToClipboard(event, params, {
