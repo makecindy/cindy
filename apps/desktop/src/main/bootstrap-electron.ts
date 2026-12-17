@@ -1463,13 +1463,21 @@ import {
   publishAppearanceFromOwner,
   publishHostAppearanceChanged,
   registerAppearanceSettingsIpc,
+  setAttachedAppearancePushGate,
+  setAttachedWindowZoomHandler,
   updatePersistedWindowZoom,
+  type WindowZoomUpdateOptions,
 } from './appearance-settings-ipc.js';
-import { appearanceService, invalidateAppearanceStoresForHost, readAppearanceSettings } from './appearance-settings-store.js';
+import { appearanceService, inspectAppearanceSettings, invalidateAppearanceStoresForHost, readAppearanceSettings } from './appearance-settings-store.js';
 import { prepareLocalThemePackage } from './appearance/themes.js';
 import { createHostThemeSelectionController, runHostCompanionWallpaperImport, runHostGlobalWallpaperImport, runHostResetAppearanceFields } from './attachedAppearanceClientCore.js';
+import {
+  createHostWindowZoomController,
+  type AuthoritativeAppearanceState,
+  type HostWindowZoomBinding,
+} from './attachedWindowZoomCore.js';
 import { pickAndPrepareCustomWallpaper } from './custom-wallpaper.js';
-import type { AppearanceSettings } from '../shared/appearanceSettings.js';
+import { normalizeAppearanceSettings, type AppearanceSettings } from '../shared/appearanceSettings.js';
 import type { CompanionWallpaperMap } from '../shared/companionWallpapers.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
@@ -2005,9 +2013,13 @@ function installHostClientMode(): boolean {
     boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   });
   const worktreeCreates = new Map<string, { sender: Electron.WebContents; signal: AbortSignal; count: number }>();
+  let hostAppearanceConnectionId = 0;
   const hostThemeSelection = createHostThemeSelectionController();
+  const hostWindowZoom = createHostWindowZoomController();
   const resetHostAppearanceProjection = () => {
+    hostAppearanceConnectionId += 1;
     hostThemeSelection.reset();
+    hostWindowZoom.reset();
     appearanceService.setClientThemeProjection(undefined);
     invalidateAppearanceStoresForHost();
   };
@@ -2460,6 +2472,67 @@ function installHostClientMode(): boolean {
   };
   let connectedInstance = delegation.instanceId;
   let hostConnectionState: HostConnectionState | null = null;
+  const readAttachedAppearanceBinding = (): HostWindowZoomBinding | null => {
+    const auth = authManager.getAuthState();
+    const owner = projectWindowOwnerStamp();
+    if (!owner.dataOwnerId || !auth.canEnterApp || isAppSessionBoundaryPending() || auth.ownerBoundaryPending === true) {
+      return null;
+    }
+    return {
+      connectionId: `${hostAppearanceConnectionId}:${connectedInstance ?? ''}`,
+      ownerKey: `${owner.dataOwnerId}:${owner.ownerGeneration}`,
+    };
+  };
+  const assertAttachedAppearanceAuthority = (): void => {
+    if (!readAttachedAppearanceBinding()) {
+      throwIpcError('PRECONDITION_FAILED', 'Appearance authority unavailable');
+    }
+  };
+  const readAuthoritativeAppearance = (): AuthoritativeAppearanceState => {
+    invalidateAppearanceStoresForHost();
+    const inspected = inspectAppearanceSettings();
+    if (inspected.status !== 'ready') return { status: 'unreadable' };
+    return {
+      status: 'ready',
+      disk: inspected.value,
+      diskCustomizedKeys: inspected.customizedKeys,
+      diskRevision: inspected.revision,
+      hasThemeDefaults: appearanceService.hasThemeDefaults(),
+      composed: readAppearanceSettings(),
+    };
+  };
+  setAttachedAppearancePushGate((rawValue, deliver) => {
+    hostWindowZoom.deliverHostPush(
+      rawValue,
+      {
+        canDeliver: () => readAttachedAppearanceBinding() !== null,
+        readBinding: readAttachedAppearanceBinding,
+        readAuthoritative: readAuthoritativeAppearance,
+      },
+      deliver,
+    );
+  });
+  setAttachedWindowZoomHandler((delta, options) => {
+    const requestClient = connectedInstance && connectedInstance !== delegation.instanceId
+      ? createHostClient({ ...delegation, instanceId: connectedInstance })
+      : hostClient;
+    return hostWindowZoom.update(
+      delta,
+      {
+        checkAuthority: assertAttachedAppearanceAuthority,
+        readBinding: readAttachedAppearanceBinding,
+        readAuthoritative: readAuthoritativeAppearance,
+        invoke: async (patch) => normalizeAppearanceSettings(
+          await requestClient.request('/api/settings/appearance/set', { patch }),
+        ),
+        publish: (settings) => {
+          invalidateAppearanceStoresForHost();
+          publishAppearanceFromOwner(settings);
+        },
+      },
+      options,
+    );
+  });
   localModeHost = {
     instance: () => delegatedHostAuth.state && !delegatedHostAuth.state.hostUnavailable ? connectedInstance : undefined,
     connectedClient: () => hostConnectionState?.status === 'connected' ? confirmedMigrationClient?.() : undefined,
@@ -2568,6 +2641,10 @@ function installHostClientMode(): boolean {
       }
       const wasConnected = hostConnectionState?.status === 'connected';
       const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
+      if (state.status !== 'connected' ? wasConnected : (!wasConnected || recovered)) {
+        hostAppearanceConnectionId += 1;
+        hostWindowZoom.reset();
+      }
       hostConnectionState = { ...state, instanceId: connectedInstance };
       sendToAllWindows('host-client:connection', hostConnectionState);
       if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
@@ -4375,7 +4452,24 @@ function persistedZoomMenuItem(
     accelerator,
     registerAccelerator,
     click: () => {
-      void updatePersistedWindowZoom(delta).catch((error: unknown) => {
+      let target: BrowserWindow | null = null;
+      const checkMenuWindow = () => {
+        if (!target) {
+          const focused = BrowserWindow.getFocusedWindow();
+          if (!focused || !isTrustedAppRendererWindow(focused)) {
+            throwIpcError('PERMISSION_DENIED', 'Zoom requires a focused trusted application window');
+          }
+          target = focused;
+          return;
+        }
+        if (target.isDestroyed() || !isTrustedAppRendererWindow(target)) {
+          throwIpcError('PRECONDITION_FAILED', 'Zoom window unavailable');
+        }
+      };
+      void updatePersistedWindowZoom(delta, {
+        checkCaller: checkMenuWindow,
+        checkDelivery: checkMenuWindow,
+      }).catch((error: unknown) => {
         createLogger('appearance-settings-menu').error('persisted page zoom update failed', {
           role,
           error: error instanceof Error ? error.message : String(error),
@@ -7261,9 +7355,21 @@ const registerIpcHandlers = () => {
   ipcMain.on('window-close-self', (event) => {
     BrowserWindow.fromWebContents(event.sender)?.close();
   });
+  const rendererZoomOptions = (event: Electron.IpcMainInvokeEvent): WindowZoomUpdateOptions => {
+    const sender = event.sender;
+    const frame = event.senderFrame;
+    const win = BrowserWindow.fromWebContents(sender);
+    const check = () => {
+      assertTrustedAppRendererEvent(event);
+      if (event.senderFrame !== frame || !win || win.isDestroyed() || sender.isDestroyed()) {
+        throwIpcError('PRECONDITION_FAILED', 'Zoom window unavailable');
+      }
+    };
+    return { checkCaller: check, checkDelivery: check };
+  };
   ipcMain.handle('page-zoom:in', async (event) => {
     assertTrustedAppRendererEvent(event);
-    const settings = await updatePersistedWindowZoom(PAGE_ZOOM_FACTOR_STEP);
+    const settings = await updatePersistedWindowZoom(PAGE_ZOOM_FACTOR_STEP, rendererZoomOptions(event));
     return {
       ok: true as const,
       zoomFactor: settings.windowZoom,
@@ -7271,7 +7377,7 @@ const registerIpcHandlers = () => {
   });
   ipcMain.handle('page-zoom:out', async (event) => {
     assertTrustedAppRendererEvent(event);
-    const settings = await updatePersistedWindowZoom(-PAGE_ZOOM_FACTOR_STEP);
+    const settings = await updatePersistedWindowZoom(-PAGE_ZOOM_FACTOR_STEP, rendererZoomOptions(event));
     return {
       ok: true as const,
       zoomFactor: settings.windowZoom,
@@ -7279,7 +7385,7 @@ const registerIpcHandlers = () => {
   });
   ipcMain.handle('page-zoom:reset', async (event) => {
     assertTrustedAppRendererEvent(event);
-    const settings = await updatePersistedWindowZoom(null);
+    const settings = await updatePersistedWindowZoom(null, rendererZoomOptions(event));
     return {
       ok: true as const,
       zoomFactor: settings.windowZoom,
