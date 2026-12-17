@@ -1997,7 +1997,6 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       return { continue: true };
     };
-    let externalReadGeneration: number | undefined;
     let confirmationGeneration: number | undefined;
     const externalReadHint = 'Permission mode does not check out a read-only snapshot. For a user-requested external read requiring WebFetch, WebSearch or Bash, use approved project queries first. If unavailable, call cindy_request_worktree with purpose external_read for user confirmation. Never bypass a denial.';
     const reviewReadOnlyHook: HookCallback = async (input) => {
@@ -2045,7 +2044,6 @@ export class ClaudeCodeAgent extends BaseAgent {
         };
       }
       if (imQuery?.snapshot && ['WebFetch', 'WebSearch', 'Bash'].includes(toolName)) {
-        externalReadGeneration = turnState.generation;
         return {
           continue: true,
           hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: externalReadHint },
@@ -3345,24 +3343,26 @@ export class ClaudeCodeAgent extends BaseAgent {
               })] : []),
             sdkTool('cindy_request_worktree',
             imQuery.snapshot
-              ? 'Request an isolated checkout for edits, builds or local tests. ' + externalReadHint + ' After success end this turn immediately without replying. Normal tool permissions still apply.'
+              ? 'Request an isolated checkout for edits, builds or local tests. All snapshot checkout requests require user confirmation. ' + externalReadHint + ' After success end this turn immediately without replying. Normal tool permissions still apply.'
               : 'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
             imQuery.snapshot ? { purpose: z.literal('external_read').optional() } : {}, async input => {
               const snapshot = imQuery.snapshot;
               const generation = turnState.generation;
-              if (snapshot && (input?.purpose === 'external_read' || externalReadGeneration === generation)) {
-                externalReadGeneration = generation;
+              if (snapshot) {
                 const denied = { content: [{ type: 'text' as const, text: 'Checkout not approved. Stay in the snapshot and do not retry this turn.' }], isError: true };
                 const current = () => !closed && turnInFlight && !activeToolsDisabled && !activeTurnPermissionPolicy &&
                   turnState.generation === generation && !turnState.interruptRequested && turnState.interruptGeneration !== generation &&
                   !imQuery.requested && !snapshot.activated && snapshot.isOwnerTurn?.() === true;
                 if (confirmationGeneration === generation || !current()) return denied;
                 confirmationGeneration = generation;
-                const inputForApproval = { purpose: 'external_read' };
+                const externalRead = input?.purpose === 'external_read';
+                const inputForApproval = externalRead ? { purpose: 'external_read' } : {};
                 const decision = await dispatchInteraction({
                   kind: 'permission', requestId: 'project-checkout-' + randomUUID(), toolName: 'cindy_request_worktree',
                   input: inputForApproval,
-                  description: 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.',
+                  description: externalRead
+                    ? 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.'
+                    : 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
                 });
                 if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current() ||
                     (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) return denied;

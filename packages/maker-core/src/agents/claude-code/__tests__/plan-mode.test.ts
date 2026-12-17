@@ -542,7 +542,9 @@ describe('ClaudeCodeAgent plan mode', () => {
     }
   });
 
-  it.each(['allow', 'deny', 'guest', 'cancel', 'revoked', 'changed'] as const)('keeps snapshot tools blocked and confirms external checkout: %s', async outcome => {
+  it.each((['allow', 'deny', 'guest', 'cancel', 'revoked', 'changed'] as const).flatMap(outcome => [
+    { outcome, emptyFirst: true }, { outcome, emptyFirst: false },
+  ]))('confirms snapshot checkout ($outcome, empty first: $emptyFirst)', async ({ outcome, emptyFirst }) => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     let owner = outcome !== 'guest';
     const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => owner };
@@ -562,7 +564,7 @@ describe('ClaudeCodeAgent plan mode', () => {
       await handle.send({ type: 'user', content: 'Read the public repository using gh repo view' });
       const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
       const check = options.hooks.PreToolUse[0].hooks[0];
-      for (const tool_name of ['WebFetch', 'WebSearch', 'Bash', 'Edit']) {
+      for (const tool_name of emptyFirst ? [] : ['WebFetch', 'WebSearch', 'Bash', 'Edit']) {
         const result = await check({ hook_event_name: 'PreToolUse', tool_name, tool_input: {} });
         expect(result.hookSpecificOutput.permissionDecision).toBe('deny');
         if (tool_name !== 'Edit') expect(result.hookSpecificOutput.permissionDecisionReason).toContain('cindy_request_worktree');
@@ -570,7 +572,8 @@ describe('ClaudeCodeAgent plan mode', () => {
       expect(query.requested).toBe(false);
       const tool = options.mcpServers.cindy_project.tools[1];
       expect(tool.description).toContain('external_read');
-      const requests = [tool.invoke({ purpose: 'external_read' }), tool.invoke({ purpose: 'external_read' })];
+      const requests = [tool.invoke(emptyFirst ? {} : { purpose: 'external_read' }), tool.invoke({ purpose: 'external_read' })];
+      expect(query.requested).toBe(false);
       if (outcome === 'cancel') await handle.abort();
       if (outcome === 'revoked') owner = false;
       await Promise.all(requests);
