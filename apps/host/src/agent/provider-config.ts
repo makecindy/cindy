@@ -39,8 +39,10 @@ import { readProviderConnectionIcons, readProviderPresentation } from '../../../
 import { readProviderRunLocation } from '../../../desktop/src/main/maker-host/provider-run-location-store.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { readModelContextLimits } from '../../../desktop/src/main/maker-host/model-context-limit-store.js';
-import { hasClaudeNativeLogin, hasClaudeNativeLoginReadOnly } from '../../../desktop/src/main/maker-host/claude-native-auth.js';
-import { isNativeProviderAuthBound } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
+import { hasClaudeNativeLogin, hasClaudeNativeLoginReadOnly, hasClaudeNativeLoginUnbound } from '../../../desktop/src/main/maker-host/claude-native-auth.js';
+import { peekClaudeCliLoginStatus } from '../../../desktop/src/main/maker-host/claude-native-cli-status.js';
+import { claimDetectedNativeProviderAuth, isNativeProviderAuthBound, isNativeProviderAuthRevoked } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
+import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import type { ProviderSecretStore } from '../../../desktop/src/main/secrets/providerSecretStore.js';
 import { createCodexAccountAuth } from '../../../desktop/src/main/maker-host/codex-account-auth.js';
@@ -242,6 +244,19 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     const value = readStrict(customProviderHeaderStorageKey(storedCustomProviderId(id), agent));
     return value === null ? null : parseCustomProviderHeaders(value);
   };
+  const readClaudeConnection = async (readOnly: () => boolean): Promise<boolean> => {
+    if (readOnly()) return hasClaudeNativeLoginReadOnly();
+    if (!isNativeProviderAuthBound('anthropic') && isNativeProviderAuthRevoked('anthropic')) return false;
+    await claudeNative.readClaudeCliLoginStatus({ maxAgeMs: 30_000, staleWhileRevalidate: peekClaudeCliLoginStatus() !== null })
+      .catch((error: unknown) => { log.warn('Claude sign-in status refresh failed', { error: String(error) }); });
+    check();
+    if (readOnly()) return hasClaudeNativeLoginReadOnly();
+    if (claimDetectedNativeProviderAuth('anthropic', hasClaudeNativeLoginUnbound)) {
+      log.info('Claude sign-in on this computer auto-bound to current owner');
+      if (isCurrent()) options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: 'anthropic' });
+    }
+    return hasClaudeNativeLogin();
+  };
   const api = {
     list, readKey, readHeaders, oauth, grok, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
@@ -329,7 +344,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         getModelContextLimits: readModelContextLimits,
         connection: {
           xd: () => gatewayConnected,
-          anthropic: () => safeRead('anthropic', () => (readOnly() ? hasClaudeNativeLoginReadOnly() : hasClaudeNativeLogin()), false),
+          anthropic: () => safeReadAsync('anthropic', () => readClaudeConnection(readOnly), false),
           openai: () => safeReadAsync('openai', async () => {
             const state = await readCodexLocalAuthState(path.join(options.profileDir, 'codex-home'));
             const bound = isNativeProviderAuthBound('openai', { repair: !readOnly() });

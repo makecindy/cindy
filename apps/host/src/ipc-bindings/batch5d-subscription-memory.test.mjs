@@ -512,7 +512,7 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
   assert.deepEqual(apiOnly.accounts[0].apiKey.checks, [{ agent: 'codex' }]);
   const session = await h.invokeSubscription({ action: 'session', providerId: 'openai', sessionId: 'fixture-api-task' });
   assert.equal(session.state, 'bound');
-  assert.deepEqual(session.account, { kind: 'apiKey', isDefault: false, number: 2, paused: true, status: 'ready' });
+  assert.deepEqual(session.account, { kind: 'apiKey', isDefault: false, number: 1, paused: true, status: 'ready' });
   const standaloneSession = await h.invokeSubscription({
     action: 'session', providerId: 'openai', routeProviderId: standalone.connectionId, nativeSessionId: 'fixture-api-native',
   });
@@ -542,11 +542,16 @@ test('task pool reads retain native affinity without selecting another member fo
   const h = await createHarness(t);
   const accountId = `cindy-${accountOwnerPrefix()}-${crypto.randomUUID()}`;
   await updatePool('openai', pool => ({ ...pool, accounts: [...pool.accounts, { id: accountId, paused: false, limit: 4, weight: 1 }] }));
+  await saveApiKeyPoolMembers('openai', [], () => {}, [accountId, 'default']);
   await writeAccountBindings(['native:fixture-native'], 'openai', accountId);
   await writeAccountBindings(['native:fixture-claude'], 'anthropic', 'default');
   await writeAccountBindings(['task:fixture-task-override'], 'openai', 'default');
   h.holdForDesktop();
   const before = h.fingerprint();
+  const ordered = await h.invokeSubscription({ action: 'read', providerId: 'openai' });
+  assert.deepEqual(ordered.accounts.map(account => account.id), [accountId, 'default']);
+  const session = await h.invokeSubscription({ action: 'session', providerId: 'openai', nativeSessionId: 'fixture-native' });
+  assert.equal(session.account.number, 1);
   const local = { agentKind: 'codex', sdkSessionId: 'fixture-native', providerId: 'openai' };
   for (const [name, metadata, expected] of [
     ['fixture-task-local', local, accountId],

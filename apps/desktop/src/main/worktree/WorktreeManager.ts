@@ -463,15 +463,15 @@ export async function revParseCommit(repoDir: string, ref: string): Promise<stri
   }
 }
 
-async function verifyWorktreeSource(baseRepo: string, ref: string, signal?: AbortSignal): Promise<boolean> {
+async function verifyWorktreeSource(baseRepo: string, ref: string, signal?: AbortSignal) {
   try {
-    await gitExec(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], baseRepo, { signal });
+    const { stdout } = await gitExec(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], baseRepo, { signal });
     throwIfCreateAborted(signal);
-    return true;
+    return { ref, commit: stdout.trim() };
   } catch (error) {
     throwIfCreateAborted(signal);
     if (error instanceof GitExecError && error.exitCode === 1 && !error.timedOut && !error.aborted
-      && !error.cleanupUnconfirmed && !error.stderr.trim() && !error.stdout.trim()) return false;
+      && !error.cleanupUnconfirmed && !error.stderr.trim() && !error.stdout.trim()) return null;
     throw error;
   }
 }
@@ -620,6 +620,40 @@ async function hasInheritedSparseCheckout(
 
 const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
 const CHECKOUT_TIMEOUT_MS = 120_000;
+
+async function hasPromisorRemote(baseRepo: string, signal?: AbortSignal): Promise<boolean> {
+  const options = { signal, timeoutMs: CHECKOUT_TIMEOUT_MS, repairSafeDirectory: false };
+  try {
+    const { stdout } = await gitExec(
+      ['config', '--name-only', '--get-regexp', '^(extensions[.]partialclone|remote[.].*[.]promisor)$'],
+      baseRepo,
+      options,
+    );
+    return Boolean(stdout.trim());
+  } catch (error) {
+    if (error instanceof GitExecError && error.exitCode === 1 && !error.aborted && !error.timedOut
+      && !error.cleanupUnconfirmed && !error.stderr.trim()) return false;
+    throw error;
+  }
+}
+
+async function needsBatchCheckout(worktreePath: string, deadlineAtMs: number, signal?: AbortSignal): Promise<boolean> {
+  const options = {
+    signal,
+    deadlineAtMs,
+    repairSafeDirectory: false,
+    extraEnv: { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+  };
+  try {
+    const missing = await gitExec(['rev-list', '--objects', '--quiet', '--no-walk', '--missing=print', 'HEAD'], worktreePath, options);
+    if (!missing.stdout.trim()) return false;
+  } catch (error) {
+    if (!(error instanceof GitExecError) || error.cause?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+      || error.cleanupUnconfirmed || error.aborted || error.timedOut) throw error;
+  }
+  const { stdout } = await gitExec(['--list-cmds=builtins'], worktreePath, options);
+  return stdout.split(/\r?\n/).includes('hook');
+}
 
 function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts, skipHook = false) {
   const checkout = ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths];
@@ -827,6 +861,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
         if (hasKeepSentinel(wp) || hasLiveSessionReference({ path: wp }, await readLiveKeys())) return false;
         const rollbackBranch = snap.pendingReceipt?.branch ?? snap.createdBranch;
         if (rollbackBranch && !(await readRecoverableCreatedBranchTip(rollbackBranch)).safe) return false;
+        if (rollbackBranch?.sourceRef && await readAttachedWorktreeBranch(wp) !== rollbackBranch.branch) return false;
         if (multibox && snap.checkoutIncomplete) {
           const dirExists = await pathExists(wp);
           const registered = await isRegisteredWorktreePath(baseRepo, wp);
@@ -972,13 +1007,20 @@ interface CreatedBranchOrigin {
   branch: string;
   preexisted: boolean;
   sourceCommit: string | null;
+  sourceRef?: string;
 }
 
 async function withdrawCreatedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
   const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
   if (!tip || origin.preexisted) return true;
   if (!safe) return false;
-  await gitExec(['update-ref', '-d', `refs/heads/${origin.branch}`, tip], origin.baseRepo);
+  const ref = `refs/heads/${origin.branch}`;
+  if (origin.sourceRef) {
+    if ((await verifyWorktreeSource(origin.baseRepo, origin.sourceRef))?.commit !== tip) return false;
+    const { stdout } = await gitExec(['for-each-ref', '--format=%(refname) %(objectname) %(symref) %(worktreepath)', ref], origin.baseRepo);
+    if (stdout.trimEnd() !== `${ref} ${tip}`) return false;
+  }
+  await gitExec(['update-ref', '-d', ref, tip, '--no-deref'], origin.baseRepo);
   return (await readLocalBranchTip(origin.baseRepo, origin.branch)) === null;
 }
 
@@ -1610,14 +1652,15 @@ async function createWorktreeInner(
       }
     }
 
-    const checkoutSource = await timed('verify source', async () => {
+    const verifiedSource = await timed('verify source', async () => {
       if (!sourceBranch.startsWith('refs/') && sourceBranch !== 'HEAD' && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sourceBranch)) {
         const localRef = `refs/heads/${sourceBranch}`;
-        if (await verifyWorktreeSource(baseRepo, localRef, signal)) return localRef;
+        const local = await verifyWorktreeSource(baseRepo, localRef, signal);
+        if (local) return local;
       }
-      return await verifyWorktreeSource(baseRepo, sourceBranch, signal) ? sourceBranch : null;
+      return verifyWorktreeSource(baseRepo, sourceBranch, signal);
     });
-    if (!checkoutSource) {
+    if (!verifiedSource) {
       return {
         ok: false,
         error: {
@@ -1628,11 +1671,17 @@ async function createWorktreeInner(
       };
     }
 
+    const checkoutSource = verifiedSource.ref;
     if (options?.refreshDefaultSource) {
       await refreshSelectedDefaultSource(baseRepo, sourceBranch);
     }
 
-    const taken = await timed('collect taken names', () => getTakenNames(baseRepo));
+    const [taken, partialClone] = await Promise.all([
+      timed('collect taken names', () => getTakenNames(baseRepo)),
+      options?.awaitFullCheckout && !resolvedSparseProfile && !deferCheckout
+        ? hasPromisorRemote(baseRepo, signal)
+        : false,
+    ]);
     const requestedName = shouldGenerateName ? generateUniqueName(taken) : req.name;
     const nameError = validateWorktreeName(requestedName);
     if (nameError) {
@@ -1834,6 +1883,9 @@ async function createWorktreeInner(
           return { ok: false, error: classifyError(classifyAny(err)) };
         }
       } else {
+        const sourceCommit = !branchOrigin && options?.refreshDefaultSource && checkoutSource.startsWith('refs/remotes/origin/')
+          ? await revParseCommit(baseRepo, checkoutSource)
+          : verifiedSource.commit;
         const addArgs = buildWorktreeAddArgs(branch, worktreePath, checkoutSource);
         try {
           await timed('git worktree add', () => gitExec(addArgs, baseRepo, createGitOpts));
@@ -1850,6 +1902,9 @@ async function createWorktreeInner(
             recordIncompleteWorktreeCreate(snap, pathPreexisted, worktreePath, baseRepo, false, branchOrigin);
             return { ok: false, error: classifyError(classifyAny(err)) };
           }
+        }
+        if (!branchOrigin && sourceCommit) {
+          snap.createdBranch = { baseRepo, branch, preexisted: false, sourceCommit, sourceRef: checkoutSource };
         }
       }
       snap.worktreeAdded = { path: worktreePath, baseRepo, multibox: useMultibox };
@@ -1871,11 +1926,14 @@ async function createWorktreeInner(
         releaseRepoQueue();
         let requireCompleteCheckout = true;
         try {
-          const sparse = resolvedSparseProfile
-            ? true
-            : await hasInheritedSparseCheckout(baseRepo, worktreePath, signal);
+          const partialDeadline = performance.now() + CHECKOUT_TIMEOUT_MS;
+          const [sparse, batchPartialCheckout] = await Promise.all([
+            resolvedSparseProfile ? true : hasInheritedSparseCheckout(baseRepo, worktreePath, signal),
+            partialClone && needsBatchCheckout(worktreePath, partialDeadline, signal),
+          ]);
           requireCompleteCheckout = sparse || Boolean(options?.awaitFullCheckout);
           if (requireCompleteCheckout) {
+            const remainingPartialMs = partialDeadline - performance.now();
             const gitOptions: GitExecOpts = {
               disableAutoMaintenance: true,
               timeoutMs: CHECKOUT_TIMEOUT_MS,
@@ -1891,7 +1949,8 @@ async function createWorktreeInner(
                   gitOptions,
                   () => { snap.checkoutIncomplete = false; },
                 );
-              } else if (sparse) {
+              } else if (sparse || batchPartialCheckout) {
+                if (!sparse) gitOptions.deadlineAtMs = performance.now() + remainingPartialMs;
                 const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
                 const head = stdout.trim();
                 await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, {

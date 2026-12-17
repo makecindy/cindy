@@ -5,7 +5,7 @@ import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome
 import * as Clipboard from 'expo-clipboard';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { ModalContentArea } from '@/platform/ModalContentArea';
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { fsWatchTopic } from '@cindy/device-link';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -49,6 +49,7 @@ import { simpleScreenSafeAreaEdges, usesNativeStackHeader } from '@/platform/chr
 import { FileBrowserSegmentedControl } from '@/session/FileBrowserSegmentedControl';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
+import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
@@ -133,6 +134,7 @@ export default function RemoteFileBrowserScreen() {
 }
 
 function RemoteFileBrowserContent() {
+  const screenFocused = useIsFocused();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
@@ -171,7 +173,6 @@ function RemoteFileBrowserContent() {
   const [error, setError] = useState<string | null>(null);
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
-  const showConnectionBanner = useShowConnectionBanner(status, error, connectionIssue, deviceUnresponsive);
   const showCachedHistoryNotice = localNetworkStatus !== 'unavailable'
     && shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
@@ -206,6 +207,14 @@ function RemoteFileBrowserContent() {
     : null;
   const searchReady = Boolean(deviceId && workdir) && status === 'online' && localNetworkStatus !== 'unavailable'
     && !showCachedHistoryNotice && !deviceUnresponsive;
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchRetry, setSearchRetry] = useState(0);
+  const visibleDirectoryError = resolveVisibleConnectionError(error, deviceUnresponsive);
+  const visibleSearchError = searchOpen && searchReady
+    ? resolveVisibleConnectionError(searchError, deviceUnresponsive)
+    : null;
+  const bannerError = visibleDirectoryError ?? visibleSearchError;
+  const showConnectionBanner = useShowConnectionBanner(status, bannerError, connectionIssue, deviceUnresponsive);
 
   const loadSeqRef = useRef(0);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
@@ -664,6 +673,7 @@ function RemoteFileBrowserContent() {
     let cancelled = false;
     const silent = hasFileIndexRef.current;
     if (!silent) setNameSearchFailed(false);
+    setSearchError(null);
     void withTransientRemoteRetry(async () => {
       if (cancelled) return null;
       await openLink(deviceId);
@@ -673,10 +683,10 @@ function RemoteFileBrowserContent() {
     }).catch((err) => {
       if (cancelled || silent) return;
       setNameSearchFailed(true);
-      setError(formatRemoteError(err));
+      setSearchError(formatRemoteError(err));
     });
     return () => { cancelled = true; };
-  }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, workdir]));
+  }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, searchRetry, workdir]));
 
   const searchMatches = useMemo(
     () => (searchOpen && searchMode === 'name' && fileIndex ? filterFileNameMatches(fileIndex.files, query) : []),
@@ -686,6 +696,7 @@ function RemoteFileBrowserContent() {
   useFocusEffect(useCallback(() => {
     if (!searchOpen || searchMode !== 'content' || !searchReady || searchQuery.length < 2) return;
     let cancelled = false;
+    setSearchError(null);
     setContentSearch((previous) => previous?.key === contentKey && previous.result ? previous : null);
     const timer = setTimeout(() => {
       void withTransientRemoteRetry(async () => {
@@ -699,14 +710,14 @@ function RemoteFileBrowserContent() {
         .catch((err) => {
           if (cancelled) return;
           setContentSearch((previous) => previous?.key === contentKey && previous.result ? previous : { key: contentKey, result: null });
-          setError(formatRemoteError(err));
+          setSearchError(formatRemoteError(err));
         });
     }, 450);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [connectionEpoch, contentKey, deviceId, maker, openLink, searchMode, searchOpen, searchQuery, searchReady, workdir]));
+  }, [connectionEpoch, contentKey, deviceId, maker, openLink, searchMode, searchOpen, searchQuery, searchReady, searchRetry, workdir]));
 
   const watchReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useFocusEffect(
@@ -743,6 +754,7 @@ function RemoteFileBrowserContent() {
 
   const renderGridItem = useCallback(({ item }: { item: FileBrowserGridItem }) => (
     <GridCell
+      screenFocused={screenFocused}
       item={item}
       maker={maker}
       onContext={setContextItem}
@@ -750,7 +762,7 @@ function RemoteFileBrowserContent() {
       width={cellWidth}
       workdir={workdir}
     />
-  ), [cellWidth, maker, openItem, workdir]);
+  ), [cellWidth, maker, openItem, workdir, screenFocused]);
 
   const syncing = localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice && (loading || status === 'connecting');
   const { width: windowWidth } = useWindowDimensions();
@@ -814,9 +826,16 @@ function RemoteFileBrowserContent() {
             setSearchOpen(false);
             setQuery('');
             setContentSearch(null);
+            setSearchError(null);
           }}
-          onChangeMode={setSearchMode}
-          onChangeQuery={setQuery}
+          onChangeMode={(mode) => {
+            if (mode !== searchMode) setSearchError(null);
+            setSearchMode(mode);
+          }}
+          onChangeQuery={(value) => {
+            if (searchMode === 'content' && value.trim() !== searchQuery) setSearchError(null);
+            setQuery(value);
+          }}
           query={query}
           workdirLabel={pathLevels[pathLevels.length - 1]?.label ?? ''}
         />
@@ -861,11 +880,14 @@ function RemoteFileBrowserContent() {
           cachedOnly={showCachedHistoryNotice}
           density="compact"
           deviceUnresponsive={deviceUnresponsive}
-          error={error}
+          error={bannerError}
           issue={connectionIssue}
           lastSyncedAt={lastSyncedAt}
           loading={loading}
-          onSync={() => void loadDirectory()}
+          onSync={() => {
+            if (!visibleDirectoryError && visibleSearchError) setSearchRetry((attempt) => attempt + 1);
+            else void loadDirectory();
+          }}
           status={status}
           variant="inline"
         />
@@ -1042,6 +1064,7 @@ function RemoteFileBrowserContent() {
 
 const GridCell = memo(function GridCell({
   item,
+  screenFocused,
   maker,
   onContext,
   onOpen,
@@ -1049,6 +1072,7 @@ const GridCell = memo(function GridCell({
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   onContext(item: FileBrowserGridItem): void;
   onOpen(item: FileBrowserGridItem): void;
@@ -1066,7 +1090,7 @@ const GridCell = memo(function GridCell({
       testID={`files.cell.${sanitizeTestId(item.name)}`}
     >
       <View style={styles.thumbZone}>
-        <FileThumb item={item} maker={maker} workdir={workdir} />
+        <FileThumb screenFocused={screenFocused} item={item} maker={maker} workdir={workdir} />
       </View>
       <Text numberOfLines={2} style={styles.cellName}>{item.name}</Text>
       <Text numberOfLines={1} style={styles.cellMeta}>{item.metaLabel}</Text>
@@ -1076,16 +1100,18 @@ const GridCell = memo(function GridCell({
 
 function FileThumb({
   item,
+  screenFocused,
   maker,
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const thumbUri = useFileThumbnail(maker, workdir, item.relPath, item.mtimeMs, item.thumb === 'image');
+  const thumbUri = useFileThumbnail(maker, workdir, item.relPath, item.mtimeMs, screenFocused && item.thumb === 'image');
 
   if (item.thumb === 'folder') {
     return <Folder color={colors.borderStrong} fill={colors.surfaceChip} size={iconSize.glyph} strokeWidth={iconStroke.thin} absoluteStrokeWidth />;
@@ -1094,7 +1120,7 @@ function FileThumb({
     return <Image resizeMode="cover" source={{ uri: thumbUri }} style={styles.imageThumb} />;
   }
   if (item.thumb === 'doc') {
-    return <RealDocThumb item={item} maker={maker} workdir={workdir} />;
+    return <RealDocThumb screenFocused={screenFocused} item={item} maker={maker} workdir={workdir} />;
   }
   if (item.thumb === 'image') {
     return <FileTypeTile name={item.name} />;
@@ -1104,15 +1130,17 @@ function FileThumb({
 
 function RealDocThumb({
   item,
+  screenFocused,
   maker,
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
-  const snippet = useDocSnippet(maker, workdir, item.relPath, item.mtimeMs, item.sizeBytes, true);
+  const snippet = useDocSnippet(maker, workdir, item.relPath, item.mtimeMs, item.sizeBytes, screenFocused);
   if (!snippet) {
     return <FileTypeTile name={item.name} />;
   }

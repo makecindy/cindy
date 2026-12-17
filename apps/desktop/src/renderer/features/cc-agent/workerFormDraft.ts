@@ -14,7 +14,7 @@ import {
   type WorkerRolePrefs,
   type WorkerSavedModelRoute,
 } from '@/state/workerCreationPrefs';
-import { isExpandedModelGroupId } from '../../../shared/modelGroups';
+import { isExpandedModelGroupId, isModelGroupTaskEffort } from '../../../shared/modelGroups';
 import {
   DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   resolveOrcaWorkerPermissionMode,
@@ -60,6 +60,7 @@ export interface WorkerDraftValues {
   agentDeviceId: string | null;
   modelGroup: string | null;
   modelGroupOrigin: WorkerModelOrigin;
+  routeTaskEffort?: string | null;
   pluginEngine: PluginEngineSelection | null;
   pluginEngineOrigin: WorkerModelOrigin;
   modelSettingsEdited?: true;
@@ -88,6 +89,7 @@ export interface CreateWorkerForm {
   agent: WorkerDraftValues['agent'] | 'acp';
   model: string;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
   effort?: Effort | PluginEngineEffort;
   fast?: boolean | 'ultrafast';
   providerId: string | null;
@@ -149,7 +151,15 @@ export function remoteWorkerModelDraft(choice: OrcaRemoteWorkerDefault): Partial
   return { ...workerDraftFromSavedModel(route), modelSelectionChosen: false, restoredModelSelection: true };
 }
 
+export function savedWorkerRouteTaskEffort(
+  selection: { modelGroup?: string; routeTaskEffort?: string | null; effort?: string },
+): string | null {
+  const effort = selection.routeTaskEffort === undefined ? selection.effort : selection.routeTaskEffort;
+  return selection.modelGroup && isModelGroupTaskEffort(effort) ? effort : null;
+}
+
 export function workerDraftFromSavedModel(selection: WorkerSavedModelRoute): Partial<WorkerDraftValues> {
+  const routeTaskEffort = savedWorkerRouteTaskEffort(selection);
   if (isWorkerPluginEngineSelection(selection)) {
     return {
       pluginEngine: {
@@ -162,6 +172,7 @@ export function workerDraftFromSavedModel(selection: WorkerSavedModelRoute): Par
       agentDeviceId: selection.agentDeviceId,
       modelGroup: selection.modelGroup ?? null,
       modelGroupOrigin: selection.modelGroup ? 'restored' : null,
+      routeTaskEffort,
     };
   }
   if (isWorkerModelGroupSelection(selection)) {
@@ -171,6 +182,7 @@ export function workerDraftFromSavedModel(selection: WorkerSavedModelRoute): Par
       agentDeviceId: null,
       modelGroup: selection.modelGroup,
       modelGroupOrigin: 'restored',
+      routeTaskEffort,
     };
   }
   return {
@@ -178,6 +190,7 @@ export function workerDraftFromSavedModel(selection: WorkerSavedModelRoute): Par
     pluginEngineOrigin: null,
     modelGroup: selection.modelGroup ?? null,
     modelGroupOrigin: selection.modelGroup ? 'restored' : null,
+    routeTaskEffort,
     agent: selection.agent,
     model: selection.model,
     effort: selection.effort,
@@ -223,6 +236,7 @@ export function workerDraftFromLeadModel(
       pluginEngineOrigin: null,
       modelGroup: leadCustomRoute,
       modelGroupOrigin: 'lead',
+      routeTaskEffort: null,
     };
   }
   const pluginEngine = lead.agent === 'acp' && pluginEnginesAllowed && lead.providerId && lead.model
@@ -241,6 +255,7 @@ export function workerDraftFromLeadModel(
     pluginEngineOrigin: pluginEngine ? 'lead' : null,
     modelGroup,
     modelGroupOrigin: modelGroup ? 'lead' : null,
+    routeTaskEffort: null,
   };
 }
 
@@ -315,13 +330,17 @@ export function restoreWorkerDraft(
   };
 }
 
+export function resolveCompanionWorkerRole(companion?: { name: string } | null): string {
+  return companion?.name.trim().slice(0, 32) || 'teammate';
+}
+
 export function resolveWorkerDraftRole(
   { selectedRole, customRole }: WorkerDraftValues,
   companion: { name: string } | null,
   builtinRoleName: (role: string) => string,
 ): string {
   return companion
-    ? (companion.name.trim().slice(0, 32) || 'teammate')
+    ? resolveCompanionWorkerRole(companion)
     : (selectedRole ?? resolveCustomWorkerRole(customRole, builtinRoleName));
 }
 
@@ -429,12 +448,15 @@ export function buildWorkerRequest(draft: WorkerDraftValues, context: WorkerRequ
         }
       : {}),
   };
+  const taskEffort = draft.routeTaskEffort ?? null;
+  const routeTaskEffort = !usingCompanionDefaults && (taskEffort === null || isModelGroupTaskEffort(taskEffort))
+    ? { routeTaskEffort: taskEffort } : {};
   if (activePluginEngine) {
     return {
       ...shared,
       agent: 'acp',
       model: activePluginEngine.modelId,
-      ...(attachedSourceRoute ? { modelGroup: attachedSourceRoute } : {}),
+      ...(attachedSourceRoute ? { modelGroup: attachedSourceRoute, ...routeTaskEffort } : {}),
       ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
       providerId: activePluginEngine.engine.providerId,
       ...(agentLocationSelectable ? { agentDeviceId: activePluginEngine.engine.deviceId ?? null } : {}),
@@ -444,7 +466,7 @@ export function buildWorkerRequest(draft: WorkerDraftValues, context: WorkerRequ
     ...shared,
     agent: draft.agent,
     model: usingCompanionDefaults ? '' : draft.model,
-    ...(draft.modelGroup ? { modelGroup: draft.modelGroup } : {}),
+    ...(draft.modelGroup ? { modelGroup: draft.modelGroup, ...routeTaskEffort } : {}),
     effort: usingCompanionDefaults ? undefined : submitEffort,
     fast: usingCompanionDefaults ? undefined : (currentModelSupportsFast ? draft.fast : undefined),
     providerId: usingCompanionDefaults ? null : submitProviderId,

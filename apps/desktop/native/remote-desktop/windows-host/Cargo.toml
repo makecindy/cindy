@@ -18,6 +18,7 @@ jpeg-encoder = "0.6"
 png = "0.17"
 napi = { version = "2", features = ["napi6", "tokio_rt"] }
 napi-derive = "2"
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Security", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Performance", "Win32_System_SystemInformation"] }
 tokio = { version = "1", features = ["rt"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Services", "Win32_System_Shutdown", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_Environment", "Win32_System_Com", "Win32_System_SystemInformation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Gdi"] }
 
@@ -27,5 +28,5 @@ default = ["windows-sys/Win32_System_JobObjects", "windows-sys/Win32_System_Regi
 [profile.release]
 panic = "abort"
 lto = true
-opt-level = "s"
+opt-level = 3
 strip = true

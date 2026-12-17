@@ -67,6 +67,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/input-handoff/askpass/index.ts#initInputHandoffAskpass': { status: 'pending', reason: 'Input handoff is M2 (release table row 22: inputHandoff M2; section 二, item 代输入（sudo、ssh、git 密码提示）)' },
   'apps/desktop/src/main/local-agent/visibleSessions.ts#installLocalAgentVisibleSessionHost': { status: 'not-applicable', reason: 'Only Desktop installs the Local Agent API visible session host.' },
   'apps/desktop/src/main/local-agent/visibleSessions.ts#registerLocalAgentVisibleRuntime': { status: 'not-applicable', reason: 'Only Desktop starts visible local app runtimes. The headless Host reads session projections without owning these runtimes.' },
+  'apps/desktop/src/main/localDb/betaBackupPin.ts#configureBetaBackupPin': { status: 'not-applicable', reason: 'Only embedded Desktop enables Beta rollback in betaRecovery.ts. The Host creates no Beta pins and shared backup rotation still respects existing pins.' },
   'apps/desktop/src/main/localDb/client/current.ts#setCurrentDbClient': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/localDb/mapper.ts#setSessionRuntimeProjector': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
   'apps/desktop/src/main/localDb/migrationRuntime.ts#configureMigrationRuntime': { status: 'internal', reason: 'Called by localDb/startupCore.ts when the owner database opens' },

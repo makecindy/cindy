@@ -138,6 +138,11 @@ export function isInteractiveInvoke(channel: string, args?: readonly unknown[]):
 
 export type InvokePriority = 'interactive' | 'foreground' | 'background';
 
+export function isLatestHistoryRead(payload: InvokePayload): boolean {
+  return payload.channel === 'local-db:messages:view'
+    && (payload.args?.[1] as { before?: unknown } | undefined)?.before == null;
+}
+
 export function resolveInvokePriority(channel: string, backgroundHint?: boolean, args?: readonly unknown[]): InvokePriority {
   if (isInteractiveInvoke(channel, args)) return 'interactive';
   return (backgroundHint ?? isBackgroundInvoke(channel, args)) ? 'background' : 'foreground';
@@ -433,17 +438,20 @@ export function normalizeRemoteListingArgsKey(
     if (rawArgs.length < 1 || rawArgs.length > 2 || typeof rawArgs[0] !== 'string') return null;
     const rawOptions = rawArgs[1];
     if (rawOptions !== undefined && !isPlainRecord(rawOptions)) return null;
+    const fresh = rawOptions?.forceReload === true;
     const entries: Array<[string, unknown]> = [];
     if (rawOptions) {
       for (const key of Object.keys(rawOptions).sort()) {
         const value = rawOptions[key];
         if (value === undefined) continue;
+        if (key === 'forceReload' && typeof value === 'boolean') continue;
         entries.push([key, value]);
       }
     }
     return serializeListingKey(
       channel,
       entries.length > 0 ? [rawArgs[0], Object.fromEntries(entries)] : [rawArgs[0]],
+      fresh,
     );
   }
   if (channel === 'maker:list-agent-skills') {

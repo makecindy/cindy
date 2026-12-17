@@ -4,10 +4,15 @@ import { render, screen, fireEvent, createEvent, cleanup, waitFor, act } from '@
 import { useRef } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { recordOwnedShareClosures } from '../sharedTaskVisibility';
-import { SharedTasksSection } from '../SharedTasksSection';
+import { SharedTasksSection as TaskSection } from '../SharedTasksSection';
+import { OwnedSharedTasksProvider } from '../OwnedSharedTasksProvider';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 import { useSidebarScrollAnchor } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
+function SharedTasksSection(props: React.ComponentProps<typeof TaskSection>) {
+  return <OwnedSharedTasksProvider><TaskSection {...props} /></OwnedSharedTasksProvider>;
+}
+
 const state = vi.hoisted(() => ({
   sessions: [] as Session[],
   devices: null as DeviceLinkDeviceView[] | null,

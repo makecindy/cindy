@@ -36,7 +36,7 @@ import { registerReadSessionAttachmentTool } from './xdt-helper/read_session_att
 import { registerDeleteSessionTool, type DeleteSessionCallback } from './xdt-helper/delete_session.js';
 import { registerSessionHistoryTools, type SessionHistoryCallback } from './xdt-helper/session_history_control.js';
 import { registerSessionShareTools, type SessionShareCallbacks } from './xdt-helper/session_share.js';
-import { sessionDeliveryScope } from './xdt-helper/send_to_session.js';
+import { parseQualifiedSessionId, sessionDeliveryScope } from './xdt-helper/send_to_session.js';
 import type { SendToSessionCreateDeduplicator } from './xdt-helper/sendToSessionCreateIdempotency.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -152,6 +152,11 @@ import {
   registerCreateTeammateTool,
   type CreateTeammateCallbacks,
 } from './xdt-helper/create_teammate.js';
+import {
+  registerTeammateManagementTools,
+  TEAMMATE_MANAGEMENT_TOOL_NAMES,
+  type TeammateManagementCallbacks,
+} from './xdt-helper/teammate_management.js';
 
 export type {
   ControlOkResult,
@@ -267,9 +272,10 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     `本机。`,
   ].join(''),
   bots: [
-    '伙伴：资料、能力、关联项目（list_teammate_projects / set_teammate_project，仅自身）、发现伙伴与主力电脑，以及本机工作区迁移（teammate_workspace_migration）。',
-    '发现伙伴（list_agents，返回伙伴主对话的 session_id，发消息用 handoff 类的 send_to_session）与主力电脑（get_teammate_home / move_teammate_home）可跨电脑；',
-    '其余本机。',
+    '伙伴：发现伙伴（list_agents，返回主对话 session_id，发消息用 handoff 类的 send_to_session）与主力电脑（get_teammate_home / move_teammate_home）可跨电脑；',
+    '创建（create_teammate）、删除（delete_teammate，支持本机与云端离线伙伴）、生命周期与云同步（control_teammate：暂停/恢复/重启/重试邀请/云同步开关/项目仓库）、',
+    '本机工作区迁移（teammate_workspace_migration）、资料与模型/壁纸（manage_teammate_profile）、能力/技能/关联项目（manage_teammate_capabilities）、',
+    '记忆（manage_teammate_memory）、音色（manage_teammate_voice）与消息平台渠道（manage_teammate_channels）。写删与高风险操作逐次确认。',
   ].join(''),
   groups: [
     GROUP_MESSAGE_GUIDE,
@@ -568,6 +574,7 @@ export interface XdtHelperMcpDeps {
   projectManagement?: ProjectManagementCallbacks;
   botMessaging?: BotMessagingCallbacks;
   botProfiles?: CreateTeammateCallbacks;
+  teammateManagement?: TeammateManagementCallbacks;
   botSkills?: BotSkillCallbacks;
   teammateProjects?: TeammateProjectsCallback;
   appSettings?: AppSettingsCallbacks;
@@ -636,7 +643,22 @@ function createXdtHelperCore(
     const defaultCategories = context.remoteHostId ? DEFAULT_REMOTE_CATEGORIES : DEFAULT_LOCAL_CATEGORIES;
     const allow = (categories: ReadonlySet<string>): HelperSurfaceAllow => ({
       categories,
-      ...(sessionId && !remoteBotOnly ? { tools: new Set(['list_agents', ...(!context.remoteHostId ? ['teammate_workspace_migration'] : [])]) } : {}),
+      ...(sessionId && !remoteBotOnly
+        ? {
+            tools: new Set([
+              'list_agents',
+              ...(!context.remoteHostId
+                ? [
+                    'create_teammate',
+                    'get_teammate_home',
+                    'move_teammate_home',
+                    'teammate_workspace_migration',
+                    ...TEAMMATE_MANAGEMENT_TOOL_NAMES,
+                  ]
+                : []),
+            ]),
+          }
+        : {}),
     });
     if (!sessionId) return allow(remoteBotOnly ? EMPTY_CATEGORIES : defaultCategories);
     if (!deps.resolveSurface) return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
@@ -999,6 +1021,12 @@ function createXdtHelperCore(
       callbacks: deps.botProfiles,
     });
   }
+  if (deps.teammateManagement) {
+    registerTeammateManagementTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      callbacks: deps.teammateManagement,
+    });
+  }
   if (deps.groupChat) registerGroupChatTools(registry, deps.groupChat, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.machines) {
     registerRemoteControlRequestTool(registry, {
@@ -1014,8 +1042,16 @@ function createXdtHelperCore(
     getHostCaller: () => resolveLiziMcpSessionContext(sessionCtx).hostCaller,
     ...(deps.authorizeCall ? { authorizeCall: deps.authorizeCall } : {}),
   }, allowedSurface);
-  const invoke: typeof call = (name, args, signal) => name === 'send_to_session' && deps.withInputAttempt
-    ? deps.withInputAttempt(() => call(name, args, signal)) : call(name, args, signal);
+  const invoke: typeof call = (name, args, signal) => {
+    if (name !== 'send_to_session') return call(name, args, signal);
+    const target = args?.target_session_id;
+    const qualified = typeof target === 'string' ? parseQualifiedSessionId(target) : null;
+    const normalizedArgs = qualified && qualified.deviceId !== 'local' && deps.isLocalTaskDevice?.(qualified.deviceId)
+      ? { ...args, target_session_id: `local::${qualified.sessionId}` }
+      : args;
+    const send = () => call(name, normalizedArgs, signal);
+    return deps.withInputAttempt ? deps.withInputAttempt(send) : send();
+  };
   return { registry, allowedSurface, discoverySurface, taskOptions, call: invoke };
 }
 

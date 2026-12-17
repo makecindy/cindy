@@ -288,7 +288,7 @@ import {
   createPeerRestartNoticeTracker,
   reconcileReceivedShareRestartState,
 } from './peerRestartNotice.js';
-import { crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
+import { canCancelCrossRegionInvokeBeforeWrite, crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
 import { sharedTaskApi } from './sharedTaskApi.js';
 import {
   MobileNotifyDeduper,
@@ -334,6 +334,7 @@ export { setBusyProbe };
 
 const log = createLogger('device-link');
 let linkedShareUpgrade: LinkedShareUpgradeController | null = null;
+const pendingShareSwitches = new Map<string, Set<symbol>>();
 let offLinkedShareSocketState: (() => void) | null = null;
 let canUpgradeLinkedShareBackgroundLink: (peer: string) => boolean = () => false;
 const relayDnsLookup = createDnsFallbackLookup({ log });
@@ -1112,6 +1113,24 @@ function isDelegatedToLiveDaemon(): boolean {
   return delegatedToDaemon && isRemoteDesktopDelegatedToDaemon();
 }
 
+export function retainGuardedProviderShareInvoke(shareId: string): (() => void) | undefined {
+  const share = findReceivedShare(shareId);
+  if (share?.status !== 'active') return undefined;
+  const peer = providerShareHostPeer(shareId, share.hostDeviceId);
+  const canGuard = isCrossRegionProviderShareTarget(peer)
+    ? canCancelCrossRegionInvokeBeforeWrite(peer)
+    : !isDelegatedToLiveDaemon() && client?.canCancelInvokeBeforeWrite?.(peer);
+  if (!canGuard) return undefined;
+  const token = Symbol();
+  const switches = pendingShareSwitches.get(peer) ?? new Set<symbol>();
+  pendingShareSwitches.set(peer, switches.add(token));
+  return () => {
+    if (!switches.delete(token) || switches.size > 0) return;
+    pendingShareSwitches.delete(peer);
+    linkedShareUpgrade?.notePeerDrained(peer);
+  };
+}
+
 const sendProcessPush = createProcessPushSender({
   isDelegatedToLiveDaemon,
   sendViaRemoteDaemon: (targetDeviceId, channel, payload) =>
@@ -1713,7 +1732,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     isOnSession: (peer) => sessionLinks.ownsOutbound(peer),
     isSessionAvailable: (peer) => sessionLinks.available(peer),
     hasOldDeviceLink: (peer) => routedClient.isLinkReady(peer) || routedClient.needsLinkRecovery(peer),
-    isOldDeviceLinkDrained: (peer) => routedClient.getReliableSendQueueDepth(peer) === 0 && !routedClient.hasPendingRequestsTo(peer),
+    isOldDeviceLinkDrained: (peer) => !pendingShareSwitches.has(peer)
+      && routedClient.getReliableSendQueueDepth(peer) === 0 && !routedClient.hasPendingRequestsTo(peer),
     getCloseEpoch: (peer) => openLinkCloseEpochs.get(peer) ?? 0,
     prepareSession: (peer) => sessionLinks.prepareSession(peer),
     openLink: (peer) => openRemoteLink(peer, { observed: false }).then(() => undefined),
@@ -1774,6 +1794,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (!onOfficialCrossAccount || !activeSelfHostedRelay()) identityConflictMonitor?.noteReplaced();
   });
   client = routeSessionPeers(routedClient, sessionLinks, log, {
+    isHandoffBlocked: (peer) => pendingShareSwitches.has(peer),
     onSessionHandoff: (peer) => {
       linkedShareUpgrade?.noteUpgraded(peer);
       if (isProviderSharePeer(peer) && !linkTornDown && snapshotSubscriptions(peer).length > 0) {
@@ -3472,7 +3493,7 @@ export async function remoteInvoke(
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true; requestTimeoutMs?: number },
+  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; cancelWait?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true; requestTimeoutMs?: number },
 ): Promise<InvokeResultPayload> {
   assertRemoteControlTargetEnabled(deviceId);
   if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, { ...options, noResultCache: true });
@@ -3487,7 +3508,7 @@ export async function remoteInvoke(
 
 async function remoteInvokeLive(
   deviceId: string, channel: string, args: unknown[],
-  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; requestTimeoutMs?: number },
+  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; cancelWait?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; requestTimeoutMs?: number },
 ): Promise<InvokeResultPayload> {
   options?.preSend?.();
   assertNotStandby();
@@ -3637,7 +3658,7 @@ function notifyRemotePushChannel(deviceId: string, channel: string, payload?: un
 
 type BackgroundInvokeOptions = ProviderMetadataReadOptions & {
   emptyPluginListOnShareRefusal?: true;
-  preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true;
+  preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true;
 };
 
 export async function remoteBackgroundInvoke(

@@ -107,7 +107,7 @@ describe('createGitSnapshotCoordinator', () => {
           input: CreateShadowSavepointInput,
         ): Promise<ShadowSavepointResult> => {
           if (typeof input.label === 'function') {
-            labels.push(await input.label({ diffStat: ' src/a.ts | 1 +', diffText: '+x' }));
+            labels.push(await input.label(['src/a.ts']));
           }
           return {
             commit: 'hash123',
@@ -261,10 +261,7 @@ describe('createGitSnapshotCoordinator', () => {
             });
             afterEditEntered.resolve();
             await releaseAfterEdit.promise;
-            const rawLabel = input.label({
-              diffStat: ' src/login.ts | 12 ++++++++\n src/api.ts | 3 +-\n 2 files changed',
-              diffText: '+export function validate() {}',
-            });
+            const rawLabel = input.label(['src/login.ts', 'src/api.ts']);
             labels.push(await rawLabel);
           }
           return {

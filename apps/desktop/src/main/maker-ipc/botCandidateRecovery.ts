@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { isContextOverflowErrorMessage, isNetworkishErrorMessage, isOverloadErrorMessage, UPSTREAM_STREAM_INTERRUPTED_REASON } from '@cindy/maker-core';
 import {
   extractNonSecretErrorSignals,
@@ -54,6 +55,7 @@ const REMOTE_MODEL_UNAVAILABLE_CODES = new Set([
   'REMOTE_AGENT_MODEL_UNAVAILABLE',
   'REMOTE_AGENT_UNSUPPORTED',
   'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
+  'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
   'REMOTE_AGENT_BUSY',
   'REMOTE_AGENT_DEVICE_LIMIT',
   'REMOTE_AGENT_TOTAL_LIMIT',
@@ -118,6 +120,7 @@ export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals
 }
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
   const reason = signals.reason ?? '';
@@ -220,6 +223,7 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
 }
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
+  if (input.reason === ACP_ACTION_REQUIRED_REASON) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';

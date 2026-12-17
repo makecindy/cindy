@@ -8,6 +8,7 @@ import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AcpAccountError,
+  AcpActionRequiredError,
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
   type AgentEvent,
@@ -881,6 +882,44 @@ describe('plugin engine account pool', () => {
     await claude.publish('claude-sonnet');
     expect(claude.models()).toEqual(['claude-sonnet']);
     await Promise.all([claude.handle.close(), gemini.handle.close()]);
+  });
+
+  it('propagates a plugin action at startup without trying the next account', async () => {
+    const failure = new AgentStartupStoppedError(new AcpActionRequiredError({
+      kind: 'action-required', userMessage: 'Check your quota settings', action: 'open-plugin-settings',
+    }));
+    const startSession = vi.fn(async () => { throw failure; });
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession } as unknown as BaseAgent);
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 't1', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toBe(failure);
+    expect(startSession).toHaveBeenCalledOnce();
+    expect(h.cooling).toEqual({});
+  });
+
+  it('keeps the original account available for the next send after a plugin action', async () => {
+    const { handle, emit } = await startQuotaHandle('gemini-neon', 't1');
+    try {
+      await handle.send({ type: 'user', content: 'Check this workspace' });
+      await emit({
+        type: 'error',
+        data: { type: 'acp/prompt_end', isTerminal: true, reason: 'acp-action-required', message: 'Check quota settings' },
+      });
+      expect(h.cooling).toEqual({});
+      const rebuild = vi.fn();
+      expect(await preparePluginEngineAccountForSend('t1', {
+        readSession: async () => ({
+          status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'gemini-neon', sdkSessionId: handle.id,
+        }),
+        isRunning: () => false,
+        rebuild,
+      })).toBe(false);
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(readPluginEngineBinding(ENGINE, 'task:t1')?.accountId).toBe(A);
+      await handle.send({ type: 'user', content: 'Try again' });
+    } finally {
+      await handle.close();
+    }
   });
 
   it('moves a new task to the next account when its account refuses to start, and cools that account', async () => {
