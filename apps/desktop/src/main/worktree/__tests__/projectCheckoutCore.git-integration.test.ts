@@ -1555,3 +1555,71 @@ it.each(['direct', 'retry'])('archives the real execution task, restores dirty d
     expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
   }, undefined, archive);
 }, 30_000);
+
+it.each([false, true])('refuses a missing subproject before publishing a worktree (onDemand=%s)', async onDemand => {
+  const { repo, id } = await initProject();
+  const project = path.join(repo, 'untracked');
+  await fs.mkdir(project);
+  const response = await createWorktree({
+    sessionId: id, baseRepo: project, name: 'missing-app', sourceBranch: 'main', onDemand, agentKind: 'codex',
+  }, { refreshDefaultSource: true, deferDbSync: true, assertWriteAllowed: guard });
+  expect(response.ok).toBe(false);
+  expect(getForRead(id)).toBeFalsy();
+  expect(git(repo, 'branch', '--list', 'cindy/missing-app')).toBe('');
+  expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
+  expect(await fs.readdir(project)).toEqual([]);
+}, 30_000);
+
+it.each([false, true])('preserves the selected subproject across checkout (onDemand=%s)', async onDemand => {
+  const { id, repo } = await initProject();
+  const project = path.join(repo, 'group', 'app');
+  await fs.mkdir(project, { recursive: true });
+  const file = path.join(project, 'entry.txt');
+  await fs.writeFile(file, 'original entry');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'nested project');
+  const commit = git(repo, 'rev-parse', 'HEAD');
+  await fs.writeFile(file, 'local change');
+  const response = await createWorktree({
+    sessionId: id, baseRepo: project, name: 'nested-app', sourceBranch: 'main', onDemand, agentKind: 'codex',
+  }, { refreshDefaultSource: true, deferDbSync: true, assertWriteAllowed: guard });
+  if (!response.ok) throw new Error(response.error.message);
+  const { meta } = response;
+  const workingDir = path.join(meta.path, 'group', 'app');
+  expect(meta.baseRepo).toBe(repo);
+  expect(meta).toMatchObject({ projectSubdir: 'group/app' });
+  if (onDemand) {
+    const opts = { workingDir, agentKind: 'codex' } as CreateSessionOptions;
+    await prepareProjectCheckout(id, opts, guard);
+    const snapshot = opts.imProjectQuery!.snapshot!;
+    expect(await fs.readdir(workingDir)).toEqual([]);
+    const listing = JSON.parse(await snapshot.read('snapshot_list', {}));
+    expect(listing).toMatchObject({ commit, sourceBranch: 'main', projectSubdir: 'group/app', includesUncommittedChanges: false });
+    expect(listing.items).toEqual([{ path: 'entry.txt', kind: 'file' }]);
+    expect(JSON.parse(await snapshot.read('snapshot_search', { query: 'original' })).items)
+      .toEqual([{ path: 'entry.txt', line: 1, text: 'original entry' }]);
+    expect(JSON.parse(await snapshot.read('snapshot_read', { path: 'entry.txt' })).items[0].text).toBe('original entry');
+    await expect(snapshot.read('snapshot_read', { path: '../project.txt' })).rejects.toThrow();
+    await expect(snapshot.read('snapshot_read', { path: 'project.txt' })).rejects.toThrow();
+    await expect(snapshot.activate(AbortSignal.abort())).rejects.toThrow();
+    await checkReservation(meta);
+    const extra = path.join(workingDir, 'keep.txt');
+    await fs.writeFile(extra, 'keep');
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow();
+    expect(await fs.readFile(extra, 'utf8')).toBe('keep');
+    await fs.unlink(extra);
+    const parked = workingDir + '-parked';
+    await fs.rename(workingDir, parked);
+    await fs.symlink(project, workingDir, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(snapshot.read('snapshot_list', {})).rejects.toThrow();
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow();
+    await fs.unlink(workingDir);
+    await fs.rename(parked, workingDir);
+    await checkReservation(meta);
+    await snapshot.activate(new AbortController().signal);
+  }
+  expect(git(workingDir, 'rev-parse', 'HEAD')).toBe(commit);
+  expect(git(workingDir, 'branch', '--show-current')).toBe(meta.branch);
+  expect(await fs.readFile(path.join(workingDir, 'entry.txt'), 'utf8')).toBe('original entry');
+  expect(await fs.readFile(file, 'utf8')).toBe('local change');
+}, 30_000);

@@ -33,7 +33,7 @@ const worktreeMetaFields = {
 } as const satisfies ResultFields<HostCreatedWorktreeMeta>;
 
 function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta): HostCreatedWorktreeMeta {
-  const { activatingBranch: _activatingBranch, longPathRecovery: _longPathRecovery, ...wire } = meta;
+  const { activatingBranch: _activatingBranch, longPathRecovery: _longPathRecovery, projectSubdir: _projectSubdir, ...wire } = meta;
   return wire;
 }
 const pendingSessionTransferFields = { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' } as const;
@@ -123,6 +123,7 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
         const result = await lifecycle.createWorktree({ ...request, baseRepo: repo.root }, {
           awaitFullCheckout: true,
           refreshDefaultSource: true,
+          projectDir: repo.physical,
           signal: ctx.signal,
           assertWriteAllowed: scope.assertWriteAllowed,
           ...(document && publish ? { onProgress(progress: WorktreeProvisioningProgress) {
