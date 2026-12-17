@@ -270,6 +270,46 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(live.routes.some(route => route.endsWith(`/messages/${source.id}`))).toBe(true);
   });
 
+  it.each(['cold', 'cached', 'removed'])('opens two topics during a slow history read and checks current membership (%s)', async mode => {
+    const groupId = rooms[0];
+    const roots = [message, { ...message, id: '50000000-0000-4000-8000-000000000002', seq: '2' }];
+    const replies = roots.map((root, index) => ({ ...message, threadRootId: root.id,
+      id: `50000000-0000-4000-8000-00000000000${index + 3}`, seq: String(index + 3) }));
+    const store: ChatHistoryStore = { read: async () => undefined, write: async () => undefined };
+    service.dispose();
+    service = withChatServer(local as unknown as BotGroupChatService, { onChanged, chatHistoryStore: () => store } as unknown as BotGroupChatServiceDeps);
+    let revoked = false;
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/snapshot')) return { body: { room: room(groupId), cursor: '57',
+        messages: mode === 'cold' ? roots : [...roots.map(root => ({ ...root, replyCount: 1 })), ...replies],
+        members: revoked ? [{ id: selfId, state: 'left' }] : [], reads: [] } };
+      const root = roots.find(item => route.endsWith(`/messages/${item.id}`));
+      if (root) return { body: root };
+      if (route.includes('threadRootId=')) return { body: replies.filter(reply => route.includes(reply.threadRootId)) };
+      return response(route);
+    });
+    await warm();
+    fixture.timing = route => ({ serve: 100, deliver: route.includes('before=5') ? 8000 : 100 });
+    const background = service.getGroup(groupId, { beforeSequence: 5 });
+    await vi.advanceTimersByTimeAsync(350);
+    expect(fixture.routes.some(route => route.includes('before=5'))).toBe(true);
+    const cached = () => service.chatServer!.thread({ groupId, rootId: message.id, cacheOnly: true });
+    expect((await cached()).ok).toBe(mode !== 'cold');
+    revoked = mode === 'removed';
+    const opened = await timed(() => Promise.all(roots.map(root => service.chatServer!.thread({ groupId, rootId: root.id }))));
+    expect(opened.ms).toBeLessThan(1500);
+    if (revoked) {
+      expect(opened.value).toMatchObject(roots.map(() => ({ ok: false, errorCode: 'NOT_MEMBER' })));
+      expect(opened.routes.some(route => route.includes('threadRootId='))).toBe(false);
+      expect((await cached()).ok).toBe(false);
+    } else {
+      expect(opened.value).toMatchObject(roots.map((root, index) => ({
+        ok: true, root: { id: root.id }, replies: [{ id: replies[index].id, threadRootId: root.id }],
+      })));
+    }
+    await timed(() => background);
+  });
+
   it('reopens topics without downloading members, roots or covered pages and updates old replies', async () => {
     const disk = new Map<string, ChatHistoryState>();
     const store: ChatHistoryStore = { read: async room => structuredClone(disk.get(room)), write: async (room, state) => {

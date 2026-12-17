@@ -3,7 +3,7 @@ import { createSingleFlightMap } from './botGroupRemoteResourceCore.js';
 import type { RoomAuthority } from './chatRoomOperationsCore.js';
 import { createCloudGroupRooms } from './cloudGroupRoomsCore.js';
 import { createGroupThreadWrites } from './groupThreadWritesCore.js';
-import { createInvitePreview, createMessageReaders, createReactorReads, createThreadFailureCache, createThreadList, inviteFields, inviteResponse, threadInput, threadReadAdvance, validInvite } from './chatServerReadsCore.js';
+import { createInvitePreview, createMessageReaders, createReactorReads, createThreadFailureCache, createThreadList, inviteFields, inviteResponse, readThreadOutsideHistory, threadInput, threadReadAdvance, validInvite } from './chatServerReadsCore.js';
 import { createChatMessageEdits } from './chatMessageEditCore.js';
 import { hiddenChatGroupsAction, runHiddenChatGroups } from './hiddenChatGroupsCore.js';
 import { assistantKeyRoomId, createGroupAssistantSessionIdsLookup } from './groupAssistantSessionIdsCore.js';
@@ -167,6 +167,7 @@ const THREAD_HYDRATE_MAX_THREADS = 40;
 const THREAD_BACKFILL_MAX_ROOMS = 6;
 const THREAD_BACKFILL_MAX_MESSAGES_PER_ROOM = 400;
 const THREAD_BACKFILL_RETRY_COOLDOWN_MS = 60_000;
+const THREAD_OPEN_QUEUE_WAIT_MS = 500;
 const CHANGE_COALESCE_MS = 150;
 const PROFILE_REFRESH_MS = 300_000;
 const SNAPSHOT_REUSE_MS = 30_000;
@@ -470,6 +471,8 @@ function createChatServer(
   });
   const forgetMessageReaders = (roomId: string) => messageReaders.forget(roomId);
   const threadFailures = createThreadFailureCache();
+  const clearingThreadHistory = new Map<string, Promise<void>>();
+  let nextThreadQueueLogAt = 0;
   let supportsMemberAvatar = false;
   let supportsGroupAvatar = false;
   let boundAssistantDevice = false;
@@ -2648,6 +2651,7 @@ function createChatServer(
     if (i.before) query.set('before', String(i.before));
     if (i.cacheOnly) {
       const roomId = resolvedGroups.get(i.groupId) ?? upgradedGroups.get(i.groupId) ?? i.groupId;
+      if (clearingThreadHistory.has(roomId)) throw new Error('NOT_FOUND');
       const loaded = histories.get(selfId)?.cachedThread<Snapshot, Message>(roomId, i.rootId, query);
       if (!loaded || !isGroupRoom(loaded.snapshot.room) || (loaded.snapshot.room.state && loaded.snapshot.room.state !== 'joined')
         || loaded.snapshot.members.some(member => member.id === selfId && member.state !== 'joined')) throw new Error('NOT_FOUND');
@@ -2668,6 +2672,7 @@ function createChatServer(
     i.groupId = await resolveGroup(i.groupId);
     await ensureRegistered();
     const cache = writableHistory(i.groupId);
+    let bypassQueue = false;
     try {
       let s: Snapshot;
       let revision: string | undefined;
@@ -2683,7 +2688,22 @@ function createChatServer(
         if (!isInactiveRoom(snapshot.room)) subscribe(i.groupId, snapshot.cursor);
         else stopFollowingInactiveRoom(i.groupId, Boolean(snapshot.room.dissolved_at));
       };
-      if (cache) {
+      if (cache && !i.before && !i.sourceMessageIds?.length) {
+        bypassQueue = !(await cache.waitForIdle(i.groupId, THREAD_OPEN_QUEUE_WAIT_MS));
+      }
+      if (clearingThreadHistory.has(i.groupId)) throw new Error('NOT_MEMBER');
+      if (cache && bypassQueue) {
+        if (Date.now() >= nextThreadQueueLogAt) {
+          nextThreadQueueLogAt = Date.now() + 30_000;
+          deps.log?.info?.('Chat thread read bypassed busy history queue', { waitMs: THREAD_OPEN_QUEUE_WAIT_MS });
+        }
+        revision = cache.generation(i.groupId);
+        const loaded = await readThreadOutsideHistory(api, i.groupId, i.rootId, query, selfId);
+        s = loaded.snapshot;
+        members = s.members;
+        root = loaded.root;
+        page = loaded.page;
+      } else if (cache) {
         const loaded = await cache.thread<Snapshot, Message>(i.groupId, i.rootId, query, i.sourceMessageIds ?? [], prepareRoom);
         s = loaded.snapshot;
         revision = loaded.snapshot.cacheGeneration;
@@ -2717,19 +2737,25 @@ function createChatServer(
         if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
         return threadDetail(input, attempt + 1);
       };
-      if (revision && cache?.generation(i.groupId) !== revision) return retry();
+      if (clearingThreadHistory.has(i.groupId)) throw new Error('NOT_MEMBER');
+      if (cache && cache.generation(i.groupId) !== revision) return retry();
       const following = i.before ? undefined : cache
         ? s.reads ? s.reads.find(read => read.thread_key === root.id)?.following === true : undefined
         : await threadFollowing(i.groupId, root.id);
       const readBefore = i.markRead && !i.before ? await markThreadRead(i.groupId, root, page, cache ? s : undefined) : undefined;
-      if (revision && cache?.generation(i.groupId) !== revision) return retry();
+      if (clearingThreadHistory.has(i.groupId)) throw new Error('NOT_MEMBER');
+      if (cache && cache.generation(i.groupId) !== revision) return retry();
       return { root: rootViews[0]!, executionFailures, replies, hasMore: page.length === 50,
         ...hiddenNoticePageBoundary(page, replies.length),
         ...(revision ? { historyRevision: revision, messageUpdates } : {}),
         ...(readBefore !== undefined ? { readBefore } : {}), ...(following !== undefined ? { following } : {}) };
     } catch (error) {
       if (error instanceof ChatResponseError && [403, 404].includes(error.status) && error.message !== 'MESSAGE_NOT_FOUND' && canWriteRoom(i.groupId)) {
-        await cache?.clear(i.groupId).catch(() => undefined);
+        if (cache && !clearingThreadHistory.has(i.groupId)) {
+          const clear = cache.clear(i.groupId).catch(() => undefined).finally(() => { clearingThreadHistory.delete(i.groupId); });
+          clearingThreadHistory.set(i.groupId, clear);
+        }
+        if (!bypassQueue) await clearingThreadHistory.get(i.groupId);
         threadFailures.forget(i.groupId);
         optimisticReads.forgetRoom(i.groupId);
         displayHistory.forget(i.groupId);
