@@ -145,6 +145,7 @@ vi.mock('../creditSamples.js', () => ({ CreditSampleStore: class { record() { re
 vi.mock('../collect.js', async (importOriginal) => ({ ...await importOriginal<typeof import('../collect')>(), collectMenubarInputs: (...args: unknown[]) => mocks.collect(...args) }));
 import { MenubarService } from '../service';
 import { QuotaPanelController, refreshQuotaPanelsControlState } from '../../quota-overview/panelController';
+import { createLinuxQuotaPanelLifecycle } from '../../linuxTrayLifecycle';
 import { WindowsQuotaPanel } from '../../quota-overview/windowsPanel';
 import * as quotaOverview from '../../quota-overview/service';
 import { acceptMenubarDeviceIconPrefs, resetMenubarDeviceIconPrefsForTests } from '../deviceIcons';
@@ -859,6 +860,53 @@ it('never serves a build read for the previous account', async () => {
     expect(await next).not.toBe(old);
   } finally {
     mocks.auth.dataOwnerId = 'owner';
+  }
+});
+
+it('keeps Linux quota polling and low alerts after the main window closes until disabled', async () => {
+  mocks.settings = { enabled: true, lowAlert: true };
+  mocks.showNotification.mockClear();
+  const service = new QuotaOverviewService();
+  const getOverview = vi.spyOn(quotaOverview, 'getQuotaOverviewService').mockReturnValue(service);
+  let available = 80;
+  mocks.collect.mockImplementation(() => ({
+    ...emptyMenubarInputs(Date.now(), 'Fixture'),
+    sources: [{ kind: 'balance', id: 'balance', logoSvg: '', available, fullAmount: 100,
+      burnPerDay: 10, observedAtMs: Date.now(), currency: 'USD', quota: null }],
+  }));
+  const win = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { isDestroyed: () => false, send: vi.fn() }),
+    isDestroyed: () => false, setSkipTaskbar: vi.fn(),
+    setAlwaysOnTop: vi.fn(), setResizable: vi.fn(), setTitle: vi.fn(),
+    destroy: vi.fn(() => win.emit('closed')),
+  });
+  mocks.createTrayWindow.mockReturnValueOnce(win);
+  const lifecycle = createLinuxQuotaPanelLifecycle({
+    isSupported: () => true, isQuitting: () => false, isTrayActive: () => true,
+    hasStatusNotifierHost: () => true, hasLiveMainWindow: () => true,
+    createPanel: () => new WindowsQuotaPanel(() => null, vi.fn()), onPanelCreated: vi.fn(),
+  });
+  try {
+    const panel = lifecycle.ensure()!;
+    lifecycle.markMainWindowPrewarmReady();
+    lifecycle.onMainWindowClosed();
+    expect(win.destroy).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(service.latest()?.input.sources).toContainEqual(expect.objectContaining({ available: 80 }));
+    available = 5;
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(service.latest()?.input.sources).toContainEqual(expect.objectContaining({ available: 5 }));
+    expect(mocks.showNotification).toHaveBeenCalledExactlyOnceWith({ title: 'menubar.notify.lowTitle', body: 'menubar.notify.lowBody' });
+
+    expect(panel.setEnabled(false).enabled).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    mocks.collect.mockClear();
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(mocks.collect).not.toHaveBeenCalled();
+  } finally {
+    lifecycle.dispose();
+    getOverview.mockRestore();
   }
 });
 

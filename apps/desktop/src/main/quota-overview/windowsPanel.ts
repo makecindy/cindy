@@ -103,6 +103,7 @@ export class WindowsQuotaPanel {
         else this.start();
       } else {
         this.destroyWindow();
+        this.panel.stop();
       }
       this.onEnabledChanged?.(this.panel.settings.enabled);
     }
@@ -123,7 +124,6 @@ export class WindowsQuotaPanel {
   destroyWindow(): void {
     this.clearHover();
     this.controller.destroyWindow();
-    this.panel.stop();
   }
 
   hover(bounds: Rectangle, position: Electron.Point): void {
@@ -280,7 +280,6 @@ export class WindowsQuotaPanel {
         this.clearHover();
         this.openAnchor = undefined;
         this.active = false;
-        this.panel.stop();
       }
     });
     win.webContents.on('before-input-event', (event, input) => {
