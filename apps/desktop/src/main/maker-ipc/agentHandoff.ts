@@ -24,6 +24,7 @@ import {
 } from '@cindy/maker-shared/message-source';
 
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
+import { TOOL_RESULT_PERSIST_CONTENT_LIMIT, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../shared/toolResultPersistCap.js';
 
 export type DbAgentKind = 'cc' | 'codex' | 'pi';
 
@@ -648,23 +649,62 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
   };
 }
 
+function readTruncatedToolResult(text: string): { value: unknown; footer: string } | undefined {
+  if (!text.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX) ||
+      text.length < TOOL_RESULT_PERSIST_CONTENT_LIMIT - 1 || text.length > TOOL_RESULT_PERSIST_CONTENT_LIMIT) return;
+  const body = text.slice(0, -TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.length);
+  const prefix = body.replace(/\n\n\[tool result diagnostics: [^\n]*\]$/, '');
+  const closers: string[] = [];
+  let end = 0;
+  let quote = '';
+  let previous = '';
+  const tokens = /"(?:[^"\\]|\\(?:u[\da-fA-F]{4}|["\\/bfnrt]))*("?)|[{}[\],:]|[^\s"{}[\],:]+/g;
+  for (const match of prefix.matchAll(tokens)) {
+    const token = match[0];
+    const next = match.index + token.length;
+    if (match[1] === '' && !/^(?:\\(?:u[\da-fA-F]{0,3})?)?$/.test(prefix.slice(next))) return;
+    if (next === prefix.length && /^[tfn\d-]/.test(token)) {
+      try { JSON.parse(token); } catch { break; }
+    }
+    const key = closers.at(-1) === '}' && (previous === '{' || previous === ',');
+    if (token === '{' || token === '[') closers.push(token === '{' ? '}' : ']');
+    if ((token === '}' || token === ']') && closers.pop() !== token) return;
+    if (token !== ',' && token !== ':' && !(key && token.startsWith('"'))) {
+      end = next;
+      quote = match[1] === '' ? '"' : '';
+    }
+    previous = token;
+    if (match[1] === '') break;
+  }
+  if (!end) return;
+  try {
+    return {
+      value: JSON.parse(prefix.slice(0, end) + quote + closers.reverse().join('')),
+      footer: text.slice(prefix.length),
+    };
+  } catch { return; }
+}
+
 function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recovery'): string {
   const serializeInput = mode === 'input';
-  const fallbackText = (text: string): string => {
-    const stripped = withoutImageData(text);
-    return mode === 'acp-recovery' ? withoutAudioData(stripped) : stripped;
-  };
   let value = content;
+  let footer = '';
   if (typeof content === 'string' && !serializeInput) {
-    if (!/^[{\[]/.test(content.trimStart())) return fallbackText(content);
-    try { value = JSON.parse(content); } catch { return fallbackText(content); }
+    if (!/^[{\[]/.test(content.trimStart())) return withoutImageData(content);
+    try { value = JSON.parse(content); } catch {
+      const truncated = mode === 'acp-recovery' && readTruncatedToolResult(content);
+      if (!truncated) return withoutImageData(content);
+      ({ value, footer } = truncated);
+    }
   }
   let omittedMedia = false;
+  let omittedAudio = false;
   try {
     const serialized = JSON.stringify(value, (_key, item: unknown) => {
       const block = asRecord(item);
       if (mode === 'acp-recovery' && block?.type === 'audio' && typeof block.data === 'string' &&
           typeof block.mimeType === 'string' && block.mimeType.startsWith('audio/')) {
+        omittedAudio = true;
         omittedMedia = true;
         return { ...block, data: '[audio omitted]' };
       }
@@ -680,7 +720,8 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
       }
       return item;
     }) ?? '';
-    return !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized;
+    if (footer && !omittedAudio && typeof content === 'string') return withoutImageData(content);
+    return !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized + footer;
   } catch { return '(result could not be replayed)'; }
 }
 
@@ -690,15 +731,6 @@ function withoutImageData(text: string): string {
     { headerPattern: /^image\/[\w.+-]+$/, payloadMode: 'loose' },
     () => '[image omitted]',
   );
-}
-
-function withoutAudioData(text: string): string {
-  const redact = (block: string): string => /"mimeType"\s*:\s*"audio\/[\w.+-]+"/.test(block)
-    ? block.replace(/("data"\s*:\s*")[^"\r\n]*(?:"|(?=[\r\n]|$))/, '$1[audio omitted]"')
-    : block;
-  return text
-    .replace(/\{[^{}]*"type"\s*:\s*"audio"[^{}]*\}/g, redact)
-    .replace(/\{[^{}]*"type"\s*:\s*"audio"[^{}]*$/, redact);
 }
 
 function imContextForHandoff(message: HandoffSourceMessage): string[] {
