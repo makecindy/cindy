@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import * as ownerContext from '../../ownerContext';
+import * as placement from '../../subscription-accounts/placement.js';
+import * as accounts from '../../subscription-accounts/store.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -1646,6 +1648,39 @@ describe('same-engine selection at send', () => {
     });
     return { deps, pending, apply, calls, row: () => row };
   }
+
+  it.each(['conflict', 'manual', 'same-account', 'moved'] as const)(
+    'checks the bound Codex thread before applying a staged source (%s)', async mode => {
+      const h = selectionHarness();
+      const target = 'openai-sub-12345678';
+      const binding = vi.spyOn(accounts, 'readAccountBinding').mockImplementation(key =>
+        key === 'native:sdk-old' || key === 'task:s1' ? { providerId: 'openai', accountId: 'default' } : undefined);
+      const resolve = vi.spyOn(placement, 'resolveSubscriptionPoolProvider').mockReturnValue({
+        kind: 'openai', providerId: target, ownAccount: mode === 'same-account' ? 'default' : 'other', created: true,
+      });
+      const owner = vi.spyOn(placement, 'accountProviderId').mockReturnValue(mode === 'moved' ? target : 'openai');
+      try {
+        h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'codex', model: h.row().model!,
+          providerId: target, configStaged: mode !== 'manual' });
+        const apply = applyPendingAgentSwitchIfIdle(h.deps, 's1');
+        if (mode === 'conflict') {
+          await expect(apply).rejects.toMatchObject({ code: 'MODEL_SELECTION_UNAVAILABLE',
+            message: expect.stringContaining('original subscription') });
+          expect(h.pending.get('s1')).toBeUndefined();
+          await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+          expect(h.apply).not.toHaveBeenCalled();
+          expect(h.row()).toMatchObject({ providerId: 'openai', sdkSessionId: 'sdk-old' });
+        } else {
+          await apply;
+          expect(h.apply).toHaveBeenCalledOnce();
+        }
+      } finally {
+        binding.mockRestore();
+        resolve.mockRestore();
+        owner.mockRestore();
+      }
+    },
+  );
 
   function sharedSelectionHarness(sessionId = 's1') {
     const h = selectionHarness();
