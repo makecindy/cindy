@@ -1,13 +1,17 @@
+import fs from 'node:fs';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { and, eq } from 'drizzle-orm';
+import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
 import { SHARED_TASK_CAPABILITY, type SharedTaskQueueItem } from '@cindy/device-link';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { assertProjectRootSync, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { activeOwnerScopeKey } from '../../../../desktop/src/main/appSessionState.js';
 import { createProjectFromTask, type CreateProjectFromTaskDeps } from '../../../../desktop/src/main/createProjectFromTask.js';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
-import type { SharingVaultCodec } from '../../../../desktop/src/main/device-link/agentNetSharingVaultCore.js';
+import { sharingVaultFiles, type SharingVaultCodec } from '../../../../desktop/src/main/device-link/agentNetSharingVaultCore.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import { executeSharedTaskSettingsCommand, isSharedTaskSettingsCommand } from '../../../../desktop/src/main/device-link/sharedTaskAccountCore.js';
 import type { SharedTaskInteractionCapture } from '../../../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import type { createDeviceLinkSettingsStore } from '../../../../desktop/src/main/device-link/settings-store.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
@@ -42,6 +46,7 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import { isIpcErrorCode } from '../../../../desktop/src/shared/ipc-errors.js';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
+import { captureDomainAdmission } from '../../assembly/domain-admission.js';
 import type { DocumentRegistration } from '../../assembly/request-document.js';
 import { startHostSharedTasks, type SharedTaskCaller, type SharedTaskResources } from '../../assembly/shared-tasks-stage5.js';
 import type { createHostDeviceLink } from '../../device-link.js';
@@ -233,7 +238,34 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
   let stopping: Promise<void> | undefined;
   let active: ActiveSharing | undefined;
   let retiring: { entry: ActiveSharing; promise?: Promise<void> } | undefined;
-  let opening: { ownerKey: string; key: string; promise: Promise<ActiveSharing> } | undefined;
+  let opening: {
+    owner: string;
+    ownerGeneration: number;
+    db: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
+    lease: Lease;
+    ownerKey: string;
+    key: string;
+    promise: Promise<ActiveSharing>;
+  } | undefined;
+  let delegationRevocationGeneration = 0;
+  let localSettingsQueue: Promise<void> = Promise.resolve();
+  let localSettingsInFlight = 0;
+
+  function runSerializedLocalSettings<T>(work: () => Promise<T>): Promise<T> {
+    localSettingsInFlight++;
+    const next = localSettingsQueue.catch(() => undefined).then(work);
+    const settled = next.then(() => undefined, () => undefined);
+    localSettingsQueue = settled;
+    void settled.finally(() => { localSettingsInFlight--; });
+    return next;
+  }
+
+  async function waitForLocalSettingsDrain(): Promise<void> {
+    while (localSettingsInFlight > 0) {
+      if (closing || retired || lifetime.signal.aborted || stopping) unavailable();
+      await localSettingsQueue.catch(() => undefined);
+    }
+  }
 
   function windowAuthority(request: HostIpcHandlerContext, grant: TaskSharingScope): OperationAuthority {
     return {
@@ -339,6 +371,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
     if (!direct) unavailable('Shared task ports unavailable');
 
     for (let attempt = 0; attempt < 2; attempt++) {
+      await waitForLocalSettingsDrain();
       if (closing || retired || lifetime.signal.aborted || stopping) unavailable();
       const stamp = ports.readOwnerStamp();
       const owner = stamp.dataOwnerId;
@@ -612,7 +645,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
           throw error;
         }
       })();
-      opening = { ownerKey, key, promise: flight };
+      opening = { owner, ownerGeneration, db, lease, ownerKey, key, promise: flight };
       try { return await flight; }
       finally { if (opening?.promise === flight) opening = undefined; }
     }
@@ -620,6 +653,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
   }
 
   async function startFromTransfer(input: SharingTransfer): Promise<ActiveSharing> {
+    await waitForLocalSettingsDrain();
     const db = getCurrentDbClientSnapshot();
     const stamp = ports.readOwnerStamp();
     const lease = ports.admission();
@@ -769,9 +803,172 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
       active = entry;
       return entry;
     })();
-    opening = { ownerKey, key, promise: flight };
+    opening = { owner, ownerGeneration, db, lease, ownerKey, key, promise: flight };
     try { return await flight; }
     finally { if (opening?.promise === flight) opening = undefined; }
+  }
+
+  const USE_ACTIVE_SETTINGS = Symbol('use-active-settings');
+
+  async function runLocalSettingsCommand(
+    request: HostIpcHandlerContext,
+    scope: ReturnType<typeof captureWindow>,
+    raw: unknown,
+  ): Promise<unknown | typeof USE_ACTIVE_SETTINGS> {
+    const owner = scope.owner.dataOwnerId;
+    const ownerGeneration = scope.owner.ownerGeneration;
+    const db = getCurrentDbClientSnapshot();
+    const rawLease = ports.admission();
+    if (!owner || /[/\\\0]/.test(owner) || !db || db.userId !== owner || !rawLease || ports.isOwnerBoundaryPending()) {
+      unavailable();
+    }
+    const lease: Lease = rawLease;
+    assertOwnerLive(owner, ownerGeneration, db, lease);
+    scope.check();
+
+    const direct = ports.sharedTasks;
+    const transferSource = !direct ? (ports.transfer?.() ?? null) : null;
+    let settingsStore: TaskSharingTransportSource['settings'];
+    let assertSourceCurrent: Check;
+    if (direct) {
+      const transportSource = direct.transport();
+      if (!transportSource) unavailable('Device link settings unavailable');
+      transportSource.assertCurrent();
+      settingsStore = transportSource.settings;
+      assertSourceCurrent = () => {
+        transportSource.assertCurrent();
+        if (direct.transport()?.settings !== settingsStore) denied('Shared task authority changed');
+      };
+    } else if (transferSource) {
+      if (transferSource.owner !== owner || transferSource.ownerGeneration() !== ownerGeneration || transferSource.db !== db.client) {
+        unavailable('Shared task transfer owner mismatch');
+      }
+      transferSource.assertOwner();
+      settingsStore = transferSource.settings;
+      assertSourceCurrent = () => {
+        transferSource.assertOwner();
+        if (ports.transfer?.()?.settings !== settingsStore) denied('Shared task authority changed');
+      };
+    } else {
+      unavailable('Shared task settings unavailable');
+    }
+
+    return runSerializedLocalSettings(async () => {
+      if (closing || retired || lifetime.signal.aborted || stopping) unavailable();
+      if (opening) {
+        if (opening.owner !== owner || opening.ownerGeneration !== ownerGeneration || opening.db !== db || opening.lease !== lease) {
+          unavailable('Shared task startup already in flight for another owner');
+        }
+        unavailable('Shared task startup already in flight');
+      }
+      if (active) {
+        if (active.owner !== owner || active.ownerGeneration !== ownerGeneration || active.db !== db || active.lease !== lease) {
+          unavailable('Shared task runtime belongs to another owner generation');
+        }
+        if (active.isConnectionCurrent()) return USE_ACTIVE_SETTINGS;
+        if (active.mode !== 'direct') unavailable('Shared task transfer runtime retired');
+        await retireEntry(active);
+      }
+      if (retiring) {
+        if (retiring.entry.owner !== owner || retiring.entry.ownerGeneration !== ownerGeneration ||
+            retiring.entry.db !== db || retiring.entry.lease !== lease) {
+          unavailable('Shared task retirement pending for another owner generation');
+        }
+        await retireEntry(retiring.entry);
+      }
+      if (active || retiring || opening) unavailable('Previous shared task runtime still active');
+      assertOwnerLive(owner, ownerGeneration, db, lease);
+      assertSourceCurrent();
+      scope.check();
+
+      const resourceAdmission = {
+        profile: lease.profile,
+        assertCurrent() {
+          if (closing || retired || lifetime.signal.aborted || stopping) unavailable();
+          if (ports.heldReason()) unavailable('Profile held');
+          lease.assertCurrent();
+          ports.assertWritable();
+        },
+        assertDeliveryCurrent() {
+          if (retired) unavailable();
+          if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+          else lease.assertCurrent();
+        },
+      };
+      const admission = captureDomainAdmission(ports.profileDir, resourceAdmission);
+      const root = fs.lstatSync(lease.profile, { bigint: true });
+      const lockFile = path.join(lease.profile, `device-link-ownership-${owner}.lock.db`);
+      let identity: fs.BigIntStats | undefined;
+      function checkLockFile() {
+        const dir = fs.lstatSync(lease.profile, { bigint: true });
+        if (!dir.isDirectory() || dir.ino !== root.ino || dir.dev !== root.dev) denied('Shared task authority changed');
+        const now = fs.lstatSync(lockFile, { bigint: true, throwIfNoEntry: false });
+        if (!now?.isFile() || now.nlink !== 1n || !now.ino ||
+            (identity && (now.ino !== identity.ino || now.dev !== identity.dev))) {
+          denied('Shared task authority changed');
+        }
+        identity = now;
+      }
+      const lock = createSqliteExclusiveFileLock(lockFile, name => {
+        if (fs.lstatSync(name, { bigint: true, throwIfNoEntry: false })) checkLockFile();
+        const handle = new Database(name, { timeout: 0 });
+        try { checkLockFile(); return handle; } catch (error) { handle.close(); throw error; }
+      });
+      if (!lock.tryAcquire()) throwIpcError('PRECONDITION_FAILED', 'WRITER_STILL_RUNNING');
+
+      const receipt = { published: false };
+      const replyDeliver: Check = () => {
+        if (retired || stopping) unavailable('Shared task runtime retired');
+        assertOwnerLive(owner, ownerGeneration, db, lease, true);
+        resourceAdmission.assertDeliveryCurrent();
+        assertSourceCurrent();
+        scope.deliver();
+      };
+      const inLockDeliver: Check = () => {
+        replyDeliver();
+        if (active || retiring || opening || !lock.isHeld()) denied('Shared task authority changed');
+        checkLockFile();
+      };
+      const check: Check = () => {
+        if (closing || retired || lifetime.signal.aborted || stopping) unavailable('Shared task runtime retired');
+        if (ports.heldReason()) unavailable('Profile held');
+        admission();
+        assertOwnerLive(owner, ownerGeneration, db, lease, false);
+        inLockDeliver();
+        scope.check();
+      };
+      try {
+        request.registerReplyCheck?.(() => current(replyDeliver));
+        check();
+        const result = await executeSharedTaskSettingsCommand(raw, {
+          readGuestDelegation: () => {
+            if (receipt.published) inLockDeliver();
+            else check();
+            return settingsStore.readDeviceLinkSettings(true).sharedTaskGuestDelegation === true;
+          },
+          async writeGuestDelegation(value: boolean) {
+            await settingsStore.updateDeviceLinkSetting(
+              'sharedTaskGuestDelegation',
+              () => {
+                check();
+                return value;
+              },
+              undefined,
+              (file, serialized) => {
+                sharingVaultFiles.publish(ports.profileDir, file, serialized, check);
+                receipt.published = true;
+                if (!value) delegationRevocationGeneration++;
+              },
+            );
+          },
+        });
+        if (receipt.published) inLockDeliver();
+        else check();
+        return result;
+      } finally {
+        lock.release();
+      }
+    });
   }
 
   async function sharedTaskCommand(
@@ -783,6 +980,72 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
     if (retired || stopping) unavailable();
     if (getDeviceLinkInvokeContext()) denied('Local native document required');
     const scope = captureWindow(windowAuthority(request, grant), request);
+
+    if (channel === 'shared-task:account' && isSharedTaskSettingsCommand(raw)) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (retired || stopping) unavailable();
+        const currentActive = active;
+        if (
+          currentActive &&
+          currentActive.owner === scope.owner.dataOwnerId &&
+          currentActive.ownerGeneration === scope.owner.ownerGeneration &&
+          currentActive.isConnectionCurrent()
+        ) {
+          const deliver: Check = () => {
+            if (retired || stopping) unavailable('Shared task runtime retired');
+            if (active !== currentActive || !currentActive.isConnectionCurrent()) denied('Shared task authority changed');
+            currentActive.assertRetained?.();
+            scope.deliver();
+          };
+          const check: Check = () => {
+            deliver();
+            if (ports.heldReason()) unavailable('Profile held');
+            scope.check();
+          };
+          request.registerReplyCheck?.(() => current(deliver));
+          check();
+          const revoking = (raw as { guestDelegation?: unknown }).guestDelegation === false;
+          let result: unknown;
+          try {
+            result = await currentActive.runtime[channel]({
+              kind: 'document',
+              owner: scope.owner.dataOwnerId!,
+              assertCurrent: check,
+              assertDeliveryCurrent: deliver,
+            }, raw);
+          } finally {
+            if (revoking) {
+              const store = ports.sharedTasks?.transport()?.settings ?? ports.transfer?.()?.settings;
+              if (!store || store.readDeviceLinkSettings(true).sharedTaskGuestDelegation !== true) {
+                delegationRevocationGeneration++;
+              }
+            }
+          }
+          deliver();
+          return result;
+        }
+        if (opening) {
+          const db = getCurrentDbClientSnapshot();
+          const lease = ports.admission();
+          if (
+            !db || !lease ||
+            opening.owner !== scope.owner.dataOwnerId ||
+            opening.ownerGeneration !== scope.owner.ownerGeneration ||
+            opening.db !== db ||
+            opening.lease !== lease
+          ) {
+            unavailable('Shared task startup already in flight for another owner');
+          }
+          await opening.promise.catch(() => undefined);
+          scope.check();
+          continue;
+        }
+        const localResult = await runLocalSettingsCommand(request, scope, raw);
+        if (localResult !== USE_ACTIVE_SETTINGS) return localResult;
+      }
+      denied('Shared task authority changed');
+    }
+
     const currentActive = active;
     const runtimeEntry = currentActive
       && currentActive.owner === scope.owner.dataOwnerId
@@ -863,7 +1126,20 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
 
   function captureGuestDelegation(peer: string): Check {
     if (!active || retired || stopping || !active.isConnectionCurrent()) unavailable();
-    return active.transport ? active.transport.captureGuestDelegation(peer) : active.runtime.captureGuestDelegation(peer);
+    const runtimeEntry = active;
+    const capturedRevocation = delegationRevocationGeneration;
+    const inner = runtimeEntry.transport
+      ? runtimeEntry.transport.captureGuestDelegation(peer)
+      : runtimeEntry.runtime.captureGuestDelegation(peer);
+    return () => {
+      if (
+        retired || stopping || active !== runtimeEntry || !runtimeEntry.isConnectionCurrent() ||
+        capturedRevocation !== delegationRevocationGeneration
+      ) {
+        denied('Shared task authority changed');
+      }
+      inner();
+    };
   }
 
   async function openJoined(request: HostIpcHandlerContext, grant: TaskSharingScope, sharedTaskId: string) {
@@ -1219,6 +1495,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
       try {
         const inflight = opening?.promise;
         if (inflight) await inflight.catch(() => {});
+        while (localSettingsInFlight > 0) await localSettingsQueue.catch(() => {});
         const pendingEntry = retiring?.entry ?? active;
         if (pendingEntry) {
           try {

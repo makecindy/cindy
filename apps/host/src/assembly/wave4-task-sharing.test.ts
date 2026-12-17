@@ -278,7 +278,7 @@ async function fixture(context: TestContext) {
       generation: () => state.linkEpoch,
       hasCapability: (cap: string) => cap === SHARED_TASK_CAPABILITY,
       isOnline: () => state.online,
-      assertCurrent() { if (!state.online) throw new Error('offline'); },
+      assertCurrent() { if (!current()) throw new Error('[NOT_FOUND] Host account changed'); },
       bindSharedTaskHandler: () => () => {},
     }),
   } as unknown as Parameters<typeof batchTwoSources>[1]);
@@ -430,16 +430,28 @@ test('wave4-task-sharing serves all four channels over real HTTP with pickedProj
   f.state.generation++;
 
   f.state.online = false;
+  const offlineRevoked = await f.proxy.invoke(
+    byChannel('shared-task:account'),
+    [{ action: 'settings', guestDelegation: false }],
+    f.doc,
+  );
+  assert.deepEqual(offlineRevoked, { guestDelegation: false });
+  assert.equal(f.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation === true, false);
+  await assert.rejects(
+    f.proxy.invoke(byChannel('shared-task:account'), [{ action: 'owned' }], f.doc),
+    /DEVICE_LINK_NOT_CONNECTED/,
+  );
+
   f.state.linkEpoch++;
   f.state.online = true;
   const docA = { id: randomUUID(), signal: new AbortController().signal };
   const docB = { id: randomUUID(), signal: new AbortController().signal };
   const [reconnectedA, reconnectedB] = await Promise.all([
-    f.proxy.invoke(byChannel('shared-task:account'), [{ action: 'settings' }], docA),
+    f.proxy.invoke(byChannel('shared-task:account'), [{ action: 'owned' }], docA),
     f.proxy.invoke(byChannel('shared-task:account'), [{ action: 'settings' }], docB),
   ]);
-  assert.deepEqual(reconnectedA, { guestDelegation: true });
-  assert.deepEqual(reconnectedB, { guestDelegation: true });
+  assert.equal(Array.isArray(reconnectedA), true);
+  assert.deepEqual(reconnectedB, { guestDelegation: false });
 
   const callsBeforeEncryptedOnly = f.state.serverCalls.length;
   await f.settings.writeDeviceLinkSetting('agentNetEnabled', true);

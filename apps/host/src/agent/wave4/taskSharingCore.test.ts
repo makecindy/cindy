@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
-import { generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
+import { AgentNetWorkerSocket } from '@cindy/agent-net';
+import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { SHARED_TASK_CAPABILITY } from '@cindy/device-link';
+import { PROTOCOL_VERSION, SHARED_TASK_CAPABILITY, sharedTaskGuestPeer } from '@cindy/device-link';
 import { Maker } from '@cindy/maker-core';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
@@ -42,7 +46,11 @@ import { createHostOrca } from '../orca.js';
 import { createHostTaskBusy } from '../session-close.js';
 import { createHostSessionMovePorts } from '../session-move.js';
 import type { SharedTaskCutover } from '../shared-task-cutover.js';
+import { createHostDeviceLink } from '../../device-link.js';
+import { createHostSharedTaskApi } from '../../shared-tasks.js';
+import { createHostWorktreeLifecycle } from '../worktree-lifecycle.js';
 import { captureSharedTaskNetwork } from '../shared-task-network.js';
+import { createHostSharedTaskNetworkPorts } from './sharedTaskSelectionCore.js';
 import { captureSharedTaskDeletion } from './deviceOpsBridge.js';
 import { createTaskSharingCore, type TaskSharingScope, type TaskSharingTransportSource } from './taskSharingCore.js';
 
@@ -68,6 +76,8 @@ async function setup(context: TestContext) {
     generation: 0,
     linkEpoch: 1,
     online: true,
+    hasCapability: true,
+    transportAlive: true,
     paired: true,
     busySessions: new Set<string>(),
     busyUnavailable: false,
@@ -220,7 +230,7 @@ async function setup(context: TestContext) {
     getConnectionEpoch: () => state.linkEpoch,
     getStatus: () => (state.online ? 'online' : 'offline'),
     getSelfDeviceId: () => 'host-self',
-    hasServerCapability: (cap: string) => cap === SHARED_TASK_CAPABILITY,
+    hasServerCapability: (cap: string) => state.hasCapability && cap === SHARED_TASK_CAPABILITY,
   };
   const transportSource: TaskSharingTransportSource = {
     links: { crossAccountConnection: () => crossAccount, closeLink() {} } as never,
@@ -233,9 +243,9 @@ async function setup(context: TestContext) {
     getHello: () => ({ platform: process.platform, deviceName: 'Host', appVersion: '1.0.0', remoteControlEnabled: true, remoteDesktopEnabled: false, busy: false, capabilities: [SHARED_TASK_CAPABILITY] }),
     deviceId: () => 'host-self',
     generation: () => state.linkEpoch,
-    hasCapability: cap => cap === SHARED_TASK_CAPABILITY,
+    hasCapability: cap => state.hasCapability && cap === SHARED_TASK_CAPABILITY,
     isOnline: () => state.online,
-    assertCurrent: () => { if (!state.online) throw new Error('offline'); },
+    assertCurrent: () => { if (!state.transportAlive) throw new Error('[NOT_FOUND] Host account changed'); },
     closeConnection: async () => {
       state.closeCount++;
       if (state.failClose) throw new Error('close failed');
@@ -1030,7 +1040,9 @@ test('reconnect drains, unbinds, releases old generation before single-flight ta
 
   const concA = f.openWindow('conc-a');
   const concB = f.openWindow('conc-b');
-  const takeoverA = core.sharedTaskCommand(concA.makeRequest(), concA.grant, 'shared-task:account', { action: 'settings' });
+  const takeoverA = core.sharedTaskCommand(concA.makeRequest(), concA.grant, 'maker:shared-task', {
+    action: 'state', sessionId: 'lead',
+  });
   const takeoverB = core.sharedTaskCommand(concB.makeRequest(), concB.grant, 'maker:shared-task', {
     action: 'state', sessionId: 'lead',
   });
@@ -1042,7 +1054,7 @@ test('reconnect drains, unbinds, releases old generation before single-flight ta
   oldRelease.resolve();
   await assert.rejects(oldInflight, /PERMISSION_DENIED|Shared task authority changed/);
   const [concResA, concResB] = await Promise.all([takeoverA, takeoverB]);
-  assert.deepEqual(concResA, { guestDelegation: false });
+  assert.equal((concResA as { detail: { sharedTaskId: string } | null }).detail?.sharedTaskId, 'share-1');
   assert.equal((concResB as { detail: { sharedTaskId: string } | null }).detail?.sharedTaskId, 'share-1');
   assert.equal(f.state.bindCount, bindsBeforeDrain + 1);
   assert.equal(f.state.unbindCount, 2);
@@ -1074,8 +1086,8 @@ test('reconnect drains, unbinds, releases old generation before single-flight ta
     core.sharedTaskCommand(retryA1.makeRequest(), retryA1.grant, 'shared-task:account', {
       action: 'settings', guestDelegation: false,
     }),
-    core.sharedTaskCommand(retryB1.makeRequest(), retryB1.grant, 'shared-task:account', {
-      action: 'settings',
+    core.sharedTaskCommand(retryB1.makeRequest(), retryB1.grant, 'maker:shared-task', {
+      action: 'state', sessionId: 'lead',
     }),
   ]);
   assert.equal(unbindResults[0].status, 'rejected');
@@ -1087,13 +1099,21 @@ test('reconnect drains, unbinds, releases old generation before single-flight ta
 
   f.state.failUnbind = false;
   const [afterUnbindA, afterUnbindB] = await Promise.all([
-    core.sharedTaskCommand(retryA1.makeRequest(), retryA1.grant, 'shared-task:account', { action: 'settings' }),
-    core.sharedTaskCommand(retryB1.makeRequest(), retryB1.grant, 'shared-task:account', { action: 'settings' }),
+    core.sharedTaskCommand(retryA1.makeRequest(), retryA1.grant, 'maker:shared-task', {
+      action: 'state', sessionId: 'lead',
+    }),
+    core.sharedTaskCommand(retryB1.makeRequest(), retryB1.grant, 'maker:shared-task', {
+      action: 'state', sessionId: 'lead',
+    }),
   ]);
-  assert.deepEqual(afterUnbindA, { guestDelegation: true });
-  assert.deepEqual(afterUnbindB, { guestDelegation: true });
+  assert.equal((afterUnbindA as { detail: { sharedTaskId: string } | null }).detail?.sharedTaskId, 'share-1');
+  assert.equal((afterUnbindB as { detail: { sharedTaskId: string } | null }).detail?.sharedTaskId, 'share-1');
   assert.equal(f.state.bindCount, bindsBeforeUnbindFail + 1);
   assert.equal(core.hasActiveSharing(), true);
+  assert.deepEqual(
+    await core.sharedTaskCommand(retryA1.makeRequest(), retryA1.grant, 'shared-task:account', { action: 'settings' }),
+    { guestDelegation: true },
+  );
 
   f.state.online = false;
   f.state.linkEpoch++;
@@ -1106,8 +1126,8 @@ test('reconnect drains, unbinds, releases old generation before single-flight ta
     core.sharedTaskCommand(retryA2.makeRequest(), retryA2.grant, 'shared-task:account', {
       action: 'settings', guestDelegation: false,
     }),
-    core.sharedTaskCommand(retryB2.makeRequest(), retryB2.grant, 'shared-task:account', {
-      action: 'settings',
+    core.sharedTaskCommand(retryB2.makeRequest(), retryB2.grant, 'maker:shared-task', {
+      action: 'state', sessionId: 'lead',
     }),
   ]);
   assert.equal(closeResults[0].status, 'rejected');
@@ -1119,13 +1139,425 @@ test('reconnect drains, unbinds, releases old generation before single-flight ta
 
   f.state.failClose = false;
   const [afterCloseA, afterCloseB] = await Promise.all([
-    core.sharedTaskCommand(retryA2.makeRequest(), retryA2.grant, 'shared-task:account', {
-      action: 'settings', guestDelegation: false,
+    core.sharedTaskCommand(retryA2.makeRequest(), retryA2.grant, 'maker:shared-task', {
+      action: 'state', sessionId: 'lead',
     }),
-    core.sharedTaskCommand(retryB2.makeRequest(), retryB2.grant, 'shared-task:account', { action: 'settings' }),
+    core.sharedTaskCommand(retryB2.makeRequest(), retryB2.grant, 'shared-task:account', {
+      action: 'owned',
+    }),
   ]);
-  assert.deepEqual(afterCloseA, { guestDelegation: false });
-  assert.equal(typeof (afterCloseB as { guestDelegation: boolean }).guestDelegation, 'boolean');
+  assert.equal((afterCloseA as { detail: { sharedTaskId: string } | null }).detail?.sharedTaskId, 'share-1');
+  assert.equal(Array.isArray(afterCloseB), true);
   assert.equal(f.state.bindCount, bindsBeforeCloseFail + 1);
   assert.equal(core.hasActiveSharing(), true);
+  assert.deepEqual(
+    await core.sharedTaskCommand(retryA2.makeRequest(), retryA2.grant, 'shared-task:account', {
+      action: 'settings', guestDelegation: false,
+    }),
+    { guestDelegation: false },
+  );
+});
+
+test('local guestDelegation settings work offline or without capability, survive reconnect revoked, block resurrection, and enforce writer locks and hold', async t => {
+  const f = await setup(t);
+  const core = f.makeCore();
+  const win = f.openWindow('local-settings');
+  const closedWin = f.openWindow('closed-local-settings');
+  closedWin.retire();
+  const lockFile = path.join(f.profile, `device-link-ownership-${f.ownerId}.lock.db`);
+  const canAcquireExclusiveLock = () => {
+    const probe = createSqliteExclusiveFileLock(lockFile, file => new Database(file, { timeout: 0 }));
+    const acquired = probe.tryAcquire();
+    if (acquired) probe.release();
+    return acquired;
+  };
+
+  f.state.online = false;
+  assert.deepEqual(
+    await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', { action: 'settings' }),
+    { guestDelegation: false },
+  );
+  assert.equal(f.state.replyCheck(), true);
+  assert.equal(core.hasActiveSharing(), false);
+  assert.equal(canAcquireExclusiveLock(), true);
+  await assert.rejects(
+    core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', { action: 'owned' }),
+    /DEVICE_LINK_NOT_CONNECTED/,
+  );
+  await assert.rejects(
+    core.sharedTaskCommand(closedWin.makeRequest(), closedWin.grant, 'shared-task:account', {
+      action: 'settings', guestDelegation: true,
+    }),
+    /AbortError|aborted|PRECONDITION_FAILED|PERMISSION_DENIED/,
+  );
+
+  f.state.online = true;
+  await core.startSharing();
+  await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+    action: 'settings', guestDelegation: true,
+  });
+  const opened = await core.sharedTaskCommand(win.makeRequest(), win.grant, 'maker:shared-task', {
+    action: 'open', sessionId: 'lead',
+  }) as { sharedTaskId: string };
+  const sharedTaskId = opened.sharedTaskId;
+  const snapshot = f.state.snapshots.find(item => item.sharedTaskId === sharedTaskId)!;
+  snapshot.revision += 1;
+  snapshot.guests = [{
+    memberId: 'member-guest-1',
+    accountId: 'guest-acct-1',
+    displayName: 'Guest 1',
+    status: 'joined',
+    version: 1,
+    joinedAt: 1000,
+    deviceIds: ['guest-dev-1'],
+  }];
+  await core.sharedTaskCommand(win.makeRequest(), win.grant, 'maker:shared-task', {
+    action: 'state', sessionId: 'lead',
+  });
+  const guestPeer = sharedTaskGuestPeer(sharedTaskId, 'member-guest-1', 'guest-dev-1');
+  const priorGrant = core.captureGuestDelegation(guestPeer);
+  priorGrant();
+
+  const bindsBeforeOffline = f.state.bindCount;
+  f.state.online = false;
+  assert.equal(core.hasActiveSharing(), false);
+
+  assert.deepEqual(
+    await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', { action: 'settings' }),
+    { guestDelegation: true },
+  );
+  assert.deepEqual(
+    await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+      action: 'settings', guestDelegation: false,
+    }),
+    { guestDelegation: false },
+  );
+  assert.equal(f.state.bindCount, bindsBeforeOffline);
+  assert.equal(canAcquireExclusiveLock(), true);
+  assert.equal(f.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation === true, false);
+  assert.throws(() => priorGrant(), /PERMISSION_DENIED|Shared task/);
+
+  await assert.rejects(
+    runDeviceLinkInvokeContext({ controllerDeviceId: 'peer-1', channel: 'shared-task:account' }, () =>
+      core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+        action: 'settings', guestDelegation: true,
+      }),
+    ),
+    /PERMISSION_DENIED/,
+  );
+
+  f.state.held = true;
+  await assert.rejects(
+    core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+      action: 'settings', guestDelegation: true,
+    }),
+    /PRECONDITION_FAILED|WRITER_STILL_RUNNING/,
+  );
+  f.state.held = false;
+  assert.equal(f.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation === true, false);
+
+  const externalLock = createSqliteExclusiveFileLock(lockFile, file => new Database(file, { timeout: 0 }));
+  assert.equal(externalLock.tryAcquire(), true);
+  try {
+    await assert.rejects(
+      core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+        action: 'settings', guestDelegation: true,
+      }),
+      /PRECONDITION_FAILED|WRITER_STILL_RUNNING/,
+    );
+  } finally {
+    externalLock.release();
+  }
+  assert.equal(f.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation === true, false);
+
+  f.state.online = true;
+  f.state.hasCapability = false;
+  assert.deepEqual(
+    await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', { action: 'settings' }),
+    { guestDelegation: false },
+  );
+  assert.deepEqual(
+    await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+      action: 'settings', guestDelegation: true,
+    }),
+    { guestDelegation: true },
+  );
+  assert.deepEqual(
+    await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+      action: 'settings', guestDelegation: false,
+    }),
+    { guestDelegation: false },
+  );
+  await assert.rejects(
+    core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', { action: 'owned' }),
+    /DEVICE_LINK_NOT_CONNECTED/,
+  );
+
+  f.state.hasCapability = true;
+  f.state.linkEpoch++;
+  await core.startSharing();
+  assert.deepEqual(
+    await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', { action: 'settings' }),
+    { guestDelegation: false },
+  );
+  assert.throws(() => core.captureGuestDelegation(guestPeer), /PERMISSION_DENIED/);
+  assert.throws(() => priorGrant(), /PERMISSION_DENIED|Shared task/);
+
+  await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+    action: 'settings', guestDelegation: true,
+  });
+  assert.throws(() => priorGrant(), /PERMISSION_DENIED|Shared task/);
+  const freshGrant = core.captureGuestDelegation(guestPeer);
+  freshGrant();
+
+  await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+    action: 'settings', guestDelegation: false,
+  });
+  await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+    action: 'settings', guestDelegation: true,
+  });
+  assert.throws(() => freshGrant(), /PERMISSION_DENIED|Shared task/);
+  const thirdGrant = core.captureGuestDelegation(guestPeer);
+  thirdGrant();
+
+  f.state.failClose = true;
+  f.state.online = false;
+  await assert.rejects(
+    core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+      action: 'settings', guestDelegation: false,
+    }),
+    /close failed|PRECONDITION_FAILED/,
+  );
+  assert.equal(canAcquireExclusiveLock(), false);
+  assert.equal(f.settings.readDeviceLinkSettings(true).sharedTaskGuestDelegation, true);
+  f.state.failClose = false;
+
+  assert.deepEqual(
+    await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+      action: 'settings', guestDelegation: false,
+    }),
+    { guestDelegation: false },
+  );
+  assert.equal(canAcquireExclusiveLock(), true);
+  assert.throws(() => thirdGrant(), /PERMISSION_DENIED|Shared task/);
+  f.state.online = true;
+  f.state.linkEpoch++;
+  await core.startSharing();
+  await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+    action: 'settings', guestDelegation: true,
+  });
+  assert.throws(() => thirdGrant(), /PERMISSION_DENIED|Shared task/);
+
+  f.state.online = false;
+  const winConc = f.openWindow('local-settings-conc');
+  const concurrentLocal = core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+    action: 'settings', guestDelegation: false,
+  });
+  f.state.online = true;
+  f.state.linkEpoch++;
+  const [localDone, restarted] = await Promise.all([
+    concurrentLocal,
+    core.sharedTaskCommand(winConc.makeRequest(), winConc.grant, 'shared-task:account', { action: 'owned' }),
+  ]);
+  assert.deepEqual(localDone, { guestDelegation: false });
+  assert.equal(Array.isArray(restarted), true);
+  assert.equal(core.hasActiveSharing(), true);
+  assert.throws(() => core.captureGuestDelegation(guestPeer), /PERMISSION_DENIED/);
+});
+
+test('production createHostDeviceLink + agentNetNode never accepts private: certificates and fail-closes self-hosted agentNetOnly selection without v2 identity-card fallback', async t => {
+  const f = await setup(t);
+  const relayId = '11111111-2222-4333-8444-555555555555';
+  const { root: privateRoot, bootstrap: privateBootstrap } = createPrivateNetwork('Private Relay', generateIdentity('priv-root'));
+  const { root: officialRoot, bootstrap: officialBootstrap } = createPrivateNetwork('Official Net', generateIdentity('off-root'));
+
+  const requestedPaths: string[] = [];
+  const relayServer = http.createServer((req, res) => {
+    const url = req.url ?? '/';
+    requestedPaths.push(`${req.method} ${url}`);
+    if (url === '/api/agent-net/info') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ mode: 'self-hosted', features: ['private-sharing-v1'] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>(resolve => relayServer.listen(0, '127.0.0.1', resolve));
+  const relayBase = `http://127.0.0.1:${(relayServer.address() as AddressInfo).port}`;
+  t.after(() => new Promise<void>(resolve => relayServer.close(() => resolve())));
+
+  const endpointDir = path.join(f.root, 'endpoints-priv-boundary');
+  fs.mkdirSync(endpointDir, { recursive: true });
+  fs.writeFileSync(path.join(endpointDir, 'endpoint.global.json'), JSON.stringify({
+    authApiBaseUrl: 'https://auth.fixture.invalid',
+    deviceLinkApiBaseUrl: 'https://dl.fixture.invalid',
+    agentNetApiBaseUrl: relayBase,
+  }));
+
+  const privateSecrets = new Map<string, string>();
+  const { createAgentNetNode } = await import('../../../../desktop/src/main/device-link/agentNetNode.js');
+  const privateNode = createAgentNetNode({
+    base: () => relayBase,
+    subject: () => f.ownerId,
+    deviceId: () => 'host-self',
+    deviceName: () => 'Host Self',
+    enabled: () => true,
+    current: () => true,
+    readSecret: async key => privateSecrets.get(key) ?? null,
+    writeSecret: async (key, value) => { privateSecrets.set(key, value); },
+    enroll: async (_base, body) => ({
+      rootPublicKey: privateBootstrap.rootPublicKey,
+      certificate: issueCertificate(privateRoot, {
+        networkId: `private:${relayId}`,
+        subject: f.ownerId,
+        identity: body as { deviceId: string; signingKey: string; transportKey: string },
+        role: 'owner',
+      }),
+    }),
+    fetch: (input, init) => fetch(input, init),
+    createWebSocket: async () => { throw new Error('unexpected websocket'); },
+    workerFile: () => 'synthetic-worker.mjs',
+    coreModule: async () => ({}) as WebAssembly.Module,
+    log: { info() {}, warn() {} },
+  });
+  await assert.rejects(() => privateNode.member(), /ENROLLMENT_IDENTITY_MISMATCH/);
+  assert.equal(privateNode.currentMember(), null);
+
+  class SimWire extends EventEmitter {
+    bufferedAmount = 0;
+    send() {}
+    close() { this.emit('close', 1000); }
+    useSessions() {}
+    restrictPeers() {}
+    knowsPeer() { return false; }
+    supports() { return false; }
+    session() { return null; }
+    pathTo() { return null; }
+    peerSnapshot() { return null; }
+  }
+  const openSockets: SimWire[] = [];
+  const socketOpened = Promise.withResolvers<void>();
+  t.mock.method(AgentNetWorkerSocket, 'open', async () => {
+    const sock = new SimWire();
+    openSockets.push(sock);
+    setImmediate(() => {
+      sock.emit('open');
+      socketOpened.resolve();
+    });
+    return sock as never;
+  });
+
+  const secrets = new Map<string, string>();
+  const dl = createHostDeviceLink({
+    profileDir: f.profile,
+    worktree: createHostWorktreeLifecycle(f.profile),
+    version: '0.0.0-test',
+    sessionInTurn: () => false,
+    getWsUrl: () => 'ws://127.0.0.1:9',
+    getToken: async () => 'synthetic-token',
+    canRegister: () => true,
+    invoke: async () => ({ status: 200, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => ({}),
+    closeRuntimeSession: async () => {},
+    disableShareAvailability: async () => {},
+    createWebSocket: async () => {
+      const sock = new SimWire();
+      setImmediate(() => sock.emit('open'));
+      return sock as never;
+    },
+    agentNet: {
+      base: () => relayBase,
+      subject: () => f.ownerId,
+      deviceId: () => 'host-self',
+      deviceName: () => 'Host Self',
+      readSecret: async (key: string) => secrets.get(key) ?? null,
+      writeSecret: async (key: string, value: string) => { secrets.set(key, value); },
+      enroll: async (_base: string, body: unknown) => ({
+        rootPublicKey: officialBootstrap.rootPublicKey,
+        certificate: issueCertificate(officialRoot, {
+          networkId: 'account:official',
+          subject: f.ownerId,
+          identity: body as { deviceId: string; signingKey: string; transportKey: string },
+          role: 'member',
+        }),
+      }),
+      fetch: (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => fetch(input, init),
+      createWebSocket: async () => new SimWire() as never,
+      workerFile: () => 'synthetic-worker.mjs',
+      coreModule: async () => ({}) as WebAssembly.Module,
+      log: { info() {}, warn() {} },
+    },
+  } as unknown as Parameters<typeof createHostDeviceLink>[0]);
+  t.after(() => dl.stop());
+  await dl.setAgentNetEnabled(true);
+  await dl.setEnabled(true);
+  await socketOpened.promise;
+  assert.ok(dl.captureSharedTaskTransport()?.encryptedMember?.current());
+
+  const networkPorts = createHostSharedTaskNetworkPorts({
+    profileDir: f.profile,
+    current: () => true,
+    account: () => ({ authenticated: true, realm: 'global' }),
+    accountUser: () => ({ id: f.ownerId, name: 'Host User' }),
+    runtimeOwner: () => f.ownerId,
+    deviceId: () => 'host-self',
+    hasExplicitDeviceId: () => true,
+    endpointDir: () => endpointDir,
+    transport: () => dl.captureSharedTaskTransport(),
+    credentials: () => ({ decrypt: value => value }),
+    serverApi: f.serverApi as never,
+  });
+
+  const officialSelected = networkPorts.selection();
+  assert.equal(officialSelected.encryptedActive, true);
+  assert.equal(officialSelected.service?.v, 2);
+  assert.equal(officialSelected.service?.networkId, 'account:official');
+
+  setSelfHostedRelaySource(() => ({
+    relayId,
+    name: 'Private Self-Hosted Relay',
+    baseUrl: relayBase,
+    role: 'owner',
+    credential: '',
+    deviceId: 'host-self',
+    signingSeed: 'seed',
+    ownerPublicKey: privateBootstrap.rootPublicKey,
+  }));
+  t.after(() => setSelfHostedRelaySource(null));
+
+  const selfHostedSelected = networkPorts.selection();
+  assert.equal(selfHostedSelected.encryptedActive, false);
+  assert.equal(selfHostedSelected.service, null);
+  assert.equal(selfHostedSelected.allowLegacy, false);
+
+  let identityCardCalls = 0;
+  const api = createHostSharedTaskApi(
+    f.profile,
+    f.ownerId,
+    'host-self',
+    { encrypt: v => v, decrypt: v => v },
+    {
+      service: () => networkPorts.selection().service,
+      allowLegacy: () => networkPorts.selection().allowLegacy,
+      encryptedActive: () => networkPorts.selection().encryptedActive,
+      serverRoot: 'https://dl.fixture.invalid',
+      app: 'cindy',
+      realm: 'global',
+      displayName: () => 'Host User',
+      legacyRequest: async () => { throw new Error('unexpected legacy request'); },
+      member: () => dl.captureSharedTaskTransport()?.encryptedMember?.current() ?? null,
+      identityCard: async () => {
+        identityCardCalls += 1;
+        return { card: 'unexpected-card', expiresAt: new Date(Date.now() + 60_000).toISOString() };
+      },
+      fetch: (input, init) => fetch(input, init),
+      createWebSocket: async () => new SimWire() as never,
+    },
+    () => {},
+  );
+  await assert.rejects(() => api.tasks.create('lead', 'Private Task'), /DEVICE_LINK_NOT_CONNECTED/);
+  assert.equal(identityCardCalls, 0);
+  assert.equal(requestedPaths.some(entry => entry.includes('/api/agent-net/sharing/')), false);
 });
