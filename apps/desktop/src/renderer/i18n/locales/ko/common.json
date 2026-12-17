@@ -12807,6 +12807,10 @@
       "addAria": "탭 추가",
       "addFailed": "탭을 추가하지 못했습니다",
       "tabCloseAria": "탭 닫기",
+      "pin": "탭 고정",
+      "unpin": "탭 고정 해제",
+      "scrollLeft": "탭을 왼쪽으로 스크롤",
+      "scrollRight": "탭을 오른쪽으로 스크롤",
       "pinnedAria": "전역 탭, 작업을 전환해도 유지됩니다",
       "menu": {
         "addLabel": "탭 추가",

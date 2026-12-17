@@ -251,9 +251,14 @@ describe('BrowserTabBody navigation', () => {
       expect(browserState.goBack).not.toHaveBeenCalled();
       expect(browserState.goForward).not.toHaveBeenCalled();
       other.blur();
+      localStorage.setItem('right-sidebar-pins-v1:session-a', '["tab-browser"]');
+      act(() => command({ command: 'close-tab' }));
+      expect(close).not.toHaveBeenCalled();
+      localStorage.removeItem('right-sidebar-pins-v1:session-a');
       act(() => command({ command: 'close-tab' }));
       expect(close).toHaveBeenCalledWith('session-a', 'tab-browser');
     } finally {
+      localStorage.removeItem('right-sidebar-pins-v1:session-a');
       other.remove();
       close.mockRestore();
     }

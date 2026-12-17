@@ -12807,6 +12807,10 @@
       "addAria": "增分页",
       "addFailed": "增分页未成",
       "tabCloseAria": "阖分页",
+      "pin": "固页签",
+      "unpin": "解固",
+      "scrollLeft": "左移页签",
+      "scrollRight": "右移页签",
       "pinnedAria": "全域分页，易差事时仍留",
       "menu": {
         "addLabel": "增分页",

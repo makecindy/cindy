@@ -12807,6 +12807,10 @@
       "addAria": "新增標籤",
       "addFailed": "新增標籤失敗",
       "tabCloseAria": "關閉標籤",
+      "pin": "固定分頁",
+      "unpin": "取消固定",
+      "scrollLeft": "向左捲動分頁",
+      "scrollRight": "向右捲動分頁",
       "pinnedAria": "全域頁籤，切換任務時保留",
       "menu": {
         "addLabel": "新增標籤",

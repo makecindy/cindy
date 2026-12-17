@@ -12973,6 +12973,10 @@
       "addAria": "Ajouter un onglet",
       "addFailed": "Impossible d'ajouter l'onglet",
       "tabCloseAria": "Fermer l'onglet",
+      "pin": "Épingler l’onglet",
+      "unpin": "Désépingler l’onglet",
+      "scrollLeft": "Faire défiler les onglets vers la gauche",
+      "scrollRight": "Faire défiler les onglets vers la droite",
       "pinnedAria": "Onglet global, conservé d'une tâche à l'autre",
       "menu": {
         "addLabel": "Ajouter un onglet",

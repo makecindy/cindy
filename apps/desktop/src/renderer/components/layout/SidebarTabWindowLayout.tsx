@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { PanelRight } from 'lucide-react';
 
 import { RightSidebarShell } from '@/features/right-sidebar/RightSidebarShell';
+import { isTabPinned } from '@/features/right-sidebar/tabPins';
 import { ToastContainer } from '@/components/ui/toast';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
@@ -264,6 +265,7 @@ export function SidebarTabWindowLayout() {
         if (findGlobalTab(tabId)) removeGlobalTab(tabId);
         return;
       }
+      if (isTabPinned(ref.sessionId, tabId)) return;
       await closeTab(ref.sessionId, tabId);
       setRecheck((n) => n + 1);
     },

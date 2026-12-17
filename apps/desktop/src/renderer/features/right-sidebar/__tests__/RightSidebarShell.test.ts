@@ -97,7 +97,7 @@ import {
   getActiveGlobalTabId,
   requestRevealSessionTab,
 } from '../globalTabs';
-import { __resetTabGroupsForTest, getTabGroup } from '../tabGroups';
+import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '../tabGroups';
 import { toast } from '@/lib/toast';
 import { writePanelCollapsed } from '@/layout/collapsePrefs';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
@@ -426,6 +426,90 @@ describe('RightSidebarShell empty state', () => {
     expect(getBucket('s1').activeTabId).toBeNull();
     fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.subagents'));
     expect(active).toHaveBeenLastCalledWith(getBucket('s1').tabs[0].id);
+  });
+
+  it.each([
+    ['files', 'terminal'],
+    ['terminal', 'files'],
+  ])('selects the visible neighbor after closing %s with interleaved pins', async (activeTabId, neighbor) => {
+    const sessionId = 'pin-close';
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'files', kind: 'file-browser', state: null },
+        { id: 'browser', kind: 'web-browser', state: null },
+        { id: 'terminal', kind: 'terminal', state: null },
+        { id: 'review', kind: 'review', state: null },
+      ],
+      activeTabId,
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null, isMac: true, unifiedTopbar: true,
+    }));
+    const strip = await screen.findByTestId('right-sidebar-tab-strip');
+    const order = () => Array.from(strip.querySelectorAll<HTMLElement>('[data-tab-pill]'), (el) => el.dataset.tabPill);
+    await waitFor(() => expect(order()).toEqual(['files', 'browser', 'terminal', 'review']));
+    for (const id of ['browser', 'review']) {
+      fireEvent.contextMenu(strip.querySelector(`[data-tab-pill="${id}"]`)!);
+      fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    }
+    expect(order()).toEqual(['browser', 'review', 'files', 'terminal']);
+    fireEvent.click(strip.querySelector(`[data-tab-pill="${activeTabId}"] [aria-label="rightSidebar.tabs.tabCloseAria"]`)!);
+    await waitFor(() => expect(tabsIpc.setActive).toHaveBeenLastCalledWith({ sessionId, id: neighbor }));
+    expect(getBucket(sessionId).activeTabId).toBe(neighbor);
+    expect(getBucket(sessionId).tabs.map((tab) => tab.id)).toEqual(
+      ['files', 'browser', 'terminal', 'review'].filter((id) => id !== activeTabId),
+    );
+  });
+
+  it('skips tabs in other groups and windows when choosing a neighbor beside a pin', async () => {
+    const sessionId = 'pin-close-group';
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'files', kind: 'file-browser', state: null },
+        { id: 'browser', kind: 'web-browser', state: null },
+        { id: 'left-tab', kind: 'web-browser', state: null },
+        { id: 'other-window', kind: 'web-browser', state: null },
+        { id: 'terminal', kind: 'terminal', state: null },
+      ],
+      activeTabId: 'files',
+    });
+    setTabGroup('left-tab', 'left');
+    __setSidebarTabWindowsStateForTest({ 'other-window': { windowId: 'w2', sessionId, open: true } });
+    localStorage.setItem('right-sidebar-pins-v1:' + sessionId, '["browser"]');
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, isMac: true, unifiedTopbar: true,
+    }));
+    await screen.findByTestId('right-sidebar-fixed-tabs');
+    await act(async () => { await closeTab(sessionId, 'files'); });
+    expect(getBucket(sessionId).activeTabId).toBe('terminal');
+    expect(tabsIpc.setActive).toHaveBeenLastCalledWith({ sessionId, id: 'terminal' });
+  });
+
+  it('preserves pinned task tabs when closing all from another tab', async () => {
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'tab-files', kind: 'file-browser', state: null },
+        { id: 'tab-web', kind: 'web-browser', state: null },
+      ],
+      activeTabId: 'tab-files',
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId: 'pin-test',
+      workdir: '/tmp/repo',
+      remoteHostId: null,
+      isMac: true,
+      unifiedTopbar: true,
+      subagentsAvailable: false,
+    }));
+    const files = await screen.findByText('rightSidebar.tabs.kinds.fileBrowser');
+    fireEvent.contextMenu(files.closest('.group')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    fireEvent.contextMenu(screen.getByText('rightSidebar.tabs.kinds.browser').closest('.group')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.contextMenu.closeAll'));
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'tab-web' }));
+    expect(tabsIpc.close).toHaveBeenCalledTimes(1);
+    expect(getBucket('pin-test').tabs.map((tab) => tab.id)).toEqual(['tab-files']);
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.tabs.unpin' }));
   });
 
   it('pins global plugin-view tabs across tasks without touching the task bucket active marker', async () => {
@@ -1410,6 +1494,31 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() =>
       expect(tabsIpc.setActive).toHaveBeenCalledWith({ sessionId: 's1', id: 'tab-terminal' }),
     );
+  });
+
+  it('cycles in both directions through the displayed order after pinning a middle tab', async () => {
+    const sessionId = 'pin-cycle';
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'files', kind: 'file-browser', state: null },
+        { id: 'browser', kind: 'web-browser', state: null },
+        { id: 'terminal', kind: 'terminal', state: null },
+      ],
+      activeTabId: 'browser',
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, isMac: true, unifiedTopbar: true,
+    }));
+    const browser = await screen.findByText('rightSidebar.tabs.kinds.browser');
+    fireEvent.contextMenu(browser.closest('.group')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    dispatchShortcut('BracketRight', { metaKey: true, shiftKey: true });
+    await waitFor(() => expect(getBucket(sessionId).activeTabId).toBe('files'));
+    for (const id of ['browser', 'terminal']) {
+      act(() => rsbBrowserCommandListeners.forEach((listener) => listener({ command: 'right-tab-prev' })));
+      await waitFor(() => expect(getBucket(sessionId).activeTabId).toBe(id));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.tabs.unpin' }));
   });
 
   it('cycles tabs from a focused webview guest command', async () => {

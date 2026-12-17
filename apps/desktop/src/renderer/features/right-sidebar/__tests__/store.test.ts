@@ -732,6 +732,69 @@ describe('RSB store', () => {
       expect(after.activeTabId).toBe(b.id);
     });
 
+    it.each(['handoff', 'refresh'])('selects the displayed neighbor on a %s close without another close IPC', async (source) => {
+      const tabs = ['browser', 'files', 'review', 'terminal'].map((id) => ({
+        id, kind: 'web-browser' as const, state: null,
+      }));
+      ipc.list.mockResolvedValueOnce({ tabs, activeTabId: 'files' });
+      await store.ensureHydrated('s1');
+      const key = 'right-sidebar-pins-v1:s1';
+      localStorage.setItem(key, '["browser","review"]');
+      try {
+        if (source === 'handoff') {
+          store.removeTabLocally('s1', 'files');
+        } else {
+          ipc.list.mockResolvedValueOnce({
+            tabs: tabs.filter((tab) => tab.id !== 'files'),
+            activeTabId: 'terminal',
+          });
+          await store.refreshSessionFromDb('s1');
+        }
+        expect(store.getBucket('s1').activeTabId).toBe('terminal');
+        expect(ipc.close).not.toHaveBeenCalled();
+        expect(ipc.setActive).not.toHaveBeenCalled();
+      } finally {
+        localStorage.removeItem(key);
+      }
+    });
+
+    it('uses the previous group before clearing a removed active tab during refresh', async () => {
+      const { clearTabGroup, setTabGroup, getTabGroup } = await import('../tabGroups');
+      const tabs = ['files', 'browser', 'terminal'].map((id) => ({
+        id, kind: 'web-browser' as const, state: null,
+      }));
+      ipc.list.mockResolvedValueOnce({ tabs, activeTabId: 'files' });
+      await store.ensureHydrated('s1');
+      setTabGroup('files', 'left');
+      setTabGroup('terminal', 'left');
+      try {
+        ipc.list.mockResolvedValueOnce({ tabs: tabs.slice(1), activeTabId: 'browser' });
+        await store.refreshSessionFromDb('s1');
+        expect(store.getBucket('s1').activeTabId).toBe('terminal');
+        expect(getTabGroup('files')).toBe('right');
+      } finally {
+        clearTabGroup('files');
+        clearTabGroup('terminal');
+      }
+    });
+
+    it('restores the stored index and active tab if closing with interleaved pins fails', async () => {
+      const files = await store.addTab('s1', 'file-browser', null);
+      const browser = await store.addTab('s1', 'web-browser', null);
+      const terminal = await store.addTab('s1', 'terminal', null);
+      await store.setActiveTab('s1', files.id);
+      const key = 'right-sidebar-pins-v1:s1';
+      localStorage.setItem(key, JSON.stringify([browser.id]));
+      try {
+        ipc.close.mockRejectedValueOnce(new Error('close failed'));
+        await expect(store.closeTab('s1', files.id)).rejects.toThrow('close failed');
+        expect(store.getBucket('s1').tabs.map((tab) => tab.id)).toEqual([files.id, browser.id, terminal.id]);
+        expect(store.getBucket('s1').activeTabId).toBe(files.id);
+      } finally {
+        localStorage.removeItem(key);
+      }
+    });
+
     it('rolls back on IPC failure', async () => {
       const a = await store.addTab('s1', 'file-browser', null);
       ipc.close.mockRejectedValueOnce(new Error('boom'));

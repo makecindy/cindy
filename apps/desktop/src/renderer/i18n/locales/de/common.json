@@ -12870,6 +12870,10 @@
       "addAria": "Tab hinzufügen",
       "addFailed": "Tab konnte nicht hinzugefügt werden",
       "tabCloseAria": "Tab schließen",
+      "pin": "Tab anheften",
+      "unpin": "Tab lösen",
+      "scrollLeft": "Tabs nach links scrollen",
+      "scrollRight": "Tabs nach rechts scrollen",
       "pinnedAria": "Globaler Tab, bleibt über Aufgaben hinweg erhalten",
       "menu": {
         "addLabel": "Tab hinzufügen",

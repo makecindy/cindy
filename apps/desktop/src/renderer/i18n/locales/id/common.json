@@ -12854,6 +12854,10 @@
       "addAria": "Tambah tab",
       "addFailed": "Gagal menambah tab",
       "tabCloseAria": "Tutup tab",
+      "pin": "Sematkan tab",
+      "unpin": "Lepas sematan tab",
+      "scrollLeft": "Gulir tab ke kiri",
+      "scrollRight": "Gulir tab ke kanan",
       "pinnedAria": "Tab global, tetap ada saat berganti tugas",
       "menu": {
         "addLabel": "Tambah tab",

@@ -12973,6 +12973,10 @@
       "addAria": "Agregar pestaña",
       "addFailed": "No se pudo agregar la pestaña",
       "tabCloseAria": "Cerrar pestaña",
+      "pin": "Fijar pestaña",
+      "unpin": "Desfijar pestaña",
+      "scrollLeft": "Desplazar pestañas a la izquierda",
+      "scrollRight": "Desplazar pestañas a la derecha",
       "pinnedAria": "Pestaña global, se conserva entre tareas",
       "menu": {
         "addLabel": "Agregar pestaña",

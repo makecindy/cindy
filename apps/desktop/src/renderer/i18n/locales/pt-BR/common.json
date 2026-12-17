@@ -12973,6 +12973,10 @@
       "addAria": "Adicionar aba",
       "addFailed": "Falha ao adicionar aba",
       "tabCloseAria": "Fechar aba",
+      "pin": "Fixar guia",
+      "unpin": "Desafixar guia",
+      "scrollLeft": "Rolar guias para a esquerda",
+      "scrollRight": "Rolar guias para a direita",
       "pinnedAria": "Aba global, mantida entre tarefas",
       "menu": {
         "addLabel": "Adicionar aba",

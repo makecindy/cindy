@@ -12869,6 +12869,10 @@
       "addAria": "Add tab",
       "addFailed": "Failed to add tab",
       "tabCloseAria": "Close tab",
+      "pin": "Pin tab",
+      "unpin": "Unpin tab",
+      "scrollLeft": "Scroll tabs left",
+      "scrollRight": "Scroll tabs right",
       "pinnedAria": "Global tab, kept across sessions",
       "menu": {
         "addLabel": "Add tab",

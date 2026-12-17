@@ -12973,6 +12973,10 @@
       "addAria": "Adicionar separador",
       "addFailed": "Falha ao adicionar separador",
       "tabCloseAria": "Fechar separador",
+      "pin": "Fixar separador",
+      "unpin": "Desafixar separador",
+      "scrollLeft": "Deslocar separadores para a esquerda",
+      "scrollRight": "Deslocar separadores para a direita",
       "pinnedAria": "Separador global, mantido entre tarefas",
       "menu": {
         "addLabel": "Adicionar separador",

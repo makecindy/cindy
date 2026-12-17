@@ -1,3 +1,4 @@
+import { isTabPinned } from '@/features/right-sidebar/tabPins';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PanelRight } from 'lucide-react';
@@ -199,6 +200,7 @@ export function SidebarWindowLayout() {
     if (interactiveSessionId) {
       const bucket = getBucket(interactiveSessionId);
       if (bucket.activeTabId) {
+        if (isTabPinned(interactiveSessionId, bucket.activeTabId)) return true;
         void closeTab(interactiveSessionId, bucket.activeTabId).catch((err) => {
           log.warn('close tab via shortcut failed', err);
         });

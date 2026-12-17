@@ -12807,6 +12807,10 @@
       "addAria": "添加标签",
       "addFailed": "添加标签失败",
       "tabCloseAria": "关闭标签",
+      "pin": "固定标签",
+      "unpin": "取消固定",
+      "scrollLeft": "向左滚动标签",
+      "scrollRight": "向右滚动标签",
       "pinnedAria": "全局标签，切换任务时保留",
       "menu": {
         "addLabel": "添加标签",

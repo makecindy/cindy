@@ -12807,6 +12807,10 @@
       "addAria": "タブを追加",
       "addFailed": "タブを追加できませんでした",
       "tabCloseAria": "タブを閉じる",
+      "pin": "タブを固定",
+      "unpin": "タブの固定を解除",
+      "scrollLeft": "タブを左にスクロール",
+      "scrollRight": "タブを右にスクロール",
       "pinnedAria": "グローバルタブ。タスクを切り替えても保持されます",
       "menu": {
         "addLabel": "タブを追加",

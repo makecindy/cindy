@@ -12807,6 +12807,10 @@
       "addAria": "增分頁",
       "addFailed": "增分頁未成",
       "tabCloseAria": "闔分頁",
+      "pin": "固頁籤",
+      "unpin": "解固",
+      "scrollLeft": "左移頁籤",
+      "scrollRight": "右移頁籤",
       "pinnedAria": "全域分頁，易差事時仍留",
       "menu": {
         "addLabel": "增分頁",
