@@ -23,7 +23,7 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => h.devices,
 }));
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
-import { useRemoteBotSync, useRemoteBots, useRemoteCindyIds, markRemoteBotRead, retryRemoteBotRoster } from '../useRemoteBots';
+import { useRemoteBotSync, useRemoteBots, useRemoteCindyIds, markRemoteBotRead, retryRemoteBotRoster, setRemoteBotPinned } from '../useRemoteBots';
 import { parseRemoteCollectionListRequest, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { parseRemoteBots, remoteBotKey, isRemoteBotUnread } from '../remoteBotRoster';
 import { setDataOwnerGeneration, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -1096,4 +1096,38 @@ it('refreshes an online home roster when cloud actors assign a moved companion t
     name: 'Moved Writer',
     online: true,
   })]));
+});
+
+it('pins on the hosting computer, refreshes from its result and accepts unpin pushes', async () => {
+  h.devices = [host('mini'), host('older')];
+  let pinned = false;
+  h.invoke.mockImplementation(async (device, channel, args) => {
+    if (channel === REMOTE_RESOURCE_LIST_CHANNEL) {
+      const value = collection();
+      if (device === 'mini') Object.assign(value.items[0]!.display, { pinned, ...(pinned ? { pinnedAt: 250 } : {}) });
+      return value;
+    }
+    if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL) {
+      expect(args[0]).toMatchObject({ actionId: 'pin', resourceRef: { id: 'same-bot' }, input: { pinned: true } });
+      pinned = true;
+      return { pinned, pinnedAt: 250 };
+    }
+    return { ok: true, delegations: [] };
+  });
+  const { result } = renderHook(useRoster);
+  await waitFor(() => expect(result.current).toHaveLength(2));
+  await expect(setRemoteBotPinned('older', 'same-bot', true)).rejects.toThrow('Buddy unavailable');
+  const buddy = () => result.current.find(bot => bot.deviceId === 'mini');
+  await act(async () => setRemoteBotPinned('mini', 'same-bot', true));
+  await waitFor(() => expect(buddy()).toMatchObject({ pinned: true, pinnedAt: 250 }));
+  expect(h.invoke).toHaveBeenCalledWith('mini', REMOTE_RESOURCE_INVOKE_CHANNEL, [expect.objectContaining({ actionId: 'pin' })]);
+  act(() => h.status({ status: 'reconnecting' }));
+  expect(buddy()).toMatchObject({ online: false, pinned: true, pinnedAt: 250 });
+  await expect(setRemoteBotPinned('mini', 'same-bot', false)).rejects.toThrow('Buddy unavailable');
+  act(() => h.status({ status: 'online' }));
+  await waitFor(() => expect(buddy()?.online).toBe(true));
+  pinned = false;
+  act(() => h.push({ deviceId: 'mini', channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId: 'teammates' } }));
+  await waitFor(() => expect(buddy()?.pinned).toBe(false), { timeout: 2000 });
+  expect(buddy()?.pinnedAt).toBeUndefined();
 });

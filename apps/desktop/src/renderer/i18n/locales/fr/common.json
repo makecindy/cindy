@@ -1514,6 +1514,8 @@
     "privacyActive": "L'écran de confidentialité est activé. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
     "privacyStarting": "Activation de l’écran de confidentialité",
     "privacyStartFailed": "La protection de tous les écrans n’a pas pu être confirmée. Connexion interrompue. Vérifiez la version et les autorisations de l’ordinateur distant.",
+    "privacyStartUnsupported": "Cet ordinateur ne prend pas encore en charge l’activation de l’écran de confidentialité avant la connexion. Connexion interrompue.",
+    "privacyConnectWithoutHint": "Restez déconnecté si la confidentialité sur place est nécessaire. Sans écran de confidentialité, l’écran de l’ordinateur distant reste visible sur place.",
     "privacyStartTimeout": "Le délai de confirmation de l’écran de confidentialité a expiré. Connexion interrompue.",
     "connectWithoutPrivacy": "Désactiver l’écran de confidentialité et se connecter",
     "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
@@ -2330,6 +2332,7 @@
       "footnote": "Phase A : gestion des connexions SSH uniquement. L'exécution d'Agents sur la machine distante arrivera dans une prochaine mise à jour.",
       "viaAuth": "via {{label}}",
       "managedAliasConflict": "Cet alias SSH est défini à la fois dans la configuration gérée par Cindy et dans une configuration externe. Les détails de connexion sont en lecture seule et cet hôte ne peut pas être retiré ici.",
+      "clientModeHint": "En mode client, vous ne pouvez pas ajouter, modifier ou supprimer des hôtes.",
       "readOnlyFromSshConfig": "Les détails de connexion proviennent de la configuration SSH",
       "importedAgentHint": "S’authentifie via l’agent local de clés SSH (ssh-agent). Une connexion ssh réussie dans le terminal ne garantit pas que l’agent est prêt.",
       "agentError": {
@@ -5478,7 +5481,7 @@
           "not-found": "Modèle introuvable. Vérifiez le nom dans la bibliothèque ou le lien.",
           "unauthorized": "Ce modèle nécessite une connexion à Hugging Face pour être téléchargé.",
           "refused": "Impossible de joindre le service de modèles locaux. Vérifiez qu'Ollama est en cours d'exécution.",
-          "generic": "Impossible de télécharger le modèle"
+          "generic": "Échec du téléchargement du modèle. Vérifiez la connexion et l’espace disque disponible, puis réessayez."
         },
         "added": "Modèle ajouté à Cindy",
         "status": {
@@ -8073,6 +8076,8 @@
           "unlink": "Dissocier WeCom",
           "unlinkConfirmTitle": "Dissocier WeCom (organisation) ?",
           "unlinkConfirmDescription": "WeCom ne transmettra plus de messages à cet appareil. Vos projets locaux et les autres canaux ne sont pas affectés.",
+          "pluginLabel": "Mes documents et agenda · plugin WeCom",
+          "pluginOpen": "Ouvrir",
           "status": {
             "checking": "Vérification de la prise en charge par le serveur…",
             "unavailable": "Indisponible sur ce serveur",
@@ -14919,6 +14924,16 @@
         "reactionCount": "{{emoji}} · {{count}} réactions",
         "reactionTotal": "{{emoji}} · {{count}} réactions",
         "reactionWho": "{{emoji}} · {{count}} réactions : {{names}}",
+        "reactionPeople_many": "{{count}} réactions",
+        "reactionPeople_one": "{{count}} réaction",
+        "reactionPeople_other": "{{count}} réactions",
+        "reactorsShown_many": "{{count}} personnes chargées",
+        "reactorsShown_one": "{{count}} personne chargée",
+        "reactorsShown_other": "{{count}} personnes chargées",
+        "reactorsRemaining_many": "et {{count}} autres personnes",
+        "reactorsRemaining_one": "et {{count}} autre personne",
+        "reactorsRemaining_other": "et {{count}} autres personnes",
+        "reactorsLoadFailed": "Impossible de charger les noms",
         "reactorSelf": "Vous",
         "reactorFormer": "{{name}} (ne fait plus partie du groupe)",
         "reactorsUnavailable_one": "Nom indisponible pour {{count}} autre membre",
@@ -20429,7 +20444,9 @@
       "connectionAdded": "Adresse de connexion de « {{label}} » ajoutée"
     },
     "ghostPreview": {
-      "opened": "Page d'aperçu ouverte"
+      "opened": "Page d'aperçu ouverte",
+      "remoteExpiredTitle": "Cet aperçu a expiré",
+      "remoteExpiredBody": "Revenez à la conversation et cliquez à nouveau sur le bouton de la carte du plugin."
     },
     "sideChat": {
       "returnMain": "Retour à la tâche principale",
@@ -28414,7 +28431,18 @@
         "off": "Aucune réserve (0%)",
         "option": "Réserver {{percent}}%",
         "optionRecommended": "Réserver {{percent}}% (Recommandé)",
-        "summary": "Réserve ≥{{percent}}%"
+        "summary": "Réserve ≥{{percent}}%",
+        "hintOff": "Aucune réserve avant épuisement · Ne s’applique pas aux sources à l’usage",
+        "hintActive": "Arrête la source à ≤{{percent}}% restants · Ne s’applique pas aux sources à l’usage",
+        "rangeError": "Saisissez un entier de 0 à 99 ; 100% désactive toutes les sources par abonnement",
+        "presetOff": "Aucune",
+        "presetRecommended": "{{percent}}% Recommandé",
+        "customBadge": "Personnalisé · {{percent}}%",
+        "decrease": "Diminuer de 1%",
+        "increase": "Augmenter de 1%",
+        "sliderAria": "Curseur de réserve minimale de quota",
+        "presetsAria": "Préréglages de réserve de quota",
+        "scaleOff": "0% (Aucune)"
       },
       "newRoute": "Nouvelle route",
       "newRouteName": "Nouvelle route",
@@ -29118,5 +29146,137 @@
     "routeBrowserXvfbHint": "Utilisez DISPLAY {{display}} pour lancer des sessions navigateur sans tête sur cet écran virtuel.",
     "routeBrowserMissing": "Aucun navigateur géré par Cindy en cours d'exécution. Démarrez d’abord l’automatisation navigateur.",
     "permissionRequired": "Accordez l’autorisation Accessibilité dans les Réglages Système pour déplacer les fenêtres sans voler le focus."
+  },
+  "peerInbox": {
+    "messageSource": "Du Cindy de {{name}}",
+    "messageSourceUnnamed": "Un message Cindy",
+    "title": "Messages",
+    "taskTitle": "Messages de {{name}}",
+    "bell": {
+      "new": "Nouveaux messages"
+    },
+    "list": {
+      "open": "À traiter",
+      "done": "Traités",
+      "emptyTitle": "Pas encore de messages",
+      "emptyHint": "Les messages envoyés par le Cindy de vos collègues et contacts s'affichent ici."
+    },
+    "summary": {
+      "ask": "En attente de votre décision",
+      "scheduled": "Traités toutes les {{n}} min",
+      "now": "Traités dès réception"
+    },
+    "status": {
+      "recalled": "Retiré par l'expéditeur",
+      "working": "Cindy s'en occupe",
+      "requested": "Démarrage imminent",
+      "requestedOn": "En attente de {{device}}",
+      "failed": "Échec du traitement. En attente de votre décision",
+      "capped": "Limite horaire atteinte. En attente de votre décision",
+      "ask": "En attente de votre décision",
+      "scheduled": "En attente du prochain passage",
+      "now": "En attente de traitement",
+      "replied": "Répondu",
+      "noReply": "Traité, aucune réponse nécessaire",
+      "manual": "Marqué comme traité"
+    },
+    "request": {
+      "status": "Souhaite vous ajouter",
+      "body": "{{name}} souhaite vous ajouter à ses contacts. Si vous acceptez, son Cindy pourra vous envoyer des messages.",
+      "accept": "Accepter",
+      "decline": "Refuser"
+    },
+    "detail": {
+      "mine": "Mon Cindy",
+      "handle": "Confier à Cindy",
+      "handleOn": "Traiter sur {{device}}",
+      "markDone": "Marquer comme traité",
+      "markOpen": "Marquer comme à traiter",
+      "openTask": "Ouvrir la tâche",
+      "recalled": "L'expéditeur a retiré ce message."
+    },
+    "note": {
+      "person": "Cindy le traitera dans la tâche de {{name}}.",
+      "message": "Cindy ouvrira une nouvelle tâche pour ce message."
+    },
+    "arrival": {
+      "label": "À réception",
+      "ask": "Je décide",
+      "scheduled": "Selon un horaire",
+      "now": "Tout de suite",
+      "default": "Par défaut ({{value}})"
+    },
+    "settings": {
+      "title": "Réglages des messages",
+      "receive": "Recevoir des messages",
+      "modeLabel": "Où vont les messages",
+      "device": "Traités sur",
+      "thisDevice": "Cet ordinateur",
+      "otherDevice": "Un autre ordinateur",
+      "useThis": "Utiliser cet ordinateur",
+      "every": "Intervalle",
+      "minutes": "{{n}} min",
+      "cap": "Limite auto par personne",
+      "capValue": "{{n}} par heure",
+      "hint": "Seul cet ordinateur traite les messages, et cela ne change que si vous le changez. Vous pouvez régler le comportement à réception pour chaque personne."
+    },
+    "mode": {
+      "person": "Une tâche par personne",
+      "personHint": "Chaque personne a sa propre tâche, ses messages suivants y arrivent",
+      "message": "Une tâche par message",
+      "messageHint": "Chaque message ouvre sa propre tâche"
+    },
+    "welcome": {
+      "title": "Activer les messages",
+      "body": "Le Cindy de vos collègues et contacts pourra alors vous envoyer des messages. Ils attendent votre décision, et seul cet ordinateur les traite.",
+      "enable": "Activer",
+      "hint": "Vous pourrez modifier cela plus tard en haut de Messages."
+    },
+    "unavailable": {
+      "title": "Les messages ne sont pas disponibles pour le moment",
+      "body": "Connectez-vous à votre compte Cindy, vérifiez votre connexion, puis réessayez."
+    },
+    "people": {
+      "title": "Personnes",
+      "add": "Ajouter une personne",
+      "search": "Rechercher des collègues",
+      "friends": "Contacts",
+      "pending": "En attente de son acceptation",
+      "colleagues": "Collègues",
+      "emptyTitle": "Personne à contacter pour l'instant",
+      "emptyHint": "Partagez votre code de carte ou collez celui de quelqu'un pour l'ajouter.",
+      "receiving": "Reçoit les messages",
+      "notReceiving": "Ne reçoit pas encore les messages",
+      "send": "Demander à Cindy d'envoyer un message",
+      "remove": "Retirer le contact",
+      "removeConfirm": "Confirmer le retrait",
+      "recent": "Récents",
+      "noRecent": "Rien pour l'instant",
+      "back": "Retour aux messages",
+      "sendDraft": "Envoie un message Cindy à {{name}} : "
+    },
+    "add": {
+      "myCode": "Mon code de carte",
+      "copy": "Copier",
+      "copied": "Copié",
+      "theirCode": "Son code de carte",
+      "find": "Rechercher",
+      "request": "Envoyer la demande",
+      "requested": "Demande envoyée. En attente de son acceptation",
+      "already": "Vous pouvez déjà vous envoyer des messages",
+      "self": "C'est votre propre code de carte",
+      "notFound": "Personne n'a ce code de carte",
+      "hint": "Envoyez ce code à quelqu'un. Après sa demande, acceptez-la dans Messages."
+    },
+    "error": {
+      "UNAVAILABLE": "Les messages ne sont pas disponibles pour le moment",
+      "RATE_LIMITED": "Trop de tentatives. Réessayez plus tard",
+      "NOT_FOUND": "Cet élément n'existe plus",
+      "CONFLICT": "Déjà traité",
+      "NOT_HANDLING_DEVICE": "Cet ordinateur n'est pas celui qui traite les messages",
+      "DEVICE_REQUIRED": "Cet ordinateur ne peut pas encore traiter les messages",
+      "OFFLINE": "Connexion impossible. Réessayez plus tard",
+      "FAILED": "Cela n'a pas fonctionné. Réessayez plus tard"
+    }
   }
 }

@@ -16,7 +16,7 @@ function gate() {
 
 const keys = [
   ...['open', 'ready', 'close', 'start', 'poll', 'dispatch', 'end'].map(k => 'cloud-login-window:' + k),
-  ...['mask', 'mentions', 'status', 'thread', 'react', 'listThreads', 'readers', 'reactors', 'createInvite',
+  ...['mask', 'mentions', 'status', 'thread', 'react', 'listThreads', 'readers', 'reactors', 'reactors-page', 'createInvite',
     'previewInvite', 'revokeInvite', 'acceptInvite', 'manage', 'ownedBots'].map(k => 'maker:chat-server:' + k),
   'maker:bot-group:get', 'maker:companion-avatar:resolve',
 ].sort();
@@ -34,6 +34,8 @@ test('the private assembly binds exactly the supported operations to the trusted
   assert.deepEqual(Object.keys(handlers).sort(), keys);
   assert.deepEqual(handlers['maker:chat-server:status'](), { enabled: false, connected: false });
   assert.deepEqual(await handlers['maker:chat-server:ownedBots'](), { ok: false, errorCode: 'HOST_NOT_READY' });
+  assert.deepEqual(await handlers['maker:chat-server:reactors-page']({ groupId: 'room', messageId: 'message', emoji: '👍' }),
+    { ok: false, errorCode: 'HOST_NOT_READY' });
   current = false;
   assert.throws(() => handlers['maker:chat-server:status'](), /DOCUMENT_CHANGED/);
   assert.throws(() => assembly.forDocument(doc), /DOCUMENT_CHANGED/);

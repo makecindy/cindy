@@ -1,7 +1,9 @@
+import { stat } from 'node:fs/promises';
 import type { BrowserWindow, Rectangle, Screen } from 'electron';
 
 type SmokeCall = (name: string, args: Record<string, unknown>) => Promise<{
   ok?: boolean;
+  errorCode?: string;
   outcome?: unknown;
   data?: {
     pid?: number;
@@ -11,6 +13,7 @@ type SmokeCall = (name: string, args: Record<string, unknown>) => Promise<{
     screenshot_width?: number;
     screenshot_height?: number;
     effect?: string;
+    hint?: string;
   };
 }>;
 
@@ -19,7 +22,8 @@ export async function verifyWindowDrag(
   target: { pid: number; window_id: number },
   call: SmokeCall,
   screen: Pick<Screen, 'dipToScreenRect' | 'getDisplayMatching'>,
-  platform = process.platform,
+  platform: NodeJS.Platform,
+  options: { mode: 'default' | 'foreground'; screenshot: string },
 ) {
   const windows = platform === 'win32';
   if (!windows && platform !== 'darwin') return { skipped: true } as const;
@@ -40,8 +44,12 @@ export async function verifyWindowDrag(
     '(()=>{const e=document.getElementById("message");e.focus();e.value="abcdefghijklmno";e.setSelectionRange(0,0)})()',
   );
   checkTarget();
-  const state = await call('get_window_state', { ...target, include_screenshot: windows });
-  if (!state.ok) throw new Error('Window drag observation failed');
+  const state = await call('get_window_state', {
+    ...target,
+    include_screenshot: true,
+    ...(!windows ? { screenshot_out_file: options.screenshot } : {}),
+  });
+  if (!state.ok || (!windows && !(await stat(options.screenshot)).size)) throw new Error('Window drag observation failed');
   checkTarget();
   const rect: Rectangle | null = await window.webContents.executeJavaScript(
     '(()=>{const e=document.getElementById("message");return document.activeElement===e&&e.selectionStart===0&&e.selectionEnd===0?e.getBoundingClientRect().toJSON():null})()',
@@ -83,14 +91,25 @@ export async function verifyWindowDrag(
     to_x: toX,
     to_y: fromY,
     duration_ms: 400,
-    ...(windows ? { delivery_mode: 'background' } : {}),
+    ...(options.mode === 'foreground'
+      ? { delivery_mode: 'foreground' }
+      : windows ? { delivery_mode: 'background' } : {}),
   });
   checkTarget();
+  if (!windows && options.mode === 'default') {
+    const unchanged = await window.webContents.executeJavaScript(
+      '(()=>{const e=document.getElementById("message");return e.selectionStart===0&&e.selectionEnd===0})()',
+    );
+    return { refused: drag.ok === false && drag.errorCode === 'background_unavailable' && unchanged === true };
+  }
   const selected = await window.webContents.executeJavaScript(
     '(()=>{const e=document.getElementById("message");return document.activeElement===e&&e.value==="abcdefghijklmno"&&e.selectionEnd>e.selectionStart})()',
   );
+  const delivered = drag.ok === true && drag.data?.effect !== 'refused';
   return {
-    passed: drag.ok === true && drag.data?.effect !== 'refused' && selected === true,
+    passed: delivered && selected === true,
+    advised: options.mode === 'default' && delivered && selected !== true
+      && drag.data?.hint?.includes('delivery_mode:"foreground"') === true,
     effect: drag.data?.effect,
     outcome: drag.outcome,
   };

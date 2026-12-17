@@ -131,7 +131,20 @@ export function usePendingOutboxActions({
             await mobileDurableOutbox.update(latest, { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined });
           } else {
             endOutboxBackgroundSend(latest);
-            await mobileDurableOutbox.update(latest, { cancelRequested: true, state: 'confirming' });
+            const cancellation = { cancelRequested: true, state: 'confirming' } as const;
+            try {
+              await mobileDurableOutbox.update(latest, cancellation);
+            } catch (error) {
+              if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()) throw error;
+              const current = findDurableOutboxRecord(clientId);
+              if (!current || current.historyConfirmed || current.cancelRequested) return;
+              if (current.item !== latest.item || hasUncreatedHostSession(current) || isDurableOutboxUnsent(current)) throw error;
+              if (current.historyConfirmation) {
+                if (current.historyConfirmation === 'unconfirmed') showConfirm(current);
+                return;
+              }
+              await mobileDurableOutbox.update(current, cancellation);
+            }
           }
         };
         void remove().catch((err) => {

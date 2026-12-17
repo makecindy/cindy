@@ -1484,6 +1484,8 @@
     "privacyActive": "隐私画面已启。有人于机前点按或按键，先问断连与否。",
     "privacyStarting": "正启隐私画面",
     "privacyStartFailed": "未能确知诸屏皆蔽，已断连。请察彼机版本及权限。",
+    "privacyStartUnsupported": "彼机暂不支连前启隐私画面，已断连。",
+    "privacyConnectWithoutHint": "欲保现场隐密，宜续断连；若闭隐私画面而连，彼机屏幕于现场可见。",
     "privacyStartTimeout": "久候隐私画面之应而未至，已断连。",
     "connectWithoutPrivacy": "停用隐私画面并连接",
     "privacyFailed": "未能启隐私画面，机屏或仍可见。",
@@ -2244,6 +2246,7 @@
       "footnote": "初版仅支持 SSH 连接管理；于远程行 Agent 之能，将于后续版本增之。",
       "viaAuth": "经 {{label}} 认证",
       "managedAliasConflict": "此 SSH 别名在 Cindy 管理的配置和外部配置中均有定义。连接信息为只读，无法在此移除该主机。",
+      "clientModeHint": "客户端模式下，不可增、改、删主机。",
       "readOnlyFromSshConfig": "连接信息出自 SSH 设置",
       "importedAgentHint": "由本机 SSH 密钥代理（ssh-agent）验身。终端 ssh 虽可通，未必代理已备。",
       "agentError": {
@@ -5339,7 +5342,7 @@
           "not-found": "未见此模型，请核库名或链接。",
           "unauthorized": "此模型须登录 Hugging Face 方可取下。",
           "refused": "此机模型服务连之不通，请确认 Ollama 已启动。",
-          "generic": "模型取下未成"
+          "generic": "模型未得。请察网络与磁盘余量，再试。"
         },
         "added": "已纳入 Cindy",
         "status": {
@@ -7923,6 +7926,8 @@
           "unlink": "解绑企业微信",
           "unlinkConfirmTitle": "解绑企业微信（组织）乎？",
           "unlinkConfirmDescription": "解绑之后，企业微信不能再向此台设备派讯；本地之案与他渠道不受影响。",
+          "pluginLabel": "吾之文书、日程 · 企业微信法器",
+          "pluginOpen": "启",
           "status": {
             "checking": "方察服务器支持…",
             "unavailable": "此服务器尚未开放",
@@ -14720,6 +14725,10 @@
         "reactionCount": "{{emoji}} · {{count}} 人应之",
         "reactionTotal": "{{emoji}} · 凡应 {{count}} 次",
         "reactionWho": "{{emoji}} · {{count}} 人应之：{{names}}",
+        "reactionPeople_other": "{{count}} 人应",
+        "reactorsShown_other": "列 {{count}} 人",
+        "reactorsRemaining_other": "另有 {{count}} 人",
+        "reactorsLoadFailed": "暂不可阅名录",
         "reactorSelf": "君",
         "reactorFormer": "{{name}}（已不在群中）",
         "reactorsUnavailable_one": "另有 {{count}} 位成员之信息暂不可得",
@@ -20134,7 +20143,9 @@
       "connectionAdded": "「{{label}}」连接地址已增"
     },
     "ghostPreview": {
-      "opened": "启一先览之页"
+      "opened": "启一先览之页",
+      "remoteExpiredTitle": "预览已失效",
+      "remoteExpiredBody": "归对话中，复点法器卡片之钮。"
     },
     "sessionLoading": "差事方载",
     "sideChat": {
@@ -27910,7 +27921,18 @@
         "off": "不留 (0%)",
         "option": "留 {{percent}}%",
         "optionRecommended": "留 {{percent}}%（荐）",
-        "summary": "留 ≥{{percent}}%"
+        "summary": "留 ≥{{percent}}%",
+        "hintOff": "订阅配额未尽则不避让 · 按量计费者不在此限",
+        "hintActive": "订阅余量 ≤ {{percent}}% 时止用此源 · 按量计费者不在此限",
+        "rangeError": "须入 0–99 整数，100% 将尽止诸订阅源",
+        "presetOff": "不留",
+        "presetRecommended": "{{percent}}% 荐",
+        "customBadge": "自定 · {{percent}}%",
+        "decrease": "减 1%",
+        "increase": "增 1%",
+        "sliderAria": "最低留额滑尺",
+        "presetsAria": "常用留额档位",
+        "scaleOff": "0%（不留）"
       },
       "newRoute": "立新路",
       "newRouteName": "新路",
@@ -28603,5 +28625,137 @@
     "routeBrowserXvfbHint": "请以 DISPLAY {{display}} 启无头览器而附此虚屏。",
     "routeBrowserMissing": "未见运行中之 Cindy 托管览器，请先启之。",
     "permissionRequired": "请于系统设置授辅助功能权，俾移窗而不夺焦点。"
+  },
+  "peerInbox": {
+    "messageSource": "{{name}} 之 Cindy 所致",
+    "messageSourceUnnamed": "Cindy 之讯一则",
+    "title": "讯",
+    "taskTitle": "{{name}} 之讯",
+    "bell": {
+      "new": "有新讯至"
+    },
+    "list": {
+      "open": "未理",
+      "done": "已理",
+      "emptyTitle": "尚无讯",
+      "emptyHint": "同事与友人之 Cindy 所致讯，皆见于此。"
+    },
+    "summary": {
+      "ask": "书至候君裁夺",
+      "scheduled": "每 {{n}} 分一理",
+      "now": "书至即理"
+    },
+    "status": {
+      "recalled": "彼已撤回",
+      "working": "Cindy 方理之",
+      "requested": "即将理之",
+      "requestedOn": "候 {{device}} 理之",
+      "failed": "理之未成，候君裁夺",
+      "capped": "此一时辰自理已满，候君裁夺",
+      "ask": "候君裁夺",
+      "scheduled": "候定时而理",
+      "now": "候理",
+      "replied": "已复",
+      "noReply": "已理，无须复",
+      "manual": "已标为已理"
+    },
+    "request": {
+      "status": "欲与君为友",
+      "body": "{{name}} 欲与君为友。君若允之，彼之 Cindy 即可致书于君。",
+      "accept": "允",
+      "decline": "辞"
+    },
+    "detail": {
+      "mine": "吾之 Cindy",
+      "handle": "令 Cindy 理之",
+      "handleOn": "于 {{device}} 理之",
+      "markDone": "标为已理",
+      "markOpen": "标为未理",
+      "openTask": "启差事",
+      "recalled": "此书已为彼撤回。"
+    },
+    "note": {
+      "person": "付与 Cindy 后，入 {{name}} 之差事而理。",
+      "message": "付与 Cindy 后，为此书另开一差事。"
+    },
+    "arrival": {
+      "label": "书至",
+      "ask": "由吾裁夺",
+      "scheduled": "定时而理",
+      "now": "即刻理之",
+      "default": "从常例（{{value}}）"
+    },
+    "settings": {
+      "title": "讯之设",
+      "receive": "纳讯",
+      "modeLabel": "来书何以接",
+      "device": "理书之机",
+      "thisDevice": "此机",
+      "otherDevice": "他机",
+      "useThis": "改用此机",
+      "every": "间隔",
+      "minutes": "{{n}} 分",
+      "cap": "每人自理之限",
+      "capValue": "每时辰 {{n}} 次",
+      "hint": "唯此机理书，欲易之须君亲为。每人可另设书至后如何。"
+    },
+    "mode": {
+      "person": "一人一差事",
+      "personHint": "来者各开一差事，其后皆入此",
+      "message": "一书一差事",
+      "messageHint": "每书另开差事"
+    },
+    "welcome": {
+      "title": "启用讯",
+      "body": "启用后，同事与友人之 Cindy 可致书于君。书至先存，候君裁夺，唯此机理之。",
+      "enable": "启用",
+      "hint": "其后可于讯页右上更之。"
+    },
+    "unavailable": {
+      "title": "讯暂不可用",
+      "body": "请登入 Cindy 账号并通网络后再试。"
+    },
+    "people": {
+      "title": "人",
+      "add": "添人",
+      "search": "寻同事",
+      "friends": "友人",
+      "pending": "候彼允之",
+      "colleagues": "同事",
+      "emptyTitle": "尚无可通讯之人",
+      "emptyHint": "以名帖码付之，或贴彼之名帖码以添人。",
+      "receiving": "已纳讯",
+      "notReceiving": "尚未纳讯",
+      "send": "令 Cindy 致书",
+      "remove": "除友",
+      "removeConfirm": "确除",
+      "recent": "近日往来",
+      "noRecent": "尚无往来",
+      "back": "归讯",
+      "sendDraft": "致 {{name}} 一封 Cindy 讯："
+    },
+    "add": {
+      "myCode": "吾之名帖码",
+      "copy": "抄录",
+      "copied": "已抄录",
+      "theirCode": "彼之名帖码",
+      "find": "寻之",
+      "request": "请为友",
+      "requested": "已请，候彼允之",
+      "already": "君与彼已可互致讯",
+      "self": "此乃君之名帖码",
+      "notFound": "未见此名帖码",
+      "hint": "以名帖码付之，彼请后君于讯中允之。"
+    },
+    "error": {
+      "UNAVAILABLE": "讯暂不可用",
+      "RATE_LIMITED": "操之过频，稍后再试",
+      "NOT_FOUND": "此物已不存",
+      "CONFLICT": "已理过矣",
+      "NOT_HANDLING_DEVICE": "此机非理书之机",
+      "DEVICE_REQUIRED": "此机尚不能理书",
+      "OFFLINE": "网络不通，稍后再试",
+      "FAILED": "未成，稍后再试"
+    }
   }
 }
