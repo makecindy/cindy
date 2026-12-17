@@ -226,7 +226,6 @@ export interface PluginPageFetchResult extends PluginPageAsset {
   status: number;
   nextOffset?: number;
   revision?: string;
-  /** Final URL after a same-origin preview redirect. Older peers omit it. */
   redirectedUrl?: string;
 }
 export interface PluginPageFile {
