@@ -171,6 +171,17 @@ function followsDriveLetter(text: string, index: number): boolean {
   return /(?:^|[^A-Za-z0-9_])[A-Za-z]:$/.test(text.slice(Math.max(0, index - 3), index));
 }
 
+const QUOTED_WORD_END = /[\s/;|&()<>*?[{]/;
+
+function quotedWordContinues(text: string, index: number): boolean {
+  let position = index;
+  while (text[position] === '\\' && /[\r\n]/.test(text[position + 1] ?? '')) position += 2;
+  const char = text[position];
+  if (char === undefined) return false;
+  if (QUOTED_WORD_END.test(char)) return false;
+  return !/['"\\]/.test(char);
+}
+
 function separatorToken(value: string): string | undefined {
   return /\\\\|[\\/]/.exec(value)?.[0];
 }
@@ -1130,7 +1141,7 @@ export class ExecutorWorkspace {
           const ch = text[pos];
           if (inOuter) {
             if (inner === 'none') {
-              if (/[\s/;|&()<>$\x60*?[{]/.test(ch) || (ch === '\\' && /[$\x60]/.test(text[pos + 1] ?? ''))) return true;
+              if (QUOTED_WORD_END.test(ch) || (ch === '\\' && /[$\x60]/.test(text[pos + 1] ?? ''))) return true;
               if (ch === outerClose) {
                 inOuter = false;
                 pos += 1;
@@ -1180,7 +1191,9 @@ export class ExecutorWorkspace {
       if (char === undefined || char === '/' || char === '\\') return 'separator';
       const stateAtStart = contextAt(start);
       const { quote: context } = contextAt(index, stateAtStart);
-      if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) return 'separator';
+      if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
+        return quotedWordContinues(text, index + 1) ? null : 'separator';
+      }
       if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';
       if (dialect === 'bash' && context !== 'single' && /[$\x60]/.test(char)) return 'separator';
       if (char === listSeparator && inPathList(stateAtStart.wordStart, start)) return 'separator';

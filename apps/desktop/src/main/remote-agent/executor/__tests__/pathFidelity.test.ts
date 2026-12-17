@@ -16,6 +16,7 @@ import { createRemoteAgentHandle } from '../../controller/proxyHandle';
 import type { RemoteAgentRunClient } from '../../controller/runClient';
 import { RemoteExecutor } from '../executor';
 import { ExecutorGate } from '../gate';
+import { resolveExecutorShell } from '../shell';
 import { ExecutorWorkspace } from '../workspace';
 
 let root: string;
@@ -411,7 +412,7 @@ describe('remote provider file paths', () => {
       expect(workspace.mapCommand(`bash -c "suffix=/sub; printf %s \\"${SHADOW}\\"\\$suffix"`))
         .toBe(`bash -c "suffix=/sub; printf %s \\"${agentStyle(workingDir)}\\"\\$suffix"`);
       expect(workspace.mapCommand(`bash -c 'suffix=/sub; printf %s "${SHADOW}"$suffix'`))
-        .toBe(`bash -c 'suffix=/sub; printf %s "${agentStyle(workingDir)}"$suffix'`);
+        .toBe(`bash -c 'suffix=/sub; printf %s "${localBackup}"$suffix'`);
       expect(workspace.mapCommand(`bash -c "suffix=/sub; printf %s '${SHADOW}'\\$suffix"`))
         .toBe(`bash -c "suffix=/sub; printf %s '${agentStyle(workingDir)}'\\$suffix"`);
       expect(workspace.mapCommand(`bash -c 'cat "${SHADOW}""/sub/marker.txt"'`))
@@ -437,7 +438,7 @@ describe('remote provider file paths', () => {
       expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"/sub'`))
         .toBe(`bash -c 'printf "%s\\n" "${agentStyle(workingDir)}"/sub'`);
       expect(workspace.mapCommand(`suffix=/sub; printf %s "${SHADOW}"$suffix`))
-        .toBe(`suffix=/sub; printf %s "${agentStyle(workingDir)}"$suffix`);
+        .toBe(`suffix=/sub; printf %s "${localBackup}"$suffix`);
       expect(workspace.mapCommand(`suffix=/sub; printf %s ${SHADOW}"$suffix"`))
         .toBe(`suffix=/sub; printf %s ${agentStyle(workingDir)}"$suffix"`);
       expect(workspace.mapCommand(`bash -c "printf %s ${SHADOW}'\\$suffix'"`))
@@ -545,6 +546,34 @@ describe('remote provider file paths', () => {
         .toBe(`powershell -NoProfile -Command 'Remove-Item ${localWork}/sub -Recurse; echo a\\b'`);
       expect(windowsWorkspace.mapCommand(`name=report; bash -c "printf '%s\\n' 'C:/Agent/workspace/$name'"`))
         .toBe(`name=report; bash -c "printf '%s\\n' '${localWork}/$name'"`);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('maps a quoted virtual path followed by a variable suffix to the sibling the file tools resolve', async () => {
+    const { parent, workspace, executor } = setup();
+    const localSibling = agentStyle(path.join(parent, 'p'));
+    try {
+      expect(workspace.mapCommand(`suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`suffix=-backup; printf '%s\\n' "${localSibling}"$suffix`);
+      expect(workspace.mapCommand(`bash -c 'suffix=-backup; printf "%s\\n" "${SHADOW}"$suffix'`))
+        .toBe(`bash -c 'suffix=-backup; printf "%s\\n" "${localSibling}"$suffix'`);
+      expect(workspace.mapCommand(`printf '%s\\n' "${SHADOW}"-backup`))
+        .toBe(`printf '%s\\n' "${localSibling}"-backup`);
+      expect(workspace.mapCommand(`printf '%s\\n' "${SHADOW}"`))
+        .toBe(`printf '%s\\n' "${agentStyle(path.join(parent, 'flash-party-retro'))}"`);
+      expect(workspace.resolve(SHADOW + '-backup')).toBe(path.join(parent, 'p-backup'));
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it.skipIf(resolveExecutorShell().dialect !== 'bash')('runs a quoted virtual path with a variable suffix against the sibling path', async () => {
+    const { workspace, executor } = setup();
+    try {
+      const result = await executor.handle('exec.run', { command: `suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix` }) as { output: string };
+      expect(Buffer.from(result.output, 'base64').toString('utf8')).toBe(PARENT + '/p-backup\n');
     } finally {
       await executor.close();
     }
