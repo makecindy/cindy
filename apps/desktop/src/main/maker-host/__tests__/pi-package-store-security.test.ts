@@ -917,6 +917,89 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
+  it('uses the short reuse window when palette preview is disabled for a non-forced prompt-command read', async () => {
+    const first = await createSkillOnlyPackage('npm:short-window-first');
+    const second = await createSkillOnlyPackage('npm:short-window-second');
+    const store = await import('../pi-package-store.js');
+    const firstRoot = await fs.realpath(first.root);
+    const secondRoot = await fs.realpath(second.root);
+    runtime.listOutcomes.push(
+      {
+        stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n`,
+        exitCode: 0,
+      },
+      {
+        stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n  ${second.source}\n    ${secondRoot}\n`,
+        exitCode: 0,
+      },
+    );
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const listSpawns = () => runtime.spawns.filter(({ args }) => args[0] === 'list').length;
+    try {
+      await store.listManagedPiPromptCommands({ forceReload: false, palettePreview: true });
+      expect(listSpawns()).toBe(1);
+
+      now += 31_000;
+      await store.listManagedPiPromptCommands({ forceReload: false, palettePreview: false });
+      expect(listSpawns()).toBe(2);
+
+      now += 5_000;
+      await store.listManagedPiPromptCommands({ forceReload: false, palettePreview: true });
+      expect(listSpawns()).toBe(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('does not let a later short-window scan join a stale pre-force package-list flight that is still pending', async () => {
+    const first = await createSkillOnlyPackage('npm:pre-force-flight-first');
+    const second = await createSkillOnlyPackage('npm:pre-force-flight-second');
+    const store = await import('../pi-package-store.js');
+    const firstRoot = await fs.realpath(first.root);
+    const secondRoot = await fs.realpath(second.root);
+    runtime.listOutcomes.push(
+      {
+        stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n`,
+        exitCode: 0,
+      },
+      {
+        stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n  ${second.source}\n    ${secondRoot}\n`,
+        exitCode: 0,
+      },
+      {
+        stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n  ${second.source}\n    ${secondRoot}\n`,
+        exitCode: 0,
+      },
+    );
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const listSpawns = () => runtime.spawns.filter(({ args }) => args[0] === 'list').length;
+    runtime.holdListCommand = true;
+    let staleListClose: ((code: number) => void) | undefined;
+    const staleNormal = store.resolveManagedPiPackageResources();
+    try {
+      await vi.waitFor(() => expect(listSpawns()).toBe(1));
+      staleListClose = runtime.pendingClose ?? undefined;
+      runtime.holdListCommand = false;
+
+      now += 1;
+      await store.listManagedPiPromptCommands(true);
+      expect(listSpawns()).toBe(2);
+
+      now += 31_000;
+      const afterExpiry = store.resolveManagedPiPackageResources();
+      await vi.waitFor(() => expect(listSpawns()).toBe(3));
+      const afterExpiryResult = await afterExpiry;
+      expect(afterExpiryResult.skills).toHaveLength(2);
+    } finally {
+      runtime.holdListCommand = false;
+      staleListClose?.(0);
+      clock.mockRestore();
+      await Promise.allSettled([staleNormal]);
+    }
+  });
+
   it('drops a warm clean cache when a newer forced walk rejects for the same identity', async () => {
     const make = async (source: string, commandName: string) => {
       const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-package-security-pkg-'));

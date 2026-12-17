@@ -1411,8 +1411,9 @@ function parsePiPackageListOutput(output: string): ListedPackage[] {
 }
 
 let inFlightPackageList:
-  | { home: string; binary: string; tokenIdentity: string; promise: Promise<ListedPackage[]> }
+  | { home: string; binary: string; tokenIdentity: string; createdAt: number; promise: Promise<ListedPackage[]> }
   | undefined;
+let packageListFreshAfter = 0;
 
 async function runPiPackageListCommand(
   options: { bypassCoalesce?: boolean; tokenIdentity?: string } = {},
@@ -1443,6 +1444,7 @@ async function runPiPackageListCommand(
     && inFlightPackageList.home === home
     && inFlightPackageList.binary === binary
     && inFlightPackageList.tokenIdentity === tokenIdentity
+    && inFlightPackageList.createdAt >= packageListFreshAfter
   ) {
     return inFlightPackageList.promise;
   }
@@ -1450,6 +1452,7 @@ async function runPiPackageListCommand(
     home,
     binary,
     tokenIdentity,
+    createdAt: Date.now(),
     promise: run().finally(() => {
       if (inFlightPackageList === entry) inFlightPackageList = undefined;
     }),
@@ -2376,6 +2379,7 @@ function invalidateInspectionCache(): void {
   inspectionCache = undefined;
   inspectionPromise = undefined;
   inFlightPackageList = undefined;
+  packageListFreshAfter = Date.now();
 }
 
 function isTransientInspectionWarning(warning: PiPackageView['warning']): boolean {
@@ -2428,6 +2432,10 @@ async function inspectAllPackagesServed(
 ): Promise<ServedInspection> {
   const reuseMs = options.reuseMs ?? INSPECTION_CACHE_MS;
   const bypassListCoalesce = options.bypassListCoalesce === true || reuseMs === 0;
+  if (bypassListCoalesce) {
+    packageListFreshAfter = Date.now();
+    inFlightPackageList = undefined;
+  }
   if (inspectionPromise && reuseMs > 0 && !bypassListCoalesce) {
     const pending = inspectionPromise;
     const joined = await measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
@@ -2468,6 +2476,9 @@ async function inspectAllPackagesServed(
       const identityUnchanged = await inspectionIdentity() === identityAtStart;
       const superseded = settleWalk();
       if (!superseded && !incomplete && identityUnchanged) {
+        if (inspectionCache?.identity === identityAtStart && inspectionCache.computedAt > capturedAt) {
+          return { inspected: inspectionCache.value, computedAt: inspectionCache.computedAt };
+        }
         inspectionCache = { identity: identityAtStart, computedAt: capturedAt, value };
         return { inspected: value, computedAt: capturedAt };
       }
@@ -2989,13 +3000,17 @@ async function resolveManagedPiPackageResources(
 }
 
 async function listManagedPiPromptCommands(
-  forceReload = false,
+  options: boolean | { forceReload?: boolean; palettePreview?: boolean } = false,
 ): Promise<Array<{ name: string; description: string }>> {
+  const forceReload = typeof options === 'boolean' ? options : options.forceReload === true;
+  const palettePreview = typeof options === 'boolean'
+    ? !forceReload
+    : options.palettePreview ?? !forceReload;
   await mutationTail;
   try {
     const inspected = await inspectAllPackages(
       undefined,
-      { reuseMs: forceReload ? 0 : PALETTE_INSPECTION_REUSE_MS },
+      { reuseMs: forceReload ? 0 : palettePreview ? PALETTE_INSPECTION_REUSE_MS : INSPECTION_CACHE_MS },
     );
     return inspected.flatMap((pkg) => (
       snapshotUnavailableWarningForPackage(pkg) ? [] : pkg.promptCommands

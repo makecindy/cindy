@@ -10317,6 +10317,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         let packageCommands: Array<{ name: string; description: string }> = [];
         let runtimeStatus:
           import('../../shared/piPackages.js').PiPackageCommandRuntimeStatus | undefined;
+        const palettePreview = !isDeviceLinkInvoke() && isPalettePreviewRead(params.forceReload);
         if (mayListPackageCommands && sessionId) {
           const manifest = maker.getSessionRuntimeCapabilities(sessionId);
           runtimeStatus =
@@ -10333,10 +10334,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               manifest.authorizedSlashCommandNames ?? manifest.managedPackageCommandNames,
             );
           } else if (!manifest) {
-            packageCommands = await listManagedPiPromptCommands(params.forceReload === true);
+            packageCommands = await listManagedPiPromptCommands({
+              forceReload: params.forceReload === true,
+              palettePreview,
+            });
           }
         } else if (mayListPackageCommands) {
-          packageCommands = await listManagedPiPromptCommands(params.forceReload === true);
+          packageCommands = await listManagedPiPromptCommands({
+            forceReload: params.forceReload === true,
+            palettePreview,
+          });
         }
         const commands = mergePiPackageCommands(kind, builtins, packageCommands);
         return { success: true, commands, ...(runtimeStatus ? { runtimeStatus } : {}) };
@@ -10425,7 +10432,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (kind === 'codex' && projectLinks.changed) {
             skillParams.forceReload = true;
           }
-          skillParams.palettePreview = isPalettePreviewRead(skillParams.forceReload);
+          skillParams.palettePreview = !isDeviceLinkInvoke() && isPalettePreviewRead(skillParams.forceReload);
           let descriptors: Awaited<ReturnType<typeof readBuiltInSkillDescriptorsInRequestScope>> | undefined;
           let disabled: ReadonlySet<string> | undefined;
           const readActivation = async () => {
