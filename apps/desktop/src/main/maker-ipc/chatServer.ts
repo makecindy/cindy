@@ -818,6 +818,7 @@ function createChatServer(
   let snapshotConnection = 0;
   const snapshots = new Map<string, { value: Snapshot; generation: number; at: number }>();
   const summaries = new Map<string, { key: string; value: BotGroupDetail; at: number }>();
+  const pendingReactorMembers = createSingleFlightMap<string, Member[]>();
   const pendingSummaries = createSingleFlightMap<string, BotGroupDetail>();
   const pendingListGroups = createSingleFlightMap<boolean, Awaited<ReturnType<BotGroupChatService['listGroups']>>>();
   let assistantOwnershipRevision = 0;
@@ -1645,7 +1646,10 @@ function createChatServer(
           threads.reset();
           snapshotConnection += 1;
           snapshots.clear();
-          for (const roomId of rooms.keys()) invalidate(roomId);
+          for (const roomId of rooms.keys()) {
+            invalidate(roomId);
+            resetReactions(roomId);
+          }
           ws.send(JSON.stringify({ type: 'subscribe', scope: `actor:${selfId}`, after: actorCursor }));
           deps.onAccountChangesResumed?.(false);
           for (const [roomId, cursor] of rooms) ws.send(JSON.stringify({ type: 'subscribe', scope: `conversation:${roomId}`, after: cursor }));
@@ -3448,6 +3452,21 @@ function createChatServer(
       changed(i.groupId); return {};
     }),
     reactors: input => result(() => reactorReads.collect(input)),
+    reactorsPage: input => result(() => reactorReads.collectPage(input, {
+      check(room) {
+        if (!ownerCurrent()) throw new Error('OWNER_CHANGED');
+        checkRoomAccess(false, room);
+      },
+      snapshot(room) {
+        const recent = reusableSnapshot(room);
+        if (recent) return recent;
+        if (!hasLiveSubscription(room)) return undefined;
+        const cached = history();
+        return cached && !cached.metadataStale(room) ? cached.committedSnapshot<Snapshot>(room) : undefined;
+      },
+      readMembers: room => pendingReactorMembers.run(JSON.stringify([room, selfId, snapshotConnection, generation(room)]),
+        () => api(`/conversations/${room}/members`)),
+    })),
     readers: input => result(() => messageReaders.read(input)),
     createInvite: input => result(async () => {
       const i = z.object({ groupId: id, clientId: operationId }).parse(input);
