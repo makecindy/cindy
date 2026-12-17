@@ -1792,6 +1792,34 @@ test('the real ghost development entry requires the unpackaged Electron app in e
   assert.equal(owner({ ...row, channel: channel + '-other' }), 'A');
 });
 
+test('the real ghost-pipe:ping entry requires the attached-mode ownership guard while ghost-pipe:send stays A', () => {
+  const file = 'cindy-brain/index.ts', channel = 'ghost-pipe:ping';
+  const source = fs.readFileSync(new URL('../../' + main(file), import.meta.url), 'utf8');
+  const scanned = scanDesktopFixture(source, file).rows;
+  assert.equal(scanned.find(row => row.channel === channel)?.category, 'B');
+  assert.equal(scanned.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const category = text => scanDesktopFixture(text, file).rows.find(row => row.channel === channel)?.category;
+  const imports = "import { ipcMain } from 'electron';\n"
+    + "import { isHostClientMode } from '../host-client-mode.js';\n"
+    + "import { assertEmbeddedPluginPipeOwner } from './pluginPipeOwnershipCore.js';\n";
+  const guarded = "ipcMain.handle('ghost-pipe:ping', () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; });";
+  assert.equal(category(imports + guarded), 'B');
+  for (const body of [
+    "ipcMain.handle('ghost-pipe:ping', () => ({ ok: true }));",
+    "ipcMain.handle('ghost-pipe:ping', () => { assertEmbeddedPluginPipeOwner(false); return { ok: true }; });",
+    "ipcMain.handle('ghost-pipe:ping', () => { const x = 1; assertEmbeddedPluginPipeOwner(isHostClientMode()); return x; });",
+    guarded + "\nipcMain.handle('ghost-pipe:ping', () => ({ ok: true }));",
+    '{ const isHostClientMode = () => false; ' + guarded + ' }',
+    '{ const assertEmbeddedPluginPipeOwner = () => {}; ' + guarded + ' }',
+  ]) {
+    assert.equal(category(imports + body), 'A', body);
+  }
+  const row = { file: main(file), channel, embeddedPluginPipeOnly: true };
+  assert.equal(owner({ ...row, kind: 'event' }), 'A');
+  assert.equal(owner({ ...row, file: main('other.ts') }), 'A');
+  assert.equal(owner({ ...row, channel: 'ghost-pipe:send' }), 'A');
+});
+
 test('client reachability of the retired device debts is checked against recorded snapshots', () => {
   const report = name => JSON.parse(fs.readFileSync(new URL('../../docs/host/evidence/' + name, import.meta.url)));
   const client = report('channel-usage-client-login.json'), embedded = report('channel-usage-mock-tour.json');
