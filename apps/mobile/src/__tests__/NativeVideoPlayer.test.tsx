@@ -7,6 +7,8 @@ type Listener = (payload: any) => void;
 
 const h = vi.hoisted(() => ({
   players: [] as any[],
+  frame: () => {},
+  log: vi.fn(),
 }));
 
 function createPlayer() {
@@ -33,6 +35,7 @@ function createPlayer() {
 vi.mock('react-native', () => {
   const box = ({ children, testID }: any) => el('div', { 'data-testid': testID }, children);
   return {
+    Platform: { OS: 'ios' },
     View: box,
     ActivityIndicator: () => null,
     StyleSheet: { create: (value: unknown) => value, absoluteFill: {}, hairlineWidth: 1 },
@@ -58,14 +61,14 @@ vi.mock('expo-video', () => ({
     });
     return player;
   },
-  VideoView: () => el('video'),
+  VideoView: ({ onFirstFrameRender }: any) => { h.frame = onFirstFrameRender; return el('video'); },
 }));
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => el('div', null, children) }));
 vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: () => false }));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children }: any) => el('span', { 'data-testid': 'hintText' }, children),
 }));
-vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: vi.fn() }));
+vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: h.log }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
@@ -73,17 +76,20 @@ vi.mock('react-i18next', async (importOriginal) => ({
   }),
 }));
 
+import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
+import { reportPeerPlaybackRange } from '@/device-link/peerPlaybackStart';
 import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
 
 let container: HTMLDivElement;
 let root: Root;
 
-function render(props: { visible: boolean; autoPlay?: boolean; onError?: (detail: string) => void }) {
+function render(props: { visible: boolean; url?: string; timing?: MessageImageOpen; autoPlay?: boolean; onError?: (detail: string) => void }) {
   act(() => {
     root.render(el(NativeVideoPlayer, {
+      timing: props.timing,
       onError: props.onError ?? vi.fn(),
       testID: 'player',
-      url: 'https://example.test/movie.mp4',
+      url: props.url ?? 'https://example.test/movie.mp4',
       visible: props.visible,
       autoPlay: props.autoPlay,
     }));
@@ -97,6 +103,7 @@ beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   h.players.length = 0;
+  h.log.mockClear();
   container = document.createElement('div');
   root = createRoot(container);
 });
@@ -107,6 +114,106 @@ afterEach(() => {
 });
 
 describe('NativeVideoPlayer', () => {
+  it.each(['ready', 'hidden', 'paused', 'seek', 'slow', 'playing', 'noFrame', 'short'])(
+    'only shortens initial iOS waits with a decoded frame and sufficient contiguous throughput (%s)', mode => {
+      const url = 'http://127.0.0.1:5678/' + 'z'.repeat(43);
+      const props = { url, visible: true, autoPlay: true };
+      const player = render(props);
+      player.currentTime = 0;
+      player.duration = mode === 'short' ? 5 : 10;
+      const options = vi.fn();
+      Object.defineProperty(player, 'bufferOptions', { set: options });
+      act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+      if (mode !== 'noFrame') h.frame();
+      act(() => player.emit('statusChange', { status: 'loading' }));
+      reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+      if (mode === 'hidden') render({ ...props, visible: false });
+      if (mode === 'paused') act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+      if (mode === 'playing') act(() => player.emit('playingChange', { isPlaying: true }));
+      if (mode === 'seek') reportPeerPlaybackRange(url, 600, 699, 1000, 100);
+      act(() => vi.advanceTimersByTime(mode === 'slow' ? 2400 : 500));
+      reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+      reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+      expect(player.play).toHaveBeenCalledOnce();
+      expect(options.mock.calls.map(([value]) => value.waitsToMinimizeStalling)).toEqual(mode === 'ready' ? [false, true] : []);
+    },
+  );
+
+  it('distinguishes first frame from readiness, late frames, and duplicate callbacks', () => {
+    const timing = startMessageMediaOpen('video', true);
+    timing.request();
+    vi.advanceTimersByTime(210);
+    timing.dequeued();
+    vi.advanceTimersByTime(80);
+    timing.record('tap');
+    vi.advanceTimersByTime(310);
+    timing.ready();
+    const player = render({ visible: true, timing });
+    act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+    const frames = () => h.log.mock.calls.filter(call => call[2] === 'native video first frame');
+    expect(frames()).toHaveLength(0);
+    render({ visible: false, timing });
+    const stale = h.frame;
+    stale();
+    act(() => root.render(null));
+    render({ visible: true, timing });
+    stale();
+    expect(frames()).toHaveLength(0);
+    vi.advanceTimersByTime(77);
+    h.frame();
+    h.frame();
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0][3]).toMatchObject({ openId: timing.openId, elapsedMs: 77 });
+    expect(h.log).toHaveBeenCalledWith('debug', 'files', 'message video open', expect.objectContaining({
+      stage: 'firstFrame', elapsedMs: 677, displayMs: 77, tapToFrameMs: 387, queueMs: 210, resolveMs: 600,
+    }));
+    expect(JSON.stringify(h.log.mock.calls)).not.toContain('example.test');
+  });
+
+  it('does not count a prefetched cover as a post-tap video frame', () => {
+    const timing = startMessageMediaOpen('video', true);
+    render({ visible: true, timing });
+    h.frame();
+    vi.advanceTimersByTime(90);
+    timing.record('tap');
+    timing.record('tap');
+    const events = h.log.mock.calls.filter(call => call[2] === 'message video open').map(call => call[3]);
+    expect(events.map(event => event.stage)).toEqual(['prefetch', 'firstFrame', 'tap']);
+    expect(events[1]).not.toHaveProperty('tapToFrameMs');
+    expect(events[2]).toMatchObject({ frameBeforeTap: true, elapsedMs: 90 });
+  });
+
+  it('times actual playback separately from the prefetched frame, excluding resume', () => {
+    const timing = startMessageMediaOpen('video', true);
+    render({ visible: true, timing });
+    h.frame();
+    vi.advanceTimersByTime(400);
+    timing.record('tap');
+    const player = render({ visible: true, timing, autoPlay: true });
+    vi.advanceTimersByTime(530);
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    act(() => player.emit('playingChange', { isPlaying: false }));
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    const starts = h.log.mock.calls.filter(call => call[3]?.stage === 'playing');
+    expect(starts).toHaveLength(1);
+    expect(starts[0][3]).toMatchObject({ tapToPlayingMs: 530, elapsedMs: 930 });
+  });
+
+  it('stops sampling a hidden buffering video and samples immediately on return', () => {
+    const player = render({ visible: true });
+    player.duration = 100;
+    player.bufferedPosition = 25;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    act(() => vi.advanceTimersByTime(3000));
+    expect(hint()?.textContent).toContain('25');
+    render({ visible: false });
+    player.bufferedPosition = 75;
+    act(() => vi.advanceTimersByTime(3000));
+    expect(vi.getTimerCount()).toBe(0);
+    render({ visible: true });
+    expect(hint()?.textContent).toContain('75');
+  });
+
   it('starts inline playback only after an explicit play action on a visible message', () => {
     const player = render({ visible: true, autoPlay: false });
     expect(player.play).not.toHaveBeenCalled();

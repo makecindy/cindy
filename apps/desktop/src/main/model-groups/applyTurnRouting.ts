@@ -8,6 +8,7 @@ import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKind
 import {
   isExpandedModelGroupId,
   modelGroupCandidateKey,
+  modelGroupCandidateAccountId,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
   type ModelGroupAgentKind,
@@ -74,7 +75,7 @@ export interface RunModelGroupBeforeSendSessionRow {
 export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
-  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
@@ -131,6 +132,7 @@ export interface RunModelGroupBeforeSendPorts {
     accountChanges?: boolean;
     commitLocalRoute?(): void;
   }): Promise<{ switched: boolean }>;
+  usesLocalSubscriptionAccounts?(providerId: string): boolean;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   releaseLocalProviderGroup?(sessionId: string, providerId: string): Promise<void> | void;
   releaseForeignProviderGroup?(sessionId: string, target: { agentDeviceId: string | null; providerId: string }): Promise<void> | void;
@@ -145,7 +147,7 @@ const DEFAULT_CAUSE_LABELS: Record<ModelGroupTurnDecisionSwitch['cause'], string
   'source-disabled': 'Source turned off in the route',
   'image-input': 'Switched to a vision-capable source for images',
   'cache-expired': 'Re-evaluated after prompt cache expired',
-  alignment: 'Alignment',
+  alignment: 'Adjusted to match the route ratio',
 };
 
 export function describeModelGroupTurnSwitchCause(
@@ -153,6 +155,11 @@ export function describeModelGroupTurnSwitchCause(
   cause: ModelGroupTurnDecisionSwitch['cause'],
   detail?: ModelGroupTurnSwitchNoteDetail,
 ): string {
+  if (cause === 'alignment' && detail?.destination) {
+    const { source, destination } = detail;
+    return translate('modelGroups.turnSwitch.alignment')
+      .replace(/\{\{(from|to)\}\}/g, (_, which) => which === 'from' ? source : destination);
+  }
   if (cause === 'alignment') return DEFAULT_CAUSE_LABELS.alignment;
   if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
   if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
@@ -163,7 +170,7 @@ export function describeModelGroupTurnSwitchCause(
   return translate(key).replaceAll('{{source}}', detail?.source ?? '');
 }
 
-type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'usesCredits'> & {
+type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'toSource' | 'usesCredits'> & {
   target: Pick<ModelGroupTurnDecisionSwitch['target'], 'effort'>;
 };
 
@@ -171,6 +178,12 @@ function describeSwitchReason(
   ports: Pick<RunModelGroupBeforeSendPorts, 'describeCause'>,
   decision: ModelGroupSwitchNote,
 ): string {
+  if (decision.cause === 'alignment' && ports.describeCause) {
+    return ports.describeCause(decision.cause, {
+      source: decision.fromSource ?? decision.fromLabel,
+      destination: decision.toSource ?? decision.toLabel,
+    });
+  }
   if (decision.cause === 'source-disabled' && ports.describeCause) {
     return ports.describeCause(decision.cause, {
       source: decision.fromSource ?? decision.groupName,
@@ -344,7 +357,9 @@ export async function runModelGroupBeforeSend(
       const target = { ...resolved.route, agentDeviceId: resolved.route.agentDeviceId ?? null };
       const targetFastMode = deferred.options.fastMode === false ? false : target.fastMode;
       decisionId = resolved.decisionId;
-      const currentAccountId = current.providerId ? ports.readTaskAccount?.(sessionId, current.providerId) : undefined;
+      const currentAccountId = current.providerId
+        ? ports.readTaskAccount?.(sessionId, current.providerId, current.sdkSessionId)
+        : undefined;
       const pickedKey = modelGroupCandidateKey(resolved.route);
       const savedPermission = parseScheduledModelBaseline(row.scheduledModelBaseline)?.permissionMode;
       if (targetMatchesPickedKey(pickedKey, { ...current, accountId: currentAccountId }) &&
@@ -404,7 +419,7 @@ export async function runModelGroupBeforeSend(
         : (selectedFastMode ?? fallbackFastMode);
 
       const rowAccountId = recoveringScheduledBaseline && row.providerId
-        ? ports.readTaskAccount?.(sessionId, row.providerId)
+        ? ports.readTaskAccount?.(sessionId, row.providerId, row.sdkSessionId)
         : undefined;
       const effectiveCrossEngine = recoveringScheduledBaseline
         ? (switchDecision.target.agentKind !== agentKind
@@ -418,7 +433,17 @@ export async function runModelGroupBeforeSend(
           && (switchDecision.target.accountId ?? null) !== (rowAccountId ?? null)
           && Boolean(switchDecision.target.accountId || rowAccountId))
         : switchDecision.crossAccount === true;
-      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount;
+      const target = switchDecision.target;
+      const localSubscriptionTarget = target.agentKind !== 'acp' && !target.agentDeviceId && !row.remoteHostId
+        && (ports.usesLocalSubscriptionAccounts?.(target.providerId)
+          || (!current.agentDeviceId && ports.usesLocalSubscriptionAccounts?.(current.providerId)));
+      const previousBinding = localSubscriptionTarget && !effectiveCrossLocation && !effectiveCrossAccount && !target.accountId
+        ? await readModelGroupBindingForDispatch(sessionId) : null;
+      const leavesExplicitAccount = previousBinding && targetMatchesPickedKey(previousBinding.pickedKey, current)
+        && modelGroupCandidateAccountId(previousBinding.pickedKey) !== undefined;
+      const localSourceChanges = localSubscriptionTarget &&
+        (effectiveCrossLocation || effectiveCrossAccount || row.providerId !== target.providerId || !!leavesExplicitAccount);
+      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount || localSourceChanges;
       const modelChoiceCommit = deferred && stored ? {
         expected: stored.raw, scheduledBaseline: row.scheduledModelBaseline,
         binding: { selection: switchDecision.selection, pickedKey: modelGroupCandidateKey(switchDecision.target), options: deferredBindingOptions },
@@ -446,7 +471,7 @@ export async function runModelGroupBeforeSend(
       };
       const localRoute = switchDecision.target.agentDeviceId ? {} : {
         ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
-        ...(effectiveCrossAccount ? { accountChanges: true } : {}),
+        ...(effectiveCrossAccount || localSourceChanges ? { accountChanges: true } : {}),
         ...(!modelChoiceCommit ? { commitLocalRoute: commitRoute } : {}),
       };
       const fallbackEffort = recoveringScheduledBaseline
@@ -549,7 +574,7 @@ export async function runModelGroupBeforeSend(
 
       if (switchDecision.decisionId) ports.commitRoutePick(switchDecision.decisionId);
 
-      if (!switchDecision.alignment) await writeModelGroupSwitchNote(ports, sessionId, switchDecision);
+      await writeModelGroupSwitchNote(ports, sessionId, switchDecision);
 
       log.info('model group mid-task switch applied before send', {
         sessionId,

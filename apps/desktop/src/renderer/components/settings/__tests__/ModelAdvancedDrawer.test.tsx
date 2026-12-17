@@ -1357,14 +1357,41 @@ describe('model advanced editor', () => {
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', 'chatgpt/gpt-6', 'high');
   });
 
-  it('shows one selected depth when another harness needs a supported-level mapping', () => {
+  it('shows actual engine differences even when one choice maps to both levels', () => {
     render(drawer(model, 'low', ['low']));
-    expect(screen.queryByText('settings.providers.models.advanced.effortMixed')).toBeNull();
+    expect(screen.getByText('settings.providers.models.advanced.effortMixed')).toBeTruthy();
     expect(screen.getByRole('radio', { name: 'effortLevels.high' }).getAttribute('aria-checked'))
       .toBe('true');
     fireEvent.click(screen.getByRole('radio', { name: 'effortLevels.high' }));
     expect(setProviderModelEffort).toHaveBeenCalledWith('codex', 'openai', 'gpt-6', 'high');
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', 'chatgpt/gpt-6', 'low');
+  });
+
+  it('offers manual reasoning only for an unknown custom model and saves all displayed engine aliases', async () => {
+    const previous = window.electronAPI;
+    const setModelReasoningOverride = vi.fn(async () => ({ ok: true }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { setModelReasoningOverride } } });
+    try {
+      const custom = { ...provider, source: 'user' as const, id: 'custom' };
+      const local = { ...model, efforts: [], defaultEffort: null, userModelConfig: { id: model.id, name: model.name } };
+      const view = render(drawer(local, null, [], custom));
+      const label = 'newChat.modelSelector.effortLabel';
+      fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
+      const options = await screen.findAllByRole('option');
+      expect(options).toHaveLength(4);
+      fireEvent.click(options[1]);
+      await waitFor(() => expect(setModelReasoningOverride).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: 'custom', relatedTargets: [expect.objectContaining({ providerId: 'custom' })] }),
+        'low-medium-high', { dataOwnerId: 'owner', ownerGeneration: 1 },
+      ));
+      view.rerender(drawer({ ...local, supportsReasoning: false }, null, [], custom));
+      expect(screen.queryByRole('combobox', { name: label })).toBeNull();
+      view.rerender(drawer({ ...local, efforts: ['low', 'high'] }, 'low', ['low', 'high'], custom));
+      fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
+      expect(await screen.findAllByRole('option')).toHaveLength(2);
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
   });
 
   it.each([true, false])('offers only two image-input choices with catalog default %s', async (catalogDefault) => {

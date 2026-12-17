@@ -1,10 +1,11 @@
+import * as groupStore from '../../scheduler-host/cindyGroupDeliveryStore';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
 import * as schema from '../schema.js';
@@ -68,6 +69,27 @@ function idleActivity(sessionId: string, overrides: Partial<SessionActivitySnaps
 }
 
 describe('projectTaskInboxView', () => {
+  it('uses one group delivery snapshot for a page and keeps a typed sentinel visible', async () => {
+    const delivery = vi.spyOn(groupStore, 'readGroupRunDeliveries').mockReturnValue(id =>
+      id.startsWith('quiet-') ? { text: 'SILENT' } : undefined);
+    try {
+      const rows = [
+        makeRow('group-a', { listPreview: 'NO_REPLY', scheduledPreviewRun: 'quiet-a' }),
+        makeRow('group-b', { listPreview: 'NO_REPLY', scheduledPreviewRun: 'quiet-b' }),
+        makeRow('typed', { listPreview: 'NO_REPLY' }),
+      ];
+      const deps = { now: () => NOW, readActivity: async (id: string) => idleActivity(id) };
+      const page = await projectTaskInboxView(rows, { view: 'all' }, deps);
+      expect(page.tasks.map(task => [task.id, task.preview]).sort())
+        .toEqual([['group-a', undefined], ['group-b', undefined], ['typed', 'NO_REPLY']]);
+      expect(delivery).toHaveBeenCalledTimes(1);
+      await projectTaskInboxView([rows[2]], { view: 'all' }, deps);
+      expect(delivery).toHaveBeenCalledTimes(1);
+    } finally {
+      delivery.mockRestore();
+    }
+  });
+
   it('uses the latest live or saved activity for both time filters and task ordering', async () => {
     const rows = [
       makeRow('live'),

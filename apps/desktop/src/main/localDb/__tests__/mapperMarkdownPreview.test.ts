@@ -34,6 +34,20 @@ describe('sidebar Markdown preview', () => {
     expect(extractMessagePreview(JSON.stringify({ text: markdown }), 'user')).toBe(plain);
   });
 
+  it.each(['code', 'markdown'])('keeps a cindy-ui example literal inside a rich %s block', kind => {
+    const example = JSON.stringify({
+      version: 1, seq: 1, op: 'create', id: 'inner', kind: 'text', props: { text: '示例文字' },
+    });
+    const text = kind === 'code' ? example : ['```cindy-ui', example, '```'].join('\n');
+    const source = ['```cindy-ui', JSON.stringify({
+      version: 1, seq: 1, op: 'create', id: 'outer', kind, props: { language: 'cindy-ui', text },
+    }), '```'].join('\n');
+    expect(extractMessagePreview(JSON.stringify(source), 'assistant')).toBe(example);
+    expect(sessionToCamel({
+      createdAt: 1, updatedAt: 1, totalCostUsd: 0, listPreview: source, listPreviewRole: 'assistant',
+    } as SessionRowWithCount).preview).toBe(example);
+  });
+
   it('handles bracketed code spans that made the old link lexer backtrack', () => {
     const markdown = '[' + '`````a`````'.repeat(15) + ']';
     const expected = ('[' + ('a' + '`'.repeat(10)).repeat(14) + 'a]').slice(0, 140);

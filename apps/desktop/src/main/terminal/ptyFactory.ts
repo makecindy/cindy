@@ -71,10 +71,13 @@ interface WindowsPtyLifecycleState {
   outSocketDestroyed: boolean;
   exitSubscription: { dispose(): void } | null;
   fallbackTimer: ReturnType<typeof setTimeout> | null;
+  cancelExitDrain: (() => void) | null;
 }
 
 const DATAPIPE_READY_FALLBACK_MS = 200;
 const DISPOSE_EXIT_FALLBACK_MS = 2000;
+const EXIT_DRAIN_IDLE_MS = 1000;
+const EXIT_DRAIN_DEADLINE_MS = 3000;
 
 const windowsPtyStates = new WeakMap<IPty, WindowsPtyLifecycleState>();
 
@@ -94,17 +97,20 @@ function getWindowsPtyState(pty: IPty): WindowsPtyLifecycleState {
       outSocketDestroyed: false,
       exitSubscription: null,
       fallbackTimer: null,
+      cancelExitDrain: null,
     };
     windowsPtyStates.set(pty, state);
   }
   return state;
 }
 
-function clearFallbackTimer(state: WindowsPtyLifecycleState): void {
+function clearExitTimers(state: WindowsPtyLifecycleState): void {
   if (state.fallbackTimer) {
     clearTimeout(state.fallbackTimer);
     state.fallbackTimer = null;
   }
+  state.cancelExitDrain?.();
+  state.cancelExitDrain = null;
 }
 
 function isOutSocketReady(
@@ -163,7 +169,7 @@ function releaseWindowsConptyResources(pty: IPty): void {
   if (state.released) return;
   state.released = true;
   state.destroyOutOnReady = false;
-  clearFallbackTimer(state);
+  clearExitTimers(state);
 
   try {
     state.exitSubscription?.dispose();
@@ -199,17 +205,14 @@ function releaseWindowsConptyResources(pty: IPty): void {
   }
 }
 
-function finalizeWithoutDatapipe(pty: IPty, state: WindowsPtyLifecycleState): void {
+function finalizeWindowsPtyExit(pty: IPty, state: WindowsPtyLifecycleState): void {
   if (state.released) return;
-  clearFallbackTimer(state);
+  clearExitTimers(state);
   const terminal = pty as WindowsTerminalPty;
   const agent = terminal._agent;
-  if (
-    isOutSocketReady(agent?.outSocket, state) &&
-    !state.outSocketDestroyed &&
-    !agent?.outSocket?.destroyed
-  ) {
-    destroyOutSocketOnce(agent?.outSocket, state);
+  const outSocket = agent?.outSocket;
+  if (outSocket && isOutSocketReady(outSocket, state)) {
+    if (!outSocket.destroyed) destroyOutSocketOnce(outSocket, state);
     return;
   }
   releaseWindowsConptyResources(pty);
@@ -227,31 +230,34 @@ function armFallbackTimer(
   state: WindowsPtyLifecycleState,
   delayMs: number,
 ): void {
-  clearFallbackTimer(state);
+  clearExitTimers(state);
   state.fallbackTimer = setTimeout(() => {
     state.fallbackTimer = null;
-    finalizeWithoutDatapipe(pty, state);
+    finalizeWindowsPtyExit(pty, state);
   }, delayMs);
+}
+
+function drainOutputUntilIdle(pty: IPty, state: WindowsPtyLifecycleState): void {
+  if (state.cancelExitDrain) return;
+  const idleTimer = setTimeout(() => finalizeWindowsPtyExit(pty, state), EXIT_DRAIN_IDLE_MS);
+  const output = pty.onData(() => { idleTimer.refresh(); });
+  state.cancelExitDrain = () => {
+    clearTimeout(idleTimer);
+    output.dispose();
+  };
 }
 
 function scheduleDestroyOutOnKilled(pty: IPty, state: WindowsPtyLifecycleState): void {
   if (state.released) return;
   const agent = (pty as WindowsTerminalPty)._agent;
   if (isOutSocketReady(agent?.outSocket, state)) {
-    clearFallbackTimer(state);
-    queueMicrotask(() => {
-      if (state.released) return;
-      if (agent?.outSocket?.destroyed) {
-        finalizeWithoutDatapipe(pty, state);
-        return;
-      }
-      destroyOutSocketOnce(agent?.outSocket, state);
-    });
+    clearExitTimers(state);
+    queueMicrotask(() => finalizeWindowsPtyExit(pty, state));
     return;
   }
   if (state.workerStopped) {
-    clearFallbackTimer(state);
-    queueMicrotask(() => finalizeWithoutDatapipe(pty, state));
+    clearExitTimers(state);
+    queueMicrotask(() => finalizeWindowsPtyExit(pty, state));
     return;
   }
   armFallbackTimer(pty, state, DATAPIPE_READY_FALLBACK_MS);
@@ -263,18 +269,24 @@ export function releaseWindowsPtyOnExit(pty: IPty): void {
   const state = getWindowsPtyState(pty);
   if (state.released || state.exitSubscription) return;
 
+  const outSocket = agent.outSocket;
+  const onProcessExit = () => {
+    if (state.processExited || state.released) return;
+    state.processExited = true;
+    if (state.killRequested) {
+      scheduleDestroyOutOnKilled(pty, state);
+    } else if (agent._useConptyDll) {
+      armFallbackTimer(pty, state, EXIT_DRAIN_DEADLINE_MS);
+      if (isOutSocketReady(outSocket, state)) drainOutputUntilIdle(pty, state);
+    }
+  };
+
   if (typeof agent._$onProcessExit === 'function') {
     state.hasProcessExitHook = true;
-    if (agent.exitCode !== undefined) {
-      state.processExited = true;
-    }
     const originalOnProcessExit = agent._$onProcessExit.bind(agent);
     agent._$onProcessExit = (exitCode: number) => {
       originalOnProcessExit(exitCode);
-      state.processExited = true;
-      if (state.killRequested && !state.released) {
-        scheduleDestroyOutOnKilled(pty, state);
-      }
+      onProcessExit();
     };
   }
 
@@ -283,22 +295,21 @@ export function releaseWindowsPtyOnExit(pty: IPty): void {
     const onWorkerStopped = () => {
       state.workerStopped = true;
       if (state.killRequested && state.processExited && !state.released && !state.datapipeReady) {
-        queueMicrotask(() => finalizeWithoutDatapipe(pty, state));
+        queueMicrotask(() => finalizeWindowsPtyExit(pty, state));
       }
     };
     worker.once('error', onWorkerStopped);
     worker.once('exit', onWorkerStopped);
   }
 
-  const outSocket = agent.outSocket;
   ensureOutSocketErrorGuard(outSocket, state);
   if (!isOutSocketReady(outSocket, state) && typeof outSocket?.once === 'function') {
     outSocket.once('ready_datapipe', () => {
       state.datapipeReady = true;
       if (state.hasProcessExitHook) {
-        if (state.killRequested && state.processExited && !state.released) {
-          scheduleDestroyOutOnKilled(pty, state);
-        }
+        if (!state.processExited || state.released) return;
+        if (state.killRequested) scheduleDestroyOutOnKilled(pty, state);
+        else if (agent._useConptyDll) drainOutputUntilIdle(pty, state);
         return;
       }
       if (state.destroyOutOnReady && !state.released) {
@@ -313,6 +324,7 @@ export function releaseWindowsPtyOnExit(pty: IPty): void {
     state.exitEmitted = true;
     releaseWindowsConptyResources(pty);
   });
+  if (state.hasProcessExitHook && agent.exitCode !== undefined) onProcessExit();
 }
 
 export function killWindowsPty(pty: IPty, opts?: { emitExit?: boolean }): void {

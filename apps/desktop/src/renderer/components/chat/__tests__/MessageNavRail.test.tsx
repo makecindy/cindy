@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
@@ -74,8 +75,8 @@ const ENTRIES: NavRailEntry[] = ['第一问', '第二问', '第三问', '第四�
 
 const MIXED_ENTRIES = [...ENTRIES];
 MIXED_ENTRIES[1] = {
-  id: 'u2', preview: '自动任务提问', sender: { automationOrigin: { kind: 'scheduler' } },
-  isOwn: false, isAutomation: true,
+  id: 'u2', preview: '其他任务提问', sender: { automationOrigin: { kind: 'session', senderSessionId: 'caller' } },
+  isOwn: false,
 };
 
 describe('MessageNavRail', () => {
@@ -145,7 +146,8 @@ describe('MessageNavRail', () => {
     localTitle.mockRestore();
     hostDevice.mockRestore();
     const labels = ['chat.messageNavRail.you', 'chat.userMessage.orcaFromWorker', 'chat.userMessage.pluginSent',
-      'chat.userMessage.sessionSent', 'chat.userMessage.automationSent', 'chat.threadContext.memberFromPlatform'];
+      'chat.userMessage.sessionSent', 'chat.threadContext.memberFromPlatform'];
+    expect(entries.map((entry) => entry.id)).toEqual(['me', 'worker', 'plugin', 'task', 'im']);
     cards.forEach((card, i) => {
       expect(card.textContent).toContain(labels[i]);
       const question = screen.getByText(entries[i].preview);
@@ -433,17 +435,32 @@ describe('MessageNavRail', () => {
     expect(screen.getAllByRole('button')[4].getAttribute('aria-current')).toBe('true');
   });
 
-  it('自动化提问使用更短的刻度,但保留相同点击定位入口', async () => {
+  it('定时自动化消息不计入提问导航门槛，也不渲染对应刻度', async () => {
+    const row = { role: 'user' as const };
+    const withFourManual = deriveNavRailEntries([
+      { ...row, clientId: 'u1', content: '第一问' },
+      { ...row, clientId: 'a1', content: '巡检 1', automationOrigin: { kind: 'scheduler', scheduleId: 's1' } },
+      { ...row, clientId: 'u2', content: '第二问' },
+      { ...row, clientId: 'u3', content: '第三问' },
+      { ...row, clientId: 'u4', content: '第四问' },
+    ]);
+    const belowThreshold = deriveNavRailEntries([
+      { ...row, clientId: 'u1', content: '第一问' },
+      { ...row, clientId: 'a1', content: '巡检 1', automationOrigin: { kind: 'scheduler', scheduleId: 's1' } },
+      { ...row, clientId: 'u2', content: '第二问' },
+      { ...row, clientId: 'a2', content: '巡检 2', automationOrigin: { kind: 'scheduler', scheduleId: 's1' } },
+      { ...row, clientId: 'u3', content: '第三问' },
+    ]);
+    expect(belowThreshold).toHaveLength(3);
     const root = buildScrollContainer(1000, [
       { id: 'u1', top: -400 },
       { id: 'u2', top: 50 },
       { id: 'u3', top: 400 },
       { id: 'u4', top: 600 },
-      { id: 'u5', top: 900 },
     ]);
-    render(
+    const { container, rerender } = render(
       <MemoryRouter><MessageNavRail
-        entries={MIXED_ENTRIES}
+        entries={withFourManual}
         scrollRef={{ current: root }}
         contentMaxWidth={880}
         bottomOffset={200}
@@ -451,13 +468,20 @@ describe('MessageNavRail', () => {
       /></MemoryRouter>,
     );
     await waitFor(() => {
-      expect(screen.getAllByRole('button')).toHaveLength(6);
+      expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(4);
     });
-    const buttons = screen.getAllByRole('button').slice(1);
-    expect(buttons[1].getAttribute('data-message-nav-automation')).toBe('true');
-    expect(buttons[0].getAttribute('data-message-nav-automation')).toBeNull();
-    expect(buttons[1].querySelector('span')?.className).toContain('w-[26px]');
-    expect(buttons[0].querySelector('span')?.className).toContain('w-[26px]');
+    expect(screen.queryByRole('button', { name: 'chat.messageNavRail.onlyMine' })).toBeNull();
+    expect(screen.queryByText('巡检 1')).toBeNull();
+    rerender(
+      <MemoryRouter><MessageNavRail
+        entries={belowThreshold}
+        scrollRef={{ current: root }}
+        contentMaxWidth={880}
+        bottomOffset={200}
+        onJump={vi.fn()}
+      /></MemoryRouter>,
+    );
+    expect(container.querySelector('nav')).toBeNull();
   });
 
   it('渲染窗口外的锚点(DOM 缺失)视作已越过阈值', async () => {
@@ -604,5 +628,46 @@ describe('MessageNavRail', () => {
     fireEvent.click(buttons[2]);
     expect(onJump).toHaveBeenLastCalledWith('u3');
     expect(onJump).toHaveBeenCalledTimes(2);
+  });
+
+  it('预览气泡上色与主聊天共用归属判定：共享访客看房主不染、看自己染、本人 IM Hook 不染', async () => {
+    const sharedPeer = sharedTaskHostPeer('host-device-1', 'task-share-1');
+    const row = { role: 'user' as const, createdAt: '2026-12-15T10:30:00Z' };
+    const entries = deriveNavRailEntries([
+      { ...row, clientId: 'host-q', content: '房主提问' },
+      { ...row, clientId: 'guest-self', content: '访客自己的提问', sharedAuthorName: 'Me', sharedAuthorAccountId: 'acct-guest' },
+      { ...row, clientId: 'guest-other', content: '其他访客提问', sharedAuthorName: 'Other', sharedAuthorAccountId: 'acct-other' },
+      { ...row, clientId: 'own-im', content: '本人飞书消息', hookSource: { im: 'feishu', origin: { sender: { name: 'Me', isOwner: true } } } },
+    ]);
+    const root = buildScrollContainer(1000, []);
+    render(
+      <MemoryRouter>
+        <MessageNavRail
+          entries={entries}
+          scrollRef={{ current: root }}
+          contentMaxWidth={880}
+          bottomOffset={200}
+          onJump={vi.fn()}
+          viewerAccountId="acct-guest"
+          remoteDeviceId={sharedPeer}
+        />
+      </MemoryRouter>,
+    );
+    await screen.findAllByRole('tooltip');
+
+    const hostPreview = screen.getByText('房主提问').closest('[class*="rounded"]');
+    expect(hostPreview?.className).toContain('--msg-user-bg');
+    expect(hostPreview?.className).not.toContain('chat-own-bubble');
+
+    const guestSelfPreview = screen.getByText('访客自己的提问').closest('[class*="rounded"]');
+    expect(guestSelfPreview?.className).toContain('--msg-user-bg');
+    expect(guestSelfPreview?.className).toContain('chat-own-bubble');
+
+    const guestOtherPreview = screen.getByText('其他访客提问').closest('[class*="rounded"]');
+    expect(guestOtherPreview).toBeNull();
+
+    const ownImPreview = screen.getByText('本人飞书消息').closest('[class*="rounded"]');
+    expect(ownImPreview?.className).toContain('--msg-user-bg');
+    expect(ownImPreview?.className).not.toContain('chat-own-bubble');
   });
 });

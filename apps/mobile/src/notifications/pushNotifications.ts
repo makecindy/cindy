@@ -27,6 +27,11 @@ import {
 } from './notificationActionIds';
 import { clearNotificationBadge } from './notificationBadge';
 import { buildPushTokenRegistrationBody, parseNotificationResponseDeepLink } from './pushRegistrationModel';
+import { readHomeViewPreferences } from '@/session/homeViewPreferenceStore';
+import {
+  hasActiveMobileLiveActivityFilters,
+  resolveMobileLiveActivityFilterScope,
+} from '@/widgets/agentActivity';
 
 const PUSH_ENABLED_KEY = 'cindy.push.enabled';
 const PUSH_REGISTERED_KEY = 'cindy.push.registered';
@@ -91,10 +96,33 @@ function pushStateStorageKeys(
 
 let pushMutationTail: Promise<void> = Promise.resolve();
 let pushLifecycleGeneration = 0;
-let eventRegistration: { generation: number; owner: MobileAuthOwnerGeneration; agentNetScope: string | null; token: string } | null = null;
+let pushTaskBadgePreferenceOwner = '';
+let eventRegistration: {
+  generation: number;
+  owner: MobileAuthOwnerGeneration;
+  agentNetScope: string | null;
+  token: string;
+  taskBadgeVersion: 0 | 1;
+} | null = null;
 let activePushRegistrations = 0;
 type PushTokenRead = { generation: number; owner: MobileAuthOwnerGeneration; token?: string };
 let activeTokenRead: PushTokenRead | undefined;
+
+export function setPushTaskBadgePreferenceOwner(owner: string): void {
+  pushTaskBadgePreferenceOwner = owner;
+}
+
+async function resolveDesiredTaskBadgeVersion(owner: string): Promise<0 | 1> {
+  const supported = Platform.OS === 'ios' || (await import('./nativeTaskBadge')).supportsTaskBadgePush();
+  if (!supported) return 0;
+  try {
+    const preferences = await readHomeViewPreferences(owner);
+    const scope = resolveMobileLiveActivityFilterScope(preferences);
+    return hasActiveMobileLiveActivityFilters(scope) ? 0 : 1;
+  } catch {
+    return 0;
+  }
+}
 
 export function captureActivePushTokenRead(): Readonly<PushTokenRead> | undefined {
   return activeTokenRead;
@@ -162,10 +190,11 @@ export function isPushRegistrationInFlight(): boolean {
   return activePushRegistrations > 0;
 }
 
-export function hasConfirmedPushRegistration(): boolean {
+export function hasConfirmedPushRegistration(expectedTaskBadgeVersion?: 0 | 1): boolean {
   return eventRegistration?.generation === pushLifecycleGeneration
     && isMobileAuthOwnerCurrent(eventRegistration.owner)
-    && eventRegistration.agentNetScope === mobileAgentNetPushScope();
+    && eventRegistration.agentNetScope === mobileAgentNetPushScope()
+    && (expectedTaskBadgeVersion === undefined || eventRegistration.taskBadgeVersion === expectedTaskBadgeVersion);
 }
 
 function runPushMutation<T>(operation: () => Promise<T>): Promise<T> {
@@ -292,7 +321,14 @@ function pushTargets(realm: ClientEndpointRegion, method: 'PUT' | 'DELETE' = 'DE
   } catch { }
   return targets;
 }
-async function mutatePushTokens(apiFetch: AuthedApiFetch, realm: ClientEndpointRegion, method: 'PUT' | 'DELETE', body?: unknown, registration?: PushRegistrationStatus) {
+async function mutatePushTokens(
+  apiFetch: AuthedApiFetch,
+  realm: ClientEndpointRegion,
+  method: 'PUT' | 'DELETE',
+  body?: unknown,
+  registration?: PushRegistrationStatus,
+  taskBadgeVersion: 0 | 1 = 0,
+) {
   await mutateMobileAgentNetPush(method, body);
   const targets = pushTargets(realm, method);
   const outcomes: NonNullable<PushRegistrationStatus['endpoints']> = [];
@@ -301,8 +337,7 @@ async function mutatePushTokens(apiFetch: AuthedApiFetch, realm: ClientEndpointR
     try {
       let requestBody = body;
       if (method === 'PUT' && target.path === PUSH_TOKEN_PATH && body) {
-        const supported = Platform.OS === 'ios' || (await import('./nativeTaskBadge')).supportsTaskBadgePush();
-        requestBody = { ...body, ...(supported ? { taskBadgeVersion: 1 } : {}) };
+        requestBody = { ...body, ...(taskBadgeVersion === 1 ? { taskBadgeVersion: 1 } : {}) };
       }
       const response = await apiFetch<{ deliveryConfigured?: unknown } | null>(target.path, { baseUrl: target.baseUrl, method, headers: { 'Accept-Language': i18n.language || 'en' }, ...(requestBody ? { body: requestBody } : {}) });
       const deliveryConfigured = method === 'PUT' && typeof response?.deliveryConfigured === 'boolean'
@@ -464,7 +499,10 @@ async function syncPushRegistrationInternal(
   if (!registrationCurrent()) return 'skipped';
   const realm = stateScope.legacyRealm;
   if (opts.enabled && opts.deviceToken) {
-    const registered = hasConfirmedPushRegistration() && eventRegistration?.token === opts.deviceToken.data;
+    const desiredTaskBadgeVersion = await resolveDesiredTaskBadgeVersion(pushTaskBadgePreferenceOwner);
+    if (!registrationCurrent()) return 'skipped';
+    const registered = hasConfirmedPushRegistration(desiredTaskBadgeVersion)
+      && eventRegistration?.token === opts.deviceToken.data;
     if (registered) return 'skipped';
   }
   eventRegistration = null;
@@ -554,11 +592,13 @@ async function syncPushRegistrationInternal(
   }
   let delivery: { task: boolean; chat: boolean };
   let agentNetScope: string | null;
+  let taskBadgeVersion: 0 | 1;
   try {
     const preview = await readPushPreviewEnabled();
+    taskBadgeVersion = await resolveDesiredTaskBadgeVersion(pushTaskBadgePreferenceOwner);
     if (!registrationCurrent()) return 'skipped';
     agentNetScope = mobileAgentNetPushScope();
-    delivery = await mutatePushTokens(opts.apiFetch, realm, 'PUT', { ...body, preview }, registration);
+    delivery = await mutatePushTokens(opts.apiFetch, realm, 'PUT', { ...body, preview }, registration, taskBadgeVersion);
   } catch (error) {
     if (registrationCurrent() && Platform.OS === 'android') {
       setAndroidPushAvailability('unavailable');
@@ -584,7 +624,7 @@ async function syncPushRegistrationInternal(
     return 'skipped';
   }
   await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
-  eventRegistration = { generation: lifecycleGeneration, owner, agentNetScope, token: body.token };
+  eventRegistration = { generation: lifecycleGeneration, owner, agentNetScope, token: body.token, taskBadgeVersion };
   persistentConfigFailure = null;
   if (Platform.OS === 'android') setAndroidPushAvailability(delivery.task && delivery.chat ? 'available' : 'unavailable');
   mobileDebugLog('info', 'network', 'push registration', { stage: 'registered', realm,
@@ -616,9 +656,12 @@ export function syncPushRegistration(opts: {
       }
       if (opts.enabled && (opts.skipConfirmed || opts.deviceToken)) {
         if (opts.skipConfirmed && !await readPushEnabled()) return 'skipped';
+        const desiredTaskBadgeVersion = opts.skipConfirmed
+          ? await resolveDesiredTaskBadgeVersion(pushTaskBadgePreferenceOwner)
+          : undefined;
         if (opts.skipConfirmed
           && lifecycleGeneration === pushLifecycleGeneration && isMobileAuthOwnerCurrent(owner)
-          && hasConfirmedPushRegistration()) {
+          && hasConfirmedPushRegistration(desiredTaskBadgeVersion)) {
           return 'registered';
         }
         if (shouldDeferAutomaticPushRegistration()) {
@@ -704,6 +747,7 @@ export function unregisterPushTokenBestEffort(
   realm: ClientEndpointRegion = getActiveMobileSessionRealm(),
 ): Promise<void> {
   pushLifecycleGeneration += 1;
+  pushTaskBadgePreferenceOwner = '';
   if (isPushSupported()) void clearNotificationBadge().catch(() => undefined);
   clearMobileAgentNetPush();
   eventRegistration = null;

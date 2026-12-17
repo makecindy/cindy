@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MermaidDiagramWebView, type MermaidDiagramWebViewHandle } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
-import { RichContentContext } from '@/session/richContentContext';
+import { RichContentContext, useMessageRichContentLifecycle } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { VideoSitePreview } from '@/session/VideoSitePreview';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
@@ -14,6 +14,7 @@ import type { ReadingScale } from '@/theme/tokens';
 const state = vi.hoisted(() => ({
   props: {} as any, image: null as any, layout: null as any, mounts: 0, live: 0, imageLive: 0, height: 0,
   dark: false, inject: vi.fn(), play: null as any, openURL: vi.fn().mockResolvedValue(undefined),
+  appState: 'active' as 'active' | 'background',
   onAppStateChange: undefined as ((state: 'active' | 'background') => void) | undefined,
 }));
 vi.mock('react-native', async () => {
@@ -29,10 +30,13 @@ vi.mock('react-native', async () => {
       if (props.accessibilityRole === 'button') state.play = props.onPress;
       return props.children;
     },
-    AppState: { addEventListener: (_event: string, callback: typeof state.onAppStateChange) => {
-      state.onAppStateChange = callback;
-      return { remove: () => { state.onAppStateChange = undefined; } };
-    } },
+    AppState: {
+      get currentState() { return state.appState; },
+      addEventListener: (_event: string, callback: typeof state.onAppStateChange) => {
+        state.onAppStateChange = callback;
+        return { remove: () => { state.onAppStateChange = undefined; } };
+      },
+    },
     Linking: { openURL: state.openURL },
     Image: (props: any) => {
       state.image = props;
@@ -81,6 +85,7 @@ function tick(ms = 200) { act(() => vi.advanceTimersByTime(ms)); }
 function message(props: any, payload: unknown) { act(() => props.onMessage({ nativeEvent: { data: JSON.stringify(payload) } })); }
 beforeEach(() => {
   vi.useFakeTimers(); runtime = new RichContentRuntime();
+  state.appState = 'active';
   state.mounts = 0; state.live = 0; state.imageLive = 0; state.image = null; state.layout = null; state.dark = false;
   state.openURL.mockClear(); state.play = null;
   root = createRoot(document.createElement('div'));
@@ -239,6 +244,69 @@ it('keeps the live view when snapshots fail or exceed the cache budget, and fall
   message(state.props, { type: 'mermaid-export', id: 'inline-preview', ok: true, base64: png });
   act(() => state.image.onError()); tick(); expect(state.live).toBe(1);
   expect(state.props.source.html).toContain('if (!false) return;');
+});
+
+function RichHistory({ active = true, diagram = false }: { active?: boolean; diagram?: boolean }) {
+  useMessageRichContentLifecycle(runtime, active, false);
+  return <RichContentContext.Provider value={runtime}>
+    {diagram ? <MermaidDiagramWebView active={active} cachePreview source="graph TD; A-->B" />
+      : <MathFormulaWebView active={active} source="x^2" />}
+  </RichContentContext.Provider>;
+}
+
+function changeAppState(next: typeof state.appState) {
+  act(() => {
+    state.appState = next;
+    state.onAppStateChange!(next);
+  });
+}
+
+it.each([false, true])('pauses pending work but keeps an admitted view across the next pause (diagram=%s)', diagram => {
+  act(() => root.render(<RichHistory diagram={diagram} />));
+  act(() => state.layout({ nativeEvent: { layout: { width: 360 } } }));
+  changeAppState('background');
+  tick();
+  expect(state.mounts).toBe(0);
+  changeAppState('active');
+  tick(39);
+  expect(state.mounts).toBe(0);
+  tick(1);
+  expect(state.live).toBe(1);
+  changeAppState('background');
+  tick();
+  expect(state.live).toBe(1);
+  changeAppState('active');
+  tick();
+  expect(state.mounts).toBe(1);
+});
+
+it('starts paused in background and discards inactive history work before resuming', () => {
+  state.appState = 'background';
+  act(() => root.render(<RichHistory />));
+  act(() => state.layout({ nativeEvent: { layout: { width: 360 } } }));
+  tick();
+  expect(state.mounts).toBe(0);
+  act(() => root.render(<RichHistory active={false} />));
+  expect(state.onAppStateChange).toBeUndefined();
+  state.appState = 'active';
+  tick();
+  expect(state.mounts).toBe(0);
+  act(() => root.render(<RichHistory />));
+  tick();
+  expect(state.mounts).toBe(1);
+});
+
+it('removes the listener and resumed timer if the history unmounts before admission', () => {
+  act(() => root.render(<RichHistory />));
+  act(() => state.layout({ nativeEvent: { layout: { width: 360 } } }));
+  changeAppState('background');
+  changeAppState('active');
+  expect(vi.getTimerCount()).toBe(1);
+  act(() => root.render(null));
+  expect(vi.getTimerCount()).toBe(0);
+  expect(state.onAppStateChange).toBeUndefined();
+  tick();
+  expect(state.mounts).toBe(0);
 });
 
 it('keeps immediate formula mounting and measured height reuse without the Android runtime', () => {

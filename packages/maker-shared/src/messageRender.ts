@@ -456,6 +456,11 @@ export function isSubagentParentToolUseId(value: string): boolean {
   return isSubagentParentId(value);
 }
 
+export function isSubagentInternalMessage(message: Pick<MessageRenderSourceMessageLike, 'parentToolUseId'>): boolean {
+  const parent = message.parentToolUseId;
+  return typeof parent === 'string' && isSubagentParentToolUseId(parent);
+}
+
 function isSubagentParentId(value: string): boolean {
   const trimmed = value.trim();
   return SUBAGENT_PARENT_ID_RE.test(trimmed) || COMPAT_TOOL_USE_ID_RE.test(trimmed);

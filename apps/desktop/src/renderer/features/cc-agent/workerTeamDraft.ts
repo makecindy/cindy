@@ -1,8 +1,10 @@
+import type { OrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode';
 import type { CollabDraft } from '@/state/newMakerDraft';
 import { DEFAULT_WORKER_CREATION_PREFS, type WorkerSavedModelRoute } from '@/state/workerCreationPrefs';
 import type { BotAvatarProps } from '@/features/bots/BotAvatar';
 import type { ProtocolKind } from '@/features/remote-connection-v2/topologyPresentation';
 import type { SelectableCompanion } from './WorkerFormFields';
+import type { WorkerIdentity } from './workerLabel';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { createWorkerDraft, workerDraftFromSavedModel, type CreateWorkerForm, type ExecutionDeviceOption, type WorkerDraftValues, type WorkerMemberDraft } from './workerFormDraft';
 
@@ -23,20 +25,51 @@ export interface WorkerTeamDevice extends ExecutionDeviceOption {
   protocol?: ProtocolKind;
 }
 
+export interface WorkerTeamMemberPermission {
+  mode: OrcaWorkerPermissionMode;
+  followingDefault: boolean;
+}
+
+export interface WorkerTeamExistingMember {
+  id: string;
+  name: string;
+  identity?: WorkerIdentity;
+  executionDeviceId: string | null;
+  permissionMode?: OrcaWorkerPermissionMode;
+  agent?: CreateWorkerForm['agent'];
+  agentDeviceId?: string;
+  providerId?: string;
+  modelId?: string;
+  modelGroupRouteName?: string;
+  effort?: string | null;
+  projectLabel?: string;
+  projectPath?: string;
+  avatar?: BotAvatarProps['bot'];
+}
+
+export interface WorkerTeamAppend {
+  id: string;
+  existingMembers: readonly WorkerTeamExistingMember[];
+  occupiedLabels?: readonly string[];
+}
+
 export interface WorkerTeamCanvas {
   lead: {
     name: string;
     agent?: CreateWorkerForm['agent'];
     engineName?: string;
     modelLabel?: string;
-    computer?: { name: string; platform: string | null; isCurrent: boolean };
+    computer?: { name: string; platform: string | null; isCurrent: boolean; nameIsFallback?: boolean };
   };
   devices: readonly Pick<WorkerTeamDevice, 'deviceId' | 'name' | 'platform' | 'protocol' | 'online' | 'supported'>[];
   members: Readonly<Record<string, {
     name: string;
     model?: string;
     engineName?: string;
+    projectName?: string;
+    worktreeBranch?: string;
     followsCompanionModel: boolean;
+    permission?: WorkerTeamMemberPermission;
     avatar?: BotAvatarProps['bot'];
   }>>;
 }
@@ -85,9 +118,9 @@ export function workerTeamMemberDraft(
     const route = companionModelRoute(seed.companion);
     return {
       ...restored,
+      initialTask: '',
       selectedBotKey: seed.companion.key,
       executionDeviceId: seed.companion.deviceId,
-      initialTask: '',
       model: '',
       effort: '',
       fast: false,
@@ -97,6 +130,7 @@ export function workerTeamMemberDraft(
       pluginEngineOrigin: null,
       modelGroup: null,
       modelGroupOrigin: null,
+      routeTaskEffort: null,
       modelSelectionChosen: !!route,
       restoredModelSelection: false,
       ...(route ? workerDraftFromSavedModel(route) : {}),
@@ -123,7 +157,7 @@ export function readLegacyTeamMember(collab: CollabDraft): WorkerTeamDraft | und
     model: config.model,
     agentDeviceId: config.agentDeviceId ?? null,
     effort: config.effort ?? '',
-    ...(config.modelGroup ? { modelGroup: config.modelGroup } : {}),
+    ...(config.modelGroup ? { modelGroup: config.modelGroup, routeTaskEffort: config.routeTaskEffort } : {}),
   };
   const model = agent === 'acp'
     ? workerDraftFromSavedModel({ ...route, agent, providerId: providerId! })

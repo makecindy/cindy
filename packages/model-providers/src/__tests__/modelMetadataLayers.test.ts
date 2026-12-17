@@ -4,6 +4,7 @@ import {
   expandedRegistryEntries,
   applyModelMetadata,
   catalogModelMetadata,
+  mergeModelMetadata,
   pickModelMetadata,
 } from "../modelMetadataLayers.js";
 import type { CatalogModel } from '../types.js';
@@ -482,3 +483,78 @@ it.each([true, false])(
     }
   },
 );
+
+it.each([true, false])(
+  "accepts V4 entry audio capability %s, syncs modalities, and strips it from legacy entries",
+  (audio) => {
+    const r = structuredClone(registry);
+    r.models[0].supportsAudioInput = audio;
+    expect(parseModelRegistry(r).ok).toBe(true);
+    expect(
+      resolveModelMetadata(r, "supplier", "model").supportsAudioInput,
+    ).toBe(audio);
+    expect(
+      resolveModelMetadata(r, "supplier", "model", {
+        supportsAudioInput: !audio,
+      }).supportsAudioInput,
+    ).toBe(!audio);
+    r.models[0].routes[0].forceOverrides!.supportsAudioInput = audio;
+    expect(
+      resolveModelMetadata(r, "supplier", "model", {
+        supportsAudioInput: !audio,
+      }).supportsAudioInput,
+    ).toBe(audio);
+    const synced = mergeModelMetadata(
+      { modalities: { input: ["text", "image"], output: ["text"] } },
+      { supportsAudioInput: audio },
+    );
+    expect(synced.modalities?.input.includes("audio")).toBe(audio);
+    const expanded = expandedRegistryEntries(r);
+    expect(expanded[0]).not.toHaveProperty("supportsAudioInput");
+    const invalid = structuredClone(r) as unknown as {
+      models: Record<string, unknown>[];
+    };
+    invalid.models[0].supportsAudioInput = "true";
+    expect(parseModelRegistry(invalid).ok).toBe(false);
+  },
+);
+
+describe("mergeModelMetadata bidirectional modality sync", () => {
+  it("syncs supportsAudioInput and supportsImageInput when a higher layer sets modalities without the boolean flags", () => {
+    const dropped = mergeModelMetadata(
+      { supportsAudioInput: true, supportsImageInput: true },
+      { modalities: { input: ["text"], output: ["text"] } },
+    );
+    expect(dropped.supportsAudioInput).toBe(false);
+    expect(dropped.supportsImageInput).toBe(false);
+
+    const enabled = mergeModelMetadata(
+      { supportsAudioInput: false, supportsImageInput: false },
+      { modalities: { input: ["text", "audio", "image"], output: ["text"] } },
+    );
+    expect(enabled.supportsAudioInput).toBe(true);
+    expect(enabled.supportsImageInput).toBe(true);
+  });
+
+  it("stays associative when an intermediate layer omits modalities and a later layer overrides them", () => {
+    const a = { supportsAudioInput: true, supportsImageInput: true };
+    const b = { contextWindow: 8192 };
+    const c = { modalities: { input: ["text"] as ("text" | "audio" | "image")[], output: ["text"] as "text"[] } };
+
+    expect(mergeModelMetadata(mergeModelMetadata(a, b), c)).toEqual(
+      mergeModelMetadata(a, mergeModelMetadata(b, c)),
+    );
+    expect(mergeModelMetadata(a, b, c)).toEqual({
+      supportsAudioInput: false,
+      supportsImageInput: false,
+      contextWindow: 8192,
+      modalities: { input: ["text"], output: ["text"] },
+    });
+  });
+
+  it("does not synthesize boolean flags when no layer ever specified them", () => {
+    const merged = mergeModelMetadata({ modalities: { input: ["text", "audio"], output: ["text"] } });
+    expect(merged).not.toHaveProperty("supportsAudioInput");
+    expect(merged).not.toHaveProperty("supportsImageInput");
+  });
+});

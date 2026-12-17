@@ -15,7 +15,6 @@
     "removeFailed": "Eliminar archivo adjunto fallido {{name}}",
     "cancelUpload": "Cancelar carga de {{name}}",
     "uploadFailed": "{{name}} · Error en la carga",
-    "uploadInProgressHint": "Carga en curso. Salir de esta conversación, cambiar de aplicación o bloquear la pantalla interrumpirá la carga.",
     "collapsedBadge": "{{count}} archivos adjuntos; toca para expandir",
     "imageNotAnnotatable": "Esta imagen no se puede anotar ni reenviar.",
     "downloadOriginalFailed": "No se pudo descargar la imagen original. Vuelve a intentarlo más tarde (HTTP {{status}}).",

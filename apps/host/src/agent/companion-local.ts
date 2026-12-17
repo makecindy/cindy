@@ -61,6 +61,7 @@ interface HostCompanionLocalPorts {
   listMcpServers: CompanionCloudHostPorts['listMcpServers'];
   projectIo: CompanionCloudHostPorts['projectIo'];
   deleteProjectSchedules: Parameters<typeof createHostCompanionRemoval>[0]['deleteProjectSchedules'];
+  migrateProjectSchedules?: Parameters<typeof createHostCompanionRemoval>[0]['migrateProjectSchedules'];
   stopRetiredTask: Parameters<typeof createHostCompanionRemoval>[0]['stopTask'];
   withTaskInputSuspended: Parameters<typeof createHostCompanionRemoval>[0]['withTaskInputSuspended'];
   onRetiredTasksChanged: Parameters<typeof createHostCompanionRemoval>[0]['tasksChanged'];
@@ -271,6 +272,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     host, ensureCanonical,
     removeRetired: createHostCompanionRemoval({
       captureOwner, deleteProjectSchedules: ports.deleteProjectSchedules,
+      ...(ports.migrateProjectSchedules ? { migrateProjectSchedules: ports.migrateProjectSchedules } : {}),
       stopTask: ports.stopRetiredTask, closeTask: ports.closeSession, withTaskInputSuspended: ports.withTaskInputSuspended,
       tasksChanged: ports.onRetiredTasksChanged,
       onProjectChanged: ports.onProjectAliasesChanged,
@@ -297,6 +299,27 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     deliverClaimed: (home: HostCompanionHome, botId: string, message: string, clientId: string, files?: BotGroupAttachment[]) =>
       deliverToCanonical(botId, message, clientId, files, home),
     reconcile,
+    async setPinned(botId: string, pinned: boolean, assertAccess: () => void): Promise<number | null> {
+      const owner = captureOwner();
+      const check = () => { owner.assertCurrent(); assertAccess(); };
+      check();
+      const [profile] = await owner.client.drizzle.select({
+        id: botProfiles.id, status: botProfiles.status, hiddenAt: botProfiles.hiddenAt, pinnedAt: botProfiles.pinnedAt,
+      }).from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
+      check();
+      if (!profile || profile.hiddenAt != null || profile.status === 'archived' || profile.status === 'deleting') {
+        throwIpcError('NOT_FOUND', 'Buddy unavailable');
+      }
+      if (Boolean(profile.pinnedAt) === pinned) return profile.pinnedAt ?? null;
+      const now = Date.now();
+      const nextPinnedAt = pinned ? now : null;
+      await owner.client.drizzle.update(botProfiles)
+        .set({ pinnedAt: nextPinnedAt })
+        .where(eq(botProfiles.id, botId));
+      check();
+      ports.onChanged(botId);
+      return nextPinnedAt;
+    },
     async readDelivery(botId: string, clientId: string) {
       const canonical = await resolveBotCanonicalSession(botId);
       return canonical.status === 'resolved' && ports.readDelivery(canonical.sessionId, clientId);

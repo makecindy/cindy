@@ -257,3 +257,118 @@ export function cardPrLinkKey(url: string): string | undefined {
 export function qualifiedCardPrKey(key: string | null): string | null {
   return key && (key.startsWith('gitlab:') ? key : `github:github.com/${key}`);
 }
+
+const PR_STATUS_KINDS: ReadonlySet<string> = new Set(['open', 'draft', 'merged', 'closed']);
+
+function parsePrChecksSummary(value: unknown): PrChecksSummary | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const obj = value as Record<string, unknown>;
+  const fields = ['total', 'failed', 'passed', 'pending', 'skipped'] as const;
+  for (const field of fields) {
+    const n = obj[field];
+    if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return undefined;
+  }
+  return {
+    total: obj.total as number,
+    failed: obj.failed as number,
+    passed: obj.passed as number,
+    pending: obj.pending as number,
+    skipped: obj.skipped as number,
+  };
+}
+
+export function parsePushedPrStatusResult(value: unknown): PrStatusResult | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const obj = value as Record<string, unknown>;
+  const owner = obj.owner;
+  const repo = obj.repo;
+  const prNumber = obj.prNumber;
+  if (
+    typeof owner !== 'string' || !owner || owner.length > 512
+    || typeof repo !== 'string' || !repo || repo.length > 100
+    || typeof prNumber !== 'number' || !Number.isSafeInteger(prNumber) || prNumber <= 0
+  ) {
+    return null;
+  }
+  const provider = obj.provider === undefined ? undefined : obj.provider;
+  if (provider !== undefined && provider !== 'github' && provider !== 'gitlab') return null;
+  const host = obj.host === undefined ? undefined : obj.host;
+  if (host !== undefined && !isPrHost(host)) return null;
+  if (provider === 'gitlab' && host === undefined) return null;
+  if (provider !== 'gitlab' && host !== undefined && host.toLowerCase() !== 'github.com') return null;
+  const identity: PrIdentity = {
+    owner,
+    repo,
+    prNumber,
+    ...(provider !== undefined ? { provider } : {}),
+    ...(host !== undefined ? { host: host.toLowerCase() } : {}),
+  };
+  if (obj.ok === false) {
+    if (obj.reason !== 'not-found') return null;
+    return { ok: false, ...identity, reason: 'not-found' };
+  }
+  if (obj.ok !== true) return null;
+  if (
+    typeof obj.status !== 'string' || !PR_STATUS_KINDS.has(obj.status)
+    || typeof obj.title !== 'string'
+    || typeof obj.htmlUrl !== 'string'
+    || typeof obj.branch !== 'string'
+    || !(obj.unresolvedCount === null || (typeof obj.unresolvedCount === 'number' && Number.isFinite(obj.unresolvedCount)))
+  ) {
+    return null;
+  }
+  const checks = parsePrChecksSummary(obj.checks);
+  return {
+    ok: true,
+    ...identity,
+    status: obj.status as PrStatusKind,
+    title: obj.title,
+    htmlUrl: obj.htmlUrl,
+    branch: obj.branch,
+    unresolvedCount: obj.unresolvedCount,
+    ...(obj.commentCount === null || (typeof obj.commentCount === 'number' && Number.isFinite(obj.commentCount))
+      ? { commentCount: obj.commentCount } : {}),
+    ...(checks !== undefined ? { checks } : {}),
+    ...(obj.mergeState === null || typeof obj.mergeState === 'string' ? { mergeState: obj.mergeState } : {}),
+    ...(obj.conflicts === null || typeof obj.conflicts === 'boolean' ? { conflicts: obj.conflicts } : {}),
+    ...(obj.reviewDecision === null || typeof obj.reviewDecision === 'string' ? { reviewDecision: obj.reviewDecision } : {}),
+    ...(typeof obj.headSha === 'string' ? { headSha: obj.headSha } : {}),
+    ...(typeof obj.baseBranch === 'string' ? { baseBranch: obj.baseBranch } : {}),
+    ...(typeof obj.observedAt === 'number' && Number.isFinite(obj.observedAt) ? { observedAt: obj.observedAt } : {}),
+    ...(typeof obj.revision === 'string' ? { revision: obj.revision } : {}),
+  };
+}
+
+export function prStatusContentDigest(result: PrStatusResult): string {
+  if (!result.ok) {
+    return JSON.stringify([false, prStatusKey(result), result.reason]);
+  }
+  const checks = result.checks
+    ? [result.checks.total, result.checks.failed, result.checks.passed, result.checks.pending, result.checks.skipped]
+    : (result.checks ?? null);
+  return JSON.stringify([
+    true,
+    prStatusKey(result),
+    result.status,
+    result.title,
+    result.htmlUrl,
+    result.branch,
+    result.unresolvedCount,
+    result.commentCount ?? null,
+    checks,
+    result.mergeState ?? null,
+    result.conflicts ?? null,
+    result.reviewDecision ?? null,
+    result.headSha ?? null,
+    result.baseBranch ?? null,
+  ]);
+}
+
+export function parsePrRefsChangedPayload(value: unknown): { sessionId: string } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const sessionId = (value as Record<string, unknown>).sessionId;
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+  return { sessionId };
+}

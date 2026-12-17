@@ -17,17 +17,23 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/plugin-engines/list', '/api/plugin-engines/usage',
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
-    '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state',
+    '/api/right-sidebar-tabs/list',
     '/api/terminal/list-available-shells', '/api/terminal/get-default-shell-pref',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
     '/api/model-groups/switch-offer', '/api/model-groups/decisions', '/api/model-groups/settings-read',
   ]),
   trustedRead: Object.freeze([
     '/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status',
+    '/api/browser-backend/get-state',
     '/api/ghosts/mirrors', '/api/ghosts/composer-list',
     '/api/terminal/list', '/api/terminal/read',
   ]),
-  desktopControl: Object.freeze(['/api/plugin-engines/refresh', '/api/notifications/clear-session-attention']),
+  desktopControl: Object.freeze([
+    '/api/plugin-engines/refresh',
+    '/api/notifications/clear-session-attention',
+    '/api/notifications/mark-session-unread',
+    '/api/notifications/list-manual-unread',
+  ]),
   trustedStop: Object.freeze(['/api/terminal/stop', '/api/terminal/dispose', '/api/terminal/shutdown']),
   stop: Object.freeze(['/api/input/stop']),
   answer: Object.freeze(['/api/interactions/respond', '/api/ghosts/confirm/resolve', '/api/ghosts/install-consent/resolve']),
@@ -127,8 +133,12 @@ export function createHostService(deps) {
     }
 
     for (const [action, handler] of Object.entries(HOST_BROWSER_SETTINGS_ACTIONS)) {
-      if (pathname === `/api/browser-backend/${action}`)
+      if (pathname === `/api/browser-backend/${action}`) {
+        if (!context || context.trustedNativeClient !== true) {
+          throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        }
         return { status: 200, body: await deps.browserBackend(handler, body) };
+      }
     }
 
     for (const action of ['list', 'ensure-singleton', 'upsert', 'close', 'setActive', 'reorder']) {
@@ -291,7 +301,16 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.ackInterrupted(body.sessionId) };
     }
     if (url.pathname === '/api/notifications/clear-session-attention') {
-        return { status: 200, body: await deps.clearSessionAttention(body.sessionId, body.intent) };
+        return {
+          status: 200,
+          body: await deps.clearSessionAttention(body.sessionId, body.intent, body.expectedCompletionToken),
+        };
+    }
+    if (url.pathname === '/api/notifications/mark-session-unread') {
+        return { status: 200, body: await deps.markSessionUnread(body.sessionId) };
+    }
+    if (url.pathname === '/api/notifications/list-manual-unread') {
+        return { status: 200, body: await deps.listManualUnread() };
     }
     if (url.pathname === '/api/messages/dismiss-error') {
         return { status: 200, body: await deps.dismissError(body.sessionId, body.clientId) };
@@ -411,7 +430,8 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.modelGroups.get(body) };
     }
     if (url.pathname === '/api/model-groups/set') {
-        return { status: 200, body: await deps.modelGroups.set(body.config ?? body) };
+        const saved = await deps.modelGroups.set(body.config ?? body);
+        return { status: 200, body: saved };
     }
     if (url.pathname === '/api/model-groups/settings-read') {
         return { status: 200, body: await deps.modelGroups.readForSettings() };

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { managedHostBuild } from './forge-managed-host';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { desktopClientBuildEnv } from '../../scripts/shared/client-endpoint-build-env.mjs';
 import { cindyRuntimeSourcePlugin } from './cindy-runtime-source';
@@ -40,35 +41,41 @@ function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
     buildStart() {
       this.addWatchFile(catalogPath);
     },
-    async resolveId(source, importer, options) {
-      if (!source.endsWith('provider-models.json') && source !== '@cindy/model-providers/provider-model-catalog') {
+    resolveId: {
+      filter: { id: /(?:provider-models\.json|^@cindy\/model-providers\/provider-model-catalog)$/ },
+      async handler(source, importer, options) {
+        if (!source.endsWith('provider-models.json') && source !== '@cindy/model-providers/provider-model-catalog') {
+          return null;
+        }
+        const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+        if (resolved && resolved.id.split('?')[0].replace(/\\/g, '/') === normTarget) {
+          return VIRTUAL_ID;
+        }
         return null;
-      }
-      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-      if (resolved && resolved.id.split('?')[0].replace(/\\/g, '/') === normTarget) {
-        return VIRTUAL_ID;
-      }
-      return null;
+      },
     },
-    load(id) {
-      if (id !== VIRTUAL_ID) return null;
-      return [
-        "import fs from 'node:fs';",
-        "import path from 'node:path';",
-        'let cached;',
-        'function load() {',
-        '  if (!cached) {',
-        "    cached = JSON.parse(fs.readFileSync(path.join(__dirname, 'catalog', 'provider-models.json'), 'utf8'));",
-        '  }',
-        '  return cached;',
-        '}',
-        'export default new Proxy({}, {',
-        '  get(_target, prop, receiver) { return Reflect.get(load(), prop, receiver); },',
-        '  has(_target, prop) { return Reflect.has(load(), prop); },',
-        '  ownKeys() { return Reflect.ownKeys(load()); },',
-        '  getOwnPropertyDescriptor(_target, prop) { return Reflect.getOwnPropertyDescriptor(load(), prop); },',
-        '});',
-      ].join('\n');
+    load: {
+      filter: { id: /cindy-main-provider-models$/ },
+      handler(id) {
+        if (id !== VIRTUAL_ID) return null;
+        return [
+          "import fs from 'node:fs';",
+          "import path from 'node:path';",
+          'let cached;',
+          'function load() {',
+          '  if (!cached) {',
+          "    cached = JSON.parse(fs.readFileSync(path.join(__dirname, 'catalog', 'provider-models.json'), 'utf8'));",
+          '  }',
+          '  return cached;',
+          '}',
+          'export default new Proxy({}, {',
+          '  get(_target, prop, receiver) { return Reflect.get(load(), prop, receiver); },',
+          '  has(_target, prop) { return Reflect.has(load(), prop); },',
+          '  ownKeys() { return Reflect.ownKeys(load()); },',
+          '  getOwnPropertyDescriptor(_target, prop) { return Reflect.getOwnPropertyDescriptor(load(), prop); },',
+          '});',
+        ].join('\n');
+      },
     },
     generateBundle() {
       this.emitFile({
@@ -80,15 +87,34 @@ function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
   };
 }
 
+function preserveMainChunkCachePlugin(): Plugin {
+  const entry = /[/\\]node_modules[/\\]conf[/\\]dist[/\\]source[/\\]index\.js$/;
+  return {
+    name: 'cindy-preserve-main-chunk-cache',
+    enforce: 'pre',
+    transform: {
+      filter: { id: entry },
+      handler(code, id) {
+        if (!entry.test(id)) return null;
+        const bundled = code.replace(/^delete require\.cache\[__filename\];$/m, '');
+        return bundled === code ? null : { code: bundled, map: null };
+      },
+    },
+  };
+}
+
 function unzipperOptionalS3Plugin(): Plugin {
   return {
     name: 'cindy-unzipper-optional-s3',
     enforce: 'pre',
-    transform(code, id) {
-      if (!id.replaceAll('\\', '/').endsWith('/unzipper/lib/Open/index.js')) return null;
-      const lazy = code.replace(/\brequire\((['"])@aws-sdk\/client-s3\1\)/g,
-        "require('node:module').createRequire(__filename)('@aws-sdk/client-s3')");
-      return lazy === code ? null : { code: lazy, map: null };
+    transform: {
+      filter: { id: /[/\\]unzipper[/\\]lib[/\\]Open[/\\]index\.js$/ },
+      handler(code, id) {
+        if (!id.replaceAll('\\', '/').endsWith('/unzipper/lib/Open/index.js')) return null;
+        const lazy = code.replace(/\brequire\((['"])@aws-sdk\/client-s3\1\)/g,
+          "require('node:module').createRequire(__filename)('@aws-sdk/client-s3')");
+        return lazy === code ? null : { code: lazy, map: null };
+      },
     },
   };
 }
@@ -115,6 +141,7 @@ export default defineConfig(({ mode }) => {
     plugins: [
       cindyRuntimeSourcePlugin(path.resolve(configDir, '../..'), mode === 'development'),
       zodLocaleSideEffectsPlugin(),
+      preserveMainChunkCachePlugin(),
       unzipperOptionalS3Plugin(),
       emitMainI18nLocalesPlugin(configDir),
       emitMainProviderModelsPlugin(configDir),
@@ -126,6 +153,8 @@ export default defineConfig(({ mode }) => {
           : [],
     },
     define: {
+      __CINDY_MANAGED_RELEASE__: JSON.stringify(managedHostBuild(process.env.CINDY_FORGE_HANDOVER)?.pin ?? null),
+      'import.meta.env.VITE_CINDY_ORCA_TEAM_MODE': JSON.stringify(readMainEnv('VITE_CINDY_ORCA_TEAM_MODE')),
       'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(
         readViteEnv('VITE_CINDY_AUTH_REGION'),
       ),
@@ -188,6 +217,7 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks(id: string) {
             const norm = id.replace(/\\/g, '/');
+            if (norm.endsWith('/src/main/windowsTempStartup.ts')) return 'windows-temp-startup';
             if (norm.includes('/packages/browser-control-runtime/')) {
               return 'browser-control-runtime';
             }
@@ -217,6 +247,7 @@ export default defineConfig(({ mode }) => {
           'discord.js',
           'zlib-sync',
           'node-pty',
+          'exceljs',
         ],
         onwarn(warning, defaultHandler) {
           if (

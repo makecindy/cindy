@@ -1858,7 +1858,7 @@ describe('scaffoldGhostDir', () => {
 describe('FORGE_GUIDE', () => {
   it('keeps chapter numbers unique so ghost_forge_guide reaches every chapter by number', async () => {
     const numbers = FORGE_GUIDE.split('\n')
-      .map((line) => line.match(/^## ([0-9]+(?:\.[0-9]+)*)\.?(?:\s|$)/)?.[1])
+      .map((line) => line.match(/^## ([0-9]+(?:\.[0-9]+)*[a-z]?)\.?(?:\s|$)/i)?.[1]?.toLowerCase())
       .filter((n): n is string => n !== undefined);
     expect(numbers.filter((n, i) => numbers.indexOf(n) !== i)).toEqual([]);
     const deps = {
@@ -1891,6 +1891,10 @@ describe('FORGE_GUIDE', () => {
     expect(await read('4.10.3')).toMatch(/^### 4\.10\.3 对话里交给插件的文件/);
     expect(await read('4.12.2')).toMatch(/^### 4\.12\.2 stdio MCP/);
     expect(await read('4.0.3b')).toMatch(/^## 4\.0\.3b 宿主统一模型选择器/);
+    expect(await read('4.0.3c')).toMatch(/^## 4\.0\.3c 决策与重排模型/);
+    expect(await read('decisions / rerank')).toBe(await read('4.0.3c'));
+    expect(await read('4.0.3d')).toMatch(/^## 4\.0\.3d 模型收藏与最近使用/);
+    expect(await read('模型收藏与最近使用')).toBe(await read('4.0.3d'));
   });
 
   it('serves the same page manual bytes that the MCP Apps manual header hashes', () => {

@@ -60,6 +60,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
   { owner: 'W', reason: '窗口读取本机外观设置，并向本机窗口广播当前外观', channel: /^appearance-settings:get$/ },
+  { owner: 'W', reason: '受信任桌面窗口打开本机设置，不经 Host', channel: /^maker:settings:open-local$/ },
   { owner: 'W', reason: '客户端登记窗口启动服务并跳过本机引擎检查，引擎就绪由 Host 管理', channel: /^check-environment$/ },
   { owner: 'W', reason: '窗口读取 Desktop 存量迁移执行进程的阶段和进度', channel: /^legacy-migration:get-state$/ },
   { owner: 'W', reason: '窗口刷新选中的本机主题，与桌面主题目录监视共用刷新器', channel: /^local-themes:list$/ },
@@ -128,7 +129,7 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '窗口快捷键的本机注册、设置与通知',
-    channel: /^app-shortcuts:(set-override|clear-override|reset-all)$/,
+    channel: /^app-shortcuts:(set-override|clear-override|reset-all|configure-wayland-global)$/,
   },
   {
     owner: 'B',
@@ -159,8 +160,8 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '本机屏幕截取、录制、远程桌面与本机隐私权限',
-    channel: /^(region-screenshot|recording-preview|recording-audio|remote-desktop|away-guard|local-network:)/,
-    module: /^(region-screenshot|remote-desktop|remote-desktop-viewer|local-network)\b/,
+    channel: /^(region-screenshot|recording-preview|recording-audio|remote-desktop|ai-virtual-display:|away-guard|local-network:)/,
+    module: /^(region-screenshot|remote-desktop|remote-desktop-viewer|ai-virtual-display|local-network)\b/,
   },
   {
     owner: 'B',
@@ -270,6 +271,10 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'C', sub: 'two-phase-connected', channel: /^auth:initialize$/,
     reason: 'Desktop 完成窗口启动并调用 Host 的 /api/auth/refresh，账号权威在 Host；两半已接通，不再执行一次 initialize',
+  },
+  {
+    owner: 'C', sub: 'two-phase-connected', channel: /^auth:(enter|exit)-local$/,
+    reason: 'Desktop 原窗换一次性票据后调用 Host 专用回环 /api/auth/{enter,exit}-local，本地模式切换由 Host 执行；两半已接通',
   },
   { owner: 'A', reason: '账号与凭据', channel: /^(auth:|safe-storage|builtin-api-key|plugin-oauth|maker:(api-key|claude-oauth|xai-oauth|auth:|subscription))/ },
   { owner: 'A', reason: '供应商与模型', channel: /^(maker:(provider|model|usage|local-model|llamacpp|sync-provider|auxiliary-model|subagent-model|claude-session-route)|provider-group|provider-share|model-favorites|model-access)/ },
@@ -1621,9 +1626,6 @@ function contractKey({ kind = 'invoke', channel, sync }) {
 }
 
 export function classify(registration, contract) {
-  if (contractKey(registration) === 'invoke:plugin-market:cached-server-icon' && contract.has(contractKey(registration))) {
-    return { category: 'A', domain: '插件、技能与 MCP', reason: '缩略图已代理，等待同一 profile 的写权交接', basis: 'dependency' };
-  }
   if (contract.has(contractKey(registration))) return { category: 'contract' };
   if (!registration.proxyInput && registration.enclosing === 'installHostClientMode') return { category: 'client' };
   if (registration.perWebContents) return { category: 'B', reason: '单个窗口内的插件页面 IPC（webContents.ipc）', basis: 'rule' };

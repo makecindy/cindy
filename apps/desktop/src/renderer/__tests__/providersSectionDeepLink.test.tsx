@@ -164,8 +164,11 @@ vi.mock('@/features/provider-share/ProviderShareManagePage', () => ({
 import { updateCustomProvider } from '@/lib/customProviders';
 
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import '@/components/settings/ModelGroupsSection';
+import '@/components/settings/OtherModelSettings';
 import { useProviderSubscriptionCard } from '@/components/settings/useProviderSubscriptionCard';
 import { __testing as localProviderGroupsTesting } from '@/features/provider-group/useLocalProviderGroups';
+import { __testing as dataOwnerTesting } from '@/contexts/dataOwnerGeneration';
 import { resetProviderShareStoreForTests } from '@/features/provider-share/providerShareStore';
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 
@@ -233,6 +236,7 @@ function renderAt(search: string, onSearch?: (search: string) => void) {
 }
 
 beforeEach(() => {
+  dataOwnerTesting.reset();
   taskState.rows = [];
   taskState.useAttribution = false;
   routingState.useReal = false;
@@ -380,16 +384,20 @@ describe('ProvidersSection — 深链定位', () => {
   });
 
   it.each([
-    ['SUBSCRIPTION_CODEX_PROVIDER_AUTH', 'subscriptionAccounts.providerManagedAuth'],
-    ['SUBSCRIPTION_LOGIN_CANCELLED', null],
-    ['SUBSCRIPTION_ACCOUNT_FAILED', 'subscriptionAccounts.failed'],
-    ['SUBSCRIPTION_ACCOUNT_UNREACHABLE', 'subscriptionAccounts.unreachable'],
-    ['NOT_FOUND', 'subscriptionAccounts.boundUnavailable'],
-  ] as const)('preserves pooled header reconnect feedback for %s', async (code, expectedMessage) => {
+    ['[SUBSCRIPTION_CODEX_PROVIDER_AUTH] managed', 'subscriptionAccounts.providerManagedAuth'],
+    ['[SUBSCRIPTION_LOGIN_CANCELLED] cancelled', null],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_binary_missing', 'settings.connections.codex.toast.binaryMissing'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_unconfirmed', 'subscriptionAccounts.codexLoginUnconfirmed'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_failed', 'settings.connections.codex.toast.loginFailed'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_failed: fixture-detail', 'subscriptionAccounts.failed'],
+    ['[SUBSCRIPTION_ACCOUNT_FAILED] synthetic sign-in result', 'subscriptionAccounts.failed'],
+    ['[SUBSCRIPTION_ACCOUNT_UNREACHABLE] unreachable', 'subscriptionAccounts.unreachable'],
+    ['[NOT_FOUND] missing', 'subscriptionAccounts.boundUnavailable'],
+  ] as const)('preserves pooled header reconnect feedback for %s', async (message, expectedMessage) => {
     providersState.providers = [makeProvider('openai', { name: 'OpenAI', connected: true, agents: ['codex'] })];
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
     command.mockImplementation(async (input) => {
-      if (input.action === 'login') throw new Error(`[${code}] synthetic sign-in result`);
+      if (input.action === 'login') throw new Error(`Error invoking remote method: Error: ${message}`);
       return { providerId: 'openai', configured: true, strategy: 'expiring',
         accounts: [{ id: 'cindy-owner-member', identity: 'member@example.test', status: 'signed-out',
           paused: false, limit: 4, weight: 1, running: 0, directory: '/fixture/account' }] };
@@ -2037,10 +2045,6 @@ describe('opening the providers page on Smart routing', () => {
   }
 
   it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
-    await Promise.all([
-      import('../components/settings/ModelGroupsSection'),
-      import('../components/settings/OtherModelSettings'),
-    ]);
     routingState.loaded = true;
     routingState.config = { routes: [], sourceRoutes: [ROUTE] };
     const { onRoutingChange } = renderPage('?tab=providers');

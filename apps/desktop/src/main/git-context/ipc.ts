@@ -1,3 +1,4 @@
+import { captureLocalSshDocument, readDocumentSshDraft } from '../remote-ssh/sshConnectedPathCore.js';
 import { blockingArchiveStatus, optedInArchiveStatus, MAX_TASK_ARCHIVE_PRS, PR_STATUS_BATCH } from './taskArchivePrStatusCore.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
@@ -58,13 +59,13 @@ import {
   resolveSessionGitDirLive,
 } from './sessionDirResolver.js';
 import {
-  readSshDraftGitHead,
   resolveAuthoritativeSessionGitTarget,
   resolveReadyRemoteGitHost,
   resolveRemoteSessionGitDir,
 } from './remoteSessionDirResolver.js';
 import { findSshDraftProjectRows } from './sshDraftProjectLookup.js';
 import { ensureRemoteHostReady, getRemoteSshPool } from '../remote-ssh/index.js';
+import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import * as worktreeStore from '../worktree/worktreeStore.js';
@@ -98,7 +99,7 @@ import { PrMergedAutoSync } from './prMergedAutoSync.js';
 import { tryFastForwardDefaultBranchAfterMerge } from '../worktree/branchSync.js';
 import { isExistingDirectory } from '../worktree/existingDirectory.js';
 import { gitExec } from '../worktree/gitExec.js';
-import { getSchedulerIfInitialized, getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
+import { canPrecheckBusyPrWatch, getSchedulerIfInitialized, getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
 import {
   isSessionInTurn,
   isSessionTurnPendingCompletion,
@@ -200,6 +201,7 @@ const prFollowWatch = new PrFollowWatch({
       : scheduler.hasFreeSlot();
   },
   isSessionBusy: isPrWatchTargetInTurn,
+  canPrecheckBusyPrWatch,
   refreshSiblingOpenPrs: async ({ owner, repo, mergedNumber }) => {
     const service = prStatusService;
     if (!service) return;
@@ -406,18 +408,18 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     const ownerStamp = getActiveDataOwnerPushStamp();
     if (ownerStamp.dataOwnerId === null) return;
     broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_STATUS_CHANGED, status, ownerStamp);
+    tapWindowBroadcast(GIT_CONTEXT_PUSH.PR_STATUS_CHANGED, status, ownerStamp);
   });
   prStatusService = new PrStatusService({
     readToken: readGithubToken,
     invalidateGithubTokenCache: () => getSharedGhCliTokenSource().invalidate(),
     readGitlabToken: (host) => gitlabTokens.readTokenDetailed(host),
-    fetchGitlab: (token, query) => fetchGitlabMrStatus(token, query, outboundFetch),
+    fetchGitlab: (token, query, _signal, authHeader) => fetchGitlabMrStatus(token, query, outboundFetch, authHeader),
     rejectGitlabToken: (host) => gitlabTokens.rejectToken(host),
     invalidateGitlabTokenFailures: () => gitlabTokens.invalidateNegativeCache(),
     scope: githubReadScope,
     fetchPr: fetchPrRemote,
     fetchPrBatch: fetchPrRemoteBatch,
-    staleTtlMs: 0,
     eventCacheTtlMs: query => query.provider !== 'gitlab' && getScheduleWebhookHost()?.githubEventsHealthy(sessionPrUrl(query))
       ? GITHUB_EVENT_CACHE_TTL_MS : undefined,
     adaptiveCacheTtlMs: (query, scope) => {
@@ -492,8 +494,13 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
         throwIpcError('PERMISSION_DENIED', 'Account changed');
     }, remote?.assertGithubPluginWriteAccess);
   });
-  setPrRefsChangedListener((sessionId) => {
+  setPrRefsChangedListener((sessionId, client) => {
     broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId });
+    if (isAppSessionBoundaryPending()) return;
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const current = getCurrentDbClientSnapshot();
+    if (ownerStamp.dataOwnerId === null || current?.client !== client || current.userId !== ownerStamp.dataOwnerId) return;
+    tapWindowBroadcast(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId }, ownerStamp);
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.GET, async (_e, workdir: unknown) => {
@@ -586,7 +593,13 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     if (!owner) return null;
 
     try {
-      return await readSshDraftGitHead(payload, {
+      const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+      return await readDocumentSshDraft(document, payload, () => true, {
+        captureReady: async id => {
+          const host = getRemoteSshPool().get(id);
+          if (!host) throw new Error('SSH_NOT_CONNECTED');
+          return (await host.captureReadyHostKey()).assertCurrent;
+        },
         isCurrentOwner: () =>
           !isAppSessionBoundaryPending() && owner === getCurrentDbClientSnapshot(),
         findProjects: (hostId, workingDir) =>

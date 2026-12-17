@@ -16,6 +16,7 @@ import { acquireApprovalLockSync } from '../../../desktop/src/main/cindy-brain/g
 import { isGhostInstallLockHeld } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.ts';
 import { acquireSqliteWriteLock, LedgerBusy } from '../../../desktop/src/main/plugin-market/ledgerWriteLock.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
+import { connectPluginImBinding, listPluginImBindings } from '../../../desktop/src/main/im/shared/pluginImConnectionStoreCore.ts';
 import { chromium } from 'playwright-core';
 
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.ts';
@@ -84,6 +85,11 @@ function testUninstallPublicationFailure(name: string, rosterFailure?: Error) {
     t.after(() => clearCurrentDbClient(db));
     markGhostUnread(f.id, 'existing', 1234);
     assert.ok(readGhostUnread(f.id));
+    const pairing = { channel: 'plugin', botId: 'fixture-buddy', pluginId: f.id,
+      ownerSenderId: 'fixture-sender', ownerRouteKey: 'fixture-route' } as const;
+    const imBinding = await connectPluginImBinding(pairing, 'Fixture');
+    const neighbor = await connectPluginImBinding({ ...pairing, pluginId: 'neighbor' }, 'Neighbor');
+    assert.ok(listPluginImBindings().some(binding => binding.id === imBinding.id));
     const failure = new Error('synthetic market ledger publication failure');
     const rename = syncFs.renameSync;
     const renameMock = t.mock.method(syncFs, 'renameSync', (from: PathLike, to: PathLike) => {
@@ -98,6 +104,7 @@ function testUninstallPublicationFailure(name: string, rosterFailure?: Error) {
     }
     if (notify) assert.equal(notify.mock.callCount(), 1);
     await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
+    assert.deepEqual(listPluginImBindings(), [neighbor]);
     assert.equal(readGhostUnread(f.id), null);
     const ledger = new PluginMarketLedger(marketFile);
     ledger.recoverInterruptedWrite();
@@ -243,6 +250,8 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
       const ghost = current();
       await created.node.startResident(ghost);
       assert.equal(created.node.isRunningInstall(ghost), true);
+      assert.deepEqual(await created.node.handleRequest(id, { type: 'node-request', method: 'version' }),
+        { ok: true, result: ghost.manifest.version });
       return ghost;
     },
     request: (method: string) => created.node.handleRequest(id, { type: 'node-request', method }),
@@ -367,6 +376,7 @@ test('a busy worker stops at once when its plugin is disabled on disk', bounded,
 test('disabling a deferred plugin through Host stops it and ends the deferral', bounded, async t => {
   const f = await fixture(t);
   const v1 = await f.started();
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
   f.engineTurn();
   await f.update('2.0.0');
   await f.runtime.reconcile();
@@ -433,6 +443,7 @@ test('a pending dispatcher call makes the plugin busy', bounded, async t => {
 test('restoring the running revision cancels periodic scans and coalesces queued checks', bounded, async t => {
   const f = await fixture(t);
   const v1 = await f.started();
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
   const release = f.engineTurn();
   await f.update('2.0.0');
   await f.runtime.reconcile();
@@ -773,6 +784,7 @@ for (const running of [false, true]) test(
   `an unrepairable journal isolates one plugin while another resident starts automatically (running=${running})`, bounded, async t => {
   const f = await fixture(t, { badge: true, panel: { html: 'panel.html' } });
   const original = running ? await f.started() : f.current();
+  if (running) assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
   const writer = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
   t.after(() => writer.disposeNotificationIndex());
   const id = 'healthy-resident';

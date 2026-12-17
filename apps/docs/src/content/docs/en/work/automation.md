@@ -11,11 +11,12 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/workdir-browse/WorkdirBrowseRoute.tsx"
   - "apps/desktop/src/main/scheduler-host/quietRunArchive.ts"
   - "apps/desktop/src/main/scheduler-host/runner.ts"
+  - "apps/desktop/src/main/scheduler-host/pre-run-hook.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
-verified: 2026-12-12
-verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
+verified: 2026-12-13
+verifiedRevision: a17f7783c4720e2aeb91336003f9f927c049d9e2
 ---
 
 Open Automation on the computer that should do the work, or ask Cindy “Summarize this project's completed work every Friday at 5 pm.”
@@ -26,6 +27,8 @@ Open Automation on the computer that should do the work, or ask Cindy “Summari
 
 Keep Cindy running and the computer online. When traveling, check the time zone saved with the automation.
 
+When editing an automation on another computer from the desktop app, open the model picker to choose a provider shared with that computer and select a model. The picker remembers the source when you reopen the automation. To switch back, choose one of that computer's own providers.
+
 When binding an ACP companion's main conversation, leave the model override empty to use the companion's current model. Saving an explicit override is rejected. If the companion later switches to ACP, ask Cindy to check its bound automations: `schedule_get` and `schedule_list` return `modelSelectionWarning` for incompatible overrides. To repair one, use `schedule_update` to clear `modelAgentKind`, `model`, `providerId`, `effort` and `modelAgentDeviceId` with `null`, and set `fastMode` to `false`. This restriction applies to companion main conversations; ordinary desktop ACP tasks still support temporary model selection.
 
 ## What if a check stops a run before it starts?
@@ -33,6 +36,8 @@ When binding an ACP companion's main conversation, leave the model override empt
 Check the automation name and the script that ran. When available, Cindy shows the script filename, error code and number of consecutive failed checks. Normal skips do not count as failures. Records from older computers may only show a short message.
 
 Expand **Error Details** to see the original error. Select **Diagnose** to include the check information in a draft, then review it before sending. The task itself did not run.
+
+If you see `MODULE_NOT_FOUND` or `Cannot find module`, compare the path in the error with the automation’s working directory. A missing file can stop the check even when another warning appears first. If several automations share a name, check each path and pause only the one you confirm points to a retired workspace.
 
 ## Will an automation still run after I archive its task?
 

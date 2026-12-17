@@ -15,6 +15,10 @@ import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
 type RecoverySource = Pick<ModelGroupCandidate, 'agentKind' | 'providerId'> & { agentDeviceId?: string | null };
 
+export function isModelGroupRecoverySource(source: string | null | undefined): boolean {
+  return source !== 'review';
+}
+
 export function recoveryContext(
   binding: ModelGroupSessionBinding | null,
   current: { effort?: string | null; fastMode?: boolean | 'ultrafast' | null },
@@ -46,6 +50,7 @@ export function pickRecoveryCandidate(
     context?: ModelGroupResolveRequest['context'];
     coolingRoutes?: readonly string[];
     manual?: boolean;
+    preferBuiltIn?: boolean;
   },
 ): ModelGroupPick | null {
   const { now, lastPickedKey, current, context } = options;
@@ -53,7 +58,8 @@ export function pickRecoveryCandidate(
     key.startsWith('claude-code\u0000') ? key.replace('claude-code', 'cc') : key));
   const recoveryPriority = (candidate: ModelGroupCandidate) => {
     const location = (candidate.agentDeviceId || undefined) === (current.agentDeviceId || undefined) ? 0 : 1;
-    const engine = !options.manual && !isSameEngine(candidate, current) ? 2 : 0;
+    const preferredEngine = options.preferBuiltIn ? candidate.agentKind !== 'acp' : isSameEngine(candidate, current);
+    const engine = !options.manual && !preferredEngine ? 2 : 0;
     const cooldown = cooling.size && cooling.has(modelGroupCandidateKey(candidate)) ? 4 : 0;
     return cooldown + engine + location;
   };

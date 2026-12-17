@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   AppServerClient,
+  AppServerResponseError,
+  codexThreadStartupRejection,
   classifyStderrLine,
   detectAuthInvalidationReason,
   type OversizedNotification,
@@ -10,6 +12,31 @@ import type { Logger } from '../../../interfaces/logger.js';
 import type { Transport, LineHandler, StderrHandler, CloseHandler } from './transport.js';
 import { Method } from './protocol.js';
 import { readAccountRateLimitsWithRefresh } from './account-rate-limits.js';
+
+it.each([
+  ['thread/resume', 'unexpected status 404: {"error":{"code":"not_found"}}', 'http-not-found'],
+  ['thread/start', 'HTTP 404 Not Found: route unavailable', 'http-not-found'],
+  ['thread/start', 'HTTP 404\t Not Found.', 'http-not-found'],
+  ['thread/resume', '404 \t:\tNot Found.', 'http-not-found'],
+  ['thread/resume', '404. ', 'http-not-found'],
+  ['thread/start', 'HTTP 404 invalid route', undefined],
+  ['thread/resume', 'unexpected status 404: {"error":{"code":"model_not_found"}}', 'model-not-found'],
+  ['thread/resume', '{"error":{"code":"not_found"}}', undefined],
+  ['thread/start', 'upstream reported HTTP 404: not found', undefined],
+  ['thread/start', 'unexpected status 404 Not Found: {"error":{"code":"model_not_found"}}, url: https://fixture.invalid', 'model-not-found'],
+  ['thread/resume', 'unexpected status 404 Not Found: {"message":"escaped, url: inside","error":{"code":"model_not_found"}}, request id: abc', 'model-not-found'],
+  ['thread/start', 'unexpected status 404: {"error":{"code":"not_found"}}, url: https://fixture.invalid/model_not_found', 'http-not-found'],
+  ['thread/resume', 'unexpected status 404: {"request":{"error":{"code":"model_not_found"}}}, auth error code: model_not_found', 'http-not-found'],
+  ['thread/start', 'unexpected status 404: {"error":{"code":"model_not_found"}, cf-ray: abc', 'http-not-found'],
+  ['thread/start', 'unexpected status 400 Bad Request: {"error":{"code":"model_not_found","type":"invalid_request_error"}}', 'model-not-found'],
+  ['thread/resume', 'HTTP 400: {"code":"model_not_found"}, request id: fixture', 'model-not-found'],
+  ['thread/start', 'HTTP 400 Bad Request: {"error":{"code":"invalid_request_error"}}, url: https://fixture.invalid/model_not_found', undefined],
+  ['thread/resume', 'unexpected status 400: {"error":{"code":"model_not_found"}, request id: fixture', undefined],
+  ['turn/start', 'unexpected status 404: {"error":{"code":"not_found"}}', undefined],
+] as const)('classifies %s rejection %s', (method, message, expected) => {
+  const cause = new AppServerResponseError(method, { code: -32000, message });
+  expect(codexThreadStartupRejection(new Error('startup failed', { cause }))).toBe(expected);
+});
 
 class FakeTransport implements Transport {
   readonly lines: string[] = [];
@@ -750,7 +777,65 @@ describe('AppServerClient oversized lines', () => {
     });
   });
 
-  it('leaves routing empty when the trailing members are not at the params level', () => {
+  it.each([
+    { routingFirst: false, emittedAtMs: undefined },
+    { routingFirst: false, emittedAtMs: 60 },
+    { routingFirst: true, emittedAtMs: undefined },
+    { routingFirst: true, emittedAtMs: 60 },
+  ])('routes item/started with routingFirst=$routingFirst and emittedAtMs=$emittedAtMs', ({ routingFirst, emittedAtMs }) => {
+    const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
+    const { transport, client } = setup(onOversizedNotification);
+    client.onNotification('item/started', vi.fn());
+    client.start();
+
+    const route = { threadId: 'thread-1', turnId: 'turn-1' };
+    const item = {
+      id: 'patch-1',
+      type: 'fileChange',
+      changes: [{ path: 'data.json', diff: bulk + '},"threadId":"fake","turnId":"fake"},"emittedAtMs":1}' }],
+      status: 'inProgress',
+    };
+    const line = JSON.stringify({
+      method: 'item/started',
+      params: routingFirst ? { ...route, item, startedAtMs: 50 } : { item, ...route, startedAtMs: 50 },
+      emittedAtMs,
+    });
+    transport.emitLine(line);
+
+    expect(onOversizedNotification).toHaveBeenCalledExactlyOnceWith({
+      method: 'item/started', ...route, itemId: item.id, itemType: item.type, length: line.length,
+    });
+  });
+
+  it('does not recover routing from nested item members or escaped text before emittedAtMs', () => {
+    const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
+    const { transport, client } = setup(onOversizedNotification);
+    client.onNotification('item/started', vi.fn());
+    client.start();
+
+    transport.emitLine({
+      method: 'item/started',
+      params: {
+        item: {
+          type: 'fileChange',
+          changes: [{ diff: bulk + '},"threadId":"fake","turnId":"fake"},"emittedAtMs":1}' }],
+          threadId: 'nested-thread',
+          turnId: 'nested-turn',
+        },
+      },
+      emittedAtMs: 60,
+    });
+
+    expect(onOversizedNotification).toHaveBeenCalledExactlyOnceWith({
+      method: 'item/started', itemType: 'fileChange', length: expect.any(Number),
+    });
+  });
+
+  it.each([
+    { extra: 1 },
+    { emittedAtMs: '60' },
+    { emittedAtMs: 60, extra: 1 },
+  ])('leaves routing empty for unsupported trailing metadata %j', (metadata) => {
     const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
     const { transport, client } = setup(onOversizedNotification);
     client.onNotification('item/completed', vi.fn());
@@ -759,16 +844,15 @@ describe('AppServerClient oversized lines', () => {
     transport.emitLine({
       method: 'item/completed',
       params: { item: { type: 'fileChange', content: bulk }, threadId: 'thread-1', turnId: 'turn-1' },
-      extra: 1,
+      ...metadata,
     });
 
-    expect(onOversizedNotification).toHaveBeenCalledWith(
-      expect.not.objectContaining({ threadId: expect.anything() }),
-    );
-    expect(onOversizedNotification.mock.calls[0]?.[0]).toMatchObject({ method: 'item/completed' });
+    expect(onOversizedNotification).toHaveBeenCalledExactlyOnceWith({
+      method: 'item/completed', itemType: 'fileChange', length: expect.any(Number),
+    });
   });
 
-  it('recovers a terminal turn from both ends, including a nested error after the items', () => {
+  it.each([undefined, 60])('recovers a terminal turn and its nested error with emittedAtMs=%s', (emittedAtMs) => {
     const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
     const { transport, client } = setup(onOversizedNotification);
     client.onNotification('turn/completed', vi.fn());
@@ -789,6 +873,7 @@ describe('AppServerClient oversized lines', () => {
           durationMs: 1000,
         },
       },
+      emittedAtMs,
     });
     transport.emitLine(line);
 
@@ -974,5 +1059,77 @@ describe('AppServerClient stderr classification', () => {
       expect(classifyStderrLine(line, { closing: false }), line).toBe(expected);
       expect(classifyStderrLine(line, { closing: true }), line).toBe(expected);
     }
+  });
+
+  it('downgrades codex_core::util orphan tool output errors across text, span, and json formats while keeping missing outputs and attached errors loud', () => {
+    const utilTarget = 'codex_core::util';
+    const json = (target: string, message: string, fields: Record<string, unknown> = {}, level = 'ERROR') =>
+      JSON.stringify({ level, fields: { message, ...fields }, target });
+
+    const benignOrphanLines = [
+      `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan function call output for call id: call_fn_1`,
+      `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan custom tool call output for call id: call_custom_1`,
+      `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan tool search output for call id: call_search_1`,
+      `2026-12-13T12:34:56.789Z ERROR session_loop{thread_id="thr_1"}:normalize: ${utilTarget}: Orphan custom tool call output for call id: call_span_1`,
+      `2026-12-13T12:34:56.789Z  WARN session_loop{thread_id="thr_1"}: codex_core::context_manager::normalize: Orphan function call output for call id: call_span_2`,
+      json(utilTarget, 'Orphan function call output for call id: call_json_fn'),
+      json(utilTarget, 'Orphan custom tool call output for call id: call_json_custom'),
+      json(utilTarget, 'Orphan tool search output for call id: call_json_search'),
+      JSON.stringify({
+        timestamp: '2026-12-13T12:34:56.789Z',
+        level: 'ERROR',
+        target: utilTarget,
+        fields: { message: 'Orphan custom tool call output for call id: call_json_span' },
+        span: { name: 'session_loop', thread_id: 'thr_1' },
+      }),
+    ];
+    for (const line of benignOrphanLines) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe('debug');
+      expect(classifyStderrLine(line, { closing: true }), line).toBe('debug');
+    }
+
+    const loudErrorLines = [
+      `ERROR ${utilTarget}: Custom tool call output is missing for call id: call_1`,
+      `ERROR ${utilTarget}: Function call output is missing for call id: call_2`,
+      `ERROR ${utilTarget}: Local shell call output is missing for call id: call_shell_1`,
+      `ERROR ${utilTarget}: Tool search output is missing for call id: call_search_missing`,
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_3 e="boom"`,
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_3 error="boom"`,
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_3 thread_id="t" unexpected trailing failure`,
+      json(utilTarget, 'Orphan custom tool call output for call id: call_3', { e: 'boom' }),
+      json(utilTarget, 'Orphan custom tool call output for call id: call_3', { error: 'boom' }),
+      json(utilTarget, 'Orphan custom tool call output for call id: call_3', { cause: 'unexpected' }),
+      'ERROR Orphan custom tool call output for call id: call_4',
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_5 unexpected trailing failure`,
+      'ERROR codex_core::session: Orphan custom tool call output for call id: call_6',
+      json(utilTarget, 'Custom tool call output is missing for call id: call_7'),
+    ];
+    for (const line of loudErrorLines) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe('error');
+      expect(classifyStderrLine(line, { closing: true }), line).toBe('error');
+    }
+
+    const transport = new FakeTransport();
+    const debug = vi.fn();
+    const warn = vi.fn();
+    const error = vi.fn();
+    const recording = { ...logger, debug, warn, error, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    client.start();
+
+    const benignViaClient = `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan custom tool call output for call id: call_e2e_1`;
+    const benignJsonViaClient = json(utilTarget, 'Orphan tool search output for call id: call_e2e_2');
+    const missingViaClient = `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Custom tool call output is missing for call id: call_e2e_3`;
+    const attachedErrViaClient = json(utilTarget, 'Orphan custom tool call output for call id: call_e2e_4', { e: 'boom' });
+
+    for (const line of [benignViaClient, benignJsonViaClient, missingViaClient, attachedErrViaClient]) {
+      transport.emitStderr(line);
+    }
+
+    const stderrLines = (log: typeof debug) =>
+      log.mock.calls.filter(([message]) => message === 'stderr').map(([, data]) => data.line);
+    expect(stderrLines(debug)).toEqual([benignViaClient, benignJsonViaClient]);
+    expect(stderrLines(warn)).toEqual([]);
+    expect(stderrLines(error)).toEqual([missingViaClient, attachedErrViaClient]);
   });
 });

@@ -1,3 +1,4 @@
+import { applyReasoningOverride, isReasoningOverride, type ReasoningOverride } from '../../../shared/modelReasoningOverride.js';
 import type { ModelImageInputCatalogModel } from '../../../shared/modelImageInputOverride.js';
 import {
   BUILTIN_PROVIDERS,
@@ -43,6 +44,7 @@ export interface ModelCatalogOverrideFields {
   contextWindow?: number;
   maxOutput?: number;
   efforts?: Effort[];
+  reasoningOverride?: ReasoningOverride;
   defaultEffort?: Effort | null;
   supportsFastMode?: boolean;
   supportsImageInput?: boolean;
@@ -57,6 +59,7 @@ export type ModelCatalogPerAgentOverrideFields = Pick<
   | 'contextWindow'
   | 'maxOutput'
   | 'efforts'
+  | 'reasoningOverride'
   | 'defaultEffort'
   | 'supportsFastMode'
   | 'supportsImageInput'
@@ -130,6 +133,7 @@ function sanitizeFields(
       k !== 'contextWindow' &&
       k !== 'maxOutput' &&
       k !== 'efforts' &&
+      k !== 'reasoningOverride' &&
       k !== 'defaultEffort' &&
       k !== 'supportsFastMode' &&
       k !== 'supportsImageInput' &&
@@ -166,6 +170,10 @@ function sanitizeFields(
       case 'maxOutput':
         if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0) return null;
         out[k] = v;
+        break;
+      case 'reasoningOverride':
+        if (scope !== 'perAgent' || !isReasoningOverride(v)) return null;
+        out.reasoningOverride = v;
         break;
       case 'efforts':
         if (
@@ -440,8 +448,9 @@ function overlayFields(model: ModelImageInputCatalogModel, f: ModelCatalogOverri
     ...(f.supportsStore !== undefined ? { supportsStore: f.supportsStore } : {}),
     ...(f.maxToolCallIdLength !== undefined ? { maxToolCallIdLength: f.maxToolCallIdLength } : {}),
     ...(keepDefault ? { imageInputDefault: {
-      supportsImageInput: !imageInputPatch && f.supportsImageInput !== undefined
-        ? f.supportsImageInput : source.supportsImageInput,
+      supportsImageInput: !imageInputPatch
+        ? (f.supportsImageInput ?? (f.modalities !== undefined ? f.modalities.input.includes('image') : source.supportsImageInput))
+        : source.supportsImageInput,
       modalities: !imageInputPatch && f.supportsImageInput !== undefined
         ? imageInputModalities(defaultModalities, f.supportsImageInput) : defaultModalities,
     } } : {}),
@@ -452,6 +461,11 @@ function overlayFields(model: ModelImageInputCatalogModel, f: ModelCatalogOverri
   };
   if (f.supportsImageInput !== undefined && next.modalities) {
     next = { ...next, modalities: imageInputModalities(next.modalities, f.supportsImageInput) };
+  } else if (f.modalities !== undefined && f.supportsImageInput === undefined) {
+    next = { ...next, supportsImageInput: f.modalities.input.includes('image') };
+  }
+  if (f.modalities !== undefined && next.supportsAudioInput !== undefined) {
+    next = { ...next, supportsAudioInput: f.modalities.input.includes('audio') };
   }
   if (next.efforts.length === 0) next = { ...next, defaultEffort: null };
   else if (next.defaultEffort !== null && !next.efforts.includes(next.defaultEffort)) {
@@ -613,7 +627,10 @@ export function applyExistingModelLocalPatch(
   const source = agent === 'pi' && fields.contextWindow !== undefined
     ? { ...model, contextWindowMax: model.contextWindowMax ?? model.contextWindow }
     : model;
-  const result = overlayFields(source, fields);
+  const patched = overlayFields(source, fields);
+  const result = fields.reasoningOverride && typeof patched !== 'string'
+    ? applyReasoningOverride(patched, fields.reasoningOverride)
+    : patched;
   return typeof result === 'string'
     ? model
     : model.status === 'retired'

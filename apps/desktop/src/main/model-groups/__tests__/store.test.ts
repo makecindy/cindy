@@ -10,7 +10,7 @@ const paths = vi.hoisted(() => ({ file: '' }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) },
 }));
-vi.mock('../../ownerContext.js', () => ({ ownerScopedPath: () => paths.file }));
+vi.mock(import('../../ownerContext.js'), async original => ({ ...await original(), ownerScopedPath: () => paths.file }));
 
 import {
   MODEL_GROUP_SOURCE_PREFERENCE_LIMIT,
@@ -26,6 +26,7 @@ import {
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
+import { botModelGroupsSignature } from '../botRoutes.js';
 import { createModelGroupRuntime, type ModelGroupRuntime } from '../runtimeCore.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
 import type { ModelGroupRouteNotePorts } from '../routeNote.js';
@@ -296,6 +297,24 @@ describe('model groups store', () => {
     expect(readStoredModelGroupsConfig().sourceRoutes?.[0]?.accountSettings).toBeUndefined();
   });
 
+  it('saves credits opt-in for its own remote source and omits it from remote config and received shares', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const remote = { providerId: 'openai', agentDeviceId: 'studio', allowCredits: true as const };
+    const share = { ...remote, agentDeviceId: 'share:demo' };
+    writeModelGroupsConfig({
+      routes: [{ id: 'model-route', name: 'Model', strategy: 'order',
+        candidates: [remote, share].map(source => ({ ...source, agentKind: 'codex', model: 'gpt' })) }],
+      sourceRoutes: [{ id: 'provider-route', name: 'Provider', strategy: 'order', sources: [remote, share] }],
+      autoSources: { 'auto:openai': [remote, share] },
+    });
+    const stored = readStoredModelGroupsConfig();
+    const expected = [true, undefined];
+    expect(stored.routes[0]?.candidates.map(row => row.allowCredits)).toEqual(expected);
+    expect(stored.sourceRoutes?.[0]?.sources.map(row => row.allowCredits)).toEqual(expected);
+    expect(stored.autoSources?.['auto:openai']?.map(row => row.allowCredits)).toEqual(expected);
+    expect(JSON.stringify(modelGroupsConfigForRemote(stored, { includeSourceRoutes: true }))).not.toContain('allowCredits');
+  });
+
   it('keeps a reordered account behind another provider after its sibling is removed', () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     const pool = { providerId: 'openai' };
@@ -357,6 +376,52 @@ describe('model groups store', () => {
     expect(readModelGroupsConfig().autoModelShown).toEqual(shown);
     writeModelGroupsConfig({ routes: [], autoModelShown: {} });
     expect(readModelGroupsConfig().autoModelShown).toBeUndefined();
+  });
+
+  it('keeps companion routing stable across remote completion orders and honors saved source order', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const plugin = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const devices = ['share:a', 'share:b'];
+    let slow = devices[0];
+    const runtime = createModelGroupRuntime({
+      scope: () => paths.file,
+      localViews: async () => [],
+      localAgents: () => ['codex'],
+      localSubscriptionQuota: () => null,
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations: async () => ({ locations: devices.map(agentDeviceId => ({ agentDeviceId })) }),
+      remoteViews: async id => {
+        if (id === slow) await Promise.resolve();
+        return { views: [providerView('openai', 'gpt')], stale: false };
+      },
+      remotePluginEngines: async () => [REMOTE_AGY(plugin)],
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+    });
+    const route = { ...ROUTE, candidates: [
+      { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt', merged: { id: 'auto:openai', model: 'gpt' } },
+      { agentKind: 'acp' as const, providerId: plugin, model: 'gemini-4-neon', merged: { id: 'auto:antigravity', model: 'gemini-4-neon' } },
+    ] };
+    const signature = () => botModelGroupsSignature([
+      { harness: 'codex', providerId: 'openai', model: 'gpt', effort: '', fastMode: false, modelGroup: route.id },
+    ], readModelGroupsConfigForSelected());
+    writeModelGroupsConfig({ routes: [route] });
+    await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    const first = signature();
+    slow = devices[1];
+    runtime.invalidateRemoteCatalogs();
+    await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    expect(signature()).toBe(first);
+    for (const id of ['auto:openai', 'auto:antigravity']) {
+      expect(readModelGroupsConfig().sourceRoutes?.find(r => r.id === id)?.sources.map(s => s.agentDeviceId)).toEqual(devices);
+    }
+    writeModelGroupsConfig({ routes: [route], autoSources: {
+      'auto:antigravity': [...devices].reverse().map(agentDeviceId => ({ providerId: plugin, agentDeviceId })),
+    } });
+    expect(signature()).not.toBe(first);
   });
 
   it('retains auto:antigravity across transient remotePluginEngines failures and degraded locations, and filters share probes via favoriteSource', async () => {

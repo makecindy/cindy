@@ -61,8 +61,9 @@ describe("model-level default effort", () => {
   });
 });
 
-describe("medium-first defaults", () => {
+describe("high-first defaults", () => {
   it("uses actual capabilities independent of discovery order", () => {
+    expect(defaultEffortForCapabilities(["medium", "high", "max"])).toBe("high");
     expect(defaultEffortForCapabilities(["max", "low", "medium"])).toBe(
       "medium",
     );
@@ -72,7 +73,7 @@ describe("medium-first defaults", () => {
     expect(defaultEffortForCapabilities(["low"])).toBe("low");
     expect(defaultEffortForCapabilities([])).toBeNull();
   });
-  it("keeps the maintained table consistent across harnesses without fabricating medium", () => {
+  it("keeps the maintained table consistent across harnesses without fabricating high", () => {
     for (const model of expandedRegistryEntries(
       rawRegistry as unknown as ModelRegistry,
     )) {

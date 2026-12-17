@@ -40,6 +40,7 @@ export function createIntegrationCache({ blobStore, ingestMedia }: {
     cacheKey: string,
     db?: LedgerDb,
     guard?: () => void,
+    options?: { readOnly: boolean },
   ): Promise<IntegrationCacheHit | null> {
     const hash = await ledger.getIntegrationCacheHash(cacheKey, db);
     if (!hash) return null;
@@ -53,7 +54,7 @@ export function createIntegrationCache({ blobStore, ingestMedia }: {
       return null;
     }
     guard?.();
-    void ledger.touchBlob(hash, db).catch(() => undefined);
+    if (!options?.readOnly) void ledger.touchBlob(hash, db).catch(() => undefined);
     return {
       url: blobStore.blobUrl(hash, info.ext),
       absPath: resolved.absPath,
@@ -68,6 +69,7 @@ export function createIntegrationCache({ blobStore, ingestMedia }: {
       integration: string;
       mimeType: string;
       assertStillValid?: () => void;
+      assertDeliveryCurrent?: () => void;
       isCache?: boolean;
     },
     db?: LedgerDb,
@@ -97,11 +99,15 @@ export function createIntegrationCache({ blobStore, ingestMedia }: {
         db,
       );
     }
-    try {
-      params.assertStillValid?.();
-    } catch (error) {
-      if (addedRefId) await ledger.removeRefById(addedRefId, db).catch(() => undefined);
-      throw error;
+    if (params.assertDeliveryCurrent) {
+      params.assertDeliveryCurrent();
+    } else {
+      try {
+        params.assertStillValid?.();
+      } catch (error) {
+        if (addedRefId) await ledger.removeRefById(addedRefId, db).catch(() => undefined);
+        throw error;
+      }
     }
     const resolved = blobStore.resolveHashRef(written.hash, written.ext);
     return {

@@ -87,6 +87,7 @@ import {
   captureActivePushTokenRead,
   configureForegroundNotificationBehavior,
   retryPendingUnregister,
+  setPushTaskBadgePreferenceOwner,
   shouldDeferAutomaticPushRegistration,
   syncPushRegistration,
   enablePushNotifications,
@@ -905,6 +906,64 @@ describe('push notification realm routing', () => {
       expect(JSON.stringify(failureLogs)).not.toContain('echoed-apns-token');
     } finally {
       setMobileDebugSink(undefined);
+    }
+  });
+
+  it('omits taskBadgeVersion when Home filters are active and restores it when cleared', async () => {
+    const { saveHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+    const apiFetch = vi.fn().mockResolvedValue({ registered: true, deliveryConfigured: true });
+    const owner = JSON.stringify([undefined, undefined, undefined, 'fixture-user']);
+    setPushTaskBadgePreferenceOwner(owner);
+    await writePushEnabled(true);
+
+    await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+    const firstDeviceLinkCall = apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token');
+    expect(firstDeviceLinkCall?.[1]?.body).toMatchObject({ taskBadgeVersion: 1 });
+
+    apiFetch.mockClear();
+    await expect(syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true })).resolves.toBe('registered');
+    expect(apiFetch).not.toHaveBeenCalled();
+
+    await saveHomeViewPreferences({ hideAutomations: true });
+    await expect(syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true })).resolves.toBe('registered');
+    const filteredCall = apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token');
+    expect(filteredCall).toBeDefined();
+    expect(filteredCall?.[1]?.body).not.toHaveProperty('taskBadgeVersion');
+
+    apiFetch.mockClear();
+    await saveHomeViewPreferences({ hideIm: true });
+    await expect(syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true })).resolves.toBe('registered');
+    expect(apiFetch).not.toHaveBeenCalled();
+
+    await saveHomeViewPreferences({ hideAutomations: false, hideIm: false });
+    await expect(syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true })).resolves.toBe('registered');
+    const restoredCall = apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token');
+    expect(restoredCall?.[1]?.body).toMatchObject({ taskBadgeVersion: 1 });
+  });
+
+  it('omits taskBadgeVersion when owner-scoped project filter is active or preference read fails', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const { saveHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+    const apiFetch = vi.fn().mockResolvedValue({ registered: true, deliveryConfigured: true });
+    const owner = JSON.stringify(['p-1', 'personal', null, 'fixture-user']);
+    setPushTaskBadgePreferenceOwner(owner);
+
+    await saveHomeViewPreferences({ projectFilter: { owner, value: ['device:mac-1:/repo/a'] } });
+    await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+    expect(apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token')?.[1]?.body)
+      .not.toHaveProperty('taskBadgeVersion');
+
+    apiFetch.mockClear();
+    const getItemSpy = vi.spyOn(AsyncStorage, 'getItem').mockImplementation(async (key: string) => {
+      if (key === 'xdt-maker.mobile.home.view-preferences.v1') throw new Error('disk failure');
+      return store.get(key) ?? null;
+    });
+    try {
+      await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+      expect(apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token')?.[1]?.body)
+        .not.toHaveProperty('taskBadgeVersion');
+    } finally {
+      getItemSpy.mockRestore();
     }
   });
 

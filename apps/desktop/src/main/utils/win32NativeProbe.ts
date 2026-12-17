@@ -7,6 +7,8 @@ export const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 export const PROCESS_COMMAND_LINE_INFORMATION = 60;
 export const MAX_PATH_CHARS = 260;
 
+const ERROR_INVALID_PARAMETER = 87;
+const MAX_WINDOWS_PID = 0xffffffff;
 const INITIAL_COMMAND_LINE_BUFFER_BYTES = 8 * 1024;
 const MAX_COMMAND_LINE_BUFFER_BYTES = 1024 * 1024;
 const MAX_IMAGE_NAME_CHARS = 32 * 1024;
@@ -66,9 +68,20 @@ export interface ListWin32ProcessesOptions {
   includeExecutablePath?: boolean;
 }
 
+export type Win32NativeProcessIdentityResult =
+  | {
+      status: 'ok';
+      creationTimeTicks: string;
+      executablePath: string;
+      commandLine: string;
+    }
+  | { status: 'missing' }
+  | { status: 'fallback' };
+
 export interface Win32NativeProbe {
   listLogicalDriveRoots(): string[] | null;
   listProcesses(options?: ListWin32ProcessesOptions): Win32NativeProcessInfo[] | null;
+  readProcessIdentity(pid: number): Win32NativeProcessIdentityResult;
 }
 
 interface LoadedWin32Api {
@@ -80,6 +93,8 @@ interface LoadedWin32Api {
   process32FirstW: Win32NativeCall;
   process32NextW: Win32NativeCall;
   openProcess: Win32NativeCall;
+  getLastError: Win32NativeCall;
+  setLastError: Win32NativeCall;
   getProcessTimes: Win32NativeCall;
   queryFullProcessImageNameW: Win32NativeCall;
   getProcessMemoryInfo: Win32NativeCall | null;
@@ -281,6 +296,8 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
     process32FirstW: kernel32.func('int Process32FirstW(intptr_t, void *)'),
     process32NextW: kernel32.func('int Process32NextW(intptr_t, void *)'),
     openProcess: kernel32.func('intptr_t OpenProcess(uint32_t, int, uint32_t)'),
+    getLastError: kernel32.func('uint32_t GetLastError()'),
+    setLastError: kernel32.func('void SetLastError(uint32_t)'),
     getProcessTimes: kernel32.func(
       'int GetProcessTimes(intptr_t, void *, void *, void *, void *)',
     ),
@@ -524,6 +541,83 @@ export function createWin32NativeProbe(
         }
       }
     },
+
+    readProcessIdentity(pid: number): Win32NativeProcessIdentityResult {
+      if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_WINDOWS_PID) {
+        return { status: 'missing' };
+      }
+      const native = getApi();
+      if (!native) return { status: 'fallback' };
+      try {
+        native.setLastError(0);
+        const handle = native.openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if (isInvalidHandle(handle)) {
+          return Number(native.getLastError()) === ERROR_INVALID_PARAMETER
+            ? { status: 'missing' }
+            : { status: 'fallback' };
+        }
+        const scratch: ProcessScanScratch = {
+          entryBuffer: Buffer.alloc(0),
+          memoryBuffer: Buffer.alloc(0),
+          creationTime: Buffer.alloc(8),
+          exitTime: Buffer.alloc(8),
+          kernelTime: Buffer.alloc(8),
+          userTime: Buffer.alloc(8),
+          imageNameBuffer: null,
+          imageNameChars: Buffer.alloc(4),
+          commandLineBuffer: Buffer.alloc(INITIAL_COMMAND_LINE_BUFFER_BYTES),
+          returnLength: Buffer.alloc(4),
+        };
+        try {
+          if (
+            Number(
+              native.getProcessTimes(
+                handle,
+                scratch.creationTime,
+                scratch.exitTime,
+                scratch.kernelTime,
+                scratch.userTime,
+              ),
+            ) === 0
+          ) {
+            return { status: 'fallback' };
+          }
+          if (scratch.exitTime.readBigUInt64LE(0) !== 0n) {
+            return { status: 'missing' };
+          }
+          const creationTimeTicks = fileTimeToDotNetTicks(scratch.creationTime.readBigUInt64LE(0));
+          const executablePath = readProcessImageName(native, handle, scratch);
+          const commandLine = readProcessCommandLine(native, handle, scratch);
+          if (
+            Number(
+              native.getProcessTimes(
+                handle,
+                scratch.creationTime,
+                scratch.exitTime,
+                scratch.kernelTime,
+                scratch.userTime,
+              ),
+            ) === 0
+          ) {
+            return { status: 'fallback' };
+          }
+          if (scratch.exitTime.readBigUInt64LE(0) !== 0n) {
+            return { status: 'missing' };
+          }
+          if (!creationTimeTicks || !executablePath || !commandLine) {
+            return { status: 'fallback' };
+          }
+          return { status: 'ok', creationTimeTicks, executablePath, commandLine };
+        } finally {
+          try {
+            native.closeHandle(handle);
+          } catch {
+          }
+        }
+      } catch {
+        return { status: 'fallback' };
+      }
+    },
   };
 }
 
@@ -537,4 +631,8 @@ export function listWin32ProcessesNative(
   options?: ListWin32ProcessesOptions,
 ): Win32NativeProcessInfo[] | null {
   return defaultWin32NativeProbe.listProcesses(options);
+}
+
+export function readWin32ProcessIdentityNative(pid: number): Win32NativeProcessIdentityResult {
+  return defaultWin32NativeProbe.readProcessIdentity(pid);
 }

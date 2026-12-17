@@ -1,5 +1,5 @@
 import { runGit, GitRunError } from './gitRunner.js';
-import { parseGitDiff, parseGitDiffs } from './diffParser.js';
+import { findGitPatchStart, IGNORE_WHITESPACE_PATCH_ARGS, parseGitDiff, parseGitDiffs } from './diffParser.js';
 import {
   lstatReviewWorktreePath,
   readReviewWorktreeFile,
@@ -620,7 +620,7 @@ async function readRawDiff(
   options: ReviewDiffReadOptions = {},
   includeNumstat = false,
 ): Promise<string> {
-  const whitespaceArgs = options.ignoreWhitespace ? ['-w'] : [];
+  const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   if (file.isUntracked) {
     const { stdout } = await runGit(
       ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '--no-index', '--', '/dev/null', file.path],
@@ -643,8 +643,8 @@ async function readRawDiffs(
   source: 'staged' | 'unstaged',
   options: ReviewDiffReadOptions = {},
 ): Promise<string> {
-  const whitespaceArgs = options.ignoreWhitespace ? ['-w'] : [];
-  const args = ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '-M'];
+  const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
+  const args = ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--diff-filter=u', '--submodule=short', '-z', '--no-color', '-M'];
   if (source === 'staged') args.push('--cached');
   const { stdout } = await runGit(args, { cwd: repoRoot, maxStdoutBytes: BULK_DIFF_MAX_STDOUT_BYTES });
   return stdout;
@@ -652,12 +652,6 @@ async function readRawDiffs(
 
 function rawDiffIsBinary(raw: string): boolean {
   return /\nBinary files .+ differ\n?/.test(raw) || /\nGIT binary patch\n/.test(raw);
-}
-
-function findCombinedDiffPatchStart(raw: string): number {
-  const nulBoundary = raw.indexOf('\0diff --git ');
-  if (nulBoundary >= 0) return nulBoundary + 1;
-  return raw.indexOf('diff --git ');
 }
 
 function parseRawDiffHeaderNumstat(raw: string, filePath: string, patchStart: number): ParsedNumstat | null {
@@ -823,7 +817,7 @@ async function readCombinedTrackedSingleDiff(
   }
   try {
     const raw = await readRawDiff(repoRoot, source, file, options, true);
-    const patchStart = findCombinedDiffPatchStart(raw);
+    const patchStart = findGitPatchStart(raw);
     if (!raw.trim() || patchStart < 0) {
       return emptyDiff(source, file, { kind: 'text', size: classificationSize });
     }

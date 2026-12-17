@@ -88,6 +88,7 @@ export interface CodexModelListItem {
   defaultReasoningEffort: ReasoningEffort;
   additionalSpeedTiers: string[];
   serviceTiers: Array<{ id: string; name: string; description: string }>;
+  inputModalities?: string[];
   isDefault: boolean;
   [k: string]: unknown;
 }
@@ -160,6 +161,7 @@ export type UserInput =
   | { type: 'text'; text: string }
   | { type: 'image'; url: string }
   | { type: 'localImage'; path: string }
+  | { type: 'localAudio'; path: string }
   | { type: 'skill'; name: string; path: string }
   | { type: 'mention'; name: string; path: string };
 
