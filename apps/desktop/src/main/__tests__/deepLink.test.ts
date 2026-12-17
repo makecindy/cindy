@@ -20,6 +20,7 @@ vi.mock('../device-link/broadcast-tap', () => ({
 
 import { vi } from 'vitest';
 import { openMcpAppCindyLink, parseMcpAppCindyLink } from '../mcp-apps/cindyLinks';
+import { hideWindowAfterLeavingFullscreen } from '../mainWindowCloseBehavior';
 import {
   parseDeepLink,
   buildAskDeepLink,
@@ -35,6 +36,7 @@ import {
   DEEP_LINK_PROTOCOL,
   OPEN_FOLDER_FLAG,
   OPEN_SHARE_FILE_FLAG,
+  focusAppWindow,
   focusMainWindow,
   handleIncomingDeepLink,
   handleIncomingShareFile,
@@ -42,6 +44,7 @@ import {
   openMainWindowSession,
   openMainWindowPluginEngineSettings,
   openMainWindowDeviceManagement,
+  resolveDockActivationTarget,
   setDeepLinkMainWindow,
   takePendingDeepLink,
   takePendingDeepLinkFromRenderer,
@@ -277,7 +280,204 @@ describe('user-initiated main-window focus', () => {
     expect(focusMainWindow('win32')).toBe(true);
 
     expect(calls).toEqual(['show', 'restore', 'app.focus', 'moveTop', 'window.focus']);
+    vi.mocked(app.focus).mockReset();
     setDeepLinkMainWindow(null);
+  });
+
+  it('activates macOS app first, restores before showing, raises, and focuses the window', () => {
+    const calls: string[] = [];
+    const mainWindow = {
+      isDestroyed: () => false,
+      isVisible: () => false,
+      isMinimized: () => true,
+      isAlwaysOnTop: () => false,
+      show: vi.fn(() => calls.push('show')),
+      restore: vi.fn(() => calls.push('restore')),
+      setAlwaysOnTop: vi.fn((flag: boolean) => calls.push(`alwaysOnTop:${flag}`)),
+      moveTop: vi.fn(() => calls.push('moveTop')),
+      focus: vi.fn(() => calls.push('window.focus')),
+    };
+    vi.mocked(app.focus).mockImplementation((options?: { steal?: boolean }) => {
+      calls.push(`app.focus:${options?.steal ? 'steal' : 'normal'}`);
+    });
+    setDeepLinkMainWindow(mainWindow as unknown as BrowserWindow);
+
+    expect(focusMainWindow('darwin')).toBe(true);
+
+    expect(calls).toEqual([
+      'app.focus:steal',
+      'restore',
+      'show',
+      'alwaysOnTop:true',
+      'moveTop',
+      'window.focus',
+      'alwaysOnTop:false',
+    ]);
+    vi.mocked(app.focus).mockReset();
+    setDeepLinkMainWindow(null);
+  });
+
+  it('raises an already-visible occluded macOS window without clearing pre-existing alwaysOnTop', () => {
+    const calls: string[] = [];
+    const win = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      isAlwaysOnTop: () => true,
+      setAlwaysOnTop: vi.fn((flag: boolean) => calls.push(`alwaysOnTop:${flag}`)),
+      moveTop: vi.fn(() => calls.push('moveTop')),
+      focus: vi.fn(() => calls.push('window.focus')),
+    };
+    vi.mocked(app.focus).mockImplementation((options?: { steal?: boolean }) => {
+      calls.push(`app.focus:${options?.steal ? 'steal' : 'normal'}`);
+    });
+
+    expect(focusAppWindow(win as unknown as BrowserWindow, 'darwin')).toBe(true);
+
+    expect(calls).toEqual(['app.focus:steal', 'moveTop', 'window.focus']);
+    expect(win.setAlwaysOnTop).not.toHaveBeenCalled();
+    vi.mocked(app.focus).mockReset();
+  });
+
+  it('cancels a pending macOS fullscreen close hide when Dock activation refocuses the window', () => {
+    const listeners = new Map<string, Set<() => void>>();
+    let visible = true;
+    let fullscreen = true;
+    let leaveFullscreen = () => {};
+    const win = {
+      isDestroyed: () => false,
+      isVisible: () => visible,
+      isMinimized: () => false,
+      isFullScreen: () => fullscreen,
+      isAlwaysOnTop: () => false,
+      hide: vi.fn(() => {
+        visible = false;
+      }),
+      show: vi.fn(() => {
+        visible = true;
+      }),
+      restore: vi.fn(),
+      setAlwaysOnTop: vi.fn(),
+      moveTop: vi.fn(),
+      focus: vi.fn(),
+      setFullScreen: vi.fn((flag: boolean) => {
+        fullscreen = flag;
+      }),
+      once(event: 'leave-full-screen' | 'show' | 'focus' | 'closed', listener: () => void) {
+        if (event === 'leave-full-screen') leaveFullscreen = listener;
+        const set = listeners.get(event) ?? new Set();
+        set.add(listener);
+        listeners.set(event, set);
+      },
+      removeListener(event: string, listener: () => void) {
+        listeners.get(event)?.delete(listener);
+      },
+    };
+    hideWindowAfterLeavingFullscreen(win);
+    expect(fullscreen).toBe(false);
+
+    expect(focusAppWindow(win as unknown as BrowserWindow, 'darwin')).toBe(true);
+    leaveFullscreen();
+
+    expect(visible).toBe(true);
+    expect(win.hide).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveDockActivationTarget', () => {
+  type FakeWin = {
+    id: string;
+    destroyed: boolean;
+    visible: boolean;
+    minimized: boolean;
+    content: boolean;
+    prewarmed?: boolean;
+    isDestroyed(): boolean;
+    isVisible(): boolean;
+    isMinimized(): boolean;
+  };
+  const makeWin = (
+    id: string,
+    opts: Partial<Pick<FakeWin, 'destroyed' | 'visible' | 'minimized' | 'content' | 'prewarmed'>> = {},
+  ): FakeWin => ({
+    id,
+    destroyed: opts.destroyed ?? false,
+    visible: opts.visible ?? true,
+    minimized: opts.minimized ?? false,
+    content: opts.content ?? true,
+    prewarmed: opts.prewarmed ?? false,
+    isDestroyed() {
+      return this.destroyed;
+    },
+    isVisible() {
+      return this.visible;
+    },
+    isMinimized() {
+      return this.minimized;
+    },
+  });
+
+  const resolve = (input: {
+    mainWindow: FakeWin | null;
+    lastFocusedContentWindow?: FakeWin | null;
+    liveWindows?: FakeWin[];
+  }) =>
+    resolveDockActivationTarget({
+      mainWindow: input.mainWindow,
+      lastFocusedContentWindow: input.lastFocusedContentWindow ?? null,
+      liveWindows: input.liveWindows ?? (input.mainWindow ? [input.mainWindow] : []),
+      isAppContentWindow: (win) => win.content,
+      isPrewarmedSecondaryWindow: (win) => Boolean(win.prewarmed),
+    });
+
+  it('prefers the last focused visible content window when multiple windows are open', () => {
+    const main = makeWin('main');
+    const secondary = makeWin('secondary');
+    expect(resolve({
+      mainWindow: main,
+      lastFocusedContentWindow: secondary,
+      liveWindows: [main, secondary],
+    })).toBe(secondary);
+  });
+
+  it('raises a visible secondary window instead of reopening a hidden main window', () => {
+    const main = makeWin('main', { visible: false });
+    const secondary = makeWin('secondary', { visible: true });
+    const spare = makeWin('spare', { visible: true, prewarmed: true });
+    const overlay = makeWin('overlay', { visible: true, content: false });
+    expect(resolve({
+      mainWindow: main,
+      lastFocusedContentWindow: null,
+      liveWindows: [main, spare, overlay, secondary],
+    })).toBe(secondary);
+  });
+
+  it('falls back to the main window when it is hidden, minimized, or other content windows are closed', () => {
+    const hiddenMain = makeWin('main', { visible: false });
+    const spare = makeWin('spare', { visible: true, prewarmed: true });
+    expect(resolve({
+      mainWindow: hiddenMain,
+      lastFocusedContentWindow: makeWin('closed', { destroyed: true }),
+      liveWindows: [hiddenMain, spare],
+    })).toBe(hiddenMain);
+
+    const minimizedMain = makeWin('main', { visible: false, minimized: true });
+    const minimizedSecondary = makeWin('secondary', { visible: false, minimized: true });
+    expect(resolve({
+      mainWindow: minimizedMain,
+      lastFocusedContentWindow: minimizedSecondary,
+      liveWindows: [minimizedMain, minimizedSecondary],
+    })).toBe(minimizedMain);
+  });
+
+  it('returns null when the main window is destroyed and no visible content window remains', () => {
+    const destroyedMain = makeWin('main', { destroyed: true });
+    const hiddenSecondary = makeWin('secondary', { visible: false });
+    expect(resolve({
+      mainWindow: destroyedMain,
+      lastFocusedContentWindow: destroyedMain,
+      liveWindows: [hiddenSecondary],
+    })).toBeNull();
   });
 });
 

@@ -353,27 +353,71 @@ export function handleIncomingShareFile(filePath: string, source: string, owner?
   dispatchDeepLink({ type: 'share-import', filePath: cleaned }, true, owner);
 }
 
+export interface DockActivationCandidateWindow {
+  isDestroyed(): boolean;
+  isVisible(): boolean;
+  isMinimized(): boolean;
+}
+
+export function resolveDockActivationTarget<TWindow extends DockActivationCandidateWindow>(options: {
+  mainWindow: TWindow | null;
+  lastFocusedContentWindow: TWindow | null;
+  liveWindows: readonly TWindow[];
+  isAppContentWindow: (win: TWindow) => boolean;
+  isPrewarmedSecondaryWindow: (win: TWindow) => boolean;
+}): TWindow | null {
+  const isLive = (win: TWindow | null): win is TWindow => Boolean(win && !win.isDestroyed());
+  const isVisibleActiveContent = (win: TWindow | null): win is TWindow =>
+    isLive(win) &&
+    options.isAppContentWindow(win) &&
+    !options.isPrewarmedSecondaryWindow(win) &&
+    win.isVisible() &&
+    !win.isMinimized();
+
+  if (isVisibleActiveContent(options.lastFocusedContentWindow)) {
+    return options.lastFocusedContentWindow;
+  }
+
+  const mainWindow = isLive(options.mainWindow) ? options.mainWindow : null;
+  if (mainWindow && (mainWindow.isVisible() || mainWindow.isMinimized())) {
+    return mainWindow;
+  }
+
+  const visibleOther = options.liveWindows.find(
+    (win) => win !== mainWindow && isVisibleActiveContent(win),
+  );
+  if (visibleOther) return visibleOther;
+
+  return mainWindow;
+}
+
 export function focusAppWindow(
   win: BrowserWindow | null,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   if (!win || win.isDestroyed()) return false;
   cancelPendingWindowHide(win);
-  if (!win.isVisible()) win.show();
-  if (win.isMinimized()) win.restore();
   if (platform === 'win32') {
+    if (!win.isVisible()) win.show();
+    if (win.isMinimized()) win.restore();
     app.focus();
     win.moveTop();
     win.focus();
     return true;
   }
-  win.setAlwaysOnTop(true);
+  if (platform === 'darwin') {
+    app.focus({ steal: true });
+  }
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  const wasAlwaysOnTop = win.isAlwaysOnTop?.() === true;
+  if (!wasAlwaysOnTop) win.setAlwaysOnTop(true);
   try {
+    win.moveTop?.();
     win.focus();
   } finally {
-    if (!win.isDestroyed()) win.setAlwaysOnTop(false);
+    if (!wasAlwaysOnTop && !win.isDestroyed()) win.setAlwaysOnTop(false);
   }
-  if (platform === 'darwin') app.focus({ steal: true });
   return true;
 }
 

@@ -2244,7 +2244,11 @@ function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
     }
   });
   window.once('closed', () => {
-    if (overlayWindow === window) overlayWindow = null;
+    if (overlayWindow === window) {
+      overlayWindow = null;
+      overlayPresentationActive = false;
+      overlayPresentationAwaitingShow = false;
+    }
     overlayLoaded = false;
     pendingOverlayStart = null;
     overlayPasteTarget = null;
@@ -2485,14 +2489,18 @@ function startLoadedOverlaySession(window: BrowserWindow, shortcutInvokedAt: num
     return;
   }
   overlayPresentationAwaitingShow = true;
-  void focusedDisplayQuery.then((focusedDisplay) => {
-    if (!isCurrentOverlayPresentation(window, presentationSeq)) {
-      log.debug('focused display result dropped: overlay presentation no longer current');
-      return;
-    }
-    if (focusedDisplay) positionOverlayWindow(window, focusedDisplay);
-    show();
-  });
+  void focusedDisplayQuery
+    .then((focusedDisplay) => {
+      if (!isCurrentOverlayPresentation(window, presentationSeq)) {
+        log.debug('focused display result dropped: overlay presentation no longer current');
+        return;
+      }
+      if (focusedDisplay) positionOverlayWindow(window, focusedDisplay);
+      show();
+    })
+    .catch(() => {
+      if (isCurrentOverlayPresentation(window, presentationSeq)) show();
+    });
 }
 
 function isCurrentOverlayPresentation(window: BrowserWindow, presentationSeq: number): boolean {

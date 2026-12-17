@@ -1349,6 +1349,7 @@ import { getRenderWatchdogContext } from './renderWatchdogContext.js';
 import {
   destroySecondaryWindowSpare,
   disposeSecondaryWindowSpare,
+  isPrewarmedSecondaryWindow,
   isSecondaryAppWindow,
   openSessionInNewWindow,
   openSessionInNewWindowIfDroppedOutside,
@@ -1383,7 +1384,9 @@ import {
   redactConsumedDeepLinkInArgv,
   setDeepLinkMainWindow,
   openMainWindowSettingsNavigation,
+  focusAppWindow,
   focusMainWindow as activateMainWindow,
+  resolveDockActivationTarget,
   takePendingDeepLinkFromRenderer,
 } from './deepLink.js';
 import { resolveDesktopLaunchAction } from './desktopLaunchArgv.js';
@@ -1420,8 +1423,8 @@ import {
 import {
   applyCloseOnce,
   applyLinuxMainWindowCloseBehavior,
-  cancelPendingWindowHide,
   createCloseBehaviorPromptFallbackController,
+  hideWindowAfterLeavingFullscreen,
   minimizeDesktopWindow,
   requestMainWindowCloseBehavior,
 } from './mainWindowCloseBehavior.js';
@@ -4347,10 +4350,7 @@ function dispatchApplicationMenuCommand(
   if (mainWindow.isDestroyed()) return;
   const activateWindow = options.activateWindow ?? true;
   if (activateWindow) {
-    cancelPendingWindowHide(mainWindow);
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    focusAppWindow(mainWindow);
   }
 
   const sendCommand = () => {
@@ -4675,6 +4675,7 @@ function isPathAllowed(filePath: string): boolean {
 }
 
 let mainWindowRef: BrowserWindow | null = null;
+let lastFocusedAppContentWindowRef: WeakRef<BrowserWindow> | null = null;
 const personalLoadFailures = new WeakMap<BrowserWindow, number>();
 let mainWindowMaximizeRecoveryController: MainWindowMaximizeRecoveryController | null = null;
 let startupWindowCreationAllowed = false;
@@ -5309,6 +5310,9 @@ app.on('browser-window-focus', (_event, win) => {
     appFocusSyncTimer = null;
   }
   const focusedAppContent = isAppContentWindow(win);
+  if (focusedAppContent && !isPrewarmedSecondaryWindow(win)) {
+    lastFocusedAppContentWindowRef = new WeakRef(win);
+  }
   syncAppFocusState();
   if (focusedAppContent) {
     syncPluginMarketForActiveOwner(30_000, 'foreground');
@@ -5365,14 +5369,7 @@ function syncMainWindowBackgroundThrottling(): void {
 }
 
 function focusMainWindow(): boolean {
-  const win = mainWindowRef;
-  if (!win || win.isDestroyed()) return false;
-  cancelPendingWindowHide(win);
-  if (!win.isVisible()) win.show();
-  if (win.isMinimized()) win.restore();
-  win.focus();
-  if (process.platform === 'darwin') app.focus({ steal: true });
-  return true;
+  return focusAppWindow(mainWindowRef);
 }
 
 async function openLocalCindyPackageInMainWindow(
@@ -5779,14 +5776,7 @@ const createWindow = () => {
       event.preventDefault();
       cloudLoginWindowLifecycle.reset();
       resourceUsageWindowController.hideWithOwner();
-      if (mainWindow.isFullScreen()) {
-        mainWindow.once('leave-full-screen', () => {
-          if (!mainWindow.isDestroyed()) mainWindow.hide();
-        });
-        mainWindow.setFullScreen(false);
-      } else {
-        mainWindow.hide();
-      }
+      hideWindowAfterLeavingFullscreen(mainWindow);
       return;
     }
     event.preventDefault();
@@ -11819,7 +11809,17 @@ app.on('window-all-closed', () => {
 app.on('activate', () => {
   if (!startupGate.canRunPrimaryLifecycle) return;
   if (isGlobalVoiceInputOverlayVisible()) return;
-  if (startupWindowCreationAllowed && !focusMainWindow()) {
+  const targetWindow = resolveDockActivationTarget({
+    mainWindow: mainWindowRef,
+    lastFocusedContentWindow: lastFocusedAppContentWindowRef?.deref() ?? null,
+    liveWindows: BrowserWindow.getAllWindows(),
+    isAppContentWindow,
+    isPrewarmedSecondaryWindow,
+  });
+  if (targetWindow && focusAppWindow(targetWindow)) {
+    return;
+  }
+  if (startupWindowCreationAllowed) {
     createWindow();
   }
 });
