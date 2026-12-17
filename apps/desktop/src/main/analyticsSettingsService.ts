@@ -13,7 +13,8 @@ import {
   readAnalyticsSettings, refreshAnalyticsSettingsFromDisk,
   setAnalyticsEnabled,
 } from './analytics-settings-store';
-import { acceptCurrentLegalTerms, readLegalTermsConsentStatus } from './legal-terms-store';
+import { createAnalyticsWindowReporter, type AnalyticsWindowAuthority } from './product-token-usage/analyticsWindowCore.js';
+import { acceptCurrentLegalTerms, hasSavedLegalTerms, readLegalTermsConsentStatus, saveCurrentLegalTerms } from './legal-terms-store';
 import { createLogger } from './logger';
 import { onQuit } from './lifecycle';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
@@ -31,6 +32,12 @@ let stopTimers: () => void;
 let transfer: ReturnType<typeof createReporterHandoverCore> | undefined;
 function localWriter() {
   if (suspended) throwIpcError('PRECONDITION_FAILED', 'Statistics writer retired');
+}
+
+export function connectAnalyticsWindows(authority: AnalyticsWindowAuthority) {
+  return createAnalyticsWindowReporter(authority, {
+    connect: connectAnalyticsReporter, alreadySaved: hasSavedLegalTerms, save: saveCurrentLegalTerms, analyticsSettingsPayload,
+  });
 }
 
 export function connectAnalyticsReporter(authority: ReporterAuthority) {
