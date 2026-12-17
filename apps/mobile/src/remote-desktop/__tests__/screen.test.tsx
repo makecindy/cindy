@@ -741,7 +741,11 @@ describe("Windows privacy before desktop delivery", () => {
     expect(requests().filter(({ op }) => op === "start")).toHaveLength(1);
   });
 
-  it("checks the new host capability again on resume without silently downgrading", async () => {
+  it.each([
+    { privacyScreenOnStart: false },
+    { platform: undefined },
+    { platform: "linux" },
+  ])("stops when a protected Windows host loses its identity or capability on resume (%j)", async (change) => {
     await prepare(false);
     await viewerMessage({ type: "framePresented" });
     fixture.status = "offline";
@@ -749,14 +753,23 @@ describe("Windows privacy before desktop delivery", () => {
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation(async (...args) => {
       const value = await original(...args);
-      return args[2][0].op === "capabilities" ? { ...value, privacyScreenOnStart: false } : value;
+      return args[2][0].op === "capabilities" ? { ...value, ...change } : value;
     });
     fixture.status = "online";
     await act(async () => root.render(<RemoteDesktopScreen />));
     await act(async () => vi.advanceTimersByTimeAsync(5000));
-    expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
     expect(requests().filter(({ op }) => op === "start")).toHaveLength(1);
     expect(sent().filter(({ type }) => type === "init")).toHaveLength(1);
+    expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
+    await act(async () => button("connect").click());
+    expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
+    expect(requests().filter(({ op }) => op === "start")).toHaveLength(1);
+    expect(fixture.maybeUnlock).not.toHaveBeenCalled();
+    fixture.invoke.mockImplementation(original);
+    await act(async () => button("connect").click());
+    const starts = requests().filter(({ op }) => op === "start");
+    expect(starts).toHaveLength(2);
+    expect(starts[1]).toMatchObject({ privacyScreenOnStart: true });
   });
 
   it("ignores a successful reply from the previous device after switching routes", async () => {

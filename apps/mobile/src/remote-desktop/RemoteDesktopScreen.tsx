@@ -501,6 +501,7 @@ export function RemoteDesktopSession({
       );
   }, [error, t]);
   const privacyRequired = useRef(false);
+  const protectedWindowsDevice = useRef<string | null>(null);
   const [privacyStarting, setPrivacyStarting] = useState(false);
   const windowsDesktop = !handoff && !screenPlugin && caps?.platform === "win32";
   const [frameReady, setFrameReady] = useState(false);
@@ -1504,9 +1505,11 @@ export function RemoteDesktopSession({
             requirePrivacy: async (host) => {
               if (host.platform !== "win32" || handoff || screenPlugin) return false;
               privacyRequired.current = true;
+              protectedWindowsDevice.current = deviceId;
               const required = await safety.requirePrivacy(host);
               if (current !== generation.current) throw new Error("DESKTOP_VIDEO_STOPPED");
               privacyRequired.current = required;
+              if (!required) protectedWindowsDevice.current = null;
               return required;
             },
             onPrivacyStart: () => setPrivacyStarting(true),
@@ -1520,6 +1523,12 @@ export function RemoteDesktopSession({
                 (focusedRef.current && AppState.currentState === "active")),
             onCapabilities: (result) => {
               mark("capabilities");
+              if (
+                !handoff && !screenPlugin &&
+                protectedWindowsDevice.current === deviceId &&
+                result.platform !== "win32"
+              )
+                throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
               capsRef.current = { deviceId, value: result };
               setHostCaps({ deviceId, value: result });
               if (
@@ -1771,6 +1780,7 @@ export function RemoteDesktopSession({
   };
   const changePrivacy = (enabled: boolean) => {
     if (windowsDesktop) {
+      protectedWindowsDevice.current = enabled ? deviceId : null;
       recovery.current.enabled = false;
       void stop();
       setOperations(false);
