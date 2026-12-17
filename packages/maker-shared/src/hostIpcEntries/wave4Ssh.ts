@@ -1,3 +1,4 @@
+import { localSshAccessEntry } from './sshAccess.js';
 import type { HostIpcEntry } from '../hostIpcRegistry.js';
 
 const native = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
@@ -23,6 +24,7 @@ export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade',
     params: [{ type: 'object', properties: { hostId: text, agent: { ...text, enum: ['cc', 'pi'] } } }],
     result: { type: 'object', properties: { ok: { type: 'boolean', literal: true } } } },
+  localSshAccessEntry,
   { ...write, channel: 'worktree:generate-name',
     params: [{ type: 'object', properties: { taskText: text } }],
     result: { type: 'object', properties: { name: { ...text, nullable: true } } } },

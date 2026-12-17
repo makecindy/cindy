@@ -61,12 +61,18 @@ async function snapshot(files: ReturnType<typeof sshDirectoryPaths>, id: string)
     },
   });
   if (view.diagnostic) throwIpcError('SSH_CONFIG_IO_FAILED', 'The SSH directory is unreadable');
-  function verify() {
+  function verifyManaged() {
+    if (pathRevision(files.managedConfig) !== revisions.get(files.managedConfig)) changed();
+  }
+  function verify(managedPublished = false) {
     for (const check of includes) check();
-    for (const [file, revision] of revisions) if (pathRevision(file) !== revision) changed();
+    for (const [file, revision] of revisions) {
+      if (managedPublished && file === files.managedConfig) continue;
+      if (pathRevision(file) !== revision) changed();
+    }
   }
   verify();
-  return { host: view.hosts.find(host => host.id === id), token: view.managedConfigWriteToken, verify };
+  return { host: view.hosts.find(host => host.id === id), token: view.managedConfigWriteToken, verify, verifyManaged };
 }
 
 export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { check: Guard; storage: Guard; delivery: Guard }) {
@@ -118,7 +124,7 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
       const commit = () => {
         target();
         locked.assertCurrent();
-        if (change !== 'add') initial.verify();
+        initial.verify(change === 'add');
         if (preferences().revision !== revision) changed();
         ports.noSessionReferences(id);
       };
@@ -126,7 +132,8 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
       publication = undefined;
       try {
         if (change === 'add' && config) {
-          await addManagedHostWithInclude(config, files.userConfig, files.managedConfig, commit, locked.assertCurrent);
+          await addManagedHostWithInclude(config, files.userConfig, files.managedConfig,
+            commit, locked.assertCurrent, initial.verifyManaged);
         } else if (change === 'remove' || editConnection) {
           if (!existing?.managedByCindy || !initial.token || (editConnection && isDeviceHost(existing)))
             throwIpcError('SSH_CONFIG_OWNERSHIP_REQUIRED', 'This SSH configuration cannot be edited');

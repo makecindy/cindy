@@ -1103,11 +1103,15 @@ export async function addManagedHostWithInclude(
   managedConfigPath: string,
   assertCurrent?: () => void,
   assertRollbackCurrent: (() => void) | undefined = assertCurrent,
+  assertManagedSnapshot?: () => void,
 ): Promise<ManagedHostAddReceipt> {
   const existing = await readRawConfig(managedConfigPath);
   assertManagedConfigOwnership(existing);
   const next = prepareManagedHostAdd(host, existing);
-  await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent);
+  await writeAtomicPreservingTarget(managedConfigPath, next, existing, () => {
+    assertCurrent?.();
+    assertManagedSnapshot?.();
+  });
   try {
     await ensureManagedConfigInclude(mainConfigPath, managedConfigPath, assertCurrent);
   } catch (includeError) {

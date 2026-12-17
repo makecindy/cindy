@@ -1,5 +1,6 @@
 {
   "git-context:get-for-ssh-draft": "4ee2ae21351e9cba",
   "maker:remote-ssh:cc-mgr-dismiss-pending-upgrade": "6cf86fbdcfc92ec3",
+  "ssh-access:request": "25b88cf88f3e667c",
   "worktree:generate-name": "ac1b6645ecc1ff7a"
 }
