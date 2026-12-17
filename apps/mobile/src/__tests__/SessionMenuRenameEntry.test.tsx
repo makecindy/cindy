@@ -11,6 +11,8 @@ vi.mock('@/session/SessionProjectMoveSheet', () => ({
   useSessionProjectMoveSheet: () => ({ ...projectMove, sheet: null }),
 }));
 vi.mock('@/session/TaskTags', () => ({ TaskTagsPanel: () => <div data-testid="session.testTags" /> }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' }, accountGeneration: 0 }) }));
+vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessionDeviceId: () => undefined } }));
 vi.mock('@/session/SessionPrLinks', () => ({ SessionPrLinks: () => null }));
 vi.mock('@/session/SessionMenuPrLinks', () => ({ SessionMenuPrLinks: () => null }));
 import { act, type ReactNode } from "react";

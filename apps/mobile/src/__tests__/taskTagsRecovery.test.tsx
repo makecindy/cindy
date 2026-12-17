@@ -127,6 +127,7 @@ vi.mock("expo-modules-core", () => ({
   requireOptionalNativeModule: () => ({ windowLayoutAvailable: true }),
   requireNativeViewManager: () => ({ onGeometryChange }: any) => { h.probe = onGeometryChange; return null; },
 }));
+vi.mock("@/session/NativeBottomSheet", async () => import("@/session/NativeBottomSheet.android"));
 vi.mock("@expo/ui/jetpack-compose", () => ({
   Host: ({ children }: any) => <div data-sheet-host="native">{children}</div>,
   RNHostView: ({ children }: any) => <div>{children}</div>,
