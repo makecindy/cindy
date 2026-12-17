@@ -234,21 +234,27 @@ export function useTeammateOrganization(ownerId: string | null, singletonCindyDe
   }, [useStoredAliases, saved.verifiedAliases, selfDeviceId, verifiedCloud.demotedBotIds]);
   const rememberedAliases = useMemo(() => retainLocalOnlyAliases(saved.verifiedAliases, aliases, localOnlyKeys),
     [saved.verifiedAliases, aliases, localOnlyKeys]);
+  const persistedAliases = useMemo(() => verifiedCloud.__companionCloudStateVersion === 1
+    ? new Map([...Object.entries(saved.verifiedAliases ?? {}), ...aliases])
+    : rememberedAliases,
+  [verifiedCloud.__companionCloudStateVersion, saved.verifiedAliases, aliases, rememberedAliases]);
   const migrationAliases = useMemo(() => aliasesForOrganization(saved, aliases, singletonCindyDeviceKey), [saved, aliases, singletonCindyDeviceKey]);
   const migrated = useMemo(() => migrateTeammateOrganizationKeys(saved, migrationAliases), [saved, migrationAliases]);
   const displayAliases = useMemo(() => aliasesForOrganization(saved, aliases, singletonCindyDeviceKey, true), [saved, aliases, singletonCindyDeviceKey]);
   const organization = useMemo(() => migrateTeammateOrganizationKeys(saved, displayAliases), [saved, displayAliases]);
   useEffect(() => {
-    if (raw !== null && owner.dataOwnerId === ownerId && canRefreshAliases &&
-        (migrated !== saved || !sameVerifiedAliases(saved.verifiedAliases, rememberedAliases))) {
-      updateTeammateOrganization(owner, null, aliases, true, singletonCindyDeviceKey, localOnlyKeys);
+    const canPersistAliases = canRefreshAliases || verifiedCloud.__companionCloudStateVersion === 1;
+    if (raw !== null && owner.dataOwnerId === ownerId && canPersistAliases &&
+        (migrated !== saved || !sameVerifiedAliases(saved.verifiedAliases, persistedAliases))) {
+      updateTeammateOrganization(owner, null, persistedAliases, true, singletonCindyDeviceKey, localOnlyKeys);
     }
-  }, [raw, owner, ownerId, migrated, saved, aliases, rememberedAliases, canRefreshAliases, singletonCindyDeviceKey, localOnlyKeys]);
+  }, [raw, owner, ownerId, migrated, saved, aliases, persistedAliases, canRefreshAliases, verifiedCloud.__companionCloudStateVersion, singletonCindyDeviceKey, localOnlyKeys]);
   const update = useCallback((action: TeammateOrganizationAction | null, expectedOwner = owner, aggregateCindyMemberKeys?: readonly string[]) => {
+    const canPersistAliases = canRefreshAliases || verifiedCloud.__companionCloudStateVersion === 1;
     return expectedOwner.dataOwnerId === ownerId && updateTeammateOrganization(
-      expectedOwner, action, aliases, canRefreshAliases, singletonCindyDeviceKey, localOnlyKeys, aggregateCindyMemberKeys,
+      expectedOwner, action, canPersistAliases ? persistedAliases : aliases, canPersistAliases, singletonCindyDeviceKey, localOnlyKeys, aggregateCindyMemberKeys,
     );
-  }, [owner, ownerId, aliases, canRefreshAliases, singletonCindyDeviceKey, localOnlyKeys]);
+  }, [owner, ownerId, aliases, persistedAliases, canRefreshAliases, verifiedCloud.__companionCloudStateVersion, singletonCindyDeviceKey, localOnlyKeys]);
   const resolveBuddyKey = useCallback((key: string) => {
     const resolved = displayAliases.get(key) ?? key;
     if (!canRefreshAliases) {
