@@ -289,11 +289,12 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     const views = await ports.localViews();
     if (scope !== ports.scope()) throw new Error('MODEL_GROUP_OWNER_CHANGED');
     lastLocal = { scope, deletionVersion, views, pluginEngines: ports.pluginEngines ? ports.pluginEngines() : [] };
-    publishCatalog();
     if (ports.warmLocalAccounts) {
       await ports.warmLocalAccounts(views, lastLocal.pluginEngines).catch(() => undefined);
-      if (lastLocal?.scope === scope) publishCatalog();
+      if (lastLocal?.scope !== scope || lastLocal.views !== views || ports.scope() !== scope) return views;
+      if (ports.pluginEngines) lastLocal.pluginEngines = ports.pluginEngines();
     }
+    publishCatalog();
     return views;
   }
 

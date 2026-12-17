@@ -3026,6 +3026,7 @@ describe('plugin engine account pool', () => {
   });
 
   it.each(['explicit', 'inherited'] as const)('republishes the complete model pool when unchanged %s reports become fresh again', async catalog => {
+    h.harnesses[0]!.models = [{ id: 'gemini-pro', name: 'Gemini Pro' }];
     vi.useFakeTimers();
     const published: boolean[] = [];
     const stop = onPluginEngineAccountsChanged((providerId, change) => {
@@ -3040,12 +3041,16 @@ describe('plugin engine account pool', () => {
       h.status.set(B, catalog === 'explicit' ? { state: 'signed-in', models: ['gemini-4-neon'] } : { state: 'signed-in' });
       const read = () => runPluginEngineAccountCommand(parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER }, true));
       await read();
+      const needsRefresh = () => listPluginEnginePoolSources(PROVIDER)?.find(source => source.id === B)?.needsModelRefresh;
+      expect(needsRefresh()).toBeUndefined();
       await vi.advanceTimersByTimeAsync(61_000);
+      expect(needsRefresh()).toBe(true);
       expect(listPluginEnginePoolSources(PROVIDER)?.find(source => source.id === B)?.inheritsEngineModels).toBeUndefined();
       published.length = 0;
       h.status.set(A, { state: 'signed-in', models: ['gemini-pro'] });
       await read();
       expect(published.at(-1)).toBe(true);
+      expect(needsRefresh()).toBeUndefined();
     } finally {
       stop();
       vi.useRealTimers();
