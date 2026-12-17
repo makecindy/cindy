@@ -44,6 +44,7 @@ import {
   prStatusKey,
 } from '@cindy/maker-shared';
 import { SessionPrDetailsSheet } from './SessionPrDetailsSheet';
+import { NATIVE_SHEET_DISMISS_FALLBACK_MS } from './nativeModalPresentation';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { Text } from '@/components/AppText';
@@ -265,11 +266,11 @@ export function SessionPrStrip({
   horizontalInset: number;
 }) {
   const rows = useSessionPrStrip(deviceId, sessionId, enabled, refreshKey);
-  if (hidden) return null;
   return (
     <SessionPrStripView
       key={JSON.stringify([sessionId, deviceId])}
       deviceId={deviceId}
+      hidden={hidden}
       horizontalInset={horizontalInset}
       rows={rows}
     />
@@ -278,11 +279,13 @@ export function SessionPrStrip({
 
 export function SessionPrStripView({
   rows,
+  hidden = false,
   horizontalInset,
   deviceId,
   onOpen = openPrLink,
 }: {
   rows: HomeSessionPrInfo[];
+  hidden?: boolean;
   deviceId?: string;
   horizontalInset: number;
   onOpen?: (url: string, failedMessage: string) => void;
@@ -303,7 +306,11 @@ export function SessionPrStripView({
 
   const visibleRows = useMemo(() => rows.slice(0, MAX_PR_STRIP_CARDS), [rows]);
   const summary = useMemo(() => prCapsuleSummary(rows), [rows]);
-  const selectedRow = rows.find((item) => prStatusKey(item.ref) === selected);
+  const lastSelectedRowRef = useRef<HomeSessionPrInfo | null>(null);
+  const matchedSelectedRow = rows.find((item) => prStatusKey(item.ref) === selected);
+  if (matchedSelectedRow) lastSelectedRowRef.current = matchedSelectedRow;
+  else if (selected === null) lastSelectedRowRef.current = null;
+  const selectedRow = matchedSelectedRow ?? (selected !== null ? lastSelectedRowRef.current : undefined);
   const detailsOpen = visible && selectedRow !== undefined;
 
   const scrollRef = useRef<ScrollViewInstance>(null);
@@ -349,11 +356,19 @@ export function SessionPrStripView({
   }, [peek]);
 
   useEffect(() => {
-    if (selected !== null && !selectedRow) {
+    if (selected !== null && !matchedSelectedRow) {
       setVisible(false);
-      setSelected(null);
     }
-  }, [selected, selectedRow]);
+  }, [selected, matchedSelectedRow]);
+
+  useEffect(() => {
+    if (visible || selected === null) return;
+    const timer = setTimeout(() => {
+      setSelected(null);
+      lastSelectedRowRef.current = null;
+    }, NATIVE_SHEET_DISMISS_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [visible, selected]);
 
   const clearPeekTimers = useCallback(() => {
     if (peekHoldTimerRef.current !== null) {
@@ -509,7 +524,6 @@ export function SessionPrStripView({
     setExpanded(false);
     setSettledCollapsed(true);
     setVisible(false);
-    setSelected(null);
     dismissPeekNow();
     previousRowsRef.current = null;
   }, [clearDeferredTimers, collapseEpochSV, dismissPeekNow, dragging, gestureClosing, progress, rows.length, targetExpanded]);
@@ -708,7 +722,21 @@ export function SessionPrStripView({
     if (measured > 0) setTickerHeight(measured);
   }, []);
 
-  if (!summary) return null;
+  const detailsSheet = selectedRow ? (
+    <SessionPrDetailsSheet
+      deviceId={deviceId}
+      onClose={() => setVisible(false)}
+      onClosed={() => {
+        setSelected(null);
+        lastSelectedRowRef.current = null;
+      }}
+      onOpen={onOpen}
+      row={selectedRow}
+      visible={visible}
+    />
+  ) : null;
+
+  if (!summary || hidden) return detailsSheet;
 
   const headlineParts = formatHeadlineParts(summary.headline, t);
   const peekParts = peek
@@ -866,16 +894,7 @@ export function SessionPrStripView({
         ) : null}
       </View>
 
-      {selectedRow ? (
-        <SessionPrDetailsSheet
-          deviceId={deviceId}
-          onClose={() => setVisible(false)}
-          onClosed={() => setSelected(null)}
-          onOpen={onOpen}
-          row={selectedRow}
-          visible={visible}
-        />
-      ) : null}
+      {detailsSheet}
     </>
   );
 }

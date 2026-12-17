@@ -34,6 +34,10 @@ const h = vi.hoisted(() => ({
   cardA11yActions: new Map<string, (event: { nativeEvent: { actionName: string } }) => void>(),
   escapeAction: null as null | (() => void),
   dockTouchStart: null as null | (() => void),
+  companionSheetMounted: false,
+  companionSheetVisible: false,
+  companionSheetOnClose: null as null | (() => void),
+  companionSheetOnClosed: null as null | (() => void),
 }));
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -213,10 +217,16 @@ vi.mock('react-native', () => {
 });
 vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: () => false }));
 vi.mock('@/session/CompanionSheet', () => ({
-  CompanionSheet: ({ visible, title, children, onClose, onClosed }: any) => visible
-    ? el('section', { role: 'dialog', 'aria-label': title }, children,
-        el('button', { onClick: () => { onClose(); onClosed(); } }, 'close'))
-    : null,
+  CompanionSheet: ({ visible, title, children, onClose, onClosed }: any) => {
+    h.companionSheetMounted = true;
+    h.companionSheetVisible = visible;
+    h.companionSheetOnClose = onClose ?? null;
+    h.companionSheetOnClosed = onClosed ?? null;
+    return visible
+      ? el('section', { role: 'dialog', 'aria-label': title }, children,
+          el('button', { onClick: () => { onClose(); onClosed(); } }, 'close'))
+      : null;
+  },
 }));
 vi.mock('@/session/sessionDurationFormat', () => ({ formatLocalizedSeconds: (n: number) => Math.floor(n) + 's' }));
 vi.mock('lucide-react-native', () => ({
@@ -1148,5 +1158,70 @@ describe('SessionPrStrip with a computer that does not offer PR reads', () => {
     });
     expect(statusCalls).toBe(2);
     expect(beadIds()).toEqual(['pr-137', 'pr-136']);
+  });
+
+  it('keeps an open PR details sheet mounted when SessionPrStrip becomes hidden until onClosed settles', async () => {
+    h.refs = [ref(136)];
+    h.statuses.set(136, { status: 'open' });
+    const render = async (hidden: boolean) => {
+      await act(async () => {
+        root.render(el(SessionPrStrip, {
+          deviceId: 'dev-1',
+          sessionId: 's-1',
+          enabled: true,
+          hidden,
+          horizontalInset: 16,
+        }));
+      });
+    };
+    await render(false);
+    const capsule = node.querySelector<HTMLButtonElement>('[data-testid="session.prStrip.capsule"]')!;
+    await act(async () => { capsule.click(); });
+    const card = node.querySelector<HTMLButtonElement>('[data-testid="session.prStrip.card.pr-136"]')!;
+    await act(async () => { card.click(); });
+    expect(node.querySelector('[role="dialog"]')).not.toBeNull();
+
+    await render(true);
+    expect(node.querySelector('[data-testid="session.prStrip.dock"]')).toBeNull();
+    expect(node.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(h.companionSheetVisible).toBe(true);
+
+    await act(async () => { h.companionSheetOnClose?.(); });
+    expect(h.companionSheetVisible).toBe(false);
+    await act(async () => { h.companionSheetOnClosed?.(); });
+    expect(node.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('keeps ComposerPrButton sheet active across triggerHidden changes until onClosed settles', async () => {
+    const rows = [{ ref: ref(136), status: makeOkStatus(136) }];
+    const summary = prCapsuleSummary(rows);
+    const onSheetActiveChange = vi.fn();
+    const render = async (triggerHidden: boolean) => {
+      await act(async () => {
+        root.render(el(ComposerPrButton, {
+          deviceId: 'dev-1',
+          summary: triggerHidden ? null : summary,
+          rows,
+          triggerHidden,
+          onSheetActiveChange,
+        }));
+      });
+    };
+    await render(false);
+    const trigger = node.querySelector<HTMLButtonElement>('[data-testid="session.composerPr"]')!;
+    await act(async () => { trigger.click(); });
+    expect(onSheetActiveChange).toHaveBeenLastCalledWith(true);
+    expect(node.querySelector('[role="dialog"]')).not.toBeNull();
+
+    await render(true);
+    expect(node.querySelector('[data-testid="session.composerPr"]')).toBeNull();
+    expect(node.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(onSheetActiveChange).toHaveBeenLastCalledWith(true);
+
+    await act(async () => { h.companionSheetOnClose?.(); });
+    expect(h.companionSheetVisible).toBe(false);
+    expect(onSheetActiveChange).toHaveBeenLastCalledWith(true);
+    await act(async () => { h.companionSheetOnClosed?.(); });
+    expect(onSheetActiveChange).toHaveBeenLastCalledWith(false);
   });
 });
