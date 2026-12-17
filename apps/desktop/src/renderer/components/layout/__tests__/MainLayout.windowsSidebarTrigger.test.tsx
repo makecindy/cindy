@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useOutletContext } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useOutletContext } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDefaultLayout, type Layout } from '../../../../shared/layoutTree';
@@ -138,13 +138,25 @@ vi.mock('@/hooks/useUpdateNotice', () => ({
     onOpenVersion: vi.fn(),
   }),
 }));
-vi.mock('@/hooks/usePendingAlertAttention', () => ({ usePendingAlertAttention: () => {} }));
+vi.mock('@/hooks/usePendingAlertAttention', () => ({
+  usePendingAlertAttention: () => {},
+  noteSessionTurnStartedForAlerts: vi.fn(),
+  refreshPendingAlerts: vi.fn(async () => {}),
+}));
 vi.mock('@/hooks/useTaskArchiveProtection', () => ({ useTaskArchiveProtection: () => {} }));
 vi.mock('@/hooks/useCorruptionRestoredToast', () => ({ useCorruptionRestoredToast: () => {} }));
 vi.mock('@/hooks/useSchemaDriftWarningToast', () => ({ useSchemaDriftWarningToast: () => {} }));
 vi.mock('@/hooks/useVoiceInputShortcutRecoveryToast', () => ({ useVoiceInputShortcutRecoveryToast: () => {} }));
 vi.mock('@/hooks/usePluginRemovalNoticeToast', () => ({ usePluginRemovalNoticeToast: () => {} }));
-vi.mock('@/hooks/useNotificationSettings', () => ({ syncNotificationsEnabledToMain: () => {} }));
+vi.mock('@/hooks/useNotificationSettings', () => ({
+  syncNotificationsEnabledToMain: () => {},
+  getNotificationsEnabled: () => true,
+}));
+vi.mock('@/hooks/useFeishuNotificationSettings', () => ({ getFeishuNotificationsEnabled: () => true }));
+vi.mock('@/hooks/useCCSessions', async importOriginal => ({
+  ...await importOriginal<typeof import('@/hooks/useCCSessions')>(),
+  useCCSessionsAllStatuses: () => [{ id: 'task', title: 'Background task', source: 'desktop' }],
+}));
 vi.mock('@/hooks/useCloseWindowShortcut', () => ({ useCloseShortcutShellOwner: () => {} }));
 vi.mock('@/hooks/useAppShortcut', () => ({
   useAppShortcut: () => {},
@@ -180,6 +192,7 @@ vi.mock('@/layout/LayoutRoot', async () => {
   };
 });
 
+import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { MainLayout } from '../MainLayout';
 import { InvisibleWindowDragStrip } from '../windowDrag';
 import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
@@ -479,5 +492,109 @@ describe('MainLayout Windows new-chat right-sidebar fixed trigger DOM order', ()
     await waitFor(() => {
       expect(toggleButton.getAttribute('aria-expanded')).toBe('false');
     });
+  });
+});
+
+describe('MainLayout session notifications across settings routes', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function openLayout(path = '/cc-agent/new') {
+    vi.useFakeTimers();
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const show = vi.fn(async () => {});
+    Object.assign(installElectronApi('darwin'), {
+      notificationShowSessionEvent: show,
+      notificationMarkSessionAttention: vi.fn(async () => {}),
+    });
+
+    const listeners = new Set<() => void>();
+    let snapshot = new Map<string, SessionStatusInfo>();
+    vi.spyOn(makerChatStore, 'getRunningSnapshot').mockImplementation(() => snapshot);
+    vi.spyOn(makerChatStore, 'subscribeAll').mockImplementation(listener => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+    const router = createMemoryRouter([{
+      element: <MainLayout />,
+      children: [{ path: '*', element: <div /> }],
+    }], { initialEntries: [path] });
+    const view = render(<RouterProvider router={router} />);
+    return {
+      focused, show, view,
+      visit: (url: string) => act(async () => { await router.navigate(url); }),
+      advance: (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }),
+      update: (isRunning: boolean, extra: Partial<SessionStatusInfo> = {}) => act(async () => {
+        snapshot = new Map([['task', {
+          isRunning, hasError: false, hasPendingPermission: false, hasPendingAskUser: false,
+          hasPendingPlanReview: false, hasPendingPluginSetup: false, ...extra,
+        }]]);
+        for (const listener of listeners) listener();
+      }),
+    };
+  }
+
+  it.each(['/settings', '/cloud-settings', '/device-settings'])(
+    'delivers one completion while the sidebar is absent on %s',
+    async path => {
+      const { update, advance, show, visit } = openLayout(path);
+      await update(true);
+      await update(false);
+      await advance(499);
+      expect(show).not.toHaveBeenCalled();
+      await advance(1);
+      expect(show).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 'task', title: 'Background task', kind: 'done',
+        channels: { desktop: true, mobile: true, feishu: true },
+      }));
+      await visit('/cc-agent/new');
+      await advance(500);
+      expect(show).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['running', 'debouncing'])('preserves a %s turn on the way into settings', async phase => {
+    const { update, advance, show, visit } = openLayout();
+    await update(true);
+    if (phase === 'running') await visit('/settings');
+    await update(false);
+    await advance(250);
+    if (phase === 'debouncing') await visit('/settings');
+    await advance(250);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'task', kind: 'done' }));
+  });
+
+  it('keeps suppressing foreground, resumed and unmounted completions', async () => {
+    const { update, advance, show, view, focused } = openLayout('/settings');
+    focused.mockReturnValue(true);
+    await update(true);
+    await update(false);
+    await advance(500);
+    focused.mockReturnValue(false);
+    await update(true);
+    await update(false);
+    await advance(499);
+    await update(true);
+    await advance(500);
+    await update(false);
+    view.unmount();
+    await advance(500);
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it('delivers pending requests and errors once across sidebar remounts', async () => {
+    const { update, show, visit } = openLayout('/settings');
+    await update(true, { hasPendingAskUser: true, pendingRequestKeys: ['ask:one'] });
+    await visit('/cc-agent/new');
+    await visit('/settings');
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ kind: 'needs-reply' }));
+    await update(false, { hasError: true });
+    await visit('/cc-agent/new');
+    expect(show).toHaveBeenCalledTimes(2);
+    expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'error' }));
   });
 });
