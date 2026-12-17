@@ -145,26 +145,41 @@ export function createCompanionWatchHub(deps: {
   const watchers = new Map<string, { subscriptionId: string; seq: number; sharedGuest?: boolean; ownerScopeKey?: string }>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
+  let pendingReason: 'change' | 'heartbeat' | null = null;
   let lastFlush = 0;
 
   const refresh = () => {
     if (watchers.size && !heartbeat) {
-      heartbeat = setInterval(() => hub.invalidate(), COMPANION_HEARTBEAT_MS);
+      heartbeat = setInterval(() => queue('heartbeat'), COMPANION_HEARTBEAT_MS);
       heartbeat.unref?.();
-    } else if (!watchers.size && heartbeat) {
-      clearInterval(heartbeat);
+    } else if (!watchers.size) {
+      if (heartbeat) clearInterval(heartbeat);
       heartbeat = null;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      pendingReason = null;
     }
   };
   const flush = () => {
     timer = null;
+    const reason = pendingReason;
+    pendingReason = null;
     lastFlush = now();
     for (const [ghostId, watcher] of watchers) {
-      const delivered = deps.approved(ghostId) &&
-        deps.send(ghostId, { type: 'companions-changed', subscriptionId: watcher.subscriptionId, seq: ++watcher.seq });
+      const delivered = deps.approved(ghostId) && deps.send(ghostId, {
+        type: 'companions-changed', subscriptionId: watcher.subscriptionId, seq: ++watcher.seq,
+        ...(reason === 'heartbeat' ? { reason } : {}),
+      });
       if (!delivered) watchers.delete(ghostId);
     }
     refresh();
+  };
+  const queue = (reason: 'change' | 'heartbeat') => {
+    if (!watchers.size) return;
+    if (reason === 'change' || pendingReason === null) pendingReason = reason;
+    if (timer) return;
+    timer = setTimeout(flush, Math.max(0, lastFlush + COMPANION_PUSH_INTERVAL_MS - now()));
+    timer.unref?.();
   };
 
   const hub = {
@@ -195,9 +210,7 @@ export function createCompanionWatchHub(deps: {
       return true;
     },
     invalidate(): void {
-      if (!watchers.size || timer) return;
-      timer = setTimeout(flush, Math.max(0, lastFlush + COMPANION_PUSH_INTERVAL_MS - now()));
-      timer.unref?.();
+      queue('change');
     },
     revalidate(): void {
       for (const ghostId of [...watchers.keys()]) if (!deps.approved(ghostId)) watchers.delete(ghostId);
@@ -205,8 +218,6 @@ export function createCompanionWatchHub(deps: {
     },
     dispose(): void {
       watchers.clear();
-      if (timer) clearTimeout(timer);
-      timer = null;
       refresh();
     },
   };

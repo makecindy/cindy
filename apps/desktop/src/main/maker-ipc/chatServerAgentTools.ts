@@ -318,18 +318,31 @@ function mapShareFailure(error: unknown, shareOperationId: string): Record<strin
   };
 }
 
+type GroupPostBody = Record<string, unknown> & { mentions: string[] };
+
+function teammateMentionReceipt(snapshot: Snapshot, mentions: string[]) {
+  const targets = new Set(mentions);
+  const teammates = snapshot.members.filter(member => member.kind === 'bot' && targets.has(member.id));
+  if (teammates.length === 0) return {};
+  return {
+    mentioned_teammate_actor_ids: teammates.map(member => member.id),
+    teammate_execution_status: 'unconfirmed',
+    note: '群消息已发送。仅凭发送回执无法确认被提及的伙伴是否已开始处理。请查看原消息下的回复或失败提示，避免重复发送。',
+  };
+}
+
 export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): GroupChatAgentService {
   const idempotentSendCache = new Map<
     string,
     {
       signature: string;
       quotedMessageId: string | null;
-      body: Record<string, unknown>;
+      body: GroupPostBody;
     }
   >();
   const rememberIdempotentSend = (
     key: string,
-    entry: { signature: string; quotedMessageId: string | null; body: Record<string, unknown> },
+    entry: { signature: string; quotedMessageId: string | null; body: GroupPostBody },
   ) => {
     idempotentSendCache.delete(key);
     idempotentSendCache.set(key, entry);
@@ -1297,7 +1310,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             })
           : null;
         const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
-        let postBody: Record<string, unknown>;
+        let postBody: GroupPostBody;
         let quotedMessageId: string | null;
         if (cached && cached.signature === signature) {
           postBody = cached.body;
@@ -1355,6 +1368,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           ...(posted.seq ? { seq: posted.seq } : {}),
           author_actor_id: authorActorId,
           quoted_message_id: quotedMessageId,
+          ...(postActorId && input.mentionActorIds?.length ? teammateMentionReceipt(s, postBody.mentions) : {}),
         };
       }),
 

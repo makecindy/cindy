@@ -1162,6 +1162,8 @@ export interface InstalledGhost {
   trust?: GhostTrustInfo;
   iconDataUrl?: string;
   builtin?: boolean;
+  installedAt?: number;
+  updatedAt?: number;
   oauthScopeStale?: {
     secretKey: string;
     missingScopeCount: number;
@@ -6601,6 +6603,15 @@ export type GhostPipeTaskViewResult =
       message: string;
     };
 
+export type GhostContextUsageResult =
+  | { ok: false; errorCode: 'PERMISSION_DENIED' | 'UNAVAILABLE' | 'UNSUPPORTED' }
+  | { ok: true; status: 'waiting'; routeGeneration: string }
+  | ({ ok: true; status: 'available'; routeGeneration: string; source: 'codex-last-input';
+      sampledAt: number; usedTokens: number } & (
+    | { windowTrusted: false }
+    | { windowTrusted: true; contextWindow: number; percentage: number }
+  ));
+
 export interface GhostPipeSessionStateRequest {
   type: 'session-state-request';
   sessionIds: string[];
@@ -7402,10 +7413,10 @@ export type GhostRuntimeControlPointResult = GhostControlPointResult
   | { action: 'tool'; ghostId: string; ghostName: string; tool: import('@cindy/maker-core/tool-lifecycle').ToolLifecycleVerdict }
   | { action: 'context'; ghostId: string; ghostName: string; blocks: GhostContextBlock[] }
   | { action: 'memories'; ghostId: string; ghostName: string; entries: GhostMemoryEntry[] }
-  | { action: 'transform'; ghostId: string; ghostName: string; request: Record<string, unknown> };
+  | { action: 'transform'; ghostId: string; ghostName: string; request: Record<string, unknown>; readbackTool?: string };
 
 
-export interface GhostPipeCompanionsChanged { type: 'companions-changed'; subscriptionId: string; seq: number }
+export interface GhostPipeCompanionsChanged { type: 'companions-changed'; subscriptionId: string; seq: number; reason?: 'heartbeat' }
 
 export interface GhostPipeRoutineSubscriptions {
   type: 'routine-subscriptions';
@@ -7501,6 +7512,7 @@ export interface GhostPipeEventVerdict {
   blocks?: GhostContextBlock[];
   entries?: GhostMemoryEntry[];
   request?: Record<string, unknown>;
+  readbackTool?: string;
   route?: GhostModelRoute;
   reason?: string;
   text?: string;

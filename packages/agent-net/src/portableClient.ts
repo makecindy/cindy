@@ -347,6 +347,16 @@ export class PortableAgentNetClient implements SocketClient {
         throw requestError(response, errorBody, 'AGENT_NET_MEDIA_REQUEST_FAILED');
       }
       const result = await consume(response, onByteProgress); this.options.assertCurrent(); return result;
+    } catch (error) {
+      if (method !== 'PUT' || error instanceof PortableAgentNetClientError) throw error;
+      this.options.assertCurrent();
+      beforeSend?.();
+      if (signal?.aborted) throw new Error('MEDIA_CANCELLED');
+      if (controller.signal.aborted) throw new PortableAgentNetClientError(0, 'AGENT_NET_REQUEST_TIMEOUT');
+      if (error instanceof TypeError || (error as { name?: unknown } | null)?.name === 'AbortError') {
+        throw new PortableAgentNetClientError(0, 'AGENT_NET_NETWORK_ERROR');
+      }
+      throw error;
     } finally {
       clearTimeout(timer); signal?.removeEventListener('abort', abort);
       controller.abort();

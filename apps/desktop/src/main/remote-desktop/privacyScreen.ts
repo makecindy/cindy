@@ -26,7 +26,10 @@ const log = createLogger('remote-desktop:privacy');
 
 const pageUrl = (html: string) => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 
-const windowsTaskbarWorkaround = () => process.platform === 'win32' && release() === '10.0.26300';
+const WINDOWS_11_FIRST_BUILD = 22_000;
+
+const windowsTaskbarWorkaround = () =>
+  process.platform === 'win32' && Number(release().split('.')[2]) >= WINDOWS_11_FIRST_BUILD;
 
 type WindowsShell = Awaited<ReturnType<typeof loadWindowsTaskbarNative>>;
 
@@ -83,8 +86,8 @@ export class PrivacyScreen {
     let keep = false;
     try {
       await this.monitor?.stop();
-      this.monitor = null;
       if (ending !== this.generation) return;
+      this.monitor = null;
       keep = (await end()) === false;
     } catch {
       log.warn('privacy disconnect failed');
@@ -95,8 +98,30 @@ export class PrivacyScreen {
       }
     }
   }
-  private lost(generation: number): Promise<void> {
-    return this.disconnect(generation, this.options.failed ?? this.stopped);
+  private get requiresCoverage(): boolean {
+    return process.platform === 'win32' && !this.options.nonActivating;
+  }
+
+  invalidateCoverage(): boolean {
+    if (!this.requiresCoverage || !this.active) return false;
+    void this.lost(this.generation);
+    return true;
+  }
+
+  private async lost(generation: number): Promise<void> {
+    if (!this.requiresCoverage) return this.disconnect(generation, this.options.failed ?? this.stopped);
+    if (generation !== this.generation || this.disconnecting) return;
+    this.disconnecting = true;
+    this.shown = false;
+    const ending = ++this.generation;
+    this.inputGeneration++;
+    try {
+      await this.options.failed?.();
+    } catch {
+      log.warn('privacy failure termination failed');
+    } finally {
+      if (ending === this.generation) this.stop();
+    }
   }
   private async confirmExit(window: BrowserWindow, generation: number): Promise<void> {
     if (this.confirming || generation !== this.generation || window.isDestroyed()) return;
@@ -196,6 +221,7 @@ export class PrivacyScreen {
       }
       if (this.stopCount !== stopCount || !current()) throw new Error('DESKTOP_LEASE_EXPIRED');
     }
+    if (this.requiresCoverage && this.disconnecting) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     if (this.shown) return;
     const preparing = this.prepare(current);
     this.preparing = preparing;
@@ -237,6 +263,24 @@ export class PrivacyScreen {
       this.excluded(ids);
       setLocalPrivacyScreenActive(this, true);
       for (const window of this.windows) this.showMask(window, windowsShell, taskbar);
+      if (this.requiresCoverage) {
+        const windows = [...this.windows];
+        const handles = windows.map((window) => window.getNativeWindowHandle());
+        const verified = await monitor.verifyCoverage?.(handles);
+        if (!current() || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+        const displays = screen.getAllDisplays();
+        if (verified !== true || this.monitor !== monitor || displays.length !== windows.length ||
+            windows.some((window, index) => {
+              if (window.isDestroyed() || !window.isVisible() || !window.isAlwaysOnTop() ||
+                  !window.getNativeWindowHandle().equals(handles[index])) return true;
+              const target = displays.find((display) => display.id === this.maskDisplays.get(window))?.bounds;
+              const actual = window.getBounds();
+              return !target || actual.x !== target.x || actual.y !== target.y ||
+                actual.width !== target.width || actual.height !== target.height;
+            })) {
+          throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+        }
+      }
       this.shown = true;
       if (this.options.nonActivating) setAwayCoverActive(this, true);
     } catch (error) {
@@ -320,6 +364,13 @@ export class PrivacyScreen {
       screen.removeListener('display-metrics-changed', relayout);
       this.maskFailed(window, windowGeneration, false);
     });
+    if (this.requiresCoverage) {
+      const lost = () => this.maskFailed(window, windowGeneration, false);
+      window.on('hide', lost);
+      window.on('minimize', lost);
+      window.on('unresponsive', lost);
+      window.on('always-on-top-changed', (_event, top) => { if (!top) lost(); });
+    }
     window.setMenuBarVisibility(false);
     await window.loadURL(pageUrl(html));
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -375,6 +426,7 @@ export class PrivacyScreen {
     return run;
   }
   extend(): Promise<void> {
+    if (this.invalidateCoverage()) return Promise.resolve();
     const generation = this.generation;
     return this.serialize(() => this.coverMissing(generation));
   }
@@ -424,6 +476,7 @@ export class PrivacyScreen {
   }
   private maskFailed(window: BrowserWindow, windowGeneration: number, crashed: boolean): void {
     if (windowGeneration !== this.windowGeneration || this.retired.has(window)) return;
+    if (this.invalidateCoverage()) return;
     const generation = this.generation;
     void this.serialize(async () => {
       if (generation !== this.generation || this.retired.has(window)) return;
@@ -458,13 +511,18 @@ export class PrivacyScreen {
     const monitor = await this.watchInput(
       () => {
         if (!current()) return;
+        if (this.requiresCoverage && !this.shown) {
+          void this.lost(generation);
+          return;
+        }
         const window = this.windows.find((candidate) => !candidate.isDestroyed());
         if (window) void this.confirmExit(window, generation);
         else void this.monitor?.resume().catch(() => {});
       },
       (recoverable) => {
         if (!current()) return;
-        if (recoverable) void this.rearm(generation);
+        if (this.requiresCoverage) void this.lost(generation);
+        else if (recoverable) void this.rearm(generation);
         else void this.disconnect(generation);
       },
       () => {

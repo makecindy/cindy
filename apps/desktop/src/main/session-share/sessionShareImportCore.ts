@@ -496,6 +496,7 @@ function appendAcpHandoffMarker(
     agentMeta: m.agentMeta,
   }));
   const { handoff, handoffCoverage } = buildHandoff(handoffMessages, {
+    fromAgentKind: 'acp',
     fromLabel: 'plugin',
     toLabel: 'plugin',
     sessionId: opts.sessionId,

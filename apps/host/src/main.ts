@@ -1,5 +1,6 @@
 import './boot-env.js';
 import './boot-settings.js';
+import './boot-cli.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
@@ -38,7 +39,7 @@ import { resolveSessionExecutionSelection, SessionModelUnavailableError } from '
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
-import { createRosterChanged } from './plugins/roster-changed.ts';
+import { createRosterChanged, listGhostRoster, projectGhostRoster } from './plugins/roster-changed.ts';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
@@ -74,6 +75,7 @@ import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botG
 import { chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
+import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { connectedProvidersForAgent, isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { recoverHostCompanionInvitations, type CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
@@ -225,7 +227,7 @@ import { isSessionSharedTaskActive } from '../../desktop/src/main/device-link/sh
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
 import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEndedDurable, ackSessionTurnEndedDurable,
-  hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
+  hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted, recordSessionTurnInboxPolicy,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/sessionFlagRegistry.ts';
@@ -368,6 +370,7 @@ import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
+import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
 import { assertGhostComposerOwner, createHostGhostsIpcService } from './plugins/ghosts-ipc-service.js';
 import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.js';
@@ -467,7 +470,11 @@ import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/su
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
 import { registerPiUserDataMarkers, registerUserDataMarkers } from '../../desktop/src/main/process-monitor/agent-scan.js';
 import { configureUserDataDir, configureAppDataDir, getAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
-import { botProfiles, messages as messageTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botProfileVersions, messages as messageTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
+import { isBotVisibleRemotely } from '../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
+import { createGroupBotSettingsService } from '../../desktop/src/main/maker-ipc/groupBotSettingsStore.js';
+import { listVisibleRegisteredProjectPaths, validateGroupProjectDir } from '../../desktop/src/main/mcp-integrations/projectManagementCore.js';
+import { extractGroupBotProfileFallback, type GroupBotSettingsEntry } from '../../desktop/src/shared/groupBotSettings.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
@@ -485,6 +492,8 @@ import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientCon
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
 import { runDiscordCommand } from './discord-cli.mjs';
+import { formatUnknownCommand } from './cli-help.ts';
+import { runProvidersCommand } from './providers-cli.ts';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 
 const DEFAULT_VOICE_INPUT_SETTINGS = getDefaultVoiceInputSettings();
@@ -505,11 +514,9 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 }
 
 const command = process.argv[2];
-const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
-const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|pi [status|check|install --source=official|upstream --version=<semver>]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|discord [list|connect <discord-user-id>|remove|reconnect|official]|stop]`;
 
 async function parseRemoteCommand(command: string, rest: string[]): Promise<{ action: string; deviceId?: string; extra?: Record<string, string> }> {
-  const fail = () => { throw new Error(`Usage: cindy-host ${remoteUsage}`); };
+  const fail = () => { throw new Error("Invalid remote command. Run 'cindy-host help remote' for usage."); };
   if (['status', 'enable', 'disable', 'revoke', 'agent-net-on', 'agent-net-off', 'rejoin'].includes(command)) return { action: command, deviceId: rest[0] };
   if (command === 'ssh-access') {
     const sub = rest[0] ?? 'status';
@@ -545,18 +552,15 @@ async function readStatusSkillProjectionBoundary(processStatus: { running: boole
   return readSkillProjectionBoundaryStatus(owner);
 }
 
-try {
-  resolveHostRegion();
-} catch (error) {
-  console.error(`cindy-host: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(1);
-}
 const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'
   ? startHostSystemProxySettings().catch((error: unknown) => {
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
-if (command === '--help' || command === '-h') {
-  console.log(`Usage: ${usage}`);
+if (command === 'providers') {
+  process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
+    stdout: text => console.log(text),
+    stderr: text => console.error(text),
+  });
 } else if (command === 'open') {
   try {
     await openHostBrowser(resolveHostDataDir());
@@ -699,9 +703,7 @@ if (command === '--help' || command === '-h') {
     process.exitCode = reportLoginCommandFailure(error);
   }
 } else if (command !== undefined && command !== 'serve') {
-  console.error(
-    `unknown command: ${command}\nusage: ${usage}`,
-  );
+  console.error(formatUnknownCommand(command));
   process.exitCode = 2;
 } else {
 const PORT = Number(process.env.CINDY_HOST_PORT ?? '3456');
@@ -1325,7 +1327,7 @@ let hostSsh: ReturnType<typeof createHostSshRuntime> | null = null;
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
 let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
 function publishGhostRoster(ghosts: Awaited<ReturnType<NonNullable<typeof plugins>['list']>>) {
-  eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts },
+  eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts: projectGhostRoster(ghosts) },
     ownerStamp: getActiveDataOwnerPushStamp() });
 }
 let plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null = null;
@@ -1797,6 +1799,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
     }),
+    listActiveSessionIds: () => {
+      const running = [...listHostInTurnSessionIds(), ...inputQueue.listSessionsPreparingHandoffFirstInput()];
+      return hostWorktreeProvisioning?.listRunningAndProvisioningSessionIds(running) ?? running;
+    },
     hibernateTaskWorktree: createHibernateTaskWorktreeService(hibernation),
     groupChat: {
       getService: () => groupEntry?.agentTools,
@@ -2089,7 +2095,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
         resolveTaskId: sdkSessionId => agentGraph?.maker.listActiveSessions()
-          .find(session => session.requestSessionId === sdkSessionId)?.id ?? null,
+          .find(session => session.requestSessionId === sdkSessionId)?.id
+          ?? deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId) ?? null,
       });
       await claudeProxy.ready();
     }
@@ -2350,6 +2357,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
+        getWecomUrl: () => readOfficialEndpoints().wecomHookWsUrl ?? '',
         getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
         refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
@@ -2918,6 +2926,9 @@ const inputQueue = createInputQueue({
   },
   onPresetSilentTurnNotified: (sessionId: string) => {
     void touchUserSend(sessionId).catch(() => undefined);
+  },
+  recordTurnInboxPolicy: (sessionId: string, policy: unknown) => {
+    void recordSessionTurnInboxPolicy(sessionId, parseTurnInboxPolicy(policy));
   },
   onSilentTurnSettled: (sessionId: string) => {
     deviceLink?.releaseSilentTurnHold(sessionId);
@@ -4787,7 +4798,7 @@ const serverDeps = {
     const { listTurnChangeSets } = await import('../../desktop/src/main/turn-change-set/store.ts');
     return listTurnChangeSets(sessionId);
   },
-  ghosts: () => plugins?.list() ?? [],
+  ghosts: () => listGhostRoster(plugins),
   ghostRosterChanged: createRosterChanged({ owner: getActiveDataOwnerPushStamp, runtime: () => pluginGateway ? plugins : null,
     held: () => inputQueue.isHeldForDesktop(), publish: publishGhostRoster, refresh: ghosts => pluginGateway?.refresh(ghosts) }),
   ghostMirrors: () => ({ ownerStamp: getActiveDataOwnerPushStamp(), ...ghostsIpcService.readMirrorsSnapshot() }),
@@ -6076,6 +6087,51 @@ function startDeviceLink(): void {
   });
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
   const hostCompanionCanClaim = (botId: string) => companionAssembly?.runtime()?.canRun(botId) === true;
+  const isHostBotProfileVisible = async (botId: string) => {
+    if (!(await companionEntry.verifyLocalHome(botId))) return false;
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!snapshot) return false;
+    const [profile] = await snapshot.client.drizzle
+      .select({ hiddenAt: botProfiles.hiddenAt, status: botProfiles.status })
+      .from(botProfiles)
+      .where(eq(botProfiles.id, botId))
+      .limit(1);
+    return Boolean(profile && isBotVisibleRemotely(profile));
+  };
+  const hostGroupBotSettings = createGroupBotSettingsService({
+    ownerRoot: () => ownerScopedUserDataPath(),
+    getGroupProjectDir: async (groupId) => groupEntry?.readProjectDir(groupId) ?? null,
+    listVisibleProjectPaths: async () => {
+      const listed = await listVisibleRegisteredProjectPaths().catch(() => ({ ok: false as const, paths: [] as string[] }));
+      return listed.ok ? listed.paths : [];
+    },
+    validateProjectDir: validateGroupProjectDir,
+    readBotProfileFallback: async (botId) => {
+      const snapshot = getCurrentDbClientSnapshot();
+      if (!snapshot) return undefined;
+      const [profile] = await snapshot.client.drizzle
+        .select({ currentVersion: botProfiles.currentVersion, hiddenAt: botProfiles.hiddenAt, status: botProfiles.status })
+        .from(botProfiles)
+        .where(eq(botProfiles.id, botId))
+        .limit(1);
+      if (!profile || !isBotVisibleRemotely(profile)) return undefined;
+      const [version] = await snapshot.client.drizzle.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
+        .from(botProfileVersions)
+        .where(and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion)))
+        .limit(1);
+      let parsed: Record<string, unknown> = {};
+      if (version?.capabilitiesJson) {
+        try {
+          const raw = JSON.parse(version.capabilitiesJson);
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) parsed = raw as Record<string, unknown>;
+        } catch {
+          return undefined;
+        }
+      }
+      const primary = await botModelChainStore.readEffectiveBotPrimaryRoute(parsed).catch(() => null);
+      return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
+    },
+  });
   deviceLink = createHostDeviceLink({
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
@@ -6149,6 +6205,23 @@ function startDeviceLink(): void {
       active: access => companionAssembly?.runtime()?.control(access) ?? null,
       holdGeneration: inputQueue.profileHoldGeneration,
       directory: () => readHostCompanionDirectory(serverApi, endpoint),
+    },
+    groupBotSettings: {
+      isBotVisible: isHostBotProfileVisible,
+      async list(groupId, assertCurrent) {
+        const all = hostGroupBotSettings.list(groupId);
+        const visible: Record<string, GroupBotSettingsEntry> = {};
+        for (const [botId, entry] of Object.entries(all)) {
+          if (await isHostBotProfileVisible(botId)) {
+            visible[botId] = entry;
+          }
+          assertCurrent();
+        }
+        return visible;
+      },
+      get: (groupId, botId, assertCurrent) => hostGroupBotSettings.get(groupId, botId, assertCurrent),
+      set: (groupId, botId, patch, assertCurrent) => hostGroupBotSettings.set(groupId, botId, patch, assertCurrent),
+      resumeGuests: (groupId, botId, assertCurrent) => hostGroupBotSettings.resumeGuests(groupId, botId, assertCurrent),
     },
     sessionHandoff,
     telegram: {
@@ -6304,6 +6377,17 @@ function startDeviceLink(): void {
       managedSkills: async () => (await plugins?.listManagedSkills() ?? []).flatMap(skill =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     },
+    remoteAgentBuiltinHosting: createHostBuiltinRemoteHosting({
+      getMaker: () => agentGraph?.maker ?? null,
+      readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+      isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
+      modelAccess: () => pluginEngines?.remoteModelAccess ?? null,
+      piAgentHome: () => path.join(resolveHostDataDir(), 'pi-agent-home'),
+      settleContextWindowBudget: (kind, providerId, model, budget) =>
+        agentGraph?.modelWindow.resolveConfiguredContextWindow(getActiveCatalog(), kind, providerId, model, budget) ?? null,
+      createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
+        codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
+    }),
   });
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
@@ -6456,6 +6540,7 @@ const stop = () => {
       sessionControlAdmission?.dispose();
       releaseOwnerBoundary();
       hostModelGroups.dispose();
+      hostBotGroupOutbox.dispose();
       workdirProbeHostClient.dispose();
       runtimeLease?.release();
     },

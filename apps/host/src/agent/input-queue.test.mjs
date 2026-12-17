@@ -4,6 +4,7 @@ import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.ts';
 import { bindHostProfileServices } from './profile-services.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { createTurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { profileReleaseFixture } from '../test-support/profile-release-fixture.mjs';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { test, after } from 'node:test';
@@ -56,6 +57,7 @@ import { attachMainOwnedInputBoundary } from '../../../desktop/src/main/maker-ip
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
+import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { CredentialModeSwitchBusyError } from '../../../desktop/src/main/maker-host/credentialSwitchError.ts';
 import { SILENT_STOP_DECISION_DELAY_MS } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
@@ -222,6 +224,36 @@ function createHarness(overrides = {}) {
   const onHubEvent = listener => { hubListeners.add(listener); return () => hubListeners.delete(listener); };
   return { maker, events, persisted, queue, onHubEvent };
 }
+
+test('Host persists action-required guidance and translations after a startup send failure', async t => {
+  const persisted = [];
+  const executor = createTurnExecutor({
+    getMaker: () => undefined,
+    isCurrent: () => true,
+    isCoordinatorErrorCurrent: () => true,
+    publishCoordinatorProjection() {},
+    hub: { publish() {} },
+    persistMessage: async (_id, row) => { persisted.push(row); return row; },
+    onPersistenceError: (_id, error) => { throw new Error(error); },
+  });
+  t.after(() => executor.close('action-required-task'));
+  const ports = hostCoordinatorDeps({
+    deps: {}, executor, autoResume: {},
+    coordinator: () => ({ getProjection: () => ({ recovery: null }) }),
+  });
+  const actionRequired = {
+    action: 'open-plugin-settings',
+    userMessages: { ja: '組織を連携してください。' },
+  };
+  const id = 'action-required-task';
+  const receipt = ports.persistTerminalSendError(id, 'Link your organization.', undefined, actionRequired);
+  await executor.autoResumeHistory(id).drain();
+  const row = persisted.find(item => item.role === 'error');
+  assert.equal(row?.clientId, receipt?.persistId);
+  assert.equal(row.content.message, 'Link your organization.');
+  assert.equal(row.content.reason, 'acp-action-required');
+  assert.deepEqual(row.content.actionRequired, actionRequired);
+});
 
 test('a terminal stream error can be queried only after its own writer commits', { timeout: 30_000 }, async t => {
   const writing = Promise.withResolvers();
@@ -3394,6 +3426,29 @@ test('silent script dispatch hands the original archive policy to the last queue
   assert.deepEqual(calls, [{ id, policy }]);
 });
 
+test('the Host records each turn end inbox policy so a silent completion survives lost live activity', { timeout: 30_000 }, async t => {
+  const recorded = [];
+  let onRecorded = () => {};
+  const nextRecord = () => new Promise(resolve => { onRecorded = resolve; });
+  const h = createHarness({
+    turnNotificationRegistry: createTurnNotificationRegistry(),
+    recordTurnInboxPolicy: (id, policy) => { recorded.push([id, policy]); onRecorded(); },
+  });
+  t.after(() => h.queue.dispose());
+  const id = 'silent-policy';
+  await enqueueUntilSent(h, id, { clientId: 'silent-run', text: 'run' }, 1, trustedHandoff({ silent: true }));
+  let recordedTurn = nextRecord();
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await recordedTurn;
+  assert.deepEqual(recorded, [[id, 'silent']]);
+  recorded.length = 0;
+  await enqueueUntilSent(h, id, { clientId: 'loud-run', text: 'again' }, 2, trustedHandoff({}));
+  recordedTurn = nextRecord();
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await recordedTurn;
+  assert.deepEqual(recorded, [[id, undefined]]);
+});
+
 for (const [kind, handoff] of [
   ['scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' } })],
   ['plugin', trustedHandoff({ sourcePlugin: { pluginId: 'plugin', name: 'Plugin' } })],
@@ -6514,6 +6569,85 @@ for (const [scenario, rebuild] of [
     assert.equal(r.markers().length, 1);
   });
 }
+
+for (const requestedPlan of [true, false]) {
+  test(`Claude invalid-image retry retains a zero-progress Plan request: ${requestedPlan}`, async t => {
+    t = lifoCleanup(t);
+    let planModeEnabled = requestedPlan;
+    const h = createHarness({
+      hasAssistantProgressAfter: async () => false,
+      readSession: async id => ({ id, status: 'active', agentKind: 'claude-code', model: 'fixture-model',
+        workingDir: os.tmpdir(), permissionMode: 'bypassPermissions', planModeEnabled }),
+    });
+    t.after(() => h.queue.dispose());
+    await enqueue(h, 'media-plan', { clientId: 'first', text: 'Plan this request before editing' });
+    const session = h.maker.getSession('media-plan');
+    assert.equal(session.sendOptions[0].planMode, requestedPlan);
+    planModeEnabled = false;
+    session.emit({ type: 'error', data: {
+      message: 'API Error: 400 The image data you provided does not represent a valid image.',
+    }, sessionTurnGeneration: session.generation });
+    await waitFor(() => Boolean(h.queue.projection('media-plan').error));
+    await h.queue.retryLastError('media-plan');
+    await waitFor(() => session.sendOptions.length === 2);
+    assert.equal(session.sendOptions[1].planMode, requestedPlan);
+    assert.equal(session.options.permissionMode, 'bypassPermissions');
+  });
+}
+
+test('pre-send recovery: background preparation does not recover Claude invalid-image history', async t => {
+  const r = await preSendRecovery(lifoCleanup(t), 'claude-code');
+  await r.db.persistMessage(r.id, { clientId: 'media-error', role: 'error', content: {
+    message: 'API Error: 400 The image data you provided does not represent a valid image.',
+  } });
+  assert.equal(await r.h.queue.contextRecoveryRollover().prepareUnhealthySession(r.id), false);
+  assert.equal(r.close.mock.callCount(), 0);
+  assert.equal(r.markers().length, 0);
+  assert.deepEqual(r.first.sent, ['first']);
+});
+
+test('pre-send recovery: Claude invalid-image history rebuilds only on user input and retains completed work', async t => {
+  const r = await preSendRecovery(lifoCleanup(t), 'claude-code');
+  const error = 'API Error: 400 The image data you provided does not represent a valid image.';
+  await r.db.persistMessage(r.id, { clientId: 'media-error', role: 'error', content: { message: error } });
+  assert.equal(r.close.mock.callCount(), 0);
+  assert.equal(r.markers().length, 0);
+  await r.send('next');
+  await waitFor(() => r.h.maker.getSession(r.id)?.sent.some(text => text.endsWith('next')));
+  const live = r.h.maker.getSession(r.id);
+  assert.notEqual(live, r.first);
+  assert.equal(live.options.resumeSessionId, undefined);
+  assert.equal(r.markers().length, 1);
+  const handoff = JSON.parse(r.markers()[0].content).handoff;
+  assert.match(handoff, /\[Image recovery\]/);
+  assert.match(handoff, /first/);
+  assert.match(handoff, /previous answer to retain/);
+  assert.equal(r.db.errorRows(r.id).length, 1);
+  await r.done(live);
+  r.db.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run('healthy-after-media-recovery', r.id);
+  await r.send('again');
+  await waitFor(() => live.sent.length === 2);
+  assert.equal(live.sent[1], 'again');
+  assert.equal(r.markers().length, 1);
+});
+
+test('pre-send recovery: Claude media recovery cannot replace a concurrently changed native session', async t => {
+  const r = await preSendRecovery(lifoCleanup(t), 'claude-code');
+  await r.db.persistMessage(r.id, { clientId: 'media-error', role: 'error', content: {
+    message: 'API Error: 400 The image data you provided does not represent a valid image.',
+  } });
+  const close = r.h.maker.closeSession.bind(r.h.maker);
+  r.h.maker.closeSession = async (...args) => {
+    await close(...args);
+    r.db.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run('newer-native', r.id);
+  };
+  await r.send('next');
+  await waitFor(() => Boolean(r.h.queue.projection(r.id).error));
+  assert.deepEqual(r.first.sent, ['first']);
+  assert.equal(r.markers().length, 0);
+  assert.equal(await r.pendingHandoff.peek(r.id), null);
+  assert.equal(r.db.db.prepare('SELECT sdk_session_id AS id FROM sessions WHERE id = ?').get(r.id).id, 'newer-native');
+});
 
 test('pre-send recovery: a live oversized-history error stays on the ordinary terminal path', async t => {
   const r = await preSendRecovery(lifoCleanup(t));

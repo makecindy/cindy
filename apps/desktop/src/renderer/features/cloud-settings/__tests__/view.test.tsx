@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { CloudSettingsView } from '../CloudSettingsView';
@@ -90,6 +91,27 @@ it('uses the Main bridge even if device-link remote control is disabled', async 
     expect.any(Function),
   );
   expect(screen.queryByText('settings.ghosts.remote.offlineNotice')).toBeNull();
+});
+it('sends only the completed Worker limit to the selected cloud instance', async () => {
+  const user = userEvent.setup();
+  const client = createTrialCloudSettingsClient();
+  const save = vi.spyOn(client, 'save');
+  Object.assign(window, { electronAPI: { cloudSettings: {} } });
+  vi.mocked(createCloudSettingsClient).mockReturnValue(client);
+  render(
+    <MemoryRouter initialEntries={[`/cloud-settings?deviceId=${state.deviceId}&tab=general`]}>
+      <CloudSettingsView />
+    </MemoryRouter>,
+  );
+  const hard = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerHardLimit');
+  await user.clear(hard);
+  await user.keyboard('1');
+  expect(hard.value).toBe('1');
+  expect(save).not.toHaveBeenCalled();
+  await user.keyboard('0{Enter}');
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0]![1]).toEqual({ workerHardLimit: 10 });
+  expect(hard.value).toBe('10');
 });
 it('loads the plugin page for the selected instance only once its category is opened', async () => {
   Object.assign(window, { electronAPI: { cloudSettings: {} } });

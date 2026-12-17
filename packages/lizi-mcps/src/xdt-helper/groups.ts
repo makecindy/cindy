@@ -269,6 +269,7 @@ export function registerGroupChatTools(
     category: 'groups',
     description:
       '在群主时间线发送消息，或引用回复某条消息（传 quote_message_id）。默认以登录用户身份发言。用户明确要求以当前伙伴身份发言时，传 as_teammate=true；从伙伴私聊或向其他群发言时指定 group_id。' +
+      '以伙伴身份主动 @ 其他伙伴时，teammate_execution_status=unconfirmed 表示消息已发出，无法确认对方是否开始处理。不要据此宣称对方已接手或重复发送。' +
       '注意：若你要围绕某条消息新建讨论话题或回复已有话题，请用 reply_group_thread。',
     inputShape: {
       group_id: groupSelector,

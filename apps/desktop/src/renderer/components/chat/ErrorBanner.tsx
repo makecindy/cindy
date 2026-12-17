@@ -1,7 +1,10 @@
+import { omittedImageName } from '@/lib/omittedImageName';
+import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
-import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
+import { isMemberBudgetPaused, isMemberTokenLimitPaused } from '../../../shared/providerShareBudget';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
@@ -97,6 +100,7 @@ interface ErrorBannerProps {
   onChooseComputer?: () => void;
   error: string;
   errorReason?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
@@ -155,6 +159,7 @@ export function ErrorBanner({
   onChooseComputer,
   error,
   errorReason,
+  actionRequired,
   reconnectHandoff,
   toolLoop,
   outputLimit,
@@ -253,6 +258,8 @@ export function ErrorBanner({
       error,
     );
   const isCodexThreadStale = /thread not found/i.test(error);
+  const isCodexFallbackMetadataStale =
+    agentKind === 'codex' && isLocalAuthSession && /native fallback metadata changed/i.test(error);
   const isCodexAppServerForceRetired =
     errorReason === 'app-server-force-retired' ||
     (agentKind === 'codex' && /app-server force-retired:/i.test(error));
@@ -391,6 +398,7 @@ export function ErrorBanner({
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)
+    ?? (isMemberTokenLimitPaused(error) ? 'providerShare.memberTokenLimit.paused' : null)
     ?? (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource);
   const remoteGuidance = localizeUnavailableModelGroup(error, t)
     ?? (remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined);
@@ -451,7 +459,7 @@ export function ErrorBanner({
     providerId: errorSourceProviderId?.trim() || providerId?.trim() || null,
   });
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
-  const hideRetryBase = turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
+  const hideRetryBase = turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
     isRemoteResumeRejected ||
     isSilentStopExhausted ||
     isClaudeGatewayOpusPlanMismatch ||
@@ -623,6 +631,8 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.codexThreadStale');
   } else if (codexStartupAuthBlocked) {
     displayError = t('chat.errorBanner.codexStartupAuthBlocked');
+  } else if (isCodexFallbackMetadataStale) {
+    displayError = t('chat.errorBanner.codexFallbackMetadataStale');
   } else if (isDefaultCodexDisconnected) {
     displayError = t('chat.errorBanner.codexTaskLoginDisconnected');
   } else if (isCodexSharedAuthLinkUnavailable) {
@@ -843,6 +853,7 @@ export function ErrorBanner({
     isImageInputUnsupportedError(error) ||
     isCodexAppServerForceRetired ||
     isCodexThreadStale ||
+    isCodexFallbackMetadataStale ||
     isDefaultCodexDisconnected ||
     isCodexSharedAuthLinkUnavailable ||
     showInvalidEncryptedContentRecovery ||
@@ -956,6 +967,39 @@ export function ErrorBanner({
     }
   };
 
+  const omittedName = isRecoverable && errorReason === 'claude-image-omitted' ? omittedImageName(error) : null;
+  if (omittedName !== null) {
+    return (
+      <ErrorNotice ref={bannerRef} className={cn('mx-auto', className)} style={style}
+        tone="neutral" message={t('chat.errorBanner.imageOmitted', { name: omittedName })} onDismiss={onCancel} />
+    );
+  }
+
+  if (errorReason === ACP_ACTION_REQUIRED_REASON) {
+    const retry = retryText ? () => onRetry(retryText) : !isRecoverable ? onContinueAfterError : undefined;
+    return (
+      <PluginActionRequiredNotice
+        noticeRef={bannerRef}
+        className={cn('mx-auto', className)}
+        style={style}
+        message={error}
+        details={error}
+        onDismiss={onCancel}
+        providerId={authProviderId}
+        deviceId={agentDeviceId ?? deviceLinkDeviceId ?? undefined}
+        canOpenPluginSettings={isLocalAuthSession}
+        actionRequired={actionRequired}
+        actions={retry && (
+          <Button size="sm" compact loading={retrying} onClick={() => void executeRetry(retryText ?? null, retry)}
+            title={t('chat.errorBanner.retryTitle')}>
+            <RotateCcw size={12} />
+            {t('chat.errorBanner.retry')}
+          </Button>
+        )}
+      />
+    );
+  }
+
   return (
     <ErrorNotice
       ref={bannerRef}
@@ -968,11 +1012,13 @@ export function ErrorBanner({
       description={
         isAttachmentAccessDenied
           ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
-          : showQueuedSendRecovery
-            ? t('chat.errorBanner.queuedSendRecovery')
-            : (showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted
-              ? t('chat.errorBanner.readableHistoryRecoveryDescription')
-              : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t)
+          : isCodexFallbackMetadataStale
+            ? t('chat.errorBanner.codexFallbackMetadataStaleRecovery')
+            : showQueuedSendRecovery
+              ? t('chat.errorBanner.queuedSendRecovery')
+              : (showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted
+                ? t('chat.errorBanner.readableHistoryRecoveryDescription')
+                : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t)
       }
       explain={!isAttachmentAccessDenied ? explain : undefined}
       details={!pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}

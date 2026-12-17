@@ -1,7 +1,9 @@
+import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
-import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
+import { isMemberBudgetPaused, isMemberTokenLimitPaused } from '../../../shared/providerShareBudget';
 import { pluginEngineKeyFromProviderId, pluginEngineProviderId } from '../../../shared/pluginEngines';
 
 import { useRef, useState } from 'react';
@@ -54,6 +56,7 @@ export function ErrorMessageCard({
   reconnectHandoff,
   toolLoop,
   outputLimit,
+  actionRequired,
   sessionSource,
   canConfigureAutoReview = false,
   canOpenPluginSettings = false,
@@ -75,6 +78,7 @@ export function ErrorMessageCard({
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
+  actionRequired?: AcpActionRequiredDetails;
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
   canOpenPluginSettings?: boolean;
@@ -102,6 +106,7 @@ export function ErrorMessageCard({
   });
   const parsedRemoteKey = remoteErrorI18nKey(message);
   const remoteKey = isRemoteAgentResumeRejectedError(message) ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE'
+    : isMemberTokenLimitPaused(message) ? 'providerShare.memberTokenLimit.paused'
     : isMemberBudgetPaused(message) ? 'providerShare.memberBudget.paused' : parsedRemoteKey === 'chat.remoteError.AUTO_REVIEW_UNAVAILABLE'
     ? chatRemoteErrorGuidanceKey('AUTO_REVIEW_UNAVAILABLE', sessionSource)
     : parsedRemoteKey;
@@ -271,6 +276,27 @@ export function ErrorMessageCard({
       ? explain
       : undefined;
   const showRawToggle = kind === 'reply-error' && Boolean(decoded) && !pluginManagedSignIn;
+
+  if (reason === ACP_ACTION_REQUIRED_REASON) {
+    return (
+      <PluginActionRequiredNotice
+        className="p-2"
+        message={message}
+        details={message}
+        data-testid="error-message-card"
+        providerId={providerId}
+        canOpenPluginSettings={canOpenPluginSettings && kind === 'reply-error'}
+        actionRequired={actionRequired}
+        actions={kind === 'reply-error' && onRetry && (
+          <Button size="sm" compact loading={retrying} onClick={() => void handleRetry(onRetry)}
+            title={t('chat.errorBanner.retryTitle')}>
+            <RotateCcw size={12} />
+            {t('chat.errorBanner.retry')}
+          </Button>
+        )}
+      />
+    );
+  }
 
   if (!text) return null;
   return (

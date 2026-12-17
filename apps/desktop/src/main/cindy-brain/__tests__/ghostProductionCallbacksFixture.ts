@@ -14,7 +14,8 @@ import * as interactionCore from '../pluginInteractionCommandsCore.js';
 import { confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock } from '../pluginLibraryCommandsCore.js';
 import ts from 'typescript';
 import { createCardDelivery } from '../../../../../host/src/agent/wave4/plugin43/cardDelivery.js';
-import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
+import { assertGhostEngineInterruptionConsent, GhostInstallConsentRecheckError, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
+import { FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON, isApprovedForgeInstallReceiver } from '../ghostInstallAutoConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
 import { createGhostExecutionPipe } from '../executionPipe.js';
 import { SharedGuestInflightTracker, isPluginHostToolSharedGuestCaller } from '../hostToolSlot.js';
@@ -28,6 +29,7 @@ import {
   parsePluginStoragePart,
   parsePluginInstallRelId,
   isValidPluginInstallRelId,
+  pluginStoragePart,
   pluginInstallStoragePart,
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
@@ -81,7 +83,16 @@ const productionIdentityDeps = {
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
   assertGhostEngineInterruptionConsent,
+  GhostInstallConsentRecheckError,
+  FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON,
+  isApprovedForgeInstallReceiver,
+  hasForgeInstallAutoConsent: () => false,
+  grantForgeInstallAutoConsent: async () => {},
+  revokeForgeInstallAutoConsent: async () => {},
+  revokeForgeInstallAutoConsentIfDifferentSourceDir: async () => {},
+  subscribeForgeInstallAutoConsentGrant: () => () => {},
   verifyGhostPackageApproval,
+  pluginStoragePart,
   ghostInstallTargetContext,
   resolveForgeInstallTarget,
   resolveLegacyForgeUpdateTarget,

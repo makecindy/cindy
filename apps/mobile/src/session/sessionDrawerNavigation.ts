@@ -12,6 +12,7 @@ export interface SessionDrawerRouteTarget {
   sessionId: string;
   focusClientId?: string;
   companionSettings?: 'capabilities';
+  offlineWatchGeneration?: string;
   resourceCollectionId?: string;
   resourceKind?: string;
   resourceId?: string;
@@ -40,6 +41,7 @@ export function switchDrawerSessionInPlace(
       resourceId: target.resourceId,
       resourceHistorySessionId: target.resourceHistorySessionId,
       ...(target.companionSettings ? { companionSettings: target.companionSettings } : {}),
+      ...(target.offlineWatchGeneration ? { offlineWatchGeneration: target.offlineWatchGeneration } : {}),
     } : {}),
   });
 }

@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../client/DbClient.js';
+import { currentDbRpcAdmissionClass } from '../../client/rpcAdmission.js';
 import type { DbTxName } from '../../client/tx/types.js';
 import { tx } from '../../worker/opHandlers/tx.js';
 import { configureBotCanonicalReplacementCoordinator } from '../../../maker-ipc/botCanonicalReplacementCoordinator.js';
@@ -17,6 +18,8 @@ import {
   BOT_CANONICAL_ROTATE_MAX_AGE_MS,
   BOT_CANONICAL_ROTATE_SOFT_BYTES,
   BOT_CANONICAL_ROTATE_SOFT_MESSAGES,
+  BOT_CANONICAL_ROTATION_CANDIDATES_SQL,
+  BOT_CANONICAL_ROTATION_STATS_SQL,
   evaluateBotCanonicalRotation,
   restoreRotatedBotCanonicalSessions,
   rotateOversizedBotCanonicalSessions,
@@ -141,6 +144,11 @@ function createFixtureDb(): { sqlite: Database.Database; client: DbClient } {
       rewind_at INTEGER
     );
     CREATE UNIQUE INDEX uniq_messages_session_client ON messages (session_id, client_id);
+    CREATE INDEX idx_messages_session_created ON messages (session_id, created_at);
+    CREATE INDEX idx_bot_profiles_status_updated ON bot_profiles (status, updated_at);
+    CREATE UNIQUE INDEX uniq_bot_session_links_session ON bot_session_links (session_id);
+    CREATE UNIQUE INDEX uniq_bot_session_links_canonical_per_bot ON bot_session_links (bot_id) WHERE role = 'canonical';
+    CREATE INDEX idx_bot_session_links_bot_role ON bot_session_links (bot_id, role);
   `);
   const client = {
     drizzle: drizzle(sqlite),
@@ -292,37 +300,6 @@ describe('rotateOversizedBotCanonicalSessions', () => {
     idleMs: 1_000,
   };
 
-  it('materializes the latest boundary once in SQLite before aggregating canonical messages', async () => {
-    const { sqlite, client } = createFixtureDb();
-    try {
-      seedCompanion(sqlite, {
-        botId: 'bot-plan',
-        sessionId: 'sess-plan',
-        createdAt: 1_000,
-        lastActivityAt: 2_000,
-        messageCount: 2,
-      });
-      const querySpy = vi.spyOn(client, 'query');
-
-      await rotateOversizedBotCanonicalSessions({
-        client,
-        assertCurrent: () => {},
-        closeSession: vi.fn(async () => {}),
-        now: () => 50_000,
-        policy,
-      });
-
-      const rotationQuery = querySpy.mock.calls
-        .map(([sql]) => sql)
-        .find(sql => sql.includes('WITH latest_boundary'));
-      expect(rotationQuery).toBeDefined();
-      const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${rotationQuery}`).all() as { detail: string }[];
-      expect(plan.some(row => row.detail.includes('MATERIALIZE latest_boundary'))).toBe(true);
-    } finally {
-      sqlite.close();
-    }
-  });
-
   it('rotates only the backing native session in place while keeping canonical_session_id and all visible messages intact', async () => {
     const { sqlite, client } = createFixtureDb();
     try {
@@ -468,6 +445,88 @@ describe('rotateOversizedBotCanonicalSessions', () => {
     }
   });
 
+  it('keeps a fresh native session when its clear boundary changes during the sweep', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, {
+        botId: 'bot-first', sessionId: 'sess-first', createdAt: 10_000,
+        lastActivityAt: 20_000, messageCount: policy.hardMessages,
+      });
+      seedCompanion(sqlite, {
+        botId: 'bot-fresh', sessionId: 'sess-fresh', createdAt: 10_000,
+        lastActivityAt: 48_000, messageCount: policy.hardMessages - 2,
+      });
+      const closeSession = vi.fn(async (sessionId: string) => {
+        if (sessionId !== 'sess-first') return;
+        sqlite.prepare(
+          "UPDATE sessions SET cleared_at = 49000, sdk_session_id = 'sdk-fresh', updated_at = 49500, last_activity_at = 49500 WHERE id = 'sess-fresh'",
+        ).run();
+        sqlite.prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES ('fresh-user', 'fresh-user', 'sess-fresh', 'user', 'hi', 49100),
+                  ('fresh-reply', 'fresh-reply', 'sess-fresh', 'assistant', 'hello', 49500)`,
+        ).run();
+      });
+
+      const rotated = await rotateOversizedBotCanonicalSessions({
+        client,
+        assertCurrent: () => {},
+        closeSession,
+        now: () => 50_000,
+        policy,
+      });
+
+      expect(rotated.map(item => item.sessionId)).toEqual(['sess-first']);
+      expect(closeSession.mock.calls).toEqual([['sess-first']]);
+      expect(sqlite.prepare("SELECT sdk_session_id, cleared_at FROM sessions WHERE id = 'sess-fresh'").get())
+        .toEqual({ sdk_session_id: 'sdk-fresh', cleared_at: 49_000 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('discards oversized statistics if a rebuild replaces the native session after the read', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, {
+        botId: 'bot-rebuilt', sessionId: 'sess-rebuilt', createdAt: 10_000,
+        lastActivityAt: 48_000, messageCount: policy.hardMessages,
+      });
+      const originalQueryOne = client.queryOne.bind(client);
+      vi.spyOn(client, 'queryOne').mockImplementationOnce(async (sqlText, params) => {
+        const result = await originalQueryOne(sqlText, params);
+        tx(sqlite, {
+          name: 'context.rebuild',
+          args: {
+            sessionId: 'sess-rebuilt', markerId: 'rebuild', markerClientId: 'rebuild',
+            markerContent: JSON.stringify({ reason: 'native-session-recovery', handoff: 'KEEP_HISTORY' }),
+            markerCreatedAt: 49_000, updatedAt: 49_000,
+            expectedSdkSessionId: 'sdk-sess-rebuilt', expectedClearedAt: null,
+          },
+        });
+        sqlite.prepare(
+          "UPDATE sessions SET sdk_session_id = 'sdk-rebuilt', updated_at = 49500, last_activity_at = 49500 WHERE id = 'sess-rebuilt'",
+        ).run();
+        sqlite.prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES ('rebuilt-user', 'rebuilt-user', 'sess-rebuilt', 'user', 'hi', 49100),
+                  ('rebuilt-reply', 'rebuilt-reply', 'sess-rebuilt', 'assistant', 'hello', 49500)`,
+        ).run();
+        return result;
+      });
+      const closeSession = vi.fn(async () => {});
+      const ports = { client, assertCurrent: () => {}, closeSession, now: () => 50_000, policy };
+
+      expect(await rotateOversizedBotCanonicalSessions(ports)).toEqual([]);
+      expect(await rotateOversizedBotCanonicalSessions(ports)).toEqual([]);
+      expect(closeSession).not.toHaveBeenCalled();
+      expect(sqlite.prepare("SELECT sdk_session_id, cleared_at FROM sessions WHERE id = 'sess-rebuilt'").get())
+        .toEqual({ sdk_session_id: 'sdk-rebuilt', cleared_at: null });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('aborts the sweep immediately when the active account changes', async () => {
     const { sqlite, client } = createFixtureDb();
     try {
@@ -489,6 +548,272 @@ describe('rotateOversizedBotCanonicalSessions', () => {
         policy,
       })).rejects.toThrow('Account changed');
       expect(closeSession).toHaveBeenCalledTimes(1);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('limits both message lookups to one indexed session range in the statistics snapshot', () => {
+    const { sqlite } = createFixtureDb();
+    try {
+      const explain = (sqlText: string, params: unknown[] = []): string[] =>
+        (sqlite.prepare(`EXPLAIN QUERY PLAN ${sqlText}`).all(...params) as Array<{ detail: string }>)
+          .map(row => row.detail);
+
+      const candidatesPlan = explain(BOT_CANONICAL_ROTATION_CANDIDATES_SQL);
+      const statsPlan = explain(BOT_CANONICAL_ROTATION_STATS_SQL, ['sess-1']);
+      expect(candidatesPlan.join('\n')).not.toMatch(/\bmessages\b/i);
+      expect(statsPlan.join('\n')).not.toMatch(/CORRELATED SCALAR SUBQUERY|\bSCAN (?:messages|m)\b|USE TEMP B-TREE/i);
+      expect(statsPlan.filter(detail =>
+        /SEARCH (?:messages|m) USING INDEX idx_messages_session_created \(session_id=\? AND created_at>\?\)/.test(detail),
+      )).toHaveLength(2);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('respects cleared_at and non-rewound agent_switch boundaries and counts UTF-8 bytes via octet_length', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      const now = 60_000;
+      seedCompanion(sqlite, {
+        botId: 'bot-cleared',
+        sessionId: 'sess-cleared',
+        createdAt: 1_000,
+        lastActivityAt: 40_000,
+        messageCount: 0,
+      });
+      sqlite.prepare("UPDATE sessions SET cleared_at = 30000 WHERE id = 'sess-cleared'").run();
+      sqlite.prepare(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+         VALUES ('cl-rb', 'c-cl-rb', 'sess-cleared', 'context_rebuild', '{}', 20000, 20000),
+                ('cl-old-1', 'c-cl-old-1', 'sess-cleared', 'user', 'old-before-clear', 25000, NULL),
+                ('cl-new-1', 'c-cl-new-1', 'sess-cleared', 'user', 'after-clear', 35000, NULL)`,
+      ).run();
+
+      seedCompanion(sqlite, {
+        botId: 'bot-switch',
+        sessionId: 'sess-switch',
+        createdAt: 1_000,
+        lastActivityAt: 45_000,
+        messageCount: 0,
+      });
+      sqlite.prepare("UPDATE sessions SET cleared_at = 10000 WHERE id = 'sess-switch'").run();
+      sqlite.prepare(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+         VALUES ('sw-old', 'c-sw-old', 'sess-switch', 'user', 'before-switch', 15000, NULL),
+                ('sw-ok', 'c-sw-ok', 'sess-switch', 'agent_switch', '{}', 20000, NULL),
+                ('sw-rewound', 'c-sw-rewound', 'sess-switch', 'agent_switch', '{}', 40000, 40500)`,
+      ).run();
+      const utf8Payload = '你好世界🚀'.repeat(40);
+      const expectedPerMessageBytes = Buffer.byteLength(utf8Payload, 'utf8');
+      sqlite.prepare(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+         VALUES ('sw-m1', 'c-sw-m1', 'sess-switch', 'user', ?, 30000, NULL),
+                ('sw-m2', 'c-sw-m2', 'sess-switch', 'assistant', ?, 45000, NULL)`,
+      ).run(utf8Payload, utf8Payload);
+
+      const rotated = await rotateOversizedBotCanonicalSessions({
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        now: () => now,
+        policy: {
+          ...policy,
+          softBytes: expectedPerMessageBytes * 2,
+          hardBytes: expectedPerMessageBytes * 4,
+        },
+      });
+
+      expect(rotated).toEqual([
+        {
+          botId: 'bot-switch',
+          sessionId: 'sess-switch',
+          previousSdkSessionId: 'sdk-sess-switch',
+          reason: 'soft-bytes',
+          messageCount: 2,
+          contentBytes: expectedPerMessageBytes * 2,
+        },
+      ]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('yields between companions and checks assertCurrent before querying subsequent companions', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      const now = 50_000;
+      seedCompanion(sqlite, { botId: 'bot-a', sessionId: 'sess-a', createdAt: 45_000, lastActivityAt: 48_000, messageCount: 1 });
+      seedCompanion(sqlite, { botId: 'bot-b', sessionId: 'sess-b', createdAt: 45_000, lastActivityAt: 48_000, messageCount: 1 });
+
+      const events: string[] = [];
+      let scheduledMacrotask = false;
+      const wrappedClient = {
+        ...client,
+        queryOne: async <T,>(sqlText: string, params: unknown[] = []) => {
+          const sessionId = String(params[0] ?? '');
+          events.push(`queryOne:${sessionId}`);
+          if (sessionId === 'sess-a' && !scheduledMacrotask) {
+            scheduledMacrotask = true;
+            setImmediate(() => {
+              events.push('interleaved-macrotask');
+            });
+          }
+          return client.queryOne<T>(sqlText, params);
+        },
+      } as unknown as DbClient;
+
+      await rotateOversizedBotCanonicalSessions({
+        client: wrappedClient,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        now: () => now,
+        policy,
+      });
+
+      const firstBIndex = events.indexOf('queryOne:sess-b');
+      const macrotaskIndex = events.indexOf('interleaved-macrotask');
+      expect(macrotaskIndex).toBeGreaterThan(-1);
+      expect(firstBIndex).toBeGreaterThan(macrotaskIndex);
+      expect(events).toEqual(['queryOne:sess-a', 'interleaved-macrotask', 'queryOne:sess-b']);
+
+      const queriedSessions: string[] = [];
+      let active = true;
+      const abortClient = {
+        ...client,
+        queryOne: async <T,>(sqlText: string, params: unknown[] = []) => {
+          const sessionId = String(params[0] ?? '');
+          queriedSessions.push(sessionId);
+          if (sessionId === 'sess-a') active = false;
+          return client.queryOne<T>(sqlText, params);
+        },
+      } as unknown as DbClient;
+
+      await expect(rotateOversizedBotCanonicalSessions({
+        client: abortClient,
+        assertCurrent: () => {
+          if (!active) throw new Error('Account switched mid-sweep');
+        },
+        closeSession: vi.fn(async () => {}),
+        now: () => now,
+        policy,
+      })).rejects.toThrow('Account switched mid-sweep');
+      expect(queriedSessions).toEqual(['sess-a']);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('handles large multi-companion message volumes without degrading into correlated scans', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      const now = 2_000_000;
+      const largeBody = 'a'.repeat(4_096);
+      const oversizedCount = BOT_CANONICAL_ROTATE_HARD_MESSAGES + 1_500;
+      const historicalCount = 3_000;
+
+      seedCompanion(sqlite, {
+        botId: 'bot-large-historical',
+        sessionId: 'sess-large-historical',
+        createdAt: 1_000,
+        lastActivityAt: now - 10_000,
+        messageCount: 0,
+      });
+      seedCompanion(sqlite, {
+        botId: 'bot-large-oversized',
+        sessionId: 'sess-large-oversized',
+        createdAt: 1_000,
+        lastActivityAt: now - 5_000,
+        messageCount: 0,
+      });
+      seedCompanion(sqlite, {
+        botId: 'bot-large-small',
+        sessionId: 'sess-large-small',
+        createdAt: 1_000,
+        lastActivityAt: now - 10_000,
+        messageCount: 0,
+      });
+
+      const insertMsg = sqlite.prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      );
+      sqlite.transaction(() => {
+        for (let i = 0; i < historicalCount; i += 1) {
+          insertMsg.run(
+            `hist-${i}`,
+            `c-hist-${i}`,
+            'sess-large-historical',
+            i % 2 === 0 ? 'user' : 'assistant',
+            largeBody,
+            10_000 + i,
+            null,
+          );
+        }
+        insertMsg.run(
+          'hist-rb',
+          'c-hist-rb',
+          'sess-large-historical',
+          'context_rebuild',
+          '{}',
+          500_000,
+          500_000,
+        );
+        for (let i = 0; i < 5; i += 1) {
+          insertMsg.run(
+            `hist-post-${i}`,
+            `c-hist-post-${i}`,
+            'sess-large-historical',
+            i % 2 === 0 ? 'user' : 'assistant',
+            'recent message',
+            500_100 + i,
+            null,
+          );
+        }
+        for (let i = 0; i < oversizedCount; i += 1) {
+          insertMsg.run(
+            `over-${i}`,
+            `c-over-${i}`,
+            'sess-large-oversized',
+            i % 2 === 0 ? 'user' : 'assistant',
+            largeBody,
+            10_000 + i,
+            null,
+          );
+        }
+        for (let i = 0; i < 20; i += 1) {
+          insertMsg.run(
+            `small-${i}`,
+            `c-small-${i}`,
+            'sess-large-small',
+            i % 2 === 0 ? 'user' : 'assistant',
+            'small payload',
+            10_000 + i,
+            null,
+          );
+        }
+      })();
+
+      const closeSession = vi.fn(async () => {});
+      const rotated = await rotateOversizedBotCanonicalSessions({
+        client,
+        assertCurrent: () => {},
+        closeSession,
+        now: () => now,
+      });
+
+      expect(rotated).toEqual([
+        {
+          botId: 'bot-large-oversized',
+          sessionId: 'sess-large-oversized',
+          previousSdkSessionId: 'sdk-sess-large-oversized',
+          reason: 'hard-messages',
+          messageCount: oversizedCount,
+          contentBytes: oversizedCount * largeBody.length,
+        },
+      ]);
+      expect(closeSession).toHaveBeenCalledTimes(1);
+      expect(closeSession).toHaveBeenCalledWith('sess-large-oversized');
     } finally {
       sqlite.close();
     }
@@ -924,6 +1249,79 @@ describe('restoreRotatedBotCanonicalSessions', () => {
 });
 
 describe('startBotCanonicalRotationMaintenance', () => {
+  function createRestoreMaintenanceHarness(options: {
+    count: number;
+    historyDelayMs?: number;
+    failHistoryAttempts?: number;
+  }) {
+    const historyDelayMs = options.historyDelayMs ?? 10_000;
+    let activeHistory = 0;
+    let peakHistory = 0;
+    let historyAttempts = 0;
+    const historyStarted: string[] = [];
+    const restoreCandidateCalls: number[] = [];
+    const rotateCandidateCalls: number[] = [];
+    const admissions: string[] = [];
+    const client = {
+      query: async <T,>(sqlText: string, params: unknown[] = []) => {
+        admissions.push(currentDbRpcAdmissionClass());
+        if (sqlText.includes("event_type = 'canonical-rotated'") && sqlText.includes('WHERE bot_id = ?')) {
+          const botId = String(params[0] ?? '');
+          historyAttempts += 1;
+          historyStarted.push(botId);
+          activeHistory += 1;
+          peakHistory = Math.max(peakHistory, activeHistory);
+          try {
+            await new Promise<void>((resolve) => setTimeout(resolve, historyDelayMs));
+            if (historyAttempts <= (options.failHistoryAttempts ?? 0)) {
+              throw new Error('transient history query failure');
+            }
+            return [] as T[];
+          } finally {
+            activeHistory -= 1;
+          }
+        }
+        if (sqlText.includes('bp.canonical_session_id AS currentSessionId')) {
+          restoreCandidateCalls.push(Date.now());
+          return Array.from({ length: options.count }, (_, index) => ({
+            botId: `bot-${index}`,
+            currentSessionId: `sess-new-${index}`,
+            payloadJson: JSON.stringify({ previousCanonicalSessionId: `sess-old-${index}` }),
+          })) as T[];
+        }
+        if (sqlText === BOT_CANONICAL_ROTATION_CANDIDATES_SQL) {
+          rotateCandidateCalls.push(Date.now());
+          return [] as T[];
+        }
+        if (sqlText.includes("event_type = 'canonical-rotation-reverted'")) {
+          return [] as T[];
+        }
+        throw new Error(`Unexpected maintenance query: ${sqlText}`);
+      },
+      drizzle: {},
+      tx: async () => {
+        throw new Error('Unexpected maintenance transaction');
+      },
+    } as unknown as DbClient;
+    const read = vi.fn(() => ({
+      ...idleRestorePorts(),
+      client,
+      assertCurrent: () => {},
+      closeSession: vi.fn(async () => {}),
+      hasDraft: async () => true,
+    }));
+    return {
+      read,
+      historyStarted,
+      restoreCandidateCalls,
+      rotateCandidateCalls,
+      admissions,
+      get peakHistory() {
+        return peakHistory;
+      },
+    };
+  }
+
   it('runs quick restore, periodic scans, and stops cleanly when disposed', async () => {
     vi.useFakeTimers();
     const { sqlite, client } = createFixtureDb();
@@ -952,6 +1350,257 @@ describe('startBotCanonicalRotationMaintenance', () => {
       stop();
       await vi.advanceTimersByTimeAsync(500);
       expect(read).toHaveBeenCalledTimes(3);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('restores a legacy rotation at startup and still rotates oversized bots on the scheduled scan', async () => {
+    vi.useFakeTimers();
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, {
+        botId: 'bot-restore',
+        sessionId: 'sess-restore-new',
+        createdAt: 1_000,
+        lastActivityAt: 2_000,
+        messageCount: 1,
+      });
+      sqlite.exec(`
+        INSERT INTO sessions (id, title, status, source, created_at, updated_at, last_activity_at)
+        VALUES ('sess-restore-old', 'bot-restore', 'archived', 'bot', 500, 900, 900);
+        INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at)
+        VALUES ('bot-restore:sess-restore-old', 'bot-restore', 'sess-restore-old', 1, 'history', 500, 900);
+        INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at)
+        VALUES ('ev-restore', 'bot-restore', 'sess-restore-new', 'canonical-rotated',
+                '{"previousCanonicalSessionId":"sess-restore-old"}', 1_500);
+      `);
+      seedCompanion(sqlite, {
+        botId: 'bot-rotate',
+        sessionId: 'sess-rotate',
+        createdAt: 40_000,
+        lastActivityAt: 48_000,
+        messageCount: 2,
+      });
+      const policy: BotCanonicalRotationPolicy = {
+        softMessages: BOT_CANONICAL_ROTATE_SOFT_MESSAGES,
+        hardMessages: 2,
+        softBytes: BOT_CANONICAL_ROTATE_SOFT_BYTES,
+        hardBytes: BOT_CANONICAL_ROTATE_HARD_BYTES,
+        maxAgeMs: BOT_CANONICAL_ROTATE_MAX_AGE_MS,
+        ageMinMessages: BOT_CANONICAL_ROTATE_AGE_MIN_MESSAGES,
+        idleMs: BOT_CANONICAL_ROTATE_IDLE_MS,
+      };
+      const read = vi.fn(() => ({
+        ...idleRestorePorts(),
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        hasDraft: async () => false,
+        now: () => 50_000,
+        policy,
+      }));
+      const stop = startBotCanonicalRotationMaintenance(read, {
+        restoreInitialDelayMs: 5,
+        initialDelayMs: 50,
+        intervalMs: 1_000,
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(5);
+        expect(sqlite.prepare("SELECT canonical_session_id FROM bot_profiles WHERE id = 'bot-restore'").pluck().get())
+          .toBe('sess-restore-old');
+        expect(sqlite.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'sess-rotate'").pluck().get())
+          .toBe('sdk-sess-rotate');
+
+        await vi.advanceTimersByTimeAsync(45);
+        expect(sqlite.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'sess-rotate'").pluck().get()).toBeNull();
+        expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'sess-rotate' AND role = 'context_rebuild'").pluck().get())
+          .toBe(1);
+      } finally {
+        stop();
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each([8, 9, 12])(
+    'keeps restore work single-flight across startup and first scan for %i short history RPCs',
+    async (count) => {
+      vi.useFakeTimers();
+      const harness = createRestoreMaintenanceHarness({ count });
+      const stop = startBotCanonicalRotationMaintenance(harness.read);
+      try {
+        await vi.advanceTimersByTimeAsync(90_001);
+
+        expect(harness.peakHistory).toBe(1);
+        expect(harness.historyStarted).toHaveLength(9);
+        expect(harness.rotateCandidateCalls).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(count * 10_000 + 1_000);
+        expect(harness.peakHistory).toBe(1);
+        expect(harness.historyStarted).toHaveLength(count === 8 ? 16 : count);
+        expect(harness.rotateCandidateCalls).toHaveLength(1);
+        expect(harness.admissions.every((admission) => admission === 'background')).toBe(true);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it('retries restore after the startup failure and keeps periodic rotation scheduled', async () => {
+    vi.useFakeTimers();
+    const harness = createRestoreMaintenanceHarness({ count: 2, failHistoryAttempts: 1 });
+    const stop = startBotCanonicalRotationMaintenance(harness.read);
+    try {
+      expect(harness.historyStarted).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(harness.restoreCandidateCalls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(harness.historyStarted).toHaveLength(3);
+      expect(harness.peakHistory).toBe(1);
+      expect(harness.rotateCandidateCalls).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+      expect(harness.restoreCandidateCalls).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(harness.rotateCandidateCalls).toHaveLength(2);
+      expect(harness.historyStarted).toHaveLength(5);
+    } finally {
+      stop();
+    }
+  });
+
+  it('stops mid-restore without starting rotation or additional candidate queries', async () => {
+    vi.useFakeTimers();
+    const harness = createRestoreMaintenanceHarness({ count: 3 });
+    const stop = startBotCanonicalRotationMaintenance(harness.read);
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(harness.historyStarted).toEqual(['bot-0']);
+      stop();
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(harness.historyStarted).toEqual(['bot-0']);
+      expect(harness.rotateCandidateCalls).toHaveLength(0);
+      expect(harness.read).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it('aborts restore after an account switch before querying another candidate', async () => {
+    vi.useFakeTimers();
+    let active = true;
+    let finishHistory: (() => void) | undefined;
+    let candidateQueries = 0;
+    let historyQueries = 0;
+    let rotationQueries = 0;
+    const client = {
+      query: async <T,>(sqlText: string) => {
+        if (sqlText.includes('bp.canonical_session_id AS currentSessionId')) {
+          candidateQueries += 1;
+          return [0, 1, 2].map((index) => ({
+            botId: `bot-${index}`,
+            currentSessionId: `sess-new-${index}`,
+            payloadJson: JSON.stringify({ previousCanonicalSessionId: `sess-old-${index}` }),
+          })) as T[];
+        }
+        if (sqlText.includes("event_type = 'canonical-rotated'") && sqlText.includes('WHERE bot_id = ?')) {
+          historyQueries += 1;
+          await new Promise<void>((resolve) => {
+            finishHistory = resolve;
+          });
+          return [] as T[];
+        }
+        if (sqlText === BOT_CANONICAL_ROTATION_CANDIDATES_SQL) {
+          rotationQueries += 1;
+          return [] as T[];
+        }
+        throw new Error(`Unexpected maintenance query: ${sqlText}`);
+      },
+      drizzle: {},
+      tx: async () => {
+        throw new Error('Unexpected maintenance transaction');
+      },
+    } as unknown as DbClient;
+    const read = vi.fn(() => active
+      ? {
+          ...idleRestorePorts(),
+          client,
+          closeSession: vi.fn(async () => {}),
+          assertCurrent: () => {
+            if (!active) throw new Error('Account changed');
+          },
+          hasDraft: async () => true,
+        }
+      : null);
+    const stop = startBotCanonicalRotationMaintenance(read);
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(candidateQueries).toBe(1);
+      expect(historyQueries).toBe(1);
+
+      active = false;
+      finishHistory?.();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(85_000);
+
+      expect(candidateQueries).toBe(1);
+      expect(historyQueries).toBe(1);
+      expect(rotationQueries).toBe(0);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
+  });
+
+  it('yields between restore candidates before querying the next companion', async () => {
+    const events: string[] = [];
+    const { sqlite, client } = createFixtureDb();
+    try {
+      const wrappedClient = {
+        ...client,
+        query: async <T,>(sqlText: string, params: unknown[] = []) => {
+          if (sqlText.includes('bp.canonical_session_id AS currentSessionId')) {
+            return [
+              {
+                botId: 'bot-a',
+                currentSessionId: 'sess-a',
+                payloadJson: JSON.stringify({ previousCanonicalSessionId: 'sess-a-old' }),
+              },
+              {
+                botId: 'bot-b',
+                currentSessionId: 'sess-b',
+                payloadJson: JSON.stringify({ previousCanonicalSessionId: 'sess-b-old' }),
+              },
+            ] as T[];
+          }
+          if (sqlText.includes('WHERE bot_id = ?')) {
+            const botId = String(params[0] ?? '');
+            events.push(`history:${botId}`);
+            if (botId === 'bot-a') {
+              setImmediate(() => events.push('interleaved-macrotask'));
+            }
+            return [] as T[];
+          }
+          return client.query<T>(sqlText, params);
+        },
+      } as unknown as DbClient;
+      const restored = await restoreRotatedBotCanonicalSessions({
+        ...idleRestorePorts(),
+        client: wrappedClient,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        hasDraft: async () => true,
+      });
+      expect(restored).toEqual([]);
+      expect(events).toEqual([
+        'history:bot-a',
+        'interleaved-macrotask',
+        'history:bot-b',
+      ]);
     } finally {
       sqlite.close();
     }
