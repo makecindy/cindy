@@ -358,6 +358,7 @@ import {
 } from './ImageGalleryContext';
 import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } from './replyGalleryImages';
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
+import { PrLinkAddScope } from './PrLinkAddScope';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
@@ -6649,6 +6650,7 @@ export function MessageStream({
 
   return (
     <ChatSessionFileProvider value={sessionFileValue}>
+      <PrLinkAddScope sessionId={sessionId}>
       <FilePreviewLightboxProvider key={sessionId}>
       <MemoryEntryInspectorProvider key={`memory-inspector:${sessionId ?? ''}`}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
@@ -7113,6 +7115,7 @@ export function MessageStream({
       </GhostFulfillmentContext.Provider>
       </MemoryEntryInspectorProvider>
       </FilePreviewLightboxProvider>
+      </PrLinkAddScope>
     </ChatSessionFileProvider>
   );
 }

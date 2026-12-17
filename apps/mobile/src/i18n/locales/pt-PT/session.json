@@ -946,6 +946,7 @@
     "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Este motor de plug-in não consegue usar as ferramentas do computador onde a tarefa está, pelo que ainda não pode executá-la a partir de outro computador. Escolha outro motor ou modelo.",
     "REMOTE_AGENT_RESUME_REJECTED": "O computador que executa o modelo não consegue retomar esta tarefa. Cria uma nova tarefa a partir da lista de tarefas e copia o conteúdo necessário para continuar. A tarefa original e as mensagens em fila são mantidas.",
     "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Este modelo atingiu o limite de partilha definido pelo proprietário. Escolha outro modelo disponível para continuar.",
+    "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Este fornecedor partilhado atingiu o limite de utilização de 30 dias definido por quem partilhou. Mude para outro fornecedor ou peça para ajustar o limite.",
     "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Esse computador não permitiu a utilização remota deste fornecedor. Nesse computador, ative «Permitir utilização remota» em Definições → Fornecedores ou escolha outro modelo.",
     "REMOTE_AGENT_FORK_FAILED": "O computador que executa o Agent não conseguiu iniciar uma nova tarefa a partir daqui. Tente novamente ou experimente uma mensagem diferente.",
     "REMOTE_AGENT_SHARE_PAUSED": "O proprietário colocou esta partilha em pausa para si, pelo que estes modelos não podem ser usados até ser retomada. Mude para outro modelo para continuar.",
@@ -1180,6 +1181,8 @@
       "gone": "A branch de restauro já não existe, pelo que não pode ser restaurada na aplicação",
       "noWorktree": "Esta tarefa não tem um worktree restaurável",
       "referencesUnverified": "Não foi possível verificar se outra tarefa ainda utiliza este worktree",
+      "inUse": "Outra tarefa ainda está a utilizar este worktree",
+      "stateChanged": "O worktree mudou depois de ser guardado, por isso foi mantido como está para não substituir nada",
       "gitError": "O Git não conseguiu recriar este worktree",
       "unknown": "Erro desconhecido"
     },

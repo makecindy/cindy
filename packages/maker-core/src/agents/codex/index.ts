@@ -14357,11 +14357,19 @@ assertRouteCurrent();
         } catch { return null; }
       },
 
-      readMcpServerTools: (serverName: string) => readCodexThreadMcpServerTools(
-        (method, params, requestOpts) => host.request(method, params, requestOpts),
-        threadId,
-        serverName,
-      ),
+      readMcpServerTools: async (serverName: string) => {
+        const checkedThreadId = threadId;
+        const report = await readCodexThreadMcpServerTools(
+          (method, params, requestOpts) => host.request(method, params, requestOpts),
+          checkedThreadId,
+          serverName,
+        );
+        if (serverName === 'cindy' && report.state === 'failed' && !closed && isCurrentHost()
+          && threadId === checkedThreadId && Object.keys(expectedRuntimeMcpConfig() ?? {}).some(key => key.startsWith('mcp_servers.cindy.'))) {
+          expectedMcpNeedsRecheck = true;
+        }
+        return report;
+      },
 
       syncMcpServers: async (syncOpts?: { signal?: AbortSignal }) => {
         if (closed || hardReadOnly || reviewMode || hosted || opts.remoteHostId || opts[LOCAL_AGENT_CLIENT]) {
