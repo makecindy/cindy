@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync, type BigIntStats } from 'node:fs';
-import path from 'node:path';
+import { createBlobStore } from '../../../../desktop/src/main/cindy-media/blobStore.js';
+import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import manifest from '../../../../desktop/src/shared/wallpaper-video-manifest.json';
 import { matchesWallpaperVideo } from '../../../../desktop/src/main/wallpaperAssetCore.js';
 import { readBoundedFileNoFollowWithStat } from '../../../../desktop/src/main/utils/readBoundedFile.js';
@@ -18,7 +19,9 @@ function identity(stat: BigIntStats) {
 }
 
 export function createWallpaperReceipts(profile: string) {
-  const root = path.join(realpathSync.native(profile), 'cindy-media', scope);
+  const physicalProfile = realpathSync.native(profile);
+  const cache = createBlobStore({ getUserDataDir: () => physicalProfile });
+  const root = cache.getBlobsRoot(scope);
   const reads = new Map<string, Promise<string>>();
 
   async function attest(file: string, asset: { sha256: string; bytes: number }) {
@@ -35,8 +38,9 @@ export function createWallpaperReceipts(profile: string) {
     const asset = kind === 'image' ? entry.image : 'sha256' in entry ? entry : null;
     const ext = kind === 'image' ? '.webp' : '.mp4';
     if (entry.delivery !== 'cdn' || !asset || url !== hostBlobStore.blobUrl(asset.sha256, ext, scope)) changed();
-    const { absPath } = hostBlobStore.resolveHashRef(asset.sha256, ext, scope);
-    const currentPath = () => hostBlobStore.getBlobsRoot(scope) === root && realpathSync.native(absPath) === absPath;
+    const { absPath } = cache.resolveHashRef(asset.sha256, ext, scope);
+    const currentPath = () => realpathSync.native(getUserDataDir()) === physicalProfile &&
+      realpathSync.native(absPath) === absPath;
     if (!currentPath()) changed();
     let read = reads.get(absPath);
     if (!read) {

@@ -17,6 +17,7 @@ import { batchOneSources } from './wiring/services.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createWallpaperReceipts } from '../agent/wave4/wallpaperReceiptCore.js';
 import { hostBlobStore } from '../media-store.js';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
@@ -280,6 +281,25 @@ test('native main and secondary requests publish manifest assets and re-open bot
       assert.ok(w.received.some(v => v.wallpaperId === id && v.kind === item.kind && v.total === item.bytes));
     }
   }
+});
+
+test('wallpaper receipts accept a profile alias and expire when it is redirected', async t => {
+  const f = await fixture(t);
+  const alias = f.profile + '-alias';
+  await fs.symlink(f.profile, alias, 'junction');
+  configureUserDataDir(alias);
+  const client = await f.open();
+  const receipts = createWallpaperReceipts(alias);
+  const checks = [];
+  for (const item of [image, video]) {
+    assert.equal(await client.ensure(item), item.url);
+    const current = await receipts(id, item.kind, item.url);
+    assert.ok(current());
+    checks.push(current);
+  }
+  await fs.unlink(alias);
+  await fs.symlink(path.dirname(f.profile), alias, 'junction');
+  for (const current of checks) assert.equal(current(), false);
 });
 
 test('wallpaper IPC denies renderer paths, arbitrary downloads, unsigned roles, devices and aborted writes', async t => {
