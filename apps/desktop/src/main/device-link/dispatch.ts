@@ -1675,6 +1675,7 @@ const topicSubscriptionControllers = new Set<string>();
 const acceptedLinkControllers = new Map<string, {
   connection: PeerLinks;
   inboundSession?: symbol;
+  inboundOwner?: broadcastTap.DataOwnerBroadcastScope;
   epoch: number;
   generation: number;
   background: boolean;
@@ -1724,10 +1725,15 @@ function templatePeerAtIngress(channel: string | undefined, peer: string, connec
 }
 function captureInboundController(peer: string): () => boolean {
   const link = acceptedLinkControllers.get(peer);
+  const epoch = link && (readConnectionEpoch(link.connection) ?? 0);
   return () => !!link && acceptedLinkControllers.get(peer) === link && !!activeClient &&
     connectionOf(activeClient, peer) === link.connection &&
-    link.connection.getConnectionEpoch() === link.epoch &&
-    (link.connection.getInboundSessionToken?.(peer) ?? link.connection.getPeerLinkGeneration(peer)) === (link.inboundSession ?? link.generation);
+    (!link.inboundOwner || broadcastTap.isDataOwnerBroadcastScopeCurrent(link.inboundOwner)) &&
+    (readConnectionEpoch(link.connection) ?? 0) === epoch &&
+    (epoch === link.epoch || (link.inboundSession !== undefined && !isScopedPeer(peer))) &&
+    (link.inboundSession !== undefined
+      ? link.connection.getInboundSessionToken?.(peer) === link.inboundSession
+      : (link.connection.getPeerLinkGeneration?.(peer) ?? 0) === link.generation);
 }
 const controllerConnectionEpochByDevice = new Map<string, number>();
 const controllerLinkGenerationByDevice = new Map<string, number>();
@@ -1825,7 +1831,14 @@ function markControllerLinkActive(
       previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin) {
     previous?.pendingCatalog?.dispose();
     previous?.pendingPluginCatalog?.dispose();
-    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, inboundSession, background, catalogInvalidations, githubPluginOrigin });
+    const inboundOwner = inboundSession !== undefined && !isScopedPeer(deviceId)
+      ? (previous?.inboundSession === inboundSession
+          ? previous.inboundOwner
+          : broadcastTap.captureDataOwnerBroadcastScope())
+      : undefined;
+    acceptedLinkControllers.set(deviceId, {
+      connection, epoch: epoch ?? 0, generation, inboundSession, inboundOwner, background, catalogInvalidations, githubPluginOrigin,
+    });
   }
 }
 
@@ -4303,6 +4316,12 @@ async function handleInvoke(
     && remoteInvokeEpoch(src) === epoch
     && !!link
     && link();
+  if (member && !isMemberLinkCurrent()) {
+    if (!sendInvokeResultSafe(client, src, requestId, MEMBER_ACCESS_REVOKED_RESULT, payload.channel, payload.args)) {
+      throw new DeviceLinkError('BACKPRESSURE', 'member admission failure invoke-result could not be queued');
+    }
+    return;
+  }
   const assertMemberAccess = () => {
     if (assertMemberOrigin) assertMemberOrigin();
     if (!isMemberLinkCurrent() || !isSameAccountController(src) ||

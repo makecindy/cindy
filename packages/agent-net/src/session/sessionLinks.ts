@@ -500,6 +500,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       this.retiredReadInvokes.clear(dst);
       this.scheduler.cancel(dst, closeError);
       this.notifyReopen(dst);
+      if (reason === 'user' && peer.inbound && !isScopedPeer(dst)) return;
     }
     try { this.live(dst)?.close(reason); }
     catch (error) { this.options.log.debug('agent-net session link-close notification failed', error); }
@@ -959,6 +960,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           checkBeforeResend();
           sentPath = this.options.path?.(dst);
         }
+        if (peer.outboundClosed) throw new DeviceLinkError('LINK_NOT_OPEN', 'control link closed locally');
         const finishRead = this.watchRead(dst, peer, activeSession, channel);
         try {
           const pending = activeSession.request(channel, args ?? [], { id, timeoutMs: Math.max(1, Math.round(deadline - performance.now())), background,
