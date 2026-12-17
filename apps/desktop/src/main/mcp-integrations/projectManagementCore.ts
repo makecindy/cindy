@@ -53,6 +53,8 @@ async function readSessionPlacement(sessionId: string) {
   const [row] = await client.drizzle
     .select({
       source: sessions.source,
+      hiddenAt: sessions.hiddenAt,
+      status: sessions.status,
       projectDir: sessions.projectDir,
       workingDir: sessions.workingDir,
       workspaceKind: sessions.workspaceKind,
@@ -85,6 +87,7 @@ async function readSessionPlacement(sessionId: string) {
         : (row.projectDir ??
           (row.workingDir ? collapseWorktreeDirForGrouping(row.workingDir) : null)),
     buddyProject,
+    canInheritImport: !!row.projectDir && row.hiddenAt == null && row.status !== 'deleted' && !row.remoteHostId,
     workspaceKind: row.workspaceKind,
     remoteHostId: row.remoteHostId,
   };
@@ -110,13 +113,15 @@ function registeredProjectRows(context: LocalProjectContext) {
     .from(recentWorkdirs);
 }
 
-async function requireRegisteredProject(
+async function requireProjectPath(
   context: LocalProjectContext,
   directory: string,
+  mode: 'registered' | 'inherited' = 'registered',
 ): Promise<string> {
   const rows = await registeredProjectRows(context);
   context.assertCurrent();
   const match = rows.find((row) => identity(row.path) === identity(directory));
+  if (!match && mode === 'inherited' && await hasImportedProject(context, directory)) return directory;
   if (!match)
     throwIpcError(
       'NOT_FOUND',
@@ -257,7 +262,7 @@ export async function resolveSessionProject(params: {
           return { ok: true as const, projectDir: await visibleBuddyProject(context, source.buddyProject) };
         selected = null;
       } else if (source.workspaceKind === 'project' && source.projectDir)
-        selected = source.projectDir;
+        return validateTaskProject(context, source.projectDir, source.canInheritImport ? 'inherited' : 'registered');
       else
         return {
           ok: false as const,
@@ -271,10 +276,14 @@ export async function resolveSessionProject(params: {
   });
 }
 
-export async function validateTaskProject(context: LocalProjectContext, selected: string) {
+export async function validateTaskProject(
+  context: LocalProjectContext,
+  selected: string,
+  mode: 'registered' | 'inherited' = 'registered',
+) {
   const directory = validateLocalProjectDirectory(selected);
   if (!directory.ok) return directory;
-  const projectDir = await requireRegisteredProject(context, directory.workingDir);
+  const projectDir = await requireProjectPath(context, directory.workingDir, mode);
   const hidden = loadSidebarSettingsSnapshot().hiddenProjectKeys.some(
     (key) => projectKeyComparisonKey(key, process.platform) === identity(projectDir),
   );
@@ -411,7 +420,7 @@ export async function renameProject(params: {
   const directory = validateLocalProjectDirectory(params.workingDir);
   if (!directory.ok) return directory;
   return withLocalProjectContext(params.callerSessionId, async (context) => {
-    const workingDir = await requireRegisteredProject(context, directory.workingDir);
+    const workingDir = await requireProjectPath(context, directory.workingDir);
     const saved = await upsertProjectAlias(
       `local:${workingDir}`,
       params.name,
@@ -430,7 +439,7 @@ export async function removeProject(params: { callerSessionId?: string; workingD
   const directory = validateLocalProjectDirectory(params.workingDir);
   if (!directory.ok) return directory;
   return withLocalProjectContext(params.callerSessionId, async (context) => {
-    const workingDir = await requireRegisteredProject(context, directory.workingDir);
+    const workingDir = await requireProjectPath(context, directory.workingDir);
     await setLocalProjectHidden(workingDir, true, context.owner, context.assertCurrent);
     return { ok: true as const, workingDir, removed: true };
   });
