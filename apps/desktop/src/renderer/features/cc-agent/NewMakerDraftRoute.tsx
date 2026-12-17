@@ -87,9 +87,10 @@ import {
 import { getDefaultNewTaskWorkingDir } from '@/state/defaultNewTaskWorkingDir';
 import { themeService } from '@/themes/theme-service';
 import type { Theme as ColorTheme } from '@/themes/types';
+import { BRAND_ICON_SIZE, ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
+import { useDraftHeaderWrapMotion } from './useDraftHeaderWrapMotion';
 import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
-import { ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
 import { ChatInput } from '@/components/new-chat/ChatInput';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
 import { stripDraftProjectMentions, stripLocalMentionChips } from './lib/draftProjectMentions';
@@ -119,7 +120,8 @@ import {
   type RemoteProjectTarget,
 } from '@/components/new-chat/AddRemoteProjectDialog';
 import { useHasAnyRemoteTarget } from '@/hooks/useHasAnyReadyRemoteHost';
-import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import { useSelectableDevices, deviceLinkDisplayName } from '@/hooks/useControllableDevices';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
@@ -898,6 +900,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     responsiveBreakpoints: DRAFT_INPUT_WIDTH_BREAKPOINTS,
   });
   const isDraftNarrow = inputWidthBand === 0;
+  const draftRowRef = useRef<HTMLDivElement>(null);
+  const draftChipsRef = useRef<HTMLDivElement>(null);
+  const draftContentRef = useRef<HTMLDivElement>(null);
+  useDraftHeaderWrapMotion(draftRowRef, draftChipsRef, draftContentRef, BRAND_ICON_SIZE);
   const isDraftToolbarNarrow = inputWidthBand <= 1;
   const { createSession: createSessionRow, hasSessions: hasLocalTasks, isLoading: localSessionsLoading, error: localSessionsError } = useCCSessionsSummary();
   const createSessionErrorRef = useRef<unknown>(null);
@@ -966,6 +972,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
   const hasAnyRemoteTarget = useHasAnyRemoteTarget();
   const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
+  const deviceDirectory = useDeviceLinkDeviceList();
   const [addRemoteProjectOpen, setAddRemoteProjectOpen] = useState(false);
   const [addRemoteProjectDeviceId, setAddRemoteProjectDeviceId] = useState<string | null>(null);
   const outletContext = useOutletContext<{
@@ -4376,7 +4383,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } catch (err) {
             log.error('[add remote project] enableOrca failed (continuing as single session)', err);
             toast.error(
-              getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+              getCollaborationStartErrorMessage(err, t, {
+                continueAsSingleSession: true,
+                executionDeviceName: deviceLinkDisplayName(
+                  deviceDirectory,
+                  effectiveCollab.workerConfig?.executionDeviceId,
+                ),
+              }),
             );
           }
         }
@@ -4405,6 +4418,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       localProvidersLoading,
       localProvidersLoadFailed,
       effectiveCollab,
+      deviceDirectory,
       capabilityAgentKind,
       effectivePlanMode,
       attachmentState,
@@ -7857,7 +7871,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       err,
                     );
                     toast.error(
-                      getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+                      getCollaborationStartErrorMessage(err, t, {
+                        continueAsSingleSession: true,
+                        executionDeviceName: deviceLinkDisplayName(
+                          deviceDirectory,
+                          effectiveCollab.workerConfig?.executionDeviceId,
+                        ),
+                      }),
                     );
                   }
                 }
@@ -8271,7 +8291,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             } catch (err) {
               log.error('[draft send] enableOrca failed (continuing as single session)', err);
               toast.error(
-                getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+                getCollaborationStartErrorMessage(err, t, {
+                  continueAsSingleSession: true,
+                  executionDeviceName: deviceLinkDisplayName(
+                    deviceDirectory,
+                    effectiveCollab.workerConfig?.executionDeviceId,
+                  ),
+                }),
               );
             }
           }
@@ -8558,6 +8584,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveCollab.workerConfig,
       effectiveCollab.team,
       teamReviewNotice,
+      selectableDevices,
+      deviceDirectory,
       localProviders,
       localProvidersLoading,
       vendorAuthGate,
@@ -9314,7 +9342,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } catch (err) {
             log.error('[draft goal] enableOrca failed (continuing as single session)', err);
             toast.error(
-              getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+              getCollaborationStartErrorMessage(err, t, {
+                continueAsSingleSession: true,
+                executionDeviceName: deviceLinkDisplayName(
+                  deviceDirectory,
+                  effectiveCollab.workerConfig?.executionDeviceId,
+                ),
+              }),
             );
           }
         }
@@ -9469,6 +9503,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       chatInitialProviderId,
       effectiveCollab,
       teamReviewNotice,
+      selectableDevices,
+      deviceDirectory,
       collabPolicyEligible,
       collabPolicy.loading,
       collabPolicy.refresh,
@@ -9921,16 +9957,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             )}
           >
             <div
-              className="relative flex w-full flex-col items-start"
+              ref={draftRowRef}
+              className="relative flex w-full flex-wrap items-end gap-x-4"
               style={{ maxWidth: inputWidth }}
             >
+              <ThemeBrandLockup
+                theme={activeColorTheme}
+                testId="create-agent-brand-lockup"
+                className={cn('mb-3.5 mr-auto shrink-0', christmasActive && !activeColorTheme?.brand?.logo && !activeColorTheme?.decorations?.signature && 'winter-brand-logo')}
+              />
               <div
-                className={cn(
-                  'inline-flex items-center gap-2',
-                  isDraftNarrow
-                    ? 'static order-2 mb-3 w-full flex-wrap justify-start'
-                    : 'absolute right-0 top-[22px] z-raised',
-                )}
+                ref={draftChipsRef}
+                className="mb-3 flex min-w-0 flex-wrap items-center gap-2"
               >
                 <DeviceSwitcherPill
                   devices={selectableDevices}
@@ -10068,15 +10106,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onOrganizeWorkspace={handleOrganizeWorkspace}
                 />
               </div>
-              <ThemeBrandLockup
-                theme={activeColorTheme}
-                testId="create-agent-brand-lockup"
-                className={cn('mb-3.5', christmasActive && !activeColorTheme?.brand?.logo && !activeColorTheme?.decorations?.signature && 'winter-brand-logo', isDraftNarrow && 'order-1')}
-              />
 
-              <div
-                className={cn('flex w-full flex-col items-start gap-0', isDraftNarrow && 'order-3')}
-              >
+              <div ref={draftContentRef} className="flex w-full flex-col items-start gap-0">
                 <div className="w-full">
                   {!effectiveRemoteHostId && (
                     <div className="mb-3 empty:hidden">

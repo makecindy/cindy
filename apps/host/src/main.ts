@@ -6543,6 +6543,7 @@ const stop = () => {
       sessionControlAdmission?.dispose();
       releaseOwnerBoundary();
       hostModelGroups.dispose();
+      hostBotGroupOutbox.dispose();
       workdirProbeHostClient.dispose();
       runtimeLease?.release();
     },

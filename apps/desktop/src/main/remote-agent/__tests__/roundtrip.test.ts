@@ -531,7 +531,7 @@ describe('remote agent round trip', () => {
             getActiveAppSession, buildCreateOptsWithStderr: opts => opts, resolveSwitchedSessionVendorOptions: () => undefined,
             synthesizeOrcaVendorOptionsFromDb: vi.fn(), readSessionExtraDirsFromDb: async () => [],
             directoryGrantsForRuntime: () => ({}), readSessionWritableDirsFromDb: async () => [],
-            ensureRemoteReadyForSessionStart: vi.fn(), broadcastSessionCreated: vi.fn(), log: historyLogger,
+            prepareWorkingDirForStart: async () => true, ensureRemoteReadyForSessionStart: vi.fn(), broadcastSessionCreated: vi.fn(), log: historyLogger,
             bootstrapSession: async opts => {
               expect(opts.workspaceKind).toBe('project');
               handle = await start({ agentKind: opts.agentKind, deviceId: 'agent-computer',

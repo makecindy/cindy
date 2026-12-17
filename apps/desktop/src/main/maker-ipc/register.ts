@@ -13951,7 +13951,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     bootstrapSwitchedSession: createSwitchedSessionBootstrap({
       getActiveAppSession, buildCreateOptsWithStderr, resolveSwitchedSessionVendorOptions,
       synthesizeOrcaVendorOptionsFromDb, readSessionExtraDirsFromDb, directoryGrantsForRuntime,
-      readSessionWritableDirsFromDb, ensureRemoteReadyForSessionStart, bootstrapSession, broadcastSessionCreated, log,
+      readSessionWritableDirsFromDb,
+      prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId) =>
+        checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, { suppressMissingBroadcast: true }),
+      ensureRemoteReadyForSessionStart, bootstrapSession, broadcastSessionCreated, log,
     }),
     withCloseSuppressed: withRehydrateCloseSuppressed,
     pendingSwitches: agentSwitchPending,

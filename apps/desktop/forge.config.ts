@@ -1071,6 +1071,8 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
         '-weak_framework',
         'ScreenCaptureKit',
         '-framework',
+        'CoreAudio',
+        '-framework',
         'CoreMedia',
         '-framework',
         'CoreVideo',
@@ -2074,6 +2076,14 @@ const config: ForgeConfig = {
         );
         if (trackpadBuild.error || trackpadBuild.status !== 0)
           throw new Error('Native trackpad build failed');
+        const macCaptureBuild = spawnSync(
+          process.execPath,
+          [path.join(__dirname, 'native/remote-desktop/build-macos-gpu.mjs'),
+            path.join(__dirname, 'resources/tools/remote-desktop/cindy-macos-gpu.node'), arch],
+          { stdio: 'inherit' },
+        );
+        if (macCaptureBuild.error || macCaptureBuild.status !== 0)
+          throw new Error('Mac desktop texture capture build failed');
         runAgentActivityBuild([
           'addon',
           path.join(__dirname, 'resources/tools/agent-island/cindy-agent-activity.node'),

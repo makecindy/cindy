@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
+    "minimax": {
+      "title": "Quota do plano MiniMax",
+      "currentWindow": "Janela atual",
+      "thirdPartyTitle": "Quotas de planos de terceiros"
+    },
     "mimo": {
       "usage": "Ver utilização do MiMo Token Plan",
       "period": "Ciclo atual",
@@ -1360,6 +1365,7 @@
     "live": "Em direto",
     "controlling": "A controlar",
     "viewOnly": "Apenas visualização",
+    "encryptionRequired": "Não foi possível estabelecer uma ligação encriptada. Verifique se tem sessão iniciada no Cindy e se está online nos dois dispositivos e tente novamente.",
     "upgrade": "Atualize Cindy no computador para usar o ambiente de trabalho remoto.",
     "disabled": "No computador, ative o ambiente de trabalho remoto em Definições → Controlo remoto.",
     "busy": "Outro dispositivo ou Agent está a usar o computador. Deixe de o controlar a partir do outro dispositivo ou aguarde que o Agent termine.",
@@ -1475,6 +1481,10 @@
     "privacyScreen": "Ecrã de privacidade durante a ligação",
     "privacyScreenHint": "Cobre o ecrã deste computador durante o controlo remoto. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
     "privacyActive": "O ecrã de privacidade está ativo. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
+    "privacyStarting": "A ativar o ecrã de privacidade",
+    "privacyStartFailed": "Não foi possível confirmar a proteção de todos os ecrãs. A ligação foi interrompida. Verifique a versão e as permissões do computador remoto.",
+    "privacyStartTimeout": "O prazo para confirmar o ecrã de privacidade expirou. A ligação foi interrompida.",
+    "connectWithoutPrivacy": "Desativar o ecrã de privacidade e ligar",
     "privacyFailed": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",
     "privacyPermissionRequired": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível. Se o computador remoto for um Mac, verifique nesse Mac a permissão de controlo da cópia da Cindy em execução.",
     "hostMute": "Silenciar computador controlado",
@@ -1586,7 +1596,7 @@
     "SSH_CONFIG_RELOAD_REQUIRED": "A configuração SSH foi guardada, mas Cindy não conseguiu atualizá-la. Recarregue a configuração SSH.",
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy não consegue gerir esta configuração SSH com segurança. Recarregue-a e verifique o marcador de propriedade de Cindy e se o alias do anfitrião é único.",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy não consegue reproduzir com segurança algumas regras de configuração SSH deste anfitrião. O SSH no terminal poderá continuar a funcionar; reveja Match, Include condicional, IdentityAgent, IdentitiesOnly e as definições de chave pública.",
-    "SSH_AGENT_UNAVAILABLE": "O agente local de chaves SSH (ssh-agent) está indisponível. Confirma que está em execução e que ssh-add -l apresenta a chave necessária. Consulta a gestão de chaves para resolver o problema.",
+    "SSH_AGENT_UNAVAILABLE": "O agente local de chaves SSH (ssh-agent) está indisponível. Confirma que está em execução e que ssh-add -l apresenta a chave necessária. Consulta a gestão de chaves para resolver o problema. Para um IdentityFile não encriptado, também podes ativar explicitamente a autenticação direta por chave no ficheiro de configuração SSH que declara esse alias primeiro (~/.ssh/config ou um ficheiro Include como ~/.ssh/cindy.conf) e clicar em Recarregar ~/.ssh/config.",
     "SSH_HOST_PREFS_WRITE_FAILED": "O anfitrião continua guardado, mas não foi possível guardar o nome de apresentação ou as definições de Agent Proxy. Verifique as permissões de armazenamento local e tente novamente.",
     "RIGHT_SIDEBAR_TOO_MANY_TABS": "Esta tarefa atingiu o limite de separadores. Feche primeiro alguns separadores",
     "RIGHT_SIDEBAR_STATE_TOO_LARGE": "O conteúdo do separador é demasiado grande para adicionar",
@@ -2294,7 +2304,8 @@
       "agentError": {
         "environmentUnset": "A variável de ambiente referida por IdentityAgent não está definida para o Cindy. Define-a ou corrige IdentityAgent na configuração SSH.",
         "endpointEmpty": "IdentityAgent resulta num ponto de ligação vazio. Corrige IdentityAgent na configuração SSH.",
-        "endpointUnavailable": "O ponto de ligação do agente de chaves SSH configurado por IdentityAgent está indisponível. Verifica esse ponto e o respetivo agente; o ssh-agent predefinido pode usar outro ponto de ligação."
+        "endpointUnavailable": "O ponto de ligação do agente de chaves SSH configurado por IdentityAgent está indisponível. Verifica esse ponto e o respetivo agente; o ssh-agent predefinido pode usar outro ponto de ligação.",
+        "defaultUnavailable": "O agente local de chaves SSH (ssh-agent) está indisponível. Confirma que está em execução e que ssh-add -l apresenta a chave necessária. Consulta a gestão de chaves para resolver o problema. Se concordares em deixar o Cindy ler uma chave privada não encriptada na memória do processo para assinar, edita o ficheiro real de configuração SSH que declara esse alias primeiro (~/.ssh/config ou um ficheiro Include como ~/.ssh/cindy.conf; não adiciones um bloco Host duplicado após Include): substitui qualquer marcador de autenticação existente (como {{agentMarker}}) por {{marker}} — ou adiciona {{marker}} numa linha própria se não existir nenhum — nessa primeira declaração (mantendo o IdentityFile) e clica em Recarregar ~/.ssh/config. O modo de chave direta suporta apenas chaves privadas não encriptadas."
       },
       "configWarning": "A Cindy não consegue avaliar algumas regras de configuração SSH. A lista de anfitriões ou os detalhes da ligação podem diferir dos do SSH no terminal.",
       "configDiagnostic": {
@@ -2529,6 +2540,9 @@
         "addFailed": "Falha ao adicionar a máquina",
         "addConflict": "A configuração SSH foi alterada ao adicionar esta máquina. Recarregue-a, reveja a entrada do anfitrião e tente novamente.",
         "connectFailed": "Falha na ligação",
+        "connectTimeout": "Não foi possível estabelecer a ligação TCP a {{target}}. Verifique o anfitrião e a porta, as regras de firewall ou grupo de segurança e se o servidor bloqueia o endereço deste computador.",
+        "handshakeTimeout": "A ligação TCP a {{target}} está aberta, mas o handshake SSH não foi concluído. Verifique se o serviço SSH nessa porta está a funcionar e não está sobrecarregado.",
+        "authTimeout": "O TCP e o handshake SSH foram concluídos, mas a autenticação com {{target}} não terminou a tempo. Verifique se o ssh-agent local está à espera de confirmação ou não tem a chave, e se a autenticação no servidor (por exemplo LDAP ou 2FA) está lenta.",
         "disconnectFailed": "Falha ao desligar",
         "removeFailed": "Falha ao remover",
         "autoConnectFailed": "Falha ao guardar a definição de ligação automática",
@@ -8966,12 +8980,14 @@
         "fullAccessConfirm": {
           "title": "Utilizar Acesso total em {{name}}?",
           "description": "As novas tarefas deste grupo vão ser executadas sem confirmar cada passo, seja quem for que mencione o bot. As mensagens do grupo são controladas pelos membros, por isso faça-o apenas se confiar em todos.",
+          "dmDescription": "As novas tarefas de qualquer conversa privada com este bot vão usar Acesso total e ser executadas sem confirmar cada passo.",
           "confirm": "Utilizar Acesso total",
           "cancel": "Cancelar"
         },
         "widerConfirm": {
           "title": "Alargar as permissões de {{name}}?",
           "description": "As novas tarefas deste grupo vão passar de «{{current}}» para «{{next}}», seja quem for que mencione o bot. As mensagens do grupo são controladas pelos membros, por isso faça-o apenas se confiar em todos.",
+          "dmDescription": "As permissões das novas tarefas de qualquer conversa privada com este bot vão passar de «{{current}}» para «{{next}}».",
           "confirm": "Alterar mesmo assim",
           "cancel": "Cancelar"
         },
@@ -19185,6 +19201,8 @@
       "accountBoundaryPending": "O Cindy ainda está a alterar o estado da conta, pelo que esta tarefa ainda não pode começar. Aguarde um momento e prima Tentar novamente. Se isto persistir, reinicie o Cindy.",
       "codexThreadStale": "O modo de autenticação do Codex mudou — esta tarefa não pode continuar. Inicie uma nova tarefa para o aplicar.",
       "codexStartupAuthBlocked": "O Codex não conseguiu iniciar porque a origem do modelo precisa de autorização. A sua mensagem ainda não foi enviada. Restabeleça o acesso no computador ou serviço que fornece o modelo desta tarefa e tente novamente.",
+      "codexFallbackMetadataStale": "Não foi possível iniciar esta tarefa: a versão do Codex não corresponde à esperada por esta versão do {{appName}}.",
+      "codexFallbackMetadataStaleRecovery": "Atualiza o {{appName}} e o Codex para a versão mais recente e seleciona «Tentar novamente». Se continuar a falhar, partilha este erro com a equipa do {{appName}}.",
       "codexTaskLoginDisconnected": "O início de sessão do Codex usado nesta tarefa foi desligado. Volte a iniciar sessão no ChatGPT e tente novamente.",
       "codexSharedAuthLinkUnavailable": "Neste computador o Codex já tem um início de sessão ativo, mas esta tarefa não o consegue usar: não é possível criar a ligação a essa conta (com uma conta padrão do Windows, normalmente não é). Verifique se o {{appName}} neste computador tem permissão para criar essa ligação (no Windows, execute-o uma vez como administrador ou ative o modo de programador) e clique em «Tentar novamente». Também pode clicar em «Iniciar sessão novamente no ChatGPT» para que a Cindy use um início de sessão próprio para esta tarefa.",
       "codexResumeNotReady": "O Codex não consegue retomar esta tarefa neste momento. Tente novamente daqui a pouco.",
@@ -19388,6 +19406,8 @@
         "gone": "A branch de restauro já não existe, pelo que não pode ser restaurada na aplicação",
         "noWorktree": "Esta tarefa não tem um worktree restaurável",
         "referencesUnverified": "Não foi possível verificar se outra tarefa ainda utiliza este worktree",
+        "inUse": "Outra tarefa ainda está a utilizar este worktree",
+        "stateChanged": "O worktree mudou depois de ser guardado, por isso foi mantido como está para não substituir nada",
         "gitError": "O Git não conseguiu recriar este worktree",
         "unknown": "Erro desconhecido"
       },
@@ -21888,7 +21908,7 @@
           "pin": "Fixar no cabeçalho",
           "unpin": "Desafixar PR",
           "pinLimit": "Fixar até 3 PRs",
-          "reorderHint": "Use Alt+↑/↓ para reordenar dentro do grupo de fixados ou não fixados.",
+          "reorderHint": "Arraste para reordenar dentro do grupo de fixados ou não fixados.",
           "dragHandle": "Arraste para reordenar {{repo}} {{numberLabel}}",
           "remove": "Remover PR",
           "errors": {
@@ -22512,6 +22532,7 @@
         "menu": "Promover a automatização de projeto",
         "noWorkingDir": "Não é possível promover um agendamento sem diretório de trabalho",
         "pluginEngine": "Os motores de plugin só funcionam neste computador; não é possível promover este agendamento a automação do projeto",
+        "script": "As automatizações de projeto não suportam o modo «Apenas script»",
         "success": "Promovido a automatização de projeto"
       },
       "editProject": {
@@ -28081,6 +28102,7 @@
     "loginSignedInElsewhere": "A linha de comandos ainda tem sessão iniciada noutra conta, por isso iniciar sessão novamente não a muda. Termine primeiro a sessão na linha de comandos e depois escolha Iniciar sessão novamente. Se adicionou a conta separadamente, remova-a e adicione-a de novo.",
     "unassigned": "Conta por atribuir",
     "boundUnavailable": "Conta indisponível",
+    "codexLoginUnconfirmed": "Não foi possível confirmar o início de sessão do ChatGPT no Codex. Verifique se iniciou sessão no Codex com uma conta do ChatGPT e tente novamente.",
     "providerManagedAuth": "O fornecedor atual do Codex não disponibiliza informações da conta ChatGPT. Ao adicionar o fornecedor, selecione «$t(subscriptionAccounts.signIn.anotherAccount)» para usar uma pasta separada.",
     "signIn": {
       "checking": "A verificar a conta local…",
@@ -28211,7 +28233,9 @@
       "cancel": "Cancelar",
       "undo": "Anular alinhamento",
       "close": "Fechar",
-      "moveList": "Tarefas a mover",
+      "ratioMoves": "Mudanças para ajustar a proporção · {{count}}",
+      "disabledMoves": "Mudanças de fontes desativadas · {{count}}",
+      "rangeSources": "Fontes no período selecionado",
       "pendingList": "Tarefas a aguardar mudança",
       "waiting": "A aguardar a próxima mensagem",
       "taskCount_many": "{{count}} tarefas",

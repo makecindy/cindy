@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "余筹 {{remaining}} / {{total}}"
     },
+    "minimax": {
+      "title": "MiniMax 套餐余量",
+      "currentWindow": "当前时段",
+      "thirdPartyTitle": "外部套餐余量"
+    },
     "mimo": {
       "usage": "察 MiMo Token Plan 耗用",
       "period": "当期",
@@ -1330,6 +1335,7 @@
     "live": "即景",
     "controlling": "方控",
     "viewOnly": "仅览",
+    "encryptionRequired": "密连未成。请核两端 Cindy 皆已登入且在线，再试。",
     "upgrade": "请升级机端 Cindy，而后用远程桌面。",
     "disabled": "请于机端之 规制 → 远程控制 中启远程桌面。",
     "busy": "他设备或 Agent 方操作此机。请先止他设备之操作，或候 Agent 操作毕。",
@@ -1445,6 +1451,10 @@
     "privacyScreen": "连时启隐私画面",
     "privacyScreenHint": "远程控制时覆此机之屏。有人于机前点按或按键，先问断连与否。",
     "privacyActive": "隐私画面已启。有人于机前点按或按键，先问断连与否。",
+    "privacyStarting": "正启隐私画面",
+    "privacyStartFailed": "未能确知诸屏皆蔽，已断连。请察彼机版本及权限。",
+    "privacyStartTimeout": "久候隐私画面之应而未至，已断连。",
+    "connectWithoutPrivacy": "停用隐私画面并连接",
     "privacyFailed": "未能启隐私画面，机屏或仍可见。",
     "privacyPermissionRequired": "未能启隐私画面，机屏或仍可见。如果被控电脑是 Mac，请在那台电脑上检查正在运行的 Cindy 是否有控制权限。",
     "hostMute": "受控者噤声",
@@ -1550,7 +1560,7 @@
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 设置已存，然 Cindy 重整未成。请重载 SSH 设置。",
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy 不能安全管理此 SSH 设置。请重载，并确认 Cindy 所有权标记尚存且主机别名唯一。",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy 不能安全重现此主机之部分 SSH 设置规则。终端 SSH 或仍可成；请察 Match、条件式 Include、IdentityAgent、IdentitiesOnly 与公开密钥设置。",
-    "SSH_AGENT_UNAVAILABLE": "本机 SSH 密钥之代理（ssh-agent）不可用。请察其已启，并以 ssh-add -l 验所需之钥已载；排障之法见「管理密钥」。",
+    "SSH_AGENT_UNAVAILABLE": "本机 SSH 密钥之代理（ssh-agent）不可用。请察其已启，并以 ssh-add -l 验所需之钥已载；排障之法见「管理密钥」。若用未加密之 IdentityFile，亦可于首宣此别名之实 SSH 配置文件（~/.ssh/config 或 Include 所引之文件，如 ~/.ssh/cindy.conf）明启私钥直连，再点「再读 ~/.ssh/config」。",
     "SSH_HOST_PREFS_WRITE_FAILED": "主机仍已存，然显示名称或 Agent Proxy 设置未能存。请察此机存储权限而后再试。",
     "REMOTE_WORKDIR_INVALID": "远程案目录无效，请重择案目录。",
     "REMOTE_WORKDIR_NOT_FOUND": "远程案目录不存，请重择案目录。",
@@ -2208,7 +2218,8 @@
       "agentError": {
         "environmentUnset": "IdentityAgent 所引环境变量，Cindy 尚未设。请为 Cindy 设之，或正 SSH 配置之 IdentityAgent",
         "endpointEmpty": "IdentityAgent 解析之端点为空。请正 SSH 配置之 IdentityAgent",
-        "endpointUnavailable": "IdentityAgent 所定 SSH 密钥代理端点不可用。请察该端点及其代理；默认 ssh-agent 或用别端点"
+        "endpointUnavailable": "IdentityAgent 所定 SSH 密钥代理端点不可用。请察该端点及其代理；默认 ssh-agent 或用别端点",
+        "defaultUnavailable": "本机 SSH 密钥之代理（ssh-agent）不可用。请察其已启，并以 ssh-add -l 验所需之钥已载；排障之法见「管理密钥」。若允 Cindy 读未加密私钥入进程内存以签名，可改首宣此别名之实 SSH 配置文件（~/.ssh/config 或 Include 所引之文件，如 ~/.ssh/cindy.conf；勿于 Include 后复添同名主机块），于该块内将已有认证标记（如 {{agentMarker}}）替换为 {{marker}}，无标记时再独添 {{marker}}（留同块 IdentityFile），再点「再读 ~/.ssh/config」（直连仅支未加密私钥）。"
       },
       "configWarning": "SSH 设置中有若干规则 Cindy 无法解析，主机列表或连接信息或与终端 SSH 不一。",
       "configDiagnostic": {
@@ -2443,6 +2454,9 @@
         "addFailed": "增机未成",
         "addConflict": "增机之际 SSH 设置有变。请重新加载设置，核该主机条目后再试。",
         "connectFailed": "连接未成",
+        "connectTimeout": "未能通 {{target}} 之 TCP。请查主机与端口、防火墙或安全组之限，及本机出口是否为服务器所禁。",
+        "handshakeTimeout": "至 {{target}} 之 TCP 已通，然 SSH 握手未成。请查其端口之 SSH 服务在否、是否过载。",
+        "authTimeout": "TCP 与 SSH 握手俱成，然至 {{target}} 之认证未及超时而毕。请查本机 ssh-agent 是在待确认否、或缺其钥，及服务器认证（如 LDAP、两步之验）是否迟回。",
         "disconnectFailed": "断开未成",
         "removeFailed": "移除未成",
         "autoConnectFailed": "自动连接设置存之未成",
@@ -8811,12 +8825,14 @@
         "fullAccessConfirm": {
           "title": "令「{{name}}」以完全访问行之乎？",
           "description": "此后于此群新开之差事皆径行，不复逐项确认，群中无论何人 @ 机器人皆然。群议之言由成员掌之，请确保群中之人皆可信。",
+          "dmDescription": "此后于此机器人任一私话中新开之差事，皆以完全访问行之，不复逐项确认。",
           "confirm": "改为完全访问",
           "cancel": "罢"
         },
         "widerConfirm": {
           "title": "宽「{{name}}」之权柄乎？",
           "description": "此后于此群新开之差事，将由「{{current}}」易为「{{next}}」，群中无论何人 @ 机器人皆然。群议之言由成员掌之，请确保群中之人皆可信。",
+          "dmDescription": "此后于此机器人任一私话中新开之差事，其权柄由「{{current}}」易为「{{next}}」。",
           "confirm": "仍改之",
           "cancel": "罢"
         },
@@ -18924,6 +18940,8 @@
       "accountBoundaryPending": "Cindy 方易名籍之态，暂不能始此差事。稍候片刻，点「再试」；若屡见之，请重启 Cindy。",
       "codexThreadStale": "Codex 鉴权之式已易，此差事不能续 —— 请新开差事，方生效。",
       "codexStartupAuthBlocked": "模型所出未获授权，Codex 未能启动，原信未发。请于供此任务模型之电脑或服务复授权，再试。",
+      "codexFallbackMetadataStale": "此差事不能始：Codex 之版本与本机 {{appName}} 所期者不符。",
+      "codexFallbackMetadataStaleRecovery": "请将本机 {{appName}} 与 Codex 更新至最新，然后点「再试」。若仍不成，请以此错告诸 {{appName}} 之众。",
       "codexTaskLoginDisconnected": "此务所用 Codex 登录已断，请复登 ChatGPT 后重试。",
       "codexSharedAuthLinkUnavailable": "本机之 Codex 已登入，而此差事不能读其登入：指向其之链接建不出来（Windows 常权之下，通常建不了）。请确认此电脑之 {{appName}} 有权建立链接（Windows 上可以管理员之身执行一次，或开启开发人员模式），而后点「再试」。亦可点「重登 ChatGPT」，使 Cindy 以自有之一份登入行此差事。",
       "codexResumeNotReady": "Codex 暂不能复此差事，请稍后再试",
@@ -19120,6 +19138,8 @@
         "gone": "所复之分支已不存，不能于产品内复之",
         "noWorktree": "此差事无可复之 worktree",
         "referencesUnverified": "未能查明他务是否仍用此 worktree",
+        "inUse": "他务仍用此 worktree",
+        "stateChanged": "此 worktree 存后已变，为免覆写，姑仍其旧",
         "gitError": "Git 不能重建此 worktree",
         "unknown": "未知之谬"
       },
@@ -21498,7 +21518,7 @@
           "pin": "固于顶列",
           "unpin": "解固",
           "pinLimit": "至多固 3 个 PR",
-          "reorderHint": "按 Alt+↑/↓ 于已固或未固之组内调序。",
+          "reorderHint": "曳之，可于已固或未固之组内调序。",
           "dragHandle": "拖而排序 {{repo}} {{numberLabel}}",
           "remove": "除 PR",
           "errors": {
@@ -22119,6 +22139,7 @@
         "menu": "升为案之自运",
         "noWorkingDir": "无 workingDir 之差事，不可升",
         "pluginEngine": "法器引擎唯行于此机，不可升为项目之差事",
+        "script": "案之自运，不可用「唯行脚本」之法",
         "success": "已升为案之自运"
       },
       "editProject": {
@@ -27598,6 +27619,7 @@
     "loginSignedInElsewhere": "命令行犹登他号，重登不能易之。请先于命令行登出，复点「重登」；另增之号，可移出而复增。",
     "unassigned": "账号待定",
     "boundUnavailable": "账号已不可用",
+    "codexLoginUnconfirmed": "未能核实 Codex 之 ChatGPT 登录。请查 Codex 是否以 ChatGPT 账号登录，再试。",
     "providerManagedAuth": "Codex 目前供方未提供 ChatGPT 账号资讯。请于新增供方时选「$t(subscriptionAccounts.signIn.anotherAccount)」，另用独立目录",
     "signIn": {
       "checking": "正察本机账号…",
@@ -27716,7 +27738,9 @@
       "cancel": "取消",
       "undo": "撤回",
       "close": "关闭",
-      "moveList": "拟移之事",
+      "ratioMoves": "依比分调 · {{count}}",
+      "disabledMoves": "自停用之源迁出 · {{count}}",
+      "rangeSources": "所选日数内之源分布",
       "pendingList": "待换之事",
       "waiting": "候次讯",
       "taskCount_other": "{{count}} 事",
