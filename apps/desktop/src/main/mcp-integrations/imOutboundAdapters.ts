@@ -1621,7 +1621,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
                 captionDelivered = true;
               } catch {
                 captionDelivered = false;
-                warning = 'File was delivered, but the follow-up caption failed to send.';
+                warning = 'The file submission returned successfully, but delivery to the recipient is unconfirmed. The follow-up caption failed to send.';
               }
             }
             assertCurrent();
