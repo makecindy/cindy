@@ -776,7 +776,7 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
       try {
         await fs.writeFile(registryPath, JSON.stringify({ worktrees: { ...shadowedEntries, ...parsed.worktrees } }));
         expect(await measure(borrower, 'shadowed-borrowed')).toEqual(borrowed);
-        const withoutValid = { ...shadowedEntries, ...parsed.worktrees };
+        const withoutValid: Record<string, unknown> = { ...shadowedEntries, ...parsed.worktrees };
         delete withoutValid[id];
         await fs.writeFile(registryPath, JSON.stringify({ worktrees: withoutValid }));
         expect(await measure(borrower, 'shadowed-invalid-only')).toBeNull();
