@@ -47,6 +47,8 @@ import {
   assertTrustedOfficialActionSender,
   openHostOfficialProviderAction,
 } from '../../../desktop/src/main/im/hostOfficialActionOpen.ts';
+import { getHostWorkspacePrefsStore } from '../../../desktop/src/main/hook-control/workspacePrefsStore.ts';
+import { getHostWorkspaceProviderSourceStore, listWorkspaceProviderSources } from '../../../desktop/src/main/hook-control/workspaceProviderSourceStore.ts';
 import { setHostClientMode } from '../../../desktop/src/main/host-client-mode.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -54,7 +56,7 @@ import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sql
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { HOOK_CONTROL_EVENT, HOOK_CONTROL_INVOKE } from '../../../desktop/src/shared/hookControlIpc.ts';
+import { HOOK_CONTROL_EVENT, HOOK_CONTROL_INVOKE, HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES } from '../../../desktop/src/shared/hookControlIpc.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.ts';
 import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
@@ -670,6 +672,7 @@ async function createProductionFixture(context: TestContext) {
     ownerRoot,
     owner,
     official,
+    bindings,
     feishuSim,
     pushes,
     frames,
@@ -1007,4 +1010,326 @@ test('all remaining official hook-control settings, behavior, shared prefs, and 
 
   const businessElapsedMs = Number((performance.now() - businessStart).toFixed(3));
   console.log(`[slow-fs business] seed=${process.env.CINDY_TEST_SLOW_FS_SEED ?? 'off'} businessElapsedMs=${businessElapsedMs}`);
+});
+
+test('queued shared-prefs and provider-source writes reject across a full hold cycle while post-commit-only hold still delivers', { timeout: 30000 }, async t => {
+  const f = await createProductionFixture(t);
+  const stream = await f.connectWindowStream();
+  const a = await stream.openDocument('queued-prefs-a');
+  const b = await stream.openDocument('queued-prefs-b');
+  const prefs = getHostWorkspacePrefsStore();
+  const sourceStore = getHostWorkspaceProviderSourceStore();
+  const origPrefsCommit = prefs.commitAtomic;
+  const origSourceCommit = sourceStore.commitAtomic;
+  const chPrefs = HOOK_CONTROL_INVOKE.SHARED_PREFS_SET;
+  const chSource = HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_SET;
+  const prevPrefsBinding = f.bindings[chPrefs];
+  const prevSourceBinding = f.bindings[chSource];
+
+  const businessStart = performance.now();
+  try {
+    const allow1 = Promise.withResolvers<void>();
+    let waiting1 = false;
+    let calls1 = 0;
+    f.bindings[chPrefs] = (...args) => { calls1 += 1; return prevPrefsBinding(...args); };
+    prefs.commitAtomic = async (...args) => {
+      if (!waiting1) {
+        waiting1 = true;
+        await allow1.promise;
+      }
+      return origPrefsCommit.apply(prefs, args);
+    };
+    const write1 = a.call(chPrefs, { workspace: 'chat', patch: { model: 'first-old' } });
+    await until(() => waiting1, 'first prefs write waiting at commit');
+    const write2 = b.call(chPrefs, { workspace: 'chat', patch: { model: 'second-old' } });
+    await until(() => calls1 === 2, 'both prefs writes entered production binding');
+    f.setHold(true);
+    f.setHold(false);
+    allow1.resolve();
+    const replies1 = await Promise.all([write1, write2]);
+    const after1 = await b.run(HOOK_CONTROL_INVOKE.SHARED_PREFS_GET);
+    assert.equal(replies1[0].ok, false);
+    assert.equal(replies1[1].ok, false);
+    assert.deepEqual((after1.prefs as { prefs: unknown[] }).prefs, []);
+    assert.equal(f.pushes.some(p => p.channel === HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED), false);
+    const fresh1 = await b.run(chPrefs, { workspace: 'chat', patch: { model: 'fresh' } });
+    assert.equal((fresh1.prefs as { prefs: Array<{ model: string | null }> }).prefs[0]?.model, 'fresh');
+
+    const pushesBeforeCross1 = f.pushes.length;
+    const allow2 = Promise.withResolvers<void>();
+    let waiting2 = false;
+    let crossCalls1 = 0;
+    f.bindings[chPrefs] = (...args) => { crossCalls1 += 1; return prevPrefsBinding(...args); };
+    f.bindings[chSource] = (...args) => { crossCalls1 += 1; return prevSourceBinding(...args); };
+    prefs.commitAtomic = async (...args) => {
+      if (!waiting2) {
+        waiting2 = true;
+        await allow2.promise;
+      }
+      return origPrefsCommit.apply(prefs, args);
+    };
+    const crossPref1 = a.call(chPrefs, { workspace: 'chat', patch: { model: 'stale-cross-pref' } });
+    await until(() => waiting2, 'prefs write waiting before cross-queued source write');
+    const crossSrc1 = b.call(chSource, { channel: 'telegram', teamId: null, workspace: 'cross-ws', providerId: 'stale-prov' });
+    await until(() => crossCalls1 === 2, 'cross-queued source write entered production binding');
+    f.setHold(true);
+    f.setHold(false);
+    allow2.resolve();
+    const crossReplies1 = await Promise.all([crossPref1, crossSrc1]);
+    assert.equal(crossReplies1[0].ok, false);
+    assert.equal(crossReplies1[1].ok, false);
+    assert.equal(((await b.run(HOOK_CONTROL_INVOKE.SHARED_PREFS_GET)).prefs as { prefs: Array<{ model: string | null }> }).prefs[0]?.model, 'fresh');
+    assert.deepEqual((await b.run(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_GET)).entries, []);
+    assert.equal(
+      f.pushes.slice(pushesBeforeCross1).some(p =>
+        p.channel === HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED || p.channel === HOOK_CONTROL_EVENT.WORKSPACE_PROVIDER_SOURCE_CHANGED,
+      ),
+      false,
+    );
+    prefs.commitAtomic = origPrefsCommit;
+    const freshSource = await b.run(chSource, { channel: 'telegram', teamId: null, workspace: 'cross-ws', providerId: 'fresh-prov' });
+    assert.deepEqual(freshSource.entries, [{ channel: 'telegram', teamId: null, workspace: 'cross-ws', providerId: 'fresh-prov' }]);
+
+    const pushesBeforeCross2 = f.pushes.length;
+    const allow3 = Promise.withResolvers<void>();
+    let waiting3 = false;
+    let crossCalls2 = 0;
+    f.bindings[chPrefs] = (...args) => { crossCalls2 += 1; return prevPrefsBinding(...args); };
+    f.bindings[chSource] = (...args) => { crossCalls2 += 1; return prevSourceBinding(...args); };
+    sourceStore.commitAtomic = async (...args) => {
+      if (!waiting3) {
+        waiting3 = true;
+        await allow3.promise;
+      }
+      return origSourceCommit.apply(sourceStore, args);
+    };
+    const srcLead = a.call(chSource, { channel: 'telegram', teamId: null, workspace: 'ws-src-1', providerId: 'stale-src-1' });
+    await until(() => waiting3, 'provider-source write waiting at commit');
+    const prefFollower = b.call(chPrefs, { workspace: 'chat', patch: { model: 'stale-after-src' } });
+    const srcFollower = b.call(chSource, { channel: 'telegram', teamId: null, workspace: 'ws-src-2', providerId: 'stale-src-2' });
+    await until(() => crossCalls2 === 3, 'all queued source and prefs writes entered production binding');
+    f.setHold(true);
+    f.setHold(false);
+    allow3.resolve();
+    const crossReplies2 = await Promise.all([srcLead, prefFollower, srcFollower]);
+    assert.equal(crossReplies2[0].ok, false);
+    assert.equal(crossReplies2[1].ok, false);
+    assert.equal(crossReplies2[2].ok, false);
+    assert.equal(((await b.run(HOOK_CONTROL_INVOKE.SHARED_PREFS_GET)).prefs as { prefs: Array<{ model: string | null }> }).prefs[0]?.model, 'fresh');
+    assert.deepEqual((await b.run(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_GET)).entries, [
+      { channel: 'telegram', teamId: null, workspace: 'cross-ws', providerId: 'fresh-prov' },
+    ]);
+    assert.equal(
+      f.pushes.slice(pushesBeforeCross2).some(p =>
+        p.channel === HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED || p.channel === HOOK_CONTROL_EVENT.WORKSPACE_PROVIDER_SOURCE_CHANGED,
+      ),
+      false,
+    );
+
+    sourceStore.commitAtomic = origSourceCommit;
+    f.bindings[chPrefs] = prevPrefsBinding;
+    f.bindings[chSource] = prevSourceBinding;
+
+    let trippedPrefsHold = false;
+    const pushesBeforePostHoldPrefs = f.pushes.length;
+    prefs.commitAtomic = async (...args) => {
+      const receipt = await origPrefsCommit.apply(prefs, args);
+      if (!trippedPrefsHold) {
+        trippedPrefsHold = true;
+        f.setHold(true);
+      }
+      return receipt;
+    };
+    const postHoldPrefs = await b.call(chPrefs, { workspace: 'chat', patch: { model: 'committed-before-hold' } });
+    assert.equal(postHoldPrefs.ok, true);
+    assert.equal(((postHoldPrefs.result as { prefs: { prefs: Array<{ model: string | null }> } }).prefs.prefs[0])?.model, 'committed-before-hold');
+    assert.equal(f.pushes.slice(pushesBeforePostHoldPrefs).some(p => p.channel === HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED), true);
+    prefs.commitAtomic = origPrefsCommit;
+    f.setHold(false);
+
+    let trippedSourceHold = false;
+    const pushesBeforePostHoldSource = f.pushes.length;
+    sourceStore.commitAtomic = async (...args) => {
+      const receipt = await origSourceCommit.apply(sourceStore, args);
+      if (!trippedSourceHold) {
+        trippedSourceHold = true;
+        f.setHold(true);
+      }
+      return receipt;
+    };
+    const postHoldSource = await b.call(chSource, { channel: 'telegram', teamId: null, workspace: 'post-hold-ws', providerId: 'post-hold-prov' });
+    assert.equal(postHoldSource.ok, true);
+    assert.ok((postHoldSource.result as { entries: Array<{ workspace: string; providerId: string }> }).entries.some(
+      e => e.workspace === 'post-hold-ws' && e.providerId === 'post-hold-prov',
+    ));
+    assert.equal(f.pushes.slice(pushesBeforePostHoldSource).some(p => p.channel === HOOK_CONTROL_EVENT.WORKSPACE_PROVIDER_SOURCE_CHANGED), true);
+    sourceStore.commitAtomic = origSourceCommit;
+    f.setHold(false);
+
+    const c = await stream.openDocument('queued-prefs-c');
+    let retiredAfterCommit = false;
+    const pushesBeforePostRetire = f.pushes.length;
+    prefs.commitAtomic = async (...args) => {
+      const receipt = await origPrefsCommit.apply(prefs, args);
+      if (!retiredAfterCommit) {
+        retiredAfterCommit = true;
+        await c.retire();
+      }
+      return receipt;
+    };
+    const postRetirePrefs = await c.call(chPrefs, { workspace: 'chat', patch: { model: 'committed-before-retire' } });
+    assert.equal(postRetirePrefs.ok, false);
+    assert.equal(f.pushes.slice(pushesBeforePostRetire).some(p => p.channel === HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED), false);
+    prefs.commitAtomic = origPrefsCommit;
+  } finally {
+    prefs.commitAtomic = origPrefsCommit;
+    sourceStore.commitAtomic = origSourceCommit;
+    f.bindings[chPrefs] = prevPrefsBinding;
+    f.bindings[chSource] = prevSourceBinding;
+  }
+
+  const businessElapsedMs = Number((performance.now() - businessStart).toFixed(3));
+  console.log(`[slow-fs queued-hold] seed=${process.env.CINDY_TEST_SLOW_FS_SEED ?? 'off'} businessElapsedMs=${businessElapsedMs}`);
+});
+
+test('workspace-provider-source-set computes cap, replacement without stale optional fields, and deletion inside commitAtomic lock preserving concurrent workspaces', { timeout: 30000 }, async t => {
+  const f = await createProductionFixture(t);
+  const stream = await f.connectWindowStream();
+  const a = await stream.openDocument('provider-project-1');
+  const store = getHostWorkspaceProviderSourceStore();
+  const original = store.commitAtomic;
+  const businessStart = performance.now();
+
+  const runUnderContention = async (
+    firstMutation: Parameters<typeof store.commitAtomic>[0],
+    hostPayload: Record<string, unknown>,
+  ) => {
+    const release = Promise.withResolvers<void>();
+    let locked = false;
+    let requested = false;
+    const busy = original.call(store, firstMutation, {
+      beforePublish: async () => {
+        locked = true;
+        await release.promise;
+      },
+    });
+    try {
+      await until(() => locked, 'first writer holds the real source-store lock');
+      store.commitAtomic = (...args) => {
+        const next = original.apply(store, args);
+        requested = true;
+        return next;
+      };
+      const write = a.call(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_SET, hostPayload);
+      await until(() => requested, 'host update waiting in commitAtomic');
+      release.resolve();
+      const before = await busy;
+      const response = await write;
+      return { before, response, after: listWorkspaceProviderSources() };
+    } finally {
+      release.resolve();
+      await busy.catch(() => undefined);
+      store.commitAtomic = original;
+    }
+  };
+
+  const earlier = { channel: 'telegram', workspace: 'earlier', teamId: null, providerId: 'first' } as const;
+  const other = { channel: 'telegram', workspace: 'later', teamId: null, providerId: 'second' } as const;
+  const step1 = await runUnderContention(
+    now => ({ set: { entries: [...now.value.entries, earlier] } }),
+    other,
+  );
+  assert.deepEqual(step1.before.value.entries, [earlier]);
+  assert.equal(step1.response.ok, true);
+  assert.ok(step1.after.some(x => x.workspace === earlier.workspace && x.providerId === earlier.providerId));
+  assert.ok(step1.after.some(x => x.workspace === other.workspace && x.providerId === other.providerId));
+
+  const targetWithOptionals = {
+    channel: 'telegram' as const,
+    workspace: 'replace-ws',
+    teamId: 'T1',
+    providerId: 'openai',
+    agentDeviceId: 'dev-old-1',
+    modelGroup: 'group-old',
+  };
+  const unrelatedWithOptionals = {
+    channel: 'slack' as const,
+    workspace: 'keep-ws',
+    teamId: 'T9',
+    providerId: 'keep-prov',
+    agentDeviceId: 'dev-keep-9',
+    modelGroup: 'group-keep',
+  };
+  const step2 = await runUnderContention(
+    now => ({ set: { entries: [...now.value.entries, targetWithOptionals, unrelatedWithOptionals] } }),
+    {
+      channel: 'telegram',
+      workspace: 'replace-ws',
+      teamId: 'T1',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      modelGroup: null,
+    },
+  );
+  assert.equal(step2.response.ok, true);
+  const replaced = step2.after.find(x => x.channel === 'telegram' && x.teamId === 'T1' && x.workspace === 'replace-ws');
+  assert.deepEqual(replaced, { channel: 'telegram', teamId: 'T1', workspace: 'replace-ws', providerId: 'anthropic' });
+  assert.equal('agentDeviceId' in replaced!, false);
+  assert.equal('modelGroup' in replaced!, false);
+  const kept = step2.after.find(x => x.channel === 'slack' && x.teamId === 'T9' && x.workspace === 'keep-ws');
+  assert.deepEqual(kept, unrelatedWithOptionals);
+  assert.ok(step2.after.some(x => x.workspace === earlier.workspace && x.providerId === earlier.providerId));
+  assert.ok(step2.after.some(x => x.workspace === other.workspace && x.providerId === other.providerId));
+
+  const concurrentAdded = { channel: 'feishu' as const, workspace: 'concurrent-add', teamId: null, providerId: 'feishu-prov' };
+  const step3 = await runUnderContention(
+    now => ({ set: { entries: [...now.value.entries, concurrentAdded] } }),
+    { channel: 'telegram', workspace: 'replace-ws', teamId: 'T1', providerId: null },
+  );
+  assert.equal(step3.response.ok, true);
+  assert.equal(step3.after.some(x => x.workspace === 'replace-ws'), false);
+  assert.ok(step3.after.some(x => x.workspace === concurrentAdded.workspace && x.providerId === concurrentAdded.providerId));
+  assert.ok(step3.after.some(x => x.workspace === earlier.workspace && x.providerId === earlier.providerId));
+  assert.ok(step3.after.some(x => x.workspace === other.workspace && x.providerId === other.providerId));
+  assert.ok(step3.after.some(x => x.workspace === unrelatedWithOptionals.workspace && x.providerId === unrelatedWithOptionals.providerId));
+
+  const step4 = await runUnderContention(
+    now => {
+      const padded = [...now.value.entries];
+      let idx = 0;
+      while (padded.length < HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES) {
+        padded.push({ channel: 'telegram', teamId: null, workspace: `cap-${idx}`, providerId: `p-${idx}` });
+        idx += 1;
+      }
+      return { set: { entries: padded } };
+    },
+    { channel: 'telegram', teamId: null, workspace: 'overflow-ws', providerId: 'overflow-prov' },
+  );
+  assert.equal(step4.response.ok, false);
+  assert.equal((step4.response.error as { code?: string })?.code, 'INVALID_PARAMS');
+  assert.equal(step4.after.length, HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES);
+  assert.equal(step4.after.some(x => x.workspace === 'overflow-ws'), false);
+
+  const replaceAtCap = await a.run(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_SET, {
+    channel: 'telegram',
+    teamId: null,
+    workspace: 'cap-0',
+    providerId: 'p-0-replaced',
+  });
+  assert.equal((replaceAtCap.entries as unknown[]).length, HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES);
+  assert.equal(
+    (replaceAtCap.entries as Array<{ workspace: string; providerId: string }>).find(x => x.workspace === 'cap-0')?.providerId,
+    'p-0-replaced',
+  );
+
+  const deleteAtCap = await a.run(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_SET, {
+    channel: 'telegram',
+    teamId: null,
+    workspace: 'cap-0',
+    providerId: null,
+  });
+  assert.equal((deleteAtCap.entries as unknown[]).length, HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES - 1);
+
+  const businessElapsedMs = Number((performance.now() - businessStart).toFixed(3));
+  console.log(`[slow-fs source-lock] seed=${process.env.CINDY_TEST_SLOW_FS_SEED ?? 'off'} businessElapsedMs=${businessElapsedMs}`);
 });

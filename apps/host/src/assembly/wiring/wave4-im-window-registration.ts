@@ -37,7 +37,10 @@ export function wireWave4ImWindowRegistration(ports: Wave4ImWindowRegistrationSe
       telegram: () => ports.telegram,
       officialConnection: () => ports.captureOfficialIm(),
       isCompanionShadowed,
-      captureDocument: request => ports.captureDocument(request),
+      captureDocument: (request, lease) =>
+        lease && ports.targetedConfirmations
+          ? ports.targetedConfirmations.captureDocument(request, ports.readSessionOwnerStamp, lease)
+          : ports.captureDocument(request),
       sendToDocument: () => ports.targetedConfirmations?.sendToDocument,
       publish: event => {
         ports.eventHub.publish(event);

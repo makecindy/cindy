@@ -102,7 +102,7 @@ export interface ImWindowRegistrationPorts {
   telegram(): TelegramRuntime | null;
   officialConnection(): OfficialConnection | null;
   isCompanionShadowed(id: string): boolean;
-  captureDocument(request: HostIpcHandlerContext): RequestDocumentScope | null;
+  captureDocument(request: HostIpcHandlerContext, lease?: { assertCurrent(): void }): RequestDocumentScope | null;
   sendToDocument(): SendToDocument | undefined;
   publish(event: {
     readonly type: 'plugin_push';
@@ -525,18 +525,28 @@ export function createImWindowRegistrationCore(
     }
     request.signal.throwIfAborted();
     request.assertCallerAuthorized();
-    const scope = ports.captureDocument(request);
-    if (!scope) denied('Original IM document required');
-    scope.assertCurrent();
     if (ports.isOwnerBoundaryPending() || isAppSessionBoundaryPending()) unavailable('Account boundary pending');
     const owner = ports.readOwnerStamp();
-    if (!owner?.dataOwnerId || !matchesHostIpcOwnerStamp(owner, request.owner) || !matchesHostIpcOwnerStamp(owner, scope.registration.owner)) {
+    if (!owner?.dataOwnerId || !matchesHostIpcOwnerStamp(owner, request.owner)) {
+      throwIpcError('OWNER_CHANGED', 'Active account changed');
+    }
+    const lease = ports.admission();
+    if (!lease) unavailable('Host admission lease unavailable');
+    const deliveryLease = {
+      profile: lease.profile,
+      assertCurrent() {
+        if (ports.admission() !== lease) unavailable('Host admission lease changed');
+        assertLeaseDelivery(lease);
+      },
+    };
+    const domainDelivery = captureDomainAdmission(ports.profileDir, deliveryLease);
+    const scope = ports.captureDocument(request, deliveryLease);
+    if (!scope) denied('Original IM document required');
+    scope.assertCurrent();
+    if (!matchesHostIpcOwnerStamp(owner, scope.registration.owner)) {
       throwIpcError('OWNER_CHANGED', 'Active account changed');
     }
     if (scope.registration.document !== request.callerDocument) denied('Original IM document required');
-    const lease = ports.admission();
-    if (!lease) unavailable('Host admission lease unavailable');
-    const domainWrite = captureDomainAdmission(ports.profileDir, lease);
     const hold = ports.holdGeneration();
     const db = getCurrentDbClientSnapshot();
     const deliver = () => {
@@ -544,8 +554,7 @@ export function createImWindowRegistrationCore(
       request.signal.throwIfAborted();
       request.assertCallerAuthorized?.();
       scope.assertCurrent();
-      if (ports.admission() !== lease) unavailable('Host admission lease changed');
-      assertLeaseDelivery(lease);
+      domainDelivery();
       if (ports.isOwnerBoundaryPending() || isAppSessionBoundaryPending()) unavailable('Account boundary pending');
       const active = ports.readOwnerStamp();
       if (!active?.dataOwnerId || !matchesHostIpcOwnerStamp(owner, active)) {
@@ -561,7 +570,6 @@ export function createImWindowRegistrationCore(
     };
     const write = () => {
       deliver();
-      domainWrite();
       lease.assertCurrent();
       ports.assertWritable();
       scope.assertCurrent();
@@ -702,6 +710,23 @@ export function createImWindowRegistrationCore(
     const next = prefsQueue.then(work);
     prefsQueue = next.then(() => undefined, () => undefined);
     return next;
+  }
+
+  function runPrefs<T>(
+    request: HostIpcHandlerContext,
+    mode: 'read' | 'write',
+    work: (ctx: ReturnType<typeof captureRequestContext>) => Promise<T> | T,
+  ): Promise<T> {
+    const ctx = captureRequestContext(request);
+    if (mode === 'write') ctx.write();
+    else ctx.deliver();
+    return enqueuePrefs(async () => {
+      if (mode === 'write') ctx.write();
+      else ctx.deliver();
+      const result = await work(ctx);
+      ctx.deliver();
+      return result;
+    });
   }
 
   function runOfficial<T>(
@@ -846,26 +871,32 @@ export function createImWindowRegistrationCore(
               }
             });
           case 'maker:hook-control:shared-prefs-get':
-            return await enqueuePrefs(async () => {
-              const ctx = captureRequestContext(request);
-              ctx.deliver();
-              const view: SharedProjectPrefsView = { prefs: listSharedProjectPrefs() };
-              ctx.deliver();
-              return { prefs: view };
-            });
+            return await runPrefs(request, 'read', () => ({
+              prefs: { prefs: listSharedProjectPrefs() } satisfies SharedProjectPrefsView,
+            }));
           case 'maker:hook-control:shared-prefs-set':
-            return await enqueuePrefs(async () => {
-              const ctx = captureRequestContext(request);
-              ctx.write();
+            return await runPrefs(request, 'write', async ctx => {
               const parsed = parseWorkspacePrefsWrite(args[0]);
-              await commitHostWorkspacePrefs([{
+              const committed = await commitHostWorkspacePrefs([{
                 channel: 'shared',
                 teamId: null,
                 workspace: parsed.workspace,
                 patch: parsed.patch,
               }], { assertWritable: ctx.write });
               ctx.deliver();
-              const view: SharedProjectPrefsView = { prefs: listSharedProjectPrefs() };
+              const view: SharedProjectPrefsView = {
+                prefs: committed.value.entries
+                  .filter(e => e.channel === 'shared')
+                  .map(e => ({
+                    workspace: e.workspace,
+                    model: e.model,
+                    effort: e.effort,
+                    agentKind: e.agentKind,
+                    permissionMode: e.permissionMode,
+                    teamId: e.teamId,
+                  }))
+                  .filter(row => row.model !== null || row.effort !== null || row.agentKind !== null || row.permissionMode !== null),
+              };
               if (isValid(ctx.deliver)) {
                 ports.publish({
                   type: 'plugin_push',
@@ -877,51 +908,46 @@ export function createImWindowRegistrationCore(
               return { prefs: view };
             });
           case 'maker:hook-control:workspace-provider-source-get':
-            return await enqueuePrefs(async () => {
-              const ctx = captureRequestContext(request);
-              ctx.deliver();
-              const entries = listWorkspaceProviderSources();
-              ctx.deliver();
-              return { entries };
-            });
+            return await runPrefs(request, 'read', () => ({ entries: listWorkspaceProviderSources() }));
           case 'maker:hook-control:workspace-provider-source-set':
-            return await enqueuePrefs(async () => {
-              const ctx = captureRequestContext(request);
-              ctx.write();
+            return await runPrefs(request, 'write', async ctx => {
               const parsed = parseWorkspaceProviderSourceWrite(args[0]);
-              const existing = listWorkspaceProviderSources();
-              const isReplace = existing.some(e => sameSourceKey(e, parsed.channel, parsed.teamId, parsed.workspace));
-              if (parsed.providerId !== null && !isReplace && existing.length >= HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES) {
-                throwIpcError('INVALID_PARAMS', 'too many workspace provider source entries');
-              }
-              const rest = existing.filter(e => !sameSourceKey(e, parsed.channel, parsed.teamId, parsed.workspace));
               const trimmedGroup = typeof parsed.modelGroup === 'string' && parsed.modelGroup.trim() ? parsed.modelGroup.trim() : null;
-              const next: WorkspaceProviderSourceEntry[] = parsed.providerId === null
-                ? rest
-                : [
-                    ...rest,
-                    {
-                      channel: parsed.channel,
-                      teamId: parsed.teamId,
-                      workspace: parsed.workspace,
-                      providerId: parsed.providerId,
-                      ...(parsed.agentDeviceId ? { agentDeviceId: parsed.agentDeviceId } : {}),
-                      ...(trimmedGroup ? { modelGroup: trimmedGroup } : {}),
-                    },
-                  ];
-              await getHostWorkspaceProviderSourceStore().commitAtomic(() => ({ set: { entries: next } }), { assertWritable: ctx.write });
+              const committed = await getHostWorkspaceProviderSourceStore().commitAtomic(current => {
+                const existing = current.value.entries;
+                const isReplace = existing.some(e => sameSourceKey(e, parsed.channel, parsed.teamId, parsed.workspace));
+                if (parsed.providerId !== null && !isReplace && existing.length >= HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES) {
+                  throwIpcError('INVALID_PARAMS', 'too many workspace provider source entries');
+                }
+                const rest = existing.filter(e => !sameSourceKey(e, parsed.channel, parsed.teamId, parsed.workspace));
+                const next: WorkspaceProviderSourceEntry[] = parsed.providerId === null
+                  ? rest
+                  : [
+                      ...rest,
+                      {
+                        channel: parsed.channel,
+                        teamId: parsed.teamId,
+                        workspace: parsed.workspace,
+                        providerId: parsed.providerId,
+                        ...(parsed.agentDeviceId ? { agentDeviceId: parsed.agentDeviceId } : {}),
+                        ...(trimmedGroup ? { modelGroup: trimmedGroup } : {}),
+                      },
+                    ];
+                return { set: { entries: next } };
+              }, { assertWritable: ctx.write });
               if (parsed.channel === 'shared') {
-                await getHostWorkspacePrefsStore().commitAtomic(current => ({
-                  set: {
-                    sharedOrigin: {
-                      ...(current.value.sharedOrigin ?? {}),
-                      [parsed.workspace]: SHARED_PREF_EDITED,
-                    },
-                  },
-                }), { assertWritable: ctx.write });
+                await getHostWorkspacePrefsStore().commitAtomic(current => {
+                  const pending = (['slack', 'telegram', 'x', 'feishu'] as const).some(ch => current.value.sharedAdopted?.[ch] !== true);
+                  const nextOrigin = pending ? SHARED_PREF_EDITED : null;
+                  if ((current.value.sharedOrigin?.[parsed.workspace] ?? null) === nextOrigin) return {};
+                  const sharedOrigin = { ...(current.value.sharedOrigin ?? {}) };
+                  if (nextOrigin === null) delete sharedOrigin[parsed.workspace];
+                  else sharedOrigin[parsed.workspace] = nextOrigin;
+                  return Object.keys(sharedOrigin).length === 0 ? { clear: ['sharedOrigin'] } : { set: { sharedOrigin } };
+                }, { assertWritable: ctx.write });
               }
               ctx.deliver();
-              const entries = listWorkspaceProviderSources();
+              const entries = committed.value.entries;
               if (isValid(ctx.deliver)) {
                 ports.publish({
                   type: 'plugin_push',
