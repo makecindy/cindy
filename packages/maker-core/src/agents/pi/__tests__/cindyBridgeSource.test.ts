@@ -318,7 +318,7 @@ it('keeps a composite-success wire projection when a same-projection rejection e
   const rejection = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
   const p = 'call_' + 'a'.repeat(59);
   const composite = `${p}|fc_ok`;
-  const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+  const ctx = { model: { api: 'google-generative-ai' },
     ui: { notify: vi.fn() } };
   const live = await loadRejectedRequestHooks();
   await live.fire('tool_execution_end', { isError: true, toolCallId: p, toolName: 'codemode',
@@ -335,6 +335,30 @@ it('keeps a composite-success wire projection when a same-projection rejection e
   const wire = JSON.stringify(out);
   expect(wire).toContain(`"tool_call_id":"${p}"`);
   expect(wire).toContain('"ok"');
+  expect(wire).not.toContain('The previous');
+});
+
+it('keeps a plain-success on hash-bounded chat when a rejected composite shares 64-char prefix (codex P2)', async () => {
+  const rejection = 'Validation failed for tool "read": bad\n\nReceived arguments:\n{}';
+  const p = 'call_' + 'a'.repeat(59);
+  const rejectedComposite = `${p}|fc_old`;
+  const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+    ui: { notify: vi.fn() } };
+  const live = await loadRejectedRequestHooks();
+  await live.fire('tool_execution_end', { isError: true, toolCallId: rejectedComposite, toolName: 'read',
+    result: { content: [{ type: 'text', text: rejection }] } }, ctx);
+  await live.fire('tool_execution_end', { isError: false, toolCallId: p, toolName: 'read',
+    result: { content: [{ type: 'text', text: rejection }] } }, ctx);
+  const out = await live.fire('before_provider_request', { payload: { messages: [
+    { role: 'user', content: 'go' },
+    { role: 'assistant', content: null, tool_calls: [
+      { id: p, type: 'function', function: { name: 'read', arguments: '{}' } },
+    ] },
+    { role: 'tool', tool_call_id: p, content: rejection },
+  ] } }, ctx);
+  const wire = JSON.stringify(out);
+  expect(wire).toContain(`"tool_call_id":"${p}"`);
+  expect(wire).toContain('"read"');
   expect(wire).not.toContain('The previous');
 });
 
@@ -3385,7 +3409,7 @@ describe('cindy-bridge extension source', () => {
     const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
     const nativeCallId = 'call_' + 'c'.repeat(90);
     const wireCallId = nativeCallId.slice(0, 40);
-    const ctx = { model: { api: 'openai-completions', provider: 'openai', compat: { maxToolCallIdLength: 64 } },
+    const ctx = { model: { api: 'openai-completions', provider: 'openai', compat: { maxToolCallIdLength: 40 } },
       ui: { notify: vi.fn() } };
     const live = await loadRejectedRequestHooks();
     await live.fire('tool_execution_end', {
@@ -3416,7 +3440,7 @@ describe('cindy-bridge extension source', () => {
     const nativeCompositeId = nativeCallId + '|' + nativeItemId;
     const hash = shortHash(nativeCompositeId).slice(0, 8);
     const wireCallId = nativeCallId.slice(0, 40 - hash.length - 1) + '_' + hash;
-    const ctx = { model: { api: 'openai-completions', provider: 'openai', compat: { maxToolCallIdLength: 64 } },
+    const ctx = { model: { api: 'openai-completions', provider: 'openai', compat: { maxToolCallIdLength: 40 } },
       ui: { notify: vi.fn() } };
     const live = await loadRejectedRequestHooks();
     await live.fire('tool_execution_end', {

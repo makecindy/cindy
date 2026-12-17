@@ -5341,20 +5341,21 @@ export default async function cindyBridge(piApi: any) {
     h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
     return (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36);
   }
-  const rejectedToolCallIdVariants = (id: string): string[] => {
+  const rejectedToolCallIdVariants = (id: string, hashOverlongWire = false): string[] => {
     const variants = new Set<string>();
     const add = (value: string): void => { if (value) variants.add(value); };
     const sanitize = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '_');
+    add(id);
+    add(sanitize(id));
+    if (hashOverlongWire) return [...variants];
     const responsesPart = (value: string): string => sanitize(value).slice(0, 64).replace(/_+$/, '');
     const googlePart = (value: string): string => sanitize(value).slice(0, 64);
     const parts = id.split('|');
-    add(id);
     for (const part of parts) {
       add(part);
       add(responsesPart(part));
       add(googlePart(part));
     }
-    add(sanitize(id));
     add(sanitize(id).slice(0, 64));
     add(responsesPart(id));
     add(googlePart(id));
@@ -5490,12 +5491,14 @@ export default async function cindyBridge(piApi: any) {
     rejectedHashes?: Map<string, Set<string>>,
     statuses?: Map<string, boolean[]>,
     resolution?: { resolved?: boolean },
+    model?: any,
   ): any {
     if (!rejectedIds || !rejectedIds.size || !payload || typeof payload !== 'object') return payload;
     const key = Array.isArray(payload.messages) ? 'messages'
       : Array.isArray(payload.input) ? 'input'
       : Array.isArray(payload.contents) ? 'contents' : null;
     if (!key) return payload;
+    const hashOverlongWire = model?.api === 'openai-completions' && model.compat?.maxToolCallIdLength === 64;
     const rejectedRecordedIds: string[] = [];
     const rejectedComparableIds: string[] = [];
     const rejectedAliasIndex = new Map<string, Set<string>>();
@@ -5545,7 +5548,8 @@ export default async function cindyBridge(piApi: any) {
     const comparableToolCallId = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '_');
     const truncatedPrefixKey = (comparable: string): string => comparable.length >= 24 ? comparable.slice(0, 24) : '';
     const isKnownTruncationProjection = (shorter: string, longer: string): boolean =>
-      shorter.length >= 24 && longer.length > shorter.length && longer.startsWith(shorter)
+      !hashOverlongWire
+        && shorter.length >= 24 && longer.length > shorter.length && longer.startsWith(shorter)
         && (shorter.length === 40 || shorter.length === 64);
     const sharesTruncatedComparableId = (left: string, right: string): boolean => {
       if (left === right) return true;
@@ -5557,7 +5561,7 @@ export default async function cindyBridge(piApi: any) {
       rejectedRecordedIds.push(recorded);
       rejectedComparableIds.push(comparableToolCallId(recorded));
       const recordedHashes = rejectedHashes?.get(recorded);
-      for (const alias of rejectedToolCallIdVariants(recorded)) {
+      for (const alias of rejectedToolCallIdVariants(recorded, hashOverlongWire)) {
         let owners = rejectedAliasIndex.get(alias);
         if (!owners) rejectedAliasIndex.set(alias, owners = new Set());
         owners.add(recorded);
@@ -5577,7 +5581,7 @@ export default async function cindyBridge(piApi: any) {
       bucket.push(i);
     }
     const matchesRejectedId = (id: string): boolean => {
-      for (const alias of rejectedToolCallIdVariants(id)) if (rejectedAliasIndex.has(alias)) return true;
+      for (const alias of rejectedToolCallIdVariants(id, hashOverlongWire)) if (rejectedAliasIndex.has(alias)) return true;
       const comparable = comparableToolCallId(id);
       const key = truncatedPrefixKey(comparable);
       if (!key) return false;
@@ -5589,7 +5593,7 @@ export default async function cindyBridge(piApi: any) {
     const hashesForId = (id: string): Set<string> | undefined => {
       if (!rejectedHashes || !rejectedHashes.size) return undefined;
       const hashes = new Set<string>();
-      for (const alias of rejectedToolCallIdVariants(id)) {
+      for (const alias of rejectedToolCallIdVariants(id, hashOverlongWire)) {
         const bucket = rejectedAliasHashIndex.get(alias);
         if (bucket) for (const hash of bucket) hashes.add(hash);
       }
@@ -5647,7 +5651,8 @@ export default async function cindyBridge(piApi: any) {
       return ids;
     };
     const statusAliasVariants = (nativeId: string): string[] => {
-      const variants = rejectedToolCallIdVariants(nativeId);
+      const variants = rejectedToolCallIdVariants(nativeId, hashOverlongWire);
+      if (hashOverlongWire) return variants;
       const wire = nativeId.replace(/[^a-zA-Z0-9_-]/g, '_');
       if (!nativeId.includes('|')) {
         if (wire.length > 40) variants.push(wire.slice(0, 40));
@@ -5958,7 +5963,7 @@ export default async function cindyBridge(piApi: any) {
     let next = (await nativeFastPayload(payload, model, ctx, runtimeRequest?.fast)) ?? payload;
     next = reserveLargeCompletionHeadroom(next, model, ctx) ?? next;
     next = dropRejectedToolCalls(next, rejectedToolCallIds, rejectedToolCallText,
-      rejectedToolCallHashes, toolCallStatuses, { resolved: rejectionResolvedByConversation });
+      rejectedToolCallHashes, toolCallStatuses, { resolved: rejectionResolvedByConversation }, model);
     if (modelRequestControlActive) {
       const geminiConfig = model.api === 'google-generative-ai' ? next?.config : undefined;
       const request = geminiConfig ? { ...next, config: { ...geminiConfig } } : next;
