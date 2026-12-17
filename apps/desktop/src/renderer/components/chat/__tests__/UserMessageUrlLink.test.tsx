@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { parseSessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  parseSessionPrUrl,
+  prStatusKey,
+  type PrStatusKind,
+  type PrStatusResult,
+  type SessionPrRef,
+} from '@cindy/maker-shared';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const prState = vi.hoisted(() => ({
   refs: [] as SessionPrRef[],
+  statuses: new Map<string, PrStatusResult>(),
+  listeners: new Set<() => void>(),
   session: { id: 'session-a' } as { id: string; deviceLinkDeviceId?: string } | null,
   sticky: undefined as string | undefined,
   invalidate: vi.fn(),
@@ -16,7 +24,17 @@ const prState = vi.hoisted(() => ({
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrRefsForSession: () => prState.refs,
-  usePrActions: () => ({ invalidateRemotePrRefs: prState.invalidate }),
+  usePrActions: () => ({
+    invalidateRemotePrRefs: prState.invalidate,
+    statusSource: {
+      getSuccessfulStatusesForSession: (id: string) =>
+        id === 'session-a' ? prState.statuses : new Map(),
+      subscribe: (listener: () => void) => {
+        prState.listeners.add(listener);
+        return () => prState.listeners.delete(listener);
+      },
+    },
+  }),
 }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: () => prState.session } }));
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({
@@ -67,6 +85,7 @@ import {
   _resetLinkOpenPreferenceForTests,
   useLinkOpenPreference,
 } from '@/hooks/useLinkOpenPreference';
+import { setDataOwnerGeneration, __testing as owner } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { UserMessageUrlLink } from '../UserMessageUrlLink';
 
@@ -86,10 +105,50 @@ function WebPreferenceButton({ value }: { value: 'sidebar' | 'external' }) {
   );
 }
 
+function prRef(prNumber: number): SessionPrRef {
+  return {
+    ...parseSessionPrUrl(`https://github.com/o/r/pull/${prNumber}`)!,
+    id: String(prNumber),
+    sessionId: 'session-a',
+    firstSeenAt: 1,
+    lastSeenAt: prNumber,
+  };
+}
+
+function confirmStatus(ref: SessionPrRef, status: PrStatusKind) {
+  prState.statuses = new Map(prState.statuses).set(prStatusKey(ref), {
+    ...ref,
+    ok: true,
+    status,
+    title: '',
+    htmlUrl: ref.url,
+    branch: '',
+    unresolvedCount: null,
+  });
+  prState.listeners.forEach((listener) => listener());
+}
+
+function addFromMenu(source: string, rows: SessionPrRef[], status?: PrStatusKind) {
+  const [added, ...previous] = rows;
+  prState.refs = previous;
+  for (const ref of previous) confirmStatus(ref, 'open');
+  if (status) confirmStatus(added, status);
+  if (source === 'remote') {
+    prState.sticky = 'host-a';
+    prState.remote.mockResolvedValueOnce(rows);
+  } else prState.manage.mockResolvedValueOnce(rows);
+  const view = render(<UserMessageUrlLink url={added.url} sessionId="session-a" />);
+  fireEvent.contextMenu(screen.getByRole('link'));
+  fireEvent.click(screen.getByText('chat.markdownRenderer.addPrToHeader'));
+  return view;
+}
+
 describe('UserMessageUrlLink', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prState.refs = [];
+    prState.statuses.clear();
+    prState.listeners.clear();
     prState.session = { id: 'session-a' };
     prState.sticky = undefined;
     prState.manage.mockReset().mockResolvedValue([]);
@@ -296,15 +355,109 @@ describe('UserMessageUrlLink', () => {
     },
   );
 
-  it('keeps the legacy success fallback when a remote host returns no list', async () => {
+  describe.each(['local', 'remote'])('%s PR placement', (source) => {
+    it.each(['merged', 'closed', 'open', 'draft'] as const)(
+      'reports the header order for a recent %s PR',
+      async (status) => {
+        addFromMenu(source, [7, 3, 2, 1].map(prRef), status);
+        if (status === 'merged' || status === 'closed') {
+          await waitFor(() =>
+            expect(toast.info).toHaveBeenCalledWith('chat.markdownRenderer.prSavedNotInHeader'),
+          );
+          expect(toast.success).not.toHaveBeenCalled();
+        } else {
+          await waitFor(() =>
+            expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prAddedToHeader'),
+          );
+          expect(toast.info).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    it('waits for a late status without repeating the write or guessing visibility', async () => {
+      const rows = [7, 3, 2, 1].map(prRef);
+      addFromMenu(source, rows);
+      await waitFor(() => expect(prState.listeners.size).toBe(1));
+      expect(toast.success).not.toHaveBeenCalled();
+      fireEvent.contextMenu(screen.getByRole('link'));
+      fireEvent.click(screen.getByText('chat.markdownRenderer.addPrToHeader'));
+      await act(async () => confirmStatus(rows[0], 'merged'));
+      expect(toast.info).toHaveBeenCalledWith('chat.markdownRenderer.prSavedNotInHeader');
+      expect(source === 'remote' ? prState.remote : prState.manage).toHaveBeenCalledTimes(1);
+      expect(prState.listeners.size).toBe(0);
+    });
+  });
+
+  it('confirms only the save if statuses stay unknown, then ignores late updates', async () => {
+    vi.useFakeTimers();
+    try {
+      const rows = [7, 3, 2, 1].map(prRef);
+      addFromMenu('local', rows);
+      await act(async () => vi.runAllTimersAsync());
+      expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prSaved');
+      expect(prState.listeners.size).toBe(0);
+      confirmStatus(rows[0], 'merged');
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      expect(toast.info).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits when another unresolved PR could free a slot for the newly closed PR', async () => {
+    const rows = [7, 3, 2, 1].map(prRef);
+    addFromMenu('local', rows, 'closed');
+    prState.statuses.delete(prStatusKey(rows[1]));
+    await waitFor(() => expect(prState.listeners.size).toBe(1));
+    expect(toast.info).not.toHaveBeenCalled();
+    await act(async () => confirmStatus(rows[1], 'merged'));
+    expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prAddedToHeader');
+  });
+
+  it('respects explicit order and excludes removed and legacy associations', async () => {
+    const rows = [7, 3, 2, 1].map(prRef);
+    rows[0].priority = 1;
+    rows[1].pinned = true;
+    addFromMenu(
+      'local',
+      [
+        ...rows,
+        { ...prRef(8), removedAt: 1, pinned: true },
+        { ...prRef(9), associationSource: 'legacy', pinned: true },
+      ],
+      'closed',
+    );
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prAddedToHeader'),
+    );
+  });
+
+  it.each(['session', 'account'])('drops pending feedback on %s change', async (change) => {
+    const rows = [7, 3, 2, 1].map(prRef);
+    const view = addFromMenu('local', rows);
+    await waitFor(() => expect(prState.listeners.size).toBe(1));
+    try {
+      if (change === 'account') setDataOwnerGeneration('another');
+      else view.rerender(<UserMessageUrlLink url={rows[0].url} sessionId="session-b" />);
+      await act(async () => confirmStatus(rows[0], 'closed'));
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.info).not.toHaveBeenCalled();
+      expect(prState.listeners.size).toBe(0);
+    } finally {
+      owner.reset();
+    }
+  });
+
+  it('confirms only the save when a remote host returns no list', async () => {
     prState.sticky = 'host-a';
     prState.remote.mockResolvedValueOnce(undefined);
     render(<UserMessageUrlLink url="https://github.com/o/r/pull/7" sessionId="session-a" />);
     fireEvent.contextMenu(screen.getByRole('link'));
     fireEvent.click(screen.getByText('chat.markdownRenderer.addPrToHeader'));
     await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prAddedToHeader'),
+      expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prSaved'),
     );
+    expect(toast.success).toHaveBeenCalledTimes(1);
     expect(toast.error).not.toHaveBeenCalled();
   });
 
