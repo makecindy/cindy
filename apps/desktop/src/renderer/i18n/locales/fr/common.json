@@ -2330,6 +2330,7 @@
       "footnote": "Phase A : gestion des connexions SSH uniquement. L'exécution d'Agents sur la machine distante arrivera dans une prochaine mise à jour.",
       "viaAuth": "via {{label}}",
       "managedAliasConflict": "Cet alias SSH est défini à la fois dans la configuration gérée par Cindy et dans une configuration externe. Les détails de connexion sont en lecture seule et cet hôte ne peut pas être retiré ici.",
+      "clientModeHint": "En mode client, vous ne pouvez pas ajouter, modifier ou supprimer des hôtes.",
       "readOnlyFromSshConfig": "Les détails de connexion proviennent de la configuration SSH",
       "importedAgentHint": "S’authentifie via l’agent local de clés SSH (ssh-agent). Une connexion ssh réussie dans le terminal ne garantit pas que l’agent est prêt.",
       "agentError": {
@@ -8073,6 +8074,8 @@
           "unlink": "Dissocier WeCom",
           "unlinkConfirmTitle": "Dissocier WeCom (organisation) ?",
           "unlinkConfirmDescription": "WeCom ne transmettra plus de messages à cet appareil. Vos projets locaux et les autres canaux ne sont pas affectés.",
+          "pluginLabel": "Mes documents et agenda · plugin WeCom",
+          "pluginOpen": "Ouvrir",
           "status": {
             "checking": "Vérification de la prise en charge par le serveur…",
             "unavailable": "Indisponible sur ce serveur",
@@ -13929,6 +13932,7 @@
       "doneCount_one": "{{count}} terminée",
       "doneCount_other": "{{count}} terminées",
       "recentTasks": "Tâches récentes",
+      "activeTasksHint": "Consulter le résultat ne termine pas la tâche.",
       "unread": "Résultat non lu",
       "outputs": "Productions",
       "outputMeta": "{{time}} · {{task}}",
@@ -16197,6 +16201,7 @@
       "needsYou": "Action requise",
       "inProgress": "En cours",
       "openInMain": "Ouvrir dans la vue principale",
+      "canContinue": "Prêt à continuer",
       "prevTask": "Tâche précédente",
       "nextTask": "Tâche suivante",
       "summaryNeedsYou_one": "{{count}} action requise",
@@ -20427,7 +20432,9 @@
       "connectionAdded": "Adresse de connexion de « {{label}} » ajoutée"
     },
     "ghostPreview": {
-      "opened": "Page d'aperçu ouverte"
+      "opened": "Page d'aperçu ouverte",
+      "remoteExpiredTitle": "Cet aperçu a expiré",
+      "remoteExpiredBody": "Revenez à la conversation et cliquez à nouveau sur le bouton de la carte du plugin."
     },
     "sideChat": {
       "returnMain": "Retour à la tâche principale",
@@ -20554,6 +20561,7 @@
       "limitedUntil": "Le compte avec abonnement utilisé par cette tâche a atteint sa limite d’utilisation. Réinitialisation prévue : {{resetAt}}. Attendez cette date ou choisissez une autre source de modèles.",
       "loginRequired": "Le compte avec abonnement utilisé par cette tâche nécessite une nouvelle connexion. Reconnectez-vous sur l’ordinateur qui exécute la tâche, puis réessayez.",
       "verificationRequired": "Le compte Google utilisé par cette tâche doit être validé. Connectez-vous à Google avec ce compte dans un navigateur, terminez la validation, puis réessayez. Vous pouvez aussi passer à un autre compte dans les réglages du fournisseur de modèles.",
+      "sourceUnavailable": "La source du modèle actuel n’est pas disponible. Choisissez une autre source ou réessayez plus tard.",
       "licenseRequired": "Le compte Google utilisé par cette tâche n’a pas de licence pour ce service. Pour un compte professionnel ou scolaire, demandez à votre administrateur de vous attribuer une licence. Pour un compte personnel, mettez Antigravity à jour vers la dernière version, reconnectez-vous, puis réessayez. Vous pouvez aussi passer à un autre compte dans les réglages du fournisseur de modèles.",
       "signingIn": "La connexion au compte avec abonnement utilisé par cette tâche est en cours. Réessayez une fois la connexion terminée.",
       "unavailable": "Le compte avec abonnement affecté à cette tâche ne peut pas être utilisé pour cette demande. Vérifiez le compte dans les paramètres du fournisseur de modèles sur l’ordinateur d’exécution, ou choisissez une autre source de modèles.",

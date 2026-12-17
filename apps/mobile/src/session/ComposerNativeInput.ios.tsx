@@ -76,6 +76,7 @@ type Props = ViewProps & {
 };
 const nativeComposerModule = requireOptionalNativeModule<{
   available?: boolean;
+  interruptedKeyboardRecovery?: boolean;
   keyboardRecovery?: boolean;
   detachDraftForSend?: boolean;
   detachDraftAfterEdits?: boolean;
@@ -106,7 +107,8 @@ export const ComposerNativeInput = forwardRef<
   const onBlurRef = useRef(props.onBlur);
   onBlurRef.current = props.onBlur;
   const keyboardRecovery = useIosKeyboardFocusRecovery({
-    enabled: !nativeKeyboardRecoveryAvailable,
+    enabled: nativeComposerModule?.interruptedKeyboardRecovery !== true,
+    nativeHandlesHide: nativeKeyboardRecoveryAvailable,
     editable: props.editable !== false,
     blur: () => { void native.current?.blur(); },
     focus: () => { void native.current?.focus(); },

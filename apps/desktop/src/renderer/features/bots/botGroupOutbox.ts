@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
+import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import { setBotGroupOutboxAttachmentUrls } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -16,7 +16,12 @@ import type {
   BotGroupSendResult,
   BotGroupSlowmodeScope,
 } from '../../../shared/botGroupChat';
-import { toBotGroupAttachmentInputs } from './botGroupAttachments';
+import {
+  BotGroupAttachmentPrepareError,
+  isVirtualClipboardPath,
+  prepareBotGroupAttachmentsForSend,
+  toBotGroupAttachmentInputs,
+} from './botGroupAttachments';
 import type { BotGroupTrackedMention } from './botGroupMentions';
 import { botGroupErrorKey } from './botGroupPresentation';
 import { recordBotGroupSlowmodeLimit, recordBotGroupSlowmodeSent } from './botGroupSlowmode';
@@ -450,7 +455,7 @@ function displayAttachments(files: readonly AttachedFile[]): BotGroupAttachment[
     mimeType: file.mimeType,
     size: file.size ?? 0,
     url: file.url ?? null,
-    path: file.path || null,
+    path: file.path && !isVirtualClipboardPath(file.path) ? file.path : null,
     ...(file.annotated ? { annotated: true } : {}),
   }));
 }
@@ -511,9 +516,8 @@ function prepare(groupId: string, clientId: string): Promise<readonly AttachedFi
   if (existing && existing.revision === entry.entryRevision) return existing.promise;
   const requestGeneration = generation;
   const requestOwner = getDataOwnerGeneration();
-  const pending = materializeAnnotatedAttachmentsForSend(entry.files, entry.attachmentScope, { burnFailure: 'abort' })
-    .then((files) => {
-      const prepared = files ?? [];
+  const pending = prepareBotGroupAttachmentsForSend(entry.files, entry.attachmentScope)
+    .then((prepared) => {
       const current = groups.get(groupId)?.entries.find(row => row.input.clientId === clientId);
       if (requestGeneration === generation && isDataOwnerGenerationCurrent(requestOwner)
         && current?.entryRevision === entry.entryRevision && !current?.editHold) {
@@ -695,9 +699,17 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     }
   } catch (error) {
     if (execution && stage === 'materialize' && isDataOwnerGenerationCurrent(owner)) {
-      await coordinate({ action: 'fail', owner, execution,
-        errorKey: isAnnotationBurnInError(error) ? 'chat.media.annotateBurnFailedNotSent' : 'bots.groupChat.composer.sendFailed',
-        retryable: true }).catch(() => undefined);
+      await coordinate({
+        action: 'fail',
+        owner,
+        execution,
+        errorKey: isAnnotationBurnInError(error)
+          ? 'chat.media.annotateBurnFailedNotSent'
+          : error instanceof BotGroupAttachmentPrepareError
+            ? 'bots.groupChat.composer.attachmentsFailed'
+            : 'bots.groupChat.composer.sendFailed',
+        retryable: error instanceof BotGroupAttachmentPrepareError ? error.retryable : true,
+      }).catch(() => undefined);
     }
   } finally {
     if (isDataOwnerGenerationCurrent(owner)) void refreshCoordinator().catch(() => undefined);
@@ -755,7 +767,12 @@ async function submitOwned(
       if (!durable()) releaseStaged(files);
       return;
     }
-    if (isAnnotationBurnInError(error)) errorKey = 'chat.media.annotateBurnFailedNotSent';
+    if (isAnnotationBurnInError(error)) {
+      errorKey = 'chat.media.annotateBurnFailedNotSent';
+    } else if (error instanceof BotGroupAttachmentPrepareError) {
+      errorKey = 'bots.groupChat.composer.attachmentsFailed';
+      retryable = error.retryable;
+    }
   }
   const failed = update(groupId, clientId, { status: 'failed', errorKey, retryable, baseline: undefined });
   if (!failed) return;
