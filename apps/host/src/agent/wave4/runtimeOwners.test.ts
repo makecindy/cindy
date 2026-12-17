@@ -1511,7 +1511,7 @@ const thirdOperations = {
   chatRooms: [
     ...['continue', 'create', 'delete', 'plan-continue', 'plan-dismiss', 'plan-edit', 'plan-retry', 'plan-start',
       'set-members', 'stop', 'update'].map(name => 'maker:bot-group:' + name),
-    ...['listThreads', 'previewInvite', 'reactors', 'readers', 'thread', 'followThread', 'reply', 'shareToMain']
+    ...['listThreads', 'previewInvite', 'reactors', 'reactors-page', 'readers', 'thread', 'followThread', 'reply', 'shareToMain']
       .map(name => 'maker:chat-server:' + name),
   ],
   plugins: ['plugin-publisher:start-installed', 'plugin-publisher:resolve-confirm',
@@ -1583,7 +1583,7 @@ async function thirdFixture(t: TestContext) {
   f.owners.registerSessionWindow(page.captureWave4().scope.registration, {
     role: 'main', send: deny,
     async captureRoom(ctx) {
-      return { run: execute => execute(), capture(request, id) {
+      return { snapshot: undefined, run: execute => execute(), capture(request, id) {
         assert.equal(request, ctx);
         assert.equal(ctx.callerDocument, 'original');
         assert.ok(id === undefined || id === room);
@@ -1607,10 +1607,10 @@ async function thirdFixture(t: TestContext) {
   return { ...f, page, other, third, room, connection, hold, revokeRoom: () => revision++, startScheduler };
 }
 
-test('batch three binds fifty internal operations to their own areas and refuses stale calls', async t => {
+test('batch three binds fifty-one internal operations to their own areas and refuses stale calls', async t => {
   const f = await thirdFixture(t);
   const names = Object.values(thirdOperations).flat();
-  assert.equal(new Set(names).size, 50);
+  assert.equal(new Set(names).size, 51);
   const bound = [];
   for (const area of Object.keys(thirdOperations) as Array<keyof typeof thirdOperations>) {
     const capture = f.page.captureWave4();
@@ -1874,7 +1874,7 @@ async function attachRooms(f: Awaited<ReturnType<typeof ownerFixture>>, mode: Ro
   };
 }
 
-test('room wiring runs thirteen cloud operations on two endorsed streams', async t => {
+test('room wiring runs fourteen cloud operations on two endorsed streams', async t => {
   const f = await managedWindows(t, 'cloud');
   const { groupId, rootId, planId, writes } = f.rooms!;
   const a = await f.window('main'), b = await f.window('secondary');
@@ -1894,6 +1894,7 @@ test('room wiring runs thirteen cloud operations on two endorsed streams', async
   assert.equal(preview.groupId, groupId);
   await invoke(a, 'readers', { groupId, messageId: rootId });
   await invoke(b, 'reactors', { groupId, messageId: rootId, emoji: '👍' });
+  await invoke(b, 'reactors-page', { groupId, messageId: rootId, emoji: '👍' });
   await invoke(a, 'thread', { ...topic, markRead: false });
   assert.equal(writes.length, 0);
   assert.equal((await invoke(b, 'thread', { ...topic, markRead: true })).readBefore, 11);
@@ -1910,7 +1911,7 @@ test('room wiring runs thirteen cloud operations on two endorsed streams', async
   for (const action of ['start', 'continue', 'retry', 'edit', 'dismiss'])
     await invoke(b, 'plan-' + action, { groupId, planId, ...(action === 'edit' ? { action: 'remove', position: 1 } : {}) });
   assert.deepEqual(writes.slice(4).map(w => w.action), ['start', 'continue', 'retry', 'remove', 'dismiss']);
-  assert.equal(seen.size, 13);
+  assert.equal(seen.size, 14);
   assert.equal(f.registered.get(a.doc.id), 'main');
   assert.equal(f.registered.get(b.doc.id), 'secondary');
   assert.equal(f.registered.size, 2);
