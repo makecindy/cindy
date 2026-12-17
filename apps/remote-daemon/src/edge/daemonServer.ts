@@ -689,7 +689,23 @@ export class RemoteDaemonServer {
       }
 
       if (req.method === 'GET' && url.pathname === '/api/remote-desktop/permissions') {
-        sendJson(200, await this.remoteDesktop.permissions());
+        const access = await this.remoteDesktop.permissions();
+        sendJson(200, process.platform === 'darwin' && process.env.CINDY_REMOTE_DAEMON_MAC_SUPERVISOR === '1'
+          ? { ...access, macSupervisor: true } : access);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/remote-desktop/prepare-mac-standby') {
+        const { session, supervisorPid } = await readJsonBody(req);
+        if (process.platform !== 'darwin' || this.upstream?.kind !== 'desktop' || !this.upstream.desktopSession ||
+            this.upstream.appVersion !== this.version || session !== this.upstream.desktopSession || supervisorPid !== process.ppid) {
+          sendJson(403, { error: 'DESKTOP_UNAVAILABLE' });
+          return;
+        }
+        const settings = this.getSettings();
+        const ready = !this.upstreamUpgrading && settings.remoteDesktopEnabled && settings.remoteControlEnabled &&
+          this.upgradeController.reserveIdleRestart();
+        sendJson(200, { ready });
         return;
       }
 

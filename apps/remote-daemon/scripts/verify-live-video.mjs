@@ -47,9 +47,11 @@ function processes(daemon, media) {
     return JSON.parse(run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script.join('\n')]));
   }
   check(process.platform === 'darwin', 'PLATFORM');
+  const supervisor = run('/bin/ps', ['-p', String(daemon), '-o', 'ppid=']);
+  check(/^\d+$/.test(supervisor) && Number(supervisor) > 1, 'SUPERVISOR_PID');
   const capture = run('/usr/bin/pgrep', ['-P', String(media)]);
   check(/^\d+$/.test(capture), 'CAPTURE_PID');
-  return run('/bin/ps', ['-ww', '-p', [daemon, media, capture].join(','), '-o', 'pid=,ppid=,comm='])
+  return run('/bin/ps', ['-ww', '-p', [supervisor, daemon, media, capture].join(','), '-o', 'pid=,ppid=,comm='])
     .split('\n').map(line => {
       const [, pid, parent, file] = line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/);
       return { ProcessId: Number(pid), ParentProcessId: Number(parent), ExecutablePath: file };
@@ -73,6 +75,10 @@ export async function verifyProcesses(current, daemon, media, list = processes(d
   check(samePath(await realpath(child.ExecutablePath), path.join(tools,
     'cindy-remote-media' + suffix)), 'MEDIA_PATH');
   if (mac) {
+    const supervisor = list.find(p => p.ProcessId === host.ParentProcessId);
+    const expected = path.resolve(current, '../../state/CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon');
+    check(supervisor && supervisor.ParentProcessId === 1 &&
+      samePath(await realpath(supervisor.ExecutablePath), expected), 'SUPERVISOR_PATH');
     const capture = list.find(p => p.ParentProcessId === media);
     check(capture && samePath(await realpath(capture.ExecutablePath),
       path.join(tools, 'cindy-macos-h264-capture')), 'CAPTURE_PATH');
@@ -128,6 +134,7 @@ export async function verifyLiveVideo(resources, root, version) {
   };
   const verifyPermissions = async () => {
     const permissions = await get('/api/remote-desktop/permissions');
+    if (process.platform === 'darwin') check(permissions.macSupervisor === true, 'MAC_SUPERVISOR');
     check(permissions.capture === true && permissions.control === true, 'PERMISSIONS');
   };
   await verifyPermissions();

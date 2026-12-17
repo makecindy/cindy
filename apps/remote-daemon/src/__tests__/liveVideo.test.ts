@@ -71,8 +71,16 @@ it('rejects stale version pointers, changed payloads and media launched outside 
       { ProcessId: 11, ParentProcessId: 10, ExecutablePath: path.join(current, tools, media) },
       { ProcessId: 12, ParentProcessId: 11, ExecutablePath: path.join(current, tools, 'cindy-macos-h264-capture') },
     ];
+    if (mac) {
+      const supervisor = path.join(root, 'state', entry);
+      await put(supervisor, 'supervisor');
+      processes[0]!.ParentProcessId = 9;
+      processes.push({ ProcessId: 9, ParentProcessId: 1, ExecutablePath: path.join(current, runtime) });
+      await expect(verifyProcesses(current, 10, 11, processes)).rejects.toThrow('SUPERVISOR_PATH');
+      processes[3]!.ExecutablePath = supervisor;
+    }
     await verifyProcesses(current, 10, 11, processes);
-    await expect(verifyProcesses(current, 9, 11, processes)).rejects.toThrow('PROCESS_TREE');
+    await expect(verifyProcesses(current, 8, 11, processes)).rejects.toThrow('PROCESS_TREE');
     processes[1]!.ExecutablePath = path.join(source, tools, media);
     await expect(verifyProcesses(current, 10, 11, processes)).rejects.toThrow('MEDIA_PATH');
     await put(path.join(installed, tools, media), 'old media, same version');

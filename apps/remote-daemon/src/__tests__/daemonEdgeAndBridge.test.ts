@@ -54,6 +54,35 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     vi.restoreAllMocks();
   });
 
+  it('binds a macOS supervisor restart to the attached desktop, its parent process and the idle window', async () => {
+    const rootDir = path.join(tmpRoot, 'mac-standby');
+    const server = new RemoteDaemonServer({
+      rootDir, version: '1.0.0', disconnectGraceMs: 0,
+      adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+    const { endpoint, token } = (await discoverRemoteDaemon(rootDir))!;
+    const url = endpoint.url + '/api/remote-desktop/prepare-mac-standby';
+    expect((await fetch(url, { method: 'POST' })).status).toBe(401);
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir, kind: 'desktop', desktopStandby: true, appVersion: '1.0.0', onInvoke: async () => null,
+    });
+    await desktopV1.connect();
+    expect(desktopV1.matchesDesktopVersion).toBe(true);
+    const headers = { authorization: 'Bearer ' + token, 'x-cindy-daemon-instance': endpoint.instanceId };
+    expect((await fetch(url, { method: 'POST', headers, body: JSON.stringify({ supervisorPid: process.ppid }) })).status).toBe(403);
+    expect(await desktopV1.prepareMacStandby(process.pid)).toBe(false);
+    const active = vi.spyOn(server.remoteDesktop, 'hasActiveSession').mockReturnValue(true);
+    expect(await desktopV1.prepareMacStandby(process.ppid)).toBe(false);
+    active.mockReturnValue(false);
+    expect(await desktopV1.prepareMacStandby(process.ppid)).toBe(process.platform === 'darwin');
+    if (process.platform === 'darwin') {
+      await expect(server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [{ op: 'start' }])).rejects.toThrow('DESKTOP_BUSY');
+    }
+  });
+
   it('keeps video diagnostics local, authenticated and bound to the current lease', async () => {
     const rootDir = path.join(tmpRoot, 'local-video');
     const server = new RemoteDaemonServer({ rootDir, adapter: {
