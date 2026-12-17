@@ -1460,6 +1460,37 @@ describe('composeForkOriginHandoff', () => {
 });
 
 describe('prependHandoffToUserMessage', () => {
+  it('keeps a condensed Pi to Codex handoff valid when an excerpt splits an emoji', () => {
+    const { handoff, handoffCoverage } = buildHandoff([
+      msg('assistant', '🔊'.repeat(18_000)),
+    ], {
+      fromLabel: 'Pi', fromAgentKind: 'pi', toLabel: 'Codex', toAgentKind: 'codex', targetContextWindow: 200_000,
+    });
+    expect(handoffCoverage).toBe('condensed');
+    const { wire } = attachHandoffToUserMessage('continue', handoff, 'codex');
+    expect(wire).toBeTypeOf('string');
+    expect(String(wire).isWellFormed()).toBe(true);
+    expect(wire).toContain('🔊');
+    expect(wire).toMatch(/\n\ncontinue$/);
+  });
+
+  it('repairs only lone surrogates in the final handoff attached to a retry', () => {
+    const saved = '🔊\ud83d\n…(middle omitted)…\n\udd0a\\ud83d';
+    const message = { type: 'user' as const, content: [{ type: 'text', text: 'retry 🔊' }] };
+    const { wire } = attachHandoffToUserMessage(message, saved, 'codex');
+    expect(wire).toEqual({
+      type: 'user',
+      content: [{ type: 'text', text: '🔊\ufffd\n…(middle omitted)…\n\ufffd\\ud83d' }, ...message.content],
+    });
+  });
+
+  it('repairs an appended handoff without moving the leading slash command', () => {
+    expect(attachHandoffToUserMessage('/review', 'context\ud83d', 'pi')).toEqual({
+      wire: '/review\n\ncontext\ufffd',
+      attached: true,
+    });
+  });
+
   it('string 形态直接前拼', () => {
     expect(prependHandoffToUserMessage('新消息', 'HANDOFF')).toBe('HANDOFF\n\n新消息');
   });
@@ -1479,6 +1510,60 @@ describe('prependHandoffToUserMessage', () => {
       content: [{ type: 'text', text: 'H' }, { type: 'text', text: '新消息' }],
     });
     expect(original.content).toHaveLength(1);
+  });
+});
+
+describe('Pi to Codex handoff text', () => {
+  const options = {
+    fromLabel: 'Pi', fromAgentKind: 'pi', toLabel: 'Codex', toAgentKind: 'codex', reason: 'agent-switch',
+  } as const;
+
+  it('keeps intact characters and literal escapes in a complete replay', () => {
+    const text = '🔊𠮷 \\ud83d';
+    const result = buildHandoff([msg('assistant', text)], options);
+    expect(result.handoffCoverage).toBe('complete');
+    expect(result.handoff).toContain(text);
+  });
+
+  it('repairs already damaged history before saving a new replay', () => {
+    const result = buildHandoff([msg('assistant', 'before\ud83d after\udd0a 🔊')], options);
+    expect(result.handoff).toContain('before\ufffd after\ufffd 🔊');
+    expect(result.handoffBytes).toBe(Buffer.byteLength(result.handoff));
+    expect(result.handoffTokens).toBe(estimateHandoffTokens(result.handoff));
+  });
+
+  it('omits both split characters at the edges of a condensed assistant reply', () => {
+    const head = '🔊' + 'x'.repeat(107);
+    const tail = 'y'.repeat(107) + '𠮷';
+    const source = [
+      msg('assistant', head + '🔊' + 'z'.repeat(16_000) + '𠮷' + tail),
+      ...Array.from({ length: 4 }, (_, i) => msg('user', `Follow-up ${i}`, i + 1)),
+    ];
+    const result = buildHandoff(source, options);
+    expect(result.handoffCoverage).toBe('condensed');
+    expect(result.handoff).toContain(`${head}\n…(middle omitted)…\n${tail}`);
+    expect(result.handoff.length).toBeLessThanOrEqual(16_000);
+    expect(result.handoffBytes).toBe(Buffer.byteLength(result.handoff));
+  });
+
+  it('keeps command and attachment prefixes within their original limits', () => {
+    const command = 'x'.repeat(119);
+    const file = 'y'.repeat(119 - '…(truncated)'.length);
+    const handoff = buildHandoffText([
+      msg('user', { text: 'Check', files: [{ name: file + '🔊-report-long.txt' }] }),
+      msg('tool_use', { toolName: 'Bash', input: { command: command + '🔊end' } }),
+    ], options);
+    expect(handoff).toContain(command + '…(truncated)');
+    expect(handoff).toContain(file + '…(truncated)');
+    expect(handoff).toContain(command + '🔊end');
+  });
+
+  it('keeps complete code points on both sides of the preview marker', () => {
+    const marker = '\n…(preview shortened)…\n';
+    const room = 2048 - marker.length;
+    const head = 'a'.repeat(Math.ceil(room / 2) - 1);
+    const tail = 'b'.repeat(Math.floor(room / 2) - 1);
+    expect(handoffPreviewText(head + '🔊' + 'c'.repeat(100) + '🔊' + tail)).toBe(head + marker + tail);
   });
 });
 

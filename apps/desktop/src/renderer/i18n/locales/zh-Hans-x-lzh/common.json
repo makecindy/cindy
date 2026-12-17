@@ -18057,8 +18057,6 @@
     },
     "planReview": {
       "title": "审 Agent 之谋",
-      "hintSelect": "选文即可予 Agent 留评",
-      "hintEditMode": "用 @ 评论模式以增行内评论",
       "restoreAria": "复谋之查看",
       "toolbar": {
         "edit": "修谋",
@@ -18112,6 +18110,8 @@
       "alwaysAllowScoped": "此差事恒许 {{scope}}",
       "alwaysAllowScopedHint": "及于整个差事，且仅限此处所列之范围。",
       "alwaysAllowSessionHint": "及于整个差事，不止此一请求。",
+      "alwaysAllowForgePlugin": "恒许",
+      "alwaysAllowForgePluginHint": "此后由同址续更此机自造之法器，不再复询。",
       "autoReviewUnavailable": "自动审批未竟，请确认是否许此举。",
       "autoReviewReason": "自动审批须君定夺：{{reason}}",
       "titleCommand": "许运行此指令？",
@@ -21867,6 +21867,8 @@
       "cleanBatch": "清此批",
       "retryScanLater": "此批未查，稍后再试。",
       "measurementProgress": "此批已計 {{measured}}/{{total}}",
+      "measuring": "计度中",
+      "measuringTip": "正量此 worktree 所占",
       "notCounted": "未计",
       "notMeasured": "未计",
       "lastMeasured": "前次计于 {{time}}",

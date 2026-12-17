@@ -18057,8 +18057,6 @@
     },
     "planReview": {
       "title": "審閱 Agent 的計劃",
-      "hintSelect": "選中文字即可給 Agent 留評論",
-      "hintEditMode": "使用 @ 評論模式新增行內評論",
       "restoreAria": "恢復計劃檢視",
       "toolbar": {
         "edit": "編輯計劃",
@@ -18112,6 +18110,8 @@
       "alwaysAllowScoped": "本任務都允許 {{scope}}",
       "alwaysAllowScopedHint": "作用於整個任務，且只限這裡列出的範圍。",
       "alwaysAllowSessionHint": "作用於整個任務，不只是這一次請求。",
+      "alwaysAllowForgePlugin": "始終允許",
+      "alwaysAllowForgePluginHint": "後續從同一目錄更新此本機開發的插件時不再彈窗確認。",
       "autoReviewUnavailable": "自動審核未完成，請確認要不要允許這次操作。",
       "autoReviewReason": "自動審核需要你決定：{{reason}}",
       "titleCommand": "允許執行這條指令？",
@@ -21867,6 +21867,8 @@
       "cleanBatch": "清理本批",
       "retryScanLater": "這批檢查暫未推進，請稍後重試。",
       "measurementProgress": "本批已統計 {{measured}}/{{total}}",
+      "measuring": "統計中",
+      "measuringTip": "正在統計目前 worktree 空間",
       "notCounted": "未統計",
       "notMeasured": "未估算",
       "lastMeasured": "上次估算時間 {{time}}",
