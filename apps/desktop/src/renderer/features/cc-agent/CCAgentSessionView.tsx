@@ -209,7 +209,7 @@ import type { CreateWorkerForm } from './CreateWorkerPopover';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { requestNewWorkerWhenPanelVisible } from './lib/newWorkerShortcut';
 import { leadModelDefaultFromSession } from '@/state/workerCreationPrefs';
-import { createWorkerLabel } from './workerLabel';
+import { createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel } from './workerLabel';
 import { getRemoteDraftDefaults } from './remoteDraftDefaultsCache';
 import { setModelWithWindowConfirmation } from './lib/modelWindowConfirmation';
 import { TakeoverMask } from '@/components/new-chat/TakeoverMask';
@@ -3932,6 +3932,10 @@ function CCAgentSessionContent({
       const previousWorker = collabWorker;
       const orcaDeviceId = getStickySessionDeviceId(collabSessionId);
       const remoteProject = !!orcaDeviceId && hasWorkerProjectFields(form);
+      const owner = getDataOwnerGeneration();
+      const suggestionRequest = requestWorkerLabelSuggestions([form.role]);
+      const suggestions = suggestionRequest ? await suggestionRequest : undefined;
+      if (mountedTeamLead.current !== collabSessionId || !isDataOwnerGenerationCurrent(owner)) return;
       await submitSingleOrcaEnable({
         leadSessionId: collabSessionId,
         form,
@@ -3942,7 +3946,7 @@ function CCAgentSessionContent({
           leadSessionId: collabSessionId,
           deviceId: orcaDeviceId,
           form,
-          label: createWorkerLabel(form.role, []),
+          label: createWorkerLabel(workerRoleForLabel(form.role, suggestions), []),
           companion: companionEnable,
         }, beforeRequest),
         revealWorkers: !isCompactRail && !companionEnable ? () => revealOrcaWorkersTab(collabSessionId) : undefined,
