@@ -7120,6 +7120,62 @@ describe('makerChatStore text delta batching', () => {
     expect(sent).toEqual([saved!.clientId, saved!.clientId]);
   });
 
+  it.each(['relay', 'presence', 'route'])('reopens remote delivery verification across a %s change before a stale receipt returns', async change => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    const stale = Promise.withResolvers<Message[]>();
+    const fresh = Promise.withResolvers<Message[]>();
+    const attempts: AgentInputQueuedMessage[] = [];
+    const attachment: AttachedFile = { id: 'kept', name: 'draft.png', category: 'image', path: '', ext: '.png',
+      size: 1, mimeType: 'image/png', url: 'cindy-media://blobs/draft.png' };
+    let reads = 0;
+    deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel === 'maker:input:enqueue') {
+        attempts.push(args[1] as AgentInputQueuedMessage);
+        if (attempts.length === 1) throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost');
+        return projection(SESSION_ID, { pendingQueue: [attempts[1]!] });
+      }
+      if (channel === 'local-db:messages:around-client-id') {
+        reads++;
+        if (reads === 1) throw new Error('[DEVICE_LINK_NOT_CONNECTED] disconnected');
+        if (reads === 2) return stale.promise;
+        if (reads === 3) return fresh.promise;
+        throw new Error('[NOT_FOUND] missing');
+      }
+      throw new Error(channel);
+    });
+    await makerChatStore.sendMessage(SESSION_ID, 'draft', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR, [attachment]);
+    await vi.advanceTimersByTimeAsync(0);
+    const clientId = attempts[0]!.clientId;
+    const check = () => makerChatStore.retryRemotePendingMessage(SESSION_ID, clientId);
+    const pending = () => makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0];
+    const first = check();
+    await flushPromises();
+    onDeviceLinkStatusChanged?.({ status: 'online', dataPathChangedDeviceId: 'device-2' });
+    expect(pending()?.remoteDelivery).toEqual({ state: 'unconfirmed', checking: true });
+    if (change === 'relay') onDeviceLinkStatusChanged?.({ status: 'connecting' });
+    if (change === 'presence') {
+      onPresenceChanged?.({ deviceId: 'device-1', online: false });
+      onPresenceChanged?.({ deviceId: 'device-1', online: true });
+    }
+    onDeviceLinkStatusChanged?.({ status: 'online', dataPathChangedDeviceId: change === 'route' ? 'device-1' : undefined });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pending()?.remoteDelivery).toEqual({ state: 'unconfirmed' });
+    const second = check();
+    await flushPromises();
+    expect(reads).toBe(3);
+    stale.resolve([serverMessage({ id: 'old', sessionId: SESSION_ID, clientId, role: 'user', content: 'draft', createdAt: '2026-10-01T00:00:01Z' })]);
+    await first;
+    expect(pending()?.remoteDelivery).toEqual({ state: 'unconfirmed', checking: true });
+    fresh.reject(new Error('[NOT_FOUND] missing'));
+    await second;
+    expect(pending()).toMatchObject({ clientId, text: 'draft', remoteDelivery: { state: 'failed' } });
+    expect(attempts).toHaveLength(1);
+    await Promise.all([check(), check()]);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toMatchObject({ clientId, text: 'draft', files: [{ id: attachment.id, url: attachment.url }] });
+  });
+
   it('keeps an ambiguous input without repeating the write after reconnect', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     const enqueue = vi.fn(() => { throw new Error('[DEVICE_LINK_NOT_CONNECTED] reply lost'); });

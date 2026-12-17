@@ -9653,13 +9653,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       }
       const change = raw as { status?: string; dataPathChangedDeviceId?: string } | null;
       if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
-        for (const records of remoteOptimisticSends.values()) {
-          for (const record of records.values()) {
-            if (!change?.dataPathChangedDeviceId || record.deviceId === change.dataPathChangedDeviceId) {
-              record.receiptEpoch = (record.receiptEpoch ?? 0) + 1;
-            }
-          }
-        }
+        invalidateRemoteQueueConfirmations(change?.dataPathChangedDeviceId);
       }
       if (change?.status !== 'online') return;
       const remoteOutboxSessionIds = new Set([
@@ -9691,11 +9685,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const wasOnline = remotePresenceOnlineByDevice.get(presence.deviceId);
       remotePresenceOnlineByDevice.set(presence.deviceId, presence.online === true);
       if (wasOnline !== presence.online) {
-        for (const records of remoteOptimisticSends.values()) {
-          for (const record of records.values()) {
-            if (record.deviceId === presence.deviceId) record.receiptEpoch = (record.receiptEpoch ?? 0) + 1;
-          }
-        }
+        invalidateRemoteQueueConfirmations(presence.deviceId);
       }
       if (presence.online !== true) return;
       if (wasOnline !== true) resetRemoteDataOwnerPushFence(presence.deviceId);
@@ -11601,6 +11591,18 @@ function showRemoteQueueDelivery(
   });
 }
 
+function invalidateRemoteQueueConfirmations(deviceId?: string): void {
+  for (const [sessionId, records] of remoteOptimisticSends) {
+    for (const record of records.values()) {
+      if (deviceId && record.deviceId !== deviceId) continue;
+      record.receiptEpoch = (record.receiptEpoch ?? 0) + 1;
+      if (record.localDelivery?.checking && !record.accepted && isRemoteOptimisticSendRegistered(sessionId, record)) {
+        showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
+      }
+    }
+  }
+}
+
 function beginRemoteQueueConfirmation(sessionId: string, record: RemoteOptimisticSendRecord) {
   const operation = beginInputProjectionOperation(sessionId, record.deviceId);
   const epoch = record.receiptEpoch;
@@ -11687,10 +11689,11 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string): P
     return;
   }
   const confirmation = beginRemoteQueueConfirmation(sessionId, record);
-  showRemoteQueueDelivery(sessionId, record, { ...delivery, checking: true });
+  const checking = { ...delivery, checking: true };
+  showRemoteQueueDelivery(sessionId, record, checking);
   const evidence = await confirmRemoteQueueDelivery(sessionId, record, confirmation, record.retrySafe)
     .catch(() => 'unknown' as const);
-  if (!isRemoteOptimisticSendRegistered(sessionId, record) || record.accepted) return;
+  if (record.localDelivery !== checking || !isRemoteOptimisticSendRegistered(sessionId, record) || record.accepted) return;
   if (!confirmation.isCurrent() || (evidence !== 'missing' && evidence !== 'retry-safe')) {
     showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
     return;
