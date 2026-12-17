@@ -295,4 +295,76 @@ describe('useTailCollapse', () => {
     expect(unobserved).toContain(labelA);
     expect(observed.has(labelB)).toBe(true);
   });
+
+  it('rebinds label ResizeObserver when a wrapper remounts the label without changing resetKey', () => {
+    const observed = new Set<Element>();
+    const unobserved: Element[] = [];
+    let notifyLabelResize: (() => void) | undefined;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          observed.add(target);
+          if (target.tagName === 'SPAN') {
+            notifyLabelResize = () => this.callback([], this as unknown as ResizeObserver);
+          }
+        }
+        unobserve(target: Element) {
+          observed.delete(target);
+          unobserved.push(target);
+        }
+        disconnect() {
+          observed.clear();
+          notifyLabelResize = undefined;
+        }
+      },
+    );
+
+    function WrapperToggleProbe({ wrapped, resetKey }: { wrapped: boolean; resetKey: string }) {
+      const composerRef = useRef<HTMLDivElement | null>(null);
+      const labelRef = useRef<HTMLSpanElement | null>(null);
+      const attachLabel = useCallback((el: HTMLSpanElement | null) => {
+        labelRef.current = el;
+        if (!el) return;
+        Object.defineProperty(el, 'scrollWidth', {
+          configurable: true,
+          get: () => {
+            scrollWidthReads += 1;
+            return scrollWidth;
+          },
+        });
+        Object.defineProperty(el, 'clientWidth', {
+          configurable: true,
+          get: () => clientWidth,
+        });
+      }, []);
+      latestCollapsed = useTailCollapse(true, composerRef, labelRef, resetKey);
+      const trigger = <span ref={attachLabel} />;
+      return (
+        <div ref={composerRef}>
+          {wrapped ? <div data-tip>{trigger}</div> : trigger}
+        </div>
+      );
+    }
+
+    const key = buildTriggerTailResetKey(baseResetKeyInput());
+    const view = render(<WrapperToggleProbe wrapped={false} resetKey={key} />);
+    const composer = view.container.firstElementChild as HTMLElement;
+    Object.defineProperty(composer, 'clientWidth', { configurable: true, value: 480 });
+    const firstLabel = view.container.querySelector('span')!;
+    expect(observed.has(firstLabel)).toBe(true);
+    expect(scrollWidthReads).toBe(1);
+
+    view.rerender(<WrapperToggleProbe wrapped={true} resetKey={key} />);
+    const secondLabel = view.container.querySelector('span')!;
+    expect(secondLabel).not.toBe(firstLabel);
+    expect(unobserved).toContain(firstLabel);
+    expect(observed.has(secondLabel)).toBe(true);
+    expect(latestCollapsed).toBe(false);
+
+    clientWidth = 60;
+    act(() => notifyLabelResize?.());
+    expect(latestCollapsed).toBe(true);
+  });
 });
