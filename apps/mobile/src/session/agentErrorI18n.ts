@@ -5,6 +5,7 @@ import {
   formatAcpActionRequiredMessage,
   readAcpActionRequiredDetails,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
+  PI_IMAGE_COUNT_EXCEEDED_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
@@ -154,6 +155,7 @@ export function localizeAgentError(
   if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return i18n.t('session.tail.claudeSessionLoginMismatch');
   const budgetGuidance = mobileRequestBudgetGuidance(reason, i18n.t);
   if (budgetGuidance) return budgetGuidance;
+  if (reason === PI_IMAGE_COUNT_EXCEEDED_REASON) return i18n.t('session.tail.piImageCountExceeded');
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;

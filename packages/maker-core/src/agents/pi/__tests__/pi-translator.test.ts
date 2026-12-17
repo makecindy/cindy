@@ -597,6 +597,84 @@ describe('pi translator', () => {
     disposePiTranslateContext(ctx);
   });
 
+  const imageCountRejection = '400: {"message":"too many images in request","type":"invalid_media","code":"invalid_media"}';
+  const imageCountReason = 'pi-image-count-exceeded';
+  const damagedMedia = '400: {"message":"could not decode image","type":"invalid_media","code":"invalid_media"}';
+  const imageCountWithTransport = (detail: string) => imageCountRejection.slice(0, -1) + ',' + JSON.stringify({ detail }).slice(1);
+  const imageFailure = (errorMessage?: string, text?: string) => ({
+    type: 'message_end', message: {
+      role: 'assistant', content: text ? [{ type: 'text', text }] : [], stopReason: 'error',
+      ...(errorMessage ? { errorMessage } : {}), usage: { input: 0, output: 0 },
+    },
+  });
+  const runImageFailure = (
+    event: Record<string, unknown>, settle: Record<string, unknown>, cancel = false,
+  ) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev(event), queue, ctx);
+      expect(events.filter(row => row.type === 'error')).toHaveLength(0);
+      if (cancel) markPiHostAbortRequested(ctx);
+      translatePiEvent(ev(settle), queue, ctx);
+      if (settle.success === true) translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      return { errors: events.filter(row => row.type === 'error'), done: events.find(row => row.type === 'done') };
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  };
+
+  it.each([
+    ['explicit image-count refusal', imageFailure(imageCountRejection), imageCountRejection, imageCountReason],
+    ['assistant text mimicking an SDK envelope', imageFailure(undefined, imageCountRejection), imageCountRejection, undefined],
+    ['unconfirmed detail', imageFailure('400: {"message":"bad image","type":"invalid_media","code":"invalid_media","detail":"too many images in request"}'), undefined, undefined],
+    ['different SDK error with matching transcript text', imageFailure(damagedMedia, imageCountRejection), damagedMedia, undefined],
+    ['non-400 status', imageFailure(imageCountRejection.replace('400:', '503:')), undefined, undefined],
+    ['unstructured message', imageFailure('400: too many images in request'), undefined, undefined],
+    ['unrelated invalid request', imageFailure(imageCountRejection.replaceAll('invalid_media','invalid_request_error')), undefined, undefined],
+    ['competing TLS diagnosis', imageFailure(imageCountWithTransport('UNABLE_TO_GET_ISSUER_CERT_LOCALLY')), undefined, undefined],
+    ['competing gateway evidence', imageFailure(imageCountWithTransport('fetch failed: ECONNRESET')), undefined, undefined],
+  ] as const)('preserves SDK-only image-count presentation for %s', (_case, event, displayRaw, reason) => {
+    const { errors, done } = runImageFailure(event, { type: 'agent_settled' });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ source: 'pi', data: {
+      isTerminal: true, ...(displayRaw ? { message: displayRaw } : {}),
+    } });
+    expect(errors[0]?.data).not.toMatchObject({ willRetry: true });
+    if (reason) expect(errors[0]?.data).toMatchObject({ reason });
+    else expect(errors[0]?.data).not.toMatchObject({ reason: imageCountReason });
+    expect(done?.data).toMatchObject({ status: 'failed' });
+  });
+
+  it.each([
+    ['explicit final error over earlier invalid media', imageFailure(damagedMedia), imageCountRejection, imageCountReason],
+    ['explicit final invalid media over earlier image count', imageFailure(imageCountRejection), damagedMedia, undefined],
+    ['pending SDK evidence retained with no final error', imageFailure(imageCountRejection), undefined, imageCountReason],
+    ['pending assistant text is not SDK evidence', imageFailure(undefined, imageCountRejection), undefined, undefined],
+    ['existing TLS recovery takes precedence', imageFailure(damagedMedia), imageCountWithTransport('UNABLE_TO_GET_ISSUER_CERT_LOCALLY'), 'tls-certificate-error'],
+    ['existing gateway recovery takes precedence', imageFailure(damagedMedia), imageCountWithTransport('fetch failed: ECONNRESET'), 'pi-gateway-drop'],
+  ] as const)('preserves terminal priority for %s', (_case, event, finalError, reason) => {
+    const { errors, done } = runImageFailure(event, { type: 'auto_retry_end', success: false, finalError });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.data).toMatchObject({ isTerminal: true });
+    expect(errors[0]?.data).not.toMatchObject({ willRetry: true });
+    if (reason) expect(errors[0]?.data).toMatchObject({ reason });
+    else expect(errors[0]?.data).not.toMatchObject({ reason: imageCountReason });
+    expect(done?.data).toMatchObject({ status: 'failed' });
+  });
+
+  it.each([
+    ['success', true, false],
+    ['cancellation', false, true],
+  ] as const)('does not publish stale pending image-count evidence on retry %s', (_case, success, cancel) => {
+    const { errors, done } = runImageFailure(
+      imageFailure(imageCountRejection), { type: 'auto_retry_end', success, finalError: imageCountRejection }, cancel,
+    );
+    expect(errors).toHaveLength(0);
+    expect(done?.data).toMatchObject({ status: cancel ? 'cancelled' : 'completed' });
+  });
+
   it('surfaces a terminal provider error after Pi settles instead of staying in Working', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
