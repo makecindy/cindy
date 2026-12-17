@@ -2282,6 +2282,7 @@
       "footnote": "Phase A: nur SSH-Verbindungsverwaltung. Das Ausführen von Agents auf dem Remote-Rechner folgt in einem späteren Update.",
       "viaAuth": "über {{label}}",
       "managedAliasConflict": "Dieser SSH-Alias ist sowohl in der von Cindy verwalteten als auch in einer externen Konfiguration definiert. Die Verbindungsdetails sind schreibgeschützt. Dieser Eintrag kann hier nicht entfernt werden.",
+      "clientModeHint": "Im Clientmodus kannst du keine Hosts hinzufügen, bearbeiten oder entfernen.",
       "readOnlyFromSshConfig": "Verbindungsdetails stammen aus der SSH-Konfiguration",
       "importedAgentHint": "Authentifiziert über den lokalen SSH-Schlüsselagenten (ssh-agent). Eine erfolgreiche ssh-Verbindung im Terminal bedeutet nicht, dass der Agent bereit ist.",
       "agentError": {
@@ -7985,6 +7986,8 @@
           "unlink": "WeCom-Verknüpfung aufheben",
           "unlinkConfirmTitle": "WeCom-Verknüpfung (Organisation) aufheben?",
           "unlinkConfirmDescription": "WeCom leitet keine Nachrichten mehr an dieses Gerät weiter. Deine lokalen Projekte und andere Kanäle sind nicht betroffen.",
+          "pluginLabel": "Meine Dokumente und Termine · WeCom-Plugin",
+          "pluginOpen": "Öffnen",
           "status": {
             "checking": "Serverunterstützung wird geprüft…",
             "unavailable": "Auf diesem Server nicht verfügbar",
@@ -20217,7 +20220,9 @@
       "connectionAdded": "Verbindungsadresse für „{{label}}“ hinzugefügt"
     },
     "ghostPreview": {
-      "opened": "Vorschauseite geöffnet"
+      "opened": "Vorschauseite geöffnet",
+      "remoteExpiredTitle": "Diese Vorschau ist abgelaufen",
+      "remoteExpiredBody": "Kehre zum Chat zurück und klicke erneut auf die Schaltfläche in der Plugin-Karte."
     },
     "sideChat": {
       "returnMain": "Zurück zur Hauptaufgabe",

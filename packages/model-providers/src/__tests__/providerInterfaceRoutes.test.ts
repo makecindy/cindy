@@ -3,27 +3,43 @@ import { buildUserProvider } from '../user-provider.js';
 import { alignModelApiRoute, modelWithInterface, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
 import { bindDetectedProvider } from '../providerDetection.js';
 import { BUNDLED_CATALOG, parseCatalog } from '../catalog.js';
+import type { CatalogModel, ModelInterfaceSnapshot } from '../types.js';
 
 describe('documented supplier interfaces', () => {
-  it('keeps explicit reasoning levels and omit when applying pinned Pi interface defaults', () => {
+  it('keeps local reasoning settings separate from pinned defaults and interface restrictions', () => {
     const model = buildUserProvider({ id: 'local', name: 'Local', runtimes: { pi: {
-      baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat',
-      models: [{ id: 'custom', name: 'Custom' }],
+      baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat', models: [{ id: 'unknown', name: 'Unknown' }],
     } } }).models.pi![0];
-    const selected = {
-      profileId: 'chat', providerId: 'local', revision: '1', api: 'openai-completions' as const,
+    const selected: ModelInterfaceSnapshot = {
+      profileId: 'chat', providerId: 'local', revision: '1', api: 'openai-completions',
       wireModelId: model.id, preferred: true, compatibility: [],
-      route: { baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat' as const },
-      defaults: { efforts: [], defaultEffort: null, supportsReasoning: false, contextWindow: 8192 },
+      route: { baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat' },
+      defaults: { efforts: [], defaultEffort: null, contextWindow: 8192, reasoningRequired: true },
     };
-    const manual = modelWithInterface({ ...model, reasoningOverride: 'low-medium-high',
-      efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', supportsReasoning: true }, selected);
-    expect(manual).toMatchObject({ efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
-      supportsReasoning: true, contextWindow: 8192 });
-    const pinned = { ...selected, defaults: { efforts: ['high' as const], defaultEffort: 'high' as const, supportsReasoning: true } };
-    expect(modelWithInterface({ ...model, reasoningOverride: 'omit', efforts: [], defaultEffort: null,
-      supportsReasoning: false }, pinned)).toMatchObject({ efforts: [], defaultEffort: null, supportsReasoning: false });
-    expect(modelWithInterface(model, pinned)).toMatchObject(pinned.defaults);
+    const manual: CatalogModel = {
+      ...model, reasoningOverride: 'low-high', efforts: ['low', 'high'], defaultEffort: 'low', supportsReasoning: true,
+    };
+    expect(modelWithInterface(manual, selected)).toMatchObject({
+      efforts: ['low', 'high'], defaultEffort: 'low', supportsReasoning: true, reasoningRequired: true,
+      contextWindow: 8192, route: selected.route,
+    });
+    const threeLevels: CatalogModel = {
+      ...manual, reasoningOverride: 'low-medium-high', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
+    };
+    expect(modelWithInterface(threeLevels, selected)).toMatchObject({
+      efforts: threeLevels.efforts, displayEfforts: threeLevels.efforts, defaultEffort: 'medium', supportsReasoning: true,
+    });
+    expect(modelWithInterface(manual, { ...selected, defaults: { supportsReasoning: false } })).toMatchObject({
+      efforts: [], displayEfforts: [], defaultEffort: null, supportsReasoning: false,
+    });
+    const known: ModelInterfaceSnapshot = {
+      ...selected, defaults: { efforts: ['high'], defaultEffort: 'high', supportsReasoning: true },
+    };
+    expect(modelWithInterface({ ...model, reasoningOverride: 'omit', supportsReasoning: false }, known)).toMatchObject({
+      efforts: [], defaultEffort: null, supportsReasoning: false,
+    });
+    expect(modelWithInterface(model, known)).toMatchObject({ efforts: ['high'], defaultEffort: 'high', supportsReasoning: true });
+    expect(selected.defaults.efforts).toEqual([]);
   });
 
   it('retains the public Magpie preset only while its actual runtime endpoint matches or Magpie protocol discovery verified it', () => {

@@ -7,6 +7,7 @@ sources:
   - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
   - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
   - "apps/remote-daemon/src/service/windowsStandby.ts"
+  - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
@@ -43,6 +44,10 @@ If tasks open but the screen does not appear, check the remote desktop switch an
 When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. To connect again, first close the window that says **Disconnected**. Then select the computer in the devices list and open **Remote Desktop**.
 
 On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
+
+## If Windows asks for network access after an update
+
+Windows Firewall matches app rules by the full path to the program. The remote desktop standby service now runs `cindy-remote-media.exe` from a fixed location across updates. Windows may still prompt you the first time you use it or when you upgrade from an older version. Follow the security requirements for your network. Cindy leaves your firewall rules unchanged.
 
 ## When a Windows PC cannot confirm the privacy screen
 
