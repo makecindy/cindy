@@ -14,18 +14,21 @@ import { ProviderTaskListPanel, ProviderTaskListRow } from './ProviderTasksInUse
 const key = 'modelGroups.alignment';
 const activityWindows = ['1', '3', '7'] as const;
 
-function AlignmentSources({ sources, labels }: {
+function AlignmentSources({ sources, labels, showRange, showAll = false }: {
   sources: ModelGroupAlignmentDetails['sources'];
   labels: ReadonlyMap<string, string>;
+  showRange: boolean;
+  showAll?: boolean;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const unchangedId = useId();
-  const changed = sources.filter(source => source.actual !== source.projected);
-  const unchanged = sources.filter(source => source.actual === source.projected);
+  const changed = showAll ? sources : sources.filter(source => source.actual !== source.projected);
+  const unchanged = showAll ? [] : sources.filter(source => source.actual === source.projected);
   const compact = changed.length > 3;
   const labelOf = (id: string) => labels.get(id) ?? t(`${key}.sourceUnknown`);
   return <section className="alignment-source-summary flex flex-col gap-1.5" aria-label={t('modelGroups.settings.sources')}>
+    {showRange && <h3 className="shrink-0 text-12 text-[var(--text-secondary)]">{t(`${key}.rangeSources`)}</h3>}
     {changed.length > 0 && <ul data-alignment-source-changes={compact ? 'list' : 'cards'} tabIndex={0}
       className={`alignment-source-changes min-h-0 overflow-y-auto rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] ${compact
         ? 'divide-y divide-[var(--border-default)] border border-[var(--border-default)] [scrollbar-gutter:stable]'
@@ -127,6 +130,10 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
 
   const details = plan?.details;
   const pending = details?.pending ?? [];
+  const disabledMoves = details?.proposed.filter(task => task.fromDisabledSource) ?? [];
+  const ratioMoves = details?.proposed.filter(task => !task.fromDisabledSource) ?? [];
+  const enabledSources = details?.sources.filter(source => !source.retiring) ?? [];
+  const disabledSources = details?.sources.filter(source => source.retiring && source.actual > 0) ?? [];
   const moveCount = plan?.moves.length ?? 0;
   const hasPending = pending.length > 0;
   const blocked = !!plan?.blocked.length;
@@ -222,13 +229,22 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
         {moveCount > 0 && <Button data-settings-search-action="Schedules the proposed task moves for their next messages without changing route settings" size="sm" variant="cta" disabled={busy || loading} onClick={() => void mutate('apply')}>{t(`${key}.apply`)}</Button>}
       </div>}>
       {details && <div aria-busy={loading} className="alignment-plan-body flex flex-col gap-4 py-4 pl-3 pr-4">
-        {details.sources.length > 0 && <AlignmentSources sources={details.sources} labels={sourceLabels} />}
+        {(ratioMoves.length > 0 || enabledSources.some(source => source.actual > 0)) &&
+          <AlignmentSources sources={enabledSources} labels={sourceLabels} showRange={disabledSources.length > 0} />}
         {blocked && <p className="px-3 text-12 text-[var(--text-secondary)]">
           {blockedReason}
         </p>}
-        {moveCount > 0 && <section>
-          <h3 className="mb-1 px-3 text-13 font-medium text-[var(--text-primary)]">{t(`${key}.moveList`)}</h3>
-          {details.proposed.map(task => renderTask(task, 'proposed'))}
+        {ratioMoves.length > 0 && <section data-alignment-ratio-moves>
+          <h3 className="mb-1 px-3 text-13 font-medium text-[var(--text-primary)]">{t(`${key}.ratioMoves`, { count: ratioMoves.length })}</h3>
+          <div tabIndex={disabledSources.length > 0 ? 0 : undefined}
+            className={disabledSources.length ? 'max-h-[min(26dvh,15rem)] overflow-y-auto rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]' : undefined}>
+            {ratioMoves.map(task => renderTask(task, 'proposed'))}
+          </div>
+        </section>}
+        {(disabledMoves.length > 0 || disabledSources.length > 0) && <section data-alignment-disabled-moves className="flex flex-col gap-1.5">
+          {disabledMoves.length > 0 && <h3 className="px-3 text-13 font-medium text-[var(--text-primary)]">{t(`${key}.disabledMoves`, { count: disabledMoves.length })}</h3>}
+          {disabledSources.length > 0 && <AlignmentSources sources={disabledSources} labels={sourceLabels} showRange={false} showAll />}
+          {disabledMoves.length > 0 && <div>{disabledMoves.map(task => renderTask(task, 'proposed'))}</div>}
         </section>}
         {hasPending && <section>
           <h3 className="mb-1 px-3 text-13 font-medium text-[var(--text-primary)]">{t(`${key}.pendingList`)}</h3>

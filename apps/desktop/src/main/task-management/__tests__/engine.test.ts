@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createTaskArchiveEngine } from '../engine.js';
-import type { ArchiveCandidateRow, ArchiveProtection } from '../eligibility.js';
+import {
+  isHandoffTakenOverByMessages,
+  safeArchiveSkipReason,
+  type ArchiveCandidateRow,
+  type ArchiveProtection,
+} from '../eligibility.js';
 import {
   TASK_ARCHIVE_DAY_MS as DAY,
   type TaskArchiveSettings,
@@ -82,6 +87,8 @@ function fixture() {
     now: () => now,
     warn: vi.fn(),
     yieldToUser: vi.fn(async () => {}),
+    loadBotCreatedIds: vi.fn(async () => new Set<string>()),
+    isUserTakenOver: vi.fn(async () => false),
   };
   const engine = createTaskArchiveEngine(ports);
   return {
@@ -426,5 +433,55 @@ describe('idle archive lifecycle', () => {
     expect(f.rows.get('c')!.status).toBe('active');
     expect(f.ports.list).toHaveBeenCalledTimes(1);
     expect(f.ports.notice).toHaveBeenCalledWith(expect.objectContaining({ count: 2 }));
+  });
+
+  it('archives untouched bot-created tasks after 2 days while keeping taken-over, restored and user tasks for 7 days', async () => {
+    const f = fixture();
+    const botIds = new Set(['bot-untouched', 'bot-taken-over', 'bot-restored', 'bot-worktree']);
+    const takenOverIds = new Set(['bot-taken-over']);
+    const engine = createTaskArchiveEngine({
+      ...f.ports,
+      loadBotCreatedIds: async () => botIds,
+      isUserTakenOver: async (id) => takenOverIds.has(id),
+    });
+    const threeDaysAgo = 37 * DAY;
+    f.add('bot-untouched', { lastActivityAt: threeDaysAgo });
+    f.add('bot-taken-over', { lastActivityAt: threeDaysAgo });
+    f.add('bot-restored', { lastActivityAt: threeDaysAgo });
+    f.add('bot-worktree', { lastActivityAt: threeDaysAgo, worktreePath: '/tmp/wt' });
+    f.add('user-task', { lastActivityAt: threeDaysAgo });
+    f.restored['bot-restored'] = 37 * DAY;
+
+    expect(await engine.preview()).toEqual({ candidateCount: 1, keptCount: 4, lastCheckAt: null });
+    await engine.check(true);
+    expect(f.rows.get('bot-untouched')!.status).toBe('archived');
+    expect(f.rows.get('bot-taken-over')!.status).toBe('active');
+    expect(f.rows.get('bot-restored')!.status).toBe('active');
+    expect(f.rows.get('bot-worktree')!.status).toBe('active');
+    expect(f.rows.get('user-task')!.status).toBe('active');
+  });
+
+  it('protects active, worktree, error-tail and user-taken-over handoff tasks in safeArchiveSkipReason', () => {
+    const f = fixture();
+    const clean = f.add('clean');
+    const baseOpts = { protection: f.protection, busy: false };
+    expect(safeArchiveSkipReason(clean, baseOpts)).toBeNull();
+    expect(safeArchiveSkipReason(undefined, baseOpts)).toBe('not_found');
+    expect(safeArchiveSkipReason({ ...clean, status: 'archived' }, baseOpts)).toBe('already_archived');
+    expect(safeArchiveSkipReason({ ...clean, pinnedAt: DAY }, baseOpts)).toBe('pinned');
+    expect(safeArchiveSkipReason({ ...clean, worktreePath: '/tmp/wt' }, baseOpts)).toBe('worktree');
+    expect(safeArchiveSkipReason(clean, { ...baseOpts, hasErrorTail: true })).toBe('error');
+    expect(safeArchiveSkipReason(clean, { ...baseOpts, userEngaged: true })).toBe('user_engaged');
+
+    const handoffMeta = JSON.stringify({ origin: { kind: 'session', senderSessionId: 'bot-main' } });
+    const imUserMeta = JSON.stringify({ origin: { kind: 'user', surface: 'im' } });
+    const schedulerMeta = JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 's1' } });
+    expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }])).toBe(false);
+    expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: handoffMeta }])).toBe(false);
+    expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: schedulerMeta }])).toBe(false);
+    expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: imUserMeta }])).toBe(true);
+    expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: null }])).toBe(true);
+    expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: '{invalid' }])).toBe(true);
+    expect(isHandoffTakenOverByMessages([{ agentMeta: null }, { agentMeta: null }])).toBe(false);
   });
 });

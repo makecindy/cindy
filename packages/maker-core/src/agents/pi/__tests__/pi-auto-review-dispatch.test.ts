@@ -4035,6 +4035,30 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await handle.close();
   });
 
+  it.each(['checkout', 'ordinary', 'pending', 'review'] as const)(
+    'uses additive native tool selection only for writable checkout resume: %s', async mode => {
+      const resumeFile = path.join(agentHome, 'checkout-history.jsonl');
+      writeFileSync(resumeFile, '{}\n');
+      const handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'checkout-history', workingDir: cwd, model: 'm', resumeSessionId: resumeFile,
+        ...(mode !== 'ordinary' ? { restoreWorktreeTools: true as const } : {}),
+        ...(mode === 'pending' ? { readOnlyTools: true as const } : {}),
+        ...(mode === 'review' ? { reviewMode: true as const } : {}),
+      });
+      try {
+        const index = captured.args.indexOf('--tools');
+        const tools = index < 0 ? undefined : captured.args[index + 1];
+        if (mode === 'checkout') expect(tools).toBe('+bash,+edit,+write');
+        else if (mode === 'ordinary') expect(tools).toBeUndefined();
+        else {
+          expect(tools).toBeDefined();
+          for (const name of ['bash', 'edit', 'write', '+bash', '+edit', '+write']) expect(tools!.split(',')).not.toContain(name);
+        }
+        expect(captured.requests).toContainEqual(expect.objectContaining({ type: 'switch_session', sessionPath: resumeFile }));
+      } finally { await handle.close(); }
+    },
+  );
+
   it.each(['missing', 'switch-failed'])('strict history resume preserves the binding on %s', async (failure) => {
     const agent = new PiAgent(buildDeps());
     const resumeFile = path.join(agentHome, 'strict-history.jsonl');

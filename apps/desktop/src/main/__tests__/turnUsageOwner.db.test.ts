@@ -88,7 +88,7 @@ function delayModelCommitAck(client: DbClient) {
   return { committed, resume };
 }
 
-function bindSession(id: string, agentKind: 'codex' | 'claude-code' | 'pi', beforeTurn?: (session: Session) => Promise<void>) {
+function bindSession(id: string, agentKind: 'codex' | 'claude-code' | 'pi' | 'acp', beforeTurn?: (session: Session) => Promise<void>) {
   type Packet = { event: AgentEvent; consumed(): void };
   let next = Promise.withResolvers<Packet | null>();
   let running = false;
@@ -127,7 +127,7 @@ function bindSession(id: string, agentKind: 'codex' | 'claude-code' | 'pi', befo
 }
 
 
-it.each(['codex', 'claude-code', 'pi'] as const)('settles %s against the account that started its turn', async kind => {
+it.each(['codex', 'claude-code', 'pi', 'acp'] as const)('settles %s against the account that started its turn', async kind => {
   const { a, b } = await databases();
   const id = randomUUID();
   for (const db of [a.db, b.db]) {
@@ -136,6 +136,8 @@ it.each(['codex', 'claude-code', 'pi'] as const)('settles %s against the account
   const turn = bindSession(id, kind);
   const finish = async (n: number) => {
     const data = kind === 'codex' ? { usage: { promptTokens: 7, completionTokens: 3 } }
+      : kind === 'acp' ? { type: 'acp/prompt_end', usageModel: 'fixture',
+        usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheCreationTokens: 0 } }
       : kind === 'pi' ? { usage: { settlementId: String(n), receipts: [{ id: String(n), model: 'fixture',
         recordedAt: Date.now(), inputTokens: 7, outputTokens: 3, unpriced: true }] } }
       : { modelUsageCumulativeStartsAtZero: true,
@@ -143,6 +145,7 @@ it.each(['codex', 'claude-code', 'pi'] as const)('settles %s against the account
     await turn.deliver({ type: 'done', source: kind, data } as AgentEvent);
     await setImmediate();
   };
+  const total = (db: typeof a.db) => db.prepare('SELECT total_token_usage FROM sessions WHERE id=?').pluck().get(id);
   const daily = (db: typeof a.db) => db.prepare('SELECT tokens FROM daily_session_usage WHERE session_id=?').pluck().all(id);
   const models = (db: typeof a.db) => db.prepare('SELECT SUM(input_tokens) + SUM(output_tokens) FROM daily_model_usage').pluck().get();
   await turn.send();
@@ -153,12 +156,14 @@ it.each(['codex', 'claude-code', 'pi'] as const)('settles %s against the account
   await finish(2);
   expect.soft(daily(a.db)).toEqual([20]);
   expect.soft(models(a.db)).toBe(20);
+  expect(total(a.db)).toBe(20);
   await turn.send();
   commitActiveAppSession('cloud', 'b');
   b.activate();
   await finish(3);
   expect(daily(b.db)).toEqual([]);
   expect(models(b.db)).toBeNull();
+  expect(total(b.db)).toBe(0);
 });
 
 
@@ -581,18 +586,18 @@ it.each(['claude-code', 'codex', 'pi'] as const)('isolates denied provider and g
   expect(notice).toHaveBeenCalled();
 });
 
-it('records all remote Codex tokens across idle-reclaim reconnects when a legacy host resets segment IDs', async () => {
+async function openRemoteUsageSession(agentKind: 'acp' | 'claude-code' | 'codex', model: string) {
   const { a } = await databases();
   const id = randomUUID();
   a.db
     .prepare(
-      "INSERT INTO sessions(id,source,status,created_at,updated_at,agent_kind,model,agent_device_id) VALUES (?,'desktop','active',1,1,'codex','gpt-6.3-astra','share:remote-host')",
+      "INSERT INTO sessions(id,source,status,created_at,updated_at,agent_kind,model,agent_device_id) VALUES (?,'desktop','active',1,1,?,?,'share:remote-host')",
     )
-    .run(id);
+    .run(id, agentKind === 'claude-code' ? 'cc' : agentKind, model);
   const started = {
-    id: 'codex-thread-1',
-    agentKind: 'codex' as const,
-    model: 'gpt-6.3-astra',
+    id: randomUUID(),
+    agentKind,
+    model,
     shadowDir: '',
     methods: [],
     state: {},
@@ -622,7 +627,7 @@ it('records all remote Codex tokens across idle-reclaim reconnects when a legacy
   });
   const session = new Session({
     id,
-    agentKind: 'codex',
+    agentKind,
     agentDeviceId: 'share:remote-host',
     workDir: os.tmpdir(),
     handle: controller.handle,
@@ -635,9 +640,63 @@ it('records all remote Codex tokens across idle-reclaim reconnects when a legacy
     await session.close();
   });
 
-  const beforeCodexToday = await codexTotal();
   const dailySessionTokens = () =>
     Number(a.db.prepare('SELECT COALESCE(SUM(tokens), 0) FROM daily_session_usage WHERE session_id=?').pluck().get(id));
+  const sessionTotalTokens = () =>
+    Number(a.db.prepare('SELECT COALESCE(total_token_usage, 0) FROM sessions WHERE id=?').pluck().get(id));
+
+  function reconnect(runId: string) {
+    activeRunId = runId;
+    controller.onReconnected(started, runId);
+  }
+  return { a, id, session, controller, reconnect, dailySessionTokens, sessionTotalTokens };
+}
+
+it.each([
+  ['acp', 'gemini-4-neon', 'acp-plugin:_root__cindy-antigravity-acp:agy'],
+  ['claude-code', 'claude-opus-4-6', 'anthropic'],
+] as const)('keeps shared %s task and daily totals aligned across reconnects', async (kind, model, provider) => {
+  const { a, id, session, controller, reconnect, dailySessionTokens, sessionTotalTokens } =
+    await openRemoteUsageSession(kind, model);
+  const window = new BrowserWindow({ show: false });
+  const send = vi.spyOn(window.webContents, 'send');
+  const windows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([window]);
+  onTestFinished(() => { send.mockRestore(); windows.mockRestore(); });
+  setSessionProvider(id, provider);
+  onTestFinished(() => { setSessionProvider(id, null); });
+  const dailyModelTokens = a.db.prepare(
+    'SELECT SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens) FROM daily_model_usage WHERE agent_kind=?',
+  ).pluck();
+  const turns = [[100, 135], [100, 270], [50, 355], [170, 560]] as const;
+  for (const [index, [inputTokens, expected]] of turns.entries()) {
+    if (index) reconnect('run-' + (index + 1));
+    expect((await session.send('turn ' + (index + 1))).accepted).toBe(true);
+    const data = kind === 'acp' ? {
+      type: 'acp/prompt_end', status: 'completed', usageModel: model,
+      usage: { inputTokens, outputTokens: 10, cacheReadTokens: 20, cacheCreationTokens: 5 },
+    } : {
+      modelUsageCumulativeStartsAtZero: index === 0,
+      modelUsage: { [model]: { inputTokens, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 5, costUSD: 0 } },
+      usageSegmentsComplete: true,
+      usageSegments: [{ id: 'msg_1:__main__', model, inputTokens, outputTokens: 10, cacheReadTokens: 20, cacheCreateTokens: 5 }],
+    };
+    controller.onEvent({ type: 'done', source: kind, data });
+    await vi.waitFor(() => {
+      expect(dailySessionTokens()).toBe(expected);
+      expect(dailyModelTokens.get(kind)).toBe(expected);
+      expect(sessionTotalTokens()).toBe(expected);
+      const updates = send.mock.calls.filter(([channel]) => channel === 'usage:session-tokens-changed');
+      expect(updates).toHaveLength(index + 1);
+      expect(updates.at(-1)?.[1]).toEqual({ sessionId: id, totalTokens: expected });
+    });
+  }
+});
+
+it('records all remote Codex tokens across idle-reclaim reconnects when a legacy host resets segment IDs', async () => {
+  const { a, session, controller, reconnect, dailySessionTokens, sessionTotalTokens } =
+    await openRemoteUsageSession('codex', 'gpt-6.3-astra');
+  let activeRunId = 'run-1';
+  const beforeCodexToday = await codexTotal();
   const dailyModelTokens = () =>
     Number(
       a.db
@@ -647,8 +706,6 @@ it('records all remote Codex tokens across idle-reclaim reconnects when a legacy
         .pluck()
         .get(),
     );
-  const sessionTotalTokens = () =>
-    Number(a.db.prepare('SELECT COALESCE(total_token_usage, 0) FROM sessions WHERE id=?').pluck().get(id));
 
   expect((await session.send('turn 1')).accepted).toBe(true);
   controller.onEvent(
@@ -738,7 +795,7 @@ it('records all remote Codex tokens across idle-reclaim reconnects when a legacy
   });
 
   activeRunId = 'run-2';
-  controller.onReconnected(started, activeRunId);
+  reconnect(activeRunId);
   expect((await session.send('turn 3 after idle reclaim')).accepted).toBe(true);
   controller.onEvent(
     {
@@ -784,7 +841,7 @@ it('records all remote Codex tokens across idle-reclaim reconnects when a legacy
   });
 
   activeRunId = 'run-3';
-  controller.onReconnected(started, activeRunId);
+  reconnect(activeRunId);
   let turn4DoneDelivered = false;
   const unsubscribeTurn4Done = session.onEvent((event) => {
     if (event.type === 'done') turn4DoneDelivered = true;
