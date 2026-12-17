@@ -1,3 +1,4 @@
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import {
   addManagedHostWithInclude,
   updateManagedHostFields,
@@ -64,15 +65,35 @@ async function snapshot(files: ReturnType<typeof sshDirectoryPaths>, id: string)
   function verifyManaged() {
     if (pathRevision(files.managedConfig) !== revisions.get(files.managedConfig)) changed();
   }
-  function verify(managedPublished = false) {
+  function preparePublication(staged: string, content: string) {
+    const next = lstatSync(staged, { bigint: true });
+    if (!next.isFile() || !next.ino || next.nlink !== 1n || next.size !== BigInt(Buffer.byteLength(content))) changed();
+    const previous = revisions.get(files.managedConfig) === null ? null : statSync(files.managedConfig, { bigint: true });
+    const aliases = [files.managedConfig];
+    for (const [name, revision] of revisions) {
+      if (!previous || revision === null || name === files.managedConfig) continue;
+      const file = statSync(name, { bigint: true });
+      if (file.dev === previous.dev && file.ino === previous.ino) aliases.push(name);
+    }
+    return () => {
+      for (const name of aliases) {
+        const revision = pathRevision(name);
+        const file = statSync(name, { bigint: true });
+        if (!revision || file.dev !== next.dev || file.ino !== next.ino || file.nlink !== 1n || file.size !== next.size) changed();
+        revisions.set(name, revision);
+      }
+      if (!readFileSync(files.managedConfig).equals(Buffer.from(content))) changed();
+      verifyManaged();
+    };
+  }
+  function verify() {
     for (const check of includes) check();
     for (const [file, revision] of revisions) {
-      if (managedPublished && file === files.managedConfig) continue;
       if (pathRevision(file) !== revision) changed();
     }
   }
   verify();
-  return { host: view.hosts.find(host => host.id === id), token: view.managedConfigWriteToken, verify, verifyManaged };
+  return { host: view.hosts.find(host => host.id === id), token: view.managedConfigWriteToken, verify, verifyManaged, preparePublication };
 }
 
 export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { check: Guard; storage: Guard; delivery: Guard }) {
@@ -124,7 +145,7 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
       const commit = () => {
         target();
         locked.assertCurrent();
-        initial.verify(change === 'add');
+        initial.verify();
         if (preferences().revision !== revision) changed();
         ports.noSessionReferences(id);
       };
@@ -133,7 +154,7 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
       try {
         if (change === 'add' && config) {
           await addManagedHostWithInclude(config, files.userConfig, files.managedConfig,
-            commit, locked.assertCurrent, initial.verifyManaged);
+            commit, () => { locked.assertCurrent(); initial.verifyManaged(); }, initial.preparePublication);
         } else if (change === 'remove' || editConnection) {
           if (!existing?.managedByCindy || !initial.token || (editConnection && isDeviceHost(existing)))
             throwIpcError('SSH_CONFIG_OWNERSHIP_REQUIRED', 'This SSH configuration cannot be edited');

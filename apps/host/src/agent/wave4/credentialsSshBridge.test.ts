@@ -962,22 +962,62 @@ test('SSH add detects a same-byte managed file replacement before publication', 
   assert.equal(f.counts.reloads, 0);
 });
 
-test('SSH add accepts its own managed publication and retains an unrelated Include', async t => {
+for (const alias of [false, true]) {
+  test('SSH add accepts its own publication and retains an unrelated Include, alternate spelling ' + alias, async t => {
+    const f = await sshFixture(t);
+    const slow = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs'));
+    const samples: number[] = [];
+    if (slow && alias) {
+      const rename = fsp.rename;
+      assert.ok(Reflect.has(rename, Symbol.for('cindy.testSlowFs')));
+      t.mock.method(fsp, 'rename', async (...args: Parameters<typeof rename>) => {
+        const start = performance.now();
+        await rename(...args);
+        if (args[1] === f.managed || args[1] === f.userConfig) samples.push(performance.now() - start);
+      });
+    }
+    if (alias) fs.symlinkSync(f.sshDir, path.join(f.sshDir, '..', 'alternate'), 'junction');
+    fs.writeFileSync(f.userConfig, 'Include team.conf\n' + (alias ? 'Include ../alternate/cindy.conf\n' : ''));
+    fs.writeFileSync(path.join(f.sshDir, 'team.conf'), 'Host other\n    HostName other.invalid\n');
+    f.ports.refreshAfterEdit = async (id, _change, _original, check) => {
+      const view = await readSshConfigDetailed(f.userConfig, { managedConfigPath: f.managed });
+      check();
+      const config = view.hosts.find(host => host.id === id);
+      assert.ok(config);
+      return { config, autoConnect: false, agentProxy: null } as Awaited<ReturnType<typeof f.ports.refreshAfterEdit>>;
+    };
+    const result = await invoke(f.h, f.bridge, 'maker:remote-ssh:add', 'ssh',
+      { ...f.edit, id: 'another', displayName: 'Project' }) as { host: { config: { id: string; displayName: string } } };
+    assert.equal(result.host.config.id, 'another');
+    assert.equal(result.host.config.displayName, 'Project');
+    if (slow && alias) {
+      assert.equal(samples.length, 2);
+      assert.ok(samples.every(ms => ms > 0));
+      t.diagnostic(`SSH.add seed=${slow.seed} pid=${process.pid} managedMs=${samples[0]!.toFixed(3)} includeMs=${samples[1]!.toFixed(3)}`);
+    }
+    assert.match(fs.readFileSync(f.userConfig, 'utf8'), /Include team.conf/);
+    assert.equal(fs.readFileSync(f.managed, 'utf8').match(/Host another/g)?.length, 1);
+    assert.equal(f.counts.connects, 0);
+  });
+}
+
+test('SSH add rejects a replacement with identical bytes during Include publication without rolling it back', async t => {
   const f = await sshFixture(t);
-  fs.writeFileSync(f.userConfig, 'Include team.conf\n');
-  fs.writeFileSync(path.join(f.sshDir, 'team.conf'), 'Host other\n    HostName other.invalid\n');
-  f.ports.refreshAfterEdit = async (id, _change, _original, check) => {
-    const view = await readSshConfigDetailed(f.userConfig, { managedConfigPath: f.managed });
-    check();
-    const config = view.hosts.find(host => host.id === id);
-    assert.ok(config);
-    return { config, autoConnect: false, agentProxy: null } as Awaited<ReturnType<typeof f.ports.refreshAfterEdit>>;
-  };
-  const result = await invoke(f.h, f.bridge, 'maker:remote-ssh:add', 'ssh',
-    { ...f.edit, id: 'another', displayName: 'Project' }) as { host: { config: { id: string; displayName: string } } };
-  assert.equal(result.host.config.id, 'another');
-  assert.equal(result.host.config.displayName, 'Project');
-  assert.match(fs.readFileSync(f.userConfig, 'utf8'), /Include team.conf/);
-  assert.equal(fs.readFileSync(f.managed, 'utf8').match(/Host another/g)?.length, 1);
-  assert.equal(f.counts.connects, 0);
+  const original = '# existing config\n';
+  fs.writeFileSync(f.userConfig, original);
+  const write = fsp.writeFile;
+  let successor: bigint | undefined;
+  t.mock.method(fsp, 'writeFile', async (...args: Parameters<typeof write>) => {
+    await write(...args);
+    if (!String(args[0]).startsWith(path.join(f.sshDir, '.config.cindy-'))) return;
+    fs.renameSync(f.managed, f.managed + '.prior');
+    fs.copyFileSync(f.managed + '.prior', f.managed);
+    successor = fs.statSync(f.managed, { bigint: true }).ino;
+  });
+  await assert.rejects(invoke(f.h, f.bridge, 'maker:remote-ssh:add', 'ssh', { ...f.edit, id: 'another' }),
+    /SSH_CONFIG_CONCURRENT_MODIFICATION/);
+  assert.equal(fs.statSync(f.managed, { bigint: true }).ino, successor);
+  assert.deepEqual(fs.readFileSync(f.managed), fs.readFileSync(f.managed + '.prior'));
+  assert.equal(fs.readFileSync(f.userConfig, 'utf8'), original);
+  assert.equal(f.counts.reloads, 0);
 });
