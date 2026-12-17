@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import {
   LOCAL_AGENT_CLIENT,
   assertSendDispatched,
+  toSessionDispatchOutcome,
   type Maker,
   type AgentEvent,
   type Session,
@@ -632,26 +633,29 @@ export async function openLocalAgentRuntime(
         void (async () => {
           try {
             const target = handle;
-            const send = (beforeProviderStart?: () => Promise<void>) => target.send(wireMessage(sending), visibleHost ? {
-              beforeProviderStart,
-              onAccepted: (signal) =>
-                visibleHost.persistInput(
-                  sessionId,
-                  sending,
-                  randomUUID(),
-                  () => {
-                    assertCurrent(current);
-                    signal?.throwIfAborted();
-                  },
-                  source!,
-                  block => images.get(block),
-                ),
-            } : undefined);
+            const send = async (beforeProviderStart?: () => Promise<void>) => {
+              const outcome = await target.send(wireMessage(sending), visibleHost ? {
+                beforeProviderStart,
+                onAccepted: (signal) =>
+                  visibleHost.persistInput(
+                    sessionId,
+                    sending,
+                    randomUUID(),
+                    () => {
+                      assertCurrent(current);
+                      signal?.throwIfAborted();
+                    },
+                    source!,
+                    block => images.get(block),
+                  ),
+              } : undefined);
+              if (!toSessionDispatchOutcome(outcome, 'local-agent/send').dispatched) await discard(sending);
+              return outcome;
+            };
             const result = visibleHost?.dispatch ? await visibleHost.dispatch(target, beforeStart => {
               assertCurrent(current);
               return send(beforeStart);
             }) : await send();
-            if (!result.accepted) await discard(sending);
             assertSendDispatched(result, 'local-agent/send');
           } finally {
             notifyLoad();

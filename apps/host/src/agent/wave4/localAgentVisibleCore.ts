@@ -25,7 +25,7 @@ export interface LocalAgentVisiblePorts {
   publish(event: Record<string, unknown>): void;
   attempt<T>(action: () => Promise<T>): Promise<T>;
   reserve(id: string, check: () => void): Promise<() => Promise<void>>;
-  drain(id: string): Promise<void>;
+  drain(id: string): Promise<boolean>;
   window(id: string, route: Route & { agentKind: Session['agentKind'] }): Promise<number | null>;
 }
 
@@ -48,6 +48,14 @@ export function createLocalAgentVisibleHost(
     if (getCurrentDbClientSnapshot() !== owner) unavailable();
   };
   const active = () => { check(); assertRun(); };
+  const retired = () => {
+    try {
+      check();
+      return false;
+    } catch {
+      return true;
+    }
+  };
   return {
     async open(options) {
       const id = options.id ?? unavailable();
@@ -150,50 +158,67 @@ export function createLocalAgentVisibleHost(
       if (session !== live || session.id !== id) unavailable();
       await session.close({ reason: 'account-boundary' });
       await Promise.allSettled([...writes]);
-      assertClosing();
       await releaseTurn?.();
       releaseTurn = undefined;
+      const settled = await ports.drain(id);
+      if (retired()) return;
       assertClosing();
-      await ports.drain(id);
-      assertClosing();
-      const row = await read(id);
-      assertClosing();
-      if (!row || row.status === 'deleted') return;
-      const generation = ports.pending.readGeneration(id);
-      const current = () => {
-        assertClosing();
-        if (maker.getSession(id) || session !== live || generation !== ports.pending.readGeneration(id) ||
-            (row.sdkSessionId && row.sdkSessionId !== session.sdkSessionId)) unavailable();
-      };
-      current();
-      const history = await listMessagesForAgentHandoff(id, 2000, undefined, 'replay', undefined, client);
-      current();
-      const label = session.agentKind;
-      const targetContextWindow = await ports.window(id, { ...row, agentKind: label });
-      current();
-      const { handoff, handoffCoverage } = buildHandoff(history, {
-        sessionId: id, fromLabel: label, toLabel: label, fromAgentKind: label,
-        targetContextWindow, reason: 'native-session-recovery',
-      });
-      await commitContextRebuildWithPorts({
-        now: Date.now, createId: randomUUID, tx: (name, args) => {
-          current();
-          return client.tx(name, args, undefined, current);
-        },
-      }, id, handoff, {
-        reason: 'native-session-recovery', sourceUserClientId: null, handoffCoverage,
-        sourceAgentKind: makerToDbAgentKind(label), sourceModel: row.model,
-        sourceProviderId: row.providerId, expectedClearedAt: row.clearedAt,
-        expectedSdkSessionId: row.sdkSessionId ?? undefined,
-      });
-      current();
-      ports.pending.set(id, handoff, generation);
+      if (!settled) unavailable();
+      try {
+        await handOff(id, session, assertClosing);
+      } catch (error) {
+        if (retired()) return;
+        throw error;
+      }
     },
     released(id) {
       if (live?.id !== id) return;
       live = undefined;
-      check();
-      ports.publish({ type: 'session_changed', sessionId: id, patch: { localAppToolPolicy: null } });
+      const patch = { type: 'session_changed', sessionId: id, patch: { localAppToolPolicy: null } };
+      if (!retired()) {
+        check();
+        ports.publish(patch);
+        return;
+      }
+      try {
+        check();
+        ports.publish(patch);
+      } catch {}
     },
   };
+
+  async function handOff(id: string, session: Session, assertClosing: () => void) {
+    const row = await read(id);
+    assertClosing();
+    if (!row || row.status === 'deleted') return;
+    const generation = ports.pending.readGeneration(id);
+    const current = () => {
+      assertClosing();
+      if (maker.getSession(id) || session !== live || generation !== ports.pending.readGeneration(id) ||
+          (row.sdkSessionId && row.sdkSessionId !== session.sdkSessionId)) unavailable();
+    };
+    current();
+    const history = await listMessagesForAgentHandoff(id, 2000, undefined, 'replay', undefined, client);
+    current();
+    const label = session.agentKind;
+    const targetContextWindow = await ports.window(id, { ...row, agentKind: label });
+    current();
+    const { handoff, handoffCoverage } = buildHandoff(history, {
+      sessionId: id, fromLabel: label, toLabel: label, fromAgentKind: label,
+      targetContextWindow, reason: 'native-session-recovery',
+    });
+    await commitContextRebuildWithPorts({
+      now: Date.now, createId: randomUUID, tx: (name, args) => {
+        current();
+        return client.tx(name, args, undefined, current);
+      },
+    }, id, handoff, {
+      reason: 'native-session-recovery', sourceUserClientId: null, handoffCoverage,
+      sourceAgentKind: makerToDbAgentKind(label), sourceModel: row.model,
+      sourceProviderId: row.providerId, expectedClearedAt: row.clearedAt,
+      expectedSdkSessionId: row.sdkSessionId ?? undefined,
+    });
+    current();
+    ports.pending.set(id, handoff, generation);
+  }
 }

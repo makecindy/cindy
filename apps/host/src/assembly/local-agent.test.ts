@@ -487,35 +487,59 @@ test('a packaged instance never returns discovery and a restarted writer reads o
   }
 });
 
-test('a failed revocation flush quarantines the original process instead of transferring its lock', async t => {
-  const directory = fs.mkdtempSync(join(os.tmpdir(), 'local-drain-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const child = `
-    import assert from 'node:assert/strict';
-    import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
-    import { join } from 'node:path';
-    import { startLocalAgentService } from '../desktop/src/main/local-agent/serviceCore.ts';
-    import { withCrossProcessLock } from '../desktop/src/main/device-link/crossProcessLock.ts';
-    const directory = process.argv[1];
-    const file = join(directory, 'grants.json');
-    writeFileSync(file, JSON.stringify({ version: 2, grants: [{
-      id: 'id', client: { id: 'app', name: 'Synthetic' }, hash: '0'.repeat(64), scope: 'test',
-    }] }));
-    const service = await startLocalAgentService({
-      directory, scope: () => 'test', version: 'test', warn() {},
-    }, new AbortController().signal);
-    assert.equal(service.connections().length, 1);
-    renameSync(file, file + '.prior');
-    mkdirSync(file);
-    await assert.rejects(service.revoke('id'));
-    await assert.rejects(service.close(), { code: 'GRANT_PERSIST_FAILED' });
-    await withCrossProcessLock(join(directory, 'host.lock'), { label: 'local-agent-host', waitMs: 0 },
-      async lock => assert.deepEqual(lock, { held: false, reason: 'busy' }));
-  `;
-  await promisify(execFile)(process.execPath, [
-    '--import', 'tsx', '--import', './src/loaders/register-raw.mjs', '--input-type=module', '-e', child, directory,
-  ], { timeout: 30_000 });
-});
+for (const outcome of ['refused', 'flushed'] as const) {
+  const title = outcome === 'refused'
+    ? 'a failed revocation flush quarantines the original process instead of transferring its lock'
+    : 'a successful revocation flush stops the original process and releases its lock';
+  test(title, async t => {
+    const directory = fs.mkdtempSync(join(os.tmpdir(), 'local-drain-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const child = `
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import { join } from 'node:path';
+      import { startLocalAgentService } from '../desktop/src/main/local-agent/serviceCore.ts';
+      import { withCrossProcessLock } from '../desktop/src/main/device-link/crossProcessLock.ts';
+      const [directory, outcome] = process.argv.slice(1);
+      const file = join(directory, 'grants.json');
+      const stored = JSON.stringify({ version: 2, grants: [{
+        id: 'id', client: { id: 'app', name: 'Synthetic' }, hash: '0'.repeat(64), scope: 'test',
+      }] });
+      fs.writeFileSync(file, stored);
+      const service = await startLocalAgentService({
+        directory, scope: () => 'test', version: 'test', warn() {},
+      }, new AbortController().signal);
+      assert.equal(service.connections().length, 1);
+      const rename = fs.renameSync;
+      let injected = 0;
+      if (outcome === 'refused') {
+        fs.renameSync = (from, to) => {
+          if (String(to) !== file) return rename(from, to);
+          injected++;
+          throw Object.assign(new Error('injected grant flush failure'), { code: 'EIO' });
+        };
+      }
+      const lock = () => withCrossProcessLock(join(directory, 'host.lock'), { label: 'local-agent-host', waitMs: 0 },
+        async held => held);
+      if (outcome === 'refused') {
+        await assert.rejects(service.revoke('id'));
+        await assert.rejects(service.close(), { code: 'GRANT_PERSIST_FAILED' });
+        assert.ok(injected >= 2);
+        assert.equal(fs.readFileSync(file, 'utf8'), stored);
+        assert.deepEqual(await lock(), { held: false, reason: 'busy' });
+      } else {
+        assert.equal(await service.revoke('id'), true);
+        await service.close();
+        assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).grants.length, 0);
+        assert.equal((await lock()).held, true);
+      }
+      process.exit(0);
+    `;
+    await promisify(execFile)(process.execPath, [
+      '--import', 'tsx', '--import', './src/loaders/register-raw.mjs', '--input-type=module', '-e', child, directory, outcome,
+    ], { timeout: 30_000 });
+  });
+}
 
 async function openVisible(t: TestContext) {
   const f = await fixture(t, false, true);

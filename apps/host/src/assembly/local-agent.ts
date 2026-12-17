@@ -79,7 +79,7 @@ export function captureLocalAgentServices(ports: LocalAgentServices) {
     },
     async drain(id) {
       await inputQueue.drainHistory(id);
-      if (!current() || inputQueue.isTurnRunning(id) || inputQueue.isTurnSettling(id)) unavailable();
+      return current() && !inputQueue.isTurnRunning(id) && !inputQueue.isTurnSettling(id);
     },
     window: async (_, route) => resolveSessionContextWindow(getActiveCatalog(), route),
   };
