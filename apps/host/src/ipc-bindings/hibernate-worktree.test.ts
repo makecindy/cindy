@@ -169,6 +169,14 @@ test('Node Host rejects a former owner after another task claims its cleaned wor
   assert.equal(await ready(), 'gone');
   fixture.git(fixture.repo, 'worktree', 'add', '-b', fixture.branch, fixture.worktreePath);
   await store.set('caller-host', { ...original, sessionId: 'caller-host', generation: randomUUID() }, undefined, { syncDb: false });
+  const { checkWorkDirExists } = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [fixture.worktreePath],
+    listActiveSessions: () => [],
+    restoreManagedWorktree: ready,
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  assert.equal(await checkWorkDirExists('target-host', fixture.worktreePath, 'codex'), false);
   assert.equal(await ready(), 'retry');
   assert.equal(store.get('caller-host')?.path, fixture.worktreePath);
 });

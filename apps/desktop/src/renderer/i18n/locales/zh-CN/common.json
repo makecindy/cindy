@@ -19134,7 +19134,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
-      "textGone": "无法自动恢复 worktree「{{name}}」。请在原路径恢复原工作树，再重试队列中的消息。",
+      "textGone": "无法自动恢复 worktree「{{name}}」。请将原 worktree 恢复到原路径，再重试队列中的消息。",
       "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",
       "textPendingSnapshot": "该任务的 worktree「{{name}}」有一份未应用的更改快照。",
       "restoreAction": "恢复 worktree",

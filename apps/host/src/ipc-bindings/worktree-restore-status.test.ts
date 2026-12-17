@@ -13,7 +13,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { HOST_IPC_FAMILIES, findHostIpcEntry, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -521,6 +521,19 @@ test('local client restores an archived task and its untracked bytes through the
   assert.deepEqual(await f.invoke(id), { state: 'present', worktreePath: checkout, hasSnapshot: false });
 });
 
+function withBorrower(f: Awaited<ReturnType<typeof fixture>>, borrowerDir: string) {
+  f.add('borrower', borrowerDir);
+  f.bindPath('borrower', null);
+  const lifecycle = createHostWorktreeLifecycle(f.profile);
+  return async (sessionId: string, workingDir: string) => {
+    if (sessionId !== 'borrower') return 'retry' as const;
+    return lifecycle.ensureReadyForSend(sessionId, workingDir, {
+      owner: { dataOwnerId: OWNER, ownerGeneration: 1 }, client: getCurrentDbClientSnapshot(),
+      assertWritable: () => {}, profileHoldGeneration: () => 0,
+    });
+  };
+}
+
 test('Host preflight holds borrower tasks while a managed directory is being removed or restored', async t => {
   const f = await fixture(t);
   const borrowerDir = path.join(f.live, 'nested');
@@ -534,7 +547,7 @@ test('Host preflight holds borrower tasks while a managed directory is being rem
   const { checkWorkDirExists } = createHostWorkingDirectory({
     readBoundWorkingDir: async id => [id === 'live' ? f.live : borrowerDir],
     listActiveSessions: () => [],
-    restoreManagedWorktree: async () => 'retry',
+    restoreManagedWorktree: withBorrower(f, borrowerDir),
     ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
@@ -605,7 +618,7 @@ test('Host preflight holds a session with a historical removed record after anot
   const { checkWorkDirExists } = createHostWorkingDirectory({
     readBoundWorkingDir: async id => [id === 'borrower' ? borrowerDir : f.live],
     listActiveSessions: () => [],
-    restoreManagedWorktree: async () => 'retry',
+    restoreManagedWorktree: withBorrower(f, borrowerDir),
     ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
