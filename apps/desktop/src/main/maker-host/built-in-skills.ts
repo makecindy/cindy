@@ -1,5 +1,6 @@
-import { builtInSkillsRoot, sharedBuiltInSkillsRoot, validActiveBundle } from './built-in-skill-activation';
-export { builtInSkillsRoot, sharedBuiltInSkillsRoot, canonicalBuiltInSkillActivationPath } from './built-in-skill-activation';
+import { builtInSkillsRoot, resolveBuiltInSkillsRoot, sharedBuiltInSkillsRoot, validActiveBundle } from './built-in-skill-activation';
+export { builtInSkillsRoot, resolveBuiltInSkillsRoot, sharedBuiltInSkillsRoot, canonicalBuiltInSkillActivationPath } from './built-in-skill-activation';
+import { isIsolatedUserDataDir } from '../userDataPath.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { promises as fsp } from 'node:fs';
@@ -270,9 +271,7 @@ export async function builtInSkillDescriptorsAsync(
 }
 
 function readBuiltInSkillSnapshot(userDataDir: string, appDataDir?: string) {
-  const root = appDataDir
-    ? sharedBuiltInSkillsRoot(appDataDir)
-    : builtInSkillsRoot(userDataDir);
+  const root = resolveBuiltInSkillsRoot(userDataDir, appDataDir);
   try {
     const raw = readAtomicFileSync(path.join(root, MANIFEST_FILE));
     if (raw === null) return null;
@@ -1035,8 +1034,9 @@ export async function migrateBuiltInGlobalSkillLinks(options: {
   userDataDir: string; appDataDir?: string; homeDir?: string;
 }): Promise<string[]> {
   const warnings: string[] = [];
+  if (isIsolatedUserDataDir(options.userDataDir)) return warnings;
   const home = options.homeDir ?? os.homedir();
-  const root = options.appDataDir ? sharedBuiltInSkillsRoot(options.appDataDir) : builtInSkillsRoot(options.userDataDir);
+  const root = resolveBuiltInSkillsRoot(options.userDataDir, options.appDataDir);
   for (const descriptor of stableBuiltInSkillDescriptors(root, options.userDataDir)) {
     const shared = path.join(home, '.agents', 'skills', descriptor.name);
     const sharedManaged = await isCindyManagedSystemSkillTarget(shared, descriptor, options.userDataDir, options.appDataDir);
@@ -1231,9 +1231,7 @@ export async function readBuiltInSkillsBundleVersion(bundledRoot: string): Promi
 export async function prepareBuiltInSkills(
   options: PrepareBuiltInSkillsOptions,
 ): Promise<PrepareBuiltInSkillsResult> {
-  const root = options.appDataDir
-    ? sharedBuiltInSkillsRoot(options.appDataDir)
-    : builtInSkillsRoot(options.userDataDir);
+  const root = resolveBuiltInSkillsRoot(options.userDataDir, options.appDataDir);
   const warnings: string[] = [];
   const persistentWarnings: string[] = [];
   let changed = false;

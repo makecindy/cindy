@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isIsolatedUserDataDir } from '../userDataPath.js';
 import { CINDY_BUILT_IN_SKILL_NAMES } from '../../shared/cindyBuiltInSkills';
 const ACTIVE_BUNDLE_LINK = '.active';
 const VERSIONS_DIRECTORY = '.versions';
@@ -24,6 +25,12 @@ export function builtInSkillsRoot(userDataDir: string): string {
 
 export function sharedBuiltInSkillsRoot(appDataDir: string): string {
   return path.join(appDataDir, 'Cindy', 'shared-system-skills');
+}
+
+export function resolveBuiltInSkillsRoot(userDataDir: string, appDataDir?: string): string {
+  return appDataDir && !isIsolatedUserDataDir(userDataDir)
+    ? sharedBuiltInSkillsRoot(appDataDir)
+    : builtInSkillsRoot(userDataDir);
 }
 
 export function canonicalBuiltInSkillActivationPath(

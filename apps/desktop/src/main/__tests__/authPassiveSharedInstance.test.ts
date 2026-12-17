@@ -421,7 +421,7 @@ describe('passive shared-userData instance auth isolation', () => {
     const injectionIdx = indexSource.indexOf(injection);
     expect(injectionIdx).toBeGreaterThan(-1);
     expect(indexSource.indexOf(injection, injectionIdx + 1)).toBe(-1);
-    const pinIdx = indexSource.indexOf("configureUserDataDir(app.getPath('userData'));");
+    const pinIdx = indexSource.indexOf("configureUserDataDir(app.getPath('userData'), { isolated: devFlags.isolated });");
     expect(pinIdx).toBeGreaterThan(-1);
     expect(injectionIdx).toBeGreaterThan(pinIdx);
     expect(injectionIdx).toBeLessThan(indexSource.indexOf('async function dispatch(): Promise<void> {'));

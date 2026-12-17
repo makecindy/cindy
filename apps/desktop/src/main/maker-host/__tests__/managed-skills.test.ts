@@ -27,8 +27,8 @@ vi.mock('../../authBoundaryQuarantine.js', () => ({
   withSharedGlobalSkillProjectionMutation: async (_owner: string, work: () => Promise<unknown>) =>
     work(),
 }));
-vi.mock('../built-in-skills.js', () => ({
-  sharedBuiltInSkillsRoot: (root: string) => path.join(root, 'shared-system-skills'),
+vi.mock('../built-in-skills.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../built-in-skills.js')>(),
   builtInSkillDescriptorsAsync: async () => [
     { name: 'learn', absolutePath: path.join(state.root, 'shared-system-skills', 'skills', 'learn') },
   ],

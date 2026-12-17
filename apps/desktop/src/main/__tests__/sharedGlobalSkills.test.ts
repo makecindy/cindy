@@ -1,4 +1,4 @@
-import { configureAppDataDir } from '../userDataPath';
+import { configureAppDataDir, configureUserDataDir } from '../userDataPath';
 import os from 'node:os';
 import path from 'node:path';
 import nodeFs, { promises as fs } from 'node:fs';
@@ -118,6 +118,59 @@ describe('shared Skill projection mutations', () => {
       restoreRead();
       configureAppDataDir(lockRoot);
     }
+  });
+
+  it('keeps an isolated development profile on private built-in Skills through the startup preparation (#20156)', async () => {
+    const root = await makeTmpDir();
+    const appDataDir = path.join(root, 'app-data');
+    const productionUserDataDir = path.join(appDataDir, 'Cindy');
+    const isolatedUserDataDir = path.join(appDataDir, 'Cindy-dev2-issue-20156');
+    const sharedManifest = path.join(appDataDir, 'Cindy', 'shared-system-skills', '.cindy-system-skills.json');
+    const privateManifest = path.join(isolatedUserDataDir, 'system-skills', '.cindy-system-skills.json');
+    const bundle = async (name: string, records: number) => {
+      const bundledRoot = path.join(root, name);
+      for (const skill of ['cindy-skill-creator', 'learn', 'cindy-plugin-creator', 'cindy-theme-creator']) {
+        await writeSkill(bundledRoot, skill);
+      }
+      const versions = path.join(bundledRoot, '_versions');
+      await fs.mkdir(versions, { recursive: true });
+      for (let index = 0; index < records; index += 1) {
+        await fs.writeFile(path.join(versions, `${name}-${index}.md`), 'fixture bundle\n');
+      }
+      return bundledRoot;
+    };
+    const productionBundle = await bundle('production', 1);
+    const developmentBundle = await bundle('development', 2);
+    const fingerprint = globalSkills.sharedGlobalSkillLinksFingerprint;
+    const project = globalSkills.prepareSharedGlobalSkillLinks;
+    vi.spyOn(projectionBoundary, 'withSharedGlobalSkillProjectionMutation').mockImplementation((_owner, run) => run());
+    vi.spyOn(projectionBoundary, 'assertGhostSkillProjectionBoundaryStableForOwner').mockImplementation(() => {});
+    vi.spyOn(globalSkills, 'sharedGlobalSkillLinksFingerprint').mockImplementation(() =>
+      fingerprint({ homeDir: root, isCrossAgentSyncEnabled: () => true }));
+    vi.spyOn(globalSkills, 'prepareSharedGlobalSkillLinks').mockImplementation(opts =>
+      project({ ...opts, homeDir: root, isCrossAgentSyncEnabled: () => true }));
+    const bundleVersionOf = async (file: string) =>
+      (JSON.parse(await fs.readFile(file, 'utf8')) as { bundleVersion: number }).bundleVersion;
+    const prepare = async (userDataDir: string, isolated: boolean, bundledRoot: string) => {
+      configureUserDataDir(userDataDir, { isolated });
+      await createSharedGlobalSkillsPreparation({
+        preparationScope: () => ({ key: 'issue-20156', ownerId: 'fixture-owner', current: () => true }),
+        bundledSystemSkillsRoot: () => bundledRoot,
+        userDataDir: () => userDataDir,
+        appDataDir: () => appDataDir,
+      }).ensureSharedGlobalSkills();
+    };
+
+    await prepare(productionUserDataDir, false, productionBundle);
+    const productionVersion = await bundleVersionOf(sharedManifest);
+    await prepare(isolatedUserDataDir, true, developmentBundle);
+
+    expect(await bundleVersionOf(sharedManifest)).toBe(productionVersion);
+    expect(await bundleVersionOf(privateManifest)).toBe(productionVersion + 1);
+    expect(await fs.readFile(path.join(isolatedUserDataDir, 'system-skills', '.active', 'learn', 'SKILL.md'), 'utf8'))
+      .toContain('name: learn');
+
+    configureUserDataDir(productionUserDataDir);
   });
 
   it.each(['lease', 'unlink-error'] as const)('reports blocked %s cleanup as transient and repairs after recovery', async (blocked) => {

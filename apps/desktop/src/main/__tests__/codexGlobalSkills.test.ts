@@ -258,6 +258,48 @@ describe('prepareCodexGlobalSkillsLinks', () => {
     expect(result.sources.find((source) => source.name === 'agents')?.status).toBe('missing');
   });
 
+  it('re-prepares the private built-in Skill links of an isolated profile outside appData (#20156)', async () => {
+    const root = await makeTmpDir();
+    const appDataDir = path.join(root, 'app-data');
+    const codexHome = path.join(root, 'codex-home');
+    const privateRoot = path.join(root, 'custom-sandbox', 'system-skills');
+    const bundle = (version: number) =>
+      `v${version}-0123456789abcdef-1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d`;
+    const oldBundle = path.join(privateRoot, '.versions', bundle(402), 'learn');
+    const newBundle = path.join(privateRoot, '.versions', bundle(406), 'learn');
+    await writeSkill(path.dirname(oldBundle), 'learn');
+    await writeSkill(path.dirname(newBundle), 'learn');
+    const command = 'cindy:cindy:learn';
+    const link = path.join(codexHome, 'skills', codexManagedSkillLinkName(command));
+    const managedSkill = (bundleDir: string) => [{ path: path.join(bundleDir, 'SKILL.md'), claudeCommandName: command }];
+
+    await prepareCodexGlobalSkillsLinks(codexHome, { appDataDir, managedRoots: [privateRoot], managedSkills: managedSkill(oldBundle) });
+    expect(await sameRealPath(link, oldBundle)).toBe(true);
+
+    const upgraded = await prepareCodexGlobalSkillsLinks(codexHome, {
+      appDataDir, managedRoots: [privateRoot], managedSkills: managedSkill(newBundle),
+    });
+
+    expect(upgraded.warnings).toEqual([]);
+    expect(await sameRealPath(link, newBundle)).toBe(true);
+  });
+
+  it('keeps a link under a private root when it is not a published built-in bundle', async () => {
+    const root = await makeTmpDir();
+    const appDataDir = path.join(root, 'app-data');
+    const codexHome = path.join(root, 'codex-home');
+    const privateRoot = path.join(root, 'custom-sandbox', 'system-skills');
+    const foreign = path.join(privateRoot, 'notes', 'learn');
+    await writeSkill(path.dirname(foreign), 'learn');
+    const link = path.join(codexHome, 'skills', codexManagedSkillLinkName('cindy:cindy:learn'));
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink(foreign, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+    await prepareCodexGlobalSkillsLinks(codexHome, { appDataDir, managedRoots: [privateRoot] });
+
+    expect(await sameRealPath(link, foreign)).toBe(true);
+  });
+
   it('removes a stale managed link when its source root disappears', async () => {
     const root = await makeTmpDir();
     const homeDir = path.join(root, 'home');

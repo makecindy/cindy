@@ -404,7 +404,7 @@ async function startDesktop(): Promise<void> {
     };
   })();
 
-  configureUserDataDir(app.getPath('userData'));
+  configureUserDataDir(app.getPath('userData'), { isolated: devFlags.isolated });
   configureAppDataDir(app.getPath('appData'));
   if (unusedProfileDirAtLaunch === app.getPath('userData')) {
     const profileLog = createLogger('new-profile');
