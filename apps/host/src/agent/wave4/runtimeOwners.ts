@@ -14,6 +14,7 @@ import type { createRoomGrantSource } from './roomGrantSource.js';
 import { createGroupRoomsExecutionRuntime } from './groupRoomsExecutionRuntime.js';
 import { createHostPluginContribRuntime, type HostPluginContribPorts } from './pluginContribRuntime.js';
 import { createHelpAskRuntime } from './helpAskRuntime.js';
+import { createDeviceTrafficCore, isDeviceTrafficChannel, type DeviceTrafficPorts } from './deviceTrafficCore.js';
 import { createUserIssuesRuntime } from './userIssuesRuntime.js';
 import { createSshPendingRuntime } from './sshPendingRuntime.js';
 import { createSshDirectoryLeaseCore, SSH_DRAFT_GIT_CHANNEL } from './sshDirectoryLeaseCore.js';
@@ -967,6 +968,9 @@ export interface BatchThreePorts {
   groupEntry: Rooms['groupEntry'];
   reads: Pick<ChatServerReadsPorts, 'request' | 'shares' | 'log' | 'untitledAttachment'>;
   readIdentity(check: Check, signal: AbortSignal): Promise<ChatReadsIdentity>;
+  deviceTraffic?: Pick<DeviceTrafficPorts, 'log'> & {
+    captureReporter?: DeviceTrafficPorts['captureReporter'];
+  };
 }
 
 const roomCommands: readonly RoomAction[] = [
@@ -1065,6 +1069,18 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   let plugin: Publisher | undefined;
   let pluginPorts: ReturnType<BatchThreePorts['plugin']> | undefined;
   let reviews: ReturnType<typeof createPluginReviewSource> | undefined;
+  let traffic: ReturnType<typeof createDeviceTrafficCore> | undefined;
+  const deviceTraffic = () => traffic ??= createDeviceTrafficCore({
+    profileDir: profile,
+    admission,
+    profileHoldGeneration: holdGeneration,
+    assertWritable: ports.assertWritable,
+    readOwnerStamp: ports.readOwnerStamp,
+    isOwnerBoundaryPending: ports.isOwnerBoundaryPending,
+    heldReason: ports.heldReason,
+    captureReporter: input.deviceTraffic?.captureReporter ?? (() => null),
+    log: input.deviceTraffic?.log ?? { warn() {} },
+  });
   const pluginSource = () => pluginPorts ??= input.plugin(life);
   const publisher = () => plugin ??= createHostPluginContribRuntime(pluginSource());
   const reviewLease = { profile: lease.profile, assertCurrent: () => lease.assertCurrent(), assertDeliveryCurrent: verify };
@@ -1319,6 +1335,12 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         };
       }
     }
+    if (area === 'deviceOps' && isDeviceTrafficChannel(name)) {
+      return raw => {
+        const payload = Array.isArray(raw) ? raw[0] : raw;
+        return deviceTraffic().report(req, grant, name, payload);
+      };
+    }
     return null;
   }
   function originalDocument(area: ExternalArea, name: string, req: Request, scope: Wave4Scope) {
@@ -1339,7 +1361,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   }
   return { bind: originalDocument, schedule, async close() {
     maintenance?.retire();
-    const done = await Promise.allSettled([project?.retire(), imports?.drain(), plugin?.dispose()]);
+    const done = await Promise.allSettled([project?.retire(), imports?.drain(), plugin?.dispose(), traffic?.close()]);
     for (const result of done) if (result.status === 'rejected') throw result.reason;
   } };
 }

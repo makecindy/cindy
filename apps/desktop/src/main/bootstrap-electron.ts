@@ -63,6 +63,12 @@ import { randomUUID } from 'node:crypto';
 import { registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
+import { configureHostRtcTrafficBridge } from './device-link/linkTraffic.desktop';
+import {
+  DEVICE_TRAFFIC_HOST_CHANNELS,
+  createDesktopHostTrafficBridge,
+  isDeviceTrafficHostChannel,
+} from './host-window-adapters/deviceTrafficHostBridgeCore.js';
 import { recoverTaskMoveArrivals, registerTaskMigrationIpc } from './task-migration/service';
 import { installTaskMoveHost } from './task-migration/moveHost.desktop';
 import { hostSetupPluginEnable } from './setup-migration/apply.js';
@@ -2385,7 +2391,18 @@ function installHostClientMode(): boolean {
   });
   claimProxiedChannels(ipcMain, (channel) => {
     console.log(`[bootstrap-electron] client mode keeps the host handler for ${channel}`);
-  }, routed, negotiatedChannels);
+  }, routed.filter((channel) => !isDeviceTrafficHostChannel(channel)), negotiatedChannels);
+  for (const channel of DEVICE_TRAFFIC_HOST_CHANNELS) ipcMain.removeHandler(channel);
+  configureHostRtcTrafficBridge(createDesktopHostTrafficBridge({
+    readOwner: readMemberOwner,
+    trackDocument: sender => capturePickerDocument?.(sender) ?? null,
+    invoke(channel, frame, document) {
+      const entry = findHostIpcEntry(channel);
+      if (!entry) throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} is not registered`);
+      return ipcProxy.invoke(entry, [frame], document) as Promise<void>;
+    },
+    onError: message => hostIpcLog.warn(message),
+  }));
   const channelUsage = createIpcChannelUsage({
     mode: 'client',
     file: ipcUsageReportFile,

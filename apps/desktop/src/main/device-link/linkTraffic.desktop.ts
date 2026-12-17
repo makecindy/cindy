@@ -1,15 +1,23 @@
 import { createTransportIngress } from './deviceTransportIngressCore.js';
 import { ipcMain, MessageChannelMain } from 'electron';
+import { createIpcError } from '../../shared/ipc-errors';
 import type { DesktopCaptureWindow } from '../remote-desktop/captureWindow';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState';
+import { isHostClientMode } from '../host-client-mode';
+import type { DesktopHostTrafficBridge } from '../host-window-adapters/deviceTrafficHostBridgeCore.js';
 import { createLogger } from '../logger';
-import { createTrafficHourStore } from './linkTrafficHourStoreCore.js';
+import { createTrafficHourStore, type CaptureTransport } from './linkTrafficHourStoreCore.js';
 import { LinkTrafficMeter } from './linkTraffic';
 
 let current: { scope: string; meter: LinkTrafficMeter } | undefined;
 let priorCheckpoint = Promise.resolve();
 const activeMeters = new Set<LinkTrafficMeter>();
 const log = createLogger('device-link:traffic');
+let hostTrafficBridge: DesktopHostTrafficBridge | null = null;
+
+export function configureHostRtcTrafficBridge(bridge: DesktopHostTrafficBridge | null): void {
+  hostTrafficBridge = bridge;
+}
 
 function createMeter(previous: Promise<void>): LinkTrafficMeter {
   if (!getActiveAppSession().dataOwnerId) return new LinkTrafficMeter();
@@ -46,8 +54,29 @@ export function registerRtcTraffic(
   channels: { REGISTER: string; TRAFFIC: string; FINISH_TRAFFIC: string; AGENT_NET_TRAFFIC?: string },
 ) {
   const ingress = createTransportIngress<Electron.WebContents>();
+  const primaryTransport: CaptureTransport = channels.TRAFFIC === 'file-peer:host:traffic' ? 'file-peer' : 'direct-link';
+  const agentNetTransport: 'agent-net-rtc' | undefined = channels.AGENT_NET_TRAFFIC ? 'agent-net-rtc' : undefined;
   ipcMain.handle(channels.REGISTER, event => {
     host.assertSender(event);
+    if (isHostClientMode()) {
+      const bridge = hostTrafficBridge;
+      if (!bridge) throw createIpcError('PRECONDITION_FAILED', 'Host traffic bridge unavailable');
+      ingress.register(event.sender, () => {
+        const scope = activeOwnerScopeKey();
+        const frame = event.senderFrame;
+        return {
+          check() {
+            if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope ||
+                host.contents !== event.sender || event.sender.isDestroyed() || frame !== event.sender.mainFrame)
+              throw new Error('TRANSPORT_OWNER_CHANGED');
+          },
+          record() {},
+        };
+      });
+      bridge.register(host, event, primaryTransport, agentNetTransport);
+      host.registered(event);
+      return;
+    }
     ingress.register(event.sender, () => {
       const meter = currentLinkTraffic();
       const scope = activeOwnerScopeKey();
@@ -66,17 +95,58 @@ export function registerRtcTraffic(
   ipcMain.handle(channels.TRAFFIC, (event, sent: unknown, received: unknown) => {
     if (host.retiringSender(event)) return;
     host.assertSender(event);
+    if (isHostClientMode()) {
+      const bridge = hostTrafficBridge;
+      if (!bridge) throw createIpcError('PRECONDITION_FAILED', 'Host traffic bridge unavailable');
+      return bridge.sample(event, primaryTransport, sent, received);
+    }
     ingress.traffic(event.sender, 'deviceLink', sent, received);
   });
   if (channels.AGENT_NET_TRAFFIC) {
     ipcMain.handle(channels.AGENT_NET_TRAFFIC, (event, sent: unknown, received: unknown) => {
       if (host.retiringSender(event)) return;
       host.assertSender(event);
+      if (isHostClientMode()) {
+        const bridge = hostTrafficBridge;
+        if (!bridge) throw createIpcError('PRECONDITION_FAILED', 'Host traffic bridge unavailable');
+        return bridge.sample(event, 'agent-net-rtc', sent, received);
+      }
       ingress.traffic(event.sender, 'agentNet', sent, received);
     });
   }
   const finishTraffic = (contents: Electron.WebContents, destroy: () => void) => {
     const record = ingress.takeFinal(contents);
+    if (isHostClientMode()) {
+      const hostFinal = hostTrafficBridge?.takeFinal(contents);
+      if ((!record && !hostFinal) || contents.isDestroyed()) { destroy(); return; }
+      const { port1, port2 } = new MessageChannelMain();
+      let settled!: () => void;
+      const closing = new Promise<void>(resolve => { settled = resolve; });
+      closingRtcHosts.add(closing);
+      let handled = false;
+      const settleHost = (data?: { sent?: unknown; received?: unknown; agentNet?: { sent?: unknown; received?: unknown } }) => {
+        if (handled) return;
+        handled = true;
+        clearTimeout(timeout);
+        port1.close();
+        const pending = hostFinal
+          ? hostFinal.flush(data).catch(() => { log.warn('could not finalize host connection traffic'); })
+          : Promise.resolve();
+        void pending.finally(() => {
+          closingRtcHosts.delete(closing);
+          settled();
+          destroy();
+        });
+      };
+      const timeout = setTimeout(() => settleHost(undefined), 1000);
+      port1.once('message', ({ data }) => {
+        settleHost(data);
+      });
+      port1.start();
+      try { contents.postMessage(channels.FINISH_TRAFFIC, null, [port2]); }
+      catch { port2.close(); settleHost(undefined); }
+      return;
+    }
     if (!record || contents.isDestroyed()) { destroy(); return; }
     const { port1, port2 } = new MessageChannelMain();
     let settled!: () => void;

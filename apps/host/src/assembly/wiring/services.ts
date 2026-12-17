@@ -742,6 +742,7 @@ export function batchThreeSources(s: BatchSource, source: {
   getScheduler: BatchThreePorts['project']['getScheduler'];
   sessionCreated: BatchThreePorts['imports']['sessionCreated'];
   codexAuthInjection: BatchThreePorts['imports']['codexAuthInjection'];
+  captureTrafficReporter?: NonNullable<BatchThreePorts['deviceTraffic']>['captureReporter'];
 }): BatchThreePorts {
   const realm = () => s.account.realm === 'cn' || s.account.realm === 'global' ? s.account.realm : hostPackageRegion();
   const endpoints = () => readAuthEndpoints(realm(), source.layout.configDir);
@@ -891,6 +892,10 @@ export function batchThreeSources(s: BatchSource, source: {
         const manifest = parseClientEndpointManifest(fs.readFileSync(file, 'utf8'));
         return manifest.ok ? manifest.endpoints.githubApiBaseUrl : missing();
       },
+    },
+    deviceTraffic: {
+      log: s.hostLog,
+      captureReporter: source.captureTrafficReporter,
     },
   };
 }
