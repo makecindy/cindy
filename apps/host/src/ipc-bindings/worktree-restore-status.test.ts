@@ -32,6 +32,7 @@ import { createWebAuth } from '../web-auth.mjs';
 import { gitWorktreeIpcBindings } from './git-worktree.js';
 
 const CHANNEL = 'worktree:restore-status';
+const CHANNEL_V2 = 'worktree:restore-status:v2';
 const OWNER = 'restore-a';
 
 test('only the registered client matching the observed process and startup mutex may hold the restore lock', async t => {
@@ -79,7 +80,7 @@ function fingerprint(root: string, directory = root): Array<{ name: string; valu
   });
 }
 
-async function fixture(context: TestContext, writable = false) {
+async function fixture(context: TestContext, writable = false, legacy = false) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restore-status-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -127,8 +128,10 @@ async function fixture(context: TestContext, writable = false) {
   const instanceId = 'restore-status-fixture';
   const token = 'synthetic-local-api-token';
   const outcomes: string[] = [];
+  if (legacy) delete bindings[CHANNEL_V2];
   const ipcRoute = createHostIpcRoute({
-    instanceId, bindings, entries: HOST_IPC_FAMILIES['git-worktree'], readOwnerStamp: () => owner,
+    instanceId, bindings, entries: HOST_IPC_FAMILIES['git-worktree'].filter(entry => !legacy || entry.channel !== CHANNEL_V2),
+    readOwnerStamp: () => owner,
     assertWritable: () => { if (!writable) assert.fail('held profile admitted a write'); }, log: event => outcomes.push(event.outcome),
   });
   const server = createHostServer({ instanceId, token, probe: () => ({}), isOwnerReady: () => true,
@@ -144,7 +147,7 @@ async function fixture(context: TestContext, writable = false) {
     readOwner: () => owner, applyAuthState() {},
     fetch: async (input, init) => {
       const response = await fetch(input, init);
-      if (String(input).endsWith(hostIpcPath(CHANNEL))) {
+      if (String(input).endsWith(hostIpcPath(legacy ? CHANNEL : CHANNEL_V2))) {
         const body = await response.clone().json();
         received = { status: response.status, code: body.error?.code };
       }
@@ -172,6 +175,27 @@ async function fixture(context: TestContext, writable = false) {
     switchOwner: (id: string) => { owner = { dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1, canEnterApp: true }; },
     replaceDb: () => setCurrentDbClient(client, OWNER) };
 }
+
+test('Host reports a reassigned worktree without a result contract mismatch', async t => {
+  const f = await fixture(t);
+  f.add('former', f.live);
+  f.writeRegistry();
+  assert.deepEqual(await f.invoke('former'), {
+    state: 'restorable', worktreePath: f.live, hasSnapshot: false,
+    autoRestoreFailed: true, autoRestoreFailureReason: 'in-use',
+  });
+  assert.deepEqual(f.outcomes, ['ok']);
+  assert.equal(f.routeResult()?.status, 200);
+});
+
+test('Host falls back to the original status contract for a reassigned worktree without v2', async t => {
+  const f = await fixture(t, false, true);
+  f.add('former', f.live);
+  f.writeRegistry();
+  assert.deepEqual(await f.invoke('former'), { state: 'restorable', worktreePath: f.live, hasSnapshot: false });
+  assert.deepEqual(f.outcomes, ['ok']);
+  assert.equal(f.routeResult()?.status, 200);
+});
 
 test('hold reads match the desktop planner and do not repair the registry, Git, journal or SQLite', async t => {
   const f = await fixture(t);

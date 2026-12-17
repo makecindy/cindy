@@ -376,6 +376,7 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 ## Worktree 恢复失败原因细分
 
+- 本机 Desktop 代理只在 Node Host 提供匹配的 `worktree:restore-status:v2` 指纹时查询新版状态。路径已登记给其他任务时，返回 `autoRestoreFailed: true` 和 `autoRestoreFailureReason: in-use`。旧客户端或旧 Host 继续使用原通道和原指纹，仅返回原有状态字段。
 - Desktop 被控端的 `worktree:restore-for-session` 回包 `reason` 与 `worktree:restore-status` 的 `autoRestoreFailureReason` 追加 `in-use`（另一个任务仍在使用）和 `state-changed`（目录在快照后有变化，拒绝覆盖）。抛出的 Git 异常仍为 `git-error`，核查受阻仍为 `references-unverified`。
 - Node Host 不改 `worktree:restore-for-session` 的结果合同与指纹，沿用 `WORKTREE_REFERENCES_UNVERIFIED` 的做法改抛受控错误码 `WORKTREE_IN_USE`、`WORKTREE_STATE_CHANGED`（409）。
 - 新控制端按回包原因或错误码显示对应文案。旧控制端遇到未知原因或错误码时显示通用的「未知错误」，仍可从原按钮重试，无需新增通道、能力位或中转帧改动。旧被控端照旧只回 `git-error`。
