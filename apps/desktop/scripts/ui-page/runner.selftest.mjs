@@ -80,6 +80,15 @@ mountPage({ render: () => <div>Endpoint adapter ready</div> });`);
   assert.equal(result.code, 0, result.stderr + result.stdout);
 });
 
+test('runs a secure UI page with native crypto.randomUUID', async () => {
+  const file = await entry('web-crypto', `
+const id = crypto.randomUUID();
+if (!window.isSecureContext || !id) throw new Error('Missing secure UI page context');
+mountPage({ render: () => <div>Web Crypto ready</div> });`);
+  const result = await run(['--entry', file, '--theme', 'light', '--json']);
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+});
+
 async function checkWorker(declaration) {
   const value = path.join(dir, 'worker-value.ts');
   const worker = path.join(dir, 'sample.worker.ts');
