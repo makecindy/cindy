@@ -78,7 +78,7 @@ function createFakeApi(opts: { getMeError?: Error; webhookUrl?: string; retainUn
         }
         if (opts.retainUntilOffset) {
           unconfirmed = unconfirmed.filter(update => update.update_id >= Number(params.offset));
-          if (unconfirmed.length) return [...unconfirmed] as never;
+          if (unconfirmed.length) return unconfirmed.slice(0, 100) as never;
         }
         const batch = pending.shift();
         if (batch) return batch as never;
@@ -497,6 +497,33 @@ describe('TelegramIM', () => {
     expect(api.calls.filter(call => call.method === 'getUpdates').every(call => Number(call.params.offset) <= 80)).toBe(true);
     finishOwner(true);
     await vi.waitFor(() => expect(api.calls.some(call => call.method === 'getUpdates' && Number(call.params.offset) === 82)).toBe(true));
+  });
+
+  it('does not let an unfinished durable admission block a later Telegram poll page', async () => {
+    api = createFakeApi({ retainUntilOffset: true });
+    im = new TelegramIM(ctx.host, { apiFactory: () => api });
+    im.registerIpc();
+    let finishOwner!: (accepted: boolean) => void;
+    let ownerStarted = false;
+    const admitted: string[] = [];
+    im.installInboundAdmission((event) => {
+      if (event.chatId === '111') {
+        ownerStarted = true;
+        return new Promise<boolean>(resolve => { finishOwner = resolve; });
+      }
+      admitted.push(event.text);
+      return Promise.resolve(true);
+    });
+    await connect();
+    const page: TgUpdate[] = [privateMessage('slow owner admission', 111, 80)];
+    for (let id = 81; id <= 179; id += 1) {
+      page.push(groupMessage({ text: `filler ${id}`, fromId: 111, messageId: id, mentionBot: true }));
+    }
+    api.pushUpdates(page);
+    await vi.waitFor(() => expect(ownerStarted).toBe(true));
+    api.pushUpdates([groupMessage({ text: 'later page message', fromId: 111, messageId: 180, mentionBot: true })]);
+    await vi.waitFor(() => expect(admitted).toContain('later page message'), { timeout: 4000 });
+    finishOwner(true);
   });
 
   it('admits a single forwarded text with its normalized origin', async () => {

@@ -345,6 +345,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private readonly chatQueues = new Map<string, Promise<void>>();
   private readonly inflightUpdates = new Map<symbol, number>();
   private pollRequestAbort: AbortController | null = null;
+  private advancePastPinnedFloor = false;
   private readonly pendingReplyTargets = new Map<string, Array<{ id: string; at: number }>>();
   private readonly turnReplyTargets = new Map<string, string>();
   private readonly activeStreamRounds = new Map<string, number>();
@@ -1646,7 +1647,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const backoff = new ConnectionBackoff({ jitterMinRatio: 1 });
     while (!abort.signal.aborted && this.configVersion === generation) {
       try {
-        const requestedOffset = this.cappedOffset();
+        const capped = this.cappedOffset();
+        const requestedOffset = this.advancePastPinnedFloor && capped < this.lastSeenOffset
+          ? this.lastSeenOffset
+          : capped;
+        this.advancePastPinnedFloor = false;
         const reqAbort = new AbortController();
         this.pollRequestAbort = reqAbort;
         const onMainAbort = () => reqAbort.abort();
@@ -1672,7 +1677,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         }
         const unseen = requestedOffset < offset ? batch.filter(update => update.update_id >= offset) : batch;
         if (batch.length && !unseen.length) {
-          await sleep(100, abort.signal);
+          if (batch.length >= 100 && this.cappedOffset() < this.lastSeenOffset) {
+            this.advancePastPinnedFloor = true;
+          } else {
+            await sleep(100, abort.signal);
+          }
           continue;
         }
         const nativeIdentity = (update: TgUpdate) => update.message
