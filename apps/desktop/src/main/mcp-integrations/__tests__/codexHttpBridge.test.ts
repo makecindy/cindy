@@ -320,12 +320,15 @@ describe('codexHttpBridge', () => {
     }
   });
 
-  it('normalizes hidden run_tool JSON objects without losing concurrent inputs or receipts', async () => {
+  it.each([
+    { extraServers: 39, declared: true },
+    { extraServers: 59, declared: false },
+  ])('normalizes run_tool JSON objects and preserves receipts with $extraServers extra servers', async ({ extraServers, declared }) => {
     const received = vi.fn(async (input: { name: string; args: Record<string, unknown> }) => ({
       content: [{ type: 'text' as const, text: JSON.stringify(input) }],
     }));
     const noargs = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'noargs' }] }));
-    const serverNames = ['cindy_helper', ...Array.from({ length: 39 }, (_, i) => `extra_${i}`)];
+    const serverNames = ['cindy_helper', ...Array.from({ length: extraServers }, (_, i) => `extra_${i}`)];
     const serverFactories = Object.fromEntries(serverNames.map(name => [name, () => {
       const server = new McpServer({ name, version: '1' });
       server.registerTool('list_tools', { inputSchema: {} }, noargs);
@@ -349,7 +352,11 @@ describe('codexHttpBridge', () => {
     try {
       const listed = (await client.listTools()).tools.map(tool => tool.name);
       expect(listed).toContain('run_tool');
-      expect(listed).not.toContain('call_tool');
+      expect(listed.includes('call_tool')).toBe(declared);
+      expect(listed.includes('list_tools')).toBe(declared);
+      const help = await client.callTool({ name: 'describe_tool', arguments: {} });
+      const index = JSON.parse((help.content as [{ text: string }])[0].text);
+      expect(index).toContainEqual({ name: 'call_tool', summary: 'Call a tool that list_tools returned.', declared });
       const invoke = (input: unknown) => client.callTool({
         name: 'run_tool', arguments: { name: 'call_tool', arguments: input },
       });
@@ -385,6 +392,11 @@ describe('codexHttpBridge', () => {
       expect(downstreamError.isError).toBe(true);
       expect(JSON.stringify(downstreamError)).toContain('call_tool');
       expect(received).toHaveBeenCalledTimes(3);
+      if (declared) {
+        expect((await client.callTool({ name: 'call_tool', arguments: object })).content)
+          .toEqual([{ type: 'text', text: JSON.stringify(object) }]);
+        expect(received).toHaveBeenCalledTimes(4);
+      }
     } finally {
       recorder.dispose();
       await client.close();

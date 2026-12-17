@@ -41,7 +41,7 @@ import {
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { splitPastedAttachments } from '@/lib/fileDrop';
-import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
+import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -79,6 +79,8 @@ import { BotGroupQuotePreview } from './BotGroupQuote';
 import {
   botGroupAttachmentSignature,
   botGroupAttachmentPreview,
+  BotGroupAttachmentPrepareError,
+  prepareBotGroupAttachmentsForSend,
   toBotGroupAttachmentInputs,
   botGroupDraftDoc,
   botGroupDraftText,
@@ -495,7 +497,7 @@ export function BotGroupComposer({
     };
     try {
       const prepared = attempt.prepared ?? (files.length
-        ? await materializeAnnotatedAttachmentsForSend(files, attachmentScope, { burnFailure: 'abort' }) ?? [] : []);
+        ? await prepareBotGroupAttachmentsForSend(files, attachmentScope) : []);
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { prepared });
       onSendStart?.({ clientId: attempt.clientId, text: attempt.text, mentions,
@@ -533,8 +535,13 @@ export function BotGroupComposer({
       onSendSettled?.(attempt.clientId, { ok: true, messageId: result.messageId });
       onSent?.();
     } catch (error) {
-      if (isDataOwnerGenerationCurrent(owner) && isDraftDiscardTokenCurrent(discardTokenRef.current)) fail(isAnnotationBurnInError(error)
-        ? 'chat.media.annotateBurnFailedNotSent' : 'bots.groupChat.server.requestFailed');
+      if (isDataOwnerGenerationCurrent(owner) && isDraftDiscardTokenCurrent(discardTokenRef.current)) fail(
+        isAnnotationBurnInError(error)
+          ? 'chat.media.annotateBurnFailedNotSent'
+          : error instanceof BotGroupAttachmentPrepareError
+            ? 'bots.groupChat.composer.attachmentsFailed'
+            : 'bots.groupChat.server.requestFailed',
+      );
     } finally {
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { sending: false });
       sendingRef.current = false;

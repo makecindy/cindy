@@ -15,7 +15,7 @@ import type { ChatMessage } from '@/lib/makerChatStore';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { formatRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, type CreationPreview } from '@/features/device-link/remoteProjectsStore';
 import { createLogger } from '@/lib/logger';
 import { clearSessionStarting, markSessionStarting } from '@/lib/sessionStartingStore';
 import {
@@ -382,15 +382,27 @@ export async function resumePersistedRemoteCreation(
         }
       : {}),
   };
+  const workDir = record.worktree?.createdPath ?? record.firstMessage.workingDir ?? effectiveCreateArgs.workingDir;
+  if (record.state === 'failed') {
+    const preview = buildTaskCreationPreview(record.sessionId, workDir, effectiveCreateArgs, nowIso, record.title || null, message, files);
+    remoteProjectsStore.pinSessionOrigin(record.deviceId, record.sessionId);
+    showFailedPreview({
+      ...preview,
+      row: {
+        ...preview.row,
+        deviceLinkDeviceId: record.deviceId,
+        deviceLinkDeviceName: record.deviceName,
+        deviceLinkConnectionStatus: remoteProjectsStore.getDeviceIds().includes(record.deviceId) ? 'connected' : 'disconnected',
+      },
+    });
+    return;
+  }
   await previewRemoteCreation(
     {
       deviceId: record.deviceId,
       deviceName: record.deviceName,
       remoteSessionId: record.sessionId,
-      workDir:
-        record.worktree?.createdPath ??
-        record.firstMessage.workingDir ??
-        effectiveCreateArgs.workingDir,
+      workDir,
       createArgs: effectiveCreateArgs,
       nowIso,
       logTag: 'resumed remote outbox creation',
@@ -658,10 +670,14 @@ export async function resumePersistedRemoteCreation(
       failPendingRemoteCreation(record.sessionId);
       return;
     }
+    showFailedPreview(preview);
+  }
+
+  function showFailedPreview(preview: CreationPreview): void {
     const editAfterFailure = () => {
       if (
         !isDataOwnerGenerationCurrent(owner) ||
-        !remoteProjectsStore.getCreationPreview(record.sessionId)
+        remoteProjectsStore.getCreationPreview(record.sessionId)?.editAfterFailure !== editAfterFailure
       ) {
         return;
       }

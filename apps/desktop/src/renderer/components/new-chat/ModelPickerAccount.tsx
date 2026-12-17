@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { sessionAccountDisplay, useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
+import { isMovedCodexSubscriptionAccount, sessionAccountDisplay, useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
 import {
   useOptionalAuthDeviceId,
   useOptionalAuthUser,
@@ -57,8 +57,10 @@ function pickerAccountInfo(account: SubscriptionAccountView): ModelPickerAccount
 
 type Accounts = Partial<Record<string, ModelPickerAccount | null>>;
 const accountCache = createOwnerScopedLruCache<string, ModelPickerAccount | null>(256);
+const pickerTaskId = (deviceId: string | null, providerId: string, taskId?: string) =>
+  deviceId === null && providerId === 'openai' ? undefined : taskId;
 const accountCacheKey = (deviceId: string | null, providerId: string, taskId?: string): string =>
-  JSON.stringify([deviceId, providerId, taskId ?? null]);
+  JSON.stringify([deviceId, providerId, pickerTaskId(deviceId, providerId, taskId) ?? null]);
 
 function cachedAccountsFor(
   owner: DataOwnerGeneration,
@@ -160,7 +162,8 @@ function ScopedModelPickerAccount({
       try {
         const entries = await Promise.all(
           providerIds.map(async (providerId) => {
-            const flightKey = JSON.stringify([owner, deviceId, providerId, taskId]);
+            const lookupTaskId = pickerTaskId(deviceId, providerId, taskId);
+            const flightKey = JSON.stringify([owner, deviceId, providerId, lookupTaskId]);
             const existing = accountFlights.get(flightKey);
             if (existing) return existing;
             const flight = (async () => {
@@ -170,13 +173,13 @@ function ScopedModelPickerAccount({
                   deviceId === null
                     ? window.electronAPI.subscriptionAccounts.command(action === 'preview'
                         ? { action, providerId: providerId as SubscriptionProvider }
-                        : { action, providerId, ...(taskId ? { taskId } : {}) })
+                        : { action, providerId, ...(lookupTaskId ? { taskId: lookupTaskId } : {}) })
                     : window.electronAPI.deviceLink
                         .invoke(deviceId, 'maker:subscription-accounts', [
                           {
                             action,
                             providerId,
-                            ...(action === 'read' && taskId ? { taskId } : {}),
+                            ...(action === 'read' && lookupTaskId ? { taskId: lookupTaskId } : {}),
                           },
                         ])
                         .then((value) => value as SubscriptionPoolView);
@@ -188,7 +191,7 @@ function ScopedModelPickerAccount({
                 const pool = await command('read');
                 if (pool.providerId !== providerId) return [providerId, UNASSIGNED] as const;
                 if (!builtin && !pool.configured) return [providerId, null] as const;
-                const account = selectableSubscriptionAccount(pool, !!taskId);
+                const account = selectableSubscriptionAccount(pool, !!lookupTaskId);
                 const members = subscriptionQuotaAccounts(pool);
                 const kind = pool.kind ?? (builtin ? providerId : undefined);
                 return [
@@ -286,12 +289,11 @@ export function useModelPickerAccount(providerId: string, deviceId?: string | nu
   const selfDeviceId = useOptionalAuthDeviceId();
   const { t } = useTranslation();
   const target = deviceId === selfDeviceId ? null : deviceId;
-  const session = useSessionSubscriptionAccount(
-    providerId,
-    target === undefined ? preview.deviceId : target,
-  );
+  const accountDeviceId = target === undefined ? preview.deviceId : target;
+  const session = useSessionSubscriptionAccount(providerId, accountDeviceId);
+  const movedCodexAccount = accountDeviceId === null && isMovedCodexSubscriptionAccount(providerId, session);
   const display =
-    preview.enabled && session?.state !== 'unassigned' ? sessionAccountDisplay(session, t) : null;
+    preview.enabled && !movedCodexAccount && session?.state !== 'unassigned' ? sessionAccountDisplay(session, t) : null;
   if (display) {
     return {
       kind: session?.providerId ?? preview.accounts[providerId]?.kind,

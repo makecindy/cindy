@@ -6,7 +6,9 @@ import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { RemoteDaemonBridgeClient } from '../../../../../remote-daemon/src/bridgeClient.js';
 import { RemoteDaemonServer } from '../../../../../remote-daemon/src/edge/daemonServer.js';
 import { computeDirectorySha256, VersionedDaemonStore } from '../../../../../remote-daemon/src/upgrade/versionedStore.js';
-import { migrateWindowsDaemonTask, spawnDetachedCurrentDaemon } from '../../../../../remote-daemon/src/service/serviceManager.js';
+import {
+  installPlatformService, migrateWindowsDaemonTask, spawnDetachedCurrentDaemon, uninstallPlatformService, type ServiceCommandRunner,
+} from '../../../../../remote-daemon/src/service/serviceManager.js';
 import { stageRemoteDaemonExtraResource } from '../../../../forge-remote-daemon.js';
 import { createDeviceLinkSettingsStore, type DeviceLinkSettingsStorePorts } from '../../device-link/settings-store.js';
 
@@ -67,6 +69,8 @@ vi.mock('../../logger.js', () => ({
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(),
   spawnDetachedCurrentDaemon: vi.fn(),
+  installPlatformService: vi.fn(),
+  uninstallPlatformService: vi.fn(),
   migrateWindowsDaemonTask: vi.fn(async () => {}),
 }));
 
@@ -102,6 +106,68 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
       await fs.unlink(path.join(scoped.sourceDir, 'daemon.mjs'));
     }
     expect(await resolveBundledRemoteDaemonRelease()).toEqual(legacy);
+  });
+
+  it.runIf(process.platform === 'darwin')('keeps probing the standby bridge without reinstalling a throttled job and honors disable after recovery', async () => {
+    const { startDesktopStandby } = await import('../standby.js');
+    const mod = await import('../index.desktop.js');
+    const manager = await vi.importActual<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(
+      '../../../../../remote-daemon/src/service/serviceManager.js',
+    );
+    const release = await writeBundleFixture(path.join(tmpRoot, 'remote-daemon', 'dist', 'release'));
+    const rootDir = path.join(mockedUserDataDir, 'remote-desktop-service');
+    const installed = await manager.installPlatformService({
+      daemonRoot: rootDir, release, registerWithOs: false, homeDir: tmpRoot, nodeExecutable: process.execPath,
+    });
+    const commands: string[][] = [];
+    const node = await fs.realpath(process.execPath);
+    const runCommand: ServiceCommandRunner = async (file, args) => {
+      commands.push([file, ...args]);
+      const stdout = [
+        '\tpath = ' + installed.spec.unitPath, '\tprogram = ' + node,
+        '\tstate = spawn scheduled', '\tminimum runtime = 60', '\truns = ' + commands.length, '\tlast exit code = 23',
+      ].join('\n');
+      return { stdout, stderr: '' };
+    };
+    const isolated = { homeDir: tmpRoot, runCommand, getUid: () => 501 };
+    vi.mocked(installPlatformService).mockImplementation(options => manager.installPlatformService({ ...options, ...isolated }));
+    vi.mocked(uninstallPlatformService).mockImplementation(options => manager.uninstallPlatformService({ ...options, ...isolated }));
+    const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] };
+    let change = () => {};
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const stop = startDesktopStandby({
+      profile: mockedUserDataDir, installDir: tmpRoot, serviceName: 'cindy', scope: () => 'owner',
+      settings: () => settings, config: async () => null, loadIce: async () => ({ kind: 'stun' }),
+      onActivity: vi.fn(), onChange: listener => { change = listener; return () => {}; },
+    });
+    try {
+      vi.advanceTimersByTime(30_000);
+      await vi.waitFor(() => expect(commands).toHaveLength(4));
+      const target = 'gui/501/app.cindy.remote-daemon';
+      expect(commands).toEqual(Array(4).fill(['launchctl', 'print', target]));
+      expect(mod.getActiveRemoteDaemonBridge()?.isConnected ?? false).toBe(false);
+      daemon = new RemoteDaemonServer({
+        rootDir, version: release.version,
+        adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => true },
+      });
+      await daemon.start();
+      change();
+      await vi.waitFor(() => expect(mod.getActiveRemoteDaemonBridge()?.isDesktopStandby).toBe(true));
+      const attached = mod.getActiveRemoteDaemonBridge();
+      vi.advanceTimersByTime(20_000);
+      settings.remoteDesktopEnabled = false;
+      change();
+      await vi.waitFor(() => expect(commands.at(-1)).toEqual(['launchctl', 'bootout', target]));
+      expect(commands).toHaveLength(5);
+      expect(attached?.isConnected).toBe(false);
+      expect(attached?.isDesktopStandby).toBe(false);
+      await expect(fs.access(installed.spec.unitPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      stop();
+      vi.useRealTimers();
+      vi.mocked(installPlatformService).mockReset();
+      vi.mocked(uninstallPlatformService).mockReset();
+    }
   });
 
   it('starts one detached supervisor and attaches both callers when cold starts overlap', async () => {

@@ -480,7 +480,7 @@ import {
   ContextSheetRow,
 } from '@/session/ContextSheet';
 import { ComposerPluginPalette, ContextSheetPlugins } from '@/session/ContextSheetPlugins';
-import { appendComposerPluginTrigger, detectComposerPluginTrigger, placeComposerPlugin } from '@/session/composerPlugins';
+import { appendComposerPluginTrigger, placeComposerPlugin } from '@/session/composerPlugins';
 import type { ComposerPlugin } from '@/session/remoteComposerPlugins';
 import {
   OrcaTeamPanelView,
@@ -510,6 +510,7 @@ import { ComposerActivityPill, composerActivityPillOverlayColor, makeComposerAct
 import { PlanModeChip } from '@/session/PlanModeChip';
 import { pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
+import { cacheConfirmedHomeSessionStatus } from '@/session/mobileHomeListCache';
 import {
   dismissNewSessionCreation,
   getNewSessionCreationTask,
@@ -12275,6 +12276,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     const { rpcDeviceId, shardId } = resolveSessionWriteDevices(sessionId, session, deviceId)
       ?? { rpcDeviceId: deviceId, shardId: deviceId };
+    const cacheOwner = getMobileAuthOwner();
     const fields = Object.keys(patch);
     const write = sessionMetaWriteGuard.begin(sessionId, writeGuardFields(patch));
     remoteSessionStore.applySessionPatch(shardId, sessionId, patch as Partial<RemoteSession>);
@@ -12290,15 +12292,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             [sessionId, patch],
             { preSend: assertStillLatest },
           ),
-        )), write.isLatest);
+        ).then(confirmed => {
+          if (confirmed && patch.status === 'active') {
+            void cacheConfirmedHomeSessionStatus(cacheOwner.accountId, shardId, sessionId, confirmed,
+              () => isMobileAuthOwnerCurrent(cacheOwner));
+          }
+          return confirmed;
+        })), write.isLatest);
         if (updated && write.isLatest()) {
           const currentUpdatedAt = remoteSessionStore.getSessions()
             .find((s) => s.id === sessionId)?.updatedAt ?? null;
-          remoteSessionStore.applySessionPatch(
-            shardId,
-            sessionId,
-            pickWriteFields(updated, fields, currentUpdatedAt),
-          );
+          const settled = pickWriteFields(updated, fields, currentUpdatedAt);
+          remoteSessionStore.applySessionPatch(shardId, sessionId, settled);
           if (sessionPendingWrites.consumeMaskedPush(sessionId, fields)) {
             remoteSessionStore.requestReseed(shardId);
           }
@@ -14658,7 +14663,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             openLink={openLink}
             shareSelectionActive={shareSelectionActive}
             nativeShellLayout={nativeShellLayout}
-            contextSheetOpen={contextSheetOpen}
             composerHorizontalInset={composerTouchLayout.composerPaddingHorizontal}
             selectSlashCommand={selectSlashCommand}
             selectComposerPlugin={selectComposerPlugin}
@@ -15783,7 +15787,6 @@ interface SessionComposerPaletteProps {
   openLink: ReturnType<typeof useDeviceLinkActions>['openLink'];
   shareSelectionActive: boolean;
   nativeShellLayout: ReturnType<typeof buildSessionNativeShellLayout>;
-  contextSheetOpen: boolean;
   composerHorizontalInset: number;
   selectSlashCommand: (command: MobileSlashCommand) => void;
   selectComposerPlugin: (plugin: ComposerPlugin, roster: ComposerPlugin[]) => void;
@@ -15793,7 +15796,7 @@ interface SessionComposerPaletteProps {
 function SessionComposerPalette({
   source, commandsRef, pendingSkillSelectionRef, canUseComposer, canUseRemoteSessionControls, canUseSideChats,
   currentSession, deviceId, maker, openLink, shareSelectionActive, nativeShellLayout,
-  contextSheetOpen, composerHorizontalInset, selectSlashCommand, selectComposerPlugin, selectAtResource,
+  composerHorizontalInset, selectSlashCommand, selectComposerPlugin, selectAtResource,
 }: SessionComposerPaletteProps) {
   const { draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t } = useTranslation();
@@ -15817,7 +15820,6 @@ function SessionComposerPalette({
     atLoadSeqRef.current += 1;
   }, []);
   const composerTrigger = useMemo(() => detectComposerTrigger(draft), [draft]);
-  const pluginPaletteVisible = useMemo(() => detectComposerPluginTrigger(draft) !== null, [draft]);
   const visibleSlashCommands = useMemo(
     () => canUseComposer && composerTrigger.kind === 'slash'
       ? filterSlashCommands(mergeMobileLocalSlashCommands(mergeMobileGoalCommand(
@@ -15979,8 +15981,6 @@ function SessionComposerPalette({
               deviceId={deviceId}
               workingDir={currentSession?.workingDir ?? undefined}
               draft={draft}
-              enabled={contextSheetOpen || pluginPaletteVisible}
-              visible={pluginPaletteVisible}
               horizontalInset={composerHorizontalInset}
               maxHeight={nativeShellLayout.paletteMaxHeight}
               onSelect={selectComposerPlugin}
@@ -16154,7 +16154,9 @@ function SessionComposerInput({
   const composerDock = useComposerDock();
   const [composerFocused, setComposerFocused] = useState(false);
   const focusComposer = () => composerInputRef.current?.focus();
-  const composerPillOpen = useComposerPillOpen(composerDock.enabled && canUseComposer, focusComposer);
+  const composerPillOpen = useComposerPillOpen(composerDock.enabled, focusComposer);
+  const composerCollapsedPress = canUseComposer ? composerPillOpen.onCollapsedPress : undefined;
+  const composerOpenForEdit = canUseComposer ? composerPillOpen.openForEdit : undefined;
   const { composerDragOpen, handleComposerDragOpenChange, handleComposerDragOpenCommit } =
     useComposerDragOpen(composerFocused, focusComposer);
   const [composerInputContentHeight, setComposerInputContentHeight] = useState(COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT);
@@ -16246,9 +16248,9 @@ function SessionComposerInput({
       composerPillOpen.finishOpening();
       onHoldToTalkStart();
     },
-    onAction: action => onHoldToTalkAction(action, composerPillOpen.openForEdit),
+    onAction: action => onHoldToTalkAction(action, composerOpenForEdit),
     onHoldActiveChange: onHoldToTalkActiveChange,
-    onShortPress: composerPillOpen.onCollapsedPress ?? focusComposer,
+    onShortPress: composerCollapsedPress ?? focusComposer,
     hybridDriver: holdToTalkHybridDriver,
     testID: 'session.holdToTalk',
   });
@@ -16287,12 +16289,14 @@ function SessionComposerInput({
     setComposerDraft(visibleRecommendation);
     composerInputRef.current?.focus();
   }, [visibleRecommendation, source, composerDocument, recommendationPresentation.hide, setComposerDraft, composerInputRef]);
+  const [prSheetActive, setPrSheetActive] = useState(false);
   const prRows = useSessionPrStrip(prDeviceId, sessionId, prEnabled && !!prDeviceId, prRefreshKey);
   const prSummary = useMemo(() => prCapsuleSummary(prRows), [prRows]);
   const headlineKind = prSummary?.beads[0] ? prCapsuleKind(prSummary.beads[0]) : null;
   const urgentPr = headlineKind === 'failed' || headlineKind === 'conflict';
   const showPr = !!prSummary && (urgentPr || (!composerCardActive && !keyboardState.visible));
   const showHeader = split && !!(renderActivity || visibleRecommendation || showPr);
+  const mountHeader = showHeader || (split && prSheetActive && !!prDeviceId);
   const stopInHeader = !!renderActivity && composerCardActive && !showPr && !voiceIsBusy && !voiceStartPending
     && (composerSendSlotIsStop || composerShowInlineStop);
   const headerHeight = showHeader ? MOBILE_COMPOSER_MIN_TOUCH_TARGET + spacing.xs : 0;
@@ -16537,16 +16541,28 @@ function SessionComposerInput({
                     {attachmentError}
                   </Text>
                 ) : null}
-                {showHeader ? (
-                  <View pointerEvents="box-none" style={styles.composerHeader} testID="session.composerHeader">
-                    {renderActivity ? (
-                      <View style={styles.composerProgress}>
-                        {renderActivity(showPr && windowDimensions.width < 370)}
-                      </View>
-                    ) : suggestion}
-                    {stopInHeader ? controls.headerStop : null}
-                    {showPr && prSummary && prDeviceId ? (
-                      <ComposerPrButton deviceId={prDeviceId} summary={prSummary} rows={prRows} />
+                {mountHeader ? (
+                  <View
+                    pointerEvents="box-none"
+                    style={showHeader ? styles.composerHeader : styles.composerHeaderHidden}
+                    testID="session.composerHeader"
+                  >
+                    {showHeader ? (
+                      renderActivity ? (
+                        <View style={styles.composerProgress}>
+                          {renderActivity(showPr && windowDimensions.width < 370)}
+                        </View>
+                      ) : suggestion
+                    ) : null}
+                    {showHeader && stopInHeader ? controls.headerStop : null}
+                    {((showPr && prSummary) || prSheetActive) && prDeviceId ? (
+                      <ComposerPrButton
+                        deviceId={prDeviceId}
+                        onSheetActiveChange={setPrSheetActive}
+                        rows={prRows}
+                        summary={prSummary}
+                        triggerHidden={!showHeader || !showPr}
+                      />
                     ) : null}
                   </View>
                 ) : null}
@@ -16579,7 +16595,7 @@ function SessionComposerInput({
                         bodyScrollEnabled={composerScrollEnabled}
                         collapsedHeight={composerDock.enabled ? composerDock.pillHeight : undefined}
                         collapsedOverflowText={collapsedDraftPreview}
-                        onCollapsedPress={composerPillOpen.onCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
+                        onCollapsedPress={composerCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
                         accessibilityLabel={t('session.screen.composerPlaceholder')}
                         accessibilityHint={composerLayout.input.disabledReason ?? undefined}
                         accessoryAbove={controls.attachmentTray}
@@ -17765,6 +17781,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: spacing.sm,
     marginHorizontal: spacing.md,
     height: MOBILE_COMPOSER_MIN_TOUCH_TARGET,
+  },
+  composerHeaderHidden: {
+    height: 0,
+    overflow: 'hidden',
   },
   composerProgress: { flex: 1, minWidth: 0 },
   composerProgressLine: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 },

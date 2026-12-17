@@ -20,6 +20,7 @@ import {
   guardTrustedAppRendererIpcOnEvent,
   isTrustedAppRendererWindow,
 } from './security/trustedAppRenderer.js';
+import { installProviderImportDialog } from './host-window-adapters/providerImport.desktop.js';
 import { WindowDecisionBridge } from './windowConfirmationBridge.js';
 
 type MainConfirmationPayload = Omit<MainConfirmationRequest, 'requestId'>;
@@ -111,6 +112,7 @@ export function cancelAllMainConfirmations(): void {
 }
 
 export function registerMainConfirmationIpc(): void {
+  installProviderImportDialog(confirmInWindow);
   unsubscribeSessionInvalidated?.();
   unsubscribeSessionInvalidated = onAppSessionInvalidated(() => {
     cancelAllMainConfirmations();

@@ -10,6 +10,7 @@ sources:
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
   - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
   - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
   - "apps/desktop/src/main/subscription-accounts/"
   - "apps/desktop/src/renderer/i18n/locales/en/common.json"
@@ -33,6 +34,11 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+## Troubleshoot a local OpenAI subscription connection
+
+- **Codex component unavailable**: Restart Cindy, then try again in **Settings → Model Providers → OpenAI**.
+- **ChatGPT sign-in could not be verified**: Check that Codex is signed in with the intended ChatGPT account. An API key alone does not confirm a ChatGPT sign-in. This message does not mean your subscription has expired.
 
 ## Reuse an existing Codex login
 

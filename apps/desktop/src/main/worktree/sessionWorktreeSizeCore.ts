@@ -3,28 +3,73 @@ import path from 'node:path';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import { resolveWorktreeGitDirFast } from './conflictSnapshot.js';
+import { isRepositorySubdirectory } from './detectCwd.js';
 import { estimateDirectoryDiskBytes } from './idleWorktreeCleanup.js';
 import type { WorktreeMeta } from './types.js';
 
-type LocalSessionCheckout = { worktreePath: string | null; projectDir: string | null };
+type LocalSessionCheckout = { worktreePath: string | null; workingDir: string | null; projectDir: string | null };
 
-export async function readLocalSessionCheckout(owner: CurrentDbClientSnapshot | null, sessionId: string) {
+async function readLocalSessionCheckout(owner: CurrentDbClientSnapshot | null, sessionId: string) {
   if (!owner || owner !== getCurrentDbClientSnapshot()) return null;
   const ref = await owner.client.queryOne<LocalSessionCheckout>(
-    "SELECT worktree_path AS worktreePath, project_dir AS projectDir FROM sessions WHERE id = ? AND remote_host_id IS NULL AND status NOT IN ('archived', 'deleted')",
+    "SELECT worktree_path AS worktreePath, working_dir AS workingDir, project_dir AS projectDir FROM sessions WHERE id = ? AND remote_host_id IS NULL AND status NOT IN ('archived', 'deleted')",
     [sessionId],
   ).catch(() => undefined);
   return owner === getCurrentDbClientSnapshot() ? ref ?? null : null;
 }
 
-export function matchesLocalSessionCheckout(ref: LocalSessionCheckout | null | undefined, meta: WorktreeMeta): boolean {
-  return Boolean(ref?.worktreePath && path.isAbsolute(ref.worktreePath)
-    && path.relative(ref.worktreePath, meta.path) === '' && path.isAbsolute(meta.baseRepo)
-    && (!ref.projectDir || (path.isAbsolute(ref.projectDir) && path.relative(ref.projectDir, meta.baseRepo) === '')));
+function matchesAbsolutePath(directory: string | null | undefined, expected: string): boolean {
+  return Boolean(directory && path.isAbsolute(directory) && path.isAbsolute(expected)
+    && path.relative(directory, expected) === '');
 }
 
-export async function sessionStillOwnsCheckout(owner: CurrentDbClientSnapshot | null, meta: WorktreeMeta): Promise<boolean> {
+async function matchesLocalSessionCheckout(ref: LocalSessionCheckout | null, meta: WorktreeMeta): Promise<boolean> {
+  if (!ref || !matchesAbsolutePath(ref.worktreePath, meta.path) || !path.isAbsolute(meta.baseRepo)) return false;
+  return !ref.projectDir || matchesAbsolutePath(ref.projectDir, meta.baseRepo)
+    || isRepositorySubdirectory(ref.projectDir, meta.baseRepo);
+}
+
+function matchesBorrowedCheckout(ref: LocalSessionCheckout | null, meta: WorktreeMeta): boolean {
+  return matchesAbsolutePath(ref?.worktreePath || ref?.workingDir, meta.path)
+    && (!ref?.projectDir || matchesAbsolutePath(ref.projectDir, meta.baseRepo)
+      || matchesAbsolutePath(ref.projectDir, meta.path));
+}
+
+async function sessionStillOwnsCheckout(owner: CurrentDbClientSnapshot, meta: WorktreeMeta): Promise<boolean> {
   return matchesLocalSessionCheckout(await readLocalSessionCheckout(owner, meta.sessionId), meta);
+}
+
+export async function readSessionWorktreeSize(
+  owner: CurrentDbClientSnapshot | null,
+  sessionId: string,
+  signal: AbortSignal,
+  readRegistry: () => readonly WorktreeMeta[],
+  isCurrent: () => boolean,
+): Promise<{ bytes: number; measuredAt: number } | null> {
+  if (!owner || signal.aborted || !isCurrent()) return null;
+  const ref = await readLocalSessionCheckout(owner, sessionId);
+  if (!ref || signal.aborted || !isCurrent()) return null;
+  const entries = readRegistry();
+  const canRead = (entry: WorktreeMeta) => !entry.quarantinePath
+    && (entry.ownerStamp === undefined || entry.ownerStamp?.dataOwnerId === owner.userId);
+  const own = entries.find(entry => entry.sessionId === sessionId);
+  const meta = own ?? entries.find(entry => canRead(entry) && matchesBorrowedCheckout(ref, entry));
+  if (!meta || !canRead(meta)) return null;
+  if (own && !(await matchesLocalSessionCheckout(ref, own))) return null;
+  if (signal.aborted || !isCurrent() || owner !== getCurrentDbClientSnapshot()) return null;
+
+  const readRegistration = () => {
+    const current = readRegistry().find(entry => entry.sessionId === meta.sessionId);
+    return current && canRead(current) && current.ownerStamp?.dataOwnerId === meta.ownerStamp?.dataOwnerId
+      ? current : null;
+  };
+  const admit = async () => {
+    if (!isCurrent() || !(await sessionStillOwnsCheckout(owner, meta))) return false;
+    if (!own && !matchesBorrowedCheckout(await readLocalSessionCheckout(owner, sessionId), meta)) return false;
+    return isCurrent() && owner === getCurrentDbClientSnapshot();
+  };
+  if (!own && !(await admit())) return null;
+  return measureSessionWorktree(meta, signal, admit, readRegistration);
 }
 
 async function readGitMetadataPath(gitDir: string, name: 'gitdir' | 'commondir', signal: AbortSignal): Promise<string | null> {
@@ -48,26 +93,24 @@ async function matchesRegisteredGitCheckout(directory: string, baseRepo: string,
     && backlink && path.relative(path.join(directory, '.git'), backlink) === '');
 }
 
-export async function measureSessionWorktree(
+async function measureSessionWorktree(
   meta: WorktreeMeta,
-  registeredPath: string,
   signal: AbortSignal,
   admit: () => Promise<boolean>,
   readRegistration: () => WorktreeMeta | null | undefined,
 ): Promise<{ bytes: number; measuredAt: number } | null> {
   try {
-    if (!path.isAbsolute(registeredPath) || path.relative(meta.path, registeredPath) !== '') return null;
     signal.throwIfAborted();
-    const original = await fs.lstat(registeredPath, { bigint: true });
+    const original = await fs.lstat(meta.path, { bigint: true });
     if (!original.isDirectory() || original.isSymbolicLink()) return null;
-    const directory = await fs.realpath(registeredPath);
+    const directory = await fs.realpath(meta.path);
     if (!(await matchesRegisteredGitCheckout(directory, meta.baseRepo, signal))) return null;
     const stillAdmitted = async () => {
       if (signal.aborted || !(await admit()) || signal.aborted) return false;
       const current = readRegistration();
       return Boolean(current && !current.quarantinePath
-        && path.relative(meta.path, current.path) === ''
-        && path.relative(meta.baseRepo, current.baseRepo) === '');
+        && matchesAbsolutePath(current.path, meta.path)
+        && matchesAbsolutePath(current.baseRepo, meta.baseRepo));
     };
     const identity = `${original.dev}:${original.ino}:${original.birthtimeNs}`;
     const size = await estimateDirectoryDiskBytes(directory, 'background', undefined, signal, false, identity, async () =>

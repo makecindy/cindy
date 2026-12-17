@@ -6709,6 +6709,99 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadFork)).toHaveLength(0);
   });
 
+  describe('missing provider on an imported Codex thread', () => {
+    const original = '11111111-1111-1111-1111-111111111111';
+    const next = '22222222-2222-2222-2222-222222222222';
+    const target = 'cindy_gateway';
+    const opts = { sessionId: 'imported', providerId: 'xd', model: 'fixture-model', workingDir: '/repo', resumeSessionId: original };
+    let home: string;
+    const rollout = (id: string) => path.join(home, 'sessions', `rollout-${id}.jsonl`);
+    const write = (id: string, provider: string) => fs.writeFile(rollout(id), JSON.stringify({
+      type: 'session_meta', payload: { id, history_mode: 'paginated', model_provider: provider },
+    }) + '\n');
+
+    beforeEach(async () => {
+      home = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-import-'));
+      await fs.mkdir(path.join(home, 'sessions'));
+      await write(original, 'custom');
+      await write(next, target);
+    });
+    afterEach(async () => { await fs.rm(home, { recursive: true, force: true }); });
+
+    function setup(options: {
+      source?: string; code?: number; selected?: string; imported?: boolean; prepared?: boolean;
+      returned?: string; parent?: string; route?: string; failFork?: boolean; cancel?: AbortController;
+    } = {}) {
+      const record = vi.fn(async () => {});
+      const check = vi.fn(async () => {
+        options.cancel?.abort();
+        return options.imported ?? true;
+      });
+      const agent = new CodexAgent(createDeps({}, {
+        prepareCodexResumeSession: async () => options.prepared === false ? undefined : rollout(original),
+        isCurrentCodexImport: check, recordCodexThreadLocation: record,
+      }));
+      const host = installFakeHost(agent, method => {
+        if (method === Method.ThreadResume) throw new AppServerResponseError(method, {
+          code: options.code ?? -32600, message: 'Provider unavailable',
+          data: { type: 'modelProviderNotConfigured', modelProvider: options.source ?? 'custom' },
+        });
+        if (method === Method.ThreadFork) {
+          if (options.failFork) throw new Error('fork refused');
+          return { thread: { id: options.returned ?? next, forkedFromId: options.parent ?? original,
+            modelProvider: target, path: rollout(next) }, modelProvider: options.route ?? target, model: opts.model };
+        }
+        return undefined;
+      }, { codexHome: home, codexProxyActive: true, defaultModelProviderId: options.selected ?? target });
+      return { agent, check, record, calls: (method: string) => host.request.mock.calls.filter(([name]) => name === method) };
+    }
+
+    it('retains the source bytes and binds the validated fork before sending', async () => {
+      const { agent, check, record, calls } = setup();
+      const bytes = await fs.readFile(rollout(original));
+      const handle = await agent.startSession(opts);
+      try {
+        expect(handle.id).toBe(next);
+        expect(check).toHaveBeenCalledWith({ sessionId: opts.sessionId, threadId: original, providerId: 'xd', rolloutPath: rollout(original) });
+        expect(calls(Method.ThreadFork)).toHaveLength(1);
+        expect(calls(Method.ThreadFork)[0][1]).toMatchObject({ threadId: original, modelProvider: target, path: rollout(original) });
+        expect(record).toHaveBeenCalledWith(next, home, rollout(next));
+        expect(await fs.readFile(rollout(original))).toEqual(bytes);
+        expect(calls(Method.ThreadStart)).toHaveLength(0);
+      } finally { await handle.close(); }
+    });
+
+    it.each([
+      { imported: false }, { prepared: false }, { source: target }, { source: '' }, { source: 'other' },
+      { selected: '' }, { code: -32000 },
+    ])('keeps the refusal without sufficient import or provider evidence (%j)', async options => {
+      const { agent, calls, record } = setup(options);
+      await expect(agent.startSession(opts)).rejects.toThrow('Provider unavailable');
+      expect(calls(Method.ThreadFork)).toHaveLength(0);
+      expect(calls(Method.ThreadStart)).toHaveLength(0);
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it('honors cancellation during import verification', async () => {
+      const cancel = new AbortController();
+      const { agent, calls } = setup({ cancel });
+      await expect(agent.startSession({ ...opts, startupSignal: cancel.signal })).rejects.toBeInstanceOf(AgentStartupStoppedError);
+      expect(calls(Method.ThreadFork)).toHaveLength(0);
+    });
+
+    it.each([
+      { returned: original }, { returned: '' }, { parent: next }, { route: 'custom' },
+      { returned: '33333333-3333-3333-3333-333333333333' }, { failFork: true },
+    ])('never commits or retries an invalid fork (%j)', async options => {
+      const { agent, record, calls } = setup(options);
+      await expect(agent.startSession(opts)).rejects.toThrow();
+      expect(calls(Method.ThreadResume)).toHaveLength(1);
+      expect(calls(Method.ThreadFork)).toHaveLength(1);
+      expect(calls(Method.ThreadStart)).toHaveLength(0);
+      expect(record).not.toHaveBeenCalled();
+    });
+  });
+
   it('forks history when a switched provider resumes a thread saved on cindy_openai', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent, (method, params) => {
@@ -21856,6 +21949,11 @@ describe('CodexAgent MCP thread context hooks', () => {
       });
       expectSample(100, 1_000, true);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(120 - cachedInputTokens);
+      const routeGeneration = handle.readCurrentContext?.()?.routeGeneration;
+      expect(routeGeneration).toEqual(expect.any(String));
+      expect(handle.readCurrentContext?.()).toEqual({
+        routeGeneration, sample: { usedTokens: 10, sampledAt: 10_000, contextWindow: undefined },
+      });
       handlers.tokenUsageUpdated!({
         threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
           total: { totalTokens: 530, inputTokens: 30, outputTokens: 500, cachedInputTokens },
@@ -21866,12 +21964,16 @@ describe('CodexAgent MCP thread context hooks', () => {
       now = 11_000;
       handlers.tokenUsageUpdated!({
         threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
+          modelContextWindow: 8192,
           total: { totalTokens: 540, inputTokens: 40, outputTokens: 500, cachedInputTokens },
           last: { inputTokens: 10, outputTokens: 0, cachedInputTokens: 0 },
         },
       });
       expectSample(500, 5_000, false);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(540 - cachedInputTokens);
+      expect(handle.readCurrentContext?.()).toEqual({
+        routeGeneration, sample: { usedTokens: 10, sampledAt: 11_000, contextWindow: 8192 },
+      });
       handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
       await waitForExpectation(() => expect(events.some((event) => event.type === 'done')).toBe(true));
       expect(events.find((event) => event.type === 'done')?.data.usage.durationMs).toBe(5_000);
@@ -21880,6 +21982,7 @@ describe('CodexAgent MCP thread context hooks', () => {
         tokenSpeed: { tokens: 500, elapsedMs: 5_000, average: 100, streaming: false },
       });
       await handle.send({ type: 'user', content: 'next turn' });
+      expect(handle.readCurrentContext?.()).toEqual({ routeGeneration });
       expect(handle.getUsageSnapshot().outputTokens).toBe(0);
       expect(handle.getUsageSnapshot()).not.toHaveProperty('generationDurationMs');
     } finally {
@@ -36645,7 +36748,12 @@ describe('CodexAgent context window reporting', () => {
     expect(handle.getUsageSnapshot().contextWindow).toBe(372_000);
 
     if (!handle.setModel) throw new Error('expected setModel support');
+    const previous = handle.readCurrentContext?.();
+    expect(previous?.sample?.usedTokens).toBe(100);
+    expect(previous?.sample?.contextWindow).toBeUndefined();
     await handle.setModel('gpt-5.6-sol', { providerId: 'other' } as never);
+    expect(handle.readCurrentContext?.()?.routeGeneration).not.toBe(previous?.routeGeneration);
+    expect(handle.readCurrentContext?.()?.sample).toBeUndefined();
 
     await handle.send({ type: 'user', content: 'again' });
     handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } } as never);
@@ -39273,6 +39381,67 @@ describe('unpublished Codex runtime cleanup', () => {
   });
 });
 
+it.each([
+  ['cindy', false], ['cindy', true], ['cindy_helper', false], ['cindy_helper', true],
+] as const)('recovers a catalog-observed %s disconnect on the next turn (resumed: %s)', async (gateway, resumed) => {
+  const helperTools = { list_tools: {}, call_tool: {} };
+  const pluginTools = { ghost_info: {}, ghost_call: {} };
+  const agent = new CodexAgent(createDeps());
+  const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  let state = 'connected';
+  let turns = 0;
+  let probes = 0;
+  const host = installFakeHost(agent, (method, params) => {
+    if (method === Method.ThreadResume || method === Method.ThreadStart) {
+      state = 'connected';
+      return { thread: { id: threadId }, model: 'gpt-5.4' };
+    }
+    if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+    if (method === Method.McpServerStatusList) {
+      const { serverName } = params as { serverName: string };
+      const tools = serverName === 'cindy_helper' ? helperTools : turns === 0 ? { obsolete: {} } : pluginTools;
+      if (serverName !== gateway) {
+        return { data: [{ name: serverName, runtimeStatus: 'connected', tools }], nextCursor: null };
+      }
+      probes++;
+      return { data: [{ name: serverName, runtimeStatus: state, tools }], nextCursor: null };
+    }
+    if (method === Method.TurnStart) return { turn: { id: `turn-${++turns}` } };
+    return undefined;
+  }, { buildSessionMcpConfig: () => ({ 'mcp_servers.cindy.command': 'fixture', 'mcp_servers.cindy_helper.command': 'helper' }) });
+  try {
+    const handle = await agent.startSession({ sessionId: 'canvas', sessionInstanceId: 'canvas-instance',
+      ...(resumed ? { resumeSessionId: threadId } : {}), model: 'gpt-5.4', workingDir: '/repo' });
+    const catalog = () => handle.readMcpServerTools!(gateway);
+    expect((await catalog())?.tools).toEqual(gateway === 'cindy'
+      ? [{ name: 'obsolete' }] : [{ name: 'list_tools' }, { name: 'call_tool' }]);
+    await handle.send({ type: 'user', content: 'first' });
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-1', status: 'completed' } });
+    state = 'failed';
+    const failed = { state: 'failed', tools: [] };
+    expect(await Promise.all([catalog(), catalog()])).toEqual([failed, failed]);
+    expect(state).toBe('failed');
+    const before = probes;
+    await handle.send({ type: 'user', content: 'read canvas' });
+    expect(probes - before).toBe(2);
+    expect(handle.id).toBe(threadId);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params))
+      .toMatchObject(['first', 'read canvas'].map(text => ({ threadId, input: [{ type: 'text', text }] })));
+    expect(host.retire).not.toHaveBeenCalled();
+    expect((await catalog())?.tools).toEqual(gateway === 'cindy'
+      ? [{ name: 'ghost_info' }, { name: 'ghost_call' }] : [{ name: 'list_tools' }, { name: 'call_tool' }]);
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-2', status: 'completed' } });
+    state = 'disabled';
+    expect(await catalog()).toEqual({ state: 'disabled', tools: [] });
+    const disabled = probes;
+    await handle.send({ type: 'user', content: 'continue' });
+    expect(probes).toBe(disabled);
+    expect(turns).toBe(3);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(resumed ? 2 : 1);
+    await handle.close();
+  } finally { await agent.dispose(); }
+});
+
 describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverName => {
   const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   async function setup(state: string | null | (() => string | null), background: () => Promise<unknown> = async () => ({ data: [], nextCursor: null }), recover = true) {
@@ -39303,6 +39472,60 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
       resumeSessionId: threadId, model: 'gpt-5.4', workingDir: '/repo' });
     return { agent, host, handle };
   }
+  it.each([
+    ['failed', 'failed', 1], ['authenticationRequired', 'needs-auth', 0], ['starting', 'pending', 0], ['disabled', 'disabled', 0],
+  ] as const)('after catalog status %s, rechecks only confirmed failure and leaves a healthy thread intact', async (status, report, probes) => {
+    let state = 'connected';
+    const { agent, host, handle } = await setup(() => state);
+    try {
+      state = status;
+      expect((await handle.readMcpServerTools!(serverName))?.state).toBe(report);
+      state = 'connected';
+      host.request.mockClear();
+      await handle.send({ type: 'user', content: 'continue' });
+      host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'helper-turn', status: 'completed' } });
+      await handle.send({ type: 'user', content: 'next' });
+      expect(host.request.mock.calls.filter(([method, params]) => method === Method.McpServerStatusList
+        && (params as { serverName: string }).serverName === serverName)).toHaveLength(probes);
+      expect(host.request.mock.calls.some(([method]) => method === Method.ThreadResume)).toBe(false);
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
+  it('ignores a late catalog failure from the thread replaced by rollback', async () => {
+    const { agent, host, handle } = await setup('connected');
+    try {
+      const response = deferred<unknown>();
+      host.request.mockImplementationOnce(() => response.promise);
+      const stale = handle.readMcpServerTools!(serverName);
+      await handle.commitRewindFiles!('', '', { tailTurnsToDrop: 1 });
+      expect(handle.id).toBe('rollback-thread-id');
+      response.resolve({ data: [{ name: serverName, runtimeStatus: 'failed' }], nextCursor: null });
+      expect((await stale)?.state).toBe('failed');
+      host.request.mockClear();
+      await handle.send({ type: 'user', content: 'continue after rewind' });
+      expect(host.request.mock.calls.some(([method]) => method === Method.McpServerStatusList)).toBe(false);
+      expect(host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1]).toMatchObject({ threadId: handle.id });
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
+  it.each(['disabled', 'removed'])('ignores catalog failures for a %s gateway even with its peer enabled', async mode => {
+    let state = 'connected';
+    const { agent, host, handle } = await setup(() => state);
+    try {
+      const peer = serverName === 'cindy' ? 'cindy_helper' : 'cindy';
+      host.getSessionMcpConfig.mockReturnValue({
+        [`mcp_servers.${peer}.command`]: 'healthy-peer',
+        ...(mode === 'disabled' ? { [`mcp_servers.${serverName}.command`]: 'fixture', [`mcp_servers.${serverName}.enabled`]: false } : {}),
+      });
+      state = 'failed';
+      expect((await handle.readMcpServerTools!(serverName))?.state).toBe('failed');
+      host.request.mockClear();
+      await handle.send({ type: 'user', content: 'continue' });
+      expect(host.request.mock.calls.some(([method]) => method === Method.McpServerStatusList)).toBe(false);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
   it.each(['connected', 'failed'] as const)('rechecks an inconclusive probe and reports only a confirmed failure (%s)', async state => {
     let checks = 0;
     const { agent, host, handle } = await setup(() => {

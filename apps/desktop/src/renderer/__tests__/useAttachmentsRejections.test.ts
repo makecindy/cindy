@@ -869,6 +869,35 @@ describe('useAttachments inline rejections', () => {
     unmount();
     clearDraft('webm-routing-session');
   });
+
+  it.each([0, 1])('recovers empty clipboard bytes even when the reported size is %i', async size => {
+    const bytes = new Uint8Array([137, 80, 78, 71]);
+    const url = 'cindy-media://blobs/recovered.png';
+    const readImageFromClipboard = vi.fn(async () => bytes.buffer);
+    const cacheImageFromBuffer = vi.fn(async () => ({ url }));
+    Object.assign(window.electronAPI, { readImageFromClipboard, cacheImageFromBuffer });
+    const image = new BrowserBlob([], { type: 'image/png' }) as unknown as Blob;
+    Object.defineProperty(image, 'size', { value: size });
+    const { result, unmount } = renderHook(() => useAttachments('win-paste'));
+    await act(() => result.current.addClipboardImage(image));
+    expect(readImageFromClipboard).toHaveBeenCalledOnce();
+    expect(cacheImageFromBuffer).toHaveBeenCalledWith(expect.objectContaining({ buffer: bytes }));
+    expect(result.current.attachments).toMatchObject([{ size: bytes.byteLength, url }]);
+    unmount();
+    clearDraft('win-paste');
+  });
+
+  it('rejects an empty screenshot without caching or adding a file card', async () => {
+    const cacheImageFromBuffer = vi.fn();
+    Object.assign(window.electronAPI, { cacheImageFromBuffer, readImageFromClipboard: async () => null });
+    const { result, unmount } = renderHook(() => useAttachments('empty-paste'));
+    await act(() => result.current.addClipboardImage(new BrowserBlob([], { type: 'image/png' }) as unknown as Blob));
+    expect(cacheImageFromBuffer).not.toHaveBeenCalled();
+    expect(result.current.attachments).toEqual([]);
+    expect(result.current.rejections[0]?.message).toContain('logic.fileTypes.fileEmpty');
+    unmount();
+    clearDraft('empty-paste');
+  });
 });
 
 describe('useAttachments ephemeral scope', () => {
