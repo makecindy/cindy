@@ -4,6 +4,11 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
+  - "apps/desktop/src/renderer/features/bots/useRemoteBots.ts"
+  - "apps/desktop/src/renderer/features/bots/remoteBotRoster.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
