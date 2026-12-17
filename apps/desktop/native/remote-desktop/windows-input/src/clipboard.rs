@@ -304,6 +304,44 @@ fn fragment(bytes: &[u8]) -> Result<&str> {
         .ok_or(INVALID)
 }
 
+fn portable_rtf(bytes: &[u8]) -> Option<String> {
+    let binary = |part: &[u8]| part.starts_with(b"\\bin") && part[4].is_ascii_digit();
+    if bytes.windows(5).any(binary) {
+        return None;
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Some(text.into());
+    }
+    let contains = |key: &str| bytes.windows(key.len()).any(|part| part == key.as_bytes());
+    let double_byte = [
+        "\\ansicpg932",
+        "\\ansicpg936",
+        "\\ansicpg949",
+        "\\ansicpg950",
+        "\\fcharset128",
+        "\\fcharset129",
+        "\\fcharset134",
+        "\\fcharset136",
+    ]
+    .iter()
+    .any(|key| contains(key));
+    let unpaired = bytes
+        .split(u8::is_ascii)
+        .any(|characters| characters.len() % 2 != 0);
+    if double_byte && unpaired {
+        return None;
+    }
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        if byte.is_ascii() {
+            text.push(char::from(*byte))
+        } else {
+            text.push_str(&format!("\\'{byte:02x}"))
+        }
+    }
+    Some(text)
+}
+
 fn windows_lines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
@@ -388,11 +426,11 @@ fn snapshot(text_only: bool) -> Result<(Value, Option<Image>)> {
                 let bytes = data(id, remaining * 3 + 1024)?;
                 let bytes = bytes.split(|byte| *byte == 0).next().ok_or(INVALID)?;
                 let text = if key == "html" {
-                    fragment(bytes)?
+                    fragment(bytes).ok().map(String::from)
                 } else {
-                    std::str::from_utf8(bytes).map_err(|_| INVALID)?
+                    portable_rtf(bytes)
                 };
-                if !text.is_empty() {
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
                     remaining = remaining
                         .checked_sub(text.encode_utf16().count())
                         .ok_or(LARGE)?;
@@ -491,11 +529,15 @@ fn transfer() -> Result<Value> {
         Ok(result)
     })?;
     if let Some(image) = image {
-        let bytes = match image {
-            Image::Png(raw) => dib_to_png(&png_to_dib(&raw)?, true)?,
-            Image::Dib(dib) => dib_to_png(&dib, false)?,
+        let png = match image {
+            Image::Png(raw) => png_to_dib(&raw).and_then(|dib| dib_to_png(&dib, true)),
+            Image::Dib(dib) => dib_to_png(&dib, false),
         };
-        value["png"] = STANDARD.encode(bytes).into();
+        match png {
+            Ok(bytes) => value["png"] = STANDARD.encode(bytes).into(),
+            Err(INVALID) if value != json!({}) => (),
+            Err(error) => return Err(error),
+        }
         if version()? != current {
             return Err(CHANGED);
         }
@@ -530,6 +572,21 @@ mod tests {
             windows_lines("\u{4e00}\n\u{4e8c}\r\n\n\u{1f600}\r"),
             "\u{4e00}\r\n\u{4e8c}\r\n\r\n\u{1f600}\r"
         );
+    }
+    #[test]
+    fn native_rtf_bytes_stay_portable_or_are_omitted() {
+        assert_eq!(
+            portable_rtf(b"{\\rtf1\\ansi\\ansicpg1252 caf\xe9 \\'e9}").unwrap(),
+            "{\\rtf1\\ansi\\ansicpg1252 caf\\'e9 \\'e9}"
+        );
+        assert_eq!(
+            portable_rtf(b"{\\rtf1\\ansicpg936 \xd6\xd0}").unwrap(),
+            "{\\rtf1\\ansicpg936 \\'d6\\'d0}"
+        );
+        assert_eq!(portable_rtf("{\\rtf1 \u{4e2d}}".as_bytes()).unwrap(), "{\\rtf1 \u{4e2d}}");
+        assert_eq!(portable_rtf(b"{\\rtf1\\ansicpg936 \x95\\}"), None);
+        assert_eq!(portable_rtf(b"{\\rtf1{\\pict\\bin2 ab}}"), None);
+        assert!(portable_rtf(b"{\\rtf1\\binfsxn15 \xe9}").is_some());
     }
     #[test]
     fn explicit_alpha_mask_survives_but_unused_alpha_stays_opaque() {
