@@ -28,13 +28,15 @@ export interface HistoryReadRuntimePorts {
   contextRecovery(): { resolveHandoffWindow(id: string, route: HandoffRoute): Promise<number | null> } | null;
 }
 
+export type HistoryNavigationPublisher = NonNullable<Parameters<typeof bindSessionHistoryTreeSource>[0]['navigation']>;
+
 type HandoffRoute = { agentKind: string; model: string; providerId: string | null; agentDeviceId?: string | null };
 
 function unsupported(): never {
   throwIpcError('UNSUPPORTED_CAPABILITY', 'Guarded local task history unavailable');
 }
 
-export function createHistoryReadRuntime(ports: HistoryReadRuntimePorts) {
+function bindHistoryRuntime(ports: HistoryReadRuntimePorts, navigation?: HistoryNavigationPublisher) {
   let bound: { maker: HistoryMaker; executor: HistoryReadExecutor; view: HistoryMaker } | null = null;
   const starting = new Map<string, Session | null>();
   function current() {
@@ -63,6 +65,7 @@ export function createHistoryReadRuntime(ports: HistoryReadRuntimePorts) {
     isDocumentCurrent: document => ports.isDocumentCurrent(document),
     holdGeneration: () => ports.holdGeneration(),
     getMaker: () => current()?.view ?? null,
+    navigation,
     async restoreHistory(id, _purpose, beforeStart) {
       const pair = current() ?? unsupported();
       beforeStart();
@@ -90,8 +93,20 @@ export function createHistoryReadRuntime(ports: HistoryReadRuntimePorts) {
       (current() ?? unsupported()).executor.autoResumeHistory(id).setLastAssistantTranscriptUuid(id, uuid);
     },
   });
+  return source;
+}
+
+export function createHistoryReadRuntime(ports: HistoryReadRuntimePorts) {
+  const source = bindHistoryRuntime(ports);
   return {
     'maker:get-session-tree': (args: readonly unknown[], ctx: HostIpcHandlerContext) => source['maker:get-session-tree'](args, ctx),
     'maker:rewind:preview': (args: readonly unknown[], ctx: HostIpcHandlerContext) => source['maker:rewind:preview'](args, ctx),
+  };
+}
+
+export function createHistoryNavigationRuntime(ports: HistoryReadRuntimePorts & { navigation: HistoryNavigationPublisher }) {
+  const source = bindHistoryRuntime(ports, ports.navigation);
+  return {
+    'maker:navigate-session-tree': (args: readonly unknown[], ctx: HostIpcHandlerContext) => source['maker:navigate-session-tree'](args, ctx),
   };
 }

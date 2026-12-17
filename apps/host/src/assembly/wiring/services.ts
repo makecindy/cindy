@@ -640,6 +640,11 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
     official: { isCompanionShadowed, publish: payload =>
       publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload }) },
     assertImOwner: original, listAdoptable: () => original().listAdoptable(),
+    historyWrites: graph ? {
+      getMaker: () => { check(); return graph.maker; },
+      executor: () => { check(); return queue.historyExecutor(); },
+      contextRecovery: () => { check(); return graph.contextRecovery; },
+    } : undefined,
     async personal(name, payload, grant) {
       const runtime = original();
       const scope = { nativeClient: true, assertWritable() { grant.assertBeforeCommit(); original(); },

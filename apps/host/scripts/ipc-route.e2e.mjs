@@ -131,6 +131,8 @@ try {
     ['maker:input:set-edit-lock', ['e2e-session', 'e2e-input', true]],
     ['maker:input:set-interaction-lock', ['e2e-session', 'composer', true]],
     ['maker:input:update-content', ['e2e-session', 'e2e-input', { clientId: 'e2e-input', text: 'edited' }]],
+    ['maker:navigate-session-tree', ['e2e-session', 'e2e-entry', { summarize: false }]],
+    ['maker:rewind:commit', ['e2e-session', 'e2e-input', { stopIfRunning: true, confirmedBatchClientIds: ['e2e-input'] }]],
   ]);
   const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
   const modelConnection = randomUUID();

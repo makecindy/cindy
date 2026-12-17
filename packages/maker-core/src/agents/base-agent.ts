@@ -1694,9 +1694,11 @@ export interface AgentSessionHandle {
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
+  readonly navigationDispatchGuard?: boolean;
   navigateSessionTree?(
     entryId: string,
     options?: NavigateSessionTreeOptions,
+    beforeDispatch?: () => void,
   ): Promise<NavigateSessionTreeResult>;
 
   setFastMode?(enabled: boolean | 'ultrafast'): Promise<void>;

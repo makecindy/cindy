@@ -1,0 +1,205 @@
+import type { Session } from '@cindy/maker-core';
+import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import { hasPendingMessageRewind } from '../../../../desktop/src/main/localDb/agentHandoffPendingQueries.js';
+import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import { createSessionActionRuntime } from '../../../../desktop/src/main/maker-ipc/sessionActionRuntime.js';
+import { ownerGeneration } from '../../../../desktop/src/main/ownerContext.js';
+import { requireString, throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
+import { storedSessionOptions } from '../input-queue.mjs';
+import { bindRewindCommitSource, type RewindSources } from '../m10/rewindCommitSource.js';
+import {
+  createHistoryNavigationRuntime, type HistoryNavigationPublisher, type HistoryReadExecutor, type HistoryReadRuntimePorts,
+} from './historyReadRuntime.js';
+
+export const SESSION_HISTORY_WRITE_CHANNELS = ['maker:navigate-session-tree', 'maker:rewind:commit'] as const;
+
+export type SessionHistoryWriteChannel = typeof SESSION_HISTORY_WRITE_CHANNELS[number];
+
+export function isSessionHistoryWriteChannel(name: string): name is SessionHistoryWriteChannel {
+  return (SESSION_HISTORY_WRITE_CHANNELS as readonly string[]).includes(name);
+}
+
+type StoredSession = NonNullable<Awaited<ReturnType<HistoryReadRuntimePorts['readSession']>>>;
+type Lease = DomainAdmissionLease & { assertDeliveryCurrent?(): void };
+type HistoryCaches = { clearSessionThinkingSnapshots?(id: string): void; resetTurnPersistState?(id: string): void };
+
+export type SessionHistoryWriteEngine = Pick<RewindSources, 'getMaker' | 'assertWritable' | 'drain' | 'restoreWorkspace' | 'publish'>;
+
+export interface SessionHistoryWriteExecutor extends HistoryReadExecutor {
+  readSession: HistoryReadRuntimePorts['readSession'];
+}
+
+export interface SessionHistoryWritePorts {
+  profile: string;
+  admission(): Lease | null;
+  readOwner(): HostIpcOwnerStamp | null;
+  holdGeneration(): number;
+  engine(): SessionHistoryWriteEngine | null;
+  executor(): SessionHistoryWriteExecutor | null;
+  contextRecovery: HistoryReadRuntimePorts['contextRecovery'];
+  getMaker: HistoryReadRuntimePorts['getMaker'];
+  publish(event: Record<string, unknown>): void;
+}
+
+export interface SessionHistoryWriteCall {
+  readonly request: HostIpcHandlerContext;
+  readonly document: string;
+  readonly signal: AbortSignal;
+  assertCurrent(): void;
+}
+
+function unsupported(): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', 'Guarded local task history unavailable');
+}
+
+function changed(): never {
+  throwIpcError('PRECONDITION_FAILED', 'Task history or writer changed');
+}
+
+export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
+  const windows = new Map<string, SessionHistoryWriteCall>();
+  const isDocumentCurrent = (document: string) => {
+    const call = windows.get(document);
+    if (!call) return false;
+    try { call.assertCurrent(); return true; } catch { return false; }
+  };
+  const navigation: HistoryNavigationPublisher = {
+    admitsCommitFor: snapshot => snapshot === getCurrentDbClientSnapshot() && !!ports.engine(),
+    clearTaskCaches(id) {
+      const history = ports.executor()?.autoResumeHistory(id) as HistoryCaches | undefined;
+      history?.clearSessionThinkingSnapshots?.(id);
+      history?.resetTurnPersistState?.(id);
+    },
+    deleted: value => ports.publish({ type: 'message_deleted', ...value }),
+    row: (sessionId, message) => ports.publish({ type: 'message_created', sessionId, messageId: message.id, message, sessionAction: true }),
+    patched: (sessionId, patch) => ports.publish({ type: 'session_changed', sessionId, patch }),
+  };
+  let navigate: ReturnType<typeof createHistoryNavigationRuntime> | undefined;
+
+  function commitSource(engine: SessionHistoryWriteEngine) {
+    return bindRewindCommitSource({
+      admission: () => ports.admission(), readOwner: () => ports.readOwner(),
+      isDocumentCurrent, holdGeneration: () => ports.holdGeneration(),
+      getMaker: () => ports.engine() === engine ? engine.getMaker() : null,
+      assertWritable: session => engine.assertWritable(session),
+      drain: session => engine.drain(session),
+      restoreWorkspace: typeof engine.restoreWorkspace === 'function' ? engine.restoreWorkspace.bind(engine) : engine.restoreWorkspace,
+      publish: (session, ids, check) => engine.publish(session, ids, check),
+    });
+  }
+
+  function captureOrigin(ctx: HostIpcHandlerContext) {
+    const lease = ports.admission();
+    const owner = { ...ctx.owner };
+    const document = ctx.callerDocument;
+    const snapshot = getCurrentDbClientSnapshot();
+    const hold = ports.holdGeneration();
+    if (!lease || !document || !snapshot?.client.withMemberDatabase) return unsupported();
+    if (!owner.dataOwnerId || !matchesHostIpcOwnerStamp(ports.readOwner(), owner) || snapshot.userId !== owner.dataOwnerId)
+      throwIpcError('OWNER_CHANGED', 'Rewind belongs to another account');
+    const deliver = () => {
+      ctx.signal.throwIfAborted();
+      ctx.assertCallerAuthorized?.();
+      if (ctx.caller !== 'local' || ctx.callerDocument !== document || !isDocumentCurrent(document))
+        throwIpcError('PERMISSION_DENIED', 'Rewind caller changed');
+      if (!matchesHostIpcOwnerStamp(ports.readOwner(), owner) || getCurrentDbClientSnapshot() !== snapshot)
+        throwIpcError('OWNER_CHANGED', 'Rewind account changed');
+      if (ports.admission() !== lease) changed();
+      if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+      else lease.assertCurrent();
+    };
+    const write = () => {
+      deliver();
+      lease.assertCurrent();
+      if (ports.holdGeneration() !== hold) changed();
+    };
+    write();
+    return { write, deliver };
+  }
+
+  async function rewind(args: readonly unknown[], ctx: HostIpcHandlerContext) {
+    const id = requireString(args[0], 'sessionId');
+    requireString(args[1], 'clientId');
+    const engine = ports.engine() ?? unsupported();
+    const maker = engine.getMaker() ?? unsupported();
+    const commit = commitSource(engine);
+    if (maker.getSession(id)) return commit(args, ctx);
+    const executor = ports.executor() ?? unsupported();
+    const { write, deliver } = captureOrigin(ctx);
+    const current = () => {
+      write();
+      if (ports.engine() !== engine || engine.getMaker() !== maker || ports.executor() !== executor) changed();
+    };
+    const runtime = createSessionActionRuntime<StoredSession, Session>({
+      getLive: key => maker.getSession(key),
+      async load(key) {
+        current();
+        const row = await executor.readSession(key);
+        current();
+        if (row && (row.remoteHostId || row.agentDeviceId || !row.workingDir)) return unsupported();
+        return row ?? undefined;
+      },
+      ownerGeneration,
+      hasPendingMessageRewind,
+      async resume(key, row, assertCurrent) {
+        const check = () => { assertCurrent(); current(); };
+        check();
+        return executor.restoreSession(key, storedSessionOptions(row), check, {
+          assertStartCurrent: check, onCreated() {}, afterListen() {},
+          beforeListen(created) {
+            check();
+            if (maker.getSession(key) !== created) changed();
+          },
+        });
+      },
+      async close(key, live) { await executor.closeRuntime(key, live); },
+      holdsPendingRewind: live => live.agentKind === 'claude-code',
+    });
+    let restored: Session | null = null;
+    try {
+      restored = await runtime(id, 'rewind');
+    } catch (error) {
+      await runtime.release(id).catch(() => {});
+      throw error;
+    }
+    let committed = false;
+    try {
+      if (!restored) return unsupported();
+      if (maker.getSession(id) !== restored) changed();
+      const result = await commit(args, { ...ctx, registerReplyCheck: () => {} });
+      committed = true;
+      return result;
+    } finally {
+      await runtime.release(id, { rewindCommitted: committed }).catch(() => {});
+      if (committed) {
+        deliver();
+        ctx.registerReplyCheck?.(() => { try { deliver(); return true; } catch { return false; } });
+      }
+    }
+  }
+
+  return async function write(channel: SessionHistoryWriteChannel, args: readonly unknown[], call: SessionHistoryWriteCall) {
+    if (!isSessionHistoryWriteChannel(channel) || getDeviceLinkInvokeContext() || call.request.caller !== 'local' ||
+        call.request.callerDocument !== call.document)
+      throwIpcError('PERMISSION_DENIED', 'Task history caller changed');
+    call.assertCurrent();
+    const previous = windows.get(call.document);
+    windows.set(call.document, call);
+    if (previous !== call) call.signal.addEventListener('abort', () => {
+      if (windows.get(call.document) === call) windows.delete(call.document);
+    }, { once: true });
+    const ctx = { ...call.request, signal: call.signal, assertCallerAuthorized: call.assertCurrent };
+    if (channel === 'maker:rewind:commit') return rewind(args, ctx);
+    navigate ??= createHistoryNavigationRuntime({
+      profile: ports.profile, admission: () => ports.admission(), readOwner: () => ports.readOwner(),
+      holdGeneration: () => ports.holdGeneration(), isDocumentCurrent, navigation,
+      getMaker: () => ports.getMaker(),
+      executor: () => ports.executor(),
+      async readSession(id) { return (ports.executor() ?? unsupported()).readSession(id); },
+      contextRecovery: () => ports.contextRecovery(),
+    });
+    return navigate[channel](args, ctx);
+  };
+}

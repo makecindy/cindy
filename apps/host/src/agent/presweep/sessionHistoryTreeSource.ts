@@ -30,7 +30,7 @@ interface HistorySources extends Omit<RewindOrchestrationPorts, 'getMaker'> {
   readOwner(): HostIpcOwnerStamp | null;
   isDocumentCurrent(document: string): boolean;
   holdGeneration(): number;
-  restoreHistory?(id: string, purpose: 'tree' | 'preview', beforeStart: () => void): Promise<Session>;
+  restoreHistory?(id: string, purpose: 'tree' | 'preview' | 'navigate', beforeStart: () => void): Promise<Session>;
   navigation?: Omit<Navigation, 'send' | 'finalDispatchGuard'>;
 }
 
@@ -118,7 +118,8 @@ export function bindSessionHistoryTreeSource(ports: HistorySources) {
     };
     checkTarget();
     const publisher = ports.navigation;
-    if (kind === 'navigate' && (!publisher || !guardedPi(expected))) return unsupported();
+    const coldPi = !expected && row.agentKind === 'pi' && !!ports.restoreHistory;
+    if (kind === 'navigate' && (!publisher || !(guardedPi(expected) || coldPi))) return unsupported();
     const navigation: Navigation | undefined = publisher && {
       finalDispatchGuard: true,
       admitsCommitFor: current => current === snapshot && ports.navigation === publisher && publisher.admitsCommitFor(current),
@@ -148,7 +149,7 @@ export function bindSessionHistoryTreeSource(ports: HistorySources) {
         async load() { checkTarget(); return row; },
         hasPendingMessageRewind,
         async resume(key, _stored, beforeStart) {
-          if (kind === 'navigate' || !ports.restoreHistory) return unsupported();
+          if (!ports.restoreHistory || (kind === 'navigate' && row.agentKind !== 'pi')) return unsupported();
           beforeStart();
           const restored = await ports.restoreHistory(key, kind, beforeStart);
           if (maker.getSession(key) !== restored) changed();

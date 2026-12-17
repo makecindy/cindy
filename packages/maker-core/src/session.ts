@@ -2263,6 +2263,33 @@ export class Session {
     return this.handle.navigateSessionTree(entryId, options);
   }
 
+  get supportsGuardedNavigation(): boolean {
+    return !this.agentDeviceId && !this.remoteHostId && this.agentKind === 'pi' &&
+      this.capabilities.sessionTree?.supported === true &&
+      this.handle.navigationDispatchGuard === true && !!this.handle.navigateSessionTree;
+  }
+
+  async navigateSessionTreeWithGuard(
+    entryId: string,
+    options: NavigateSessionTreeOptions | undefined,
+    beforeDispatch: () => void,
+  ): Promise<NavigateSessionTreeResult> {
+    if (!this.supportsGuardedNavigation || !this.handle.navigateSessionTree) {
+      throw new NotSupportedError('sessionTree', { supported: false, reason: 'not-implemented' });
+    }
+    this.ensureActive();
+    if (this.isTurnRunning()) {
+      const err = new Error('SESSION_RUNNING: 会话进行中，无法切换分支');
+      (err as { code?: string }).code = 'SESSION_RUNNING';
+      throw err;
+    }
+    return this.handle.navigateSessionTree(entryId, options, () => {
+      this.ensureActive();
+      if (this.isTurnRunning()) throw new Error('SESSION_RUNNING');
+      beforeDispatch();
+    });
+  }
+
   getFastMode(): boolean | 'ultrafast' | null {
     return this.handle.getFastMode?.() ?? null;
   }
