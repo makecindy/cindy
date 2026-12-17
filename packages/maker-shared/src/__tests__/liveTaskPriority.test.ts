@@ -23,6 +23,25 @@ describe('liveTaskPriorityRank', () => {
 });
 
 describe('task inbox lifecycle', () => {
+  it.each([
+    { running: false, waiting: false },
+    { running: false, waiting: false, unread: true },
+    { running: false, waiting: true },
+    { running: true, waiting: false },
+    { running: true, waiting: true },
+  ])('hides Orca workers while retaining their lead with signals %o', (signals) => {
+    const task = { status: 'active' };
+    expect(taskInboxSection({ ...task, orcaRole: 'worker' }, signals, 0)).toBeNull();
+    expect(taskInboxSection({ ...task, orcaRole: 'lead' }, signals, 0))
+      .toBe(taskInboxSection(task, signals, 0));
+  });
+  it.each([
+    { status: 'archived' },
+    { status: 'active', snoozedUntil: new Date(60_000).toISOString() },
+  ])('keeps deferred and archived Orca workers out of the task inbox: %o', (task) => {
+    expect(taskInboxSection({ ...task, orcaRole: 'worker' }, { running: false, waiting: false }, 0))
+      .toBeNull();
+  });
   it('lists a handled IM conversation under done until new activity, with no lifecycle change', () => {
     const row = { status: 'active', imInboxBound: true, lastActivityAt: new Date(1).toISOString(), inboxHandledAt: new Date(2).toISOString() };
     const signals = { running: false, waiting: false };
