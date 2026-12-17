@@ -1313,6 +1313,7 @@ export function startCompanionCloud(input: {
         let hasClearError = false;
         let readingFullPreferences = false;
         let invalidPreferencesResponse = false;
+        let ownershipRecheckFailed = false;
         try {
           assertClearCurrent();
           await mirror.ensureRoom(botId, actor.id, actor.name, assertClearCurrent, api);
@@ -1329,6 +1330,21 @@ export function startCompanionCloud(input: {
               readingFullPreferences = false;
               verifyPreferencesInstallRow(actor, rows);
             },
+            onRevisionConflict: async () => {
+              verifiedEpoch = null;
+              if (installId) {
+                const invalidatedEpoch = nextInstallEpoch(botId);
+                dropStaleMineInstall(botId, invalidatedEpoch);
+              }
+              try {
+                verifiedEpoch = await verifyLocalOnlyInstallOwner(actor, api);
+              } catch (error) {
+                ownershipRecheckFailed = true;
+                noteDisableRetry(error);
+                throw error;
+              }
+              assertClearCurrent();
+            },
           });
           assertClearCurrent();
           state.update(botId, actor.id, entry => { entry.cloudClear = { stage: 'room', disablePending: true }; });
@@ -1342,16 +1358,17 @@ export function startCompanionCloud(input: {
               || (readingFullPreferences
                 && (error.message === 'INVALID_CHAT_RESPONSE' || error.message === 'CHAT_RESPONSE_INVALID')
                 && status !== 401 && status !== 409 && status !== 429));
+          const revisionConflict = Boolean(chatRejection(error, 409, 'REVISION_CONFLICT'));
+          if ((invalidPreferencesResponse || revisionConflict) && installId) {
+            const invalidatedEpoch = nextInstallEpoch(botId);
+            dropStaleMineInstall(botId, invalidatedEpoch);
+          }
           if (invalidPreferencesResponse) {
-            if (installId) {
-              const invalidatedEpoch = nextInstallEpoch(botId);
-              dropStaleMineInstall(botId, invalidatedEpoch);
-            }
             noteDisableRetry(error);
           }
         }
         const conflict = hasClearError && Boolean(chatRejection(clearError, 409, 'HOME_DEVICE_CONFLICT'));
-        if (!conflict && !invalidPreferencesResponse && live()) {
+        if (!conflict && !invalidPreferencesResponse && !ownershipRecheckFailed && live()) {
           let disableError: unknown;
           let hasDisableError = false;
           try {

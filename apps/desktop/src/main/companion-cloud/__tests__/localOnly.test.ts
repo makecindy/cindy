@@ -1139,4 +1139,239 @@ describe('turning a companion\'s cloud sync off and on', () => {
       expect(t.runtime.isShadowed('bot_mia')).toBe(true);
     },
   );
+
+  it.each(['foreground', 'background'] as const)(
+    'stops tombstone retry and skips disable PATCH on a 409 revision conflict after a remote same-device takeover (%s)',
+    async mode => {
+      let serverOwner = 'install-a';
+      let installRevision = 1;
+      let profileValue: unknown = { name: 'Mia v2' };
+      let profileRevision = 2;
+      let memoryValue: unknown = 'note-v1';
+      let memoryRevision = 1;
+      const t = setup({
+        sync: mode === 'foreground' ? { off: false, since: 5 } : { off: true, since: 5 },
+        installationId: 'install-a',
+        handler: (route, method, data) => {
+          if (route === '/preferences' && method === 'GET') {
+            return [
+              { key: COMPANION_INSTALL_KEY, value: { installationId: serverOwner, deviceId: 'desk' }, revision: installRevision },
+              { key: 'companion.profile.v1', value: profileValue, revision: profileRevision },
+              { key: 'companion.memory.v1:a.md', value: memoryValue, revision: memoryRevision },
+            ];
+          }
+          if (route === '/conversations' && method === 'POST') return { id: ROOM };
+          if (route === '/preferences' && method === 'POST') {
+            const body = data as { key: string; expectedRevision: number; value: unknown };
+            if (body.key === 'companion.profile.v1' && body.expectedRevision === 2) {
+              serverOwner = 'install-b';
+              installRevision = 2;
+              profileValue = { name: 'Mia v3 from B' };
+              profileRevision = 3;
+              throw rejection(409, 'REVISION_CONFLICT', { revision: 3 });
+            }
+            if (body.key === 'companion.profile.v1') {
+              profileValue = body.value;
+              profileRevision = body.expectedRevision + 1;
+            } else if (body.key === 'companion.memory.v1:a.md') {
+              memoryValue = body.value;
+              memoryRevision = body.expectedRevision + 1;
+            }
+            return { revision: body.expectedRevision + 1 };
+          }
+          throw new Error(`unexpected ${method} ${route}`);
+        },
+      });
+
+      if (mode === 'foreground') {
+        await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+        await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+        expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+        expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({
+          ok: false,
+          code: 'HOME_CONFLICT',
+          homeDeviceId: 'desk',
+        });
+        expect(t.sync()).toEqual({ off: false, since: 5 });
+        expect(t.refresh).toHaveBeenCalledOnce();
+      } else {
+        t.state.update('bot_mia', 'actor-1', entry => { entry.cloudClear = { stage: 'values' }; });
+        await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+        expect(t.sync()).toEqual({ off: true, since: 5 });
+      }
+
+      const writes = t.calls
+        .filter(call => call.route === '/preferences' && call.method === 'POST')
+        .map(call => call.data as { key: string; expectedRevision: number; value: unknown });
+      expect(writes.map(write => [write.key, write.expectedRevision, write.value])).toEqual([
+        ['companion.profile.v1', 2, null],
+      ]);
+      expect(profileValue).toEqual({ name: 'Mia v3 from B' });
+      expect(profileRevision).toBe(3);
+      expect(memoryValue).toBe('note-v1');
+      expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+        .toEqual([false]);
+      expect(t.actors[0]?.disabled).toBe(false);
+      expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+      expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+      expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+    },
+  );
+
+  it('re-verifies ownership before retrying a 409 revision conflict and completes clear when still owned', async () => {
+    let profileValue: unknown = { name: 'Mia v2' };
+    let profileRevision = 2;
+    let conflicted = false;
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [
+            { key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 },
+            { key: 'companion.profile.v1', value: profileValue, revision: profileRevision },
+          ];
+        }
+        if (route === '/conversations' && method === 'POST') return { id: ROOM };
+        if (route.startsWith(`/conversations/${ROOM}/messages?`) && method === 'GET') return [];
+        if (route === '/preferences' && method === 'POST') {
+          const body = data as { key: string; expectedRevision: number; value: unknown };
+          if (body.key === 'companion.profile.v1' && !conflicted) {
+            conflicted = true;
+            profileRevision = 3;
+            throw rejection(409, 'REVISION_CONFLICT', { revision: 3 });
+          }
+          profileValue = body.value;
+          profileRevision = body.expectedRevision + 1;
+          return { revision: profileRevision };
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]));
+    const writes = t.calls
+      .filter(call => call.route === '/preferences' && call.method === 'POST')
+      .map(call => call.data as { key: string; expectedRevision: number; value: unknown });
+    expect(writes.map(write => [write.key, write.expectedRevision, write.value])).toEqual([
+      ['companion.profile.v1', 2, null],
+      ['companion.profile.v1', 3, null],
+    ]);
+    expect(profileValue).toBeNull();
+    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'GET'))
+      .toHaveLength(4);
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false, true]);
+  });
+
+  it('skips tombstone retry, skips disable PATCH, and backs off for 60s when ownership recheck after a 409 fails', async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    let failRecheck = true;
+    let serverOwner = 'install-a';
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          reads += 1;
+          if (reads === 3 && failRecheck) {
+            throw Object.assign(new Error('UNAVAILABLE'), { status: 503 });
+          }
+          return [
+            { key: COMPANION_INSTALL_KEY, value: { installationId: serverOwner, deviceId: 'desk' }, revision: serverOwner === 'install-a' ? 1 : 2 },
+            { key: 'companion.profile.v1', value: { name: 'Mia v2' }, revision: 2 },
+          ];
+        }
+        if (route === '/conversations' && method === 'POST') return { id: ROOM };
+        if (route === '/preferences' && method === 'POST') {
+          const body = data as { key: string; expectedRevision: number; value: unknown };
+          if (body.expectedRevision === 2) {
+            throw rejection(409, 'REVISION_CONFLICT', { revision: 3 });
+          }
+          return { revision: body.expectedRevision + 1 };
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    expect(reads).toBe(3);
+    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'POST')).toHaveLength(1);
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false]);
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+    expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'values', disablePending: true });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(3);
+
+    failRecheck = false;
+    serverOwner = 'install-b';
+    await vi.advanceTimersByTimeAsync(30_000);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(reads).toBe(4);
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false]);
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
+
+  it('re-verifies ownership and skips disable PATCH when companion-store tombstone hits a 409 after remote takeover', async () => {
+    let serverOwner = 'install-a';
+    let storeValue: unknown = 'large-v2';
+    let storeRevision = 2;
+    const t = setup({
+      sync: { off: false, since: 5 },
+      installationId: 'install-a',
+      storeEnabled: () => true,
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: serverOwner, deviceId: 'desk' }, revision: serverOwner === 'install-a' ? 1 : 2 }];
+        }
+        if (route === '/conversations' && method === 'POST') return { id: ROOM };
+        if (route.startsWith('/companion-store/changes?') && method === 'GET') {
+          return {
+            entries: [{ key: 'companion.memory.v1:large.md', hash: storedValueHash(storeValue, 0), revision: storeRevision }],
+            cursor: '1',
+            hasMore: false,
+          };
+        }
+        if (route === '/companion-store/entry' && method === 'POST') {
+          const body = data as { expectedRevision: number; value: unknown };
+          if (body.expectedRevision === 2) {
+            serverOwner = 'install-b';
+            storeValue = 'large-v3-from-b';
+            storeRevision = 3;
+            throw rejection(409, 'REVISION_CONFLICT', { revision: 3 });
+          }
+          storeValue = body.value;
+          storeRevision = body.expectedRevision + 1;
+          return { revision: storeRevision };
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await t.runtime.waitForInstallCheck('bot_mia', 'actor-1');
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(true);
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({
+      ok: false,
+      code: 'HOME_CONFLICT',
+      homeDeviceId: 'desk',
+    });
+    expect(t.calls.filter(call => call.route === '/companion-store/entry' && call.method === 'POST')).toHaveLength(1);
+    expect(storeValue).toBe('large-v3-from-b');
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled?: boolean }).disabled))
+      .toEqual([false]);
+    expect(t.actors[0]?.disabled).toBe(false);
+    expect(t.sync()).toEqual({ off: false, since: 5 });
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+    expect(t.runtime.installConfirmed('bot_mia', 'actor-1')).toBe(false);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
 });

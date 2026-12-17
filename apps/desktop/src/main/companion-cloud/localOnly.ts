@@ -25,8 +25,9 @@ export async function clearCompanionValues(input: {
   keep: ReadonlySet<string>;
   assertCurrent?: () => void;
   onPreferencesRead?: (rows: CompanionRow[]) => void;
+  onRevisionConflict?: () => Promise<void>;
 }): Promise<void> {
-  const { api, state, botId, actorId, assertCurrent, onPreferencesRead } = input;
+  const { api, state, botId, actorId, assertCurrent, onPreferencesRead, onRevisionConflict } = input;
   const guardedApi = guardApi(api, assertCurrent);
   const rememberTombstone = (kind: 'prefs' | 'stored', key: string, revision: number) => {
     const entry = state.bot(botId);
@@ -55,7 +56,17 @@ export async function clearCompanionValues(input: {
         break;
       } catch (error) {
         const conflict = chatRejection(error, 409, 'REVISION_CONFLICT');
-        if (!conflict || typeof conflict.revision !== 'number' || attempt > 0) throw error;
+        if (
+          !conflict
+          || typeof conflict.revision !== 'number'
+          || !Number.isSafeInteger(conflict.revision)
+          || conflict.revision < 0
+          || attempt > 0
+        ) {
+          throw error;
+        }
+        await onRevisionConflict?.();
+        assertCurrent?.();
         revision = conflict.revision;
       }
     }
