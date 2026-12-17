@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
+import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { body, fixture } from '../test-support/session-mutations-fixture.js';
+
+const fork = 'maker:fork';
+const side = 'maker:side-chat:v1';
+const strip = 'maker:fork-strip-encrypted';
+
+function request(action: 'create' | 'status' = 'create', requestId = randomUUID()) {
+  return { version: 1, action, requestId, sourceSessionId: 'source', messageClientId: 'source-reply' };
+}
+
+function claims(profile: string) {
+  const file = path.join(profile, 'history-write-isolation.db');
+  if (!existsSync(file)) return 0;
+  const db = new Database(file, { readonly: true });
+  try { return db.prepare('SELECT count(*) FROM history_write').pluck().get() as number; } finally { db.close(); }
+}
+
+function receipts() {
+  const directory = path.join(ownerScopedUserDataPath(), 'fork-requests');
+  return existsSync(directory) ? readdirSync(directory).filter(name => name.endsWith('.json')) : [];
+}
+
+test('a native window forks, opens a side chat and reads receipts through the Host history writer', async t => {
+  const f = await fixture(t);
+  const a = await f.window(), b = await f.window();
+  const workingDir = await f.seed();
+  assert.equal((await a.post(fork, { args: [request()] })).status, 403);
+  assert.equal((await b.post(fork, { args: [request()], documentTicket: a.ticket })).status, 403);
+  assert.equal((await a.call([{ ...request(), extra: true }], fork)).status, 400);
+  assert.equal((await a.call([{ action: 'capabilities' }, 'x'], fork)).status, 400);
+  assert.equal((await a.call([{ parentSessionId: 'source', childId: 'not-a-uuid' }], side)).status, 400);
+  assert.equal(f.forks.calls, 0);
+  assert.deepEqual((await body(await a.call([{ action: 'capabilities' }], fork))).result,
+    { forkRequestVersion: 1, historyHandoff: false });
+  const handoff = await body(await a.call([{ ...request(), target: { agentKind: 'codex', model: 'm', providerId: null, agentDeviceId: null } }], fork));
+  assert.equal(handoff.error?.code, 'UNSUPPORTED_CAPABILITY');
+  assert.equal(f.forks.calls, 0);
+
+  const first = request();
+  const done = await body(await a.call([first], fork));
+  assert.equal(done.status, 200, JSON.stringify(done));
+  const receipt = done.result as { state: string; outcome: string; session: { id: string; parentSessionId: string } };
+  assert.equal(receipt.state, 'complete');
+  assert.equal(receipt.session.parentSessionId, 'source');
+  assert.equal(f.forks.calls, 1);
+  assert.deepEqual(f.created, [receipt.session.id]);
+  assert.equal(receipts().length, 1);
+  assert.equal(claims(f.profile), 0);
+  const status = await body(await a.call([{ ...first, action: 'status' }], fork));
+  assert.equal((status.result as { session: { id: string } }).session.id, receipt.session.id);
+  assert.equal(f.forks.calls, 1);
+  assert.equal((await body(await a.call([first], fork))).status, 200);
+  assert.equal(f.forks.calls, 1);
+
+  const legacy = await body(await a.call(['source', 'source-reply'], fork));
+  assert.equal(legacy.status, 200, JSON.stringify(legacy));
+  assert.equal((legacy.result as { parentSessionId: string }).parentSessionId, 'source');
+  assert.equal(f.forks.calls, 2);
+
+  const chat = await body(await a.call(['source'], side));
+  assert.equal(chat.status, 200, JSON.stringify(chat));
+  const child = randomUUID();
+  const named = await body(await a.call([{ parentSessionId: 'source', childId: child }], side));
+  assert.equal((named.result as { id: string }).id, child);
+  assert.equal((await body(await a.call([{ parentSessionId: 'source', childId: child }], side))).status, 200);
+
+  const children = f.children();
+  assert.equal(children.length, 4);
+  assert.ok(children.every(row => row.workingDir === workingDir && row.projectDir === null));
+  assert.equal(f.created.length, 6);
+  assert.equal(new Set(f.created).size, 4);
+  const stripped = await body(await a.call(['source'], strip));
+  assert.equal(stripped.error?.code, 'INVALID_PARAMS');
+  assert.equal(f.children().length, 4);
+  assert.equal(claims(f.profile), 0);
+});
+
+test('a task running on another device is refused before any receipt, claim or native fork', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  await f.seed();
+  f.client.drizzle.update(sessions).set({ agentDeviceId: 'peer-device' }).where(eq(sessions.id, 'source')).run();
+  for (const [channel, args] of [[fork, [request()]], [fork, ['source', 'source-reply']], [side, ['source']]] as const) {
+    const refused = await body(await a.call([...args], channel));
+    assert.equal(refused.error?.code, 'UNSUPPORTED_CAPABILITY', channel);
+  }
+  assert.deepEqual([f.forks.calls, f.children().length, receipts().length, claims(f.profile), f.created.length], [0, 0, 0, 0, 0]);
+});
+
+for (const reason of ['held', 'hold', 'window', 'lease', 'account'] as const) {
+  test('a fork is not committed or announced when the ' + reason + ' authority changes before its write', async t => {
+    const f = await fixture(t);
+    const a = await f.window();
+    await f.seed();
+    const first = request();
+    f.forks.before = async () => {
+      if (reason === 'hold') f.queue.holdForDesktop('held');
+      if (reason === 'window') assert.equal((await a.retire()).status, 200);
+      if (reason === 'lease') f.state.leaseCurrent = false;
+      if (reason === 'account') commitVolatileAppSession('cloud', 'successor', true);
+    };
+    if (reason === 'held') f.queue.holdForDesktop('held');
+    const refused = await body(await a.call([first], fork));
+    assert.notEqual(refused.status, 200, JSON.stringify(refused));
+    assert.ok(refused.error?.code, JSON.stringify(refused));
+    assert.equal(f.forks.calls, reason === 'held' ? 0 : 1);
+    assert.deepEqual([f.children().length, f.created.length], [0, 0]);
+    const chat = await body(await a.call(['source'], side));
+    assert.notEqual(chat.status, 200);
+    if (reason === 'account') commitVolatileAppSession('cloud', 'fixture', true);
+    f.forks.before = undefined;
+    if (reason === 'lease') f.state.leaseCurrent = true;
+    const again = await body(await a.call([first], fork));
+    assert.notEqual(again.status, 200);
+    assert.deepEqual([f.children().length, f.created.length], [0, 0]);
+  });
+}
+
+for (const change of ['account', 'hold'] as const) {
+  test('a committed fork ' + (change === 'account' ? 'is withheld after an account change' : 'is still delivered after a later hold'), async t => {
+    const f = await fixture(t);
+    const a = await f.window();
+    await f.seed();
+    const announce = f.created.push.bind(f.created);
+    f.created.push = (...ids: string[]) => {
+      if (change === 'account') commitVolatileAppSession('cloud', 'successor', true);
+      else f.queue.holdForDesktop('held');
+      return announce(...ids);
+    };
+    const reply = await body(await a.call([request()], fork));
+    f.created.push = announce;
+    if (change === 'account') commitVolatileAppSession('cloud', 'fixture', true);
+    const [child] = f.children();
+    assert.equal(f.children().length, 1);
+    const [file] = receipts();
+    const record = JSON.parse(readFileSync(path.join(ownerScopedUserDataPath(), 'fork-requests', file!), 'utf8')) as { phase: string; childId: string };
+    assert.deepEqual([record.phase, record.childId], ['complete', child!.id]);
+    assert.equal(f.forks.calls, 1);
+    if (change === 'account') {
+      assert.notEqual(reply.status, 200, JSON.stringify(reply));
+      assert.equal(reply.error?.code, 'owner_scope_changed');
+    } else {
+      assert.equal(reply.status, 200, JSON.stringify(reply));
+      assert.equal((reply.result as { session: { id: string } }).session.id, child!.id);
+    }
+    if (process.env.CINDY_TEST_SLOW_FS === '1') {
+      const trace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] };
+      assert.ok(trace.first.some(ms => ms > 0));
+      t.diagnostic('positive fs delay ms=' + Math.max(...trace.first));
+    }
+  });
+}

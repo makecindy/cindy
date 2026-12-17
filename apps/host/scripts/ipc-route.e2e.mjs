@@ -126,12 +126,16 @@ try {
     ['local-db:messages:updateContent', ['e2e-session', 'e2e-message', 'edited']],
     ['local-db:sessions:restore-if-archived', ['e2e-session', { workspaceKind: 'dialogue', workingDir: null, remoteHostId: null }]],
     ['maker:compact-session', ['e2e-session', 'Keep the decision']],
+    ['maker:fork', [{ version: 1, action: 'create', requestId: '6d3b8b1e-2f52-4d0a-9c5e-6f1d2a7b9c01',
+      sourceSessionId: 'e2e-session', messageClientId: 'e2e-message' }]],
+    ['maker:fork-strip-encrypted', ['e2e-session']],
     ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
     ['maker:input:clear-session', ['e2e-session']],
     ['maker:input:compact', ['e2e-session', { agentKind: 'claude-code', workingDir: profile, model: 'e2e-model' }]],
     ['maker:input:set-edit-lock', ['e2e-session', 'e2e-input', true]],
     ['maker:input:set-interaction-lock', ['e2e-session', 'composer', true]],
     ['maker:input:update-content', ['e2e-session', 'e2e-input', { clientId: 'e2e-input', text: 'edited' }]],
+    ['maker:side-chat:v1', ['e2e-session']],
   ]);
   const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
   const modelConnection = randomUUID();

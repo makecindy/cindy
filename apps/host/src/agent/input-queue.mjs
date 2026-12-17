@@ -324,6 +324,7 @@ export function createInputQueue(deps) {
     function retryTurnSettlement(id, terminal = false) {
       void settleAndWake(id, terminal).catch(error => settlementLog.warn('turn settlement failed', { id, error: errorText(error) }));
     }
+    let branchExecutor;
     function refuseWhileHeld() {
       if (profileHold) throw holdError(profileHold.reason);
     }
@@ -1327,6 +1328,26 @@ export function createInputQueue(deps) {
           } finally {
             if (restored) await executor.closeRuntime(id);
           }
+        });
+      },
+      branchExecutor() {
+        return branchExecutor ??= Object.freeze({
+          sessionBinding: id => executor.sessionBinding(id),
+          autoResumeHistory: id => executor.autoResumeHistory(id),
+          isRunning: id => executor.isRunning(id),
+          isSettling: id => executor.isSettling(id),
+          isRecovering: id => executor.isRecovering(id),
+          pendingExclusiveSettlement: id => executor.pendingExclusiveSettlement(id),
+          restoreSession(id, options, check, observer) {
+            assertCurrent();
+            refuseWhileHeld();
+            return executor.restoreSession(id, options, check, observer);
+          },
+          closeRuntime(id, expected) {
+            assertCurrent();
+            if (!expected) throw new Error('Branch runtime close requires the original session');
+            return executor.closeRuntime(id, expected);
+          },
         });
       },
       assertOrcaDispatchAllowed() {
