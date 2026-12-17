@@ -314,6 +314,30 @@ it('keeps an unknown-status tool result when only a 24-char prefix overlaps a re
   expect(wire).not.toContain('The previous');
 });
 
+it('keeps a composite-success wire projection when a same-projection rejection exists (codex P2)', async () => {
+  const rejection = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+  const p = 'call_' + 'a'.repeat(59);
+  const composite = `${p}|fc_ok`;
+  const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+    ui: { notify: vi.fn() } };
+  const live = await loadRejectedRequestHooks();
+  await live.fire('tool_execution_end', { isError: true, toolCallId: p, toolName: 'codemode',
+    result: { content: [{ type: 'text', text: rejection }] } }, ctx);
+  await live.fire('tool_execution_end', { isError: false, toolCallId: composite, toolName: 'codemode',
+    result: { content: [{ type: 'text', text: 'ok' }] } }, ctx);
+  const out = await live.fire('before_provider_request', { payload: { messages: [
+    { role: 'user', content: 'go' },
+    { role: 'assistant', content: null, tool_calls: [
+      { id: p, type: 'function', function: { name: 'codemode', arguments: '{}' } },
+    ] },
+    { role: 'tool', tool_call_id: p, content: 'ok' },
+  ] } }, ctx);
+  const wire = JSON.stringify(out);
+  expect(wire).toContain(`"tool_call_id":"${p}"`);
+  expect(wire).toContain('"ok"');
+  expect(wire).not.toContain('The previous');
+});
+
 
 it('replays rejection tracking after native session fork (codex P2)', async () => {
   const rejection = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';

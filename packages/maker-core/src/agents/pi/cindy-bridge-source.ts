@@ -5648,13 +5648,17 @@ export default async function cindyBridge(piApi: any) {
     };
     const statusAliasVariants = (nativeId: string): string[] => {
       const variants = rejectedToolCallIdVariants(nativeId);
+      const wire = nativeId.replace(/[^a-zA-Z0-9_-]/g, '_');
       if (!nativeId.includes('|')) {
-        const wire = nativeId.replace(/[^a-zA-Z0-9_-]/g, '_');
         if (wire.length > 40) variants.push(wire.slice(0, 40));
         return variants;
       }
       const ownParts = new Set(nativeId.split('|'));
-      return variants.filter((alias) => alias === nativeId || alias.includes('|') || !ownParts.has(alias));
+      const wireProjection = (alias: string): boolean =>
+        wire.length > alias.length && wire.startsWith(alias)
+          && (alias.length === 40 || alias.length === 64);
+      return variants.filter((alias) =>
+        alias === nativeId || alias.includes('|') || !ownParts.has(alias) || wireProjection(alias));
     };
     const statusAliasOwners = new Map<string, Set<string>>();
     for (const nativeId of statuses?.keys() ?? []) {
