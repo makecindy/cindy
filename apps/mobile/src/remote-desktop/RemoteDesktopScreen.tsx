@@ -4742,6 +4742,7 @@ export function RemoteDesktopSession({
                     inputMode={inputMode}
                     displays={windowView ? [] : (caps?.displays ?? [])}
                     displayId={recovery.current.displayId ?? lease?.display.id}
+                    displaySize={windowView ? undefined : lease?.display}
                     onViewOnly={() => void toggleControl()}
                     onInputMode={(value) => {
                       setInputMode(value);
