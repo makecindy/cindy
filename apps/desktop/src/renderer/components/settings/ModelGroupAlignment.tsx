@@ -22,6 +22,22 @@ import { ProviderTaskListPanel } from './ProviderTasksInUse';
 
 const key = 'modelGroups.alignment';
 const activityWindows = ['1', '3', '7'] as const;
+type AlignmentTaskPhase = 'proposed' | 'pending' | 'unchanged';
+
+function AlignmentTaskButton({ sessionId, phase, onClose, children }: {
+  sessionId: string;
+  phase: AlignmentTaskPhase;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const navigate = useNavigate();
+  return <button type="button" data-alignment-task-row={phase} data-alignment-session={sessionId}
+    data-settings-search-action="Opens this task; changes no setting"
+    onClick={() => void resolveSessionRoute(sessionId).then(route => { onClose(); navigate(route); })}
+    className="flex w-full min-w-0 items-center justify-between gap-2 px-3.5 py-2.5 text-start hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]">
+    {children}
+  </button>;
+}
 
 function AlignmentSources({ sources, labels, scheduled, retiring }: {
   sources: ModelGroupAlignmentDetails['sources'];
@@ -119,7 +135,6 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
 }) {
   const { t } = useTranslation();
   const shown = useWindowShown();
-  const navigate = useNavigate();
   const { providers } = useProviders();
   const index = taskRouteIndex ?? localProviderTaskIndex(providers, '', null);
   const [activityWindow, setActivityWindow] = useState(() => readActivityWindow(storageKey));
@@ -249,7 +264,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
   const sourceName = (source: string | undefined) => source ? sourceLabels.get(source) : undefined;
   const targetName = (target: NonNullable<ModelGroupAlignmentTaskView['destination']>) =>
     (target.agentDeviceId && index.deviceNames?.get(target.agentDeviceId)) || sourceName(target.source) || target.providerId || t(`${key}.sourceUnknown`);
-  const renderTask = (task: ModelGroupAlignmentTaskView, phase: 'proposed' | 'pending' | 'unchanged') => {
+  const renderTask = (task: ModelGroupAlignmentTaskView, phase: AlignmentTaskPhase) => {
     const destination = task.destination;
     const { modelName, engine } = describeProviderTaskTarget(index, null, { ...task, providerId: task.providerId ?? null });
     const engineName = engine?.name ?? modelGroupHarnessLabel(task.agentKind) ?? t('newChat.pluginEngines.genericName');
@@ -263,10 +278,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
       ...(isRetiring(task) ? [] : task.reasons?.map(reason => t(`${key}.reason.${reason}`)) ?? []),
       ...(task.running ? [t(`${key}.stay.running`)] : []),
     ] : task.stayReason ? [t(`${key}.stay.${task.stayReason}`)] : [];
-    return <button type="button" key={task.sessionId} data-alignment-task-row={phase} data-alignment-session={task.sessionId}
-      data-settings-search-action="Opens this task; changes no setting"
-      onClick={() => void resolveSessionRoute(task.sessionId).then(route => { close(); navigate(route); })}
-      className="flex w-full min-w-0 items-center justify-between gap-2 px-3.5 py-2.5 text-start hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]">
+    return <AlignmentTaskButton key={task.sessionId} sessionId={task.sessionId} phase={phase} onClose={close}>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-13 font-medium text-[var(--text-primary)]">{task.title || t('ccAgent.common.unnamedSession')}</span>
         <span className="flex min-w-0 items-center gap-1 text-11 text-[var(--text-secondary)]">
@@ -288,7 +300,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
         data-provider-task-planned-target={phase === 'proposed' || undefined}>
         <span className="truncate">{phase === 'pending' ? t(`${key}.nextTarget`, { target: targetLabel }) : targetLabel}</span>
       </Badge>}
-    </button>;
+    </AlignmentTaskButton>;
   };
 
   const windowControl = (inDialog = false) => <>
