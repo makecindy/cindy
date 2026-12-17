@@ -865,28 +865,6 @@ describe('cindy-bridge extension source', () => {
     expect(adapt(original, { ...model, api: 'openai-codex-responses' })).toBeUndefined();
   });
 
-  it('only adjusts explicit Chat effort for function tools on the opted-in wire model', async () => {
-    const live = await loadRejectedRequestHooks();
-    const model = { api: 'openai-completions', provider: 'custom', id: 'gpt-6-luna',
-      compat: { functionToolReasoningEffort: 'none' } };
-    const tools = [{ type: 'function', function: { name: 'read' } }];
-    const request = { model: model.id, tools, reasoning_effort: 'max' };
-    const send = (payload: object, current: object = model) =>
-      live.fire('before_provider_request', { payload }, { model: current });
-    expect(await send(request)).toEqual({ ...request, reasoning_effort: 'none' });
-    expect(request.reasoning_effort).toBe('max');
-    expect(await send({ tools, reasoning_effort: 'low' })).toEqual({ tools, reasoning_effort: 'none' });
-    for (const payload of [
-      { ...request, model: 'gpt-6-luna-pro' }, { ...request, tools: [] },
-      { ...request, tools: [{ type: 'web_search' }] }, { reasoning_effort: 'max' },
-      { tools }, { ...request, reasoning_effort: 'none' }, { ...request, reasoning_effort: '' },
-    ]) expect(await send(payload)).toBe(payload);
-    for (const current of [
-      { ...model, compat: {} }, { ...model, provider: 'cindy', compat: undefined },
-      { ...model, api: 'openai-responses' },
-    ]) expect(await send(request, current)).toBe(request);
-  });
-
   it('executes the registered native provider request hook and preserves explicit ceilings', async () => {
     const helperStart = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function reserveLargeCompletionHeadroom(');
     const helperEnd = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function boundedChatToolIds(', helperStart);
@@ -2322,6 +2300,32 @@ describe('cindy-bridge extension source', () => {
     ])!;
     expect(resolvedByAssistant.messages.map((m: any) => m.role)).toEqual(['user', 'assistant']);
     expect(JSON.stringify(resolvedByAssistant.messages)).not.toContain('The previous');
+  });
+
+  it('disables incompatible Luna Chat reasoning only for function tools on the first request', async () => {
+    const live = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', provider: 'custom', id: 'gpt-6-luna' };
+    const payload = {
+      model: model.id,
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [{ type: 'function', function: { name: 'lookup' } }],
+      reasoning_effort: 'max',
+    };
+    const prepare = (request: object, selection = model) =>
+      live.fire('before_provider_request', { payload: request }, { model: selection, ui: { notify: vi.fn() } });
+    expect(await prepare(payload)).toEqual({ ...payload, reasoning_effort: 'none' });
+    expect(payload.reasoning_effort).toBe('max');
+    const qualified = { ...payload, model: 'openai/gpt-6-luna[1m]', reasoning_effort: 'high' };
+    expect(await prepare(qualified)).toEqual({ ...qualified, reasoning_effort: 'none' });
+    const implicit = { ...payload, model: undefined };
+    expect(await prepare(implicit)).toEqual({ ...implicit, reasoning_effort: 'none' });
+    for (const request of [
+      { ...payload, tools: [] },
+      { ...payload, tools: [{ type: 'custom' }] },
+      { ...payload, reasoning_effort: undefined },
+      { ...payload, model: 'gpt-6-luna-preview' },
+    ]) expect(await prepare(request)).toEqual(request);
+    expect(await prepare(payload, { ...model, api: 'openai-responses' })).toEqual(payload);
   });
 
   it('repairs Google thoughtSignature and merges adjacent turns in before_provider_request after context filtering (pi#12150)', async () => {

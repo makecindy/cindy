@@ -1835,6 +1835,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
 
   it('keeps Luna Chat tools usable on startup and switch without changing the selected effort', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-luna-chat-'));
+    const fixture = path.join(workingDir, 'fixture.txt');
     const providerId = 'custom-chat';
     const luna = 'gpt-6-luna';
     const other = 'gpt-6-sol';
@@ -1847,7 +1848,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_API_KEY',
         models: [luna, other].map(id => ({
           id, reasoning: true, thinkingLevelMap: { low: 'low', max: 'max' },
-          ...(id === luna ? { compat: { functionToolReasoningEffort: 'none' } } : {}),
         })) }],
       env: {},
     });
@@ -1857,25 +1857,38 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       validateRequest = body => body.model === luna && body.reasoning_effort && body.reasoning_effort !== 'none'
         && body.tools?.some((tool: { type: string }) => tool.type === 'function')
         ? 'Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions.' : undefined;
+      writeFileSync(fixture, 'LUNA_READ_RESULT');
+      scriptedResponses.push([
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'luna-read',
+          type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: fixture }) },
+        }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      ].map(chunk => `data: ${JSON.stringify({ id: 'luna-chat', object: 'chat.completion.chunk',
+        created: 1, model: luna, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n', chatCompletionsStreamBody('read complete', luna));
       handle = await new PiAgent(deps).startSession({ sessionId: 'luna-chat', workingDir,
-        providerId, model: luna, effort: 'max' });
-      await sendCompletedTurn(handle, 'Reply briefly.');
+        providerId, model: luna, effort: 'max', permissionMode: 'bypassPermissions' });
+      await sendCompletedTurn(handle, 'Read fixture.txt and reply briefly.');
+      expect(handle.getEffort!()).toBe('max');
       for (const id of [other, luna, other]) {
         await handle.setModel!(id, { providerId });
         await sendCompletedTurn(handle, 'Reply again.');
+        expect(handle.getEffort!()).toBe('max');
       }
       const requests = seenRequests.slice(start);
-      expect(requests.map(row => row.url)).toEqual(Array(4).fill('/v1/chat/completions'));
+      expect(requests.map(row => row.url)).toEqual(Array(5).fill('/v1/chat/completions'));
       const bodies = requests.map(row => JSON.parse(row.body));
       expect(bodies.map(body => [body.model, body.reasoning_effort])).toEqual([
-        [luna, 'none'], [other, 'max'], [luna, 'none'], [other, 'max'],
+        [luna, 'none'], [luna, 'none'], [other, 'max'], [luna, 'none'], [other, 'max'],
       ]);
+      expect(bodies[1].messages).toContainEqual(expect.objectContaining({
+        role: 'tool', tool_call_id: 'luna-read', content: expect.stringContaining('LUNA_READ_RESULT'),
+      }));
       for (const body of bodies) expect(body.tools).toContainEqual(expect.objectContaining({
         type: 'function', function: expect.objectContaining({ name: 'read' }),
       }));
-      expect(handle.getEffort!()).toBe('max');
     } finally {
       validateRequest = undefined;
+      scriptedResponses.length = 0;
       await handle?.close();
       rmSync(workingDir, { recursive: true, force: true });
     }
