@@ -1122,6 +1122,9 @@ export function createTurnExecutor(deps) {
       const preparing = (async () => {
         const stored = await readExecutionSession(opts.id);
         assertHostTaskExecutionSupported(opts, stored);
+        if (!stored.remoteHostId && opts.workingDir) {
+          opts.workingDir = workingDirectory.resolveRecoveredWorkingDir(opts.id, opts.workingDir);
+        }
         if (!stored.remoteHostId) await prepareDirectoryGrantsForBootstrap(opts, {
           preservePersistedGrants: true,
           statDirectory,

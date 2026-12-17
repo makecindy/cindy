@@ -181,6 +181,19 @@ describe('persistent ordinary recovery in workdir preflight', () => {
     expect(h.emit).not.toHaveBeenCalled();
   });
 
+  it('recovers a deleted ordinary directory without broadcasting when suppressMissingBroadcast and allowMissingRecovery are set', async () => {
+    const h = harness('ENOENT', false);
+    h.readiness.mockResolvedValue('gone');
+    expect(
+      await h.check('task', h.original, 'codex', undefined, {
+        suppressMissingBroadcast: true,
+        allowMissingRecovery: true,
+      }),
+    ).toBe(true);
+    expect(h.mkdir).toHaveBeenCalledWith(h.original, { recursive: true }, expect.any(Function));
+    expect(h.emit).not.toHaveBeenCalled();
+  });
+
   it.each(['EACCES', 'EIO'])('blocks a failed saved-selection lookup (%s) without touching the original', async (code) => {
     const h = harness('ready');
     h.findFallback.mockRejectedValue(Object.assign(new Error(code), { code }));

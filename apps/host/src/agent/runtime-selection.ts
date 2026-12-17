@@ -274,7 +274,12 @@ export interface HostRuntimeStartPorts {
     workingDir: string | undefined,
     agentKind: string,
     remoteHostId: string | null | undefined,
-    options?: { suppressMissingBroadcast?: boolean },
+    options?: {
+      suppressMissingBroadcast?: boolean;
+      allowMissingRecovery?: boolean;
+      preferFallbackOnMissing?: boolean;
+      assertWritable?: () => void;
+    },
   ): Promise<boolean>;
   synthesizeOrcaVendorOptionsFromDb(sessionId: string, opts: object): Promise<unknown>;
   readSessionExtraDirsFromDb(sessionId: string): Promise<string[]>;
@@ -547,6 +552,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     setPendingHandoff: (sessionId, handoff, expectedGeneration, replay, opts) =>
       deps.pendingHandoff.set(sessionId, handoff, expectedGeneration, replay, opts),
     readPendingHandoffGeneration: sessionId => deps.pendingHandoff.readGeneration(sessionId),
+    prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId, preflightOpts) =>
+      deps.inputQueue.startPorts().checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, {
+        suppressMissingBroadcast: true,
+        allowMissingRecovery: true,
+        ...(preflightOpts?.preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
+        ...(preflightOpts?.assertWritable ? { assertWritable: preflightOpts.assertWritable } : {}),
+      }),
     bootstrapSwitchedSession: createSwitchedSessionBootstrap(explicitPorts<Parameters<typeof createSwitchedSessionBootstrap>[0]>({
       getActiveAppSession,
       buildCreateOptsWithStderr: opts => deps.inputQueue.startPorts().buildCreateOptsWithStderr(opts),
@@ -561,8 +573,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       readSessionExtraDirsFromDb: sessionId => deps.inputQueue.startPorts().readSessionExtraDirsFromDb(sessionId),
       directoryGrantsForRuntime,
       readSessionWritableDirsFromDb: sessionId => deps.inputQueue.startPorts().readSessionWritableDirsFromDb(sessionId),
-      prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId) =>
-        deps.inputQueue.startPorts().checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, { suppressMissingBroadcast: true }),
+      prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId, preflightOpts) =>
+        deps.inputQueue.startPorts().checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, {
+          suppressMissingBroadcast: true,
+          allowMissingRecovery: true,
+          ...(preflightOpts?.preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
+          ...(preflightOpts?.assertWritable ? { assertWritable: preflightOpts.assertWritable } : {}),
+        }),
       ensureRemoteReadyForSessionStart: params => deps.inputQueue.startPorts().ensureRemoteReadyForSessionStart(params),
       bootstrapSession: (opts, assertAccess, nativeHistoryResume) =>
         deps.inputQueue.startPorts().bootstrapSession(opts, assertAccess, nativeHistoryResume),
@@ -1257,6 +1274,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             fastMode,
             applyNow: true,
             skipBootstrap,
+            ...(options?.scheduled ? { preferFallbackOnMissing: true } : {}),
             configStaged: true,
             preserveModelGroupBinding: true,
             assertSelectionCurrent: assertRoute,
