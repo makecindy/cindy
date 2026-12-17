@@ -1,6 +1,8 @@
+import type { PrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
+import type { PreRunHookResult } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { GIT_REVIEW_RESULT_FIELDS } from '../ipc-bindings/git-review.js';
-import type { HostIpcBinding } from '../ipc-bindings/index.js';
+import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
 import type { wireWave4WorkerLifecycle } from './wiring/wave4-worker-lifecycle.js';
 
@@ -30,6 +32,16 @@ const roleAgentModelFields = {
   model: 'required', effort: 'required', fast: 'required', providerId: 'required',
 } as const;
 
+type TestPreRunHookWireResult = Pick<
+  PreRunHookResult,
+  | 'status' | 'decision' | 'exitCode' | 'durationMs'
+  | 'stdout' | 'stderr' | 'stdoutTruncated' | 'stderrTruncated'
+  | 'timedOut' | 'aborted' | 'spawnError' | 'error'
+  | 'checkSucceeded' | 'nextCheckAt'
+> & {
+  prCheckDiagnosis?: PrCheckDiagnosis;
+};
+
 export const wave4WorkerLifecycleAssembly = {
   family: 'wave4-worker-lifecycle',
   ports: { workerLifecycleRequest: 'lazy' },
@@ -42,8 +54,11 @@ export const wave4WorkerLifecycleAssembly = {
         status: 'required', decision: 'required', exitCode: 'required', durationMs: 'required',
         stdout: 'required', stderr: 'required', stdoutTruncated: 'required', stderrTruncated: 'required',
         timedOut: 'required', aborted: 'required', spawnError: 'optional', error: 'optional',
-        nextCheckAfterMs: 'optional', summary: 'optional',
-      },
+        checkSucceeded: 'optional', nextCheckAt: 'optional', prCheckDiagnosis: 'optional',
+      } satisfies ResultFields<TestPreRunHookWireResult>,
+      'result.prCheckDiagnosis': {
+        kind: 'required', host: 'optional', device: 'required', failures: 'required', retryAt: 'required',
+      } satisfies ResultFields<PrCheckDiagnosis>,
     },
     'maker:session:disable-orca': { result: { ok: 'required' } },
     'maker:worker-permission-preference': {

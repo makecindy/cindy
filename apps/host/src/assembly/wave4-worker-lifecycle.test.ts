@@ -33,8 +33,9 @@ import { once } from 'node:events';
 import http from 'node:http';
 import { type Logger } from '@cindy/maker-core';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.js';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { HOST_IPC_FAMILIES, hostIpcFingerprint, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_FAMILIES, checkHostIpcValue, hostIpcFingerprint, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { registerAgentProcess, resolveAgentProcessRegistration } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
@@ -78,6 +79,7 @@ async function fixture(t: TestContext) {
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   process.env.CINDY_HOST_APP_DATA_DIR = root;
   const state = { held: false, generation: 0, device: false, current: true, entered() {}, afterCommit() {}, beforeWrite() {},
+    generatedScript: 'process.stdout.write("generated");',
     request: undefined as HostIpcHandlerContext | undefined };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.ok(state.current, 'cutover'); },
@@ -172,7 +174,7 @@ async function fixture(t: TestContext) {
   const gateway = http.createServer((req, res) => {
     req.resume();
     requests++;
-    const content = '```js\nprocess.stdout.write("generated");\n```';
+    const content = '```js\n' + state.generatedScript + '\n```';
     res.writeHead(200, { 'content-type': 'application/json' })
       .end(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }] }));
   });
@@ -292,7 +294,7 @@ async function fixture(t: TestContext) {
   }
   cleanups.unshift(() => assert.deepEqual(mismatches, []));
   const read = () => db.prepare("SELECT extra_dirs FROM sessions WHERE id='lead'").pluck().get();
-  return { root, db, orca, workDir, sends, state, hold, openWindow, read, url, token, owner, release: occupancy.release,
+  return { root, db, client, orca, workDir, sends, state, hold, openWindow, read, url, token, owner, release: occupancy.release,
     writes: () => persisted, requests: () => requests, second, queue };
 }
 
@@ -616,4 +618,175 @@ test('worker roles, permission preference, worker creation with pickedProject, a
   fs.writeFileSync(generated.filePath, 'process.stdout.write("tampered");\n');
   const tampered = await a.send(testHook, [{ targetSessionId: 'lead', command: generated.command }]);
   assert.notEqual(tampered.status, 200);
+});
+
+test('test-pre-run-hook proxy validates CINDY_PRECHECK_OK, skip nextCheckAt, prCheckDiagnosis, and rejects unknown fields', async t => {
+  const f = await fixture(t);
+  const a = await f.openWindow();
+  const signal = new AbortController().signal;
+  const stream = { id: a.connection, instance: 'host', owner: f.owner, signal };
+  const doc = { id: randomUUID(), signal };
+  const proxy = createHostIpcProxy({
+    baseUrl: f.url, token: f.token, instanceId: stream.instance, modelConnection: () => stream,
+    readOwner: () => ({ ...f.owner, canEnterApp: true }), applyAuthState() { assert.fail(); },
+  });
+  const generateEntry = findHostIpcEntry(generate)!;
+  const testEntry = findHostIpcEntry(testHook)!;
+
+  f.state.generatedScript = 'console.log("CINDY_PRECHECK_OK");\nprocess.exit(0);';
+  const generated = await proxy.invoke(generateEntry, [{
+    description: 'verify precheck ok',
+    targetSessionId: 'lead',
+    workingDir: f.workDir,
+  }], doc) as { ok: boolean; command: string; filePath: string };
+  assert.equal(generated.ok, true);
+
+  const passed = await proxy.invoke(testEntry, [{
+    targetSessionId: 'lead',
+    command: generated.command,
+  }], doc) as { status: string; decision: string; exitCode: number | null; checkSucceeded?: true; stdout: string };
+  assert.equal(passed.status, 'passed');
+  assert.equal(passed.decision, 'run');
+  assert.equal(passed.exitCode, 0);
+  assert.equal(passed.checkSucceeded, true);
+  assert.match(passed.stdout, /CINDY_PRECHECK_OK/);
+
+  const scheduleStorage = new DrizzleScheduleStorage(() => f.client.drizzle, () => {});
+  const saveHook = async (id: string, filename: string, body: string) => {
+    const file = path.join(f.workDir, filename);
+    fs.writeFileSync(file, body);
+    const command = `cindy-node-script "${filename}"`;
+    await scheduleStorage.insert({
+      id,
+      name: id,
+      prompt: 'p',
+      kind: 'cron',
+      cronExpr: '0 * * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: false,
+      agentKind: 'codex',
+      workspaceKind: 'project',
+      workingDir: f.workDir,
+      useWorktree: false,
+      targetSessionId: 'lead',
+      source: 'user',
+      preRunHook: { command },
+      notify: { desktop: false, feishu: false },
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    return command;
+  };
+
+  const targetNextCheckAt = Date.now() + 120_000;
+  const skipCmd = await saveHook(
+    'skip-hook',
+    'skip-next-check.mjs',
+    `console.log("CINDY_NEXT_CHECK_AT=${targetNextCheckAt}");\nconsole.log("CINDY_PRECHECK_OK");\nprocess.exit(2);\n`,
+  );
+  const skipped = await proxy.invoke(testEntry, [{
+    targetSessionId: 'lead',
+    command: skipCmd,
+  }], doc) as { status: string; decision: string; exitCode: number | null; checkSucceeded?: true; nextCheckAt?: number };
+  assert.equal(skipped.status, 'skipped');
+  assert.equal(skipped.decision, 'skip');
+  assert.equal(skipped.exitCode, 2);
+  assert.equal(skipped.checkSucceeded, true);
+  assert.equal(skipped.nextCheckAt, targetNextCheckAt);
+
+  const retryAt = Date.now() + 300_000;
+  const dnsCmd = await saveHook(
+    'dns-diagnosis-hook',
+    'dns-diagnosis.mjs',
+    `console.log("CINDY_PR_CHECK_DIAGNOSIS " + JSON.stringify({ kind: "dns", host: "api.github.com", failures: 3, retryAt: ${retryAt} }));\nprocess.exit(1);\n`,
+  );
+  const dnsFailed = await proxy.invoke(testEntry, [{
+    targetSessionId: 'lead',
+    command: dnsCmd,
+  }], doc) as {
+    status: string; decision: string; exitCode: number | null;
+    prCheckDiagnosis?: { kind: string; host?: string; device: string; failures: number; retryAt: number };
+  };
+  assert.equal(dnsFailed.status, 'failed');
+  assert.equal(dnsFailed.decision, 'block');
+  assert.equal(dnsFailed.exitCode, 1);
+  assert.equal(dnsFailed.prCheckDiagnosis?.kind, 'dns');
+  assert.equal(dnsFailed.prCheckDiagnosis?.host, 'api.github.com');
+  assert.equal(dnsFailed.prCheckDiagnosis?.failures, 3);
+  assert.equal(dnsFailed.prCheckDiagnosis?.retryAt, retryAt);
+  assert.ok(dnsFailed.prCheckDiagnosis?.device && dnsFailed.prCheckDiagnosis.device.trim().length > 0);
+
+  const rateCmd = await saveHook(
+    'rate-diagnosis-hook',
+    'rate-diagnosis.mjs',
+    `console.log("CINDY_PR_CHECK_DIAGNOSIS " + JSON.stringify({ kind: "rate-limit", failures: 1, retryAt: ${retryAt} }));\nprocess.exit(1);\n`,
+  );
+  const rateFailed = await proxy.invoke(testEntry, [{
+    targetSessionId: 'lead',
+    command: rateCmd,
+  }], doc) as {
+    status: string; decision: string; exitCode: number | null;
+    prCheckDiagnosis?: { kind: string; host?: string; device: string; failures: number; retryAt: number };
+  };
+  assert.equal(rateFailed.status, 'failed');
+  assert.equal(rateFailed.prCheckDiagnosis?.kind, 'rate-limit');
+  assert.equal(rateFailed.prCheckDiagnosis?.host, undefined);
+  assert.equal(rateFailed.prCheckDiagnosis?.failures, 1);
+  assert.equal(rateFailed.prCheckDiagnosis?.retryAt, retryAt);
+
+  assert.equal(checkHostIpcValue(testEntry.result, passed), null);
+  assert.equal(checkHostIpcValue(testEntry.result, skipped), null);
+  assert.equal(checkHostIpcValue(testEntry.result, dnsFailed), null);
+  assert.equal(checkHostIpcValue(testEntry.result, rateFailed), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, { ...passed, unexpectedField: true }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, { ...passed, nextCheckAfterMs: 1000 }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, { ...passed, summary: 'legacy' }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, { ...passed, checkSucceeded: false }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, { ...skipped, nextCheckAt: 1.5 }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, {
+    ...dnsFailed,
+    prCheckDiagnosis: { ...dnsFailed.prCheckDiagnosis!, extra: 'forbidden' },
+  }), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, {
+    ...dnsFailed,
+    prCheckDiagnosis: { ...dnsFailed.prCheckDiagnosis!, kind: 'other' },
+  }), null);
+
+  let proxyAttempts = 0;
+  const badServer = http.createServer((req, res) => {
+    req.resume();
+    if (req.url === '/control/ipc-manifest') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        protocol: 1,
+        instanceId: 'host',
+        entries: [{ channel: testHook, fingerprint: hostIpcFingerprint(testEntry) }],
+      }));
+      return;
+    }
+    if (req.url === '/api/ipc/internal%3Adocument-lifetime') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result: 'ticket-1' }));
+      return;
+    }
+    proxyAttempts++;
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      ok: true,
+      result: { ...passed, unexpectedField: true },
+    }));
+  });
+  await new Promise<void>(resolve => badServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => { badServer.closeAllConnections(); return new Promise<void>(resolve => badServer.close(() => resolve())); });
+  const badPort = (badServer.address() as import('node:net').AddressInfo).port;
+  const badStream = { id: 'conn-1', instance: 'host', owner: f.owner, signal };
+  const badProxy = createHostIpcProxy({
+    baseUrl: `http://127.0.0.1:${badPort}`, token: f.token, instanceId: 'host',
+    modelConnection: () => badStream,
+    readOwner: () => ({ ...f.owner, canEnterApp: true }), applyAuthState() { assert.fail(); },
+  });
+  await assert.rejects(
+    badProxy.invoke(testEntry, [{ targetSessionId: 'lead', command: generated.command }], { id: randomUUID(), signal }),
+    { code: 'RESULT_UNKNOWN' },
+  );
+  assert.equal(proxyAttempts, 1);
 });

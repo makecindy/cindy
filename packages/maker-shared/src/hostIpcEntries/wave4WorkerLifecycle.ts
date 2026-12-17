@@ -10,6 +10,7 @@ const flag = { type: 'boolean' } as const;
 const json = { type: 'json' } as const;
 const integer = { type: 'number', integer: true } as const;
 const number = { type: 'number' } as const;
+const ok = { ...flag, literal: true } as const;
 const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties }) as const;
 const optional = (schema: HostIpcSchema): HostIpcSchema => ({ ...schema, optional: true });
 const nullable = (schema: HostIpcSchema): HostIpcSchema => ({ ...schema, nullable: true });
@@ -24,6 +25,13 @@ const preRunHookInput = (agentKinds: string[]) => object({
 const testPreRunHookInput = object({
   command: text, timeoutMs: optional(number), workingDir: optional(text), targetSessionId: optional(text), scheduleName: optional(text),
 });
+const prCheckDiagnosis = object({
+  kind: choice('dns', 'timeout', 'auth', 'rate-limit', 'unknown'),
+  host: optional({ ...text, nonBlank: true, maxLength: 253 }),
+  device: { ...text, nonBlank: true, maxLength: 256 },
+  failures: integer,
+  retryAt: integer,
+});
 const testPreRunHookResult = object({
   status: choice('passed', 'skipped', 'failed', 'timed_out', 'aborted'),
   decision: choice('run', 'skip', 'block'),
@@ -37,8 +45,9 @@ const testPreRunHookResult = object({
   aborted: flag,
   spawnError: optional(text),
   error: optional(text),
-  nextCheckAfterMs: optional(number),
-  summary: optional(text),
+  checkSucceeded: optional(ok),
+  nextCheckAt: optional(integer),
+  prCheckDiagnosis: optional(prCheckDiagnosis),
 });
 const gitPath = { ...text, maxLength: 4096 };
 const files = object({ sessionId: id, targets: list(object({
@@ -50,7 +59,6 @@ const discarded = object({
     failed: list(object({ path: text, error: text, stderr: optional(text) })), partial: flag }),
 });
 const worker = object({ leadSessionId: id, workerId: id });
-const ok = { ...flag, literal: true } as const;
 const completed = object({ ok, workerId: optional(id) });
 const roleAgent = choice('codex', 'claude-code', 'pi');
 const rolePermission = choice('auto', 'bypassPermissions');

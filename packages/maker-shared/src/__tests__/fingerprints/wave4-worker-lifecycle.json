@@ -5,7 +5,7 @@
   "git-review:push": "4f670361e708dcbc",
   "maker:schedule:generate-pre-run-hook": "30ecccc02876992b",
   "maker:schedule:generate-pre-run-hook:v2": "16c86bb1b89ae0f0",
-  "maker:schedule:test-pre-run-hook": "3f481e524b3690d3",
+  "maker:schedule:test-pre-run-hook": "c635d93607a71fdb",
   "maker:session:disable-orca": "a1edfc75b21d551f",
   "maker:set-extra-dirs": "85d21d47a574b47a",
   "maker:worker-permission-preference": "1bdd4dda71295c81",
