@@ -6518,10 +6518,30 @@ describe("remote desktop controls", () => {
         return { ...result, lease: "restored", display: { ...display, id: args[2][0].displayId } };
       return result;
     });
-    await act(async () => button("connect").click());
+    await act(async () => button("retrySelectedDisplay").click());
     expect(requests().at(-1)).toMatchObject({ op: "start", displayId: "second" });
     expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(false);
     await viewerMessage({ type: "framePresented", epoch: "restored", displayRevision: 1 });
+    expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(true);
+  });
+
+  it("recovers to an available display only after explicit user choice when the selected secondary display stays removed", async () => {
+    await selectWindowsDisplay("missing");
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(requests().map((r) => r.op)).toEqual(["stop", "capabilities"]);
+    expect(sent().some((m) => m.type === "init")).toBe(false);
+    expect(button("retrySelectedDisplay")).not.toBeNull();
+    expect(button("connectAvailableDisplay")).not.toBeNull();
+
+    await act(async () => button("retrySelectedDisplay").click());
+    expect(requests().some((r) => r.op === "start")).toBe(false);
+    expect(sent().some((m) => m.type === "init")).toBe(false);
+
+    await act(async () => button("connectAvailableDisplay").click());
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().at(-1)).toMatchObject({ op: "start", displayId: "display" });
+    expect(sent().some((m) => m.type === "init")).toBe(true);
+    await viewerMessage({ type: "framePresented", epoch: "new", displayRevision: 1 });
     expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(true);
   });
 

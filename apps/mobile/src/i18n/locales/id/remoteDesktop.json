@@ -89,6 +89,8 @@
   "disconnect": "Putuskan koneksi",
   "back": "Kembali",
   "connect": "Sambungkan",
+  "retrySelectedDisplay": "Coba lagi layar terpilih",
+  "connectAvailableDisplay": "Hubungkan ke layar tersedia",
   "connecting": "Menyambungkan…",
   "reconnecting": "Menyambung ulang…",
   "connectionTimeout": "Koneksi timeout. Periksa jaringan dan pastikan komputer online, lalu sambungkan lagi.",

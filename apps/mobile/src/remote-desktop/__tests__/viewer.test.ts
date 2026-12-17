@@ -356,6 +356,37 @@ describe("native media overlay", () => {
       .toEqual([[{ kind: "release" }]]);
   });
 
+  it("preserves text-transfer progress across slow split acknowledgements within protocol limits", () => {
+    for (const text of ["a".repeat(32000), "中".repeat(28672)]) {
+      const slow = liveTouchViewer();
+      slow.send({ type: "keyboard", enabled: true });
+      slow.elements["keyboard-input"].value = "\u200b" + text;
+      slow.keyboardInput("input");
+      const batches = () => slow.messages.filter((m) => m.type === "input");
+      for (let index = 0; index < 16; index++) {
+        const current = batches()[index];
+        if (!current) break;
+        expect(
+          Buffer.byteLength(
+            JSON.stringify({ sequence: current.sequence, events: current.events }),
+          ),
+        ).toBeLessThanOrEqual(32768);
+        parseRemoteDesktopRequest({
+          op: "input",
+          lease: "native",
+          sequence: current.sequence,
+          events: current.events,
+        });
+        slow.frame(900);
+        slow.send({ type: "ack", epoch: current.epoch, sequence: current.sequence });
+        slow.flush();
+      }
+      expect(slow.messages.some((m) => m.type === "inputOverflow")).toBe(false);
+      expect(batches().length).toBeGreaterThanOrEqual(3);
+      expect(batches().flatMap((m) => m.events?.map((event) => event.text)).join("")).toBe(text);
+    }
+  });
+
   it("keeps Chinese candidate navigation and cancellation on the phone", () => {
     const v = liveTouchViewer();
     v.send({ type: "keyboard", enabled: true });

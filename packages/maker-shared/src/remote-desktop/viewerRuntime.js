@@ -1175,16 +1175,34 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       scheduleDirectFlush(!coalesced);
     }
   }
-  const MAX_INPUT_JSON_UNITS = Math.floor((32_768 - 2_048) / 3);
+  const MAX_INPUT_JSON_UNITS = 16_384;
+  const MAX_INPUT_PAYLOAD_BYTES = 32_768 - 128;
+  function utf8Bytes(text) {
+    let bytes = 0;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+        bytes += 4;
+        i++;
+      } else bytes += 3;
+    }
+    return bytes;
+  }
   function takeInputBatch(pasteAt) {
     const limit = Math.min(64, pasteAt < 0 ? pending.length : pasteAt);
     if (limit > 1 && pending.some((event) => event.kind === "text")) {
       let units = 1;
+      let bytes = 1;
       let boundary = 0;
       for (let i = 0; i < limit; i++) {
         if (pending[i].kind === "text" || pending[i - 1]?.kind === "text") boundary = i;
-        units += JSON.stringify(pending[i]).length + 1;
-        if (boundary && units > MAX_INPUT_JSON_UNITS) return pending.splice(0, boundary);
+        const serialized = JSON.stringify(pending[i]);
+        units += serialized.length + 1;
+        bytes += utf8Bytes(serialized) + 1;
+        if (boundary && (units > MAX_INPUT_JSON_UNITS || bytes > MAX_INPUT_PAYLOAD_BYTES))
+          return pending.splice(0, boundary);
       }
     }
     return pending.splice(0, limit);
@@ -1236,6 +1254,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           lastChannelSequence = sequence;
           if (fieldTap) post({ type: "fieldTap", sequence });
         }
+        if (pending.length) pendingSince = performance.now();
       } catch {
         pending = [];
         control = false;
@@ -3304,6 +3323,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "ack":
         if (sending && message.epoch === epoch && message.sequence === seq) {
           sending = false;
+          if (pending.length && performance.now() - pendingSince < 2000)
+            pendingSince = performance.now();
           if (nativeVideoActive && control) flush();
         }
         break;
