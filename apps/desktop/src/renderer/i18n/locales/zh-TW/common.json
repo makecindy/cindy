@@ -5340,7 +5340,7 @@
           "not-found": "找不到這個模型，請檢查庫名或連結。",
           "unauthorized": "這個模型需要登入 Hugging Face 才能下載。",
           "refused": "本機模型服務連不上，請確認 Ollama 已啟動。",
-          "generic": "模型下載失敗"
+          "generic": "模型下載失敗。請檢查網路連線和可用磁碟空間後重試。"
         },
         "added": "已加入 Cindy",
         "status": {

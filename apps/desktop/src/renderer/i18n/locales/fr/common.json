@@ -5479,7 +5479,7 @@
           "not-found": "Modèle introuvable. Vérifiez le nom dans la bibliothèque ou le lien.",
           "unauthorized": "Ce modèle nécessite une connexion à Hugging Face pour être téléchargé.",
           "refused": "Impossible de joindre le service de modèles locaux. Vérifiez qu'Ollama est en cours d'exécution.",
-          "generic": "Impossible de télécharger le modèle"
+          "generic": "Échec du téléchargement du modèle. Vérifiez la connexion et l’espace disque disponible, puis réessayez."
         },
         "added": "Modèle ajouté à Cindy",
         "status": {
