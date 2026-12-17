@@ -142,6 +142,7 @@ describe('desktop global shortcuts', () => {
     const accelerator = darwin ? 'Alt+Command+C' : 'Ctrl+Alt+C';
     const shortcut = { code: 'KeyC', key: 'c', modifiers: { meta: darwin, ctrl: !darwin, alt: true, shift: false, fn: false } };
     const voice = new VoiceInputDataStore();
+    vi.spyOn(voiceInputDataStore, 'getShortcut').mockImplementation(() => voice.getShortcut());
     vi.spyOn(voiceInputDataStore, 'observeShortcut').mockImplementation(listener => voice.observeShortcut(listener));
     fs.writeFileSync(path.join(native.directory, 'voice-input-data.v1.json'), JSON.stringify({ settings: { shortcut, language: 'obsolete' } }));
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });

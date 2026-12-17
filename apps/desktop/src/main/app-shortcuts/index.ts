@@ -8,7 +8,7 @@ import type { PortableOverrideSettings } from '../maker-host/override-settings-f
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { t } from '../i18n.desktop.js';
-import { formatAppShortcutCombo, type AppShortcutId, type AppShortcutOverrides } from '../../shared/appShortcuts.js';
+import { formatAppShortcutCombo, voiceInputShortcutToAppShortcutCombo, type AppShortcutId, type AppShortcutOverrides } from '../../shared/appShortcuts.js';
 import {
   resolveWaylandVoicePreferredTrigger,
   type WaylandGlobalShortcutsConfigureResult,
@@ -66,6 +66,10 @@ export function getAppShortcutStore(): AppShortcutStore {
   if (!storeSingleton) {
     storeSingleton = new AppShortcutStore({
       getFilePath: () => path.join(app.getPath('userData'), APP_SHORTCUTS_FILE_NAME),
+      getVoiceShortcut: () => {
+        const shortcut = voiceInputDataStore.getShortcut();
+        return shortcut && voiceInputShortcutToAppShortcutCombo(shortcut);
+      },
       platform: process.platform,
       linuxX11,
       osRelease: release(),

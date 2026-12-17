@@ -157,7 +157,11 @@ export class VoiceInputDataStore {
 
   getLoadedShortcut(): VoiceInputSettings['shortcut'] {
     if (!this.state || this.stateOwnerId !== getActiveAppSession().dataOwnerId) return null;
-    const shortcut = this.state.settings.shortcut;
+    return this.getShortcut();
+  }
+
+  getShortcut(): VoiceInputSettings['shortcut'] {
+    const shortcut = this.load().settings.shortcut;
     return shortcut ? { ...shortcut, modifiers: { ...shortcut.modifiers } } : null;
   }
 

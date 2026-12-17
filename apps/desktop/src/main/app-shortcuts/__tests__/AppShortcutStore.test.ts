@@ -57,6 +57,49 @@ afterEach(() => {
 
 describe('AppShortcutStore', () => {
 
+  it('rejects a newly conflicting shortcut without native registration while keeping an unchanged preference editable', async () => {
+    nativeStore = makeStore('win32');
+    const voice = combo('KeyU', { ctrl: true, alt: true });
+    const other = combo('F17');
+    nativeStore.setVoiceShortcut(voice);
+    expect(nativeStore.setOverride('toggle-sidebar', voice)).toEqual({ unavailable: voice });
+    expect(fs.existsSync(filePath())).toBe(false);
+
+    nativeStore.setVoiceShortcut(null);
+    expect(nativeStore.setOverride('toggle-sidebar', voice)).toBeNull();
+    nativeStore.setVoiceShortcut(voice);
+    const entries = [{ id: 'toggle-sidebar', ...voice }, { id: 'copy-session-link', ...other }];
+    await expect(nativeShortcutSettings.commit({ set: { entries }, clear: [] }, {})).resolves.toMatchObject({ status: 'ready' });
+    expect(nativeStore.getOverrides()).toEqual({ 'toggle-sidebar': voice, 'copy-session-link': other });
+    expect(nativeStore.clearOverride('toggle-sidebar')).toBeNull();
+    expect(nativeStore.resetAll()).toBeNull();
+    expect(nativeStore.getOverrides()).toEqual({});
+  });
+
+  it('rejects the whole Host edit when the active voice shortcut changes just before publication', async () => {
+    nativeStore = makeStore('win32');
+    const voice = combo('KeyU', { ctrl: true, alt: true });
+    const old = combo('F18');
+    expect(nativeStore.setOverride('toggle-sidebar', old)).toBeNull();
+    const original = fs.readFileSync(filePath());
+    const entries = [{ id: 'copy-session-link', ...combo('F17') }, { id: 'toggle-sidebar', ...voice }];
+    await expect(nativeShortcutSettings.commit({ set: { entries }, clear: [] }, {
+      beforePublish: async () => { nativeStore.setVoiceShortcut(voice); },
+    })).rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
+    expect(fs.readFileSync(filePath())).toEqual(original);
+    expect(nativeStore.getOverrides()).toEqual({ 'toggle-sidebar': old });
+  });
+
+  it('skips a migrated local shortcut that matches voice while importing other new shortcuts', async () => {
+    const store = makeStore('win32');
+    const voice = combo('KeyU', { ctrl: true, alt: true });
+    const other = combo('F17');
+    store.setVoiceShortcut(voice);
+    await expect(store.portableSettings().applyPatch(() => ({ 'toggle-sidebar': voice, 'copy-session-link': other }))).resolves.toBe(true);
+    expect(makeStore('win32').getOverrides()).toEqual({ 'copy-session-link': other });
+    await expect(store.portableSettings().applyPatch(() => ({ 'toggle-sidebar': voice }))).resolves.toBe(false);
+  });
+
   it.each(['win32', 'darwin'])('preserves a saved main-window binding across restart and reset on %s', (platform) => {
     const id = 'show-main-window';
     const custom = combo('F17');

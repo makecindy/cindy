@@ -51,6 +51,7 @@ export type AppShortcutOverrideRejection =
 
 export interface AppShortcutStoreOptions {
   getFilePath: () => string;
+  getVoiceShortcut?: () => AppShortcutCombo | null;
   platform: string;
   linuxX11?: boolean;
   osRelease?: string;
@@ -194,12 +195,19 @@ export class AppShortcutStore {
   }
 
   private prepareGlobalShortcuts(previous: AppShortcutOverrides, next: AppShortcutOverrides) {
-    if (!this.reserveGlobalShortcuts) return;
-    const old = previous['show-main-window'];
-    const candidate = next['show-main-window'];
-    if (candidate && this.voiceCombo && appShortcutCombosEqual(candidate, this.voiceCombo)
-      && !(old && appShortcutCombosEqual(old, candidate))) return { unavailable: candidate };
-    return this.reserveGlobalShortcuts(previous, next);
+    const voice = this.currentVoiceShortcut();
+    if (voice) {
+      for (const [id, candidate] of Object.entries(next)) {
+        if (!candidate || !appShortcutCombosEqual(candidate, voice)) continue;
+        const old = normalizeAppShortcutCombo(previous[id as AppShortcutId]);
+        if (!old || !appShortcutCombosEqual(old, candidate)) return { unavailable: candidate };
+      }
+    }
+    return this.reserveGlobalShortcuts?.(previous, next);
+  }
+
+  private currentVoiceShortcut(): AppShortcutCombo | null {
+    return this.options.getVoiceShortcut ? this.options.getVoiceShortcut() : this.voiceCombo;
   }
 
   setOverride(id: unknown, combo: unknown): AppShortcutOverrideRejection | null {
@@ -294,11 +302,14 @@ export class AppShortcutStore {
           }
           const requested = select(customizedHere);
           const next: AppShortcutOverrides = { ...current };
+          const voice = this.currentVoiceShortcut();
           let changed = false;
           for (const [id, rawCombo] of Object.entries(requested)) {
             if (Object.prototype.hasOwnProperty.call(current, id)) continue;
-            if (this.validateOverride(id, rawCombo, next) !== null) continue;
-            next[id as AppShortcutId] = rawCombo === null ? null : normalizeAppShortcutCombo(rawCombo)!;
+            if (!isAppShortcutId(id) || this.validateOverride(id, rawCombo, next) !== null) continue;
+            const combo = normalizeAppShortcutCombo(rawCombo);
+            if (combo && voice && appShortcutCombosEqual(combo, voice) && getAppShortcutDefinition(id).scope !== 'global') continue;
+            next[id] = combo;
             changed = true;
           }
           return changed ? next : null;
