@@ -339,6 +339,12 @@ function getInterruptedMacApplyAttempts(version: string | undefined, channelEpoc
     : undefined;
 }
 
+function rememberInterruptedMacUpdate(version: string, channelEpoch: number, applyAttempts: number | undefined): void {
+  const knownAttempts = getInterruptedMacApplyAttempts(version, channelEpoch) ?? 1;
+  const recordedAttempts = applyAttempts !== undefined && Number.isSafeInteger(applyAttempts) ? applyAttempts : 1;
+  interruptedMacUpdate = { version, channelEpoch, applyAttempts: Math.max(knownAttempts, recordedAttempts) };
+}
+
 function hasUserActionInstallBlocker(): boolean {
   return getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) !== undefined
     || lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
@@ -767,7 +773,7 @@ function restoreInterruptedMacUpdate(): void {
     || typeof applyAttempts !== 'number' || !Number.isSafeInteger(applyAttempts) || applyAttempts <= 0
     || appUpdateRelation(patchInfo.version, patchInfo.targetArch) !== 'newer') return;
 
-  interruptedMacUpdate = { version: patchInfo.version, channelEpoch: updateChannelEpoch, applyAttempts };
+  rememberInterruptedMacUpdate(patchInfo.version, updateChannelEpoch, applyAttempts);
   log.warn('macOS update v%s incomplete, waiting for explicit installation', patchInfo.version);
 }
 
@@ -818,7 +824,7 @@ function checkExistingPatch(): {
 
   const attempts = patchInfo.applyAttempts ?? 0;
   if (process.platform === 'darwin' && attempts > 0) {
-    interruptedMacUpdate = { version: patchInfo.version, channelEpoch: updateChannelEpoch, applyAttempts: 1 };
+    rememberInterruptedMacUpdate(patchInfo.version, updateChannelEpoch, attempts);
     log.warn('macOS update v%s incomplete, waiting for explicit installation', patchInfo.version);
   } else if (attempts >= 3) {
     log.error(
@@ -1038,17 +1044,20 @@ function clearStagedPatch(): void {
   discardStagedPatchFiles();
 }
 
-function incrementApplyAttempts(): void {
+function incrementApplyAttempts(): number | undefined {
   const infoPath = path.join(getUpdatesDir(), PATCH_INFO_FILE);
+  let applyAttempts: number | undefined;
   try {
     const raw = fs.readFileSync(infoPath, 'utf-8');
     const info = JSON.parse(raw) as PatchInfo;
-    info.applyAttempts = (info.applyAttempts ?? 0) + 1;
+    applyAttempts = (info.applyAttempts ?? 0) + 1;
+    info.applyAttempts = applyAttempts;
     fs.writeFileSync(infoPath, JSON.stringify(info));
-    log.info('applyAttempts incremented to %d for v%s', info.applyAttempts, info.version);
+    log.info('applyAttempts incremented to %d for v%s', applyAttempts, info.version);
   } catch (err) {
     log.error('incrementApplyAttempts failed:', err);
   }
+  return applyAttempts;
 }
 
 function sweepStaleUpdateTempDirs(): void {
@@ -1591,12 +1600,14 @@ function prepareMacOSUpdate(zipPath: string): () => Promise<void> {
   return () => handoffMacOSUpdate({ pid, appPath, appName, zipPath, lockFilePath, logPath });
 }
 
-async function executeUpdateMacOS(zipPath: string): Promise<void> {
+async function executeUpdateMacOS(zipPath: string, applyAttempts: number | undefined): Promise<void> {
+  const version = readyVersion;
+  const channelEpoch = readyChannelEpoch;
   try {
     await prepareMacOSUpdate(zipPath)();
   } catch (err) {
-    if (readyVersion !== undefined && readyChannelEpoch !== undefined) {
-      interruptedMacUpdate = { version: readyVersion, channelEpoch: readyChannelEpoch, applyAttempts: 1 };
+    if (version !== undefined && channelEpoch !== undefined) {
+      rememberInterruptedMacUpdate(version, channelEpoch, applyAttempts);
     }
     handleApplyFailure(`mac_handoff_${err instanceof MacUpdateHandoffError ? err.stage : 'prepare'}`);
     return;
@@ -1999,10 +2010,11 @@ async function executeRelaunchUnguarded(
     case 'win32':
       executeUpdateWindows(readyFilePath, theme);
       break;
-    case 'darwin':
-      incrementApplyAttempts();
-      await executeUpdateMacOS(readyFilePath);
+    case 'darwin': {
+      const applyAttempts = incrementApplyAttempts();
+      await executeUpdateMacOS(readyFilePath, applyAttempts);
       break;
+    }
     case 'linux':
       executeUpdateLinux(readyFilePath, linuxInstallation);
       break;

@@ -2563,6 +2563,57 @@ describe('app update forward-only policy', () => {
       return { service, request, readInfo: () => JSON.parse(fs.readFileSync(infoPath, 'utf8')) };
     }
 
+    it('preserves attempts when the startup IPC stages a cached Mac patch', async () => {
+      const { service, request, readInfo } = await prepareColdStart('cached', 'idle');
+      service.initUpdateService();
+      try {
+        await expect(ipcHandlers.get('update-check-startup')?.()).resolves.toMatchObject({
+          hasUpdate: true, action: 'none', version: stagedVersion,
+        });
+        expect(download).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+
+        await expect(service.checkForUpdate(updateManifest('0.0.64'))).resolves.toBe('idle');
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        expect(request).toHaveBeenCalledOnce();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({ accepted: false });
+        expect(spawnProcess).not.toHaveBeenCalled();
+      } finally {
+        service.stopUpdateService();
+      }
+    });
+
+    it('preserves accumulated attempts after repeated failed Mac handoffs and rechecks', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      service.initUpdateService();
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        for (const expected of [applyAttempts + 1, applyAttempts + 2]) {
+          spawnProcess.mockImplementationOnce(() => ({
+            unref: vi.fn(),
+            on: vi.fn((event: string, listener: (code: number) => void) => {
+              if (event === 'close') queueMicrotask(() => listener(5));
+            }),
+          }));
+          ipcListeners.get('update-relaunch')?.({}, 'dark');
+          await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('error'));
+          expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: expected });
+
+          await expect(service.checkForUpdate()).resolves.toBe('ready');
+          expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: expected });
+          await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({ accepted: false });
+        }
+        expect(exit).not.toHaveBeenCalled();
+      } finally {
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
     it.each([
       ['cached', 'idle'],
       ['corrupt', 'idle'],
