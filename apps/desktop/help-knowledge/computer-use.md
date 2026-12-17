@@ -17,4 +17,4 @@ tab: computer-use
   - Windows needs no extra permission; keep the target app visible on the active desktop. On Linux, the desktop session must allow window inspection and input automation.
   - **Check for updates** / **Update** keeps the driver current (you may need to re-grant permissions after an update).
 - **Android automation** (off by default) — lets agents inspect and operate a connected Android phone over ADB. Cindy prepares ADB for you. To connect: use a data-capable USB cable, enable **Developer options** and **USB debugging** on the phone, keep it unlocked, allow the debugging prompt, then click **Recheck**. Pick a default **Device** (or **Auto**) and, if needed, a custom ADB path.
-- Computer and Android automation apply to the whole computer (not per project) and only to sessions started afterward.
+- Computer and Android automation settings apply across all projects on this computer. New sessions use the current settings. Supported running sessions pick up changes when idle or on the next turn.

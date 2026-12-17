@@ -134,6 +134,9 @@ describe('HELP_KNOWLEDGE invariants', () => {
     expect(automation?.tab).toBe('computer-use');
     expect(automation?.content).toContain('**Settings > Automation:**');
     expect(automation?.content).toContain('**Android automation**');
+    expect(automation?.content).not.toMatch(/only to sessions started afterward/i);
+    expect(automation?.content).toMatch(/supported running sessions.*when idle or on the next turn/i);
+    expect(automation?.content).toMatch(/Computer and Android automation.*across all projects on this computer/i);
   });
 
   it('collaboration guidance includes Pi as a lead and worker, locally or over SSH (round 42)', () => {
