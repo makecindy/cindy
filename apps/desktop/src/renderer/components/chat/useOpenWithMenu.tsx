@@ -69,12 +69,14 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
   const triggerRef = useRef<HTMLElement | null>(null);
   const refs = usePrRefsForSession(sessionId ?? '');
   const { successfulStatuses } = usePrStatuses(sessionId ?? '');
+  const successfulStatusesRef = useRef(successfulStatuses);
+  successfulStatusesRef.current = successfulStatuses;
   const { invalidateRemotePrRefs } = usePrActions();
   const adding = useRef(false);
   const [busy, setBusy] = useState(false);
   const pr = state ? parseSessionPrUrl(state.url) : null;
   const statusOf = (ref: SessionPrRef): PrStatusResult | undefined =>
-    successfulStatuses.get(prStatusKey(ref));
+    successfulStatusesRef.current.get(prStatusKey(ref));
   const activeRefs = refs.filter(
     (ref) => ref.removedAt == null && ref.associationSource !== 'legacy',
   );

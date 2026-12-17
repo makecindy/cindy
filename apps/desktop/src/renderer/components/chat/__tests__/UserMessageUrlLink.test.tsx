@@ -344,6 +344,52 @@ describe('UserMessageUrlLink', () => {
     expect(screen.queryByText('chat.markdownRenderer.prAlreadyInHeader')).toBeNull();
   });
 
+  it('uses a status update that arrives while the add request is pending', async () => {
+    const open = [1, 2, 3].map(
+      (prNumber) =>
+        ({ owner: 'o', repo: 'r', prNumber, lastSeenAt: prNumber }) as SessionPrRef,
+    );
+    const merged = { owner: 'o', repo: 'r', prNumber: 7, lastSeenAt: 4 } as SessionPrRef;
+    const statusEntry = (prNumber: number, status: 'open' | 'merged'): PrStatusResult => ({
+      ok: true,
+      owner: 'o',
+      repo: 'r',
+      prNumber,
+      status,
+      title: `${status} pull request`,
+      htmlUrl: `https://github.com/o/r/pull/${prNumber}`,
+      branch: 'feature',
+      unresolvedCount: 0,
+    });
+    prState.refs = open;
+    prState.statuses = new Map([
+      [prStatusKey(merged), statusEntry(7, 'merged')],
+      [prStatusKey(open[0]!), statusEntry(1, 'open')],
+      [prStatusKey(open[1]!), statusEntry(2, 'open')],
+      [prStatusKey(open[2]!), statusEntry(3, 'open')],
+    ]);
+    let resolveManage!: (refs: SessionPrRef[]) => void;
+    prState.manage.mockImplementationOnce(
+      () => new Promise<SessionPrRef[]>((resolve) => { resolveManage = resolve; }),
+    );
+    const view = render(<UserMessageUrlLink url="https://github.com/o/r/pull/7" sessionId="session-a" />);
+    fireEvent.contextMenu(screen.getByRole('link'));
+    fireEvent.click(screen.getByText('chat.markdownRenderer.addPrToHeader'));
+    await waitFor(() => expect(prState.manage).toHaveBeenCalled());
+    prState.statuses = new Map([
+      [prStatusKey(merged), statusEntry(7, 'merged')],
+      [prStatusKey(open[0]!), statusEntry(1, 'open')],
+      [prStatusKey(open[1]!), statusEntry(2, 'open')],
+      [prStatusKey(open[2]!), statusEntry(3, 'merged')],
+    ]);
+    view.rerender(<UserMessageUrlLink url="https://github.com/o/r/pull/7" sessionId="session-a" />);
+    resolveManage([merged, ...open]);
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prAddedToHeader'),
+    );
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
   it('keeps the legacy success fallback when a remote host returns no list', async () => {
     prState.sticky = 'host-a';
     prState.remote.mockResolvedValueOnce(undefined);
