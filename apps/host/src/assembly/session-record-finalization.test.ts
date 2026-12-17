@@ -38,6 +38,7 @@ import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import {
   createSessionRecordFinalizationExecutor,
   inspectSessionRecordFinalizationReadiness,
+  publishSessionRecordFinalizationPorts,
   SESSION_RECORD_FINALIZATION_CHANNELS,
   type SessionRecordFinalizationCentralPorts,
   type SessionRecordFinalizationChannel,
@@ -52,15 +53,17 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { requiresNativeOwnerEvent } from './native-owner-events.js';
+import { families as sessionRecordDomain } from './domains/session-records.js';
 import {
-  createSessionRecordFinalizationBindings,
-  SESSION_RECORD_FINALIZATION_STAGING_ENTRIES,
+  SESSION_RECORD_FINALIZATION_ENTRIES,
+  sessionRecordFinalization,
   wireSessionRecordFinalization,
 } from './session-record-finalization.js';
+import { wireSessionRecords } from './wiring/session-records.js';
 import { startHostSharedTasks } from './shared-tasks-stage5.js';
 import { batchTwoSources, createSessionControlAdmission } from './wiring/services.js';
 
-const entries = SESSION_RECORD_FINALIZATION_STAGING_ENTRIES;
+const entries = SESSION_RECORD_FINALIZATION_ENTRIES;
 const discard = 'local-db:sessions:discard-unused';
 const patchMeta = 'local-db:sessions:patch-meta';
 const projectArchive = 'local-db:sessions:project-archive';
@@ -74,6 +77,7 @@ interface FixtureOptions {
   readonly withCentral?: boolean;
   readonly omitCentral?: keyof SessionRecordFinalizationCentralPorts | 'busy.forArchive';
   readonly startShared?: boolean;
+  readonly registry?: boolean;
 }
 
 async function fixture(context: TestContext, options: FixtureOptions = {}) {
@@ -373,13 +377,15 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
     }),
   };
 
-  const resolveFinalizationPorts = options.withCentral === false
-    ? undefined
-    : (gen: SessionRecordFinalizationGeneration) => {
-      if (state.dropSharedHandle) return { ...centralFull, sharedTasks: undefined };
-      if (gen.owner.dataOwnerId !== 'owner-a') return undefined;
-      return centralFull;
-    };
+  const resolveCentral = (gen: SessionRecordFinalizationGeneration) => {
+    if (state.dropSharedHandle) return { ...centralFull, sharedTasks: undefined };
+    if (gen.owner.dataOwnerId !== 'owner-a') return undefined;
+    return centralFull;
+  };
+  const resolveFinalizationPorts = options.withCentral === false || options.registry ? undefined : resolveCentral;
+  if (options.registry && options.withCentral !== false) {
+    t.after(publishSessionRecordFinalizationPorts(getCurrentDbClientSnapshot()!, resolveCentral));
+  }
 
   const services: SessionRecordFinalizationServices = {
     profileDir: profile,
@@ -430,7 +436,7 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
   t.after(() => owners.retire());
 
   const wired = wireSessionRecordFinalization(services);
-  const rawBindings = createSessionRecordFinalizationBindings(wired.sessionRecordFinalization);
+  const rawBindings = sessionRecordFinalization.bind(wired as never);
   const bindings = Object.fromEntries(Object.entries(rawBindings).map(([ch, fn]) => [
     ch,
     async (args: readonly unknown[], req: Parameters<typeof fn>[1]) => {
@@ -596,15 +602,14 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
   };
 }
 
-test('three terminal lifecycle channels remain unmounted in public HOST_IPC_ENTRIES and wire lazily', () => {
-  const registered = new Set(HOST_IPC_ENTRIES.map(e => e.channel));
+test('the three terminal lifecycle channels are mounted once through the session records domain and wire lazily', () => {
   for (const ch of SESSION_RECORD_FINALIZATION_CHANNELS) {
-    assert.equal(registered.has(ch), false, ch + ' must remain A until central ports land');
+    assert.equal(HOST_IPC_ENTRIES.filter(e => e.channel === ch).length, 1, ch);
   }
-  assert.deepEqual(
-    entries.map(e => e.channel),
-    [...SESSION_RECORD_FINALIZATION_CHANNELS],
-  );
+  assert.deepEqual(entries.map(e => e.channel), [...SESSION_RECORD_FINALIZATION_CHANNELS]);
+  assert.equal(sessionRecordDomain.filter(family => family === sessionRecordFinalization).length, 1);
+  assert.deepEqual(Object.keys(sessionRecordFinalization.bind({} as never)).sort(), [...SESSION_RECORD_FINALIZATION_CHANNELS].sort());
+  assert.deepEqual(Object.keys(sessionRecordFinalization.ports), ['sessionRecordFinalization']);
 
   const reads: PropertyKey[] = [];
   const proxy = new Proxy({}, {
@@ -616,6 +621,7 @@ test('three terminal lifecycle channels remain unmounted in public HOST_IPC_ENTR
   const wired = wireSessionRecordFinalization(proxy as never);
   assert.equal(typeof wired.sessionRecordFinalization, 'function');
   assert.deepEqual(reads, []);
+  assert.equal(typeof wireSessionRecords({} as never).sessionRecordFinalization, 'function');
 });
 
 test('missing central finalization capabilities refuse all three channels without fake bindings or side effects', async t => {
@@ -698,8 +704,31 @@ test('busy.forArchive enforces recovering turns, background tasks, provisional s
   assert.equal(f.effectsLog.length, 0);
 });
 
-test('all three channels execute single cleanup, real shared-task closure, child deletion, and unauthorized rejection', async t => {
-  const f = await fixture(t);
+test('patch-meta rename marks the title once without lifecycle teardown and a retired window cannot rename again', async t => {
+  const f = await fixture(t, { registry: true });
+  const a = await f.window('win-rename-a');
+  const b = await f.window('win-rename-b');
+
+  const renamed = await a.call(patchMeta, ['used', { title: '改名后的任务' }]);
+  assert.equal(renamed.status, 200);
+  assert.equal(f.cold("SELECT title AS value FROM sessions WHERE id = 'used'"), '改名后的任务');
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'used'"), 'active');
+  assert.deepEqual(f.effectsLog, ['markManuallyRenamed:used']);
+
+  assert.equal((await a.retire()).status, 200);
+  const stale = await a.call(patchMeta, ['used', { title: '旧窗口改名' }]);
+  assert.notEqual(stale.status, 200);
+  assert.equal(f.cold("SELECT title AS value FROM sessions WHERE id = 'used'"), '改名后的任务');
+  assert.deepEqual(f.effectsLog, ['markManuallyRenamed:used']);
+
+  const again = await b.call(patchMeta, ['used', { title: '新窗口改名' }]);
+  assert.equal(again.status, 200);
+  assert.equal(f.cold("SELECT title AS value FROM sessions WHERE id = 'used'"), '新窗口改名');
+  assert.deepEqual(f.effectsLog, ['markManuallyRenamed:used', 'markManuallyRenamed:used']);
+});
+
+for (const via of ['explicit', 'registry'] as const) test('all three channels execute single cleanup, real shared-task closure, child deletion, and unauthorized rejection via ' + via + ' ports', async t => {
+  const f = await fixture(t, { registry: via === 'registry' });
   const a = await f.window('win-a');
   const b = await f.window('win-b');
 
@@ -750,6 +779,7 @@ test('all three channels execute single cleanup, real shared-task closure, child
   assert.equal((await usedReject.json()).error?.code, 'PRECONDITION_FAILED');
   assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'used'"), 'active');
 
+  const started = performance.now();
   const discarded = await a.call(discard, ['unused']);
   assert.equal(discarded.status, 200);
   assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'unused'"), 'deleted');
@@ -784,6 +814,11 @@ test('all three channels execute single cleanup, real shared-task closure, child
   assert.equal(isSessionSharedTaskActive('project-a'), false);
   assert.equal(f.cold("SELECT terminal AS value FROM shared_task_events WHERE session_id = 'project-a' AND kind = 'local-close'"), 1);
   assert.equal(f.revokedShares.filter(id => id === 'share-project-a').length, 1);
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const slow = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
+    assert.ok(slow && slow.first.some(ms => ms > 0));
+    t.diagnostic('positive fs delay ms=' + Math.max(...slow.first) + ' business elapsed ms=' + Math.round(performance.now() - started));
+  }
 });
 
 test('shared-task teardown failure propagates without swallowing, skips finish, and retries cleanly once without double transitions', async t => {

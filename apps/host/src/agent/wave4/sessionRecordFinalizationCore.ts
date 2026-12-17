@@ -79,6 +79,30 @@ export type SessionRecordFinalizationServices = Pick<
   readonly recordFinalizationFactory?: typeof createRecordFinalization;
 };
 
+export type SessionRecordFinalizationPortsResolver = (
+  generation: SessionRecordFinalizationGeneration,
+) => Partial<SessionRecordFinalizationCentralPorts> | null | undefined;
+
+const generations = new WeakMap<SessionRecordFinalizationGeneration['database'], SessionRecordFinalizationPortsResolver>();
+
+export function publishSessionRecordFinalizationPorts(
+  database: SessionRecordFinalizationGeneration['database'],
+  resolve: SessionRecordFinalizationPortsResolver,
+): () => void {
+  generations.set(database, resolve);
+  return () => {
+    if (generations.get(database) === resolve) generations.delete(database);
+  };
+}
+
+export function resolveSessionRecordFinalizationPorts(generation: SessionRecordFinalizationGeneration) {
+  return generations.get(generation.database)?.(generation) ?? null;
+}
+
+function resolverOf(ports: SessionRecordFinalizationServices): SessionRecordFinalizationPortsResolver {
+  return ports.resolveFinalizationPorts ?? resolveSessionRecordFinalizationPorts;
+}
+
 export interface SessionRecordFinalizationReadiness {
   readonly ready: boolean;
   readonly missing: readonly SessionRecordFinalizationMissingCapability[];
@@ -111,9 +135,7 @@ export function inspectSessionRecordFinalizationReadiness(
   if (typeof ports.hostTaskSummary?.pinned !== 'function') missing.push('pinned');
   if (typeof ports.hostAutoTitle?.markManuallyRenamed !== 'function') missing.push('markManuallyRenamed');
 
-  const resolved = generation && typeof ports.resolveFinalizationPorts === 'function'
-    ? ports.resolveFinalizationPorts(generation)
-    : undefined;
+  const resolved = generation ? resolverOf(ports)(generation) : undefined;
   const busyForArchive = resolved?.busyForArchive ?? ports.hostSessionStop?.busy?.forArchive;
   if (typeof busyForArchive !== 'function') missing.push('busy.forArchive');
   if (typeof resolved?.sharedTasks?.withSessionDeletion !== 'function') missing.push('withSessionDeletion');
@@ -137,10 +159,7 @@ export function createSessionRecordFinalizationExecutor(ports: SessionRecordFina
     if (request.caller !== 'local' || !request.callerDocument || !request.registerReplyCheck || !request.assertCallerAuthorized) {
       throwIpcError('PERMISSION_DENIED', 'Native document required');
     }
-    if (typeof ports.resolveFinalizationPorts !== 'function') {
-      const readiness = inspectSessionRecordFinalizationReadiness(ports);
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Missing session record finalization capabilities: ' + readiness.missing.join(', '));
-    }
+    const resolve = resolverOf(ports);
     const authority = ports.taskWriteAdmission;
     const initialOwner = authority.readOwnerStamp();
     const initialLease = readLease(ports);
@@ -164,7 +183,7 @@ export function createSessionRecordFinalizationExecutor(ports: SessionRecordFina
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Missing session record finalization capabilities: ' + readiness.missing.join(', '));
     }
 
-    const central = ports.resolveFinalizationPorts(generation);
+    const central = resolve(generation);
     const hub = ports.eventHub;
     const busyForArchive = central?.busyForArchive ?? ports.hostSessionStop?.busy?.forArchive;
     const drainHistories = ports.inputQueue?.drainHistories;
@@ -183,7 +202,7 @@ export function createSessionRecordFinalizationExecutor(ports: SessionRecordFina
     }
 
     const isSharedCurrent = () => {
-      const latest = ports.resolveFinalizationPorts?.(generation);
+      const latest = resolve(generation);
       return latest?.sharedTasks === sharedTasks
         && latest?.worktrees === worktrees
         && latest?.orca === orca
