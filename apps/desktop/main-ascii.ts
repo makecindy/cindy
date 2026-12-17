@@ -1,6 +1,6 @@
 import { parse, tokTypes } from 'acorn';
 import MagicString from 'magic-string';
-import type { Plugin } from 'vite';
+import { transformWithEsbuild, type Plugin } from 'vite';
 
 const nonAscii = /[\x80-\uffff]/;
 
@@ -28,18 +28,30 @@ export function asciiPattern(pattern: string, flags: string): string {
   return result;
 }
 
-export function mainAsciiPlugin(): Plugin {
+function canReduceSourceSize(code: string) {
+  let extra = 0;
+  let wide = false;
+  for (let index = 0; index < code.length; index++) {
+    const unit = code.charCodeAt(index);
+    if (unit > 127) extra += 5;
+    if (unit > 255) wide = true;
+  }
+  return wide && extra < code.length;
+}
+
+export function mainAsciiPlugin(target: 'main' | 'renderer' = 'main'): Plugin {
   return {
-    name: 'cindy-main-ascii',
+    name: 'cindy-' + target + '-ascii',
     apply: 'build',
     renderChunk: {
       order: 'post',
-      handler(code, chunk, output) {
-        if (!nonAscii.test(code)) return null;
+      async handler(code, chunk, output) {
+        if (target === 'renderer' ? !canReduceSourceSize(code) : !nonAscii.test(code)) return null;
         const edited = new MagicString(code);
         const notices: string[] = [];
         parse(code, {
           ecmaVersion: 'latest',
+          sourceType: output.format === 'es' ? 'module' : 'script',
           onToken(token) {
             if (token.type !== tokTypes.regexp) return;
             const end = code.lastIndexOf('/', token.end - 1);
@@ -57,12 +69,26 @@ export function mainAsciiPlugin(): Plugin {
             edited.overwrite(start, end, escapeUnits(original));
           },
         });
+        let result = edited.toString();
+        let map = output.sourcemap ? edited.generateMap({ hires: true, source: chunk.fileName }) : null;
+        if (target === 'renderer') {
+          const converted = await transformWithEsbuild(result, chunk.fileName, {
+            loader: 'js',
+            charset: 'ascii',
+            minifyWhitespace: true,
+            legalComments: 'inline',
+            supported: { 'template-literal': false },
+            sourcemap: !!output.sourcemap,
+          }, map ?? undefined);
+          if (converted.code.length >= code.length * 2) return null;
+          result = converted.code;
+          map = output.sourcemap ? converted.map : null;
+        }
         if (notices.length) {
           this.emitFile({ type: 'asset', name: 'licenses.txt', source: notices.join('\n') });
         }
-        const result = edited.toString();
         if (nonAscii.test(result)) this.error('Unexpected non-ASCII token in ' + chunk.fileName);
-        return { code: result, map: output.sourcemap ? edited.generateMap({ hires: true }) : null };
+        return { code: result, map };
       },
     },
   };
