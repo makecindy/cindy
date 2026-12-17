@@ -162,7 +162,8 @@ function AppendTeamSubtitle({ lead, existing, pending }: { lead: string; existin
     const countText = counts.current;
     if (!row || !countText || typeof ResizeObserver === 'undefined') return;
     const update = () => {
-      const font = Number.parseFloat(getComputedStyle(row).fontSize);
+      const parsedFont = Number.parseFloat(getComputedStyle(row).fontSize);
+      const font = Number.isFinite(parsedFont) ? parsedFont : 12;
       setShowLead(row.clientWidth - countText.scrollWidth >= font * 3.5 + 8);
     };
     update();
@@ -943,7 +944,7 @@ export function WorkerTeamView({
               {member.permissionMode && <MemberPermissionIcon mode={member.permissionMode} />}
               {archiveLabel && <Tip text={archiveLabel}>
                 <Button type="button" size="xs" variant="secondary" tone="quiet"
-                  className="size-6 shrink-0 px-0"
+                  className="-me-1.5 size-6 shrink-0 px-0"
                   aria-label={archiveLabel} disabled={archivingExistingMember}
                   onClick={() => onArchiveExistingMember?.(member.id)}>
                   <Archive size={13} aria-hidden />
@@ -960,7 +961,7 @@ export function WorkerTeamView({
             <span title={member.projectPath ?? member.projectLabel} className="truncate">{member.projectLabel}</span>
           </span> : model}
           <Tip text={badge}>
-            <span role="img" aria-label={badge} className="ms-auto shrink-0">
+            <span role="img" aria-label={badge} className="-me-1.5 ms-auto grid w-6 shrink-0 place-items-center">
               <UserCheck size={13} aria-hidden />
             </span>
           </Tip>

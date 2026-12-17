@@ -426,6 +426,29 @@ it.each([
   if (hasModel) expect(member.getByText('Demo route')).toBeTruthy();
 });
 
+it('keeps the membership indicator in the trailing icon slot when archive is unavailable', () => {
+  const archive = vi.fn();
+  const planner = (onArchiveExistingMember?: (id: string) => void) => <Planner
+    onSubmit={vi.fn()} limits={limitsWithRoom} onArchiveExistingMember={onArchiveExistingMember}
+    existingMembers={[{ id: 'existing', name: 'Existing member', executionDeviceId: null, permissionMode: 'auto' }]} />;
+  const view = render(planner(archive));
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+  const card = within(screen.getByRole('group', { name: 'Existing member' }));
+  const button = card.getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' });
+  const indicator = card.getByRole('img', { name: 'orca.teamView.alreadyOnTeam' });
+  expect(button.classList.contains('size-6')).toBe(true);
+  expect(button.classList.contains('-me-1.5')).toBe(true);
+  expect(indicator.classList.contains('w-6')).toBe(true);
+  expect(indicator.classList.contains('-me-1.5')).toBe(true);
+  fireEvent.click(button);
+  expect(archive).toHaveBeenCalledWith('existing');
+
+  view.rerender(planner());
+  expect(card.queryByRole('button', { name: 'orca.rolePill.archiveWorkerAria' })).toBeNull();
+  expect(card.getByRole('img', { name: 'orca.teamView.memberPermissionLabel' })).toBeTruthy();
+  expect(card.getByRole('img', { name: 'orca.teamView.alreadyOnTeam' })).toBe(indicator);
+});
+
 it('shows the team membership tooltip on hover', async () => {
   const user = userEvent.setup();
   render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[{
@@ -640,7 +663,6 @@ describe('narrow team planner navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
     const counts = screen.getByText('orca.teamView.existingCount 1 · orca.teamView.appendCount 2');
     const subtitle = counts.parentElement!;
-    subtitle.style.fontSize = '12px';
     let available = 140;
     Object.defineProperty(subtitle, 'clientWidth', { get: () => available });
     Object.defineProperty(counts, 'scrollWidth', { value: 120 });
