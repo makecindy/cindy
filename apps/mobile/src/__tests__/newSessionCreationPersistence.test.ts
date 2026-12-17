@@ -1765,3 +1765,211 @@ it.each(['account', 'leave'] as const)('releases a retained picker source on %s 
     expect(create).not.toHaveBeenCalled();
   } finally { picker.dispose(); }
 });
+
+it('persists orcaEnable on reservation and rebuilds it across worker removal, re-addition, and text edits', async () => {
+  const worker = {
+    role: 'reviewer',
+    agent: 'codex' as const,
+    model: { id: 'gpt-5.4', providerId: 'openai', effort: 'medium', fast: false },
+    permissionMode: 'auto' as const,
+    initialTask: 'Check the diff',
+  };
+  const secondWorker = {
+    role: 'tester',
+    agent: 'claude-code' as const,
+    model: { id: 'claude-sonnet-4-6', providerId: 'anthropic', effort: 'high', fast: true },
+    permissionMode: 'auto' as const,
+    initialTask: '',
+  };
+  const { bindings } = harness();
+  const releases: Array<() => void> = [];
+  try {
+    await reserveNewSessionCreation({
+      ...bindings,
+      effectiveDraft: { ...bindings.effectiveDraft, workspaceKind: 'dialogue', firstMessage: 'Initial prompt' },
+      creatingWorktree: false,
+      sendAttachments: [],
+      collabDraft: worker,
+      onHoldDurableCreation: release => releases.push(release),
+      onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+  } finally {
+    for (const release of releases) release();
+  }
+
+  const reserved = getCurrentMobileOutboxRecords()[0]!;
+  expect(reserved.creation?.collabDraft).toEqual(worker);
+  expect(reserved.creation?.orcaEnable).toMatchObject({
+    workerAgent: 'codex',
+    role: 'reviewer',
+    providerId: 'openai',
+    delegateTask: expect.stringContaining('Initial prompt'),
+  });
+
+  const editable = await mobileDurableOutbox.update(reserved, {
+    suspended: true,
+    state: 'failed',
+    creation: { ...reserved.creation!, editReady: true },
+  });
+
+  const cleared = await persistNewSessionDraftEdit(editable, { collabDraft: null });
+  expect(cleared?.creation?.collabDraft).toBeNull();
+  expect(cleared?.creation?.orcaEnable).toBeUndefined();
+
+  const readded = await persistNewSessionDraftEdit(cleared!, { collabDraft: secondWorker });
+  expect(readded?.creation?.collabDraft).toEqual(secondWorker);
+  expect(readded?.creation?.orcaEnable).toMatchObject({
+    workerAgent: 'claude-code',
+    role: 'tester',
+    providerId: 'anthropic',
+  });
+  expect('delegateTask' in (readded?.creation?.orcaEnable ?? {})).toBe(false);
+
+  const editedText = await persistNewSessionDraftEdit(readded!, { firstMessage: 'Updated prompt' });
+  expect(editedText?.creation?.orcaEnable).toMatchObject({
+    workerAgent: 'claude-code',
+    role: 'tester',
+    providerId: 'anthropic',
+  });
+  expect('delegateTask' in (editedText?.creation?.orcaEnable ?? {})).toBe(false);
+
+  const readdedWithTask = await persistNewSessionDraftEdit(editedText!, { collabDraft: worker });
+  expect(readdedWithTask?.creation?.orcaEnable?.delegateTask).toContain('Updated prompt');
+
+  const invalidWorker = {
+    ...worker,
+    executionDeviceId: 'dev-2',
+    remoteDirMode: 'path' as const,
+    remoteDir: 'relative/path',
+  };
+  const invalidSaved = await persistNewSessionDraftEdit(readdedWithTask!, { collabDraft: invalidWorker });
+  expect(invalidSaved?.creation?.orcaEnable).toBeUndefined();
+
+  const restoredValid = await persistNewSessionDraftEdit(invalidSaved!, { collabDraft: worker });
+  const applied = await mobileDurableOutbox.update(restoredValid!, {
+    creation: { ...restoredValid!.creation!, collabApplied: true },
+  });
+  const afterAppliedEdit = await persistNewSessionDraftEdit(applied, { collabDraft: secondWorker });
+  expect(afterAppliedEdit?.creation?.collabApplied).toBe(true);
+  expect(afterAppliedEdit?.creation?.orcaEnable).toEqual(restoredValid!.creation!.orcaEnable);
+});
+
+it.each(['active-needs-orca', 'active-already-lead', 'active-cleared'] as const)(
+  'preserves original collaboration state when late host confirmation finds an active session (%s)',
+  async (scenario) => {
+    const worker = {
+      role: 'reviewer',
+      agent: 'codex' as const,
+      model: { id: 'gpt-5.4', providerId: 'openai', effort: 'medium', fast: false },
+      permissionMode: 'auto' as const,
+      initialTask: 'Inspect changes',
+    };
+    const { bindings } = harness();
+    const releases: Array<() => void> = [];
+    try {
+      await reserveNewSessionCreation({
+        ...bindings,
+        creatingWorktree: true,
+        sendAttachments: [],
+        collabDraft: scenario === 'active-cleared' ? null : worker,
+        onHoldDurableCreation: release => releases.push(release),
+        onHoldPrecreatedRegistration: vi.fn(),
+      }, { ...newSessionCreationPreparationServices, ...bindings });
+    } finally {
+      for (const release of releases) release();
+    }
+
+    const legacy = await mobileDurableOutbox.update(getCurrentMobileOutboxRecords()[0]!, {
+      suspended: true,
+      state: 'failed',
+      creation: {
+        ...getCurrentMobileOutboxRecords()[0]!.creation!,
+        editReady: true,
+        orcaEnable: undefined,
+        ...(scenario === 'active-cleared' ? { collabDraft: null } : {}),
+      },
+    });
+    const retry = harness(legacy);
+    retry.bindings.maker.getSession.mockResolvedValueOnce({
+      id: legacy.item.sessionId,
+      status: 'active',
+      workingDir: '/repo/.cindy-worktrees/recovered',
+      ...(scenario === 'active-already-lead' ? { orcaRole: 'lead' } : {}),
+    } as never);
+
+    await expect(
+      reserveNewSessionCreation({
+        ...retry.bindings,
+        effectiveDraft: { ...retry.bindings.effectiveDraft, workingDir: '/other-repo', firstMessage: 'unrelated edit' },
+        collabDraft: { ...worker, role: 'other-project-worker' },
+        onHoldDurableCreation: vi.fn(),
+        onHoldPrecreatedRegistration: vi.fn(),
+      }, { ...newSessionCreationPreparationServices, ...retry.bindings }),
+    ).rejects.toThrow('session.outbox.taskAlreadyCreated');
+
+    const requeued = getCurrentMobileOutboxRecords()[0]!;
+    expect(requeued.suspended).toBe(false);
+    expect(requeued.state).toBe('queued');
+    expect(requeued.creation?.hostCreated).toBeUndefined();
+    expect(requeued.creation?.editReady).toBeUndefined();
+    expect(requeued.creation?.draft.workingDir).toBe(legacy.creation?.draft.workingDir);
+    expect(requeued.item.text).toBe(legacy.item.text);
+    if (scenario === 'active-needs-orca') {
+      expect(requeued.creation?.collabDraft).toEqual(worker);
+      expect(requeued.creation?.collabApplied).toBeUndefined();
+    } else if (scenario === 'active-already-lead') {
+      expect(requeued.creation?.collabApplied).toBe(true);
+    } else {
+      expect(requeued.creation?.collabDraft).toBeNull();
+      expect(requeued.creation?.orcaEnable).toBeUndefined();
+    }
+  },
+);
+
+it('updates orcaEnable.delegateTask when merging follow-up edits into a collaboration draft', async () => {
+  const worker = {
+    role: 'reviewer',
+    agent: 'codex' as const,
+    model: { id: 'gpt-5.4', providerId: 'openai', effort: 'medium', fast: false },
+    permissionMode: 'auto' as const,
+    initialTask: 'Audit files',
+  };
+  const { bindings } = harness();
+  const releases: Array<() => void> = [];
+  try {
+    await reserveNewSessionCreation({
+      ...bindings,
+      creatingWorktree: false,
+      sendAttachments: [],
+      collabDraft: worker,
+      onHoldDurableCreation: release => releases.push(release),
+      onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+    const first = await mobileDurableOutbox.update(getCurrentMobileOutboxRecords()[0]!, {
+      suspended: true,
+      state: 'failed',
+      creation: { ...getCurrentMobileOutboxRecords()[0]!.creation!, editReady: true },
+    });
+    await mobileDurableOutbox.add({
+      version: 1,
+      accountId: first.accountId,
+      deviceId: first.deviceId,
+      createdAt: first.createdAt + 1,
+      state: 'queued',
+      uploads: [],
+      item: buildOutboxItem({
+        clientId: 'follow-up-collab',
+        sessionId: first.item.sessionId,
+        text: 'extra requirement',
+        permissionModeAtSend: 'ask',
+        readyAttachments: [],
+        readyPreviews: [],
+        claimedUploads: [],
+      }),
+    });
+    const merged = await mergeNewSessionEditFollowUps(first.item.sessionId, 'pc');
+    expect(merged?.creation?.orcaEnable?.delegateTask).toContain('extra requirement');
+  } finally {
+    for (const release of releases) release();
+  }
+});

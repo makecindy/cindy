@@ -26,6 +26,7 @@ import {
   resolveHostModelGroup,
   type HostModelGroupResult,
 } from './hostModelGroups';
+import { resolveCreationOrcaEnable } from './orcaEnableOptions';
 import { seedOutboxSessionHandoff } from './mobileOutboxSessionAdapter';
 import {
   buildRemoteCreateSessionOptions,
@@ -541,8 +542,8 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         },
       });
     }
-    const orcaEnable = currentRecord.creation?.orcaEnable;
-    if (orcaEnable && !currentRecord.creation?.collabApplied) {
+    const orcaEnable = resolveCreationOrcaEnable(currentRecord.creation);
+    if (orcaEnable) {
       try {
         await enableOrca(deps.maker(currentRecord), currentRecord.item.sessionId, orcaEnable);
       } catch (error) {
@@ -710,9 +711,10 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
             },
           }
         : {}),
-      ...(record.creation.orcaEnable && !record.creation.collabApplied
-        ? { orcaEnable: record.creation.orcaEnable as unknown as Record<string, unknown> }
-        : {}),
+      ...(() => {
+        const orcaEnable = resolveCreationOrcaEnable(record.creation);
+        return orcaEnable ? { orcaEnable: orcaEnable as unknown as Record<string, unknown> } : {};
+      })(),
       firstMessage: {
         ...firstMessage,
         durableDelivery: true,
@@ -809,7 +811,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       kind: 'accepted',
       projection: response.projection as InputProjection | undefined,
       modelRouteApplied: response.modelRouteApplied === true,
-      orcaApplied: response.orcaApplied === true || Boolean(response.orcaError),
+      orcaApplied: response.orcaApplied === true
+        || Boolean(response.orcaError)
+        || createdSession?.orcaRole === 'lead',
     };
   };
 

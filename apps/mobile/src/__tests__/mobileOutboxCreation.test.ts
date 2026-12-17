@@ -706,4 +706,162 @@ describe('createMobileOutboxCreationHandlers', () => {
       createdAt: 7_777,
     });
   });
+
+  it('derives orcaEnable from legacy collabDraft on afterHostSessionReady and createSessionAndEnqueue while skipping applied or invalid drafts', async () => {
+    const collabDraft = {
+      role: 'reviewer',
+      agent: 'codex' as const,
+      model: { id: 'gpt-5.4', providerId: 'openai', effort: 'medium', fast: false },
+      permissionMode: 'auto' as const,
+      initialTask: 'Review changes',
+    };
+    const legacyPostHost = makeRecord({ hostCreated: true, collabDraft, orcaEnable: undefined });
+    const postHarness = makeMockHarness(legacyPostHost);
+    await postHarness.handlers.afterHostSessionReady(postHarness.stored, postHarness.updateRecord);
+    expect(postHarness.enableOrca).toHaveBeenCalledWith(
+      expect.anything(),
+      'sess-1',
+      expect.objectContaining({
+        workerAgent: 'codex',
+        role: 'reviewer',
+        providerId: 'openai',
+        delegateTask: expect.stringContaining('hello'),
+      }),
+    );
+    expect(postHarness.stored.creation?.collabApplied).toBe(true);
+
+    const legacyAtomic = makeRecord({ needsHostCreation: true, collabDraft, orcaEnable: undefined });
+    const atomicHarness = makeMockHarness(legacyAtomic);
+    const createSessionAndEnqueue = vi.fn(async () => ({
+      status: 'accepted',
+      session: { id: 'sess-1', workingDir: '/repo/app', status: 'active', source: null },
+    }));
+    Object.assign(atomicHarness.host, { createSessionAndEnqueue });
+    const atomicOutcome = await atomicHarness.handlers.createSessionAndEnqueue(
+      atomicHarness.stored,
+      { clientId: legacyAtomic.item.clientId, text: 'hello' } as QueuedRemoteMessage,
+      atomicHarness.updateRecord,
+    );
+    expect(atomicOutcome).toMatchObject({ kind: 'accepted', orcaApplied: false });
+    expect(createSessionAndEnqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orcaEnable: expect.objectContaining({
+          workerAgent: 'codex',
+          role: 'reviewer',
+          delegateTask: expect.stringContaining('hello'),
+        }),
+      }),
+    );
+
+    const leadAtomicHarness = makeMockHarness(makeRecord({ needsHostCreation: true, collabDraft, orcaEnable: undefined }));
+    Object.assign(leadAtomicHarness.host, {
+      createSessionAndEnqueue: vi.fn(async () => ({
+        status: 'accepted',
+        session: { id: 'sess-1', workingDir: '/repo/app', status: 'active', source: null, orcaRole: 'lead' },
+      })),
+    });
+    const leadOutcome = await leadAtomicHarness.handlers.createSessionAndEnqueue(
+      leadAtomicHarness.stored,
+      { clientId: leadAtomicHarness.stored.item.clientId, text: 'hello' } as QueuedRemoteMessage,
+      leadAtomicHarness.updateRecord,
+    );
+    expect(leadOutcome).toMatchObject({ kind: 'accepted', orcaApplied: true });
+
+    const invalidCollab = {
+      ...collabDraft,
+      executionDeviceId: 'dev-2',
+      remoteDirMode: 'path' as const,
+      remoteDir: 'relative/path',
+    };
+    const invalidHarness = makeMockHarness(makeRecord({ hostCreated: true, collabDraft: invalidCollab, orcaEnable: undefined }));
+    await invalidHarness.handlers.afterHostSessionReady(invalidHarness.stored, invalidHarness.updateRecord);
+    expect(invalidHarness.enableOrca).not.toHaveBeenCalled();
+
+    const malformedHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, initialTask: 123 as unknown as string },
+      orcaEnable: undefined,
+    }));
+    await malformedHarness.handlers.afterHostSessionReady(malformedHarness.stored, malformedHarness.updateRecord);
+    expect(malformedHarness.enableOrca).not.toHaveBeenCalled();
+
+    const missingPermissionHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, permissionMode: undefined as unknown as 'auto' },
+      orcaEnable: undefined,
+    }));
+    await missingPermissionHarness.handlers.afterHostSessionReady(
+      missingPermissionHarness.stored,
+      missingPermissionHarness.updateRecord,
+    );
+    expect(missingPermissionHarness.enableOrca).not.toHaveBeenCalled();
+
+    const badFollowDefaultHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, followPermissionDefault: 'yes' as unknown as boolean },
+      orcaEnable: undefined,
+    }));
+    await badFollowDefaultHarness.handlers.afterHostSessionReady(
+      badFollowDefaultHarness.stored,
+      badFollowDefaultHarness.updateRecord,
+    );
+    expect(badFollowDefaultHarness.enableOrca).not.toHaveBeenCalled();
+
+    const blankExecutionDeviceHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, executionDeviceId: '   ' },
+      orcaEnable: undefined,
+    }));
+    await blankExecutionDeviceHarness.handlers.afterHostSessionReady(
+      blankExecutionDeviceHarness.stored,
+      blankExecutionDeviceHarness.updateRecord,
+    );
+    expect(blankExecutionDeviceHarness.enableOrca).not.toHaveBeenCalled();
+
+    const badAgentDeviceHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, agentDeviceId: 123 as unknown as string },
+      orcaEnable: undefined,
+    }));
+    await badAgentDeviceHarness.handlers.afterHostSessionReady(
+      badAgentDeviceHarness.stored,
+      badAgentDeviceHarness.updateRecord,
+    );
+    expect(badAgentDeviceHarness.enableOrca).not.toHaveBeenCalled();
+
+    const blankRoleHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      collabDraft: { ...collabDraft, role: '   ' },
+      orcaEnable: undefined,
+    }));
+    await blankRoleHarness.handlers.afterHostSessionReady(
+      blankRoleHarness.stored,
+      blankRoleHarness.updateRecord,
+    );
+    expect(blankRoleHarness.enableOrca).not.toHaveBeenCalled();
+
+    const malformedLeadInputHarness = makeMockHarness(makeRecord({
+      hostCreated: true,
+      draft: makeDraft({ firstMessage: 42 as unknown as string }),
+      collabDraft,
+      orcaEnable: { workerAgent: 'codex', role: 'reviewer', label: 'reviewer' },
+    }));
+    await malformedLeadInputHarness.handlers.afterHostSessionReady(
+      malformedLeadInputHarness.stored,
+      malformedLeadInputHarness.updateRecord,
+    );
+    expect(malformedLeadInputHarness.enableOrca).toHaveBeenCalledWith(
+      expect.anything(),
+      'sess-1',
+      expect.objectContaining({
+        workerAgent: 'codex',
+        role: 'reviewer',
+        delegateTask: 'Review changes',
+      }),
+    );
+
+    const appliedHarness = makeMockHarness(makeRecord({ hostCreated: true, collabDraft, collabApplied: true }));
+    await appliedHarness.handlers.afterHostSessionReady(appliedHarness.stored, appliedHarness.updateRecord);
+    expect(appliedHarness.enableOrca).not.toHaveBeenCalled();
+  });
 });
