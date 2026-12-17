@@ -560,6 +560,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     switch scenario {
     case "dispatch": beginDispatch()
     case "confirm": beginDispatch(NSLocalizedString("watch.phrase.summary", comment: ""))
+    case "recover-dispatch":
+      syncState(core.handleProximityChanged(.nearbyReachable))
+      beginDispatch(NSLocalizedString("watch.phrase.summary", comment: ""))
     case "unconfirmed":
       beginDispatch(NSLocalizedString("watch.phrase.summary", comment: ""))
       _ = dispatch.start(deviceId: "preview-mac", text: dispatchDraft, viaPhone: true)
@@ -1151,7 +1154,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     }
   }
 
-  private func checkDispatch() {
+  func checkDispatch() {
     guard foregroundTasksAllowed, let query = dispatch.statusQuery else { return }
     sendCommand(query)
   }
@@ -1884,6 +1887,17 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
 
   @discardableResult
   private func sendCommand(_ payload: [String: Any]) -> Bool {
+    #if DEBUG && targetEnvironment(simulator)
+    if Self.previewScenario == "recover-dispatch" {
+      if payload["type"] as? String == "check_dispatch", let id = payload["clientRequestId"] as? String {
+        handlePhonePayload([
+          "type": "session_created", "clientRequestId": id, "ok": true,
+          "session": ["id": id, "deviceId": "preview-mac", "title": dispatchDraft, "status": "running"],
+        ])
+      }
+      return true
+    }
+    #endif
     guard WCSession.isSupported(), WCSession.default.isReachable else { return false }
     WCSession.default.sendMessage(payload, replyHandler: nil, errorHandler: nil)
     return true
