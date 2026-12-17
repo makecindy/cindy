@@ -27,7 +27,8 @@ const entries = [image, video, other].map((channel): HostIpcEntry => ({
   audience: ['local'], sender: 'trusted-app-renderer', params: [{ type: 'json' }], result: { type: 'boolean' },
 }));
 const quota = 'maker:provider:qianfan-quota-connection';
-entries.push(findHostIpcEntry(quota)!);
+const quotaChannels = [quota, 'maker:provider:account-usage', 'maker:provider:bailian-quota-connection'];
+entries.push(...quotaChannels.map(channel => findHostIpcEntry(channel)!));
 const progress = { kind: 'image', wallpaperId: 'cindy-neon', loaded: 33, total: 100 };
 
 async function fixture(negotiate = true, challenge = randomBytes(32).toString('base64url')) {
@@ -133,7 +134,9 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       return { packet, finish() { gate.resolve(); return result; } };
     }
     const connect = (...args: unknown[]) => handlers.get(quota)!(event, ...args);
-    return { sender, frame, event, invoke, download, destroy, connect };
+    const quotaCall = (channel: string) => handlers.get(channel)!(event, channel.endsWith('usage')
+      ? { providerId: 'q' } : { providerId: 'q', action: 'connect' });
+    return { sender, frame, event, invoke, download, destroy, connect, quotaCall };
   }
   return { calls, open, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge };
 }
@@ -329,4 +332,29 @@ it('injects the quota target from the attested original window, never the render
   await expect(b.connect(input)).resolves.toMatchObject({ error: 'no-credentials' });
   expect(f.calls.at(-1)?.args).toEqual([input, { sender: b.sender.id, receipt: 'one' }]);
   expect(changed).toHaveBeenCalledTimes(1);
+});
+
+it.each(quotaChannels)('refuses absent, expired and revoked authority before dispatch for %s', async channel => {
+  const f = await fixture();
+  const entry = findHostIpcEntry(channel)!;
+  const open = vi.fn(() => { throw new Error('Unexpected native operation'); });
+  const changed = vi.fn();
+  installQuotaProxy({ open, changed });
+  const denied = { code: 'PERMISSION_DENIED' };
+  await expect(f.proxy.invoke(entry, [])).rejects.toMatchObject(denied);
+  await expect(f.page('unknown').quotaCall(channel)).rejects.toMatchObject(denied);
+  expect(f.calls).toEqual([]);
+  const a = f.page();
+  await a.invoke();
+  const count = f.calls.length;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DOCUMENT_LIFETIME_MS + 1);
+  try {
+    await expect(a.quotaCall(channel)).rejects.toMatchObject(denied);
+  } finally { now.mockRestore(); }
+  expect(f.calls).toHaveLength(count);
+  f.owner.ownerGeneration++;
+  await expect(a.quotaCall(channel)).rejects.toMatchObject(denied);
+  expect(f.calls).toHaveLength(count);
+  expect(open).not.toHaveBeenCalled();
+  expect(changed).not.toHaveBeenCalled();
 });

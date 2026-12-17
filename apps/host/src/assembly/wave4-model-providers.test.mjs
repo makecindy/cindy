@@ -494,6 +494,11 @@ async function quotaFixture(context) {
   provider('q', 'https://qianfan.baidubce.com/v2/tokenplan/personal');
   provider('c', 'https://coding.dashscope.aliyuncs.com/v1', 'aliyun-bailian-coding');
   provider('b', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'aliyun-bailian-token-plan-cn');
+  const mixed = provider('mixed', 'https://qianfan.baidubce.com/v2/tokenplan/personal');
+  mixed.routing['claude-code'] = {
+    upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    catalogPresetId: 'aliyun-bailian-token-plan-cn', authStrategy: 'api-key-header',
+  };
   provider('ds', 'https://api.deepseek.com');
   let key = 'synthetic';
   f.providerConfig.mutationSecrets.writeKey('c', 'codex', key);
@@ -680,3 +685,33 @@ for (const cause of ['hold', 'credential', 'owner']) {
     assert.equal(f.calls.filter(c => c === 'changed-c').length, cause === 'hold' ? 1 : 0);
   });
 }
+
+test('quota document isolates Qianfan and Bailian for different agents of one provider', async t => {
+  const f = await quotaFixture(t);
+  const target = { sender: 1 };
+  const connect = { providerId: 'mixed', action: 'connect' };
+  const q = { providerId: 'mixed', agent: 'codex', forceRefresh: true };
+  const b = { ...q, agent: 'claude-code' };
+  const first = await f.a.run(usage, [q, target]);
+  const other = await f.a.run(usage, [b, target]);
+  assert.equal(first.plan, 'qianfan');
+  assert.equal(other.plan, 'bailian');
+  assert.equal(first.binding, other.binding);
+  assert.equal(first.generation, other.generation);
+  assert.equal((await f.a.call(usage, [b, { ...target, receipt: first.ticket }])).ok, false);
+  await assert.rejects(f.a.quota(bailian, connect));
+  assert.equal((await f.a.quota(qianfan, connect)).snapshot.kind, 'qianfan-personal-quota');
+  const before = [...f.calls];
+  const bailianRead = await f.a.quota(usage, b);
+  assert.deepEqual(bailianRead, { status: 'unavailable', error: 'no-credentials' });
+  assert.deepEqual(f.calls, before);
+  assert.equal((await f.a.quota(usage, q)).snapshot.kind, 'qianfan-personal-quota');
+  assert.equal((await f.b.quota(usage, q)).error, 'no-credentials');
+  f.hold(true);
+  f.hold(false);
+  assert.equal((await f.a.call(usage, [q, { ...target, receipt: first.ticket }])).ok, false);
+  assert.equal((await f.a.quota(usage, q)).error, 'no-credentials');
+  await f.a.retire();
+  await assert.rejects(f.a.quota(usage, b));
+  assert.equal(f.calls.filter(c => c === 'read-mixed').length, 2);
+});

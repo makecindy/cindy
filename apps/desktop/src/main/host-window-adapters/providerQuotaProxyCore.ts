@@ -147,7 +147,7 @@ function createSlot(grant: Grant, origin: Origin, id: string, services: Services
 
 type Slot = ReturnType<typeof createSlot>;
 export function createQuotaProxy(services: Services) {
-  const documents = new WeakMap<AbortSignal, Map<string, { turn: symbol; slot?: Slot }>>();
+  const documents = new WeakMap<AbortSignal, Map<string, { turn: symbol; plans: Map<Plan, Slot> }>>();
   return async function run(origin: Origin, channel: string, args: readonly unknown[], call: Call): Promise<Result> {
     const { signal, sender } = origin;
     origin.check();
@@ -161,11 +161,13 @@ export function createQuotaProxy(services: Services) {
       slots = new Map();
       documents.set(signal, slots);
       signal.addEventListener('abort', () => {
-        for (const state of slots!.values()) void state.slot?.retire().catch(() => {});
+        for (const state of slots!.values()) {
+          for (const slot of state.plans.values()) void slot.retire().catch(() => {});
+        }
         slots!.clear();
       }, { once: true });
     }
-    const state = slots.get(id) ?? { turn: Symbol() };
+    const state = slots.get(id) ?? { turn: Symbol(), plans: new Map<Plan, Slot>() };
     const replace = input.action === 'connect' || input.action === 'disconnect';
     if (replace) {
       state.turn = Symbol();
@@ -177,7 +179,7 @@ export function createQuotaProxy(services: Services) {
       if (signal.aborted || state.turn !== turn || (slots.has(id) && slots.get(id) !== state)) deny();
     };
     const reply = await call({ sender }).catch(error => {
-      if (state.turn === turn && !state.slot && slots.get(id) === state) slots.delete(id);
+      if (state.turn === turn && !state.plans.size && slots.get(id) === state) slots.delete(id);
       throw error;
     }) as Grant & { kind: string; value: Result };
     current();
@@ -185,15 +187,17 @@ export function createQuotaProxy(services: Services) {
     const { plan, ticket, binding, generation } = reply;
     if (reply.kind !== 'native' || !['bailian', 'coding', 'qianfan'].includes(plan) || !ticket || !binding ||
         !Number.isSafeInteger(generation) || (channel !== usage && (channel === qianfan) !== (plan === 'qianfan'))) deny();
-    if (state.slot && (state.slot.binding !== binding || state.slot.generation !== generation || replace)) {
-      const previous = state.slot;
-      state.slot = undefined;
+    for (const [prior, previous] of state.plans) {
+      if (previous.binding === binding && previous.generation === generation && (!replace || prior !== plan)) continue;
+      state.plans.delete(prior);
       await previous.retire();
       current();
     }
-    if (!state.slot && input.action === 'confirm') deny();
+    const selected = state.plans.get(plan);
+    if (!selected && input.action === 'confirm') deny();
     slots.set(id, state);
-    const slot = state.slot ??= createSlot(reply, origin, id, services);
+    const slot = selected ?? createSlot(reply, origin, id, services);
+    state.plans.set(plan, slot);
     const accept = async () => {
       current();
       const accepted = await call({ sender, receipt: ticket }) as { kind: string };
@@ -203,8 +207,8 @@ export function createQuotaProxy(services: Services) {
     try {
       return await slot.execute(input, accept);
     } catch (error) {
-      if (state.slot === slot && replace) {
-        state.slot = undefined;
+      if (state.plans.get(plan) === slot && replace) {
+        state.plans.delete(plan);
         await slot.retire();
       }
       throw error;
