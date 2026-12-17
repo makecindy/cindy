@@ -54,9 +54,13 @@ export function planSettings(session: Session, settings: BulkSettings, modes: Mo
 export type SettingsPlan = ReturnType<typeof planSettings>;
 export type SettingsOutcome = 'success' | 'changed' | 'unavailable' | 'partial' | 'pending' | 'failed' | 'running';
 
-function matchesModel(session: Session, target: ModelTarget | Session) {
+function sameModelSource(session: Session, target: ModelTarget | Session) {
   return session.agentKind === target.agentKind && session.model === target.model &&
-    (session.providerId ?? null) === (target.providerId ?? null) &&
+    (session.providerId ?? null) === (target.providerId ?? null);
+}
+
+function matchesModel(session: Session, target: ModelTarget | Session) {
+  return sameModelSource(session, target) &&
     (target.effort === undefined || session.effort === target.effort);
 }
 
@@ -80,12 +84,14 @@ export async function applySettings(
       current.permissionMode !== session.permissionMode || (changeModel &&
         (current.modelGroupBinding || current.modelGroupCurrentBinding))) return 'changed';
     if (changeModel) {
+      const fastMode = sameModelSource(current, changeModel) ? current.fastMode : undefined;
       const result = await maker.switchSessionAgent(id, runtimeAgent(changeModel.agentKind),
-        changeModel.model, changeModel.providerId, changeModel.effort);
+        changeModel.model, changeModel.providerId, changeModel.effort, fastMode);
       if (result.deferred) return 'pending';
       if (result.sameEngineSuperseded) return 'changed';
       const updated = await readSession(id);
       if (updated.id !== id || updated.userId !== session.userId || !matchesModel(updated, changeModel)) return 'failed';
+      if (fastMode !== undefined && updated.fastMode !== fastMode) return 'failed';
       modelApplied = true;
       if (updated.permissionMode !== session.permissionMode || blocked(updated, running()) || getSessionDeviceId(id)) return 'partial';
     }

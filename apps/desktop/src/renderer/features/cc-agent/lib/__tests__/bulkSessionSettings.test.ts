@@ -54,18 +54,28 @@ describe('sidebar session settings', () => {
     expect(planSettings({ ...current, permissionMode: 'auto' }, { permission: 'acceptEdits' }, catalog, idle()).elevated).toBe(false);
     expect(planSettings(current, { permission: 'acceptEdits' }, catalog, idle()).elevated).toBe(true);
   });
-  it('applies an explicit effort change on the same model and checks the persisted level', async () => {
-    const current = { ...session, effort: 'medium' };
+  it.each([true, false, 'ultrafast'] as const)('preserves fastMode %s when only effort changes', async (fastMode) => {
+    const current = { ...session, effort: 'medium', fastMode };
     const same = { agentKind: current.agentKind, model: 'before', providerId: null };
     expect(planSettings(current, { target: same }, catalog, idle()).reason).toBe('unchanged');
     const plan = planSettings(current, { target: { ...same, effort: 'high' } }, catalog, idle());
     api.get.mockResolvedValueOnce(current).mockResolvedValueOnce({ ...current, effort: 'high' });
     expect(await applySettings(plan, idle)).toBe('success');
-    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'codex', 'before', null, 'high');
+    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'codex', 'before', null, 'high', fastMode);
     api.get.mockResolvedValueOnce(current).mockResolvedValueOnce(current);
     expect(await applySettings(plan, idle)).toBe('failed');
     api.get.mockResolvedValueOnce({ ...current, effort: 'low' });
     expect(await applySettings(plan, idle)).toBe('changed');
+    expect(api.setPermissionMode).not.toHaveBeenCalled();
+  });
+  it('keeps the latest Fast setting and stops before changing permissions if it was lost', async () => {
+    const current = { ...session, effort: 'medium', fastMode: true };
+    const next = { agentKind: current.agentKind, model: 'before', providerId: null, effort: 'high' };
+    const plan = planSettings(current, { target: next, permission: 'auto' }, catalog, idle());
+    api.get.mockResolvedValueOnce({ ...current, fastMode: 'ultrafast' })
+      .mockResolvedValueOnce({ ...current, ...next, fastMode: false });
+    expect(await applySettings(plan, idle)).toBe('failed');
+    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'codex', 'before', null, 'high', 'ultrafast');
     expect(api.setPermissionMode).not.toHaveBeenCalled();
   });
   it('never escalates a running, changed or deferred session', async () => {
@@ -89,7 +99,7 @@ describe('sidebar session settings', () => {
     api.setPermissionMode.mockRejectedValueOnce(new Error('denied'));
     const plan = planSettings(session, { permission: 'auto', target }, catalog, idle());
     expect(await applySettings(plan, idle)).toBe('partial');
-    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'pi', 'after', 'local', undefined);
+    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'pi', 'after', 'local', undefined, undefined);
   });
   it('uses the runtime Claude Code identifier and verifies both writes', async () => {
     const claude = { ...target, agentKind: 'cc' } as const;
@@ -97,7 +107,7 @@ describe('sidebar session settings', () => {
       .mockResolvedValueOnce({ ...session, ...claude, permissionMode: 'auto' });
     const plan = planSettings(session, { permission: 'auto', target: claude }, catalog, idle());
     expect(await applySettings(plan, idle)).toBe('success');
-    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'claude-code', 'after', 'local', undefined);
+    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'claude-code', 'after', 'local', undefined, undefined);
     expect(api.setPermissionMode).toHaveBeenCalledWith('one', 'auto');
   });
   it('does not grant permissions after a rejected model switch', async () => {
