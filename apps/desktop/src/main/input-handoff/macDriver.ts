@@ -5,6 +5,7 @@ import {
   readDesktopInputPermission,
   resolveDesktopInputBinary,
 } from '../remote-desktop/inputHost.js';
+import { encodeNativeJsonLine } from '../utils/nativeJson.js';
 import type {
   FoundQr,
   NativeActRequest,
@@ -76,7 +77,7 @@ async function runHelper(request: Record<string, unknown>, timeoutMs: number): P
       }
     });
     child.stdin.on('error', () => undefined);
-    child.stdin.write(`${JSON.stringify(request)}\n`);
+    child.stdin.write(encodeNativeJsonLine(request));
   });
 }
 

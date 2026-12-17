@@ -216,23 +216,31 @@ export function retainBotGroupTrackedMentions(
     tracked: readonly BotGroupTrackedMention[];
     editStart?: number;
     editEnd?: number;
+    mapRange?: (start: number, end: number) => number | undefined;
   },
 ): BotGroupTrackedMention[] {
-  const prefixLimit = Math.min(previousText.length, text.length, Math.max(0, input.editStart ?? previousText.length));
-  let prefix = 0;
-  while (prefix < prefixLimit && previousText[prefix] === text[prefix]) prefix++;
-  let previousEnd = previousText.length, nextEnd = text.length;
-  const suffixLimit = Math.max(prefix, input.editEnd ?? prefix);
-  while (previousEnd > suffixLimit && nextEnd > prefix && previousText[previousEnd - 1] === text[nextEnd - 1]) {
-    previousEnd--; nextEnd--;
+  if (input.tracked.length === 0) return [];
+  let mapRange = input.mapRange;
+  if (!mapRange) {
+    const prefixLimit = Math.min(previousText.length, text.length, Math.max(0, input.editStart ?? previousText.length));
+    let prefix = 0;
+    while (prefix < prefixLimit && previousText[prefix] === text[prefix]) prefix++;
+    let previousEnd = previousText.length, nextEnd = text.length;
+    const suffixLimit = Math.max(prefix, input.editEnd ?? prefix);
+    while (previousEnd > suffixLimit && nextEnd > prefix && previousText[previousEnd - 1] === text[nextEnd - 1]) {
+      previousEnd--; nextEnd--;
+    }
+    const delta = text.length - previousText.length;
+    mapRange = (start, end) => end <= prefix ? start : start >= previousEnd ? start + delta : undefined;
   }
-  const delta = text.length - previousText.length;
-  const tracked = input.tracked.flatMap(mention => {
-    if (mention.start + 1 + mention.label.trim().length <= prefix) return [mention];
-    if (mention.start >= previousEnd) return [{ ...mention, start: mention.start + delta }];
-    return [];
-  });
-  return tracked.filter(mention => validPickedLabel(text, mention));
+  const tracked: BotGroupTrackedMention[] = [];
+  for (const mention of input.tracked) {
+    const start = mapRange(mention.start, mention.start + 1 + mention.label.trim().length);
+    if (start === undefined) continue;
+    const mapped = start === mention.start ? mention : { ...mention, start };
+    if (validPickedLabel(text, mapped)) tracked.push(mapped);
+  }
+  return tracked;
 }
 
 export function findBotGroupMentionQuery(

@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { View, useWindowDimensions } from "react-native";
+import { Platform, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { useNativeSheetPresentation } from "@/session/nativeModalPresentation";
@@ -100,13 +100,14 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
   const localHeight = (size: { width: number; height: number }) =>
     size.height *
     (bodySize.width && size.width ? bodySize.width / size.width : 1);
+  const inlineQrActions = mode === "qr" && Platform.OS === "ios" && Platform.isPad;
   const contentHeight =
     bodySize.height +
     localHeight(headerSize) +
-    localHeight(footerSize) +
+    (inlineQrActions ? 0 : localHeight(footerSize) + spacing.lg) +
     28 +
     spacing.md +
-    2 * spacing.lg;
+    spacing.lg;
   const sheetHeight = Math.min(
     height * 0.86 - insets.bottom,
     bodySize.width ? Math.ceil(contentHeight) : height * 0.86 - insets.bottom,
@@ -126,6 +127,62 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
           onPress: mode === "code" ? props.onDone : props.onSubmit,
         };
   const quietPicture = !snapshot.accountVerification && !snapshot.command && !snapshot.agentPicture && (!snapshot.picture || mode === "qr");
+  const footer = (
+    <VStack spacing={spacing.sm} modifiers={inlineQrActions ? [] : [layoutPriority(1), onGeometryChange(setFooterSize)]}>
+      {mode === "qr" && props.qr ? (
+        <QrActions qr={props.qr} busy={busy} onClose={onClose} onDone={snapshot.agentPicture ? props.onDone : undefined} />
+      ) : null}
+      {primary ? (
+        <VStack spacing={spacing.xs}>
+          <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textSecondary), multilineTextAlignment("center"), frame({ maxWidth: Infinity }), fixedSize({ horizontal: false, vertical: true })]}>
+            {t("interaction.inputHandoff.sheetNote")}
+          </Text>
+          <Button
+            onPress={primary.onPress}
+            modifiers={[buttonStyle("plain"), disabledModifier(primary.disabled), padding({ top: spacing.sm }), accessibilityLabel(primary.label)]}
+          >
+            <Text
+              modifiers={[
+                font({ textStyle: "body", weight: "semibold" }),
+                foregroundStyle(colors.ctaText),
+                frame({ maxWidth: Infinity, minHeight: BUTTON_HEIGHT }),
+                background(primary.disabled ? colors.textTertiary : colors.cta, shapes.capsule()),
+                contentShape(shapes.capsule()),
+              ]}
+            >
+              {busy ? t("interaction.inputHandoff.phase.working") : primary.label}
+            </Text>
+          </Button>
+          <Button onPress={onClose} modifiers={[buttonStyle("plain")]}>
+            <Text
+              modifiers={[
+                font({ textStyle: "body", weight: "medium" }),
+                foregroundStyle(colors.textPrimary),
+                frame({ maxWidth: Infinity, minHeight: BUTTON_HEIGHT - 8 }),
+                contentShape(shapes.rectangle()),
+              ]}
+            >
+              {t("interaction.inputHandoff.action.close")}
+            </Text>
+          </Button>
+        </VStack>
+      ) : null}
+      {quietPicture || props.onLiveView ? (
+        <HStack spacing={spacing.xl}>
+          <Spacer />
+          {!snapshot.accountVerification && mode === "qr" && props.qr?.view.text ? (
+            <QuietLink
+              label={t(props.qr.view.link ? "interaction.inputHandoff.qr.copyLink" : "interaction.inputHandoff.qr.copyText")}
+              onPress={props.qr.onCopy}
+            />
+          ) : null}
+          {quietPicture ? <QuietLink label={t("interaction.inputHandoff.action.picture")} disabled={busy} onPress={props.onPicture} /> : null}
+          {props.onLiveView ? <QuietLink label={t("interaction.inputHandoff.action.liveView")} onPress={props.onLiveView} /> : null}
+          <Spacer />
+        </HStack>
+      ) : null}
+    </VStack>
+  );
   const presentation = useNativeSheetPresentation({
     kind: "handoff-sheet",
     name: "inputHandoff.sheet",
@@ -147,7 +204,7 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
         <Group key={`${width}:${fontScale}`} modifiers={[presentationDragIndicator("visible"), presentationDetents([{ height: sheetHeight }])]}>
           <VStack spacing={spacing.lg} modifiers={[padding({ top: 28, leading: SIDE, trailing: SIDE, bottom: spacing.md })]}>
             <VStack modifiers={[frame({ maxWidth: Infinity }), layoutPriority(1), onGeometryChange(setHeaderSize)]}>
-              <SheetHeader snapshot={snapshot} compact={fields.length > 3 || width > height || height < COMPACT_HEIGHT || fontScale > 1.3} />
+              <SheetHeader snapshot={snapshot} compact={inlineQrActions || fields.length > 3 || width > height || height < COMPACT_HEIGHT || fontScale > 1.3} />
             </VStack>
             <ScrollView modifiers={[frame({ maxHeight: bodySize.height || Infinity }), scrollDismissesKeyboard("interactively"), ...(geometry ? [geometry] : [])]}>
               <VStack spacing={spacing.lg} modifiers={[frame({ maxWidth: Infinity }), padding({ bottom: spacing.sm })]}>
@@ -191,62 +248,10 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
                     {error}
                   </Text>
                 ) : null}
+                {inlineQrActions ? footer : null}
               </VStack>
             </ScrollView>
-            <VStack spacing={spacing.sm} modifiers={[layoutPriority(1), onGeometryChange(setFooterSize)]}>
-              {mode === "qr" && props.qr ? (
-                <QrActions qr={props.qr} busy={busy} onClose={onClose} onDone={snapshot.agentPicture ? props.onDone : undefined} />
-              ) : null}
-              {primary ? (
-                <VStack spacing={spacing.xs}>
-                  <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textSecondary), multilineTextAlignment("center"), frame({ maxWidth: Infinity }), fixedSize({ horizontal: false, vertical: true })]}>
-                    {t("interaction.inputHandoff.sheetNote")}
-                  </Text>
-                  <Button
-                    onPress={primary.onPress}
-                    modifiers={[buttonStyle("plain"), disabledModifier(primary.disabled), padding({ top: spacing.sm }), accessibilityLabel(primary.label)]}
-                  >
-                    <Text
-                      modifiers={[
-                        font({ textStyle: "body", weight: "semibold" }),
-                        foregroundStyle(colors.ctaText),
-                        frame({ maxWidth: Infinity, minHeight: BUTTON_HEIGHT }),
-                        background(primary.disabled ? colors.textTertiary : colors.cta, shapes.capsule()),
-                        contentShape(shapes.capsule()),
-                      ]}
-                    >
-                      {busy ? t("interaction.inputHandoff.phase.working") : primary.label}
-                    </Text>
-                  </Button>
-                  <Button onPress={onClose} modifiers={[buttonStyle("plain")]}>
-                    <Text
-                      modifiers={[
-                        font({ textStyle: "body", weight: "medium" }),
-                        foregroundStyle(colors.textPrimary),
-                        frame({ maxWidth: Infinity, minHeight: BUTTON_HEIGHT - 8 }),
-                        contentShape(shapes.rectangle()),
-                      ]}
-                    >
-                      {t("interaction.inputHandoff.action.close")}
-                    </Text>
-                  </Button>
-                </VStack>
-              ) : null}
-              {quietPicture || props.onLiveView ? (
-                <HStack spacing={spacing.xl}>
-                  <Spacer />
-                  {!snapshot.accountVerification && mode === "qr" && props.qr?.view.text ? (
-                    <QuietLink
-                      label={t(props.qr.view.link ? "interaction.inputHandoff.qr.copyLink" : "interaction.inputHandoff.qr.copyText")}
-                      onPress={props.qr.onCopy}
-                    />
-                  ) : null}
-                  {quietPicture ? <QuietLink label={t("interaction.inputHandoff.action.picture")} disabled={busy} onPress={props.onPicture} /> : null}
-                  {props.onLiveView ? <QuietLink label={t("interaction.inputHandoff.action.liveView")} onPress={props.onLiveView} /> : null}
-                  <Spacer />
-                </HStack>
-              ) : null}
-            </VStack>
+            {inlineQrActions ? null : footer}
           </VStack>
         </Group>
       </BottomSheet>
