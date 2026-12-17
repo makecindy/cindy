@@ -1,4 +1,8 @@
 import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
+import {
+  createHostMarketShareProxyGuard,
+  isMarketShareGuardedChannel,
+} from './host-window-adapters/hostMarketShareGuardCore.js';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { request as requestHttp } from 'undici';
@@ -99,6 +103,7 @@ interface RegionalLink {
 
 export interface HostIpcProxy {
   captureWindow?: HostWindowRoles['capture'];
+  captureShareGrantScope?(documentSignal: AbortSignal): (() => boolean) | null;
   openRegional?(document: CallerDocument, target: RegionalPushDocumentTarget): Promise<RegionalLink>;
   receiveRegional?(channel: string, envelope: unknown, stamp: unknown): boolean;
   retireDocument?(document: string): void;
@@ -756,6 +761,19 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   });
   return {
     captureWindow: deps.windows?.capture,
+    captureShareGrantScope(documentSignal) {
+      const generation = connectionGeneration;
+      const owner = { ...deps.readOwner() };
+      if (documentSignal.aborted || deps.isOwnerBoundaryPending?.() || !owner.canEnterApp) return null;
+      let pinnedInstance = instanceId;
+      return () => {
+        if (documentSignal.aborted || connectionGeneration !== generation || deps.isOwnerBoundaryPending?.()) return false;
+        if (pinnedInstance === null && instanceId !== null) pinnedInstance = instanceId;
+        if (pinnedInstance !== null && instanceId !== pinnedInstance) return false;
+        const current = deps.readOwner();
+        return current.canEnterApp && matchesHostIpcOwnerStamp(owner, current);
+      };
+    },
     receiveRegional(channel, envelope, ownerStamp) {
       const stream = deps.modelConnection?.();
       const value = envelope as { document?: unknown; streamId?: unknown; value?: unknown } | null;
@@ -993,18 +1011,20 @@ export function registerHostIpcProxies(input: {
     on?: RawOn;
     removeAllListeners?: (channel: string) => void;
   };
-  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument' | 'captureWindow'>;
+  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument' | 'captureWindow' | 'captureShareGrantScope'>;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
   readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
+  readonly isFocusedSender?: (event: IpcMainInvokeEvent) => boolean;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
   const entries = input.entries ?? HOST_IPC_ENTRIES;
   const focusEntry = entries.find(entry => entry.channel === HOST_IPC_FOCUS_CHANNEL);
   const outboxCommand = entries.find(entry => entry.channel === 'maker:bot-group:outbox-command');
+  const marketShareGuard = createHostMarketShareProxyGuard();
   type Document = { id: string; abort: AbortController; outboxOwner?: unknown;
     focusGeneration: number; latestFocus?: AbortController; focusCommit?: Promise<unknown> };
   const documents = new WeakMap<IpcMainInvokeEvent['sender'], Document>();
@@ -1130,7 +1150,21 @@ export function registerHostIpcProxies(input: {
           return input.invoke ? input.invoke(event, entry, params, caller) : input.proxy.invoke(entry, params, caller);
         });
       }
-      return input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
+      const dispatch = () =>
+        input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
+      if (isMarketShareGuardedChannel(entry.channel)) {
+        return marketShareGuard.invoke({
+          channel: entry.channel,
+          event,
+          args,
+          documentId: document.id,
+          documentSignal: document.signal,
+          captureScope: input.proxy.captureShareGrantScope,
+          isFocusedSender: input.isFocusedSender,
+          dispatch,
+        });
+      }
+      return dispatch();
     });
     registered.push(entry.channel);
   }
