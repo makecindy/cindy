@@ -1484,6 +1484,8 @@
     "privacyActive": "隱私畫面已啟。有人於機前點按或按鍵，先問斷連與否。",
     "privacyStarting": "正啟隱私畫面",
     "privacyStartFailed": "未能確知諸屏皆蔽，已斷連。請察彼機版本及權限。",
+    "privacyStartUnsupported": "彼機暫不支連前啟隱私畫面，已斷連。",
+    "privacyConnectWithoutHint": "欲保現場隱密，宜續斷連；若閉隱私畫面而連，彼機螢幕於現場可見。",
     "privacyStartTimeout": "久候隱私畫面之應而未至，已斷連。",
     "connectWithoutPrivacy": "停用隱私畫面並連接",
     "privacyFailed": "未能啟隱私畫面，機屏或仍可見。",

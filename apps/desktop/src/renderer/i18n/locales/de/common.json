@@ -1496,6 +1496,8 @@
     "privacyActive": "Der Sichtschutz ist aktiv. Klickt jemand am Computer oder drückt eine Taste, wird zuerst gefragt, ob die Verbindung getrennt werden soll.",
     "privacyStarting": "Sichtschutz wird aktiviert",
     "privacyStartFailed": "Die Abdeckung aller Bildschirme wurde nicht bestätigt. Die Verbindung wurde beendet. Prüfe Version und Berechtigungen des entfernten Computers.",
+    "privacyStartUnsupported": "Dieser Computer unterstützt das Aktivieren des Sichtschutzes vor der Verbindung noch nicht. Verbindung beendet.",
+    "privacyConnectWithoutHint": "Trenne die Verbindung, wenn der Bildschirm vor Ort verdeckt bleiben soll. Ohne Sichtschutz bleibt der Bildschirm des entfernten Computers vor Ort sichtbar.",
     "privacyStartTimeout": "Zeitüberschreitung beim Bestätigen des Sichtschutzes. Die Verbindung wurde beendet.",
     "connectWithoutPrivacy": "Sichtschutz ausschalten und verbinden",
     "privacyFailed": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar.",

@@ -105,6 +105,7 @@ import {
   type RemoteDesktopVideoSettings,
   type RemoteDesktopDisplayMode,
   isRemoteDesktopChannelRequest,
+  isRemoteDesktopPrivacyStartUnsupported,
   parseRemoteDesktopChannelReply,
   remoteDesktopChannelTimeoutMs,
 } from "@cindy/device-link";
@@ -493,6 +494,7 @@ export function RemoteDesktopSession({
   const [status, setStatus] = useState("connecting");
   const [appState, setAppState] = useState(AppState.currentState);
   const [error, setError] = useState<string | null>(null);
+  const [privacyStartUnsupported, setPrivacyStartUnsupported] = useState(false);
   const takeoverPromptOpen = useRef(false);
   const takeoverAction = useRef<() => void>(() => {});
   useEffect(() => {
@@ -504,6 +506,7 @@ export function RemoteDesktopSession({
   }, [error, t]);
   const privacyRequired = useRef(false);
   const protectedWindowsDevice = useRef<string | null>(null);
+  const privacyConfirmedDevice = useRef<string | null>(null);
   const [privacyStarting, setPrivacyStarting] = useState(false);
   const [missingDisplayTarget, setMissingDisplayTarget] = useState(false);
   const windowsDesktop = !handoff && !screenPlugin && caps?.platform === "win32";
@@ -1265,6 +1268,10 @@ export function RemoteDesktopSession({
         : /DESKTOP_STOPPED/.test(reason)
           ? "hostDisconnected"
           : remoteDesktopFailureKey(reason) ?? (privacy ? "privacyStartFailed" : null);
+      const unsupported =
+        blocked === "privacyStartFailed" &&
+        isRemoteDesktopPrivacyStartUnsupported(cause) &&
+        privacyConfirmedDevice.current !== deviceId;
       if (privacy) setOperations(false);
       setMissingDisplayTarget(missingTarget);
       stop(
@@ -1276,6 +1283,7 @@ export function RemoteDesktopSession({
           capsRef.current.value.automaticReconnect === true &&
           idleTimeoutPolicy.current > 0,
       );
+      setPrivacyStartUnsupported(unsupported);
       setError(blocked);
       if (
         blocked === "connectionBusy" &&
@@ -1496,6 +1504,7 @@ export function RemoteDesktopSession({
       timing.current = mark;
       mark("connect");
       setError(null);
+      setPrivacyStartUnsupported(false);
       setMissingDisplayTarget(false);
       setStatus(recovery.current.at ? "reconnecting" : "connecting");
       try {
@@ -1582,6 +1591,10 @@ export function RemoteDesktopSession({
           });
         if (current !== generation.current) return;
         setPrivacyStarting(false);
+        if (privacyRequired.current && next.privacyActive === true)
+          privacyConfirmedDevice.current = deviceId;
+        else if (!privacyRequired.current)
+          privacyConfirmedDevice.current = null;
         const display = next.display;
         if (targetDisplayId) {
           if (display?.id !== targetDisplayId) throw new Error("DESKTOP_DISPLAY_MISSING");
@@ -1737,6 +1750,7 @@ export function RemoteDesktopSession({
     if (idleTimeoutPolicy.current > 0 && capsRef.current?.value.idleLock) {
       recovery.current.enabled = false;
       void stopRef.current(false, exiting, true);
+      setPrivacyStartUnsupported(false);
       setError("backgroundDisconnected");
     } else pause(exiting);
   };
@@ -1800,9 +1814,11 @@ export function RemoteDesktopSession({
   const changePrivacy = (enabled: boolean) => {
     if (windowsDesktop) {
       protectedWindowsDevice.current = enabled ? deviceId : null;
+      if (!enabled) privacyConfirmedDevice.current = null;
       recovery.current.enabled = false;
       void stop();
       setOperations(false);
+      setPrivacyStartUnsupported(false);
       setError("privacyReconnect");
     }
     safety.onPrivacy(enabled);
@@ -1814,6 +1830,7 @@ export function RemoteDesktopSession({
     recovery.current.at = Date.now();
     recovery.current.delay = 1000;
     recovery.current.resuming = false;
+    setPrivacyStartUnsupported(false);
     setError(null);
     setMissingDisplayTarget(false);
     setStatus("reconnecting");
@@ -1836,6 +1853,7 @@ export function RemoteDesktopSession({
     recovery.current.at = Date.now();
     recovery.current.delay = 1000;
     recovery.current.resuming = false;
+    setPrivacyStartUnsupported(false);
     setError(null);
     setStatus("reconnecting");
     if (!ready.current) webview.current?.reload();
@@ -2784,6 +2802,7 @@ export function RemoteDesktopSession({
       presentationTimer.current
     )
       return;
+    setPrivacyStartUnsupported(false);
     setError(null);
     const viewOnly = !viewOnlySelected;
     viewOnlyRef.current = viewOnly;
@@ -4467,6 +4486,16 @@ export function RemoteDesktopSession({
                   {t("remoteDesktop.connectionTakingLong")}
                 </Text>
               )}
+              {windowsDesktop &&
+                (error === "privacyStartFailed" || error === "privacyStartTimeout") && (
+                  <Text style={styles.waitingLabel}>
+                    {t(
+                      error === "privacyStartFailed" && privacyStartUnsupported
+                        ? "remoteDesktop.privacyStartUnsupportedHint"
+                        : "remoteDesktop.privacyConnectWithoutHint",
+                    )}
+                  </Text>
+                )}
               {error &&
                 error !== "permissionHint" &&
                 button(

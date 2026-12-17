@@ -1514,6 +1514,8 @@
     "privacyActive": "L'écran de confidentialité est activé. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
     "privacyStarting": "Activation de l’écran de confidentialité",
     "privacyStartFailed": "La protection de tous les écrans n’a pas pu être confirmée. Connexion interrompue. Vérifiez la version et les autorisations de l’ordinateur distant.",
+    "privacyStartUnsupported": "Cet ordinateur ne prend pas encore en charge l’activation de l’écran de confidentialité avant la connexion. Connexion interrompue.",
+    "privacyConnectWithoutHint": "Restez déconnecté si la confidentialité sur place est nécessaire. Sans écran de confidentialité, l’écran de l’ordinateur distant reste visible sur place.",
     "privacyStartTimeout": "Le délai de confirmation de l’écran de confidentialité a expiré. Connexion interrompue.",
     "connectWithoutPrivacy": "Désactiver l’écran de confidentialité et se connecter",
     "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
