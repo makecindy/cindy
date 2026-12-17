@@ -29,6 +29,7 @@ import { scheduleMainAppPresenceRestore } from '../appPresence.js';
 import { openMainWindowVoiceSettings } from '../deepLink.js';
 import { createSecureWebPreferences } from '../security/secureWebPreferences.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { onQuit } from '../lifecycle.js';
 import {
   assertTrustedAppRendererEvent,
@@ -2489,17 +2490,44 @@ function startLoadedOverlaySession(window: BrowserWindow, shortcutInvokedAt: num
     return;
   }
   overlayPresentationAwaitingShow = true;
+  let showAttempted = false;
+  const runShow = (): void => {
+    if (showAttempted || !isCurrentOverlayPresentation(window, presentationSeq)) return;
+    showAttempted = true;
+    try {
+      show();
+    } catch (error) {
+      overlayPresentationAwaitingShow = false;
+      log.warn('global overlay show failed', {
+        phase: 'show-overlay',
+        error: describeErrorChain(error),
+      });
+    }
+  };
   void focusedDisplayQuery
     .then((focusedDisplay) => {
       if (!isCurrentOverlayPresentation(window, presentationSeq)) {
         log.debug('focused display result dropped: overlay presentation no longer current');
         return;
       }
-      if (focusedDisplay) positionOverlayWindow(window, focusedDisplay);
-      show();
+      if (focusedDisplay) {
+        try {
+          positionOverlayWindow(window, focusedDisplay);
+        } catch (error) {
+          log.warn('focused display overlay positioning failed; falling back to default show', {
+            phase: 'position-overlay-window',
+            error: describeErrorChain(error),
+          });
+        }
+      }
+      runShow();
     })
-    .catch(() => {
-      if (isCurrentOverlayPresentation(window, presentationSeq)) show();
+    .catch((error: unknown) => {
+      log.warn('focused display query failed; falling back to default show', {
+        phase: 'focused-display-query',
+        error: describeErrorChain(error),
+      });
+      runShow();
     });
 }
 
