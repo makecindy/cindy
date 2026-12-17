@@ -1,7 +1,7 @@
 # Cindy Design System（不可约简视觉裁决）
 
 > **读取时机**：新增或修改任何 Desktop/Mobile UI 组件、样式、布局、动效或文案之前
-> **适用路径**：`apps/desktop/src/renderer/**`、`apps/mobile/app/**`、`apps/mobile/src/**/*.tsx`、`apps/mobile/src/theme/**`、`packages/design-tokens/**`
+> **适用路径**：`apps/desktop/src/renderer/**`、`apps/mobile/app/**`、`apps/mobile/src/**/*.tsx`、`apps/mobile/src/theme/**`、`apps/harmony/entry/src/main/ets/pages/**`、`packages/design-tokens/**`
 
 - **双模式与语义 Token**：所有界面必须同时成立 Light/Dark，一律使用语义 Token（禁硬编码色值，由 `pnpm check:design-colors` 门禁）；优先复用 `apps/desktop/src/renderer/components/ui/*` 标准原语（`Button`/`Input`/`SearchInput`/`Select`/`Badge`/`ConfirmDialog`/`SettingsRow`/`Spinner` 等）。
 - **三层层次**：全窗页面用扁平 `--surface` + 1px `--border-default` 分隔（不做整页 Card 拆分）；居中卡片/弹窗/输入框等浮起控件用 `--surface-elevated`；默认无阴影，仅浮层用 `--shadow-menu`。
@@ -34,7 +34,7 @@
 
 短消息按内容收窄。长消息和 Markdown 表格最多使用所在消息行的 86%，侧边操作栏至少留出 120px。消息行宽度不超过 480px 时，主对话的操作栏移到气泡下方，正文可用整行。宽屏布局按用户选择的内容宽度计算消息行。
 
-群聊个人 @ 原文定位使用临时绝对定位高亮浮层（隐藏时不占布局），仅该浮层可复用 `--shadow-menu`。常态消息气泡及其他伙伴页面仍保持无阴影；显示和消退不改变消息尺寸、留白或滚动位置。
+群聊所有消息定位（个人 @ 提醒、话题列表跳转、引用原文、贴回主群、失败提醒与通知跳转）统一使用同一套临时绝对定位高亮浮层（柔和 `--bot-unread-bg` 浅底、无描边无阴影、平滑淡入淡出，隐藏时不占布局）；不得在群内为不同定位入口混用多套高亮样式。常态消息气泡及其他伙伴页面保持无阴影；显示和消退不改变消息尺寸、留白或滚动位置。
 
 ## 用户消息附图
 

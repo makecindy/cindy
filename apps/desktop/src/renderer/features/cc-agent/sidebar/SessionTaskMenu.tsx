@@ -49,7 +49,7 @@ import { isTaskTurnRunning } from './runningTaskMove';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } from './SessionSnoozeAction';
 import { TaskMoveDialog } from './TaskMoveDialog';
-import { canContinueElsewhere } from './taskMoveClient';
+import { canContinueElsewhere, continueElsewhereBlockedReason } from './taskMoveClient';
 import { TaskRuntimePluginsDialog } from './TaskRuntimePluginsDialog';
 import { SessionProjectSettingsDialog } from './SessionProjectMenuButton';
 import { setSessionNotificationsMuted } from './sessionNotificationMute';
@@ -71,6 +71,7 @@ interface Props {
   allowArchiveWhenWriteBlocked?: boolean;
   sideOffset?: number;
   returnFocus: () => void;
+  restoreFocusOnEscape?: boolean;
   onRename: () => void;
   onPin: () => void;
   onArchive: () => void;
@@ -120,6 +121,7 @@ function ActiveSessionTaskMenu({
   allowArchiveWhenWriteBlocked = false,
   sideOffset = 4,
   returnFocus,
+  restoreFocusOnEscape = false,
   onRename,
   onPin,
   onArchive,
@@ -382,6 +384,12 @@ function ActiveSessionTaskMenu({
       </DropdownMenuItem>
     );
   };
+  const handleEscapeKeyDown = (event: KeyboardEvent) => {
+    if (!restoreFocusOnEscape || event.defaultPrevented) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) returnFocus();
+    });
+  };
   const separator = <DropdownMenuSeparator />;
   return (
     <div
@@ -397,6 +405,7 @@ function ActiveSessionTaskMenu({
         sideOffset={sideOffset}
         collisionPadding={TASK_MENU_COLLISION_PADDING}
         className="flex max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-32 flex-col"
+        onEscapeKeyDown={handleEscapeKeyDown}
         onClick={(event) => event.stopPropagation()}
         onCloseAutoFocus={(event) => {
           if (dialog || suppressCloseAutoFocusRef.current) {
@@ -416,6 +425,7 @@ function ActiveSessionTaskMenu({
                 item(pinned ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
               {canSnooze && (
                 <SessionSnoozeSubmenu
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   session={session}
                   action={snoozeAction}
                   shortcut={effectiveShortcuts?.snooze}
@@ -479,6 +489,7 @@ function ActiveSessionTaskMenu({
                   />
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   sideOffset={4}
                   className="min-w-40"
                 >
@@ -518,6 +529,7 @@ function ActiveSessionTaskMenu({
             <>
               {!pluginPage && !archived && !empty && !session.remoteHostId && !session.taskMove && (
                 <TaskMoveSubmenu
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   session={session}
                   disabled={ownerActionsBlocked}
                   localProjects={move}
@@ -527,6 +539,7 @@ function ActiveSessionTaskMenu({
                       ? (deviceId) => setDialog({ kind: 'migration', deviceId })
                       : undefined
                   }
+                  continueElsewhereBlockedReason={continueElsewhereBlockedReason(session)}
                 />
               )}
               {!pluginPage && exportShare}

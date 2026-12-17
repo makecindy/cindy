@@ -12,7 +12,8 @@ import type { CardRoute } from '../im/feishu/taskCards.js';
 const deliveryReasons = [
   'SILENT', 'CONFIRM', 'UNSUPPORTED', 'CARD_SCHEDULE_UNSUPPORTED', 'INVALID_ARGS', 'BINDING_MISMATCH', 'BOUND_SCOPE_UNAVAILABLE',
   'NOT_CHAT_MEMBER', 'RATE_LIMITED', 'IDEMPOTENCY_CONFLICT', 'CARD_UNAVAILABLE', 'CARD_PERMISSION_MISSING_STORE_APP',
-  'CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_PERSONAL_APP', 'UNKNOWN', 'FAILED', 'CONNECTION',
+  'CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_PERSONAL_APP',
+  'CARD_GROUP_PERMISSION_MISSING_ORG_APP', 'CARD_GROUP_PERMISSION_MISSING_STORE_APP', 'UNKNOWN', 'FAILED', 'CONNECTION',
 ] as const;
 const knownReasons = new Set<string>(deliveryReasons);
 export type DeliveryReason = typeof deliveryReasons[number] | `FEISHU_${number}`;
@@ -21,6 +22,9 @@ function isReason(value: unknown): value is DeliveryReason {
 }
 function reasonText(reason: string) {
   if (!isReason(reason)) return imText('scheduler.feishuDelivery.FAILED');
+  if (reason === 'CARD_GROUP_PERMISSION_MISSING_ORG_APP' || reason === 'CARD_GROUP_PERMISSION_MISSING_STORE_APP') {
+    return imText('scheduler.feishuDelivery.api', { code: '99991672' });
+  }
   if (reason.startsWith('FEISHU_')) return imText('scheduler.feishuDelivery.api', { code: reason.slice(7) });
   return imText('scheduler.feishuDelivery.' + (reason === 'CARD_SCHEDULE_UNSUPPORTED' ? 'UNSUPPORTED' : reason));
 }
@@ -148,6 +152,33 @@ export async function writeScheduleGrant(
     if (fingerprint) entries.push({ key, value: { fingerprint, generation: randomUUID(), ...(targetSessionId && { target: digest(targetSessionId) }) } });
     return { set: { entries } };
   }, { assertCurrent: check, assertWritable: options?.assertWritable });
+}
+
+export async function retargetScheduleGrants(
+  previousSessionId: string,
+  nextSessionId: string,
+  scheduleIds: readonly string[],
+  options?: { assertCurrent?: () => void; assertWritable?: () => void },
+): Promise<number> {
+  if (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId || scheduleIds.length === 0) return 0;
+  const targetKeys = new Set(scheduleIds.map(id => digest(id)));
+  const previousDigest = digest(previousSessionId);
+  const nextDigest = digest(nextSessionId);
+  const before = grants.inspect();
+  if (before.status !== 'ready' || !before.value.entries.some(e => targetKeys.has(e.key) && e.value.target === previousDigest)) {
+    return 0;
+  }
+  let updated = 0;
+  await grants.commitAtomic(({ value }) => {
+    updated = 0;
+    const entries = value.entries.map(entry => {
+      if (!targetKeys.has(entry.key) || entry.value.target !== previousDigest) return entry;
+      updated += 1;
+      return { key: entry.key, value: { ...entry.value, target: nextDigest } };
+    });
+    return updated > 0 ? { set: { entries } } : {};
+  }, { assertCurrent: options?.assertCurrent, assertWritable: options?.assertWritable });
+  return updated;
 }
 
 export interface OrphanGrantSweep {

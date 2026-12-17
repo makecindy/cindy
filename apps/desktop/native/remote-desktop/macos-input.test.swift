@@ -1,3 +1,11 @@
+do {
+  let initialLocation = location
+  let initialClickTime = lastClickAt
+  prewarmMouseEventCreation()
+  precondition(buttons.isEmpty && keys.isEmpty && location == initialLocation)
+  precondition(clickCount == 0 && lastClickButton == -1 && lastClickAt == initialClickTime)
+}
+
 for down in [true, false] {
   keys = []
   let desktop = makeKeyEvent(103, down)!
@@ -150,19 +158,36 @@ do {
   precondition(!LockKeyGate.isTouchIDTap(rawType: PrivacyExtraEvent.systemDefined, subtype: 8))
   precondition(!LockKeyGate.isTouchIDTap(rawType: PrivacyExtraEvent.systemDefined, subtype: 17))
   precondition(!LockKeyGate.isTouchIDTap(rawType: 10, subtype: 16))
+  precondition(!gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.idleCheckInterval)
   precondition(gate.press(now: 10))
+  precondition(gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.pendingCheckInterval)
   precondition(!gate.press(now: 10.3))
   precondition(!gate.press(now: 10.9))
   precondition(!gate.overdue(now: 11.9))
   precondition(gate.overdue(now: 12.1))
+  precondition(!gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.idleCheckInterval)
   precondition(!gate.overdue(now: 15))
   precondition(gate.press(now: 20))
+  precondition(gate.hasPending)
   gate.acknowledge()
+  precondition(!gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.idleCheckInterval)
   precondition(!gate.overdue(now: 30))
   precondition(!gate.takePending())
   precondition(gate.press(now: 31))
   precondition(gate.takePending())
   precondition(!gate.takePending())
+
+  var health = LockKeyHealthSchedule()
+  precondition(health.due(now: 10.0))
+  precondition(!health.due(now: 10.25))
+  precondition(!health.due(now: 11.4))
+  precondition(health.due(now: 11.5))
+  precondition(!health.due(now: 12.9))
+  precondition(health.due(now: 13.0))
 
   var results: [(Bool, Int32)] = []
   let pendingExit = LockKeys { results.append(($0, $1)) }

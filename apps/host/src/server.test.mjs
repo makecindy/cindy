@@ -763,14 +763,14 @@ for (const boundary of ['logout', 'expired-owner', 'stop']) {
     const bridge = createPlatformClientBridge({ ownerId: 'fixture-owner', assertCurrent() {} });
     let entered;
     const started = new Promise(resolve => { entered = resolve; });
-    const server = createHostServer({ token: TOKEN, platformClient: () => bridge,
+    const server = createHostServer({ token: TOKEN, instanceId: 'fixture-host', platformClient: () => bridge,
       browserBackend: () => { entered(); return bridge.call({ method: 'browser.probe' }); },
       logout: async () => { assert.equal(bridge.status().waiting, 0); return { authenticated: false }; },
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(() => { bridge.close(); server.closeAllConnections(); server.close(); });
     const base = `http://127.0.0.1:${server.address().port}`;
-    const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+    const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'fixture-host', 'content-type': 'application/json' };
     const pending = fetch(`${base}/api/browser-backend/get-health`, { method: 'POST', headers, body: '{}' });
     await started;
     assert.equal(bridge.status().waiting, 1);
@@ -866,4 +866,10 @@ test('private Host pushes are native-only in live SSE and both replay modes', as
   const replay = await open('protocol=2&since=0&runtime=' + start.runtime, nativeHeaders);
   assert.deepEqual((await replay.through(end)).filter(event => event.type !== 'host_stream'), [...full, fence]);
   await replay.cancel();
+});
+
+test('loopback server configures keepAliveTimeout above synchronous helper pauses', () => {
+  const server = createHostServer({ token: TOKEN, probe: () => ({ status: 'ok' }) });
+  assert.ok(server.keepAliveTimeout >= 65_000);
+  assert.ok(server.headersTimeout > server.keepAliveTimeout);
 });

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -36,7 +37,7 @@ import { RemoteAgentRunClient } from '../controller/runClient';
 import { RemoteAgentPoller } from '../controller/poller';
 import { parseRemoteAgentRequest } from '@cindy/device-link';
 import { TunnelLinkActivity } from '../host/linkActivity';
-import { ExecServerRelay } from '../controller/execServerRelay';
+import { ExecServerRelay, execServerActions, mapExecServerParams } from '../controller/execServerRelay';
 import type { ManagedSkillOverlay } from '../controller/managedSkillOverlay';
 import { RemoteExecutor } from '../executor/executor';
 import { ExecutorGate, type ExecutorAction, type ExecutorGateDecision } from '../executor/gate';
@@ -545,6 +546,59 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       expect(await reply(2, native)).toEqual({ id: 2, result: { path: canonical } });
     } finally { relay.close(); }
   });
+
+  it('maps fs/getMetadataBatch paths, applies managed Skill overlays, isolates invalid URIs, and gates non-metadata paths arrays', async () => {
+    const { relay, send, reply, replies, shadow, project, uri } = managedSetup();
+    const expectedSkills = pathToFileURL(path.join(project, '.agents', 'skills')).href;
+    const expectedAgents = pathToFileURL(path.join(project, 'AGENTS.md')).href;
+    try {
+      expect(execServerActions('fs/getMetadataBatch', { paths: [expectedAgents] }, project)).toEqual([]);
+      expect(execServerActions('fs/readFile', { paths: [expectedAgents] }, project)).toEqual([
+        { kind: 'read', path: path.join(project, 'AGENTS.md') },
+      ]);
+      expect(execServerActions('fs/removeBatch', { paths: [expectedAgents] }, project)).toEqual([
+        { kind: 'write', path: path.join(project, 'AGENTS.md') },
+      ]);
+
+      const mapped = mapExecServerParams({
+        paths: [uri(`${shadow}/AGENTS.md`), uri(`${shadow}/.agents/skills`)],
+        sandbox: null,
+      }, new ExecutorWorkspace({ workingDir: project, aliases: [{ from: shadow, to: project }] }), 'fs/getMetadataBatch') as { paths: string[] };
+      expect(mapped.paths).toEqual([expectedAgents, expectedSkills]);
+
+      const batchPaths = [
+        uri(`${shadow}/AGENTS.md`),
+        uri(`${shadow}/.agents/skills`),
+        'file:///tmp/%ZZ',
+      ];
+      send({ id: 10, method: 'fs/getMetadataBatch', params: { paths: batchPaths, sandbox: null } });
+      const forwarded = JSON.parse(spawned.lines.at(-1)!) as { id: number; method: string; params: { paths: string[] } };
+      expect(forwarded.method).toBe('fs/getMetadataBatch');
+      expect(forwarded.params.paths).toEqual([expectedAgents, expectedSkills]);
+
+      const batchReply = await reply(10, {
+        result: {
+          results: [
+            { Ok: { isDirectory: false, isFile: true, isSymlink: false, size: 12, createdAtMs: 1, modifiedAtMs: 1 } },
+            { Err: { code: -32004, message: 'No such file or directory (os error 2)' } },
+          ],
+        },
+      });
+      const results = (batchReply.result as { results: unknown[] }).results;
+      expect(results[0]).toEqual({ Ok: { isDirectory: false, isFile: true, isSymlink: false, size: 12, createdAtMs: 1, modifiedAtMs: 1 } });
+      expect(results[1]).toMatchObject({ Ok: { isDirectory: true, isFile: false } });
+      expect(results[2]).toMatchObject({ Err: { code: -32602 } });
+
+      const forwardedBeforeAllInvalid = spawned.lines.length;
+      send({ id: 11, method: 'fs/getMetadataBatch', params: { paths: ['file:///tmp/%ZZ', 'file:///tmp/%E0%A4%A'], sandbox: null } });
+      await vi.waitFor(() => expect(replies.some((item) => item.id === 11)).toBe(true));
+      expect(spawned.lines.length).toBe(forwardedBeforeAllInvalid);
+      const immediateReply = replies.find((item) => item.id === 11) as { id: number; result: { results: unknown[] } };
+      expect(immediateReply.result.results).toHaveLength(2);
+      expect(immediateReply.result.results[0]).toMatchObject({ Err: { code: -32602 } });
+      expect(immediateReply.result.results[1]).toMatchObject({ Err: { code: -32602 } });
+    } finally { relay.close(); }
+  });
 });
 
 describe('pending exec-server reads', () => {
@@ -590,6 +644,51 @@ describe('pending exec-server reads', () => {
       await vi.advanceTimersByTimeAsync(30_000);
       expect(warn).not.toHaveBeenCalled();
       expect(spawned.lines).toHaveLength(4);
+    } finally {
+      delivered();
+      relay.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('tracks stalled metadata lookups with method, phase, and elapsed time without leaking paths', async () => {
+    vi.useFakeTimers();
+    const warn = vi.fn();
+    let delivered!: () => void;
+    const pushing = new Promise<void>((resolve) => { delivered = resolve; });
+    let started!: () => void;
+    const pushStarted = new Promise<void>((resolve) => { started = resolve; });
+    const relay = new ExecServerRelay({
+      codexPath: 'codex', cwd: root, workspace: new ExecutorWorkspace({ workingDir: root }),
+      authorize: () => ({ ok: true }), log: { warn },
+      push: async () => { started(); await pushing; },
+    });
+    const sendMeta = (id: string, method: 'fs/getMetadata' | 'fs/getMetadataBatch', params: Record<string, unknown>) =>
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'message', data: JSON.stringify({ id, method, params }) });
+    const reply = (id: string) => spawned.outputs[0].write(JSON.stringify({ id, result: {} }) + '\n');
+    try {
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
+      sendMeta('secret-meta-child', 'fs/getMetadata', { path: path.join(root, 'secret-path') });
+      for (let i = 0; i < 20; i += 1) {
+        sendMeta(`burst-meta-${i}`, 'fs/getMetadata', { path: path.join(root, `burst-${i}`) });
+      }
+      relay.handle({
+        t: 'ws',
+        connId: 'c1',
+        kind: 'message',
+        data: JSON.stringify({ id: 'secret-read-file', method: 'fs/readFile', params: { path: path.join(root, 'secret-read') } }),
+      });
+      sendMeta('secret-batch-push', 'fs/getMetadataBatch', { paths: [path.join(root, 'secret-batch')] });
+      reply('secret-batch-push');
+      await pushStarted;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(warn.mock.calls).toEqual([
+        ['remote agent: exec-server fs/read pending', { method: 'fs/getMetadata', phase: 'awaiting-child-reply', elapsedMs: 15_000 }],
+        ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-child-reply', elapsedMs: 15_000 }],
+        ['remote agent: exec-server fs/read pending', { method: 'fs/getMetadataBatch', phase: 'awaiting-push', elapsedMs: 15_000 }],
+      ]);
+      delivered();
+      await vi.waitFor(() => expect(relay.stats().pushes).toBe(1));
     } finally {
       delivered();
       relay.close();

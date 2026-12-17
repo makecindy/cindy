@@ -9,7 +9,7 @@ import { ApiError } from '@/api/client';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { palettes, type ThemeMode } from '@/theme/tokens';
 import { compositeFill, contrastRatio } from './wallpaperContrast';
-import { wallpaperReadingFill } from '@/theme/wallpaper';
+import { wallpaperReadingFill, type WallpaperChoice } from '@/theme/wallpaper';
 import { Platform } from 'react-native';
 import { clearSharedTaskInvitationIntent, receiveSharedTaskInvitationIntent, getPendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
 import SharedSessionScreen from '../../app/shared-session';
@@ -84,7 +84,7 @@ vi.mock('@/theme/wallpaper', async importOriginal => ({
   ...await importOriginal<typeof import('@/theme/wallpaper')>(),
   useWallpaper: () => ({ selected: h.selected, appearance: { visibility: 100, blur: 0 } }),
 }));
-vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: () => createElement('i', { 'data-testid': 'wallpaper' }) }));
+vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: ({ choice }: { choice?: WallpaperChoice }) => createElement('i', { 'data-testid': 'wallpaper', 'data-visibility': choice?.appearance?.visibility }) }));
 let element: HTMLDivElement;
 let root: Root;
 const detail = { sharedTaskId: 'shared', sessionId: 'task', hostDeviceId: 'desktop', status: 'active', title: 'Design review', memberLabels: [{ memberId: 'member', displayName: 'Guest' }] };
@@ -129,7 +129,7 @@ it.each(['dark', 'light'] as const)('keeps the native iOS shared-task header tra
   }
 });
 
-it.each(['dark', 'light'] as const)('backs Android shared-task management content in %s mode', async mode => {
+it.each(['dark', 'light'] as const)('keeps Android management readable on a continuous wallpaper in %s mode', async mode => {
   h.mode = mode; h.params = { mode: 'manage' };
   h.api.list.mockResolvedValue([owned('Owned report'), { ...owned('Already joined'), ownerAccountId: 'other' }]);
   const fill = wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 });
@@ -149,13 +149,12 @@ it.each(['dark', 'light'] as const)('backs Android shared-task management conten
         const text = [...element.querySelectorAll('span')].find(span => span.textContent === label)!;
         expect(text, label).toBeTruthy();
         const backing = text.closest<HTMLElement>(`[data-fill="${fill}"]`);
-        expect(Boolean(backing), label).toBe(selected === 'custom');
-        if (backing) {
-          const frame = mode === 'dark' ? '#ffffff' : '#000000';
-          expect(contrastRatio(text.dataset.ink!, compositeFill(backing.dataset.fill, frame)), label).toBeGreaterThanOrEqual(4.5);
-        }
+        expect(backing, label).toBeNull();
+        const frame = mode === 'dark' ? '#ffffff' : '#000000';
+        expect(contrastRatio(text.dataset.ink!, selected === 'custom' ? compositeFill(fill, frame) : palettes[mode].surface), label).toBeGreaterThanOrEqual(4.5);
       }
       expect(element.querySelector('main')!.closest(`[data-fill="${fill}"]`)).toBeNull();
+      expect(element.querySelector('[data-testid="wallpaper"]')?.getAttribute('data-visibility')).toBe(selected === 'custom' ? '6' : '100');
     }
   }
   h.selected = 'custom'; h.params = {};
@@ -164,6 +163,26 @@ it.each(['dark', 'light'] as const)('backs Android shared-task management conten
   expect(intro.closest(`[data-fill="${fill}"]`)).toBeTruthy();
 
 });
+it.each([
+  ['ios', 'light'], ['ios', 'dark'], ['android', 'light'], ['android', 'dark'],
+] as const)('keeps empty management and admission usable without a page panel on %s in %s mode', async (platform, mode) => {
+  Platform.OS = platform; h.mode = mode; h.selected = 'custom'; h.params = { mode: 'manage' };
+  await render();
+  const fill = wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 });
+  for (const key of ['sharedTask.title', 'sharedTask.ownedEmptyTitle', 'sharedTask.ownedEmptyHint']) {
+    const text = [...element.querySelectorAll('span')].find(span => span.textContent === key)!;
+    expect(text, key).toBeTruthy();
+    expect(text.closest(`[data-fill="${fill}"]`)).toBeNull();
+  }
+  await click('sharedTask.joinedTab');
+  expect(element.textContent).toContain('sharedTask.joinedEmptyTitle');
+  await click('sharedTask.join');
+  expect(element.querySelector('[role="dialog"]')).toBeTruthy();
+  await click('sharedTask.cancelOperation');
+  expect(element.querySelector('[role="dialog"]')).toBeNull();
+  expect(element.textContent).toContain('sharedTask.joinedEmptyTitle');
+});
+
 it.each(['cindy-make', 'cindy-make-merge'])('hides cold %s shares from both account management lists', async source => {
   h.params = { mode: 'manage' };
   let shares = [owned('Legacy owned'), { ...owned('Legacy joined'), ownerAccountId: 'other' }];

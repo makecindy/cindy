@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import childProcess, { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,7 +21,8 @@ function fixture(t: TestContext, parent = os.tmpdir()): string {
 function snapshotVolume(root: string): boolean {
   const type = fs.statfsSync(root, { bigint: true }).type;
   if (process.platform === 'darwin') {
-    return type === 25n || type === 26n || (type === 28n && fs.statfsSync('/', { bigint: true }).type === 28n);
+    return type === 25n || type === 26n ||
+      ((type === 27n || type === 28n) && fs.statfsSync('/', { bigint: true }).type === type);
   }
   return process.platform === 'linux' && [0xef53n, 0x58465342n, 0x9123683en, 0x01021994n].includes(type);
 }
@@ -58,7 +59,7 @@ test('unavailable OS account roots refuse a lock', () => {
   assert.throws(() => lockDomainKey('../bad', failed), TypeError);
 });
 
-test('Darwin type 26 needs no system check and type 28 requires matching system evidence',
+test('Darwin directory identity verifies matching boot evidence for alternative APFS types',
   { skip: process.platform !== 'darwin' }, t => {
     const root = fixture(t);
     const statfs = fs.statfsSync;
@@ -83,6 +84,22 @@ test('Darwin type 26 needs no system check and type 28 requires matching system 
     assert.equal(verifyDirIdentity(systemVolumeSnapshot).kind, 'current');
     systemType = 26n;
     assert.equal(verifyDirIdentity(systemVolumeSnapshot).kind, 'uncertain');
+
+    directoryType = 27n;
+    let mountAvailable = false;
+    const mount = t.mock.method(childProcess, 'execFileSync', () => {
+      if (!mountAvailable) throw new Error('mount information unavailable');
+      return '/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n';
+    });
+    assert.equal(captureDirIdentity(root).kind, 'uncertain');
+    assert.equal(mount.mock.callCount(), 0);
+    systemType = 27n;
+    assert.equal(captureDirIdentity(root).kind, 'uncertain');
+    mountAvailable = true;
+    const verifiedBootSnapshot = captureDirIdentity(root);
+    assert.ok(verifiedBootSnapshot.kind === 'directory');
+    assert.equal(verifyDirIdentity(verifiedBootSnapshot).kind, 'current');
+    assert.equal(mount.mock.callCount(), 2);
   });
 
 test('trusted snapshots detect directory replacement and refuse untrusted filesystems', t => {

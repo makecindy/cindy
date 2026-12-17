@@ -12,6 +12,7 @@ import {
   parseProviderSharePeer,
 } from '@cindy/device-link';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
+import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
@@ -29,11 +30,15 @@ import {
   shouldDowngradeParkedToFresh,
   type BuildHandoffOptions,
   type UserReplayHandoff,
+  type UserReplayTarget,
   type HandoffCoverage,
   type DbAgentKind,
   type HandoffSourceMessage,
 } from './agentHandoff.js';
-import { cancelPendingModelGroupAlignment, modelGroupBindingMatchesTarget, unbindModelGroupSession, type PendingModelGroupTarget } from '../model-groups/sessionBindings.js';
+import {
+  cancelPendingModelGroupAlignment, matchingModelGroupBinding, readModelGroupSessionBinding,
+  targetMatchesPickedKey, unbindModelGroupSession, type PendingModelGroupTarget,
+} from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { redactLocalPathText } from './coldPiRehydrationFailure.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-catalog.js';
@@ -48,6 +53,7 @@ import {
   type DbEngineKind,
 } from '../../shared/agentKindConversion.js';
 import {
+  captureSessionRuntimeOverrideCleanup,
   recordSessionRuntimeRouteChange,
   sanitizeRouteChangeReason,
   type SessionRuntimeRouteChangeActor,
@@ -177,10 +183,12 @@ export interface AgentSwitchBoundaryContent {
   fromProviderId?: string | null;
   toProviderId?: string | null;
   fromSdkSessionId: string | null;
+  toSdkSessionId?: string;
   fromContextTokens?: number | null;
   fromNativeResumeSupported?: boolean;
   parkedReplayWatermark?: { sdkSessionId: string; createdAt: number; rowid: number; contextTokens?: number | null };
   handoff: string;
+  accountReplay?: UserReplayHandoff;
   handoffCoverage?: HandoffCoverage;
   handoffChars?: number;
   handoffTokens?: number;
@@ -329,6 +337,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   listCompanionSessionIds?(sessionId: string): Promise<{ sessionIds: string[]; chatsTruncated: boolean } | undefined>;
   relocateNativeHistory?(input: {
     sessionId: string; kind: 'claude-code' | 'codex' | 'pi'; nativeId: string; workingDir: string;
+    providerId?: string | null;
     fromDevice: string | null; toDevice: string | null; assertCurrent(): void;
     onProgress?: () => void;
   }): Promise<string | null>;
@@ -532,6 +541,7 @@ export function projectPendingModelGroupTarget(intent?: PendingAgentSwitchIntent
     model: intent.model,
     agentDeviceId: intent.targetAgentDeviceId,
     pickedKey: intent.modelGroupPickedKey ?? (intent.configStaged ? undefined : null),
+    ...(intent.persistedModelChoice ? { manualChoiceRevision: parseSessionModelChoice(intent.persistedModelChoice)?.revision } : {}),
   };
 }
 
@@ -571,7 +581,10 @@ export function createPendingAgentSwitchRegistry(
     if (stored?.choice.kind === 'manual') {
       if (current?.persistedModelChoice !== stored.raw) {
         const intent = stored.choice.intent;
+        const binding = readModelGroupSessionBinding(sessionId, { repair: false });
         snapshot.pending.set(sessionId, { ...intent, persistedModelChoice: stored.raw,
+          ...(binding?.manualChoiceRevision === stored.revision && targetMatchesPickedKey(binding.pickedKey, projectPendingModelGroupTarget(intent))
+            ? { modelGroupPickedKey: binding.pickedKey } : {}),
           ...(intent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) });
         snapshot.revisions.set(sessionId, (revision ?? 0) + 1);
       }
@@ -789,7 +802,7 @@ export async function relocateForFreshStart(
   if (dbKind !== 'acp' && !params.sharedRelocation && fromAgentDeviceId !== agentDeviceId && row.sdkSessionId && row.workingDir && deps.relocateNativeHistory) {
     try {
       nativeId = await deps.relocateNativeHistory({ sessionId, kind: dbToMakerAgentKind(dbKind),
-        nativeId: row.sdkSessionId, workingDir: row.workingDir, fromDevice: fromAgentDeviceId, toDevice: agentDeviceId, assertCurrent });
+        nativeId: row.sdkSessionId, workingDir: row.workingDir, providerId, fromDevice: fromAgentDeviceId, toDevice: agentDeviceId, assertCurrent });
     } catch (error) {
       assertCurrent();
       deps.log.warn('agent-switch: native history unavailable on startup relocation', { sessionId, error: String(error) });
@@ -821,6 +834,7 @@ export async function relocateForFreshStart(
     } : {}),
     resumed: !!nativeId,
     nativeHistory: nativeId ? 'restored' : 'fallback',
+    ...(nativeId ? { toSdkSessionId: nativeId } : {}),
     consumed: handoff.length === 0,
     fromAgentDeviceId,
     toAgentDeviceId: agentDeviceId,
@@ -912,6 +926,7 @@ export async function relocateForFreshStart(
       consumed: full.handoff.length === 0,
       resumed: false,
       nativeHistory: 'fallback',
+      toSdkSessionId: undefined,
     });
     deps.setPendingHandoff(sessionId, full.handoff, handoffGeneration);
   } } : {}) };
@@ -1023,6 +1038,7 @@ export async function performSessionAgentSwitch(
     onRelocationMutationStart?: () => void;
     forceRelocation?: boolean;
     cleanSafetyRebuild?: boolean;
+    accountReplay?: UserReplayTarget;
     retryClientId?: string;
     refusedTurnClientId?: string;
     nextInputChars?: number;
@@ -1042,6 +1058,8 @@ export async function performSessionAgentSwitch(
   throwIfAgentSwitchAborted(signal);
   const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId } =
     validateAgentSwitchRequest(params);
+  const clearPreviousOverride = params.modelChoiceCommit?.binding && params.localSubscriptionAccount?.changes
+    ? captureSessionRuntimeOverrideCleanup(sessionId) : undefined;
   if (!params.applyNow || params.supersedePendingSelection) await deps.pendingSwitches?.restore?.(sessionId);
   const supersededSelection = params.supersedePendingSelection ? deps.pendingSwitches?.get(sessionId) : undefined;
   let requestedAgentDeviceId = agentDeviceId;
@@ -1151,11 +1169,19 @@ export async function performSessionAgentSwitch(
       normalizedProviderId = null;
     }
   }
+  const invokeContext = getDeviceLinkInvokeContext();
+  const admitBoundByok = () => !builtinTarget && invokeContext?.channel === MAKER_INVOKE.SWITCH_SESSION_AGENT
+    ? invokeContext.admitMobileBoundByokSelection?.({
+        providerId: normalizedProviderId, model, effort: params.effort,
+        agentDeviceId: row.agentDeviceId || pluginTargetDeviceId, remoteHostId: row.remoteHostId,
+      })
+    : undefined;
+  if (stayingOnRemotePluginEngine) admitBoundByok();
   const admitPluginTarget = async () => {
     const target = {
       providerId: normalizedProviderId as string,
       model,
-      effort: params.effort,
+      effort: admitBoundByok() ?? params.effort,
       permissionMode: permissionMode ?? row.permissionMode ?? null,
     };
     if (!pluginTargetDeviceId) {
@@ -1179,6 +1205,8 @@ export async function performSessionAgentSwitch(
   }
   if (params.beforeMutation) await params.beforeMutation();
   params.assertSelectionCurrent?.();
+  const currentBoundEffort = admitBoundByok();
+  if (pluginTarget && currentBoundEffort !== undefined) pluginTarget.effort = currentBoundEffort;
 
   const sameEngine = fromDbKind === toDbKind
     && (toDbKind !== 'acp' || (row.providerId ?? null) === (normalizedProviderId ?? null));
@@ -1263,7 +1291,9 @@ export async function performSessionAgentSwitch(
   const forcedRelocation =
     !agentDeviceChanges && params.forceRelocation === true && params.applyNow === true && targetAgentDeviceId !== null;
   const relocating = agentDeviceChanges || forcedRelocation;
-  const subscriptionAccountChanges = params.applyNow === true && params.localSubscriptionAccount?.changes === true;
+  const subscriptionAccountChanges = params.applyNow === true && (params.localSubscriptionAccount?.changes === true
+    || (agentDeviceChanges && targetAgentDeviceId === null && !!params.modelGroupPickedKey
+      && !!modelGroupCandidateAccountId(params.modelGroupPickedKey)));
   if (params.applyNow === true) params.localSubscriptionAccount?.validate?.();
   const cleanSafetyRebuild = params.cleanSafetyRebuild === true && params.applyNow === true;
   const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges || cleanSafetyRebuild;
@@ -1359,6 +1389,35 @@ export async function performSessionAgentSwitch(
         engineReady: true,
         deferred: result.deferred,
         ...(result.superseded ? { sameEngineSuperseded: true } : {}),
+      };
+    }
+    if (toDbKind === 'acp' && !params.applyNow && params.runtimeSource === 'agent' && deps.pendingSwitches) {
+      const stagedEffort = pluginTarget?.effort ?? params.effort;
+      const intent: PendingAgentSwitchIntent = {
+        runtimeSource: 'agent',
+        sameAgentSelection: true,
+        ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+        ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
+        ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
+        targetAgentKind: 'acp',
+        model: pluginTarget?.model ?? model,
+        providerId: normalizedProviderId,
+        ...(typeof stagedEffort === 'string' && stagedEffort ? { effort: stagedEffort } : {}),
+        fastMode: false,
+        ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
+      };
+      await deps.pendingSwitches.set(sessionId, intent, params);
+      if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
+        unbindModelGroupSession(sessionId);
+      }
+      deps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
+      return {
+        switched: false,
+        agentKind: targetAgentKind,
+        model: intent.model,
+        engineReady: true,
+        deferred: true,
+        pendingSwitchRevision: deps.pendingSwitches.revision?.(sessionId),
       };
     }
     let sameEngineRevision: number | undefined;
@@ -1478,6 +1537,7 @@ export async function performSessionAgentSwitch(
   const fullSourceMessages = fullHistoryPage.messages;
   throwIfAgentSwitchAborted(signal);
   const effectiveReplayClientId = params.retryClientId ?? findTrailingRefusedUserClientId(fullSourceMessages);
+  const replayTarget = (subscriptionAccountChanges && params.accountReplay) || effectiveReplayClientId;
   const fromEngineName = fromDbKind === 'acp'
     ? deps.describePluginEngine?.(row.providerId) ?? PLUGIN_ENGINE_FALLBACK_LABEL
     : null;
@@ -1567,8 +1627,8 @@ export async function performSessionAgentSwitch(
     if (replay.parkedDowngradedToFresh) {
       parked = null;
       parkedDowngradedToFresh = true;
-    } else if (effectiveReplayClientId) {
-      parkedDeltaReplay = buildUserReplayHandoff(deltaMessages, deltaOpts, effectiveReplayClientId);
+    } else if (replayTarget) {
+      parkedDeltaReplay = buildUserReplayHandoff(deltaMessages, deltaOpts, replayTarget);
     }
   } else {
     replay = buildFullHandoff();
@@ -1694,6 +1754,7 @@ export async function performSessionAgentSwitch(
         try {
           relocatedNativeId = await readBeforeAgentSwitch(deps.relocateNativeHistory({
             sessionId, kind: builtinTarget, nativeId: fresh.sdkSessionId, workingDir: fresh.workingDir,
+            providerId: effectiveProviderId,
             fromDevice: currentAgentDeviceId, toDevice: targetAgentDeviceId, assertCurrent: assertTransferCurrent,
             onProgress: params.onNativeHistoryProgress,
           }), signal);
@@ -1798,6 +1859,7 @@ export async function performSessionAgentSwitch(
       throw error;
     }
     assertSwitchCurrent();
+    if (clearPreviousOverride && deps.readOwnerGeneration?.() === ownerGeneration) clearPreviousOverride();
     if (params.supersedePendingSelection && deps.pendingSwitches) {
       if (deps.pendingSwitches.get(sessionId) === supersededSelection) {
         deps.pendingSwitches.forget?.(sessionId);
@@ -1899,6 +1961,11 @@ export async function performSessionAgentSwitch(
       { force: forcedRelocation },
     );
 
+    const retry = !relocatedNativeId
+      ? (parked
+        ? parkedDeltaReplay
+        : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, replayTarget))
+      : undefined;
     const boundaryContent: AgentSwitchBoundaryContent = {
       fromAgentKind: fromDbKind,
       toAgentKind: toDbKind,
@@ -1918,6 +1985,7 @@ export async function performSessionAgentSwitch(
         },
       } : {}),
       handoff,
+      ...(retry && typeof replayTarget === 'object' ? { accountReplay: retry } : {}),
       ...(!relocatedNativeId ? {
         handoffCoverage: replay.handoffCoverage,
         handoffChars: replay.handoff.length,
@@ -1927,6 +1995,7 @@ export async function performSessionAgentSwitch(
       ...(parkedDowngradedToFresh ? { parkedDowngradedToFresh: true } : {}),
       resumed: !!(relocatedNativeId || parked),
       ...(relocating && fromDbKind === toDbKind ? { nativeHistory: relocatedNativeId ? 'restored' as const : 'fallback' as const } : {}),
+      ...(relocatedNativeId ? { toSdkSessionId: relocatedNativeId } : {}),
       consumed: handoff.length === 0,
       fromAgentDeviceId: currentAgentDeviceId,
       ...(relocating
@@ -1956,11 +2025,6 @@ export async function performSessionAgentSwitch(
       });
     }
     assertSwitchCurrent();
-    const retry = !relocatedNativeId
-      ? (parked
-        ? parkedDeltaReplay
-        : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, effectiveReplayClientId))
-      : undefined;
     if (cleanSafetyRebuild) {
       deps.setPendingHandoff(sessionId, handoff, handoffGeneration, retry, { cleanSafetyRebuild: true });
     } else if (retry) {
@@ -2010,7 +2074,7 @@ export async function performSessionAgentSwitch(
             consumed: full.handoff.length === 0,
             resumed: false,
             parkedReplayWatermark: undefined,
-            ...(relocatedNativeId ? { nativeHistory: 'fallback' as const } : {}),
+            ...(relocatedNativeId ? { nativeHistory: 'fallback' as const, toSdkSessionId: undefined } : {}),
           };
           let fallbackCommitted = false;
           if (boundaryClientId) {
@@ -2088,7 +2152,7 @@ export async function performSessionAgentSwitch(
               sessionId,
             });
           }
-          const fallbackRetry = buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, effectiveReplayClientId);
+          const fallbackRetry = buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, replayTarget);
           if (cleanSafetyRebuild) {
             deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration, fallbackRetry, { cleanSafetyRebuild: true });
           } else if (fallbackRetry) {
@@ -2206,6 +2270,7 @@ export function applyPendingAgentSwitchIfIdle(
     nextInputChars?: number;
     inputClientId?: string;
     scheduled?: boolean;
+    accountReplay?: UserReplayTarget;
     cleanSafetyRebuild?: {
       retryClientId?: string;
       refusedTurnClientId?: string;
@@ -2256,22 +2321,25 @@ export function applyPendingAgentSwitchIfIdle(
     try {
       publishPreparation('preparing');
       let preserveModelGroupBinding = intent.preserveModelGroupBinding === true;
+      let binding: SessionModelChoiceCommit['binding'] = null;
       if (intent.modelGroupPickedKey) {
         const current = intent.targetAgentDeviceId === undefined ? await deps.getSessionRow(sessionId) : undefined;
         assertSelectionCurrent();
         throwIfAgentSwitchAborted(signal);
-        preserveModelGroupBinding = current !== null && modelGroupBindingMatchesTarget(sessionId, {
+        if (current !== null) binding = matchingModelGroupBinding(sessionId, {
           ...projectPendingModelGroupTarget(intent),
           agentDeviceId: intent.targetAgentDeviceId === undefined ? current?.agentDeviceId : intent.targetAgentDeviceId,
         }, intent.modelGroupPickedKey);
+        preserveModelGroupBinding = !!binding;
       }
+      const modelChoiceCommit = intent.persistedModelChoice ? { expected: intent.persistedModelChoice, binding } : undefined;
       if (intent.sameAgentSelection) {
         if (intent.rememberRemoteSelection || intent.rememberLocalSelection) {
           const row = await deps.getSessionRow(sessionId);
           assertSelectionCurrent();
           if (!row || row.status === 'deleted' || (row.agentDeviceId ?? null) !== intent.targetAgentDeviceId ||
               (intent.rememberLocalSelection && !!row.remoteHostId) ||
-              normalizeDbAgentKind(row.agentKind) !== makerToDbEngineKind(intent.targetAgentKind)) {
+              normalizeDbEngineKind(row.agentKind) !== makerToDbEngineKind(intent.targetAgentKind)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The task location changed; select a model again');
           }
           if (row.agentDeviceId && intent.targetAgentKind !== 'acp') {
@@ -2291,7 +2359,7 @@ export function applyPendingAgentSwitchIfIdle(
             ? 'The target context window cannot be verified; choose the model again'
             : 'Select an available model before sending');
         }
-        const applyIntent = { ...intent, preserveModelGroupBinding };
+        const applyIntent = { ...intent, preserveModelGroupBinding, modelChoiceCommit: intent.modelChoiceCommit ?? modelChoiceCommit };
         const applySelection = () => deps.selectSameAgentModel!(
           sessionId, applyIntent, true, assertSelectionCurrent, undefined, access, opts?.nextInputChars,
         );
@@ -2354,7 +2422,7 @@ export function applyPendingAgentSwitchIfIdle(
         localWindowRequest: intent.localAutomationSwitch,
         ...(intent.rememberRemoteSelection ? { requireLiveRemoteAdmission: true as const } : {}),
         ...(intent.rememberLocalSelection ? { requireStoredLocalModel: true as const } : {}),
-        ...(intent.persistedModelChoice ? { modelChoiceCommit: { expected: intent.persistedModelChoice, binding: null } } : {}),
+        ...(modelChoiceCommit ? { modelChoiceCommit } : {}),
         model: intent.model,
         providerId: intent.providerId,
         effort: intent.effort,
@@ -2363,7 +2431,8 @@ export function applyPendingAgentSwitchIfIdle(
         agentDeviceId: intent.targetAgentDeviceId,
         nextInputChars: opts?.nextInputChars,
         skipBootstrap: opts?.bootstrapAfterSwitch !== true,
-        ...(preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
+        accountReplay: opts?.accountReplay,
+        ...(preserveModelGroupBinding ? { preserveModelGroupBinding: true, modelGroupPickedKey: intent.modelGroupPickedKey } : {}),
         ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),
         ...(applyCleanSafetyRebuild ? {
           cleanSafetyRebuild: true,

@@ -34,6 +34,63 @@ function fixture() {
   return { child, local, failed, runtime, line };
 }
 
+it('requires a fresh Windows acknowledgement for the exact local handle set and monitors it', async () => {
+  vi.useFakeTimers();
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  const f = fixture();
+  const starting = watchPrivacyInput(f.local, f.failed, f.runtime);
+  await Promise.resolve();
+  f.line('ready\n');
+  const monitor = await starting;
+  const handle = Buffer.alloc(8);
+  handle.writeBigUInt64LE(0x12345678n);
+  expect(await monitor.verifyCoverage!([])).toBe(false);
+  expect(await monitor.verifyCoverage!([Buffer.alloc(4)])).toBe(false);
+  expect(await monitor.verifyCoverage!([handle, handle])).toBe(false);
+  expect(f.child.stdin.write).not.toHaveBeenCalled();
+  const verified = monitor.verifyCoverage!([handle, Buffer.from([7, 0, 0, 0])]);
+  expect(f.child.stdin.write).toHaveBeenLastCalledWith(`cover ${process.pid} 305419896,7\n`);
+  f.line('cov');
+  f.line('ered\n');
+  expect(await verified).toBe(true);
+  await vi.advanceTimersByTimeAsync(2100);
+  f.line('guarded\n');
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(f.failed).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(f.failed).toHaveBeenCalledOnce();
+  f.child.emit('exit');
+  f.child.emit('close');
+  expect(f.failed).toHaveBeenCalledOnce();
+});
+
+it.each(['exit', 'timeout', 'old', 'incomplete', 'duplicate', 'lost'] as const)(
+  'does not confirm Windows coverage on %s', async (reason) => {
+    vi.useFakeTimers();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const f = fixture();
+    const starting = watchPrivacyInput(f.local, f.failed, f.runtime);
+    await Promise.resolve();
+    f.line('ready\n');
+    const monitor = await starting;
+    const checked = monitor.verifyCoverage!([Buffer.from([1, 0, 0, 0])]);
+    const result = checked.catch(() => false);
+    if (reason === 'old') f.line('ready\n');
+    if (reason === 'exit') f.child.emit('exit');
+    if (reason === 'incomplete') f.line('cover');
+    if (reason === 'duplicate') f.line('covered\ncovered\n');
+    if (reason === 'lost') {
+      f.line('covered\n');
+      f.child.emit('exit');
+    }
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(await result).toBe(false);
+    expect(f.failed).toHaveBeenCalledOnce();
+    if (reason === 'timeout') await expect(checked).rejects.toThrow('DESKTOP_PRIVACY_TIMEOUT');
+    f.child.emit('close');
+  },
+);
+
 it('requires native acknowledgement and parses split status words without exposing event data', async () => {
   const f = fixture();
   const pointer = vi.fn();
@@ -275,4 +332,15 @@ it('releases the macOS system lock shortcut while the away guard helper is alive
   failing.child.emit('close');
   await expect(badStart).rejects.toThrow('DESKTOP_ACCESSIBILITY_REQUIRED');
   expect(isSystemLockShortcutHeld()).toBe(false);
+});
+
+it('rejects privacy input startup with DESKTOP_ACCESSIBILITY_REQUIRED on permission without invoking failed', async () => {
+  const f = fixture();
+  const starting = watchPrivacyInput(f.local, f.failed, f.runtime);
+  await Promise.resolve();
+  f.line('permission\n');
+  f.child.emit('exit');
+  await expect(starting).rejects.toThrow('DESKTOP_ACCESSIBILITY_REQUIRED');
+  expect(f.failed).not.toHaveBeenCalled();
+  expect(f.child.stdin.end).toHaveBeenCalledOnce();
 });

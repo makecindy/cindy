@@ -206,9 +206,9 @@ export type PrepareWorktreeResult =
   | { ok: true; sessionId: string; path: string; cleanup: () => Promise<void> }
   | { ok: false; message: string };
 
-const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x']);
+const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom']);
 const COMPANION_TOPIC_CHANNEL: Record<string, string> = {
-  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord',
+  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord', wecom: '企业微信',
 };
 
 export interface HookDispatcherDeps {
@@ -483,7 +483,7 @@ interface PendingTurnEnd {
 }
 
 function deriveLaneKind(externalKey: string): 'dm' | 'group' {
-  return /^(?:(?:telegram|feishu):(?:group|topic)|discord:ch):/.test(externalKey) ? 'group' : 'dm';
+  return /^(?:(?:telegram|feishu):(?:group|topic)|discord:ch|wecom:grp):/.test(externalKey) ? 'group' : 'dm';
 }
 
 interface PendingReopen {
@@ -535,8 +535,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     log,
   } = deps;
 
-  const DEFAULT_PREPARE_WORKTREE_TIMEOUT_MS = 120_000;
-  const DEFAULT_PREPARE_WORKTREE_MAX_TIMEOUT_MS = 600_000;
+  const DEFAULT_PREPARE_WORKTREE_TIMEOUT_MS = 300_000;
+  const DEFAULT_PREPARE_WORKTREE_MAX_TIMEOUT_MS = 900_000;
   const DEFAULT_PREPARE_WORKTREE_ACK_WAIT_MS = 3_000;
   const WORKTREE_PROGRESS_THROTTLE_MS = 4_000;
   const worktreeChains = new Map<string, Promise<void>>();
@@ -2147,6 +2147,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         });
         if (!prepared.ok) {
           assertCurrent();
+          log.warn(`hook on-demand worktree preparation failed (${run.sessionId}): ${prepared.message}`);
           throw new Error(imText('imBot.text.hook.dispatch.worktreeRetry'));
         }
         try {
@@ -2663,7 +2664,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const titleText = payload.source?.userText?.trim() || legacyText;
     const context = payload.source?.teamName ||
       (payload.source?.im === 'telegram' || payload.source?.im === 'x' || payload.source?.im === 'feishu' ||
-        payload.source?.im === 'discord'
+        payload.source?.im === 'discord' || payload.source?.im === 'wecom'
         ? payload.source.channelName : null);
     const title = buildHookSessionTitle(channel, titleText, context);
     return {

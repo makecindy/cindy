@@ -1255,6 +1255,54 @@ describe('作废式重载 → 缓存一起清', () => {
 
     expect(putMessages).not.toHaveBeenCalledWith(DEVICE_ID, s, []);
   });
+
+  it('connecting 镜像热分配触发 allowCacheHydrate 重载且远端离线/超时后仍保留离线缓存并在重连后更新为权威页', async () => {
+    const s = sid();
+    makerChatStore.initGlobalListeners();
+    remoteProjectsStore.hydrateFromCache([
+      {
+        deviceId: DEVICE_ID,
+        deviceName: 'Remote Mac',
+        sessions: [
+          {
+            id: s,
+            title: 'Mirrored task',
+            status: 'active',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ] as never,
+      },
+    ]);
+    cachedMessages.set(`${DEVICE_ID}::${s}`, [
+      dbMessage(s, 'offline-m1', 'cached history', '2026-01-01T00:00:00.000Z') as unknown as Record<
+        string,
+        unknown
+      >,
+    ]);
+    remoteListPromise = Promise.reject(new Error('DEVICE_OFFLINE'));
+    putMessages.mockClear();
+
+    makerChatStore.reloadMessages(s, { allowCacheHydrate: true });
+    await flush(30);
+
+    expect(putMessages).not.toHaveBeenCalledWith(DEVICE_ID, s, []);
+    expect(cachedMessages.get(`${DEVICE_ID}::${s}`)).toHaveLength(1);
+    expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-offline-m1']);
+
+    remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
+    makerChatStore.ensureInitialMessages(s);
+    await flush(30);
+    expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-offline-m1']);
+
+    registerRemote(s);
+    remoteListPromise = null;
+    remoteList = [dbMessage(s, 'fresh-m2', 'authoritative history', '2026-01-02T00:00:00.000Z')];
+    makerChatStore.reloadMessages(s, { allowCacheHydrate: true });
+    await flush(30);
+    expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-fresh-m2']);
+    expect(makerChatStore.getSnapshot(s).historyLoaded).toBe(true);
+  });
 });
 
 describe('权威侧删消息 → 缓存一起清', () => {

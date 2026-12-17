@@ -1,8 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { User } from '../../../../desktop/src/shared/authUser.js';
-import type { OrganizationReviewSnapshot } from '../../../../desktop/src/shared/pluginAuthor.js';
+import { ORGANIZATION_REVIEW_ID_PREFIX, type OrganizationReviewSnapshot } from '../../../../desktop/src/shared/pluginAuthor.js';
+import type { PluginReviewUpdate } from '../../../../desktop/src/shared/pluginContributions.js';
 import type { ActiveAppSession } from '../../../../desktop/src/main/appSessionState.js';
 import type { GhostManager } from '../../../../desktop/src/main/cindy-brain/GhostManager.js';
 import type { ConnectionTokenProvider } from '../../../../desktop/src/main/cindy-brain/connectionTokenProvider.js';
@@ -11,12 +14,14 @@ import { createServerApiClient, ServerApiError, type ApiFetchOptions } from '../
 import { PluginAuthorApi } from '../../../../desktop/src/main/plugin-author/api.js';
 import { ContributionApiCore, type ContributionApiPorts } from '../../../../desktop/src/main/plugin-contributions/apiCore.js';
 import type { ContributionRequestScope } from '../../../../desktop/src/main/plugin-contributions/contributionPrepareCore.js';
+import { createContributionQueryCore } from '../../../../desktop/src/main/plugin-contributions/contributionQueryCore.js';
 import { createPreparedContributionStore } from '../../../../desktop/src/main/plugin-contributions/preparedCore.js';
 import { createContributionReviewUpdates } from '../../../../desktop/src/main/plugin-contributions/reviewUpdatesCore.js';
 import { createContributionsRuntime, type ContributionRuntimeScope } from '../../../../desktop/src/main/plugin-contributions/contributionsRuntimeCore.js';
 import { PluginPublisherApiCore } from '../../../../desktop/src/main/plugin-publisher/apiCore.js';
 import { createPutLocalFile, type PutDispatcherResolver } from '../../../../desktop/src/main/plugin-publisher/putObjectCore.js';
 import { createPluginPublisherRuntime } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
+import { authorReviewOrganizationLease } from './authorReviewIdentityCore.js';
 
 export interface HostPluginContribLog {
   debug(message: string, meta?: Record<string, unknown>): void;
@@ -92,6 +97,55 @@ type AuthorReviewFlight = {
   settled: Promise<void>;
 };
 
+type HeldRequest = { waiters: Set<{ scope: ContributionRuntimeScope }>; paused: boolean; projecting: boolean; blocked: boolean;
+  responses: Map<string, unknown>; marker?: { pluginId: string; key: string; file?: string } };
+
+function deliverable(scope: ContributionRuntimeScope): void {
+  if (typeof scope.assertDeliveryCurrent === 'function') scope.assertDeliveryCurrent();
+  else scope.assertCurrent();
+}
+
+function anyWaiter(request: HeldRequest, check: (scope: ContributionRuntimeScope) => void): void {
+  let failure: unknown;
+  for (const { scope } of request.waiters) {
+    try { check(scope); return; }
+    catch (error) { failure ??= error; }
+  }
+  if (failure) throw failure;
+  throwIpcError('CONNECTION_CANCELLED', 'Contribution document changed');
+}
+
+function pause(request: HeldRequest): boolean {
+  if (!request.paused) {
+    try { anyWaiter(request, scope => scope.assertCurrent()); return false; }
+    catch {}
+  }
+  return request.paused = true;
+}
+
+function dispatch(request: HeldRequest | undefined, method?: string): void {
+  if (!request) return;
+  try { anyWaiter(request, scope => scope.assertCurrent()); }
+  catch (error) {
+    if ((method ?? 'GET').toUpperCase() === 'GET') request.blocked = true;
+    throw error;
+  }
+}
+
+const heldRequest = (waiter: { scope: ContributionRuntimeScope }, marker?: HeldRequest['marker']): HeldRequest =>
+  ({ waiters: new Set([waiter]), paused: false, projecting: false, blocked: false, responses: new Map(), marker });
+
+const deliveryScope = (scope: ContributionRuntimeScope, assertCurrent: () => void): ContributionRuntimeScope =>
+  ({ assertCurrent, ...(scope.refresh && { refresh: () => scope.refresh!() }) });
+
+function readsMarker(file: string, pluginId: string, key: string): boolean {
+  try {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try { const value = JSON.parse(fs.readFileSync(fd, 'utf8')); return Object.hasOwn(value.read, pluginId) && value.read[pluginId] === key; }
+    finally { fs.closeSync(fd); }
+  } catch { return false; }
+}
+
 function abortError(signal: AbortSignal): unknown {
   try { signal.throwIfAborted(); }
   catch (error) { return error; }
@@ -118,12 +172,15 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal, onAbort?: 
 
 export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
   const reviewing = new AsyncLocalStorage<AuthorReviewContext>();
+  const held = new AsyncLocalStorage<HeldRequest>();
   const flights = new Map<string, AuthorReviewFlight>();
+  const reviewFlights = new Map<string, { request: HeldRequest; task: Promise<PluginReviewUpdate[]> }>();
   const pending = new Set<Promise<unknown>>();
   let closed = false;
   const serverFetch = createServerApiClient({
     fetch(input, init) {
       reviewing.getStore()?.write();
+      dispatch(held.getStore(), init?.method);
       return ports.fetch(input, init);
     },
     locale: ports.locale,
@@ -140,8 +197,18 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
     return JSON.stringify([ports.ownerScopeKey(), ports.auth.realm(), user.id, user.orgId]);
   };
+  const authorReviewLease = () => {
+    const state = ports.auth.state();
+    return authorReviewOrganizationLease({
+      boundaryPending: ports.boundaryPending(),
+      isAuthenticated: state.isAuthenticated,
+      user: state.user,
+      ownerScopeKey: ports.ownerScopeKey(),
+      realm: ports.auth.realm(),
+    });
+  };
   const organizationScope = () => {
-    const lease = organizationLease();
+    const lease = authorReviewLease();
     const orgId = ports.auth.state().user?.orgId;
     return lease && orgId ? { id: orgId, lease } : null;
   };
@@ -164,8 +231,21 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     authEndpoint: ports.authEndpoint,
     accessToken: ports.auth.accessToken,
     user: () => ports.auth.state().user,
-    issuerFetch: (url, init) => ports.fetch(url, init),
-    serverFetch: <T>(route: string, options: ApiFetchOptions) => serverFetch<T>(route, options),
+    issuerFetch(url, init) {
+      dispatch(held.getStore());
+      return ports.fetch(url, init);
+    },
+    async serverFetch<T>(route: string, options: ApiFetchOptions): Promise<T> {
+      const request = held.getStore();
+      const reading = (options.method ?? 'GET') === 'GET';
+      if (request?.projecting) {
+        if (!reading || !request.responses.has(route)) throwIpcError('PRECONDITION_FAILED', 'Review snapshot unavailable');
+        return request.responses.get(route) as T;
+      }
+      const result = await serverFetch<T>(route, options);
+      if (request && reading) request.responses.set(route, result);
+      return result;
+    },
     isServerApiError: (error): error is ServerApiError => error instanceof ServerApiError,
     appVersion: ports.appVersion,
   };
@@ -205,7 +285,10 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     accountKey: prepared.contributionAccountKey,
     passive() {
       const request = reviewing.getStore();
-      if (!request) return ports.passive();
+      if (!request) {
+        const pending = held.getStore();
+        return ports.passive() || (!!pending && pause(pending));
+      }
       request.deliver();
       if (request.projecting) return true;
       if (request.paused()) throw new PausedReviewSync(request.responses);
@@ -213,12 +296,77 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
       return ports.passive();
     },
     isServerApiError: (error): error is ServerApiError => error instanceof ServerApiError,
-    reviewReadFile: contributionPath,
+    reviewReadFile(name) {
+      const file = contributionPath(name);
+      const marker = held.getStore()?.marker;
+      if (marker && marker.file === undefined) {
+        marker.file = !marker.pluginId.startsWith(ORGANIZATION_REVIEW_ID_PREFIX) ? file : file + '.org-' +
+          crypto.createHash('sha256').update(JSON.stringify(organizationScope()?.id ?? null)).digest('hex');
+      }
+      return file;
+    },
   });
+
+  async function reviewUpdates(scope?: ContributionRuntimeScope) {
+    if (!scope) return reviews.reviewUpdates();
+    scope.assertCurrent();
+    const owner = prepared.contributionOwnerKey();
+    const waiter = { scope };
+    let flight = reviewFlights.get(owner);
+    if (flight) flight.request.waiters.add(waiter);
+    else {
+      const request = heldRequest(waiter);
+      const view: ContributionRuntimeScope = {
+        assertCurrent: () => void pause(request),
+        async refresh() {
+          for (const { scope: item } of request.waiters) {
+            try { item.assertCurrent(); } catch { continue; }
+            if (item.refresh) return item.refresh();
+          }
+          return false;
+        },
+      };
+      const run = async () => {
+        const updates = await held.run(request, () => reviews.reviewUpdates(view));
+        if (request.blocked) throwIpcError('PRECONDITION_FAILED', 'Review snapshot unavailable');
+        return updates;
+      };
+      const created = {
+        request,
+        task: (async () => {
+          try { return await run(); }
+          catch (error) {
+            if (!request.paused) throw error;
+            request.projecting = true;
+            return run();
+          }
+        })().finally(() => { if (reviewFlights.get(owner) === created) reviewFlights.delete(owner); }),
+      };
+      reviewFlights.set(owner, created);
+      flight = created;
+    }
+    try {
+      const updates = await flight.task;
+      deliverable(scope);
+      return updates;
+    } finally { flight.request.waiters.delete(waiter); }
+  }
+
+  async function markReviewRead(pluginId: string, key: string, scope?: ContributionRuntimeScope) {
+    if (!scope) return reviews.markReviewRead(pluginId, key);
+    scope.assertCurrent();
+    const request = heldRequest({ scope }, { pluginId, key });
+    try { return await held.run(request, () => reviews.markReviewRead(pluginId, key, deliveryScope(scope, () => pause(request)))); }
+    catch (error) {
+      const { file } = request.marker!;
+      if (!request.paused || !file || !readsMarker(file, pluginId, key)) throw error;
+      deliverable(scope);
+    }
+  }
 
   async function authorReviewUpdates(scope: AuthorReviewScope) {
     if (closed) throwIpcError('PRECONDITION_FAILED', 'Contribution runtime disposed');
-    const original = organizationLease();
+    const original = authorReviewLease();
     const session = { ...ports.session() };
     const root = ports.ownerDataDir();
     const endpoint = ports.pluginEndpoint();
@@ -226,7 +374,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     const signal = scope.signal;
     const sharedIdentity = () => {
       const now = ports.session();
-      if (closed || !original || original !== organizationLease() || endpoint !== ports.pluginEndpoint() ||
+      if (closed || !original || original !== authorReviewLease() || endpoint !== ports.pluginEndpoint() ||
           session.mode !== 'cloud' || now.mode !== session.mode || now.generation !== session.generation ||
           !session.dataOwnerId || now.dataOwnerId !== session.dataOwnerId || ports.ownerDataDir() !== root)
         throwIpcError('OWNER_CHANGED', 'Original organization review unavailable');
@@ -394,6 +542,51 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     },
   });
 
+  async function cancelPluginReview(pluginId: string, release: { releaseId: string; sha256: string; revision: string },
+    assertCaller?: () => Promise<void>, scope?: ContributionRuntimeScope) {
+    if (!scope) return contributions.cancelPluginReview(pluginId, release, assertCaller);
+    const writable = () => {
+      scope.assertCurrent();
+      if (ports.passive()) throwIpcError('PRECONDITION_FAILED', 'Use the active Cindy instance for publishing');
+    };
+    writable();
+    const client = api(assertCaller, deliveryScope(scope, () => deliverable(scope)));
+    const authorize = async (renew?: boolean) => {
+      writable();
+      await assertCaller?.();
+      const authorization = await client.authorize(renew);
+      await assertCaller?.();
+      return authorization;
+    };
+    const { subject } = await authorize();
+    return createContributionQueryCore({
+      strict: {
+        subject,
+        signal: new AbortController().signal,
+        assertDispatch(token) {
+          writable();
+          if (ports.auth.accessToken() !== token) throwIpcError('OWNER_CHANGED', 'Contribution account changed');
+        },
+      },
+      authorize,
+      assertCurrent: client.assertCurrent,
+      assertWritableInstance: writable,
+      intentDirectory: () => contributionPath('cancel-review'),
+      installation: () => ({ state: 'unavailable' }),
+      clientVersion: ports.appVersion(),
+      transport: {
+        auth: { getAccessToken: ports.auth.accessToken, refresh: ports.auth.refresh, invalidateSession: ports.auth.invalidateSession },
+        locale: ports.locale,
+        log: ports.log,
+        async outboundFetch(url, init, beforeDispatch) {
+          await assertCaller?.();
+          beforeDispatch();
+          return ports.fetch(url, init);
+        },
+      },
+    }).cancelPluginReview(pluginId, release);
+  }
+
   const authorApi = () => new PluginAuthorApi({
     fetch: (route, options) => serverFetch(route, options),
     pluginBaseUrl: ports.pluginEndpoint,
@@ -442,8 +635,8 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     for (const handler of quitHandlers.splice(0)) handler();
   }
 
-  return { api, prepared, reviews: { ...reviews, organizationReviewUpdates: authorReviewUpdates },
-    authorReviewUpdates, contributions, publisher, dispose };
+  return { api, prepared, reviews: { ...reviews, organizationReviewUpdates: authorReviewUpdates, reviewUpdates, markReviewRead },
+    authorReviewUpdates, contributions: { ...contributions, cancelPluginReview }, publisher, dispose };
 }
 
 export type HostPluginContribRuntime = ReturnType<typeof createHostPluginContribRuntime>;

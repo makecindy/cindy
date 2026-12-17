@@ -597,7 +597,7 @@ function personalDeps(
 export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
-  opts?: { threadTs?: string; verifyGroupTopic?: () => void },
+  opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   delivery?: { resultOnly?: boolean },
 ): Promise<StreamingTextHandle> {
   const assertCurrent = opts?.verifyGroupTopic;
@@ -605,7 +605,7 @@ export async function start(
   let target: { threadTs?: string; assertCurrent?: () => void } | undefined = opts;
   if (lane?.threadId) {
     const accountEpoch = getAccountEpoch();
-    const anchor = await resolveGroupTopicReplyAnchor(openId, assertCurrent);
+    const anchor = await resolveGroupTopicReplyAnchor(openId, assertCurrent, opts?.readTopicBindingCreatedAt);
     if (getAccountEpoch() !== accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
     if (!anchor) throw new Error('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
     target = { threadTs: `feishu-topic:${anchor}:${lane.threadId}:${lane.chatId}`, assertCurrent };

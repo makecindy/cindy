@@ -5,14 +5,17 @@ import {
   DIALOGUE_FILTER_KEY,
   getSidebarFilterChangeSnapshot,
   loadGroupIm,
+  loadHideEmptyProjects,
   loadHideIm,
   loadHideTaskCreated,
   persistCreators,
   persistGroupIm,
   persistHideAutomations,
+  persistHideEmptyProjects,
   persistHideIm,
   persistHideTaskCreated,
   persistLastActivity,
+  persistPluginSources,
   persistProjects,
   persistVendor,
   sidebarContentFilterCount,
@@ -565,6 +568,51 @@ describe('isSessionHiddenBySidebarRules', () => {
     }
   });
 
+  it('applies pluginSources filter in sidebar visibility matcher and notifies filter subscribers', () => {
+    const ordinary = makeSession({ id: 'ordinary', source: 'desktop' });
+    const pluginTask = makeSession({
+      id: 'plugin-task',
+      source: 'plugin-page',
+      pluginSession: { instanceId: 'ghost-a', name: 'Ghost A' },
+    });
+    const pinnedOrdinary = makeSession({
+      id: 'pinned-ordinary',
+      source: 'desktop',
+      pinnedAt: '2026-11-29T00:00:00.000Z',
+    });
+    const ctx = baseContext({
+      rules: {
+        ...baseContext().rules,
+        pluginSources: [{ instanceId: 'ghost-a', name: 'Ghost A' }],
+      },
+    });
+    expect(isSessionHiddenBySidebarRules(ordinary, ctx)).toBe(true);
+    expect(isSessionHiddenBySidebarRules(pluginTask, ctx)).toBe(false);
+    expect(isSessionHiddenBySidebarRules(pinnedOrdinary, ctx)).toBe(false);
+
+    const backing = new Map<string, string>();
+    const originalStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => backing.get(k) ?? null,
+        setItem: (k: string, v: string) => { backing.set(k, v); },
+        removeItem: (k: string) => { backing.delete(k); },
+      },
+    });
+    try {
+      const before = getSidebarFilterChangeSnapshot();
+      let notified = 0;
+      const unsubscribe = subscribeSidebarFilterChanges(() => { notified += 1; });
+      persistPluginSources('owner-a', 'inbox', 'ordinary');
+      expect(notified).toBe(1);
+      expect(getSidebarFilterChangeSnapshot()).toBe(before + 1);
+      unsubscribe();
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: originalStorage });
+    }
+  });
+
   it('keeps a case-variant Windows UNC task visible under the selected project filter with peer platform known', () => {
     const session = makeSession({
       id: 'unc-task',
@@ -586,4 +634,43 @@ describe('isSessionHiddenBySidebarRules', () => {
     expect(isSessionHiddenBySidebarRules(session, ctx)).toBe(false);
   });
 
+  it('persists hideEmptyProjects default-off and counts it under hide without inflating narrow filters', () => {
+    const store = new Map<string, string>();
+    const originalStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    });
+    try {
+      const before = getSidebarFilterChangeSnapshot();
+      expect(loadHideEmptyProjects()).toBe(false);
+      persistHideEmptyProjects(true);
+      expect(loadHideEmptyProjects()).toBe(true);
+      expect(getSidebarFilterChangeSnapshot()).toBe(before + 1);
+      persistHideEmptyProjects(false);
+      expect(loadHideEmptyProjects()).toBe(false);
+      const filter = {
+        projects: 'all' as const,
+        vendor: 'all' as const,
+        lastActivity: 'all' as const,
+        creators: 'all' as const,
+        hideAutomations: false,
+        hideEmptyProjects: true,
+      };
+      expect(sidebarNarrowFilterCount(filter)).toBe(0);
+      expect(sidebarHideCount(filter)).toBe(1);
+      expect(sidebarContentFilterCount(filter)).toBe(1);
+      expect(sidebarHideCount({ ...filter, groupBy: 'flat' })).toBe(0);
+      expect(sidebarContentFilterCount({ ...filter, groupBy: 'flat' })).toBe(0);
+      expect(sidebarHideCount({ ...filter, groupBy: 'flat', manualPinnedOrder: ['task-id'] })).toBe(0);
+      expect(sidebarHideCount({ ...filter, groupBy: 'flat', manualPinnedOrder: ['project:local:/repo'] })).toBe(1);
+      expect(sidebarContentFilterCount({ ...filter, groupBy: 'flat' }, 'inbox')).toBe(1);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: originalStorage });
+    }
+  });
 });

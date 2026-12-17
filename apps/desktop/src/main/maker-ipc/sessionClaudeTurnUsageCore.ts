@@ -5,7 +5,7 @@ import type { AgentEvent, Session } from '@cindy/maker-core';
 
 import { createLogger } from '../logger.js';
 import { readClaudeApiKey } from './turnUsagePorts.js';
-import { recordSessionTurnSpend } from './turnUsagePorts.js';
+import { recordSessionTurnSpend, recordSessionTurnTokens } from './turnUsagePorts.js';
 import { recordSchedulerTurnCost, recordTurnUsageOnMessage } from './turnUsagePorts.js';
 import { recordModelMismatchOnMessage } from './turnUsagePorts.js';
 import {
@@ -20,6 +20,7 @@ import { getReferenceModelPricing, getCodexProviderSubscriptionValuePrice } from
 import {
   ClaudeOutputLagTimingGuard,
   computeModelUsageDeltas,
+  modelUsageTokenCount,
   type ModelUsageCumulative,
   type ModelUsageDeltaEntry,
 } from '../usage/modelUsageDelta.js';
@@ -335,8 +336,11 @@ export function recordSessionClaudeTurnUsage(
           cacheReadTokensDelta: item.deltas.cacheReadTokens,
           cacheCreateTokensDelta: item.deltas.cacheCreateTokens,
         }));
+        const tokenDelta = resolvedUsageDeltas.reduce((sum, delta) => sum + modelUsageTokenCount(delta), 0);
+        if (tokenDelta > 0) void recordSessionTurnTokens(session.id, tokenDelta);
         const modelUsageWrites: Promise<unknown>[] = [];
         let hasSubscriptionValueRow = false;
+        let hasUnpricedNonStandardUsage = false;
         const companyUsage = !session.remoteHostId && !session.agentDeviceId && sessionProviderForBilling !== 'xd' &&
           (turnContext.subscriptionKind === 'claude' || observedClaudeRoute === 'subscription' ||
             (explicitProviderBillingRoute === 'provider-api' && turnContext.isUserProviderRoute) ||
@@ -370,6 +374,13 @@ export function recordSessionClaudeTurnUsage(
               : null;
           if (subscriptionEstimate?.amount) {
             m.money = subscriptionEstimate;
+          }
+          if (
+            !m.money &&
+            hasNonStandardObservedSegment &&
+            m.deltas.inputTokens + m.deltas.outputTokens + m.deltas.cacheReadTokens + m.deltas.cacheCreateTokens > 0
+          ) {
+            hasUnpricedNonStandardUsage = true;
           }
           if (isSubscriptionValueRow)
             hasSubscriptionValueRow = true;
@@ -432,6 +443,7 @@ export function recordSessionClaudeTurnUsage(
             claudeTurnDurationMs,
             billing,
             doneData?.generationTrace,
+            hasUnpricedNonStandardUsage,
           );
           for (const amount of actualByCurrency) {
             recordTurnSpend(amount);
@@ -458,6 +470,7 @@ export function recordSessionClaudeTurnUsage(
             claudeTurnDurationMs,
             billing,
             doneData?.generationTrace,
+            hasUnpricedNonStandardUsage,
           );
           if (turnEstimatedValue && turnEstimatedValue.amount > 0) {
             const changedScheduleId = await recordSchedulerTurnCost({
