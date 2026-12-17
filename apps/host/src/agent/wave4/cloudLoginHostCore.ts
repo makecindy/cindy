@@ -14,13 +14,34 @@ import {
   type CloudClientFetch,
   type CloudClientIdentity,
 } from '../../../../desktop/src/main/cloud-settings-client/transport.js';
-import type { CloudInstanceLoginView, CloudLoginAction } from '../../../../desktop/src/shared/cloudInstanceLogin.js';
-import type { CloudLoginWindowState } from '../../../../desktop/src/shared/cloudLoginWindow.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { cloudInstanceTargetSchema } from '../../../../desktop/src/shared/cloudInstanceControl.js';
+import {
+  cloudLoginDispatchSchema,
+  cloudLoginHandleSchema,
+  type CloudInstanceLoginView,
+  type CloudLoginAction,
+} from '../../../../desktop/src/shared/cloudInstanceLogin.js';
+import { CLOUD_LOGIN_WINDOW, type CloudLoginWindowState } from '../../../../desktop/src/shared/cloudLoginWindow.js';
+import { createIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
 import type { SupportedLocale } from '../../../../desktop/src/shared/locale.js';
 import { readAuthEndpoints, trustedServiceUrl } from '../../auth/endpoints.mjs';
 import { captureDomainAdmission, type DomainAdmissionLease } from '../../assembly/domain-admission.js';
+import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { hostOutbound } from '../../outbound.mjs';
+import { captureLocalWindow, type LocalWindowAuthority } from '../m7/localPreferencesOwner.js';
 
+export const cloudLoginHostChannels = Object.freeze([
+  CLOUD_LOGIN_WINDOW.close,
+  CLOUD_LOGIN_WINDOW.dispatch,
+  CLOUD_LOGIN_WINDOW.end,
+  CLOUD_LOGIN_WINDOW.open,
+  CLOUD_LOGIN_WINDOW.poll,
+  CLOUD_LOGIN_WINDOW.ready,
+  CLOUD_LOGIN_WINDOW.start,
+] as const);
+
+export type CloudLoginHostChannel = typeof cloudLoginHostChannels[number];
 export type CloudLoginTarget = NonNullable<CloudLoginWindowState['target']>;
 
 export interface CloudLoginHostDocument {
@@ -90,12 +111,15 @@ interface ActiveSession {
   readonly ownerKey: string;
   readonly lease: Lease;
   readonly openerAbort: () => void;
-  window: CloudLoginHostDocument | null;
-  windowAbort: (() => void) | null;
+  windowId: string | null;
 }
 
 function changed(): never {
   throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
+}
+
+function isWindowId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 64;
 }
 
 export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
@@ -108,6 +132,7 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
   const lifetime = AbortSignal.any([ports.lifetime, retired.signal]);
   const operations = new AsyncLocalStorage<OperationContext>();
   const cancellations = new Map<string, Promise<void>>();
+  const cancelled = new Set<string>();
   const running = new Set<{ handle: string }>();
   const outbound = ports.outboundFetch ?? hostOutbound.outboundFetch;
   function guardWritable(op: OperationContext) {
@@ -278,10 +303,15 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
       },
       cancelLogin: (base, id, secret) => {
         const key = JSON.stringify([base, id]);
+        if (cancelled.has(key)) return Promise.resolve();
         let pending = cancellations.get(key);
         if (!pending) {
           pending = Promise.resolve()
             .then(() => cancelTransport.cancelLogin?.(base, id, secret))
+            .then(() => {
+              if (cancelled.size >= 256) cancelled.clear();
+              cancelled.add(key);
+            })
             .finally(() => cancellations.delete(key));
           cancellations.set(key, pending);
         }
@@ -295,19 +325,12 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
   let generation = 0;
   let nextCallerId = 0;
 
-  function detachListeners(session: ActiveSession) {
-    session.opener.signal.removeEventListener('abort', session.openerAbort);
-    if (session.window && session.windowAbort) {
-      session.window.signal.removeEventListener('abort', session.windowAbort);
-    }
-  }
-
   function retireSession(session: ActiveSession) {
     if (active !== session) return;
     active = undefined;
     openSequence++;
     running.clear();
-    detachListeners(session);
+    session.opener.signal.removeEventListener('abort', session.openerAbort);
     engine.invalidate(session.callerId);
   }
 
@@ -315,20 +338,24 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
     try {
       assertHostDelivery();
       assertDocumentCurrent(session.opener);
-      if (session.window) assertDocumentCurrent(session.window);
       return true;
     } catch {
       return false;
     }
   }
 
-  function requireBoundWindow(doc: CloudLoginHostDocument, epoch: number): ActiveSession {
+  function bindWindowId(session: ActiveSession, windowId: string) {
+    if (!isWindowId(windowId)) changed();
+    if (session.windowId === null) session.windowId = windowId;
+    else if (session.windowId !== windowId) changed();
+  }
+
+  function requireBoundSession(openerDoc: CloudLoginHostDocument, epoch: number, windowId: string): ActiveSession {
     const session = active;
-    if (!session || session.epoch !== epoch || !session.window || session.window.id !== doc.id) changed();
+    if (!session || session.epoch !== epoch || session.opener.id !== openerDoc.id || !session.windowId || session.windowId !== windowId) changed();
     assertHostDelivery();
     assertDocumentCurrent(session.opener);
-    assertDocumentCurrent(session.window);
-    assertDocumentCurrent(doc);
+    assertDocumentCurrent(openerDoc);
     return session;
   }
 
@@ -338,7 +365,10 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
     else engine.invalidate();
   }, { once: true });
 
-  async function open(opener: CloudLoginHostDocument, deviceId: string): Promise<CloudLoginHostOpenResult> {
+  async function open(opener: CloudLoginHostDocument, deviceId: string, minGeneration?: number): Promise<CloudLoginHostOpenResult> {
+    if (minGeneration !== undefined && (!Number.isSafeInteger(minGeneration) || minGeneration < 1)) {
+      throw new CloudClientError('CLOUD_SETTINGS_INVALID_RESPONSE');
+    }
     const seq = ++openSequence;
     const hold = ports.holdGeneration();
     const checkWrite = () => {
@@ -368,7 +398,8 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
     if (previous) retireSession(previous);
     checkWrite();
     const target: CloudLoginTarget = { deviceId: candidate.deviceId, name: candidate.name, ordinal: candidate.ordinal };
-    const epoch = ++generation;
+    const epoch = Math.max(generation + 1, minGeneration ?? 0);
+    generation = epoch;
     const callerId = ++nextCallerId;
     const session: ActiveSession = {
       epoch,
@@ -378,38 +409,35 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
       ownerKey,
       lease: initialLease,
       openerAbort: () => retireSession(session),
-      window: null,
-      windowAbort: null,
+      windowId: null,
     };
     opener.signal.addEventListener('abort', session.openerAbort, { once: true });
     active = session;
     return { generation: epoch, target: { ...target }, reused: false };
   }
 
-  function ready(windowDoc: CloudLoginHostDocument, epoch: number): CloudLoginWindowState {
+  function ready(openerDoc: CloudLoginHostDocument, epoch: number, windowId: string): CloudLoginWindowState {
     const session = active;
-    if (!session || session.epoch !== epoch) changed();
+    if (!session || session.epoch !== epoch || session.opener.id !== openerDoc.id) changed();
     const hold = ports.holdGeneration();
     assertHostWritable(hold);
     assertDocumentCurrent(session.opener);
-    assertDocumentCurrent(windowDoc);
-    if (session.window) {
-      if (session.window.id !== windowDoc.id) changed();
-      assertDocumentCurrent(session.window);
-    } else {
-      session.window = windowDoc;
-      session.windowAbort = () => retireSession(session);
-      windowDoc.signal.addEventListener('abort', session.windowAbort, { once: true });
-    }
+    assertDocumentCurrent(openerDoc);
+    bindWindowId(session, windowId);
     return { generation: session.epoch, target: { ...session.target } };
   }
 
-  async function start(windowDoc: CloudLoginHostDocument, epoch: number): Promise<CloudInstanceLoginView> {
-    const session = requireBoundWindow(windowDoc, epoch);
+  async function start(openerDoc: CloudLoginHostDocument, epoch: number, windowId: string): Promise<CloudInstanceLoginView> {
+    const session = active;
+    if (!session || session.epoch !== epoch || session.opener.id !== openerDoc.id) changed();
     const hold = ports.holdGeneration();
+    assertHostWritable(hold);
+    assertDocumentCurrent(session.opener);
+    assertDocumentCurrent(openerDoc);
+    bindWindowId(session, windowId);
     const checkRead = () => {
       if (active !== session) changed();
-      requireBoundWindow(windowDoc, epoch);
+      requireBoundSession(openerDoc, epoch, windowId);
     };
     const checkWrite = () => {
       checkRead();
@@ -419,29 +447,34 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
     const op: OperationContext = {
       check: checkRead,
       writable: checkWrite,
-      signal: AbortSignal.any([lifetime, session.opener.signal, windowDoc.signal]),
+      signal: AbortSignal.any([lifetime, session.opener.signal, openerDoc.signal]),
     };
-    const caller = { id: session.callerId, assertCurrent: checkRead };
+    const deliverCheck = () => {
+      if (op.writeBlocked) throw op.writeBlocked;
+      checkRead();
+    };
+    const caller = { id: session.callerId, assertCurrent: deliverCheck };
     const view = await operations.run(op, () =>
       engine.start(caller, session.target.deviceId),
     );
-    checkRead();
+    deliverCheck();
     return view;
   }
 
   async function advance(
-    windowDoc: CloudLoginHostDocument,
+    openerDoc: CloudLoginHostDocument,
     epoch: number,
+    windowId: string,
     handle: string,
     action?: CloudLoginAction,
   ): Promise<CloudLoginHostStepResult> {
-    const session = requireBoundWindow(windowDoc, epoch);
+    const session = requireBoundSession(openerDoc, epoch, windowId);
     const hold = ports.holdGeneration();
     const marker = { handle };
     running.add(marker);
     const checkRead = () => {
       if (active !== session || !running.has(marker)) changed();
-      requireBoundWindow(windowDoc, epoch);
+      requireBoundSession(openerDoc, epoch, windowId);
     };
     const checkWrite = () => {
       checkRead();
@@ -452,7 +485,7 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
     const op: OperationContext = {
       check: checkRead,
       writable: checkWrite,
-      signal: AbortSignal.any([lifetime, session.opener.signal, windowDoc.signal]),
+      signal: AbortSignal.any([lifetime, session.opener.signal, openerDoc.signal]),
     };
     const deliverCheck = () => {
       if (op.writeBlocked) throw op.writeBlocked;
@@ -480,51 +513,338 @@ export function createCloudLoginHostCore(ports: CloudLoginHostPorts) {
     }
   }
 
-  async function end(windowDoc: CloudLoginHostDocument, epoch: number, handle: string): Promise<void> {
+  async function end(openerDoc: CloudLoginHostDocument, epoch: number, windowId: string, handle: string): Promise<void> {
     const session = active;
     if (!session || epoch < generation) return;
-    if (session.epoch !== epoch || !session.window || session.window.id !== windowDoc.id) changed();
+    if (session.epoch !== epoch || session.opener.id !== openerDoc.id || !session.windowId || session.windowId !== windowId) changed();
     if (!isSessionAlive(session)) {
       retireSession(session);
       return;
     }
     const hold = ports.holdGeneration();
     assertHostWritable(hold);
-    assertDocumentCurrent(windowDoc);
+    assertDocumentCurrent(openerDoc);
     for (const marker of running) if (marker.handle === handle) running.delete(marker);
-    await engine.close({ id: session.callerId, assertCurrent: () => requireBoundWindow(windowDoc, epoch) }, handle);
+    await engine.close({ id: session.callerId, assertCurrent: () => requireBoundSession(openerDoc, epoch, windowId) }, handle);
   }
 
-  function close(callerDoc: CloudLoginHostDocument, epoch: number): void {
+  function close(openerDoc: CloudLoginHostDocument, epoch: number, windowId?: string): void {
     const session = active;
     if (!session || epoch < generation) return;
-    const isWindow = session.window?.id === callerDoc.id;
-    const isOpener = session.opener.id === callerDoc.id;
-    if (session.epoch !== epoch || (!isWindow && !isOpener)) changed();
+    if (session.epoch !== epoch || session.opener.id !== openerDoc.id) changed();
+    if (windowId !== undefined && session.windowId !== null && session.windowId !== windowId) changed();
     if (!isSessionAlive(session)) {
       retireSession(session);
       return;
     }
     const hold = ports.holdGeneration();
     assertHostWritable(hold);
-    assertDocumentCurrent(callerDoc);
+    assertDocumentCurrent(openerDoc);
     retireSession(session);
   }
 
   function dispose(): void {
     retired.abort();
+    cancelled.clear();
   }
 
   return {
     open,
     ready,
     start,
-    dispatch: (doc: CloudLoginHostDocument, epoch: number, handle: string, action: CloudLoginAction) =>
-      advance(doc, epoch, handle, action),
-    poll: (doc: CloudLoginHostDocument, epoch: number, handle: string) =>
-      advance(doc, epoch, handle),
+    dispatch: (doc: CloudLoginHostDocument, epoch: number, windowId: string, handle: string, action: CloudLoginAction) =>
+      advance(doc, epoch, windowId, handle, action),
+    poll: (doc: CloudLoginHostDocument, epoch: number, windowId: string, handle: string) =>
+      advance(doc, epoch, windowId, handle),
     end,
     close,
     dispose,
+  };
+}
+
+type WindowAuthority = Omit<LocalWindowAuthority, 'admission'> & {
+  admission(): Lease | null;
+};
+
+export interface Wave4CloudLoginOwnerPorts {
+  readonly window: WindowAuthority;
+  readonly cloud: {
+    readonly lifetime: AbortSignal;
+    readonly configDir?: string;
+    readonly outboundFetch?: CloudClientFetch;
+    committed(): CloudLoginHostAccount | null;
+  };
+  boundaryPending(): boolean;
+  locale?: () => SupportedLocale;
+}
+
+function invalidParams(): never {
+  throw createIpcError('INVALID_PARAMS', 'Invalid cloud login window request');
+}
+
+function parseObject(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) invalidParams();
+  return raw as Record<string, unknown>;
+}
+
+function parseGeneration(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) invalidParams();
+  return value;
+}
+
+function parseWindowId(value: unknown): string {
+  if (!isWindowId(value)) invalidParams();
+  return value;
+}
+
+function parseOpenInput(raw: unknown): { deviceId: string; minGeneration?: number } {
+  const input = parseObject(raw);
+  const { minGeneration, ...rest } = input;
+  const parsed = cloudInstanceTargetSchema.safeParse(rest);
+  if (!parsed.success) invalidParams();
+  if (minGeneration !== undefined && (typeof minGeneration !== 'number' || !Number.isSafeInteger(minGeneration) || minGeneration < 1)) {
+    invalidParams();
+  }
+  return { deviceId: parsed.data.deviceId, ...(minGeneration !== undefined ? { minGeneration } : {}) };
+}
+
+function parseWindowBoundInput(raw: unknown): { generation: number; windowId: string; rest: Record<string, unknown> } {
+  const { generation, windowId, ...rest } = parseObject(raw);
+  return { generation: parseGeneration(generation), windowId: parseWindowId(windowId), rest };
+}
+
+function parseCloseInput(raw: unknown): { generation: number; windowId?: string } {
+  const { generation, windowId, ...rest } = parseObject(raw);
+  if (Object.keys(rest).length) invalidParams();
+  return {
+    generation: parseGeneration(generation),
+    ...(windowId !== undefined ? { windowId: parseWindowId(windowId) } : {}),
+  };
+}
+
+function emptyRest(rest: Record<string, unknown>): void {
+  if (Object.keys(rest).length) invalidParams();
+}
+
+export function createWave4CloudLoginOwner(ports: Wave4CloudLoginOwnerPorts) {
+  const { window, cloud } = ports;
+  const deliveryViews = new WeakMap<Lease, DomainAdmissionLease>();
+  function deliveryAdmission() {
+    const lease = window.admission();
+    if (!lease?.assertDeliveryCurrent) return lease;
+    let view = deliveryViews.get(lease);
+    if (!view) {
+      view = Object.freeze({ profile: lease.profile, assertCurrent: () => lease.assertDeliveryCurrent!() });
+      deliveryViews.set(lease, view);
+    }
+    return view;
+  }
+  function assertWritable() {
+    const lease = window.admission();
+    if (!lease) throw createIpcError('UNSUPPORTED_CAPABILITY', 'The original executor is unavailable');
+    lease.assertCurrent();
+    window.assertWritable();
+  }
+  const authority: LocalWindowAuthority = Object.defineProperties({
+    admission: deliveryAdmission,
+    owner: () => window.owner(),
+    profileHoldGeneration: () => window.profileHoldGeneration(),
+    assertWritable,
+    localWindow: (ctx: HostIpcHandlerContext) => window.localWindow(ctx),
+  }, { profileDir: { get: () => window.profileDir, enumerable: true } }) as LocalWindowAuthority;
+
+  const activeRequest = new AsyncLocalStorage<{
+    inFlight: boolean;
+    assertDelivery(): void;
+    assertWritable(): void;
+  }>();
+  const leaseViews = new WeakMap<Lease, Lease>();
+  function scopedLease(): Lease | null {
+    const lease = window.admission();
+    if (!lease) return null;
+    let view = leaseViews.get(lease);
+    if (!view) {
+      view = Object.freeze({
+        profile: lease.profile,
+        assertDeliveryCurrent() {
+          (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
+        },
+        assertCurrent() {
+          lease.assertCurrent();
+          window.assertWritable();
+          const current = activeRequest.getStore();
+          if (current?.inFlight) current.assertWritable();
+        },
+      });
+      leaseViews.set(lease, view);
+    }
+    return view;
+  }
+
+  let currentOwner: {
+    core: ReturnType<typeof createCloudLoginHostCore>;
+    ownerId: string;
+    ownerGeneration: number;
+    lease: Lease;
+  } | null = null;
+  const documents = new WeakMap<object, { session: object; ownerId: string; ownerGeneration: number; doc: CloudLoginHostDocument }>();
+
+  function resolveCore() {
+    const lease = window.admission();
+    const stamp = window.owner();
+    if (!lease || !stamp.dataOwnerId) throwIpcError('CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_SCOPE_CHANGED');
+    if (
+      currentOwner &&
+      (currentOwner.ownerId !== stamp.dataOwnerId || currentOwner.ownerGeneration !== stamp.ownerGeneration || currentOwner.lease !== lease)
+    ) {
+      currentOwner.core.dispose();
+      currentOwner = null;
+    }
+    if (!currentOwner) {
+      const baseOutbound = cloud.outboundFetch ?? hostOutbound.outboundFetch;
+      const core = createCloudLoginHostCore({
+        profileDir: window.profileDir,
+        configDir: cloud.configDir,
+        lifetime: cloud.lifetime,
+        admission: scopedLease,
+        owner: () => window.owner(),
+        boundaryPending: ports.boundaryPending,
+        holdGeneration: () => window.profileHoldGeneration(),
+        assertWritable: () => window.assertWritable(),
+        committed: () => cloud.committed(),
+        locale: ports.locale,
+        outboundFetch(input, init, guard) {
+          const req = activeRequest.getStore();
+          const method = (init?.method ?? 'GET').toUpperCase();
+          const check = () => {
+            if (req?.inFlight) {
+              try {
+                if (method !== 'GET') req.assertWritable();
+                else req.assertDelivery();
+              } catch (error) {
+                throw error instanceof CloudClientError ? error : new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
+              }
+            }
+            guard?.();
+          };
+          check();
+          return baseOutbound(input, init, check);
+        },
+      });
+      currentOwner = { core, ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration, lease };
+    }
+    return currentOwner;
+  }
+
+  function originalWindow(ctx: HostIpcHandlerContext) {
+    const scope = captureLocalWindow(authority, ctx);
+    const live = window.localWindow(ctx);
+    if (!live || live.document !== scope.document) throwIpcError('PRECONDITION_FAILED', 'The original window or account changed');
+    return { scope, retired: live.signal, assertOriginal: () => live.assertCurrent() };
+  }
+
+  function resolveDocument(session: NonNullable<typeof currentOwner>, original: ReturnType<typeof originalWindow>, ctx: HostIpcHandlerContext) {
+    const { scope, retired, assertOriginal } = original;
+    const known = documents.get(scope.document);
+    if (known?.session === session && known.ownerId === session.ownerId && known.ownerGeneration === session.ownerGeneration) {
+      return known.doc;
+    }
+    const profile = realpathSync.native(window.profileDir);
+    const lease = session.lease;
+    const docId = ctx.callerDocument;
+    if (!docId) throwIpcError('CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_SCOPE_CHANGED');
+    const doc: CloudLoginHostDocument = Object.freeze({
+      id: docId,
+      ownerId: session.ownerId,
+      ownerGeneration: session.ownerGeneration,
+      signal: retired,
+      assertCurrent() {
+        retired.throwIfAborted();
+        assertOriginal();
+        const owner = window.owner();
+        if (
+          owner.dataOwnerId !== session.ownerId ||
+          owner.ownerGeneration !== session.ownerGeneration ||
+          realpathSync.native(window.profileDir) !== profile ||
+          window.admission() !== lease
+        ) changed();
+        (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
+      },
+    });
+    documents.set(scope.document, { session, ownerId: session.ownerId, ownerGeneration: session.ownerGeneration, doc });
+    return doc;
+  }
+
+  async function invoke(channel: CloudLoginHostChannel, args: readonly unknown[], ctx: HostIpcHandlerContext): Promise<unknown> {
+    if (args.length !== 1) invalidParams();
+    const raw = args[0];
+    const original = originalWindow(ctx);
+    const request = {
+      inFlight: true,
+      assertDelivery: () => original.scope.assertDelivery(),
+      assertWritable: () => original.scope.assertCurrent(),
+    };
+    try {
+      const session = resolveCore();
+      const doc = resolveDocument(session, original, ctx);
+      const result = await activeRequest.run(request, async () => {
+        switch (channel) {
+          case CLOUD_LOGIN_WINDOW.open: {
+            const { deviceId, minGeneration } = parseOpenInput(raw);
+            return session.core.open(doc, deviceId, minGeneration);
+          }
+          case CLOUD_LOGIN_WINDOW.ready: {
+            const { generation, windowId, rest } = parseWindowBoundInput(raw);
+            emptyRest(rest);
+            return session.core.ready(doc, generation, windowId);
+          }
+          case CLOUD_LOGIN_WINDOW.close: {
+            const { generation, windowId } = parseCloseInput(raw);
+            session.core.close(doc, generation, windowId);
+            return undefined;
+          }
+          case CLOUD_LOGIN_WINDOW.start: {
+            const { generation, windowId, rest } = parseWindowBoundInput(raw);
+            emptyRest(rest);
+            return session.core.start(doc, generation, windowId);
+          }
+          case CLOUD_LOGIN_WINDOW.dispatch: {
+            const { generation, windowId, rest } = parseWindowBoundInput(raw);
+            const parsed = cloudLoginDispatchSchema.safeParse(rest);
+            if (!parsed.success) invalidParams();
+            return session.core.dispatch(doc, generation, windowId, parsed.data.handle, parsed.data.action);
+          }
+          case CLOUD_LOGIN_WINDOW.poll: {
+            const { generation, windowId, rest } = parseWindowBoundInput(raw);
+            const parsed = cloudLoginHandleSchema.safeParse(rest);
+            if (!parsed.success) invalidParams();
+            return session.core.poll(doc, generation, windowId, parsed.data.handle);
+          }
+          case CLOUD_LOGIN_WINDOW.end: {
+            const { generation, windowId, rest } = parseWindowBoundInput(raw);
+            const parsed = cloudLoginHandleSchema.safeParse(rest);
+            if (!parsed.success) invalidParams();
+            await session.core.end(doc, generation, windowId, parsed.data.handle);
+            return undefined;
+          }
+        }
+      });
+      original.scope.assertDelivery();
+      if (ctx.signal.aborted) throwIpcError('CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_SCOPE_CHANGED');
+      return result;
+    } catch (error) {
+      if (error instanceof CloudClientError) throwIpcError(error.code, error.code);
+      throw error;
+    } finally {
+      request.inFlight = false;
+    }
+  }
+
+  return {
+    invoke,
+    dispose() {
+      currentOwner?.core.dispose();
+      currentOwner = null;
+    },
   };
 }

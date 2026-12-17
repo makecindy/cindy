@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -112,6 +111,9 @@ async function fixture(context: TestContext, { legacy = false, loginRequired = t
   const lifetime = new AbortController();
   t.after(() => lifetime.abort());
 
+  let attemptSeq = 0;
+  let activeAttemptId = attemptId;
+
   async function outboundFetch(input: Parameters<typeof fetch>[0], init?: RequestInit, guard?: () => void): Promise<Response> {
     const url = new URL(String(input));
     const method = (init?.method ?? 'GET').toUpperCase();
@@ -120,7 +122,7 @@ async function fixture(context: TestContext, { legacy = false, loginRequired = t
     await state.beforeDispatch?.(hop);
     guard?.();
     sent.push(hop);
-    if (url.pathname === `/instance-login/api/attempts/${attemptId}/cancel` && method === 'POST') {
+    if (/^\/instance-login\/api\/attempts\/[^/]+\/cancel$/u.test(url.pathname) && method === 'POST') {
       cancellations.push({ path: url.pathname, secret: String((body as { attemptSecret?: unknown })?.attemptSecret ?? '') });
       for (const notify of cancellationWaiters.splice(0)) notify();
       return new Response(null, { status: 204 });
@@ -152,28 +154,30 @@ async function fixture(context: TestContext, { legacy = false, loginRequired = t
     }
     if (url.pathname === '/instance-login/api/attempts' && method === 'POST') {
       await state.afterDispatch?.(hop);
+      attemptSeq++;
+      activeAttemptId = `${String(attemptSeq).padStart(8, '0')}-2222-4333-8444-555555555555`;
       return Response.json({
-        continueUrl: `/instance-login/#attemptId=${attemptId}&attemptSecret=${attemptSecret}`,
+        continueUrl: `/instance-login/#attemptId=${activeAttemptId}&attemptSecret=${attemptSecret}`,
       });
     }
     if (url.origin === authOrigin) {
       await state.afterDispatch?.(hop);
       return Response.json({ ok: true });
     }
-    if (url.pathname === `/instance-login/api/attempts/${attemptId}/personal/prepare-code` && method === 'POST') {
+    if (url.pathname === `/instance-login/api/attempts/${activeAttemptId}/personal/prepare-code` && method === 'POST') {
       await state.afterDispatch?.(hop);
       return Response.json({ status: 'prepared' });
     }
-    if (url.pathname === `/instance-login/api/attempts/${attemptId}/personal/social` && method === 'POST') {
+    if (url.pathname === `/instance-login/api/attempts/${activeAttemptId}/personal/social` && method === 'POST') {
       await state.afterDispatch?.(hop);
       const authorizeUrl = `${authOrigin}/api/auth/social/google/authorize?device_id=${encodeURIComponent(deviceId)}&redirect_uri=${encodeURIComponent(`${authOrigin}/api/auth/desktop/callback`)}`;
       return Response.json({ status: 'pending', authorizeUrl });
     }
-    if (url.pathname === `/instance-login/api/attempts/${attemptId}/personal/verify` && method === 'POST') {
+    if (url.pathname === `/instance-login/api/attempts/${activeAttemptId}/personal/verify` && method === 'POST') {
       await state.afterDispatch?.(hop);
       return Response.json({ status: 'ready' });
     }
-    if (url.pathname === `/instance-login/api/attempts/${attemptId}/status` && method === 'POST') {
+    if (url.pathname === `/instance-login/api/attempts/${activeAttemptId}/status` && method === 'POST') {
       await state.afterDispatch?.(hop);
       return Response.json(state.pollReady ? { status: 'ready' } : { status: 'pending' });
     }
@@ -265,31 +269,34 @@ async function fixture(context: TestContext, { legacy = false, loginRequired = t
 test('full login lifecycle runs open -> ready -> start -> browser dispatch with openExternalUrl -> poll -> complete', async t => {
   const f = await fixture(t);
   const opener = f.doc('opener-1');
-  const loginWin = f.doc('login-1');
   const foreign = f.doc('foreign-1');
+  const winId = 'login-win-1';
 
-  const opened = await f.core.open(opener, deviceId);
+  const opened = await f.core.open(opener, deviceId, 1);
   assert.deepEqual(opened, {
     generation: 1,
     target: { deviceId, name: 'Cloud Box', ordinal: null },
     reused: false,
   });
 
-  const reused = await f.core.open(opener, deviceId);
+  const reused = await f.core.open(opener, deviceId, 2);
   assert.deepEqual(reused, { ...opened, reused: true });
 
-  const state = f.core.ready(loginWin, 1);
+  const state = f.core.ready(opener, 1, winId);
   assert.deepEqual(state, { generation: 1, target: { deviceId, name: 'Cloud Box', ordinal: null } });
-  assert.throws(() => f.core.ready(foreign, 1), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  assert.throws(() => f.core.ready(foreign, 1, winId), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  assert.throws(() => f.core.ready(opener, 1, 'other-win'), /CLOUD_SETTINGS_SCOPE_CHANGED/);
 
-  const started = await f.core.start(loginWin, 1);
+  const started = await f.core.start(opener, 1, winId);
   assert.equal(started.complete, false);
   assert.equal(started.state.step, 'identifier');
 
-  await assert.rejects(f.core.start(foreign, 1), /CLOUD_SETTINGS_SCOPE_CHANGED/);
-  await assert.rejects(f.core.poll(foreign, 1, started.handle), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  await assert.rejects(f.core.start(foreign, 1, winId), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  await assert.rejects(f.core.start(opener, 1, 'other-win'), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  await assert.rejects(f.core.poll(foreign, 1, winId, started.handle), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  await assert.rejects(f.core.poll(opener, 1, 'other-win', started.handle), /CLOUD_SETTINGS_SCOPE_CHANGED/);
 
-  const step = await f.core.dispatch(loginWin, 1, started.handle, {
+  const step = await f.core.dispatch(opener, 1, winId, started.handle, {
     type: 'start-browser',
     kind: 'social',
     providerOrConnectionId: 'google',
@@ -302,42 +309,48 @@ test('full login lifecycle runs open -> ready -> start -> browser dispatch with 
     `${authOrigin}/api/auth/social/google/authorize?device_id=${encodeURIComponent(deviceId)}&redirect_uri=${encodeURIComponent(`${authOrigin}/api/auth/desktop/callback`)}`,
   );
 
-  const pendingPoll = await f.core.poll(loginWin, 1, started.handle);
+  const pendingPoll = await f.core.poll(opener, 1, winId, started.handle);
   assert.equal(pendingPoll.completed, false);
   assert.equal(pendingPoll.view.complete, false);
 
   f.state.pollReady = true;
-  const completedPoll = await f.core.poll(loginWin, 1, started.handle);
+  const completedPoll = await f.core.poll(opener, 1, winId, started.handle);
   assert.equal(completedPoll.completed, true);
   assert.equal(completedPoll.view.complete, true);
 
-  await assert.rejects(f.core.poll(loginWin, 1, started.handle), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  await assert.rejects(f.core.poll(opener, 1, winId, started.handle), /CLOUD_SETTINGS_SCOPE_CHANGED/);
   assert.equal(f.cancellations.length, 0);
 });
 
-test('refuses non-loginRequired instances with conflict and cancels remote attempt on close, end, or window abort', async t => {
+test('refuses non-loginRequired instances, supports reopen directly into start with monotonic generation, and deduplicates cancellation', async t => {
   const f = await fixture(t, { loginRequired: false });
   const opener = f.doc('opener-a');
-  await assert.rejects(f.core.open(opener, deviceId), /CLOUD_SETTINGS_CONFLICT/);
+  const winId = 'win-a';
+  await assert.rejects(f.core.open(opener, deviceId, 1), /CLOUD_SETTINGS_CONFLICT/);
 
   f.state.loginRequired = true;
-  const opened = await f.core.open(opener, deviceId);
-  const win = f.doc('win-a');
-  f.core.ready(win, opened.generation);
-  const started = await f.core.start(win, opened.generation);
-  await f.core.dispatch(win, opened.generation, started.handle, {
+  const opened = await f.core.open(opener, deviceId, 1);
+  f.core.ready(opener, opened.generation, winId);
+  const started = await f.core.start(opener, opened.generation, winId);
+  await f.core.dispatch(opener, opened.generation, winId, started.handle, {
     type: 'request-code',
     kind: 'email',
     identifier: 'user@example.test',
   });
   assert.deepEqual(f.requestedCodes, [{ kind: 'email', identifier: 'user@example.test' }]);
 
-  await f.core.end(win, opened.generation, started.handle);
+  await f.core.end(opener, opened.generation, winId, started.handle);
   assert.equal(f.cancellations.length, 1);
   assert.equal(f.cancellations[0]!.secret, attemptSecret);
 
-  const started2 = await f.core.start(win, opened.generation);
-  await f.core.dispatch(win, opened.generation, started2.handle, {
+  f.core.close(opener, opened.generation, winId);
+  assert.equal(f.cancellations.length, 1);
+
+  const reopened = await f.core.open(opener, deviceId, 5);
+  assert.equal(reopened.generation, 5);
+  assert.equal(reopened.reused, false);
+  const started2 = await f.core.start(opener, reopened.generation, winId);
+  await f.core.dispatch(opener, reopened.generation, winId, started2.handle, {
     type: 'start-browser',
     kind: 'social',
     providerOrConnectionId: 'google',
@@ -347,21 +360,23 @@ test('refuses non-loginRequired instances with conflict and cancels remote attem
   opener.abort();
   await secondCancel;
   assert.equal(f.cancellations.length, 2);
-  await assert.rejects(f.core.poll(win, opened.generation, started2.handle), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  f.core.close(opener, reopened.generation, winId);
+  assert.equal(f.cancellations.length, 2);
+  await assert.rejects(f.core.poll(opener, reopened.generation, winId, started2.handle), /CLOUD_SETTINGS_SCOPE_CHANGED/);
 });
 
 test('hold blocks outbound login writes, hold-only after commit delivers, and owner switch or lease loss revokes session', async t => {
   const f = await fixture(t);
   const opener = f.doc('opener-hold');
-  const win = f.doc('win-hold');
-  const opened = await f.core.open(opener, deviceId);
-  f.core.ready(win, opened.generation);
-  const started = await f.core.start(win, opened.generation);
+  const winId = 'win-hold';
+  const opened = await f.core.open(opener, deviceId, 1);
+  f.core.ready(opener, opened.generation, winId);
+  const started = await f.core.start(opener, opened.generation, winId);
 
   f.hold();
   const sentBefore = f.sent.length;
   await assert.rejects(
-    f.core.dispatch(win, opened.generation, started.handle, {
+    f.core.dispatch(opener, opened.generation, winId, started.handle, {
       type: 'request-code',
       kind: 'email',
       identifier: 'blocked@example.test',
@@ -375,7 +390,7 @@ test('hold blocks outbound login writes, hold-only after commit delivers, and ow
     if (hop.method === 'POST' && hop.path === '/instance-login/api/attempts') f.hold();
   };
   await assert.rejects(
-    f.core.dispatch(win, opened.generation, started.handle, {
+    f.core.dispatch(opener, opened.generation, winId, started.handle, {
       type: 'request-code',
       kind: 'email',
       identifier: 'mid-flight@example.test',
@@ -389,7 +404,7 @@ test('hold blocks outbound login writes, hold-only after commit delivers, and ow
   f.state.afterDispatch = hop => {
     if (hop.method === 'POST' && hop.path === '/api/auth/code') f.hold();
   };
-  const step = await f.core.dispatch(win, opened.generation, started.handle, {
+  const step = await f.core.dispatch(opener, opened.generation, winId, started.handle, {
     type: 'request-code',
     kind: 'email',
     identifier: 'committed@example.test',
@@ -401,15 +416,15 @@ test('hold blocks outbound login writes, hold-only after commit delivers, and ow
   f.unhold();
 
   f.switchOwner('owner-b');
-  await assert.rejects(f.core.poll(win, opened.generation, started.handle), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  await assert.rejects(f.core.poll(opener, opened.generation, winId, started.handle), /CLOUD_SETTINGS_SCOPE_CHANGED/);
 
   const f2 = await fixture(t, { legacy: true });
   const opener2 = f2.doc('opener-legacy');
-  const win2 = f2.doc('win-legacy');
-  const opened2 = await f2.core.open(opener2, deviceId);
-  f2.core.ready(win2, opened2.generation);
-  const started2 = await f2.core.start(win2, opened2.generation);
-  await f2.core.dispatch(win2, opened2.generation, started2.handle, {
+  const winId2 = 'win-legacy';
+  const opened2 = await f2.core.open(opener2, deviceId, 1);
+  f2.core.ready(opener2, opened2.generation, winId2);
+  const started2 = await f2.core.start(opener2, opened2.generation, winId2);
+  await f2.core.dispatch(opener2, opened2.generation, winId2, started2.handle, {
     type: 'request-code',
     kind: 'email',
     identifier: 'legacy@example.test',
@@ -418,7 +433,7 @@ test('hold blocks outbound login writes, hold-only after commit delivers, and ow
     if (hop.method === 'POST' && hop.path.endsWith('/personal/verify')) f2.hold();
   };
   await assert.rejects(
-    f2.core.dispatch(win2, opened2.generation, started2.handle, {
+    f2.core.dispatch(opener2, opened2.generation, winId2, started2.handle, {
       type: 'verify-code',
       kind: 'email',
       identifier: 'legacy@example.test',
@@ -427,27 +442,33 @@ test('hold blocks outbound login writes, hold-only after commit delivers, and ow
     /CLOUD_SETTINGS_SCOPE_CHANGED/,
   );
   f2.releaseLease();
-  await assert.rejects(f2.core.open(opener2, deviceId), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  await assert.rejects(f2.core.open(opener2, deviceId, 1), /CLOUD_SETTINGS_SCOPE_CHANGED/);
 });
 
-test('joint Desktop coordinator and Host cloud login core complete social login and reject revoked browser launch', async t => {
+test('joint Desktop coordinator and Host cloud login core enforce pairing, missing auth origin refusal, close compensation, and reopen', async t => {
   const f = await fixture(t);
   type Sender = { id: number; doc: ReturnType<typeof f.doc> };
   const opener: Sender = { id: 1, doc: f.doc('joint-opener') };
   const loginWin: Sender = { id: 2, doc: f.doc('joint-login') };
+  const genericRenderer: Sender = { id: 3, doc: f.doc('joint-generic') };
   let winState: CloudLoginWindowState = { generation: 0, target: null };
-  let completedOpener: Sender | null = null;
+  let completedCount = 0;
+  let expectedOrigin: string | null = authOrigin;
   const openedUrls: string[] = [];
   const markedReady: number[] = [];
+  let onRetired: (() => void) | undefined;
+
   const manager: HostCloudLoginWindowManager<Sender> = {
-    present(sender, target, generation, check) {
+    present(_sender, target, generation, check) {
       check();
       winState = { generation, target: { ...target } };
       return loginWin;
     },
     focus() {},
     reset() {
+      const hadTarget = winState.target !== null;
       winState = { generation: winState.generation + 1, target: null };
+      if (hadTarget) onRetired?.();
     },
     state: () => winState,
     assertSender(sender) {
@@ -462,7 +483,7 @@ test('joint Desktop coordinator and Host cloud login core complete social login 
     isSuperseded: (sender, generation) => sender === loginWin && generation < winState.generation,
     complete(sender, generation) {
       if (sender !== loginWin || winState.generation !== generation) throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
-      completedOpener = opener;
+      completedCount++;
       winState = { generation: winState.generation + 1, target: null };
     },
     controller: { markRendererReady(sender) { markedReady.push(sender.id); } },
@@ -470,34 +491,63 @@ test('joint Desktop coordinator and Host cloud login core complete social login 
   const docs = new Map<string, ReturnType<typeof f.doc>>([
     [opener.doc.id, opener.doc],
     [loginWin.doc.id, loginWin.doc],
+    [genericRenderer.doc.id, genericRenderer.doc],
   ]);
   const resolveDoc = (d: { id: string }) => docs.get(d.id)!;
   const coordinator = createHostCloudLoginWindowCoordinator({
     manager,
     isOpenSender: sender => sender === opener,
-    readOwner: () => getActiveDataOwnerPushStamp(),
+    readOwner: () => ({ ...getActiveDataOwnerPushStamp(), realm: 'global' }),
     boundaryPending: () => f.state.boundary || isAppSessionBoundaryPending(),
-    expectedAuthOrigin: () => authOrigin,
+    expectedAuthOrigin: () => expectedOrigin,
     openExternal: async url => { openedUrls.push(url); },
-    invokeOpen: (targetDevice, d) => f.core.open(resolveDoc(d), targetDevice),
-    invokeReady: async (gen, d) => f.core.ready(resolveDoc(d), gen),
-    invokeStart: (gen, d) => f.core.start(resolveDoc(d), gen),
-    invokeDispatch: (input, d) => f.core.dispatch(resolveDoc(d), input.generation, input.handle, input.action),
-    invokePoll: (input, d) => f.core.poll(resolveDoc(d), input.generation, input.handle),
-    invokeEnd: (input, d) => f.core.end(resolveDoc(d), input.generation, input.handle),
-    invokeClose: async (gen, d) => f.core.close(resolveDoc(d), gen),
+    invokeOpen: (input, d) => f.core.open(resolveDoc(d), input.deviceId, input.minGeneration),
+    invokeReady: async (input, d) => f.core.ready(resolveDoc(d), input.generation, input.windowId),
+    invokeStart: (input, d) => f.core.start(resolveDoc(d), input.generation, input.windowId),
+    invokeDispatch: (input, d) => f.core.dispatch(resolveDoc(d), input.generation, input.windowId, input.handle, input.action),
+    invokePoll: (input, d) => f.core.poll(resolveDoc(d), input.generation, input.windowId, input.handle),
+    invokeEnd: (input, d) => f.core.end(resolveDoc(d), input.generation, input.windowId, input.handle),
+    invokeClose: async (input, d) => f.core.close(resolveDoc(d), input.generation, input.windowId),
   });
+  onRetired = () => coordinator.onWindowRetired();
 
+  await assert.rejects(coordinator.open(loginWin, deviceId, loginWin.doc), /CLOUD_SETTINGS_SCOPE_CHANGED/);
   await coordinator.open(opener, deviceId, opener.doc);
   assert.equal(winState.generation, 1);
+  await assert.rejects(coordinator.ready(opener, opener.doc), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  await assert.rejects(coordinator.ready(genericRenderer, genericRenderer.doc), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+
   const readyState = await coordinator.ready(loginWin, loginWin.doc);
   assert.equal(readyState.generation, 1);
   assert.deepEqual(markedReady, [loginWin.id]);
 
   const started = await coordinator.start(loginWin, 1, loginWin.doc);
+  expectedOrigin = null;
+  await assert.rejects(
+    coordinator.dispatch(
+      loginWin,
+      { generation: 1, handle: started.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+      loginWin.doc,
+    ),
+    /CLOUD_SETTINGS_INVALID_RESPONSE/,
+  );
+  assert.equal(openedUrls.length, 0);
+
+  const firstCancel = f.waitForCancellations(1);
+  manager.reset();
+  await firstCancel;
+  assert.equal(f.cancellations.length, 1);
+  assert.equal(winState.target, null);
+  const closedGen = winState.generation;
+
+  expectedOrigin = authOrigin;
+  await coordinator.open(opener, deviceId, opener.doc);
+  assert.ok(winState.generation > closedGen);
+  const gen2 = winState.generation;
+  const started2 = await coordinator.start(loginWin, gen2, loginWin.doc);
   const redirected = await coordinator.dispatch(
     loginWin,
-    { generation: 1, handle: started.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+    { generation: gen2, handle: started2.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
     loginWin.doc,
   );
   assert.equal(redirected.state.step, 'browser-redirect');
@@ -505,8 +555,9 @@ test('joint Desktop coordinator and Host cloud login core complete social login 
   assert.ok(openedUrls[0]!.startsWith(`${authOrigin}/api/auth/social/google/authorize?`));
 
   f.state.pollReady = true;
-  const finished = await coordinator.poll(loginWin, { generation: 1, handle: started.handle }, loginWin.doc);
+  const finished = await coordinator.poll(loginWin, { generation: gen2, handle: started2.handle }, loginWin.doc);
   assert.equal(finished.complete, true);
-  assert.equal(completedOpener, opener);
+  assert.equal(completedCount, 1);
   assert.equal(winState.target, null);
+  assert.equal(f.cancellations.length, 1);
 });

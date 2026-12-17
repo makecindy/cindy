@@ -1,127 +1,98 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CloudInstanceLoginView } from '../../../shared/cloudInstanceLogin.js';
-import type { CloudLoginWindowState } from '../../../shared/cloudLoginWindow.js';
+import { CLOUD_LOGIN_WINDOW, type CloudLoginWindowState } from '../../../shared/cloudLoginWindow.js';
 import {
+  assertSafeCloudLoginExternalUrl,
   createHostCloudLoginWindowCoordinator,
+  isHostCloudLoginChannel,
   type HostCloudLoginDocument,
   type HostCloudLoginOwnerStamp,
-  type HostCloudLoginTarget,
   type HostCloudLoginWindowManager,
 } from '../hostCloudLoginWindowCore.js';
 
-type FakeSender = { id: number; name: string };
+interface FakeSender {
+  readonly id: number;
+}
 
 function makeDoc(id: string): HostCloudLoginDocument & { abort(): void } {
   const controller = new AbortController();
-  return { id, signal: controller.signal, abort: () => controller.abort() };
-}
-
-function makeView(overrides: Partial<CloudInstanceLoginView> = {}): CloudInstanceLoginView {
   return {
-    handle: '11111111-2222-4333-8444-555555555555',
-    state: { step: 'identifier', providers: { region: 'global', attribution: 'email', email: true, phone: false, social: ['google'] } },
-    complete: false,
-    ...overrides,
+    id,
+    signal: controller.signal,
+    abort: () => controller.abort(),
   };
 }
 
-function makeFixture() {
-  const opener: FakeSender = { id: 1, name: 'main' };
-  const loginWin: FakeSender = { id: 2, name: 'login' };
-  const intruder: FakeSender = { id: 3, name: 'intruder' };
-  let owner: HostCloudLoginOwnerStamp | null = { dataOwnerId: 'owner-a', ownerGeneration: 5 };
+function createFixture() {
+  const opener: FakeSender = { id: 1 };
+  const loginSender: FakeSender = { id: 2 };
+  const foreign: FakeSender = { id: 3 };
+  let owner: HostCloudLoginOwnerStamp | null = { dataOwnerId: 'owner-a', ownerGeneration: 1, realm: 'global' };
   let boundary = false;
-  let state: CloudLoginWindowState = { generation: 0, target: null };
-  let presentError: Error | null = null;
-  let completedOpener: FakeSender | null = null;
-  let boundOpener: FakeSender | null = null;
-  const focused: number[] = [];
-  const markedReady: FakeSender[] = [];
-  const openedUrls: string[] = [];
-  const closedGenerations: number[] = [];
+  let authOrigin: string | null = 'https://auth.example.test';
+  let winState: CloudLoginWindowState = { generation: 0, target: null };
+  let activeCheck: (() => void) | null = null;
+  let onRetired: (() => void) | undefined;
+
+  const markRendererReady = vi.fn();
+  const focus = vi.fn();
+  const complete = vi.fn((sender: FakeSender, generation: number) => {
+    if (sender !== loginSender || winState.generation !== generation) {
+      throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
+    }
+    winState = { generation: winState.generation + 1, target: null };
+    activeCheck = null;
+  });
 
   const manager: HostCloudLoginWindowManager<FakeSender> = {
-    present(sender, target, generation, check) {
+    present(_sender, target, generation, check) {
       check();
-      if (presentError) throw presentError;
-      boundOpener = sender;
-      state = { generation, target: { ...target } };
-      return loginWin;
+      activeCheck = check;
+      winState = { generation, target: { ...target } };
+      return loginSender;
     },
-    focus() {
-      focused.push(state.generation);
-    },
+    focus,
     reset() {
-      boundOpener = null;
-      state = { generation: state.generation + 1, target: null };
+      const had = winState.target !== null;
+      winState = { generation: winState.generation + 1, target: null };
+      activeCheck = null;
+      if (had) onRetired?.();
     },
-    state() {
-      return state;
-    },
+    state: () => winState,
     assertSender(sender) {
-      if (sender !== loginWin) throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
+      if (sender !== loginSender) throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
     },
     assertCurrent(sender, generation) {
-      if (sender !== loginWin || !state.target || state.generation !== generation) {
+      if (sender !== loginSender || !winState.target || winState.generation !== generation) {
         throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
       }
-      return state.target;
+      activeCheck?.();
+      return winState.target;
     },
     isSuperseded(sender, generation) {
-      if (sender !== loginWin) throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
-      return generation < state.generation;
+      if (sender !== loginSender) throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
+      return generation < winState.generation;
     },
-    complete(sender, generation) {
-      if (sender !== loginWin || !state.target || state.generation !== generation) {
-        throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
-      }
-      completedOpener = boundOpener;
-      boundOpener = null;
-      state = { generation: state.generation + 1, target: null };
-    },
-    controller: {
-      markRendererReady(sender) {
-        markedReady.push(sender);
-      },
-    },
+    complete,
+    controller: { markRendererReady },
   };
 
-  const target: HostCloudLoginTarget = { deviceId: 'cloud-a', name: 'Box A', ordinal: 1 };
-  let hostGeneration = 0;
-  let nextDispatchReply = { view: makeView(), completed: false } as {
-    view: CloudInstanceLoginView;
-    completed: boolean;
-    openExternalUrl?: string;
-  };
-  let nextPollReply = { view: makeView(), completed: false };
-  let onInvokeOpen: (() => void) | undefined;
-  let onInvokeDispatch: (() => void) | undefined;
+  const openExternal = vi.fn(async (_url: string) => {});
+  const invokeOpen = vi.fn();
+  const invokeReady = vi.fn();
+  const invokeStart = vi.fn();
+  const invokeDispatch = vi.fn();
+  const invokePoll = vi.fn();
+  const invokeEnd = vi.fn(async () => {});
+  const invokeClose = vi.fn(async () => {});
 
-  const invokeOpen = vi.fn(async (_deviceId: string) => {
-    onInvokeOpen?.();
-    const reused = hostGeneration > 0 && state.target?.deviceId === target.deviceId;
-    if (!reused) hostGeneration++;
-    return { generation: hostGeneration, target, reused };
-  });
-  const invokeReady = vi.fn(async (generation: number) => ({ generation, target }));
-  const invokeStart = vi.fn(async () => makeView());
-  const invokeDispatch = vi.fn(async () => {
-    onInvokeDispatch?.();
-    return nextDispatchReply;
-  });
-  const invokePoll = vi.fn(async () => nextPollReply);
-  const invokeEnd = vi.fn(async () => undefined);
-  const invokeClose = vi.fn(async (generation: number) => {
-    closedGenerations.push(generation);
-  });
-
-  const coordinator = createHostCloudLoginWindowCoordinator({
+  const coordinator = createHostCloudLoginWindowCoordinator<FakeSender>({
     manager,
     isOpenSender: sender => sender === opener,
     readOwner: () => owner,
     boundaryPending: () => boundary,
-    expectedAuthOrigin: () => 'https://auth.invalid',
-    openExternal: async url => { openedUrls.push(url); },
+    expectedAuthOrigin: () => authOrigin,
+    openExternal,
     invokeOpen,
     invokeReady,
     invokeStart,
@@ -130,17 +101,18 @@ function makeFixture() {
     invokeEnd,
     invokeClose,
   });
+  onRetired = () => coordinator.onWindowRetired();
 
   return {
     opener,
-    loginWin,
-    intruder,
+    loginSender,
+    foreign,
     manager,
     coordinator,
-    focused,
-    markedReady,
-    openedUrls,
-    closedGenerations,
+    markRendererReady,
+    focus,
+    complete,
+    openExternal,
     invokeOpen,
     invokeReady,
     invokeStart,
@@ -148,128 +120,173 @@ function makeFixture() {
     invokePoll,
     invokeEnd,
     invokeClose,
-    getCompletedOpener: () => completedOpener,
-    setOwner(next: HostCloudLoginOwnerStamp | null) { owner = next; },
-    setBoundary(next: boolean) { boundary = next; },
-    setPresentError(err: Error | null) { presentError = err; },
-    setNextDispatchReply(reply: typeof nextDispatchReply) { nextDispatchReply = reply; },
-    setNextPollReply(reply: typeof nextPollReply) { nextPollReply = reply; },
-    setOnInvokeOpen(fn: (() => void) | undefined) { onInvokeOpen = fn; },
-    setOnInvokeDispatch(fn: (() => void) | undefined) { onInvokeDispatch = fn; },
+    getState: () => winState,
+    setOwner: (next: HostCloudLoginOwnerStamp | null) => { owner = next; },
+    setBoundary: (next: boolean) => { boundary = next; },
+    setAuthOrigin: (next: string | null) => { authOrigin = next; },
   };
 }
 
-describe('createHostCloudLoginWindowCoordinator', () => {
-  it('orchestrates open, focus reuse, ready, start, safe openExternal dispatch, poll completion, and opener notification', async () => {
-    const f = makeFixture();
+const sampleView = (complete = false): CloudInstanceLoginView => ({
+  handle: '11111111-2222-4333-8444-555555555555',
+  state: { step: 'identifier', providers: { region: 'global', attribution: 'email', email: true, phone: false, social: ['google'] } },
+  complete,
+});
+
+describe('hostCloudLoginWindowCore', () => {
+  it('identifies only the 7 Host-managed cloud-login-window channels and refuses unsafe or origin-less external URLs', () => {
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.open)).toBe(true);
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.ready)).toBe(true);
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.close)).toBe(true);
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.start)).toBe(true);
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.dispatch)).toBe(true);
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.poll)).toBe(true);
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.end)).toBe(true);
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.state)).toBe(false);
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.presented)).toBe(false);
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.changed)).toBe(false);
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.locale)).toBe(false);
+    expect(isHostCloudLoginChannel(CLOUD_LOGIN_WINDOW.completed)).toBe(false);
+
+    const valid = 'https://auth.example.test/api/auth/social/google/authorize?device_id=dev-1';
+    expect(assertSafeCloudLoginExternalUrl(valid, 'https://auth.example.test', 'dev-1')).toBe(valid);
+    for (const badOrigin of [null, undefined, '', 'http://auth.example.test', 'not-a-url', 'https://other.example.test']) {
+      expect(() => assertSafeCloudLoginExternalUrl(valid, badOrigin, 'dev-1')).toThrow(/CLOUD_SETTINGS_INVALID_RESPONSE/);
+    }
+    expect(() => assertSafeCloudLoginExternalUrl('https://auth.example.test/other?device_id=dev-1', 'https://auth.example.test', 'dev-1'))
+      .toThrow(/CLOUD_SETTINGS_INVALID_RESPONSE/);
+    expect(() => assertSafeCloudLoginExternalUrl('https://auth.example.test/api/auth/social/google/authorize?device_id=other', 'https://auth.example.test', 'dev-1'))
+      .toThrow(/CLOUD_SETTINGS_INVALID_RESPONSE/);
+    expect(() => assertSafeCloudLoginExternalUrl('http://auth.example.test/api/auth/social/google/authorize?device_id=dev-1', 'https://auth.example.test', 'dev-1'))
+      .toThrow(/CLOUD_SETTINGS_INVALID_RESPONSE/);
+  });
+
+  it('presents login window, pairs opener + login document, validates external auth URL, and completes', async () => {
+    const f = createFixture();
     const openerDoc = makeDoc('doc-opener');
     const loginDoc = makeDoc('doc-login');
+    const target = { deviceId: 'dev-1', name: 'Box 1', ordinal: 1 };
 
-    await expect(f.coordinator.open(f.intruder, 'cloud-a', openerDoc)).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
-    expect(f.invokeOpen).not.toHaveBeenCalled();
+    f.invokeOpen.mockResolvedValueOnce({ generation: 1, target, reused: false });
+    await f.coordinator.open(f.opener, 'dev-1', openerDoc);
+    expect(f.invokeOpen).toHaveBeenCalledWith({ deviceId: 'dev-1', minGeneration: 1 }, openerDoc);
+    expect(f.getState()).toEqual({ generation: 1, target });
 
-    await f.coordinator.open(f.opener, 'cloud-a', openerDoc);
-    expect(f.manager.state()).toEqual({ generation: 1, target: { deviceId: 'cloud-a', name: 'Box A', ordinal: 1 } });
+    f.invokeOpen.mockResolvedValueOnce({ generation: 1, target, reused: true });
+    await f.coordinator.open(f.opener, 'dev-1', openerDoc);
+    expect(f.focus).toHaveBeenCalledTimes(1);
 
-    await f.coordinator.open(f.opener, 'cloud-a', openerDoc);
-    expect(f.focused).toEqual([1]);
+    f.invokeReady.mockResolvedValueOnce({ generation: 1, target });
+    const readyState = await f.coordinator.ready(f.loginSender, loginDoc);
+    expect(readyState).toEqual({ generation: 1, target });
+    expect(f.markRendererReady).toHaveBeenCalledWith(f.loginSender);
+    expect(f.invokeReady).toHaveBeenCalledWith(
+      { generation: 1, windowId: loginDoc.id },
+      expect.objectContaining({ id: openerDoc.id }),
+    );
 
-    const readyState = await f.coordinator.ready(f.loginWin, loginDoc);
-    expect(readyState.generation).toBe(1);
-    expect(f.markedReady).toEqual([f.loginWin]);
+    f.invokeStart.mockResolvedValueOnce(sampleView(false));
+    const started = await f.coordinator.start(f.loginSender, 1, loginDoc);
+    expect(started.handle).toBe(sampleView().handle);
 
-    const started = await f.coordinator.start(f.loginWin, 1, loginDoc);
-    expect(started.state.step).toBe('identifier');
-
-    f.setNextDispatchReply({
-      view: makeView({ state: { step: 'browser-redirect', label: 'Google' } }),
-      completed: false,
-      openExternalUrl: 'https://auth.invalid/api/auth/social/google/authorize?device_id=cloud-a',
-    });
-    const redirected = await f.coordinator.dispatch(
-      f.loginWin,
+    const authUrl = 'https://auth.example.test/api/auth/social/google/authorize?device_id=dev-1';
+    f.invokeDispatch.mockResolvedValueOnce({ view: sampleView(false), completed: false, openExternalUrl: authUrl });
+    await f.coordinator.dispatch(
+      f.loginSender,
       { generation: 1, handle: started.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
       loginDoc,
     );
-    expect(redirected.state.step).toBe('browser-redirect');
-    expect(f.openedUrls).toEqual(['https://auth.invalid/api/auth/social/google/authorize?device_id=cloud-a']);
+    expect(f.openExternal).toHaveBeenCalledExactlyOnceWith(authUrl);
 
-    f.setNextPollReply({ view: makeView({ complete: true }), completed: true });
-    const done = await f.coordinator.poll(f.loginWin, { generation: 1, handle: started.handle }, loginDoc);
+    f.invokePoll.mockResolvedValueOnce({ view: sampleView(true), completed: true });
+    const done = await f.coordinator.poll(f.loginSender, { generation: 1, handle: started.handle }, loginDoc);
     expect(done.complete).toBe(true);
-    expect(f.getCompletedOpener()).toBe(f.opener);
-    expect(f.manager.state().target).toBeNull();
+    expect(f.complete).toHaveBeenCalledExactlyOnceWith(f.loginSender, 1);
+    expect(f.invokeClose).not.toHaveBeenCalled();
   });
 
-  it('rejects untrusted external URLs and blocks openExternal when owner or document changes mid-dispatch', async () => {
-    const f = makeFixture();
+  it('refuses generic renderers, missing auth origin, invalid params, and navigated login documents', async () => {
+    const f = createFixture();
     const openerDoc = makeDoc('doc-opener');
     const loginDoc = makeDoc('doc-login');
-    await f.coordinator.open(f.opener, 'cloud-a', openerDoc);
-    await f.coordinator.ready(f.loginWin, loginDoc);
+    const navigatedLoginDoc = makeDoc('doc-login-2');
+    const foreignDoc = makeDoc('doc-foreign');
+    const target = { deviceId: 'dev-1', name: 'Box 1', ordinal: 1 };
 
-    f.setNextDispatchReply({
-      view: makeView(),
+    await expect(f.coordinator.invokeChannel(CLOUD_LOGIN_WINDOW.open, f.opener, [{ deviceId: 'dev-1', extra: 1 }], openerDoc))
+      .rejects.toThrow(/INVALID_PARAMS/);
+    await expect(f.coordinator.open(f.foreign, 'dev-1', foreignDoc)).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+    await expect(f.coordinator.open(f.loginSender, 'dev-1', loginDoc)).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+
+    f.invokeOpen.mockResolvedValueOnce({ generation: 1, target, reused: false });
+    await f.coordinator.open(f.opener, 'dev-1', openerDoc);
+
+    await expect(f.coordinator.ready(f.opener, openerDoc)).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+    await expect(f.coordinator.ready(f.foreign, foreignDoc)).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+
+    f.invokeReady.mockResolvedValueOnce({ generation: 1, target });
+    await f.coordinator.ready(f.loginSender, loginDoc);
+
+    await expect(f.coordinator.start(f.loginSender, 1, navigatedLoginDoc)).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+
+    f.setAuthOrigin(null);
+    f.invokeDispatch.mockResolvedValueOnce({
+      view: sampleView(false),
       completed: false,
-      openExternalUrl: 'https://evil.invalid/phish',
+      openExternalUrl: 'https://auth.example.test/api/auth/social/google/authorize?device_id=dev-1',
     });
     await expect(
       f.coordinator.dispatch(
-        f.loginWin,
-        { generation: 1, handle: makeView().handle, action: { type: 'reset' } },
+        f.loginSender,
+        { generation: 1, handle: sampleView().handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
         loginDoc,
       ),
     ).rejects.toThrow(/CLOUD_SETTINGS_INVALID_RESPONSE/);
-    expect(f.openedUrls).toEqual([]);
+    expect(f.openExternal).not.toHaveBeenCalled();
 
-    f.setNextDispatchReply({
-      view: makeView(),
-      completed: false,
-      openExternalUrl: 'https://auth.invalid/api/auth/social/google/authorize?device_id=cloud-a',
-    });
-    f.setOnInvokeDispatch(() => f.setOwner({ dataOwnerId: 'owner-b', ownerGeneration: 6 }));
-    await expect(
-      f.coordinator.dispatch(
-        f.loginWin,
-        { generation: 1, handle: makeView().handle, action: { type: 'reset' } },
-        loginDoc,
-      ),
-    ).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
-    expect(f.openedUrls).toEqual([]);
+    loginDoc.abort();
+    expect(f.getState().target).toBeNull();
+    expect(f.invokeClose).toHaveBeenCalledTimes(1);
+    expect(f.invokeClose).toHaveBeenCalledWith({ generation: 1, windowId: loginDoc.id }, openerDoc);
   });
 
-  it('compensates Host close on present failure, handles superseded end idempotently, and retires Host session on OS close', async () => {
-    const f = makeFixture();
+  it('compensates Host close on OS close or failed open, ignores stale close/end, and drops late replies', async () => {
+    const f = createFixture();
     const openerDoc = makeDoc('doc-opener');
     const loginDoc = makeDoc('doc-login');
+    const target = { deviceId: 'dev-1', name: 'Box 1', ordinal: 1 };
 
-    f.setPresentError(new Error('WINDOW_FAILED'));
-    await expect(f.coordinator.open(f.opener, 'cloud-a', openerDoc)).rejects.toThrow('WINDOW_FAILED');
-    expect(f.closedGenerations).toEqual([1]);
+    const deferred = Promise.withResolvers<{ generation: number; target: typeof target; reused: boolean }>();
+    f.invokeOpen.mockReturnValueOnce(deferred.promise);
+    const pendingOpen = f.coordinator.open(f.opener, 'dev-1', openerDoc);
+    f.setOwner({ dataOwnerId: 'owner-b', ownerGeneration: 2, realm: 'global' });
+    deferred.resolve({ generation: 1, target, reused: false });
+    await expect(pendingOpen).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+    expect(f.invokeClose).toHaveBeenCalledExactlyOnceWith({ generation: 1 }, openerDoc);
 
-    f.setPresentError(null);
-    await f.coordinator.open(f.opener, 'cloud-a', openerDoc);
-    await f.coordinator.ready(f.loginWin, loginDoc);
+    f.invokeClose.mockClear();
+    f.invokeOpen.mockResolvedValueOnce({ generation: 2, target, reused: false });
+    await f.coordinator.open(f.opener, 'dev-1', openerDoc);
+    f.invokeStart.mockResolvedValueOnce(sampleView(false));
+    await f.coordinator.start(f.loginSender, 2, loginDoc);
 
-    await f.coordinator.end(f.loginWin, { generation: 1, handle: makeView().handle }, loginDoc);
-    expect(f.invokeEnd).not.toHaveBeenCalled();
+    const latePoll = Promise.withResolvers<{ view: CloudInstanceLoginView; completed: boolean }>();
+    f.invokePoll.mockReturnValueOnce(latePoll.promise);
+    const polling = f.coordinator.poll(f.loginSender, { generation: 2, handle: sampleView().handle }, loginDoc);
+    await f.coordinator.close(f.loginSender, 1, loginDoc);
+    expect(f.getState().generation).toBe(2);
+    expect(f.invokeClose).not.toHaveBeenCalled();
 
-    f.coordinator.onWindowRetired();
-    expect(f.closedGenerations).toEqual([1, 2]);
-  });
-
-  it('closes stale reused Host session if Desktop window already reset out-of-band', async () => {
-    const f = makeFixture();
-    const openerDoc = makeDoc('doc-opener');
-    await f.coordinator.open(f.opener, 'cloud-a', openerDoc);
     f.manager.reset();
-    f.invokeOpen.mockResolvedValueOnce({
-      generation: 1,
-      target: { deviceId: 'cloud-a', name: 'Box A', ordinal: 1 },
-      reused: true,
-    });
-    await expect(f.coordinator.open(f.opener, 'cloud-a', openerDoc)).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
-    expect(f.closedGenerations).toEqual([1]);
-    expect(f.focused).toEqual([]);
+    expect(f.invokeClose).toHaveBeenCalledExactlyOnceWith({ generation: 2, windowId: loginDoc.id }, openerDoc);
+    f.coordinator.onWindowRetired();
+    expect(f.invokeClose).toHaveBeenCalledTimes(1);
+
+    latePoll.resolve({ view: sampleView(true), completed: true });
+    await expect(polling).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+    expect(f.complete).not.toHaveBeenCalled();
+
+    await expect(f.coordinator.end(f.loginSender, { generation: 2, handle: sampleView().handle }, loginDoc)).resolves.toBeUndefined();
+    expect(f.invokeEnd).not.toHaveBeenCalled();
   });
 });

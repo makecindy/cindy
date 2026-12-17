@@ -16,7 +16,12 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { ownerDatabasePath } from '../../../desktop/src/main/localDb/modelDefaultsProfile.js';
 import { createHostClient, hostLocalModeAuthorizer } from '../../../desktop/src/main/host-delegation.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
+import {
+  createHostCloudLoginWindowCoordinator,
+  type HostCloudLoginWindowManager,
+} from '../../../desktop/src/main/host-window-adapters/hostCloudLoginWindowCore.js';
 import { createLocalModeRequest, type LocalAction } from '../../../desktop/src/main/host-window-adapters/m8LocalModeRequest.js';
+import { CLOUD_LOGIN_WINDOW, type CloudLoginWindowState } from '../../../desktop/src/shared/cloudLoginWindow.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { createOwnerBoundaryStop } from '../agent/owner-boundary.ts';
 import { createLocalModeCutover } from '../agent/m8/localModeCutover.ts';
@@ -232,6 +237,7 @@ test('local mode keeps its native loopback and never becomes a generic Host IPC 
 const cloudFamily = 'wave4-cloud-windows';
 const cloudEntries = HOST_IPC_FAMILIES[cloudFamily];
 const cloudOrigin = 'https://cloud.invalid';
+const authOrigin = 'https://auth.invalid';
 const deviceId = 'cloud-a';
 const remoteInstance = 'instance-a';
 const domain = 'databaseWarning';
@@ -239,15 +245,22 @@ const sessionsPath = '/client/instances/' + remoteInstance + '/settings/sessions
 const maintenancePath = '/instances/' + remoteInstance + '/maintenance';
 const upgradePath = maintenancePath + '/upgrade';
 const policyRevision = 'a'.repeat(64);
+const loginAttemptSecret = 'secret-token-value-1234567890abcdef1234567890';
 type CloudHop = { method: string; path: string; body: unknown; authorization: string | null };
 type CloudHook = (hop: CloudHop) => Response | void | Promise<Response | void>;
 
 function cloudServer() {
   const sent: CloudHop[] = [];
+  const cancellations: Array<{ path: string; secret: string }> = [];
+  const cancelWaiters: Array<() => void> = [];
   const hooks = { before: undefined as CloudHook | undefined, after: undefined as CloudHook | undefined };
   const views = new Map<string, unknown>();
   let revision = 1;
   let running = false;
+  let loginRequired = false;
+  let pollReady = false;
+  let attemptSeq = 0;
+  let activeAttemptId = '11111111-2222-4333-8444-555555555555';
   let releaseTag = '0.1.109';
   const calendar = { timezone: 'UTC', windows: [{ id: 'night', weekdays: [1], startLocal: '02:00', endLocal: '04:00' }] };
   const maintenance = (autoUpdate: boolean) => ({
@@ -269,22 +282,57 @@ function cloudServer() {
   }
   async function outboundFetch(input: string | URL | Request, init?: RequestInit, check?: () => void) {
     const url = new URL(String(input));
-    assert.equal(url.origin, cloudOrigin);
-    assert.equal(init?.redirect, 'error');
+    assert.ok(url.origin === cloudOrigin || url.origin === authOrigin, url.href);
+    if (url.origin === cloudOrigin) assert.equal(init?.redirect, 'error');
     const hop: CloudHop = { method: init?.method ?? 'GET', path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : null,
       authorization: new Headers(init?.headers).get('authorization') };
     await hooks.before?.(hop);
-    check!();
+    check?.();
     sent.push(hop);
     const override = await hooks.after?.(hop);
     if (override) return override;
+    if (url.origin === authOrigin) {
+      if (hop.path === '/api/auth/providers') {
+        return Response.json({ region: 'cn', attribution: 'email', email: true, phone: false, social: ['google'] });
+      }
+      if (hop.path === '/api/auth/code' || hop.path === '/api/auth/email/code') {
+        return Response.json({ ok: true });
+      }
+      return Response.json({ ok: true });
+    }
+    if (/^\/instance-login\/api\/attempts\/[^/]+\/cancel$/u.test(hop.path) && hop.method === 'POST') {
+      cancellations.push({ path: hop.path, secret: String((hop.body as { attemptSecret?: unknown })?.attemptSecret ?? '') });
+      for (const notify of cancelWaiters.splice(0)) notify();
+      return new Response(null, { status: 204 });
+    }
     if (hop.path === '/instance-login/api/manage/instances') return Response.json({ instances: [{
       deviceId, instanceId: remoteInstance, customLabel: 'A', nameSequence: 1,
       status: { deviceId, instanceId: remoteInstance,
         desiredState: running ? 'running' : 'stopped', runtimeState: running ? 'running' : 'stopped',
-        image: 'registry.example.test/cloud:0.1.108@sha256:' + 'a'.repeat(64), readiness: { ready: running },
-        updateAvailable: running, latestReleaseTag: releaseTag, upgrade: { state: 'idle' }, observedAtMs: 100 },
+        image: 'registry.example.test/cloud:0.1.108@sha256:' + 'a'.repeat(64), readiness: { ready: running && !loginRequired },
+        updateAvailable: running, latestReleaseTag: releaseTag, upgrade: { state: 'idle' },
+        loginRequired, ownership: { orgSlug: null }, observedAtMs: 100 },
     }] });
+    if (hop.path === '/instance-login/api/attempts' && hop.method === 'POST') {
+      attemptSeq++;
+      activeAttemptId = `${String(attemptSeq).padStart(8, '0')}-2222-4333-8444-555555555555`;
+      return Response.json({
+        continueUrl: `/instance-login/#attemptId=${activeAttemptId}&attemptSecret=${loginAttemptSecret}`,
+      });
+    }
+    if (hop.path === `/instance-login/api/attempts/${activeAttemptId}/personal/social` && hop.method === 'POST') {
+      const authorizeUrl = `${authOrigin}/api/auth/social/google/authorize?device_id=${encodeURIComponent(deviceId)}&redirect_uri=${encodeURIComponent(`${authOrigin}/api/auth/desktop/callback`)}`;
+      return Response.json({ status: 'pending', authorizeUrl });
+    }
+    if (hop.path === `/instance-login/api/attempts/${activeAttemptId}/personal/prepare-code` && hop.method === 'POST') {
+      return Response.json({ status: 'prepared' });
+    }
+    if (hop.path === `/instance-login/api/attempts/${activeAttemptId}/personal/verify` && hop.method === 'POST') {
+      return Response.json({ status: 'ready' });
+    }
+    if (hop.path === `/instance-login/api/attempts/${activeAttemptId}/status` && hop.method === 'POST') {
+      return Response.json(pollReady ? { status: 'ready' } : { status: 'pending' });
+    }
     if (hop.path === '/instance-login/api/manage/instances/wake') return Response.json({});
     if (hop.path === maintenancePath) return Response.json(maintenance(hop.method === 'PATCH' ? false : true));
     if (hop.path === upgradePath) {
@@ -313,11 +361,24 @@ function cloudServer() {
     if (polled && hop.method === 'GET') return Response.json(views.get(polled[1]!) ?? { requestId: polled[1], status: 'unknown' });
     throw new Error('Unexpected cloud path ' + hop.method + ' ' + hop.path);
   }
-  return { sent, hooks, views, outboundFetch,
+  return { sent, cancellations, hooks, views, outboundFetch,
     setRunning(value: boolean) { running = value; },
+    setLoginRequired(value: boolean) { loginRequired = value; },
+    setPollReady(value: boolean) { pollReady = value; },
     setReleaseTag(tag: string) { releaseTag = tag; },
+    waitForCancellations(count: number): Promise<void> {
+      if (cancellations.length >= count) return Promise.resolve();
+      return new Promise(resolve => {
+        const check = () => {
+          if (cancellations.length >= count) resolve();
+          else cancelWaiters.push(check);
+        };
+        cancelWaiters.push(check);
+      });
+    },
     writes: () => sent.filter(hop => hop.method !== 'GET' && !hop.path.endsWith('/heartbeat')),
     upgrades: () => sent.filter(hop => hop.method === 'POST' && hop.path === upgradePath),
+    attempts: () => sent.filter(hop => hop.method === 'POST' && hop.path === '/instance-login/api/attempts'),
     updates: () => sent.filter(hop => hop.path.endsWith('/requests') && (hop.body as { command: { kind: string } }).command.kind === 'update') };
 }
 
@@ -399,7 +460,7 @@ async function cloudFixture(context: import('node:test').TestContext, { legacy =
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === cloudFamily);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[cloudFamily];
-  assert.equal(cloudEntries.length, 10);
+  assert.equal(cloudEntries.length, 17);
   assert.deepEqual(Object.keys(bindings).sort(), cloudEntries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -472,13 +533,15 @@ async function cloudFixture(context: import('node:test').TestContext, { legacy =
       document, ticket,
       call: (suffix: string, input: unknown, extra: { doc?: string; ticket?: unknown; headers?: Record<string, string> } = {}) =>
         post('cloud-settings-client:' + suffix, { args: [input], documentTicket: extra.ticket ?? ticket }, extra.doc ?? document, extra.headers),
+      callChannel: (channel: string, input: unknown, extra: { doc?: string; ticket?: unknown; headers?: Record<string, string> } = {}) =>
+        post(channel, { args: [input], documentTicket: extra.ticket ?? ticket }, extra.doc ?? document, extra.headers),
       async retire() {
         assert.equal((await post('internal:document-lifetime', { operation: 'retire', ticket })).status, 200);
       },
     };
   }
   return {
-    cloud, state, openWindow, switchOwner, release: occupancy.release,
+    cloud, state, openWindow, switchOwner, release: occupancy.release, url, token, instanceId,
     async restart() { await owners.retire(); await start(); },
     beforeReply(run: () => void | Promise<void>) { beforeSend = run; },
     abortBeforeReply(onAbort: () => void) {
@@ -752,4 +815,225 @@ test('instance-upgrade runs over the native window route, blocks unconfirmed rep
     assert.ok(slow.first.some(ms => ms > 0));
     t.diagnostic('instance-upgrade slow fs seed=' + slow.seed + ' max observed ms=' + Math.max(...slow.first));
   }
+});
+
+test('cloud-login-window runs end-to-end over the real HTTP Host route with opener/login pairing, reopen, hold, close compensation, and auth-origin enforcement', async t => {
+  const f = await cloudFixture(t);
+  f.cloud.setLoginRequired(true);
+  const openerPage = await f.openWindow();
+  const foreignPage = await f.openWindow();
+  const openedUrls: string[] = [];
+  const markedReady: number[] = [];
+  let completedCount = 0;
+  let focusCount = 0;
+  let expectedOrigin: string | null = authOrigin;
+  let winState: CloudLoginWindowState = { generation: 0, target: null };
+  let onRetired: (() => void) | undefined;
+
+  type Sender = { id: number };
+  const openerSender: Sender = { id: 1 };
+  const loginSender: Sender = { id: 2 };
+  const genericSender: Sender = { id: 3 };
+
+  const openerAbort = new AbortController();
+  const loginAbort = new AbortController();
+  const openerDoc = { id: openerPage.document, signal: openerAbort.signal };
+  const loginDoc = { id: 'login-doc-1', signal: loginAbort.signal };
+
+  const invokeRoute = async (channel: string, body: unknown, doc: { id: string; signal: AbortSignal }) => {
+    doc.signal.throwIfAborted();
+    const res = await openerPage.callChannel(channel, body, { doc: doc.id });
+    const parsed = await res.json() as { ok?: boolean; result?: unknown; error?: { code?: string; message?: string } };
+    if (res.status !== 200 || parsed.ok !== true) {
+      throw createIpcError((parsed.error?.code ?? 'INTERNAL') as never, parsed.error?.message ?? 'Host rejected');
+    }
+    return parsed.result;
+  };
+
+  const manager: HostCloudLoginWindowManager<Sender> = {
+    present(_sender, target, generation, check) {
+      check();
+      winState = { generation, target: { ...target } };
+      return loginSender;
+    },
+    focus() { focusCount++; },
+    reset() {
+      const had = winState.target !== null;
+      winState = { generation: winState.generation + 1, target: null };
+      if (had) onRetired?.();
+    },
+    state: () => winState,
+    assertSender(sender) {
+      if (sender !== loginSender) throw createIpcError('CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_SCOPE_CHANGED');
+    },
+    assertCurrent(sender, generation) {
+      if (sender !== loginSender || !winState.target || winState.generation !== generation) {
+        throw createIpcError('CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_SCOPE_CHANGED');
+      }
+      return winState.target;
+    },
+    isSuperseded: (sender, generation) => sender === loginSender && generation < winState.generation,
+    complete(sender, generation) {
+      if (sender !== loginSender || winState.generation !== generation) {
+        throw createIpcError('CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_SCOPE_CHANGED');
+      }
+      completedCount++;
+      winState = { generation: winState.generation + 1, target: null };
+    },
+    controller: { markRendererReady(sender) { markedReady.push(sender.id); } },
+  };
+
+  const coordinator = createHostCloudLoginWindowCoordinator<Sender>({
+    manager,
+    isOpenSender: sender => sender === openerSender,
+    readOwner: () => ({ ...getActiveDataOwnerPushStamp(), realm: 'cn' }),
+    boundaryPending: () => isAppSessionBoundaryPending(),
+    expectedAuthOrigin: () => expectedOrigin,
+    openExternal: async url => { openedUrls.push(url); },
+    invokeOpen: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.open, input, doc) as Promise<never>,
+    invokeReady: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.ready, input, doc) as Promise<never>,
+    invokeStart: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.start, input, doc) as Promise<never>,
+    invokeDispatch: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.dispatch, input, doc) as Promise<never>,
+    invokePoll: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.poll, input, doc) as Promise<never>,
+    invokeEnd: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.end, input, doc) as Promise<never>,
+    invokeClose: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.close, input, doc) as Promise<never>,
+  });
+  onRetired = () => coordinator.onWindowRetired();
+
+  await refused(await openerPage.callChannel(CLOUD_LOGIN_WINDOW.open, { deviceId }, { headers: { origin: 'http://127.0.0.1' } }));
+  await refused(await openerPage.callChannel(CLOUD_LOGIN_WINDOW.open, { deviceId }, { headers: { cookie: 'browser=1' } }));
+  f.state.device = true;
+  await refused(await openerPage.callChannel(CLOUD_LOGIN_WINDOW.open, { deviceId }));
+  f.state.device = false;
+  assert.equal(f.cloud.sent.length, 0);
+
+  await assert.rejects(coordinator.open(genericSender, deviceId, openerDoc), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  await coordinator.open(openerSender, deviceId, openerDoc);
+  assert.equal(winState.generation, 1);
+
+  await coordinator.open(openerSender, deviceId, openerDoc);
+  assert.equal(focusCount, 1);
+  assert.equal(winState.generation, 1);
+
+  await assert.rejects(coordinator.ready(openerSender, openerDoc), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  await assert.rejects(coordinator.ready(genericSender, openerDoc), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  await refused(await foreignPage.callChannel(CLOUD_LOGIN_WINDOW.ready, { generation: 1, windowId: loginDoc.id }));
+
+  const ready = await coordinator.ready(loginSender, loginDoc);
+  assert.equal(ready.generation, 1);
+  assert.deepEqual(markedReady, [loginSender.id]);
+
+  const started = await coordinator.start(loginSender, 1, loginDoc);
+  assert.equal(started.complete, false);
+  await refused(await openerPage.callChannel(CLOUD_LOGIN_WINDOW.poll, { generation: 1, windowId: 'wrong-window', handle: started.handle }));
+
+  f.cloud.hooks.before = hop => {
+    if (hop.method === 'POST' && hop.path === '/instance-login/api/attempts') f.state.generation++;
+  };
+  await assert.rejects(
+    coordinator.dispatch(
+      loginSender,
+      { generation: 1, handle: started.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+      loginDoc,
+    ),
+    /CLOUD_SETTINGS_SCOPE_CHANGED|PRECONDITION_FAILED/,
+  );
+  assert.equal(f.cloud.attempts().length, 0);
+  f.cloud.hooks.before = undefined;
+
+  expectedOrigin = null;
+  await assert.rejects(
+    coordinator.dispatch(
+      loginSender,
+      { generation: 1, handle: started.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+      loginDoc,
+    ),
+    /CLOUD_SETTINGS_INVALID_RESPONSE/,
+  );
+  assert.equal(openedUrls.length, 0);
+  assert.equal(f.cloud.attempts().length, 1);
+
+  const firstCancel = f.cloud.waitForCancellations(1);
+  manager.reset();
+  await firstCancel;
+  assert.equal(f.cloud.cancellations.length, 1);
+  const closedGen = winState.generation;
+
+  expectedOrigin = authOrigin;
+  await coordinator.open(openerSender, deviceId, openerDoc);
+  assert.ok(winState.generation > closedGen);
+  const gen2 = winState.generation;
+  const started2 = await coordinator.start(loginSender, gen2, loginDoc);
+  await coordinator.close(loginSender, 1, loginDoc);
+  assert.equal(winState.generation, gen2);
+  await coordinator.end(loginSender, { generation: 1, handle: started.handle }, loginDoc);
+  assert.equal(f.cloud.cancellations.length, 1);
+
+  const dispatched = await coordinator.dispatch(
+    loginSender,
+    { generation: gen2, handle: started2.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+    loginDoc,
+  );
+  assert.equal(dispatched.state.step, 'browser-redirect');
+  assert.equal(openedUrls.length, 1);
+  assert.ok(openedUrls[0]!.startsWith(`${authOrigin}/api/auth/social/google/authorize?`));
+
+  f.cloud.setPollReady(true);
+  f.beforeReply(() => { f.state.generation++; f.state.held = true; });
+  const finished = await coordinator.poll(loginSender, { generation: gen2, handle: started2.handle }, loginDoc);
+  assert.equal(finished.complete, true);
+  assert.equal(completedCount, 1);
+  assert.equal(f.state.held, true);
+  assert.equal(f.cloud.cancellations.length, 1);
+  f.state.held = false;
+
+  await coordinator.open(openerSender, deviceId, openerDoc);
+  const gen3 = winState.generation;
+  const started3 = await coordinator.start(loginSender, gen3, loginDoc);
+  await coordinator.dispatch(
+    loginSender,
+    { generation: gen3, handle: started3.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+    loginDoc,
+  );
+  const secondCancel = f.cloud.waitForCancellations(2);
+  await openerPage.retire();
+  openerAbort.abort();
+  await secondCancel;
+  assert.equal(f.cloud.cancellations.length, 2);
+  assert.equal(winState.target, null);
+
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const slow = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { seed: number; first: number[] };
+    assert.ok(slow.first.some(ms => ms > 0));
+    t.diagnostic('cloud-login-window route slow fs seed=' + slow.seed + ' max observed ms=' + Math.max(...slow.first));
+  }
+});
+
+test('cloud-login-window withholds committed delivery under legacy strict lease and revokes on owner switch', async t => {
+  const f = await cloudFixture(t, { legacy: true });
+  f.cloud.setLoginRequired(true);
+  const page = await f.openWindow();
+  const opened = await (await page.callChannel(CLOUD_LOGIN_WINDOW.open, { deviceId, minGeneration: 1 })).json() as {
+    ok: boolean; result: { generation: number };
+  };
+  assert.equal(opened.ok, true);
+  const gen = opened.result.generation;
+  const started = await (await page.callChannel(CLOUD_LOGIN_WINDOW.start, { generation: gen, windowId: 'legacy-win' })).json() as {
+    ok: boolean; result: { handle: string };
+  };
+  assert.equal(started.ok, true);
+  f.beforeReply(() => { f.state.held = true; });
+  await refused(await page.callChannel(CLOUD_LOGIN_WINDOW.dispatch, {
+    generation: gen,
+    windowId: 'legacy-win',
+    handle: started.result.handle,
+    action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' },
+  }));
+  f.state.held = false;
+  f.switchOwner('owner-b');
+  await refused(await page.callChannel(CLOUD_LOGIN_WINDOW.poll, {
+    generation: gen,
+    windowId: 'legacy-win',
+    handle: started.result.handle,
+  }));
 });
