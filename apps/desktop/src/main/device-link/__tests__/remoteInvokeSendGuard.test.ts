@@ -94,6 +94,75 @@ it('reopens a detached inbound link once without resending a member write', asyn
   expect(invoke).toHaveBeenCalledTimes(3);
 });
 
+it.each([
+  ['BACKPRESSURE', false],
+  ['NOT_CONNECTED', undefined],
+  ['DEVICE_OFFLINE', true],
+  ['INVOKE_TIMEOUT', true],
+] as const)('allows a later member call to recover after a transient handshake failure %s', async (code, inFlight) => {
+  const stale = { ok: false, error: { code: 'LINK_NOT_OPEN', message: MEMBER_LINK_NOT_OPEN_MESSAGE } } as const;
+  const failure = new DeviceLinkError(code, 'temporary handshake failure');
+  failure.inFlight = inFlight;
+  const handshakes = new Map([['host', {}]]);
+  const invoke = vi.fn().mockResolvedValue(stale);
+  const reopen = vi.fn().mockRejectedValueOnce(failure).mockImplementation(async () => {
+    handshakes.set('host', {});
+  });
+  let now = 10_000;
+  const recover: typeof recoverMemberInboundLink = (result, handshake, assertCurrent, open) =>
+    recoverMemberInboundLink(result, handshake, assertCurrent, open, () => now);
+  const { remoteInvoke } = loadAdapters({
+    client: { invoke }, openRemoteLink: reopen, acceptedHandshakeByPeer: handshakes, recoverMemberInboundLink: recover,
+  });
+  const write = () => remoteInvoke('host', 'maker:worker:update', ['worker']);
+
+  await expect(write()).rejects.toBe(failure);
+  expect(reopen).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledOnce();
+
+  now += 2_999;
+  await expect(Promise.all([write(), write(), write()])).resolves.toEqual([stale, stale, stale]);
+  expect(reopen).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledTimes(4);
+
+  now += 1;
+  await expect(write()).resolves.toEqual(stale);
+  expect(reopen).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenCalledTimes(5);
+
+  invoke.mockResolvedValueOnce({ ok: true, result: 'updated' });
+  await expect(write()).resolves.toEqual({ ok: true, result: 'updated' });
+  expect(reopen).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenCalledTimes(6);
+});
+
+it.each([
+  ['ACCESS_REVOKED', false],
+  ['REMOTE_DISABLED', false],
+  ['LINK_NOT_OPEN', false],
+  ['BACKPRESSURE', true],
+] as const)('does not rearm member recovery after a non-retryable handshake failure %s', async (code, inFlight) => {
+  const stale = { ok: false, error: { code: 'LINK_NOT_OPEN', message: MEMBER_LINK_NOT_OPEN_MESSAGE } } as const;
+  const failure = new DeviceLinkError(code, 'handshake refused');
+  failure.inFlight = inFlight;
+  const invoke = vi.fn().mockResolvedValue(stale);
+  const reopen = vi.fn().mockRejectedValue(failure);
+  let now = 10_000;
+  const recover: typeof recoverMemberInboundLink = (result, handshake, assertCurrent, open) =>
+    recoverMemberInboundLink(result, handshake, assertCurrent, open, () => now);
+  const { remoteInvoke } = loadAdapters({
+    client: { invoke }, openRemoteLink: reopen, acceptedHandshakeByPeer: new Map([['host', {}]]), recoverMemberInboundLink: recover,
+  });
+  const write = () => remoteInvoke('host', 'maker:worker:update', ['worker']);
+
+  await expect(write()).rejects.toBe(failure);
+  expect(invoke).toHaveBeenCalledOnce();
+  now += 10_000;
+  await expect(Promise.all([write(), write()])).resolves.toEqual([stale, stale]);
+  expect(reopen).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledTimes(3);
+});
+
 it.each(['ACCESS_REVOKED', 'REMOTE_DISABLED', 'LINK_NOT_OPEN'] as const)(
   'does not reopen for a regular member error %s', async code => {
     const denied = { ok: false, error: { code, message: 'control unavailable' } } as const;

@@ -8,9 +8,11 @@ import {
 } from '@cindy/device-link';
 
 export const MEMBER_LINK_NOT_OPEN_MESSAGE = 'Member request was not admitted: reopen the control link';
+const MEMBER_LINK_RECOVERY_COOLDOWN_MS = 3_000;
 
 export interface AcceptedRemoteHandshake {
   memberRecoveryAttempted?: true;
+  memberRecoveryRetryAfter?: number;
 }
 
 export function isMemberLinkInvoke(channel: string, args: unknown[] | undefined): boolean {
@@ -23,12 +25,25 @@ export async function recoverMemberInboundLink(
   handshake: AcceptedRemoteHandshake | undefined,
   assertCurrent: () => void,
   reopen: () => Promise<unknown>,
+  now: () => number = () => performance.now(),
 ): Promise<InvokeResultPayload> {
   if (result.ok || result.error.code !== 'LINK_NOT_OPEN' || result.error.message !== MEMBER_LINK_NOT_OPEN_MESSAGE
-    || !handshake || handshake.memberRecoveryAttempted) return result;
+    || !handshake || handshake.memberRecoveryAttempted
+    || (handshake.memberRecoveryRetryAfter !== undefined && now() < handshake.memberRecoveryRetryAfter)) return result;
   assertCurrent();
   handshake.memberRecoveryAttempted = true;
-  await reopen();
+  try {
+    await reopen();
+  } catch (error) {
+    if (error instanceof DeviceLinkError && (
+      (error.code === 'BACKPRESSURE' && error.inFlight !== true)
+      || error.code === 'NOT_CONNECTED' || error.code === 'DEVICE_OFFLINE' || error.code === 'INVOKE_TIMEOUT'
+    )) {
+      handshake.memberRecoveryRetryAfter = now() + MEMBER_LINK_RECOVERY_COOLDOWN_MS;
+      delete handshake.memberRecoveryAttempted;
+    }
+    throw error;
+  }
   return result;
 }
 
