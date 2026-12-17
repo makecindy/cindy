@@ -16,7 +16,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendere
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
-import { getActiveDataOwnerPushStamp } from '../../appSessionState.js';
+import { beginAppSessionBoundary, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { MAKER_INVOKE, MAKER_SEND } from '../../maker-ipc/channels.js';
 import { registerRsbWindowIpc } from '../ipc.js';
 import type { RsbWindowController } from '../controller.js';
@@ -514,6 +514,42 @@ describe('right-sidebar-window IPC', () => {
     await expect(
       handler({ sender: mainWebContents }, { command, allowOpen: true, userInitiated: 'yes' }),
     ).rejects.toThrow(/request.userInitiated/);
+  });
+
+  it('forwards the relay marker to the detached renderer under the current account only', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const command = {
+      type: 'open-web-browser', sessionId: 's1', url: 'http://127.0.0.1:5555/relay/',
+      pluginPreview: { instanceId: 'preview', ownerStamp, remoteCard: 'relay' },
+    };
+    const send = (pluginPreview: typeof command.pluginPreview) =>
+      handler({ sender: mainWebContents }, { command: { ...command, pluginPreview }, allowOpen: true });
+
+    await expect(send(command.pluginPreview)).resolves.toBe('routed');
+    await expect(send({ ...command.pluginPreview, remoteCard: 'unknown' })).rejects.toThrow(/Invalid plugin preview context/);
+    await expect(send({ ...command.pluginPreview, ownerStamp: {
+      ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration + 1,
+    } })).resolves.toBe('stale-context');
+    expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true, userInitiated: false });
+  });
+
+  it('routes ACP child focus once and drops the same request while switching accounts', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const command = {
+      type: 'open-subagents-tab', sessionId: 'parent', focusRunId: 'child', focusProvider: 'acp', focusTab: true,
+    };
+    const click = () => handler({ sender: mainWebContents }, { command, allowOpen: true });
+    await expect(click()).resolves.toBe('routed');
+    const finish = beginAppSessionBoundary();
+    try {
+      await expect(click()).resolves.toBe('stale-context');
+    } finally {
+      finish();
+    }
+    expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true });
   });
 
   it('requires a provider-scoped Subagent focus and forwards the pair together', async () => {

@@ -962,6 +962,38 @@ test('SSH add detects a same-byte managed file replacement before publication', 
   assert.equal(f.counts.reloads, 0);
 });
 
+for (const pattern of ['cindy.conf', '*.conf']) {
+  test('SSH first add accepts its own new Include match for ' + pattern, async t => {
+    const f = await sshFixture(t);
+    fs.unlinkSync(f.managed);
+    fs.writeFileSync(f.userConfig, 'Include ' + pattern + '\n');
+    fs.writeFileSync(path.join(f.sshDir, 'team.conf'), 'Host other\n    HostName other.invalid\n');
+    await invoke(f.h, f.bridge, 'maker:remote-ssh:add', 'ssh', { ...f.edit, id: 'another' });
+    const view = await readSshConfigDetailed(f.userConfig, { managedConfigPath: f.managed });
+    assert.equal(view.hosts.filter(host => host.id === 'another' && host.managedByCindy).length, 1);
+    assert.equal(f.counts.reloads, 1);
+    assert.equal(f.counts.connects, 0);
+  });
+}
+
+test('SSH first add rejects a second new Include match during publication', async t => {
+  const f = await sshFixture(t);
+  fs.unlinkSync(f.managed);
+  fs.writeFileSync(f.userConfig, 'Include *.conf\n');
+  const other = path.join(f.sshDir, 'other.conf');
+  const rename = fsp.rename;
+  t.mock.method(fsp, 'rename', async (...args: Parameters<typeof rename>) => {
+    await rename(...args);
+    if (args[1] === f.managed) fs.writeFileSync(other, 'Host other\n');
+  });
+  await assert.rejects(invoke(f.h, f.bridge, 'maker:remote-ssh:add', 'ssh', { ...f.edit, id: 'another' }),
+    /SSH_CONFIG_CONCURRENT_MODIFICATION/);
+  assert.equal(fs.readFileSync(other, 'utf8'), 'Host other\n');
+  assert.equal(fs.readFileSync(f.managed, 'utf8'), '');
+  assert.equal(fs.readFileSync(f.userConfig, 'utf8'), 'Include *.conf\n');
+  assert.equal(f.counts.reloads, 0);
+});
+
 for (const alias of [false, true]) {
   test('SSH add accepts its own publication and retains an unrelated Include, alternate spelling ' + alias, async t => {
     const f = await sshFixture(t);
