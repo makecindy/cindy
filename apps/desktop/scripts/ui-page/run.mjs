@@ -461,10 +461,11 @@ export async function runPlan(plan, options, externalSignal) {
   };
 
   const rows = [];
+  const buildForEngine = (definition, overlay) => buildPage(definition, overlay, options.engine);
   let documents = 0;
   try {
     for (const item of plan.pages) {
-      const after = await measure('buildMs', () => buildPage(item.definition));
+      const after = await measure('buildMs', () => buildForEngine(item.definition));
       item.bundles = { after };
       const page = {
         name: item.definition.name,
@@ -479,7 +480,7 @@ export async function runPlan(plan, options, externalSignal) {
         const overlay = compareOverlay(options.compare);
         const loaded = [...after.inputs, ...after.styleInputs];
         if (loaded.some((file) => overlay.changed.has(file)))
-          item.bundles.before = await measure('buildMs', () => buildPage(item.definition, overlay));
+          item.bundles.before = await measure('buildMs', () => buildForEngine(item.definition, overlay));
         const relative = (file) => path.relative(root, file);
         page.compare = {
           ref: options.compare,
@@ -918,7 +919,7 @@ export async function runPlan(plan, options, externalSignal) {
           definition = item.definition = await reloadPage(definition);
           const scenario = definition.cases[variant.case];
           if (!scenario) throw new Error(`case ${variant.case} no longer exists`);
-          item.bundles.after = await buildPage(definition);
+          item.bundles.after = await buildForEngine(definition);
           current.bundle = item.bundles.after;
           const viewport = options.viewports?.[0] ?? scenario.viewport ?? definition.viewport;
           current.context = {
