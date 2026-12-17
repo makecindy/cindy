@@ -373,6 +373,47 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   }
 
+  it.each([
+    { target: older, expectedTop: 0 },
+    { target: recent, expectedTop: 12000 },
+  ])('starts focus on $target.clientId from the appropriate window and cancels on leave', ({ target, expectedTop }) => {
+    const cancel = vi.fn();
+    let initialTop: number | undefined;
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockImplementation(({ root }) => {
+      initialTop = root.scrollTop;
+      return cancel;
+    });
+    const height = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(12000);
+    const messages = Array.from({ length: 120 }, (_, index) => ({ ...recent, clientId: 'row-' + index }));
+    const view = mountStream('initial-focus', target.clientId, 'raw', [older, ...messages, recent]);
+    try {
+      expect(focus).toHaveBeenCalledOnce();
+      expect(focus.mock.calls[0][0].getTarget()?.dataset.messageClientId).toBe(target.clientId);
+      expect(initialTop).toBe(expectedTop);
+    } finally {
+      view.dispose();
+      height.mockRestore();
+      focus.mockRestore();
+    }
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('retries a pending focus when a middle row loads without changing the count or tail', () => {
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    const view = mountStream('delayed-focus', older.clientId, 'raw', [{ ...older, clientId: 'pending' }, recent]);
+    try {
+      expect(focus).not.toHaveBeenCalled();
+      act(() => view.renderStream([older, recent]));
+      expect(focus).toHaveBeenCalledOnce();
+      expect(focus.mock.calls[0][0].getTarget()?.dataset.messageClientId).toBe(older.clientId);
+      act(() => view.renderStream([older, recent]));
+      expect(focus).toHaveBeenCalledOnce();
+    } finally {
+      view.dispose();
+      focus.mockRestore();
+    }
+  });
+
   it('mounts only the visible historical section and its gap when the live tail is elsewhere', async () => {
     const target = { ...older, id: 'stored-0034', clientId: '18454-client-0034', createdAt: new Date(34).toISOString() };
     const latest = { ...recent, id: 'stored-tail', createdAt: new Date(1200).toISOString() };
