@@ -45,6 +45,11 @@ export function currentLinkTraffic(): LinkTrafficMeter {
 }
 
 const closingRtcHosts = new Set<Promise<void>>();
+type ClosingHostEntry = {
+  readonly transports: readonly CaptureTransport[];
+  readonly promise: Promise<void>;
+};
+const closingHostEntries = new Set<ClosingHostEntry>();
 type PendingHostFinal = {
   readonly contents: Electron.WebContents;
   readonly hostFinal: FinalTrafficFlush;
@@ -53,6 +58,10 @@ type PendingHostFinal = {
   inFlight?: Promise<void>;
 };
 const pendingHostFinals = new Set<PendingHostFinal>();
+
+function overlapsTransports(a: readonly CaptureTransport[], b: readonly CaptureTransport[]): boolean {
+  return a.some(transport => b.includes(transport));
+}
 
 async function finalizePendingHostTraffic(entry: PendingHostFinal): Promise<void> {
   if (entry.inFlight) return entry.inFlight;
@@ -68,9 +77,13 @@ async function finalizePendingHostTraffic(entry: PendingHostFinal): Promise<void
       entry.destroy();
       return;
     }
-    if (entry.contents.isDestroyed()) {
+    if (entry.hostFinal.documentSignal.aborted) {
+      await entry.hostFinal.confirmDocumentRevoked();
       pendingHostFinals.delete(entry);
       entry.destroy();
+      return;
+    }
+    if (entry.contents.isDestroyed()) {
       throw createIpcError('PRECONDITION_FAILED', 'Capture window destroyed before traffic settlement confirmed');
     }
     await entry.hostFinal.flush(entry.data);
@@ -83,6 +96,23 @@ async function finalizePendingHostTraffic(entry: PendingHostFinal): Promise<void
   } finally {
     if (entry.inFlight === run) entry.inFlight = undefined;
   }
+}
+
+async function drainPendingHostTraffic(
+  transports: readonly CaptureTransport[],
+  bridge: DesktopHostTrafficBridge,
+): Promise<void> {
+  const matchingClosing = Array.from(closingHostEntries).filter(item => overlapsTransports(item.transports, transports));
+  if (matchingClosing.length > 0) {
+    await Promise.allSettled(matchingClosing.map(item => item.promise));
+  }
+  const matchingPending = Array.from(pendingHostFinals).filter(entry => overlapsTransports(entry.hostFinal.transports, transports));
+  if (matchingPending.length > 0) {
+    const results = await Promise.allSettled(matchingPending.map(entry => finalizePendingHostTraffic(entry)));
+    const failed = results.find((item): item is PromiseRejectedResult => item.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+  await bridge.drainRevokedTransports(transports);
 }
 
 export async function flushLinkTraffic(): Promise<void> {
@@ -109,20 +139,39 @@ export function registerRtcTraffic(
     if (isHostClientMode()) {
       const bridge = hostTrafficBridge;
       if (!bridge) throw createIpcError('PRECONDITION_FAILED', 'Host traffic bridge unavailable');
-      ingress.register(event.sender, () => {
-        const scope = activeOwnerScopeKey();
-        const frame = event.senderFrame;
-        return {
-          check() {
-            if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope ||
-                host.contents !== event.sender || event.sender.isDestroyed() || frame !== event.sender.mainFrame)
-              throw new Error('TRANSPORT_OWNER_CHANGED');
-          },
-          record() {},
-        };
-      });
-      bridge.register(host, event, primaryTransport, agentNetTransport);
-      host.registered(event);
+      const transports: CaptureTransport[] = agentNetTransport
+        ? [primaryTransport, agentNetTransport]
+        : [primaryTransport];
+      const scope = activeOwnerScopeKey();
+      const completeRegistration = () => {
+        if (!isHostClientMode()) throw createIpcError('PRECONDITION_FAILED', 'Host client mode changed');
+        if (hostTrafficBridge !== bridge) throw createIpcError('PRECONDITION_FAILED', 'Host traffic bridge changed');
+        if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope) {
+          throw createIpcError('OWNER_CHANGED', 'Capture traffic owner changed');
+        }
+        host.assertSender(event);
+        ingress.register(event.sender, () => {
+          const frame = event.senderFrame;
+          return {
+            check() {
+              if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope ||
+                  host.contents !== event.sender || event.sender.isDestroyed() || frame !== event.sender.mainFrame)
+                throw new Error('TRANSPORT_OWNER_CHANGED');
+            },
+            record() {},
+          };
+        });
+        bridge.register(host, event, primaryTransport, agentNetTransport);
+        host.registered(event);
+      };
+      const needsDrain =
+        Array.from(closingHostEntries).some(item => overlapsTransports(item.transports, transports))
+        || Array.from(pendingHostFinals).some(entry => overlapsTransports(entry.hostFinal.transports, transports))
+        || bridge.hasPendingRevocation(transports);
+      if (needsDrain) {
+        return drainPendingHostTraffic(transports, bridge).then(() => completeRegistration());
+      }
+      completeRegistration();
       return;
     }
     ingress.register(event.sender, () => {
@@ -166,11 +215,31 @@ export function registerRtcTraffic(
     const record = ingress.takeFinal(contents);
     if (isHostClientMode()) {
       const hostFinal = hostTrafficBridge?.takeFinal(contents);
-      if ((!record && !hostFinal) || contents.isDestroyed()) { destroy(); return; }
+      if (!record && !hostFinal) { destroy(); return; }
+      if (contents.isDestroyed()) {
+        if (!hostFinal) { destroy(); return; }
+        const entry: PendingHostFinal = { contents, hostFinal, data: undefined, destroy };
+        pendingHostFinals.add(entry);
+        const closing = finalizePendingHostTraffic(entry).catch(() => {
+          log.warn('could not confirm destroyed host capture window retirement; retaining pending revocation');
+        });
+        const closingEntry: ClosingHostEntry = { transports: hostFinal.transports, promise: closing };
+        closingRtcHosts.add(closing);
+        closingHostEntries.add(closingEntry);
+        void closing.finally(() => {
+          closingRtcHosts.delete(closing);
+          closingHostEntries.delete(closingEntry);
+        });
+        return;
+      }
       const { port1, port2 } = new MessageChannelMain();
       let settled!: () => void;
       const closing = new Promise<void>(resolve => { settled = resolve; });
       closingRtcHosts.add(closing);
+      const closingEntry: ClosingHostEntry | null = hostFinal
+        ? { transports: hostFinal.transports, promise: closing }
+        : null;
+      if (closingEntry) closingHostEntries.add(closingEntry);
       let handled = false;
       const settleHost = (data?: FinalTrafficPayload) => {
         if (handled) return;
@@ -179,6 +248,7 @@ export function registerRtcTraffic(
         port1.close();
         if (!hostFinal) {
           closingRtcHosts.delete(closing);
+          if (closingEntry) closingHostEntries.delete(closingEntry);
           settled();
           destroy();
           return;
@@ -189,6 +259,7 @@ export function registerRtcTraffic(
           log.warn('could not finalize host connection traffic; retaining retiring capture window for retry');
         }).finally(() => {
           closingRtcHosts.delete(closing);
+          if (closingEntry) closingHostEntries.delete(closingEntry);
           settled();
         });
       };

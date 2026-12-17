@@ -253,6 +253,7 @@ export function createHostDocumentRegistry(now = Date.now) {
   };
   const active = new Map<string, Document>();
   const retired = new Map<string, number>();
+  const retiredCaptureTickets = new Map<string, { stream: Stream; instance: string; ticket: string }>();
   let refuseBefore = -Infinity;
   const key = (s: Scope) => JSON.stringify([s.document, s.owner.dataOwnerId, s.owner.ownerGeneration, !!s.stream]);
   const createdAt = (document: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(document)
@@ -264,9 +265,13 @@ export function createHostDocumentRegistry(now = Date.now) {
       const oldest = retired.keys().next().value!;
       refuseBefore = Math.max(refuseBefore, retired.get(oldest)!);
       retired.delete(oldest);
+      retiredCaptureTickets.delete(oldest);
     }
     retired.set(id, created);
     if (life) {
+      if (life.stream && isCaptureTrafficWindowBinding(life.windowBinding)) {
+        retiredCaptureTickets.set(id, { stream: life.stream, instance: life.instance, ticket: life.ticket });
+      }
       clearTimeout(life.timer);
       life.used.clear();
       life.abort.abort();
@@ -328,7 +333,14 @@ export function createHostDocumentRegistry(now = Date.now) {
         return true;
       }
       if (stream && (operation === 'retire' || operation === 'release')) {
-        if (!life || life.stream !== stream || ticket !== life.ticket) return deny();
+        if (!life) {
+          const prior = retiredCaptureTickets.get(id);
+          if (prior && prior.stream === stream && prior.instance === scope.instance && prior.ticket === ticket) {
+            return true;
+          }
+          return deny();
+        }
+        if (life.stream !== stream || ticket !== life.ticket) return deny();
         close(id, created);
         return true;
       }

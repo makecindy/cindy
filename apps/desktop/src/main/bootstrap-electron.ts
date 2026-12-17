@@ -2427,6 +2427,7 @@ function installHostClientMode(): boolean {
       }
       return ipcProxy.markCaptureTrafficRetiring(document);
     },
+    awaitCaptureDocumentRetired: documentId => ipcProxy.awaitCaptureTrafficDocumentRetired?.(documentId) ?? Promise.resolve(),
     invoke(channel, frame, document) {
       const entry = findHostIpcEntry(channel);
       if (!entry) throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} is not registered`);

@@ -38,6 +38,7 @@ export interface DesktopHostTrafficBridgeDeps {
   readOwner(): HostIpcOwnerStamp | null;
   registerCaptureWindow(event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput): HostTrafficDocument | null;
   markCaptureRetiring(document: HostTrafficDocument): Promise<void>;
+  awaitCaptureDocumentRetired?: (documentId: string) => Promise<void>;
   invoke(channel: DeviceTrafficHostChannel, frame: CaptureReportFrame, document: HostTrafficDocument): Promise<void>;
   now?: () => number;
   nextStreamId?: (transport: CaptureTransport) => string;
@@ -51,7 +52,11 @@ export interface FinalTrafficPayload {
 }
 
 export interface FinalTrafficFlush {
+  readonly transports: readonly CaptureTransport[];
+  readonly documentId: string;
+  readonly documentSignal: AbortSignal;
   flush(data: FinalTrafficPayload | undefined): Promise<void>;
+  confirmDocumentRevoked(): Promise<void>;
   isSameOwner(): boolean;
   isConfirmed(): boolean;
   clearIfOwnerChanged(): boolean;
@@ -73,10 +78,17 @@ interface PendingRetirementRecord {
   confirmed: boolean;
 }
 
+interface PendingRevokedDocumentRecord {
+  readonly owner: Readonly<{ dataOwnerId: string; ownerGeneration: number }>;
+  readonly transports: readonly CaptureTransport[];
+  readonly documentId: string;
+}
+
 export function createDesktopHostTrafficBridge(deps: DesktopHostTrafficBridgeDeps) {
   const generations = new Map<CaptureTransport, number>();
   const bound = new WeakMap<WebContents, BoundWindowTraffic>();
   const pendingRetirements = new Map<CaptureTransport, PendingRetirementRecord>();
+  const revokedDocuments = new Map<CaptureTransport, PendingRevokedDocumentRecord>();
   const now = deps.now ?? Date.now;
 
   function matchesOwner(pinned: Readonly<{ dataOwnerId: string; ownerGeneration: number }>): boolean {
@@ -90,6 +102,45 @@ export function createDesktopHostTrafficBridge(deps: DesktopHostTrafficBridgeDep
         pendingRetirements.delete(transport);
       }
     }
+  }
+
+  function releaseRevokedRecord(record: PendingRevokedDocumentRecord): void {
+    for (const transport of record.transports) {
+      if (revokedDocuments.get(transport) === record) {
+        revokedDocuments.delete(transport);
+      }
+    }
+  }
+
+  function hasPendingRevocation(transports: readonly CaptureTransport[]): boolean {
+    for (const transport of transports) {
+      const record = revokedDocuments.get(transport);
+      if (!record) continue;
+      if (matchesOwner(record.owner)) return true;
+      releaseRevokedRecord(record);
+    }
+    return false;
+  }
+
+  async function drainRevokedTransports(transports: readonly CaptureTransport[]): Promise<void> {
+    const unique = new Set<PendingRevokedDocumentRecord>();
+    for (const transport of transports) {
+      const record = revokedDocuments.get(transport);
+      if (!record) continue;
+      if (!matchesOwner(record.owner)) {
+        releaseRevokedRecord(record);
+        continue;
+      }
+      unique.add(record);
+    }
+    if (unique.size === 0) return;
+    const records = [...unique];
+    const results = await Promise.allSettled(records.map(async record => {
+      await deps.awaitCaptureDocumentRetired?.(record.documentId);
+      releaseRevokedRecord(record);
+    }));
+    const failed = results.find((item): item is PromiseRejectedResult => item.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   function register(
@@ -123,6 +174,15 @@ export function createDesktopHostTrafficBridge(deps: DesktopHostTrafficBridgeDep
         throw createIpcError('PRECONDITION_FAILED', 'Previous capture traffic reporter retirement is not confirmed');
       }
       releasePendingRecord(pending);
+    }
+    for (const transport of transports) {
+      const revoked = revokedDocuments.get(transport);
+      if (!revoked) continue;
+      if (revoked.owner.dataOwnerId === pinnedOwner.dataOwnerId
+        && revoked.owner.ownerGeneration === pinnedOwner.ownerGeneration) {
+        throw createIpcError('PRECONDITION_FAILED', 'Previous capture traffic document revocation is not confirmed');
+      }
+      releaseRevokedRecord(revoked);
     }
 
     const role: CaptureTrafficWindowRole = deviceLinkTransport === 'file-peer' ? 'capture-files' : 'capture-direct';
@@ -171,13 +231,26 @@ export function createDesktopHostTrafficBridge(deps: DesktopHostTrafficBridgeDep
         : { direct: host, files: { assertSender: () => { throw createIpcError('PERMISSION_DENIED', 'Wrong capture window'); }, retiringSender: () => false } };
       reports.set(spec.transport, bindCaptureReports(event, windows, currentPort, now));
     }
-    bound.set(event.sender, {
+    const boundEntry: BoundWindowTraffic = {
       document,
       owner: pinnedOwner,
       deviceLinkTransport,
       agentNetTransport,
       reports,
-    });
+    };
+    bound.set(event.sender, boundEntry);
+    document.signal.addEventListener('abort', () => {
+      if (bound.get(event.sender) !== boundEntry) return;
+      bound.delete(event.sender);
+      const revokedRecord: PendingRevokedDocumentRecord = {
+        owner: pinnedOwner,
+        transports: [...reports.keys()],
+        documentId: document.id,
+      };
+      for (const transport of revokedRecord.transports) {
+        revokedDocuments.set(transport, revokedRecord);
+      }
+    }, { once: true });
   }
 
   async function sample(
@@ -213,12 +286,28 @@ export function createDesktopHostTrafficBridge(deps: DesktopHostTrafficBridgeDep
     }
     const confirmedTransports = new Set<CaptureTransport>();
     return {
+      transports,
+      documentId: entry.document.id,
+      documentSignal: entry.document.signal,
       isSameOwner: () => matchesOwner(entry.owner),
       isConfirmed: () => pendingRecord.confirmed,
       clearIfOwnerChanged() {
         if (matchesOwner(entry.owner)) return false;
         releasePendingRecord(pendingRecord);
         return true;
+      },
+      async confirmDocumentRevoked() {
+        if (pendingRecord.confirmed) return;
+        if (!matchesOwner(entry.owner)) {
+          releasePendingRecord(pendingRecord);
+          return;
+        }
+        if (!entry.document.signal.aborted) {
+          throw createIpcError('PRECONDITION_FAILED', 'Previous capture traffic reporter retirement is not confirmed');
+        }
+        await deps.awaitCaptureDocumentRetired?.(entry.document.id);
+        pendingRecord.confirmed = true;
+        releasePendingRecord(pendingRecord);
       },
       async flush(data) {
         if (pendingRecord.confirmed) return;
@@ -270,6 +359,8 @@ export function createDesktopHostTrafficBridge(deps: DesktopHostTrafficBridgeDep
     register,
     sample,
     takeFinal,
+    hasPendingRevocation,
+    drainRevokedTransports,
   };
 }
 

@@ -109,6 +109,7 @@ export interface HostIpcProxy {
   captureWindow?: HostWindowRoles['capture'];
   captureTrafficWindow?: HostWindowRoles['captureTrafficWindow'];
   markCaptureTrafficRetiring?(document: CallerDocument): Promise<void>;
+  awaitCaptureTrafficDocumentRetired?(documentId: string): Promise<void>;
   captureShareGrantScope?(documentSignal: AbortSignal): (() => boolean) | null;
   openRegional?(document: CallerDocument, target: RegionalPushDocumentTarget): Promise<RegionalLink>;
   receiveRegional?(channel: string, envelope: unknown, stamp: unknown): boolean;
@@ -257,11 +258,54 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     validUntil?: number;
     binding?: ReturnType<HostWindowRoles['open']>;
     bindWindow?: (generation: number) => ReturnType<HostWindowRoles['open']>;
+    isCaptureTraffic?: boolean;
+    openedTicket?: Promise<string | null>;
+  };
+  type PendingCaptureRetire = {
+    readonly id: string;
+    readonly operation: 'retire' | 'release';
+    readonly instance: string;
+    readonly owner: HostIpcOwnerView;
+    readonly stream: ModelPageConnection;
+    ticket?: string;
+    readonly openedTicket?: Promise<string | null>;
+    inFlight?: Promise<void>;
   };
   const documentLeases = new Map<string, DocumentLease>();
   const connectedLeases = new Map<string, DocumentLease>();
+  const pendingCaptureRetires = new Map<string, PendingCaptureRetire>();
+  function runPendingCaptureRetire(entry: PendingCaptureRetire): Promise<void> {
+    if (entry.inFlight) return entry.inFlight;
+    const work = (async () => {
+      if (entry.stream.signal.aborted || entry.instance !== instanceId || !matchesHostIpcOwnerStamp(entry.owner, deps.readOwner())) {
+        if (pendingCaptureRetires.get(entry.id) === entry) pendingCaptureRetires.delete(entry.id);
+        return;
+      }
+      const ticket = entry.ticket ?? (entry.openedTicket ? await entry.openedTicket.catch(() => null) : null);
+      if (!ticket) {
+        if (pendingCaptureRetires.get(entry.id) === entry) pendingCaptureRetires.delete(entry.id);
+        return;
+      }
+      entry.ticket = ticket;
+      if (entry.stream.signal.aborted || entry.instance !== instanceId || !matchesHostIpcOwnerStamp(entry.owner, deps.readOwner())) {
+        if (pendingCaptureRetires.get(entry.id) === entry) pendingCaptureRetires.delete(entry.id);
+        return;
+      }
+      const reply = await control(entry.id, entry.instance, entry.owner, { operation: entry.operation, ticket }, undefined, entry.stream);
+      if (reply.status === 200 && (reply.body as { ok?: unknown } | null)?.ok === true) {
+        if (pendingCaptureRetires.get(entry.id) === entry) pendingCaptureRetires.delete(entry.id);
+        return;
+      }
+      throw createIpcError('PRECONDITION_FAILED', 'Host capture traffic document revocation is not confirmed');
+    })();
+    entry.inFlight = work;
+    return work.finally(() => {
+      if (entry.inFlight === work) entry.inFlight = undefined;
+    });
+  }
   function advanceConnection() {
     connectionGeneration += 1;
+    pendingCaptureRetires.clear();
     for (const lease of connectedLeases.values()) {
       lease.binding?.stop();
       lease.binding = undefined;
@@ -297,6 +341,21 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     leases.delete(id);
     lease.binding?.stop();
     lease.regional?.retire();
+    if (lease.stream && lease.isCaptureTraffic) {
+      if (lease.stream.signal.aborted) return;
+      const entry: PendingCaptureRetire = {
+        id,
+        operation,
+        instance: lease.instance,
+        owner: lease.owner,
+        stream: lease.stream,
+        ticket: lease.ticket,
+        openedTicket: lease.openedTicket,
+      };
+      pendingCaptureRetires.set(id, entry);
+      void runPendingCaptureRetire(entry).catch(() => undefined);
+      return;
+    }
     if (lease.stream && (!lease.ticket || lease.stream.signal.aborted)) return;
     void control(id, lease.instance, lease.owner, { operation, ticket: lease.ticket }, undefined, lease.stream).catch(() => undefined);
   }
@@ -321,8 +380,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const bindWindow = (generation: number) => stream && deps.windows?.open(id, signal, stream, owner, born, () =>
       generation === connectionGeneration && isSameScope() && !deps.isOwnerBoundaryPending?.() && deps.readOwner().canEnterApp);
     const binding = bindWindow(connectionGeneration);
+    const isCaptureTraffic = Boolean(binding && 'kind' in binding && binding.kind === 'capture-traffic');
     const opened = control(id, instance, owner, { operation: 'open', born, windowBinding: binding?.metadata }, signal, stream);
-    const lease: DocumentLease = { instance, owner, stream, binding, bindWindow: binding ? bindWindow : undefined, ready: opened.then(reply => {
+    const openedTicket = isCaptureTraffic
+      ? opened.then(reply => {
+          const ticket = (reply.body as { result?: unknown } | null)?.result;
+          return reply.status === 200 && typeof ticket === 'string' ? ticket : null;
+        }, () => null)
+      : undefined;
+    const lease: DocumentLease = { instance, owner, stream, binding, bindWindow: binding ? bindWindow : undefined, isCaptureTraffic, openedTicket, ready: opened.then(reply => {
       assertCurrent();
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
@@ -795,6 +861,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         if (reply.status === 409) throw createIpcError('PRECONDITION_FAILED', 'Host capture traffic retirement unavailable');
         throw createIpcError('PERMISSION_DENIED', 'Host refused capture traffic retirement proof');
       }
+    },
+    async awaitCaptureTrafficDocumentRetired(documentId) {
+      const entry = pendingCaptureRetires.get(documentId);
+      if (!entry) return;
+      await runPendingCaptureRetire(entry);
     },
     captureShareGrantScope(documentSignal) {
       const generation = connectionGeneration;

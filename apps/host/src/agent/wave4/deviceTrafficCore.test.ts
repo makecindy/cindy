@@ -5,6 +5,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { getActiveDataOwnerPushStamp } from '../../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { withCrossProcessLock } from '../../../../desktop/src/main/device-link/crossProcessLock.js';
 import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import {
   captureReporterKey,
@@ -871,7 +872,7 @@ test('window loss before final reply blocks takeover and recovers safely on lost
   assert.equal(f.core.hasActiveReporter('direct-link'), false);
   assert.deepEqual(await f.readStore().read(), [[tick, 44, 55, 0, 0]]);
 
-  const win3 = f.makeWindow('capture-loss-dead-window');
+  const win3 = f.makeWindow('capture-loss-live-exit-failure');
   const win4 = f.makeWindow('capture-loss-next');
   const rec3 = f.registerReporter(win3.documentId, 'direct-link', { generation: 3, stream: 'wl-3' });
   const rec4 = f.registerReporter(win4.documentId, 'direct-link', { generation: 4, stream: 'wl-4' });
@@ -884,8 +885,7 @@ test('window loss before final reply blocks takeover and recovers safely on lost
   f.state.beforeWrite = () => {
     capturedWriteCalls += 1;
     if (capturedWriteCalls >= 2) {
-      rec3.alive = false;
-      win3.abort.abort();
+      f.state.held = true;
     }
   };
   await assert.rejects(
@@ -894,6 +894,7 @@ test('window loss before final reply blocks takeover and recovers safely on lost
     }),
   );
   f.state.beforeWrite = undefined;
+  f.state.held = false;
   assert.equal(f.core.hasActiveReporter('direct-link'), true);
   await assert.rejects(
     f.core.report(win4.makeRequest(), win4.grant, 'direct-link:host:traffic', {
@@ -901,4 +902,117 @@ test('window loss before final reply blocks takeover and recovers safely on lost
     }),
     /PRECONDITION_FAILED/,
   );
+});
+
+test('authoritative document revocation drains in-flight writes, blocks old generation permanently without forging a final receipt, and allows valid replacement under same owner and lease', async t => {
+  const f = await setup(t);
+  const win1 = f.makeWindow('capture-crash-1');
+  const win2 = f.makeWindow('capture-crash-2');
+  const rec1 = f.registerReporter(win1.documentId, 'direct-link', { generation: 1, stream: 'cr-1' });
+  const rec2 = f.registerReporter(win2.documentId, 'direct-link', { generation: 2, stream: 'cr-2' });
+  const key1 = captureReporterKey(rec1);
+  const key2 = captureReporterKey(rec2);
+  const now = Math.floor(Date.now() / 15_000) * 15_000 - 30_000;
+  const tick = Math.floor(now / 15_000);
+  const hourSlot = Math.floor(tick / TICKS_PER_HOUR) % 25;
+
+  await f.core.report(win1.makeRequest(), win1.grant, 'direct-link:host:traffic', {
+    source: key1, time: now, sequence: 1, sent: 20, received: 30,
+  });
+
+  await assert.rejects(
+    f.core.report(win2.makeRequest(), win2.grant, 'direct-link:host:traffic', {
+      source: key2, time: now, sequence: 1, sent: 5, received: 5,
+    }),
+    /PRECONDITION_FAILED/,
+  );
+
+  const cancelledReq = new AbortController();
+  cancelledReq.abort();
+  await assert.rejects(
+    f.core.report(win1.makeRequest({ signal: cancelledReq.signal }), win1.grant, 'direct-link:host:traffic', {
+      source: key1, time: now, sequence: 2, sent: 25, received: 35,
+    }),
+  );
+  await assert.rejects(
+    f.core.report(win2.makeRequest(), win2.grant, 'direct-link:host:traffic', {
+      source: key2, time: now, sequence: 1, sent: 5, received: 5,
+    }),
+    /PRECONDITION_FAILED/,
+  );
+
+  rec1.alive = false;
+  win1.abort.abort();
+
+  for (let i = 1; i <= 3; i += 1) {
+    await f.core.report(win2.makeRequest(), win2.grant, 'direct-link:host:traffic', {
+      source: key2, time: now, sequence: i, sent: 5 * i, received: 5 * i,
+    });
+  }
+  assert.deepEqual(await f.readStore().read(), [[tick, 35, 45, 0, 0]]);
+
+  const resurrectedWin = f.makeWindow('capture-crash-stale');
+  const staleRec = f.registerReporter(resurrectedWin.documentId, 'direct-link', { generation: 1, stream: 'cr-stale' });
+  await assert.rejects(
+    f.core.report(resurrectedWin.makeRequest(), resurrectedWin.grant, 'direct-link:host:traffic', {
+      source: captureReporterKey(staleRec), time: now, sequence: 1, sent: 1, received: 1,
+    }),
+    /PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    f.core.report(win1.makeRequest(), win1.grant, 'direct-link:host:traffic', {
+      source: key1, final: true,
+    }),
+  );
+  assert.deepEqual(await f.readStore().read(), [[tick, 35, 45, 0, 0]]);
+
+  const win3 = f.makeWindow('capture-crash-inflight-next');
+  const rec3 = f.registerReporter(win3.documentId, 'direct-link', { generation: 3, stream: 'cr-3' });
+  const key3 = captureReporterKey(rec3);
+  const lockFile = path.join(f.trafficDir(), `${hourSlot}.json.lock`);
+  const lockAcquired = Promise.withResolvers<void>();
+  const releaseLock = Promise.withResolvers<void>();
+  const lockHolder = withCrossProcessLock(lockFile, { label: 'test-hold' }, async status => {
+    assert.equal(status.held, true);
+    lockAcquired.resolve();
+    await releaseLock.promise;
+  });
+  await lockAcquired.promise;
+
+  const oldWriteEntered = Promise.withResolvers<void>();
+  f.state.beforeWrite = () => {
+    oldWriteEntered.resolve();
+  };
+  const inFlightOld = f.core.report(win2.makeRequest(), win2.grant, 'direct-link:host:traffic', {
+    source: key2, time: now, sequence: 4, sent: 99, received: 99,
+  });
+  const inFlightOutcome = inFlightOld.then(
+    () => ({ ok: true as const }),
+    error => ({ ok: false as const, error }),
+  );
+  await oldWriteEntered.promise;
+  f.state.beforeWrite = undefined;
+  await new Promise<void>(resolve => setImmediate(resolve));
+
+  rec2.alive = false;
+  win2.abort.abort();
+
+  await assert.rejects(
+    f.core.report(win3.makeRequest(), win3.grant, 'direct-link:host:traffic', {
+      source: key3, time: now, sequence: 1, sent: 2, received: 3,
+    }),
+    /PRECONDITION_FAILED.*still draining/,
+  );
+
+  releaseLock.resolve();
+  await lockHolder;
+  const settledOld = await inFlightOutcome;
+  assert.equal(settledOld.ok, false);
+  assert.deepEqual(await f.readStore().read(), [[tick, 35, 45, 0, 0]]);
+  assert.equal(f.core.hasActiveReporter('direct-link'), false);
+
+  await f.core.report(win3.makeRequest(), win3.grant, 'direct-link:host:traffic', {
+    source: key3, time: now, sequence: 1, sent: 2, received: 3,
+  });
+  assert.deepEqual(await f.readStore().read(), [[tick, 37, 48, 0, 0]]);
 });

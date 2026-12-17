@@ -393,6 +393,7 @@ async function setupProductionLoopback(
     readOwner: getActiveDataOwnerPushStamp,
     registerCaptureWindow: (event, input) => trackCaptureDoc?.(event, input) ?? null,
     markCaptureRetiring: document => proxy.markCaptureTrafficRetiring!(document),
+    awaitCaptureDocumentRetired: documentId => proxy.awaitCaptureTrafficDocumentRetired?.(documentId) ?? Promise.resolve(),
     invoke(channel, frame, document) {
       const entry = routeEntries.find(item => item.channel === channel);
       assert.ok(entry, `missing entry ${channel}`);
@@ -697,4 +698,85 @@ test('wave4-device-traffic fails closed when capture registrar or window public 
   const hours = await f.readTrafficStore();
   assert.equal(hours.reduce((sum, item) => sum + item[1], 0), 190);
   assert.equal(hours.reduce((sum, item) => sum + item[2], 0), 330);
+});
+
+test('wave4-device-traffic real HTTP/SSE render-process-gone revokes capture document authoritatively, retries lost retire confirmation idempotently, and unblocks replacement under same owner and lease', async (context: TestContext) => {
+  let failNextRetireBeforeHost = 1;
+  let dropNextRetireReplyAfterHost = 1;
+  let retireRequests = 0;
+  let capturedDocId = '';
+  const firstRetireDone = Promise.withResolvers<void>();
+  const f = await setupProductionLoopback(context, {
+    fetchDecorator: base => async (input, init) => {
+      const urlText = String(input);
+      if (urlText.includes(encodeURIComponent(DOCUMENT_LIFETIME_CONTROL)) && typeof init?.body === 'string') {
+        const parsed = JSON.parse(init.body) as { operation?: string };
+        if (parsed.operation === 'retire') {
+          retireRequests += 1;
+          const headers = (init.headers ?? {}) as Record<string, string>;
+          capturedDocId = headers[HOST_IPC_CALLER_DOCUMENT_HEADER] ?? capturedDocId;
+          if (failNextRetireBeforeHost > 0) {
+            failNextRetireBeforeHost -= 1;
+            firstRetireDone.resolve();
+            throw new Error('Simulated transient network failure before Host retire');
+          }
+          const response = await base(input, init);
+          if (dropNextRetireReplyAfterHost > 0) {
+            dropNextRetireReplyAfterHost -= 1;
+            throw new Error('Simulated dropped HTTP reply after Host retire');
+          }
+          return response;
+        }
+      }
+      return base(input, init);
+    },
+  });
+
+  const direct1 = f.createCaptureWindow('direct');
+  f.desktopBridge.register(direct1.port, direct1.event, 'direct-link', 'agent-net-rtc');
+  await f.desktopBridge.sample(direct1.event, 'direct-link', 20, 30);
+
+  direct1.sender.emit('render-process-gone');
+  direct1.destroy();
+  await firstRetireDone.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(retireRequests, 1);
+
+  const direct2 = f.createCaptureWindow('direct');
+  assert.throws(
+    () => f.desktopBridge.register(direct2.port, direct2.event, 'direct-link', 'agent-net-rtc'),
+    /PRECONDITION_FAILED/,
+  );
+
+  await assert.rejects(
+    f.desktopBridge.drainRevokedTransports(['direct-link', 'agent-net-rtc']),
+    /Host connection failed|PRECONDITION_FAILED/,
+  );
+  assert.equal(retireRequests, 2);
+
+  assert.ok(capturedDocId);
+  const forgedRetire = await fetch(`${f.url}/api/ipc/${encodeURIComponent(DOCUMENT_LIFETIME_CONTROL)}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${f.token}`,
+      [HOST_INSTANCE_HEADER]: f.instanceId,
+      'x-cindy-model-connection': f.stream.id,
+      'content-type': 'application/json',
+      [HOST_IPC_CALLER_DOCUMENT_HEADER]: capturedDocId,
+    },
+    body: JSON.stringify({ operation: 'retire', ticket: 'wrong-ticket', owner: getActiveDataOwnerPushStamp() }),
+  });
+  assert.equal(forgedRetire.status, 403);
+
+  await f.desktopBridge.drainRevokedTransports(['direct-link', 'agent-net-rtc']);
+  assert.equal(retireRequests, 3);
+  assert.equal(f.desktopBridge.hasPendingRevocation(['direct-link', 'agent-net-rtc']), false);
+
+  f.desktopBridge.register(direct2.port, direct2.event, 'direct-link', 'agent-net-rtc');
+  for (let i = 1; i <= 3; i += 1) {
+    await f.desktopBridge.sample(direct2.event, 'direct-link', 5 * i, 5 * i);
+  }
+  const hours = await f.readTrafficStore();
+  assert.equal(hours.reduce((sum, item) => sum + item[1], 0), 35);
+  assert.equal(hours.reduce((sum, item) => sum + item[2], 0), 45);
 });

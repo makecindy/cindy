@@ -54,6 +54,7 @@ interface ActiveReporterSlot {
   readonly transport: CaptureTransport;
   readonly windowMode: CaptureWindowMode;
   readonly documentId: string;
+  readonly documentSignal: AbortSignal;
   readonly owner: string;
   readonly ownerGeneration: number;
   readonly generation: number;
@@ -61,7 +62,10 @@ interface ActiveReporterSlot {
   readonly lease: DomainAdmissionLease & { assertDeliveryCurrent?(): void };
   readonly endpoint: SettlementEndpoint;
   readonly inFlight: Set<Promise<void>>;
+  readonly disposeRevocationListener: () => void;
   retiring: boolean;
+  revoked: boolean;
+  revocationDrain: Promise<void> | null;
   finalizing: FinalizingState | null;
   retired: boolean;
   retirementConfirmed: boolean;
@@ -280,8 +284,41 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
     }
   }
 
+  function finalizeRevokedSlot(slot: ActiveReporterSlot): Promise<void> {
+    if (slot.retired || active.get(slot.transport) !== slot) return Promise.resolve();
+    slot.retiring = true;
+    slot.revoked = true;
+    if (slot.revocationDrain) return slot.revocationDrain;
+    if (slot.inFlight.size === 0 && slot.finalizing === null) {
+      if (!slot.documentSignal.aborted) return Promise.resolve();
+      slot.retired = true;
+      retiredKeys.add(slot.key);
+      slot.disposeRevocationListener();
+      if (active.get(slot.transport) === slot) active.delete(slot.transport);
+      return Promise.resolve();
+    }
+    const drain = (async () => {
+      while (slot.inFlight.size > 0 || slot.finalizing !== null) {
+        const pending: Promise<unknown>[] = [...slot.inFlight];
+        if (slot.finalizing) pending.push(slot.finalizing.promise);
+        await Promise.allSettled(pending);
+      }
+      if (slot.retired || active.get(slot.transport) !== slot || !slot.documentSignal.aborted) return;
+      slot.retired = true;
+      retiredKeys.add(slot.key);
+      slot.disposeRevocationListener();
+      if (active.get(slot.transport) === slot) active.delete(slot.transport);
+    })();
+    slot.revocationDrain = drain;
+    void drain.finally(() => {
+      if (slot.revocationDrain === drain) slot.revocationDrain = null;
+    });
+    return drain;
+  }
+
   function bindSlot(
     request: HostIpcHandlerContext,
+    grant: Wave4Scope,
     documentId: string,
     transport: CaptureTransport,
     expectedMode: CaptureWindowMode,
@@ -290,6 +327,8 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
     scope: ReturnType<typeof captureScope>,
     mode: CallMode,
   ): ActiveReporterSlot {
+    const documentSignal = grant.registration.signal;
+    if (documentSignal.aborted) denied('Capture traffic document revoked');
     const identitySnapshot: CaptureReporter = Object.freeze({
       owner: reporter.owner,
       ownerGeneration: reporter.ownerGeneration,
@@ -305,8 +344,9 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       const call = activeCall.getStore();
       if (!call) return null;
       if (slotRef) {
-        if (slotRef.retired || active.get(transport) !== slotRef) return null;
+        if (slotRef.retired || slotRef.revoked || slotRef.documentSignal.aborted || active.get(transport) !== slotRef) return null;
       } else {
+        if (documentSignal.aborted) return null;
         const currentSlot = active.get(transport);
         if (currentSlot && (currentSlot.key !== key || currentSlot.retired)) return null;
       }
@@ -337,9 +377,11 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
         const call = activeCall.getStore();
         if (!call) failed('Capture traffic call context missing');
         if (slotRef) {
-          if (slotRef.retired || active.get(transport) !== slotRef) {
+          if (slotRef.retired || slotRef.revoked || slotRef.documentSignal.aborted || active.get(transport) !== slotRef) {
             denied('Capture traffic reporter retired');
           }
+        } else if (documentSignal.aborted) {
+          denied('Capture traffic reporter retired');
         }
         call.scope.assertWrite();
       },
@@ -348,11 +390,15 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       { request, scope, mode },
       () => bindCaptureTrafficSettlement(ports.profileDir, checkSlotIdentity, slotLease, ports.log),
     );
+    const onDocumentAbort = () => {
+      if (slotRef) void finalizeRevokedSlot(slotRef);
+    };
     const slot: ActiveReporterSlot = {
       key,
       transport,
       windowMode: expectedMode,
       documentId,
+      documentSignal,
       owner: scope.dataOwnerId,
       ownerGeneration: scope.ownerGeneration,
       generation: reporter.generation,
@@ -360,16 +406,26 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       lease: scope.lease,
       endpoint,
       inFlight,
+      disposeRevocationListener() {
+        documentSignal.removeEventListener('abort', onDocumentAbort);
+      },
       retiring: mode !== 'active',
+      revoked: false,
+      revocationDrain: null,
       finalizing: null,
       retired: false,
       retirementConfirmed: false,
     };
     slotRef = slot;
+    documentSignal.addEventListener('abort', onDocumentAbort, { once: true });
     active.set(transport, slot);
     const highKey = ownerTransportKey(scope.dataOwnerId, scope.ownerGeneration, transport);
     const priorHigh = highWaterGenerations.get(highKey) ?? 0;
     if (reporter.generation > priorHigh) highWaterGenerations.set(highKey, reporter.generation);
+    if (documentSignal.aborted) {
+      void finalizeRevokedSlot(slot);
+      denied('Capture traffic document revoked');
+    }
     return slot;
   }
 
@@ -411,14 +467,29 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
         }
         slot.retiring = true;
         slot.retired = true;
+        slot.disposeRevocationListener();
         retiredKeys.add(slot.key);
         active.delete(transport);
         slot = undefined;
       } else if (slot.key !== key) {
-        failed('Previous capture traffic reporter retirement is not confirmed');
+        if (slot.documentSignal.aborted) {
+          if (slot.inFlight.size > 0 || slot.finalizing !== null) {
+            void finalizeRevokedSlot(slot);
+            failed('Previous capture traffic reporter is still draining');
+          }
+          slot.retiring = true;
+          slot.revoked = true;
+          slot.retired = true;
+          slot.disposeRevocationListener();
+          retiredKeys.add(slot.key);
+          active.delete(transport);
+          slot = undefined;
+        } else {
+          failed('Previous capture traffic reporter retirement is not confirmed');
+        }
       } else {
         if (slot.documentId !== documentId) denied('Cross-window capture traffic delivery rejected');
-        if (slot.retired || slot.finalizing !== null) denied('Capture traffic reporter is retiring');
+        if (slot.retired || slot.revoked || slot.documentSignal.aborted || slot.finalizing !== null) denied('Capture traffic reporter is retiring');
         if (slot.retiring && !isRetiring) denied('Capture traffic reporter is retiring');
         if (leaseReplaced) failed('Capture traffic admission changed');
         if (isRetiring) slot.retiring = true;
@@ -426,10 +497,10 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
     }
     const callMode: CallMode = isRetiring ? 'retiring-drain' : 'active';
     if (!slot) {
-      slot = bindSlot(request, documentId, transport, expectedMode, reporter, key, scope, callMode);
+      slot = bindSlot(request, grant, documentId, transport, expectedMode, reporter, key, scope, callMode);
     }
     await settleInSlot(slot, parsed.frame, { request, scope, mode: callMode }, () => {
-      if (slot!.retired) denied('Capture traffic reporter retired');
+      if (slot!.retired || slot!.revoked || slot!.documentSignal.aborted) denied('Capture traffic reporter retired');
       scope.assertDelivery();
     }, true);
   }
@@ -474,25 +545,56 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
 
     let slot = active.get(transport);
     if (slot) {
-      if (slot.key !== key || slot.documentId !== documentId) {
-        denied('Cannot retire another capture traffic reporter');
+      const sameOwner = slot.owner === scope.dataOwnerId && slot.ownerGeneration === scope.ownerGeneration;
+      const leaseReplaced = slot.lease !== scope.lease;
+      if (slot.key !== key) {
+        if (!sameOwner || (leaseReplaced && leaseExpired(slot.lease))) {
+          if (slot.inFlight.size > 0 || slot.finalizing !== null) {
+            failed('Previous owner capture traffic reporter is still draining');
+          }
+          slot.retiring = true;
+          slot.retired = true;
+          slot.disposeRevocationListener();
+          retiredKeys.add(slot.key);
+          active.delete(transport);
+          slot = undefined;
+        } else if (slot.documentSignal.aborted) {
+          if (slot.inFlight.size > 0 || slot.finalizing !== null) {
+            void finalizeRevokedSlot(slot);
+            failed('Previous capture traffic reporter is still draining');
+          }
+          slot.retiring = true;
+          slot.revoked = true;
+          slot.retired = true;
+          slot.disposeRevocationListener();
+          retiredKeys.add(slot.key);
+          active.delete(transport);
+          slot = undefined;
+        } else {
+          denied('Cannot retire another capture traffic reporter');
+        }
+      } else {
+        if (slot.documentId !== documentId) {
+          denied('Cannot retire another capture traffic reporter');
+        }
+        if (!sameOwner) {
+          denied('Capture traffic retirement owner mismatch');
+        }
+        if (leaseReplaced) {
+          failed('Capture traffic admission changed');
+        }
+        if (slot.retired || slot.revoked || slot.documentSignal.aborted) {
+          denied('Capture traffic reporter already retired');
+        }
       }
-      if (slot.owner !== scope.dataOwnerId || slot.ownerGeneration !== scope.ownerGeneration) {
-        denied('Capture traffic retirement owner mismatch');
-      }
-      if (slot.lease !== scope.lease) {
-        failed('Capture traffic admission changed');
-      }
-      if (slot.retired) {
-        denied('Capture traffic reporter already retired');
-      }
-    } else {
+    }
+    if (!slot) {
       if (retiredKeys.has(key)) denied('Capture traffic reporter already retired');
       const highKey = ownerTransportKey(scope.dataOwnerId, scope.ownerGeneration, transport);
       if (reporter.generation < (highWaterGenerations.get(highKey) ?? 0)) {
         denied('Stale capture traffic generation');
       }
-      slot = bindSlot(request, documentId, transport, expectedMode, reporter, key, scope, 'final');
+      slot = bindSlot(request, grant, documentId, transport, expectedMode, reporter, key, scope, 'final');
     }
 
     if (slot.finalizing) {
@@ -523,7 +625,7 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
         const failedDrain = settled.find((item): item is PromiseRejectedResult => item.status === 'rejected');
         if (failedDrain) throw failedDrain.reason;
       }
-      if (boundSlot.retired || active.get(transport) !== boundSlot || confirmedFinalReceipts.has(key)) {
+      if (boundSlot.retired || boundSlot.revoked || boundSlot.documentSignal.aborted || active.get(transport) !== boundSlot || confirmedFinalReceipts.has(key)) {
         denied('Capture traffic reporter already retired');
       }
       scope.assertWrite();
@@ -553,6 +655,7 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       scope.assertDelivery();
       boundSlot.retired = true;
       boundSlot.retirementConfirmed = true;
+      boundSlot.disposeRevocationListener();
       retiredKeys.add(boundSlot.key);
       confirmedFinalReceipts.set(boundSlot.key, {
         documentId,
@@ -585,10 +688,12 @@ export function createDeviceTrafficCore(ports: DeviceTrafficPorts) {
       slot.retiring = true;
       for (const task of slot.inFlight) draining.push(task);
       if (slot.finalizing) draining.push(slot.finalizing.promise);
+      if (slot.revocationDrain) draining.push(slot.revocationDrain);
     }
     if (draining.length > 0) await Promise.allSettled(draining);
     for (const slot of active.values()) {
       slot.retired = true;
+      slot.disposeRevocationListener();
       retiredKeys.add(slot.key);
     }
     active.clear();
