@@ -1164,6 +1164,7 @@ import {
   listInterruptedPendingRows,
   markSessionTurnEndedAfterBarrier,
   markSessionTurnEndedDurable,
+  recordSessionTurnInboxPolicy,
 } from '../localDb/sessionActiveTurn.js';
 import {
   assertDesktopSendDispatched,
@@ -8369,6 +8370,7 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   get markTurnEndedAfterPersistDrain() {
     return markTurnEndedAfterPersistDrain;
   },
+  recordTurnInboxPolicy: (sessionId, policy) => void recordSessionTurnInboxPolicy(sessionId, policy),
   hasPendingInMemoryAutoResumeRecovery,
   noteTurnEndHeldForAutoResume,
   clearHeldTurnEndForAutoResume,
@@ -25813,6 +25815,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         quietArchive: item.quietArchiveOnSilentComplete,
         preserveExistingForAutoResume: item.autoResume === true,
       });
+      if (item.silent !== true && item.autoResume !== true) void recordSessionTurnInboxPolicy(sessionId, null);
       await orcaInterAgentDispatcher.runQueuedOrcaInterAgentAcceptedCallback(sessionId, item, restoredFromSnapshot,
         schedulerQueueBridgeHolder?.recoverySourceClientId(sessionId, item));
       const pluginTaskSession = maker.getSession(sessionId);

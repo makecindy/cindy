@@ -17,6 +17,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/c
 import * as schema from '../../localDb/schema.js';
 import { setSessionOpeningModelAdmission } from '../../localDb/sessionOpening.js';
 import { sessionCreateToRow } from '../../localDb/mapper.js';
+import { resolveSessionProject } from '../../mcp-integrations/projectManagementCore.js';
 import type { CreateWorktreeResp, DetectCwdResp, WorktreeMeta } from '../../worktree/types.js';
 import {
   createDedicatedScheduleSessionProvisioner,
@@ -163,6 +164,20 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
 
     return { provision, broadcastCreated, discardWorktree, discardedWorktrees, removeEmptyDialogueDir };
   }
+
+  it('inherits a ready imported project without registering it for dedicated tasks', async () => {
+    const directory = posix(fs.realpathSync(tmpDir))!;
+    createSqliteTableFromDrizzle(sqlite!, schema.sessionImports);
+    await seedSourceSession('history', { workingDir: directory, projectDir: null });
+    await seedSourceSession('caller', { workingDir: directory, projectDir: directory, permissionMode: 'ask' });
+    sqlite!.prepare('INSERT INTO session_imports (session_id, status) VALUES (?, ?)').run('history', 'ready');
+    const harness = makeHarness({ resolveSessionProject });
+    const result = await harness.provision({ sourceSessionId: 'caller', title: 'Follow up', useWorktree: false });
+    const db = drizzle(sqlite!, { schema });
+    expect(await db.select().from(sessions).where(eq(sessions.id, result.sessionId)).get())
+      .toMatchObject({ projectDir: directory, workingDir: directory, workspaceKind: 'project', permissionMode: 'ask' });
+    expect(await db.select().from(schema.recentWorkdirs)).toEqual([]);
+  });
 
   it('waits for checkout before publishing a schedulable session and inherits permissionMode without escalation', async () => {
     await seedSourceSession('src-1', {

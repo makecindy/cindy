@@ -6,6 +6,8 @@ import {
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { request as requestHttp } from 'undici';
+import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
+import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
 import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
@@ -1133,6 +1135,13 @@ export function registerHostIpcProxies(input: {
         if (command?.action === 'claim') current.outboxOwner = command.owner;
       }
       const document = { id: current.id, signal: current.abort.signal };
+      if (entry.channel.startsWith('maker:provider:oauth:')) {
+        return invokeProviderOAuth(event, document, entry.channel, args, (key, body) =>
+          input.proxy.invoke(findHostIpcEntry(key, entries)!, [body], document));
+      }
+      if (entry.channel === 'maker:provider:import:file' || entry.channel === 'maker:provider:import:confirm') {
+        return invokeProviderImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
+      }
       if (entry.channel === 'maker:scan-at-resources' && args.length === 3 && typeof args[2] === 'string') {
         return withAtResourceRequest(current, args[2], signal => {
           const caller = signal ? { ...document, signal: AbortSignal.any([signal, document.signal]) } : document;
