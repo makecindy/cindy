@@ -931,7 +931,12 @@ describe('ClaudeCodeAgent plan mode', () => {
     const events = [await nextEvent(iterator), await nextEvent(iterator)];
     expect(events).toContainEqual(expect.objectContaining({
       type: 'error',
-      data: { message: expect.stringContaining('was omitted because its data is invalid'), isTerminal: false },
+      data: {
+        message: expect.stringContaining('was omitted because its data is invalid'),
+        isTerminal: false,
+        reason: 'image-attachment-omitted',
+        imageOmissionId: 1,
+      },
     }));
     await handle.close();
   });
