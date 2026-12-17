@@ -398,6 +398,7 @@ export function isAgentNetActive(): boolean {
 let refusedSelection: string | null = null;
 let refusedReason: string | null = null;
 let unreadableIdentitySelection: string | null = null;
+let mismatchedIdentitySelection: string | null = null;
 let reenrollmentApprovalSelection: string | null = null;
 const refusalListeners = new Set<() => void>();
 const agentNetRouteScope = () => JSON.stringify([activeOwnerScopeKey(), agentNetSelectionKey()]);
@@ -418,13 +419,25 @@ export function agentNetIdentityUnreadable(): boolean {
 export function agentNetReenrollmentApprovalRequired(): boolean {
   return reenrollmentApprovalSelection !== null && reenrollmentApprovalSelection === agentNetRouteScope();
 }
+export function agentNetIdentityMismatched(): boolean {
+  return mismatchedIdentitySelection !== null && mismatchedIdentitySelection === agentNetRouteScope();
+}
 export function isAgentNetIdentityUnreadable(error: unknown): boolean {
   return error instanceof Error && error.message === 'AGENT_NET_IDENTITY_UNREADABLE';
+}
+export function isAgentNetIdentityMismatch(error: unknown): boolean {
+  return error instanceof Error && error.message === 'AGENT_NET_IDENTITY_MISMATCH';
 }
 function markAgentNetIdentityUnreadable(): boolean {
   const scope = agentNetRouteScope();
   if (unreadableIdentitySelection === scope) return false;
   unreadableIdentitySelection = scope;
+  return true;
+}
+function markAgentNetIdentityMismatched(): boolean {
+  const scope = agentNetRouteScope();
+  if (mismatchedIdentitySelection === scope) return false;
+  mismatchedIdentitySelection = scope;
   return true;
 }
 function markAgentNetReenrollmentApprovalRequired(): boolean {
@@ -440,10 +453,12 @@ export function clearAgentNetLocalIdentityRefusal(): void {
   const changed = refusedSelection !== null
     || refusedReason !== null
     || unreadableIdentitySelection !== null
+    || mismatchedIdentitySelection !== null
     || reenrollmentApprovalSelection !== null;
   refusedSelection = null;
   refusedReason = null;
   unreadableIdentitySelection = null;
+  mismatchedIdentitySelection = null;
   reenrollmentApprovalSelection = null;
   if (changed) notifyRefusalChanged();
 }
@@ -478,10 +493,12 @@ export async function rejoinOfficialAgentNet(options?: { force?: boolean }): Pro
   await ensureOfficialAgentNetClient(deviceName(), { rejoin: true });
   const wasChanged = refusedSelection !== null
     || unreadableIdentitySelection !== null
+    || mismatchedIdentitySelection !== null
     || reenrollmentApprovalSelection !== null;
   refusedSelection = null;
   refusedReason = null;
   unreadableIdentitySelection = null;
+  mismatchedIdentitySelection = null;
   reenrollmentApprovalSelection = null;
   membership.reset();
   if (wasChanged) notifyRefusalChanged();
@@ -548,6 +565,8 @@ export async function createAgentNetOrLegacySocket<T>(
     if (!activeSelfHostedRelay() && isAgentNetIdentityUnreadable(error)) {
       stateChanged = markAgentNetIdentityUnreadable() || stateChanged;
     }
+    const officialIdentityMismatch = !activeSelfHostedRelay() && isAgentNetIdentityMismatch(error);
+    if (officialIdentityMismatch) stateChanged = markAgentNetIdentityMismatched() || stateChanged;
     const errorCode = (error as { code?: unknown } | null)?.code;
     if (!activeSelfHostedRelay() && errorCode === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL') {
       stateChanged = markAgentNetReenrollmentApprovalRequired() || stateChanged;
@@ -562,7 +581,7 @@ export async function createAgentNetOrLegacySocket<T>(
       : error instanceof Error && error.message
         ? error.message
         : 'refused';
-    if (!isAgentNetIdentityRefusal(error)) {
+    if (!isAgentNetIdentityRefusal(error) && !officialIdentityMismatch) {
       if (stateChanged) notifyRefusalChanged();
       throw error;
     }
@@ -572,8 +591,10 @@ export async function createAgentNetOrLegacySocket<T>(
     throw new Error('AGENT_NET_IDENTITY_REFUSED');
   }
   if (encrypted) {
-    if (!activeSelfHostedRelay() && (unreadableIdentitySelection !== null || reenrollmentApprovalSelection !== null)) {
+    if (!activeSelfHostedRelay() && (unreadableIdentitySelection !== null || mismatchedIdentitySelection !== null
+      || reenrollmentApprovalSelection !== null)) {
       unreadableIdentitySelection = null;
+      mismatchedIdentitySelection = null;
       reenrollmentApprovalSelection = null;
       notifyRefusalChanged();
     }

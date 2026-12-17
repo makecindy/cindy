@@ -40,6 +40,7 @@ const h = vi.hoisted(() => ({
   identityRefusalReason: null as string | null,
   identityRefusedListener: null as (() => void) | null,
   identityUnreadable: false,
+  identityMismatched: false,
   reenrollmentApprovalRequired: false,
   sharingVaultUnreadable: false,
   sharingVaultUnreadableListener: null as (() => void) | null,
@@ -88,7 +89,7 @@ vi.mock('../agentNetSharing.js', () => ({
   },
 }));
 vi.mock('../agentNetOfficial.js', () => ({
-  backupUnreadableOfficialAgentNetIdentity: h.backupOfficialIdentity,
+  backupUnusableOfficialAgentNetIdentity: h.backupOfficialIdentity,
 }));
 vi.mock('../settings-store.desktop.js', () => {
   const read = (): Record<string, unknown> => ({ keepAwake: true, agentNetEnabled: h.agentNetEnabled, agentNetOnlyEncrypted: h.onlyEncrypted, ...h.switchSettings });
@@ -176,6 +177,7 @@ vi.mock('../agentNetRuntime.js', () => ({
   agentNetIdentityRefused: () => h.identityRefused,
   agentNetIdentityRefusalReason: () => h.identityRefusalReason,
   agentNetIdentityUnreadable: () => h.identityUnreadable,
+  agentNetIdentityMismatched: () => h.identityMismatched,
   agentNetReenrollmentApprovalRequired: () => h.reenrollmentApprovalRequired,
   clearAgentNetLocalIdentityRefusal: h.clearLocalIdentityRefusal,
   noteAgentNetIdentityRefused: h.noteIdentityRefused,
@@ -235,6 +237,7 @@ beforeEach(async () => {
   h.identityRefusalReason = null;
   h.identityRefusedListener = null;
   h.identityUnreadable = false;
+  h.identityMismatched = false;
   h.reenrollmentApprovalRequired = false;
   h.sharingVaultUnreadable = false;
   h.sharingVaultUnreadableListener = null;
@@ -1035,6 +1038,46 @@ it('exposes agentNetLocalCredentialsUnreadable and backs up unreadable credentia
   expect(approvalResult.state.agentNetIdentityRefusedReason).toBe('reenrollment-approval');
   expect(h.noteReenrollmentApprovalRequired).toHaveBeenCalledTimes(1);
   expect(h.noteIdentityRefused).toHaveBeenCalledWith('DEVICE_REENROLLMENT_REQUIRES_APPROVAL');
+});
+
+it('offers the explicit backup and reset for an official certificate enrolled under another device identity', async () => {
+  h.agentNetEnabled = true;
+  h.identityRefused = true;
+  h.identityRefusalReason = 'AGENT_NET_IDENTITY_MISMATCH';
+  h.identityMismatched = true;
+
+  expect(getState()).toMatchObject({
+    agentNetIdentityRefused: true,
+    agentNetIdentityRefusedReason: 'identity-unreadable',
+    agentNetLocalCredentialsUnreadable: { identity: true, sharingVault: false, identityMismatch: true },
+  });
+
+  h.identityUnreadable = true;
+  expect(getState().agentNetLocalCredentialsUnreadable).toEqual({ identity: true, sharingVault: false });
+  h.identityUnreadable = false;
+
+  h.agentNetEnabled = false;
+  expect(getState().agentNetLocalCredentialsUnreadable).toBeUndefined();
+  h.agentNetEnabled = true;
+
+  h.backupOfficialIdentity.mockImplementationOnce(async () => {
+    h.identityMismatched = false;
+    return true;
+  });
+  h.backupSharingVaults.mockReturnValueOnce(0);
+  h.clearLocalIdentityRefusal.mockImplementationOnce(() => {
+    h.identityRefused = false;
+    h.identityRefusalReason = null;
+  });
+
+  const result = await command({ type: 'reset-unreadable-agent-net-credentials' });
+  expect(result.error).toBeUndefined();
+  expect(result.credentialReset).toBe('rejoined');
+  expect(result.state.agentNetLocalCredentialsUnreadable).toBeUndefined();
+  expect(result.state.agentNetIdentityRefused).toBeUndefined();
+  expect(h.backupOfficialIdentity).toHaveBeenCalledTimes(1);
+  expect(h.rejoinOfficialAgentNet).toHaveBeenCalledWith({ force: true });
+  expect(h.restart).toHaveBeenCalledTimes(1);
 });
 
 it('completes legacy pairing decision when pending poll removes the completed Agent-Net request mid-flight, while rejecting replacement', async () => {

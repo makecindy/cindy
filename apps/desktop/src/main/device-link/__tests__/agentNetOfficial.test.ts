@@ -37,7 +37,7 @@ vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: vi.fn(async
     identity: { deviceId: body.deviceId, signingKey: body.signingKey, transportKey: body.transportKey } });
   return { rootPublicKey: publicBytes(state.root), certificate };
 }) }));
-import { backupUnreadableOfficialAgentNetIdentity, currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
+import { backupUnusableOfficialAgentNetIdentity, currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
 beforeEach(() => {
   state.subject = 'membership-a'; state.scope = 'scope-a'; state.pending = false; state.unreadable = false;
   state.secureStorage = true; state.renamed = []; state.invalidated = 0;
@@ -163,18 +163,34 @@ it('backs up an unreadable official identity file by renaming it and never touch
   const slot = officialAgentNetSlot();
   state.unreadable = true;
   state.secureStorage = false;
-  await expect(backupUnreadableOfficialAgentNetIdentity()).resolves.toBe(false);
+  await expect(backupUnusableOfficialAgentNetIdentity()).resolves.toBe(false);
   expect(state.renamed).toEqual([]);
 
   state.secureStorage = true;
   state.secrets.set(slot, { credential: 'agent-net-only', seed: 'valid-seed' });
-  await expect(backupUnreadableOfficialAgentNetIdentity()).resolves.toBe(false);
+  await expect(backupUnusableOfficialAgentNetIdentity()).resolves.toBe(false);
   expect(state.renamed).toEqual([]);
 
   state.secrets.clear();
-  await expect(backupUnreadableOfficialAgentNetIdentity()).resolves.toBe(true);
+  await expect(backupUnusableOfficialAgentNetIdentity()).resolves.toBe(true);
   expect(state.renamed).toHaveLength(1);
   expect(state.renamed[0].from).toBe('/unit-only-never-written/secrets/' + slot + '.enc');
   expect(state.renamed[0].to).toMatch(new RegExp(`^/unit-only-never-written/secrets/${slot}\\.enc\\.unreadable-\\d+-[0-9a-f]{8}\\.bak$`));
+  expect(state.invalidated).toBe(1);
+});
+
+it('backs up a readable certificate enrolled under another device identity but keeps a matching one', async () => {
+  await ensureOfficialAgentNetClient('Unit device');
+  const slot = officialAgentNetSlot();
+  state.unreadable = true;
+  await expect(backupUnusableOfficialAgentNetIdentity()).resolves.toBe(false);
+  expect(state.renamed).toEqual([]);
+
+  state.deviceId = 'restored-device';
+  await expect(ensureOfficialAgentNetClient('Unit device')).rejects.toThrow('AGENT_NET_IDENTITY_MISMATCH');
+  await expect(backupUnusableOfficialAgentNetIdentity()).resolves.toBe(true);
+  expect(state.renamed).toHaveLength(1);
+  expect(state.renamed[0].from).toBe('/unit-only-never-written/secrets/' + slot + '.enc');
+  expect(state.renamed[0].to).toMatch(new RegExp(`^/unit-only-never-written/secrets/${slot}\\.enc\\.mismatched-\\d+-[0-9a-f]{8}\\.bak$`));
   expect(state.invalidated).toBe(1);
 });

@@ -129,6 +129,50 @@ describe('NetworkProtocolCard identity refusal visibility', () => {
     );
   });
 
+  it('explains a certificate issued to another computer instead of a decryption failure and offers the same backup-reset', async () => {
+    const resetUnreadableCredentials = vi.fn(async () => 'rejoined' as const);
+
+    render(
+      <NetworkProtocolCard
+        v2={{
+          enabled: true,
+          onlyEncrypted: false,
+          setEnabled: vi.fn(),
+          changedBy: null,
+          removed: false,
+          identityRefused: true,
+          identityRefusedReason: 'identity-unreadable',
+          localCredentialsUnreadable: { identity: true, sharingVault: false, identityMismatch: true },
+          resetUnreadableCredentials,
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText('settings.remoteControl.v2.unreadableCredentials.cardHintIdentityMismatch'),
+    ).toBeTruthy();
+    expect(screen.queryByText('settings.remoteControl.v2.unreadableCredentials.cardHint')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.remoteControl.v2.refusedRejoin' })).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'settings.remoteControl.v2.unreadableCredentials.cardAction',
+      }),
+    );
+    expect(
+      await screen.findByText('settings.remoteControl.v2.unreadableCredentials.dialogIntroIdentityMismatch'),
+    ).toBeTruthy();
+    expect(screen.queryByText('settings.remoteControl.v2.unreadableCredentials.dialogIntro')).toBeNull();
+    expect(resetUnreadableCredentials).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'settings.remoteControl.v2.unreadableCredentials.confirmAction',
+      }),
+    );
+    await waitFor(() => expect(resetUnreadableCredentials).toHaveBeenCalledTimes(1));
+  });
+
   it('warns to remove the stale cloud device when backup-and-reset requires reenrollment approval, and maps IPC storage errors', async () => {
     const resetUnreadableCredentials = vi
       .fn<() => Promise<'rejoined' | 'requires-approval' | 'reconnecting'>>()
