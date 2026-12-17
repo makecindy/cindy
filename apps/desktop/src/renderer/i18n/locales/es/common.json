@@ -2330,6 +2330,7 @@
       "footnote": "Fase A: solo administración de conexiones SSH. Una actualización posterior permitirá ejecutar Agents en la computadora remota.",
       "viaAuth": "vía {{label}}",
       "managedAliasConflict": "Este alias SSH está definido tanto en la configuración que gestiona Cindy como en una configuración externa. Los detalles de conexión son de solo lectura y no puedes quitar este host aquí.",
+      "clientModeHint": "En modo cliente no puedes agregar, editar ni eliminar servidores.",
       "readOnlyFromSshConfig": "Los detalles de conexión provienen de la configuración SSH.",
       "importedAgentHint": "Se autentica mediante el agente local de claves SSH (ssh-agent). Poder conectar con ssh desde la terminal no garantiza que el agente esté listo.",
       "agentError": {
@@ -8073,6 +8074,8 @@
           "unlink": "Desvincular WeCom",
           "unlinkConfirmTitle": "¿Desvincular WeCom (organización)?",
           "unlinkConfirmDescription": "WeCom dejará de enviar mensajes a este dispositivo. No afecta a tus proyectos locales ni a otros canales.",
+          "pluginLabel": "Mis documentos y calendario · complemento de WeCom",
+          "pluginOpen": "Abrir",
           "status": {
             "checking": "Comprobando compatibilidad del servidor…",
             "unavailable": "No disponible en este servidor",
@@ -13934,6 +13937,7 @@
       "doneCount_one": "{{count}} completado",
       "doneCount_other": "{{count}} completados",
       "recentTasks": "Tareas recientes",
+      "activeTasksHint": "Ver el resultado no completa la tarea.",
       "unread": "Resultado no leído",
       "outputs": "Salidas",
       "outputMeta": "{{time}} · {{task}}",
@@ -14923,6 +14927,16 @@
         "reactionCount": "{{emoji}} · {{count}} reacciones",
         "reactionTotal": "{{emoji}} · {{count}} reacciones",
         "reactionWho": "{{emoji}} · {{count}} reacciones: {{names}}",
+        "reactionPeople_many": "{{count}} reacciones",
+        "reactionPeople_one": "{{count}} reacción",
+        "reactionPeople_other": "{{count}} reacciones",
+        "reactorsShown_many": "{{count}} personas cargadas",
+        "reactorsShown_one": "{{count}} persona cargada",
+        "reactorsShown_other": "{{count}} personas cargadas",
+        "reactorsRemaining_many": "y {{count}} personas más",
+        "reactorsRemaining_one": "y {{count}} persona más",
+        "reactorsRemaining_other": "y {{count}} personas más",
+        "reactorsLoadFailed": "No se pudieron cargar los nombres",
         "reactorSelf": "Tú",
         "reactorFormer": "{{name}} (ya no está en el grupo)",
         "reactorsUnavailable_one": "Nombre no disponible para {{count}} miembro más",
@@ -16202,6 +16216,7 @@
       "needsYou": "Te necesita",
       "inProgress": "En curso",
       "openInMain": "Abrir en vista principal",
+      "canContinue": "Puede continuar",
       "prevTask": "Tarea anterior",
       "nextTask": "Siguiente tarea",
       "summaryNeedsYou_one": "{{count}} te necesita",
@@ -20432,7 +20447,9 @@
       "connectionAdded": "Se agregó la dirección de conexión de “{{label}}”"
     },
     "ghostPreview": {
-      "opened": "Se abrió una página de vista previa"
+      "opened": "Se abrió una página de vista previa",
+      "remoteExpiredTitle": "Esta vista previa ha caducado",
+      "remoteExpiredBody": "Vuelve al chat y haz clic de nuevo en el botón de la tarjeta del complemento."
     },
     "sideChat": {
       "returnMain": "Volver a la tarea principal",
@@ -20559,6 +20576,7 @@
       "limitedUntil": "La cuenta de suscripción de esta tarea ha alcanzado su límite de uso. Restablecimiento previsto: {{resetAt}}. Espera hasta entonces o elige otra fuente de modelos.",
       "loginRequired": "La cuenta de suscripción de esta tarea requiere iniciar sesión de nuevo. Hazlo en el ordenador que ejecuta la tarea y vuelve a intentarlo.",
       "verificationRequired": "La cuenta de Google de esta tarea necesita verificación. Inicia sesión con esa cuenta en Google desde un navegador, completa la verificación y vuelve a intentarlo. También puedes cambiar a otra cuenta en los ajustes del proveedor de modelos.",
+      "sourceUnavailable": "El origen del modelo actual no está disponible. Elige otro origen o vuelve a intentarlo más tarde.",
       "licenseRequired": "La cuenta de Google de esta tarea no tiene licencia para este servicio. Si es una cuenta de trabajo o de centro educativo, pide a tu administrador que te asigne una licencia. Si es una cuenta personal, actualiza Antigravity a la última versión, vuelve a iniciar sesión y vuelve a intentarlo. También puedes cambiar a otra cuenta en los ajustes del proveedor de modelos.",
       "signingIn": "Se está iniciando sesión en la cuenta de suscripción de esta tarea. Vuelve a intentarlo cuando termine.",
       "unavailable": "La cuenta de suscripción asignada a esta tarea no se puede usar para esta solicitud. Revisa la cuenta en los ajustes del proveedor de modelos del ordenador que ejecuta la tarea o elige otra fuente de modelos.",

@@ -7,6 +7,7 @@ import type { PluginViewUsageActivation } from './pluginUsage.js';
 export interface RsbPluginPreview {
   instanceId: string;
   reuseExisting?: true;
+  remoteCard?: 'relay' | 'external';
   ownerStamp: DataOwnerPushStamp;
 }
 

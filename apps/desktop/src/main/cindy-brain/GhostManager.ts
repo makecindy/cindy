@@ -1101,6 +1101,12 @@ export class GhostManager {
     return { kind: 'ok', instanceKey, relId };
   }
 
+  plannedForgeInstanceKey(ghostId: string, namespace: string | null): string | null {
+    this.ensureCurrentOwnerContextSync();
+    const placement = this.planInstancePlacement(this.syncInstanceRegistry(), ghostId, namespace, 'agent-forge');
+    return placement.kind === 'ok' ? placement.instanceKey : null;
+  }
+
   bareLibraryOffer(ghostId: string, namespace: string | null): 'available' | 'in-use' | 'unavailable' {
     this.ensureCurrentOwnerContextSync();
     const registry = this.syncInstanceRegistry();

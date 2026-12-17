@@ -2244,6 +2244,7 @@
       "footnote": "Phase A は SSH 接続管理のみ。リモートでのエージェント実行は今後のアップデートで対応します。",
       "viaAuth": "{{label}} で認証",
       "managedAliasConflict": "この SSH エイリアスは、Cindy が管理する設定と外部の設定の両方で定義されています。接続情報は読み取り専用で、この画面からホストを削除できません。",
+      "clientModeHint": "クライアントモードではホストを追加、編集、削除できません。",
       "readOnlyFromSshConfig": "接続情報は SSH 設定から読み込まれています",
       "importedAgentHint": "このコンピューターの SSH 鍵エージェント（ssh-agent）で認証します。ターミナルの ssh で接続できても、エージェントが利用可能とは限りません。",
       "agentError": {
@@ -7923,6 +7924,8 @@
           "unlink": "WeCom の連携を解除",
           "unlinkConfirmTitle": "WeCom（組織）の連携を解除しますか？",
           "unlinkConfirmDescription": "WeCom からこのデバイスへメッセージを送れなくなります。ローカルプロジェクトとほかのチャネルには影響しません。",
+          "pluginLabel": "自分のドキュメント・カレンダー · WeCom プラグイン",
+          "pluginOpen": "開く",
           "status": {
             "checking": "サーバーの対応状況を確認中…",
             "unavailable": "このサーバーでは利用できません",
@@ -13749,6 +13752,7 @@
       "showLess": "閉じる",
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のタスク",
+      "activeTasksHint": "結果を見てもタスクは完了しません。",
       "unread": "未読の結果",
       "outputs": "成果物",
       "outputMeta": "{{time}} · {{task}}",
@@ -14724,6 +14728,10 @@
         "reactionCount": "{{emoji}} · {{count}} 件のリアクション",
         "reactionTotal": "{{emoji}} · {{count}} 件のリアクション",
         "reactionWho": "{{emoji}} · {{count}} 件のリアクション：{{names}}",
+        "reactionPeople_other": "{{count}} 人がリアクション",
+        "reactorsShown_other": "{{count}} 人を表示",
+        "reactorsRemaining_other": "ほか {{count}} 人",
+        "reactorsLoadFailed": "名前を読み込めませんでした",
         "reactorSelf": "あなた",
         "reactorFormer": "{{name}}（現在はグループにいません）",
         "reactorsUnavailable_one": "ほか {{count}} 人のメンバー情報は表示できません",
@@ -15995,6 +16003,7 @@
       "needsYou": "対応待ち",
       "inProgress": "進行中",
       "openInMain": "メイン画面で開く",
+      "canContinue": "続行可能",
       "prevTask": "前のタスク",
       "nextTask": "次のタスク",
       "summaryNeedsYou_other": "対応待ち {{count}} 件",
@@ -20146,7 +20155,9 @@
       "connectionAdded": "「{{label}}」の接続先を追加しました"
     },
     "ghostPreview": {
-      "opened": "プレビューページを開きました"
+      "opened": "プレビューページを開きました",
+      "remoteExpiredTitle": "このプレビューは期限切れです",
+      "remoteExpiredBody": "チャットに戻り、プラグインカードのボタンをもう一度クリックしてください。"
     },
     "sideChat": {
       "returnMain": "メインタスクに戻る",
@@ -20234,6 +20245,7 @@
       "limitedUntil": "このタスクで使用しているサブスクリプションアカウントが利用上限に達しました。リセット予定：{{resetAt}}。リセット後に再試行するか、別のモデル接続先を選んでください。",
       "loginRequired": "このタスクで使用しているサブスクリプションアカウントへの再ログインが必要です。タスクを実行しているコンピューターで再ログインしてから、再試行してください。",
       "verificationRequired": "このタスクで使用している Google アカウントの確認が必要です。ブラウザでそのアカウントで Google にログインして確認を完了してから、再試行してください。モデルプロバイダーの設定で別のアカウントに切り替えることもできます。",
+      "sourceUnavailable": "現在のモデルの提供元は利用できません。別の提供元を選ぶか、後でもう一度お試しください。",
       "licenseRequired": "このタスクで使用している Google アカウントには、このサービスのライセンスがありません。職場や学校のアカウントの場合は、管理者にライセンスの割り当てを依頼してください。個人アカウントの場合は、Antigravity を最新バージョンに更新して再ログインしてから、再試行してください。モデルプロバイダーの設定で別のアカウントに切り替えることもできます。",
       "signingIn": "このタスクで使用しているサブスクリプションアカウントにログイン中です。完了後に再試行してください。",
       "unavailable": "このタスクに割り当てられたサブスクリプションアカウントは、このリクエストに使用できません。実行先のコンピューターでモデルプロバイダーのアカウント設定を確認するか、別のモデル接続先を選んでください。",

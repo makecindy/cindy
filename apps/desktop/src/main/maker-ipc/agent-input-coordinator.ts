@@ -122,6 +122,7 @@ import {
   canRecoverDirectSessionOrigin,
   isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
+  isKeyedScriptDelivery,
   replayIdentity,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
@@ -1848,7 +1849,8 @@ export class AgentInputCoordinator {
       items = (Array.isArray(loadedSnapshot) ? loadedSnapshot : loadedSnapshot.items)
         .map(sanitizeQueuedMessageForPersistence)
         .map(normalizeRestoredSyntheticTrigger)
-        .map(restoreTrustedDesktopQueuedOrigin);
+        .map(restoreTrustedDesktopQueuedOrigin)
+        .map(item => isKeyedScriptDelivery(item) ? { ...item, durableDelivery: true as const } : item);
     } catch (err) {
       log.warn('load queue snapshot failed; will retry on next entry', {
         sessionId,

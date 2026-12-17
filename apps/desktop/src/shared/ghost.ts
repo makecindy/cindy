@@ -6221,7 +6221,36 @@ export type GhostPipeHostRequest =
   | {
       type: 'host-request';
       kind: 'resource-usage';
+    }
+  | {
+      type: 'host-request';
+      kind: 'org-im-status';
+      provider: GhostOrgImProvider;
+    }
+  | {
+      type: 'host-request';
+      kind: 'open-org-im-settings';
+      provider: GhostOrgImProvider;
+      intent?: 'connect';
     };
+
+export const GHOST_ORG_IM_PROVIDERS = ['wecom'] as const;
+export type GhostOrgImProvider = (typeof GHOST_ORG_IM_PROVIDERS)[number];
+
+export type GhostOrgImStatusResult =
+  | {
+      ok: true;
+      provider: GhostOrgImProvider;
+      discoverUrl: string | null;
+      enabled: boolean;
+      linked: boolean;
+      botName: string | null;
+    }
+  | { ok: false; errorCode: 'INVALID_REQUEST' | 'HOST_NOT_READY' };
+
+export type GhostOpenOrgImSettingsResult =
+  | { ok: true }
+  | { ok: false; errorCode: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'HOST_NOT_READY' };
 
 export interface GhostResourceUsageResult {
   ok: true;
