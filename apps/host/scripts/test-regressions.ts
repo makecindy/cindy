@@ -26,17 +26,13 @@ for (const file of files.sort((a, b) => byDuration(b) - byDuration(a))) {
   target.ms += byDuration(file);
 }
 
-const started = performance.now();
-const child = spawn(process.execPath, [
-  '--import', './src/loaders/test-region.mjs',
-  '--import', 'tsx',
-  '--import', './src/loaders/register-raw.mjs',
-  '--test', ...runnerFlags, ...shards[index - 1].files,
-], { stdio: 'inherit' });
+const selected = shards[index - 1].files;
+const pinnedTermination = 'src/assembly/agent-termination-executor.test.ts';
+const batches = process.platform === 'win32' && selected.length > 1 && selected.includes(pinnedTermination)
+  ? [selected.filter(file => file !== pinnedTermination), [pinnedTermination]]
+  : [selected];
 const signals = ['SIGINT', 'SIGTERM'] as const;
-const forward = (signal: NodeJS.Signals) => { child.kill(signal); };
-for (const signal of signals) process.on(signal, forward);
-
+const started = performance.now();
 const warning = setTimeout(() => {
   const seconds = Math.round((performance.now() - started) / 1000);
   const message = `Host regressions shard ${shard} has run for ${seconds}s. Consider adding a shard.`;
@@ -48,8 +44,23 @@ const warning = setTimeout(() => {
   }
 }, 12 * 60_000).unref();
 
-const [code, signal] = await once(child, 'exit') as [number | null, NodeJS.Signals | null];
+for (const batch of batches) {
+  const child = spawn(process.execPath, [
+    '--import', './src/loaders/test-region.mjs',
+    '--import', 'tsx',
+    '--import', './src/loaders/register-raw.mjs',
+    '--test', ...runnerFlags, ...batch,
+  ], { stdio: 'inherit' });
+  let forwarded: NodeJS.Signals | undefined;
+  const forward = (signal: NodeJS.Signals) => { forwarded = signal; child.kill(signal); };
+  for (const signal of signals) process.on(signal, forward);
+  const [code, signal] = await once(child, 'exit') as [number | null, NodeJS.Signals | null];
+  for (const watched of signals) process.off(watched, forward);
+  const interrupted = signal ?? forwarded;
+  if (interrupted) {
+    process.kill(process.pid, interrupted);
+    break;
+  }
+  if (code !== 0) process.exitCode = code ?? 1;
+}
 clearTimeout(warning);
-for (const watched of signals) process.off(watched, forward);
-if (signal) process.kill(process.pid, signal);
-else process.exitCode = code ?? 1;

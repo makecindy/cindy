@@ -77,6 +77,29 @@ test('Host shards use measured weights and assign new files deterministically', 
     assert.deepEqual(plan(), files);
   }
 });
+test('Windows runs pinned termination alone and preserves failures from either batch', t => {
+  const cwd = fixture(t);
+  const windows = join(cwd, 'windows.mjs');
+  writeFileSync(windows, "Object.defineProperty(process, 'platform', { value: 'win32' });");
+  mkdirSync(join(cwd, 'src/assembly'));
+  for (const name of ['ordinary', 'agent-termination-executor']) {
+    writeFileSync(join(cwd, 'src/assembly', name + '.test.ts'), `
+      console.log('BATCH', '${name}', process.ppid);
+      if (process.env.FAIL_BATCH === '${name}') process.exitCode = 1;
+    `);
+  }
+  for (const failure of ['', 'ordinary', 'agent-termination-executor']) {
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', pathToFileURL(windows).href,
+      runner, '--test-shard', '1/1', '--test-reporter=tap'], {
+      cwd, encoding: 'utf8', env: { ...env, FAIL_BATCH: failure },
+    });
+    assert.equal(result.status, failure ? 1 : 0, result.stderr);
+    const batches = [...result.stdout.matchAll(/^# BATCH (\S+) (\d+)$/gm)];
+    assert.deepEqual(batches.map(match => match[1]), ['ordinary', 'agent-termination-executor']);
+    assert.notEqual(batches[0][2], batches[1][2]);
+  }
+});
+
 test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
   skip: process.platform === 'win32', timeout: 10_000,
 }, async t => {
