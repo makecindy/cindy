@@ -1,3 +1,4 @@
+import type { TelegramUpload } from './telegramUpload.js';
 import { randomUUID } from 'node:crypto';
 import { makeTurnEnd, type HookMessage } from '@cindy/slack-hook-protocol';
 import type { HookSessionRunner } from './dispatcher';
@@ -13,6 +14,7 @@ export function createBackgroundResults(deps: {
   allowed(connectionId: string, workingDir: string): boolean;
   sender(connectionId: string): ((message: HookMessage) => boolean) | undefined;
   generation(): number;
+  upload?(connectionId: string): TelegramUpload | undefined;
   log: { warn(message: string): void };
 }) {
   const watches = new Map<string, { cancel(): void; active: boolean }>();
@@ -31,7 +33,18 @@ export function createBackgroundResults(deps: {
       watches.set(sessionId, state);
       const detach = () => { if (watches.get(sessionId) === state) watches.delete(sessionId); };
       let relay: 'all' | 'failure' | 'none' | null = null;
+      const single = senders.length === 1 && providerForExternalKey(senders[0].externalKey) === 'telegram' ? senders[0] : null;
+      const upload = single && deps.upload?.(single.connectionId);
       state.cancel = deps.runner.watchContinuation({
+        ...(single ? { source: { im: 'telegram' } } : {}),
+        ...(upload && single ? {
+          uploadTelegram: (file, progress, check) => upload(file, progress, () => {
+            check?.();
+            if (relay !== 'all' || !state.active || generation !== deps.generation() ||
+                deps.sender(single.connectionId) !== single.send || !deps.allowed(single.connectionId, workingDir) ||
+                deps.bindings.get(single.connectionId, single.externalKey) !== sessionId) throw new Error('STALE_UPLOAD');
+          }),
+        } : {}),
         sessionId, workingDir,
         isDirAuthorized: (dir) => senders.some((t) => deps.allowed(t.connectionId, dir)),
         onClaim() {}, onProgress() {},

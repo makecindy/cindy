@@ -10,6 +10,8 @@ import {
   HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_PROVIDER_WECOM,
   HOOK_FEATURE_SESSION_PICKER,
+  TELEGRAM_UPLOAD_FEATURE,
+  IM_OUTBOUND_TOOL_SEND_FILE,
   IM_OUTBOUND_TOOL_EDIT_MESSAGE,
   IM_OUTBOUND_TOOL_LIST_TARGETS,
   IM_OUTBOUND_TOOL_READ_MESSAGES,
@@ -136,6 +138,11 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
         const frames: HookMessage[] = [];
         byUrl.set(opts.url, { opts, frames });
         return {
+          sendBinary: frame => {
+            const replyTo = frame.toString('utf8', 4, 40);
+            queueMicrotask(() => opts.onMessage(makeToolResponse({ replyTo, ok: true, result: {} }), () => true));
+            return true;
+          },
           send: (msg) => {
             frames.push(msg);
             return true;
@@ -150,6 +157,45 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     manager.sync();
     return { manager, byUrl };
   }
+
+  it.each([true, false])('negotiates Telegram file transfer and preserves legacy compatibility (%s)', async (enabled) => {
+    const { manager, byUrl } = setup({ telegramEnabled: true });
+    const tg = byUrl.get('wss://telegram.test')!;
+    expect(tg.opts.buildHello().features).toContain(TELEGRAM_UPLOAD_FEATURE);
+    tg.opts.onWelcome?.({ serverName: 'telegram', features: [
+      HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_SESSION_PICKER,
+      HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_IM_OUTBOUND, ...(enabled ? [TELEGRAM_UPLOAD_FEATURE] : []),
+    ] });
+    tg.opts.onStatus('connected', null);
+    tg.opts.onMessage(
+      makeProviderBindState({
+        provider: 'telegram',
+        replyTo: null,
+        state: 'confirmed',
+        attemptId: null,
+        bindingId: 'tg-b1',
+        principalId: '1001',
+        principalName: 'Dash',
+        scopeId: 'bot-1',
+        scopeName: 'cindy_bot',
+        connectUrl: null,
+        expiresAt: null,
+        reason: null,
+        remediationUrl: null,
+        actions: ['revoke'],
+      }),
+      () => true,
+    );
+    const pending = manager.callOfficialImTool('telegram', IM_OUTBOUND_TOOL_SEND_FILE, {
+      telegramBytes: Buffer.from('test'), fileName: 'clip.mp4', checkUpload: vi.fn(),
+    });
+    await vi.waitFor(() => expect(tg.frames.some(f => f.type === 'tool.request')).toBe(true));
+    const request = tg.frames.find(f => f.type === 'tool.request')!;
+    expect(request.payload.args).toEqual({ fileName: 'clip.mp4',
+      ...(enabled ? { telegramUploadId: expect.any(String) } : { dataBase64: 'dGVzdA==' }) });
+    tg.opts.onMessage(makeToolResponse({ replyTo: request.payload.requestId, ok: true, result: {} }), () => true);
+    expect((await pending).ok).toBe(true);
+  });
 
   it('announces im-outbound-v1 in hello, short-circuits old servers cleanly, and routes tool round-trips', async () => {
     const { manager, byUrl } = setup({

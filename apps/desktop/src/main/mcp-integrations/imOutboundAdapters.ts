@@ -1417,6 +1417,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               async (tempPath) => {
                 if (kind !== 'document' || params.asDocument || params.caption || params.replyToMessageId || params.silent) {
                   return telegramIm.sendMedia(resolved.lane, {
+                    assertCurrent: resolved.assertTargetCurrent,
                     kind,
                     absPath: tempPath,
                     ...(params.caption ? { caption: params.caption } : {}),
@@ -2422,7 +2423,9 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             ...(params.silent !== undefined ? { silent: params.silent } : {}),
             fileName: params.fileName,
             mimeType: params.mimeType,
-            dataBase64: params.bytes.toString('base64'),
+            ...(target.channel === 'telegram'
+              ? { telegramBytes: params.bytes, checkUpload: assertCurrent }
+              : { dataBase64: params.bytes.toString('base64') }),
             ...(params.caption ? { caption: params.caption } : {}),
             idempotencyKey: params.idempotencyKey,
           },

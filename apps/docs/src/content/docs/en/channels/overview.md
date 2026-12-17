@@ -38,7 +38,7 @@ Open **Manage permissions** and expand the **Permission setup guide** on the con
 
 ## How can I get a video in Telegram?
 
-Ask Cindy to “send the final MP4 here.” With the official bot, each video can be up to 20 MiB. A reply can include up to eight attachments totaling 30 MiB. If delivery is incomplete, ask Cindy to compress oversized clips or send them in smaller batches.
+Ask Cindy to “send these ten MP4s here in order.” With chunked uploads, the official bot accepts videos and files up to 50 MiB each. For larger videos, Cindy tries to make a compressed copy locally and leaves the original intact. If delivery is incomplete, ask Cindy to resend just the files listed. If delivery is unconfirmed, check the chat first to avoid duplicates. Older connections still allow up to 20 MiB per video and eight attachments totaling 30 MiB per reply.
 
 The personal bot sends MP4s as videos by default. To get the original file, ask Cindy to “send the MP4 as a document.”
 

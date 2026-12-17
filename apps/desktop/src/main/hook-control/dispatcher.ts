@@ -1,3 +1,4 @@
+import type { TelegramUpload } from './telegramUpload.js';
 import type { CardCaller } from '../im/feishu/taskCards.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
@@ -122,6 +123,7 @@ export interface HookSessionRunner {
 }
 
 export interface HookContinuationWatchRequest {
+  uploadTelegram?: TelegramUpload;
   sessionId: string;
   workingDir: string;
   source?: TaskSource;
@@ -135,6 +137,7 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
+  uploadTelegram?: TelegramUpload;
   sendQuestionReply?: (text: string, key: string) => Promise<void>;
   feishuCardCaller?: CardCaller;
   companionBotId?: string;
@@ -289,6 +292,7 @@ export interface HookDispatcher {
     connectionId: string,
     send: (m: HookMessage) => boolean,
     features?: readonly string[],
+    upload?: TelegramUpload,
   ): void;
   onDisconnected(connectionId: string): void;
   onMessageOpResult(payload: MessageOpResultPayload): void;
@@ -836,6 +840,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
     }
   }
+  const uploads = new Map<string, TelegramUpload>();
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
   const xMediaRelay = createXMediaRelay();
   const recoveryDeliveries = new Map<string, (delivered: boolean) => void>();
@@ -1221,7 +1226,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
 
   function durableTurnEnd(turnEnd: TurnEndPayload, provider?: string): TurnEndPayload {
     if (provider === 'x') return turnEnd;
-    const { attachments: _attachments, ...withoutAttachments } = turnEnd;
+    const { attachments, ...withoutAttachments } = turnEnd;
+    if (provider === 'telegram' && turnEnd.status === 'ok' && attachments?.some(a => a.telegramUploadId)) {
+      const warning = imText('imBot.outboundAttachmentsIncomplete', {
+        count: String(attachments.length),
+        names: attachments.map(a => a.name || imText('imBot.unnamedAttachment')).join(', '),
+      });
+      return { ...withoutAttachments, finalText: [turnEnd.finalText, warning].filter(Boolean).join('\n\n') };
+    }
     return withoutAttachments;
   }
 
@@ -1325,6 +1337,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     if (pendingDeliveryTurnEnds.get(key) === pending) sendPendingDelivery(key, pending);
   }
 
+  function compatibleEnd(connectionId: string, message: HookTurnEndMessage): HookTurnEndMessage {
+    if (uploads.has(connectionId) || !message.payload.attachments?.some(a => a.telegramUploadId)) return message;
+    return makeTurnEnd(durableTurnEnd(message.payload, 'telegram'));
+  }
+
   function sendOrBuffer(
     connectionId: string,
     message: HookTurnEndMessage,
@@ -1340,7 +1357,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     const send = sendFns.get(connectionId);
-    if (send && send(message)) {
+    if (send && send(compatibleEnd(connectionId, message))) {
       if (durable) {
         if (!markTerminalSent(terminal.connectionId, terminal.requestId)) {
           persistTerminal({ ...terminal, delivery: 'sent' }, completedAt);
@@ -1401,6 +1418,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   const backgroundResults = createBackgroundResults({
+    upload: id => uploads.get(id),
     bindings, runner,
     generation: () => accountGeneration,
     log,
@@ -1511,6 +1529,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const cancelWatch = watch({
       sessionId,
       workingDir: entry.workingDir,
+      ...(entry.source?.im === 'telegram' ? { uploadTelegram: uploads.get(entry.connectionId) } : {}),
       ...(entry.source ? { source: entry.source } : {}),
       laneKind: deriveLaneKind(entry.externalKey),
       isDirAuthorized: (dir) => dirStillAllowed(entry.connectionId, dir, sessionId),
@@ -1844,6 +1863,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           ...(projectAccess ? { projectAccess } : {}),
           ...(task.run.attachments?.length ? { attachmentPreparationKey: task } : {}),
           ...xVideoRelayOption(task, runningEntry),
+          ...(task.run.source?.im === 'telegram' ? { uploadTelegram: uploads.get(task.connectionId) } : {}),
           isCancelRequested: () => cancelRequested.has(requestKey),
           cancelSignal: runningEntry.cancelAbort.signal,
           onTurnTerminal: () => { runningEntry.observing = false; },
@@ -3107,6 +3127,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       ackReactions.onAccountTeardown((cid) => sendFns.get(cid));
       queues.clear();
+      uploads.clear();
       sendFns.clear();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
@@ -3399,6 +3420,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       log.info(`hook cancel for unknown/finished requestId ${requestId}, ignored`);
     },
     onDisconnected(connectionId) {
+      uploads.delete(connectionId);
       sendFns.delete(connectionId);
       xMediaRelay.failConnection(connectionId);
       for (const entry of runningByRequest.values()) {
@@ -3446,6 +3468,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         entry.relayAbort?.abort();
         entry.cancelAbort?.abort();
       }
+      uploads.clear();
       sendFns.clear();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
@@ -3461,8 +3484,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     settleAckReactions() {
       ackReactions.onAccountTeardown((cid) => sendFns.get(cid));
     },
-    onConnected(connectionId, send, features) {
+    onConnected(connectionId, send, features, upload) {
       if (!accountActive) return;
+      if (upload) uploads.set(connectionId, upload);
+      else uploads.delete(connectionId);
       serverFeatures.set(connectionId, features ? [...features] : []);
       sendFns.set(connectionId, send);
       if (telegramCommandMenus && features?.includes(HOOK_FEATURE_TELEGRAM_COMMANDS)) {
@@ -3514,7 +3539,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           if (deliveryAck) {
             trackPendingDelivery(connectionId, pending.message, pending.completedAt);
           } else {
-            if (!send(pending.message)) return;
+            if (!send(compatibleEnd(connectionId, pending.message))) return;
             if (!markTerminalSent(connectionId, pending.terminal.requestId)) {
               persistTerminalRecord({
                 ...pending.terminal,

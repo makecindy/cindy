@@ -1,3 +1,4 @@
+import { TELEGRAM_UPLOAD_LIMIT } from '@cindy/slack-hook-protocol';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -638,6 +639,7 @@ function jsonResult(data: unknown, isError = false) {
 }
 
 function maxFileBytesFor(channel: ImOutboundChannel): number {
+  if (channel === 'telegram') return TELEGRAM_UPLOAD_LIMIT;
   return channel === 'discord' ? MAX_FILE_BYTES_DISCORD : MAX_FILE_BYTES_DEFAULT;
 }
 
@@ -809,7 +811,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
   server.registerTool(
     'send_file',
     {
-      description: 'Send an authorized local file (up to 20 MiB, or 8 MiB on Discord) to an IM target_id returned by list_targets. Remote SSH host paths are not supported.',
+      description: 'Send an authorized local file (up to 50 MiB on Telegram with upload support, 8 MiB on Discord, 20 MiB otherwise) to an IM target_id returned by list_targets. Remote SSH host paths are not supported.',
       inputSchema: IM_SEND_FILE_SCHEMA,
     },
     ({ target_id, path: rawPath, display_name, caption, thread_id, reply_to_message_id, as_document, silent, idempotency_key }) =>

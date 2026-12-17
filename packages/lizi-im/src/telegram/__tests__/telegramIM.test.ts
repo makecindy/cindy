@@ -3671,6 +3671,22 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
     expect(apiForm.mock.calls[1]?.[0]).toBe('sendDocument');
   });
 
+  it('keeps oversized photos intact and rechecks the destination before format fallback', async () => {
+    await connect();
+    const file = path.join(tmpDir, 'image.png');
+    fs.writeFileSync(file, 'photo');
+    fs.truncateSync(file, 10 * 1024 * 1024 + 1);
+    const upload = vi.spyOn(api, 'callForm');
+    await im.sendMedia(OWNER_ID, { kind: 'photo', absPath: file });
+    expect(upload.mock.calls[0]?.[0]).toBe('sendDocument');
+    expect(upload.mock.calls[0]?.[1].get('document')).toMatchObject({ size: 10 * 1024 * 1024 + 1 });
+    fs.writeFileSync(file, 'photo');
+    upload.mockClear().mockRejectedValueOnce(new TelegramApiError('sendPhoto', 400, 'PHOTO_INVALID_DIMENSIONS'));
+    const assertCurrent = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error('changed'); });
+    await expect(im.sendMedia(OWNER_ID, { kind: 'photo', absPath: file, assertCurrent })).rejects.toThrow('changed');
+    expect(upload).toHaveBeenCalledOnce();
+  });
+
   it('falls back to a document only after explicit MP4 format rejection', async () => {
     await connect();
     const file = path.join(tmpDir, 'clip.mp4');

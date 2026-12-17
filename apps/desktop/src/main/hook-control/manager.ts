@@ -1,3 +1,5 @@
+import { createTelegramUpload } from './telegramUpload.js';
+import { TELEGRAM_UPLOAD_FEATURE, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { registerInboxHookBinding } from './inboxBinding.js';
 import { registerOfficialBoundTasks, registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
@@ -474,6 +476,24 @@ interface NeutralProviderLane {
   >;
 }
 
+function uploadFor(lane: NeutralProviderLane, transport: HookTransport) {
+  if (lane.config.provider !== 'telegram' || !transport.sendBinary || !lane.serverFeatures.includes(TELEGRAM_UPLOAD_FEATURE)) return;
+  const features = lane.serverFeatures;
+  return createTelegramUpload((requestId, frame) => new Promise(resolve => {
+    if (lane.transport !== transport || lane.serverFeatures !== features || lane.status !== 'connected'
+      || !lane.config.isEnabled() || !transport.sendBinary?.(frame)) {
+      resolve('failed');
+      return;
+    }
+    const timer = setTimeout(() => {
+      lane.pendingTools.delete(requestId);
+      resolve('retry');
+    }, 30_000);
+    timer.unref?.();
+    lane.pendingTools.set(requestId, { isWrite: false, timer, resolve: response => resolve(response.ok ? 'ok' : 'failed') });
+  }));
+}
+
 export function createHookControlManager(deps: HookControlManagerDeps): HookControlManager {
   const cardReplies = createCardReplySender();
   const cardRequests = createOfficialCardRequests();
@@ -546,6 +566,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     requiredFeatures: telegramProviderBaseFeatures,
     helloFeatures: [
       ...telegramProviderBaseFeatures,
+      TELEGRAM_UPLOAD_FEATURE,
       HOOK_FEATURE_SESSION_RESULT,
       HOOK_FEATURE_GROUP_RELAY,
       HOOK_FEATURE_GROUP_RELAY_RECIPIENT,
@@ -3091,7 +3112,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           );
         } else if (lane.status === 'connected') {
           const t = created;
-          dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures);
+          const upload = uploadFor(lane, t);
+          dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures, ...(upload ? [upload] as const : []));
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }
         notifyStatus(toView());
@@ -3113,7 +3135,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         }
         if (s === 'connected' && laneCapabilityReady(lane)) {
           const t = created;
-          dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures);
+          const upload = uploadFor(lane, t);
+          dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures, ...(upload ? [upload] as const : []));
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }
         notifyStatus(toView());
@@ -3345,7 +3368,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         bindings: communicationBindings().map((b) => ({ teamId: b.teamId, teamName: b.teamName })),
       };
     },
-    callOfficialImTool(provider, tool, args) {
+    async callOfficialImTool(provider, tool, args) {
       const fail = (code: string, message: string): Promise<HookSlackToolResult> =>
         Promise.resolve({ ok: false, error: { code, message } });
       const lane = laneByProvider.get(provider);
@@ -3374,6 +3397,23 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         tool === IM_OUTBOUND_TOOL_SEND_POLL;
       if (isV2OnlyTool && !lane.serverFeatures.includes(HOOK_FEATURE_IM_OUTBOUND_V2)) {
         return fail('SERVER_TOO_OLD', `官方 ${lane.config.label} 服务端尚未升级支持此操作（需要 im-outbound-v2）`);
+      }
+      if (provider === 'telegram' && tool === IM_OUTBOUND_TOOL_SEND_FILE && Buffer.isBuffer(args?.telegramBytes)) {
+        const { telegramBytes, checkUpload, ...rest } = args;
+        const upload = uploadFor(lane, t);
+        if (!upload && telegramBytes.length > 20 * 1024 * 1024) {
+          return fail('SERVER_TOO_OLD', 'Telegram 服务端升级前仅支持 20 MiB 以内的文件。');
+        }
+        try {
+          args = upload
+            ? { ...rest, telegramUploadId: await upload(telegramBytes, undefined, () => {
+                if (typeof checkUpload === 'function') checkUpload();
+              }) }
+            : { ...rest, dataBase64: telegramBytes.toString('base64') };
+          if (typeof checkUpload === 'function') checkUpload();
+        } catch {
+          return fail('UPLOAD_FAILED', '附件上传未完成，未发送，可单独重试该文件。');
+        }
       }
       const requestId = randomUUID();
       const isWrite = tool !== IM_OUTBOUND_TOOL_LIST_TARGETS && tool !== IM_OUTBOUND_TOOL_READ_MESSAGES;
@@ -3407,7 +3447,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
                   message: `官方 ${lane.config.label} 请求超时（服务端无应答），请稍后重试`,
                 },
           });
-        }, toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS);
+        }, toolTimeoutMs ?? (args?.telegramUploadId ? 240_000 : DEFAULT_TOOL_TIMEOUT_MS));
         timer.unref?.();
         lane.pendingTools.set(requestId, { isWrite, resolve, timer });
       });

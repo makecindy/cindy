@@ -1,3 +1,6 @@
+import { TELEGRAM_UPLOAD_LIMIT } from '@cindy/slack-hook-protocol';
+import type { TelegramUpload } from './telegramUpload.js';
+import { withTelegramVideoCopy } from './telegramVideoCopy.js';
 import path from 'node:path';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
@@ -23,7 +26,7 @@ const MAX_X_IMAGES = 4;
 const SHRINKABLE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_SHRINK_INPUT_BYTES = 48 * 1024 * 1024;
 
-export function buildHookPromptNote(im: string | undefined): string {
+export function buildHookPromptNote(im: string | undefined, upload = false): string {
   const platform =
     im === 'telegram'
       ? 'Telegram'
@@ -104,7 +107,8 @@ export function buildHookPromptNote(im: string | undefined): string {
   return (
     `${attachmentNote}\n` +
     '发送视频时,在最终回复中用 `[视频名](xdt-file:///绝对路径.mp4)` 列出成片,工具返回的 cindy-media:// 视频地址可原样用作链接目标,无需另行发送。' +
-    '单个视频最多 20 MiB,所有附件合计最多 30 MiB、8 个。\n' +
+    (upload ? '单个附件可发 50 MiB,超限视频会尝试发送压缩副本,请保留原片。\n'
+      : '单个视频最多 20 MiB,所有附件合计最多 30 MiB、8 个。\n') +
     '[Telegram 回复格式] 最终回复使用 GitHub Flavored Markdown 的常用结构' +
     '(短段落、标题、列表、引用、链接、表格和 fenced code block)。' +
     '不要输出原始 HTML 或 Telegram 专用标签;工具调用和思考进度由系统单独呈现,' +
@@ -166,6 +170,9 @@ function isPathWithin(base: string, target: string): boolean {
 }
 
 export interface OutboundDeps {
+  uploadTelegram?: TelegramUpload;
+  uploadProgress?: (text: string) => void;
+  signal?: AbortSignal;
   provider?: string;
   resolveImageUrl: (url: string) => { absPath: string };
   allowedFileRoots?: string[];
@@ -317,6 +324,11 @@ export async function collectOutboundAttachments(
     ? guessMime(p) === 'image/gif' ? 15 * 1024 * 1024
       : guessMime(p).startsWith('video/') ? MAX_OUT_FILE_BYTES : MAX_OUT_IMAGE_BYTES
     : MAX_OUT_IMAGE_BYTES;
+  const upload = deps.provider === 'telegram' ? deps.uploadTelegram : undefined;
+  const attempted = new Set<string>();
+  const order = new Map<string, number>();
+  const copies: string[] = [];
+  let inlineCount = 0;
   const fileAbsPathByUrl = new Map<string, string | null>();
   let totalBytes = 0;
   const skippedNames: string[] = [];
@@ -367,7 +379,49 @@ export async function collectOutboundAttachments(
       skip(name);
       return false;
     }
-    if (items.length >= MAX_OUT_ATTACHMENTS) {
+    if (upload) {
+      const key = mediaKey(absPath);
+      if (attempted.has(key)) return sentMediaPaths.has(key);
+      attempted.add(key);
+      const mimeType = mimeOverride ?? guessMime(absPath);
+      const fileName = path.basename(absPath);
+      try {
+        const info = await fsp.stat(absPath);
+        if (!info.isFile() || !info.size) throw new Error('UPLOAD_NOT_FILE');
+        const album = mimeType.startsWith('image/') && info.size <= MAX_OUT_IMAGE_BYTES &&
+          inlineCount < MAX_OUT_ATTACHMENTS && totalBytes + info.size <= MAX_OUT_TOTAL_BYTES;
+        if (!album) {
+          const report = (percent: number) => deps.uploadProgress?.(`⬆️ ${attempted.size} · ${name} · ${percent}%`);
+          const send = (file: string) => upload(file, report, () => deps.signal?.throwIfAborted());
+          const large = info.size > TELEGRAM_UPLOAD_LIMIT;
+          const copyName = path.parse(fileName).name + '.compressed.mp4';
+          deps.signal?.throwIfAborted();
+          let id: string | null = null;
+          if (!large) id = await send(absPath);
+          else if (telegramVideo) {
+            deps.uploadProgress?.(`🎞️ ${name} → ${copyName}`);
+            id = await withTelegramVideoCopy(absPath, send, deps.signal).catch(() => null);
+          }
+          if (!id) {
+            skip(overLimitName(name, TELEGRAM_UPLOAD_LIMIT / 1024 ** 2));
+            return false;
+          }
+          if (large) copies.push(copyName);
+          const type = large ? 'video/mp4' : mimeType;
+          items.push({ name, absPath, mimeType: type, attachment: {
+            name: large ? copyName : fileName, mimeType: type, dataBase64: '', telegramUploadId: id,
+          } });
+          sentMediaPaths.add(key);
+          return true;
+        }
+        inlineCount++;
+      } catch {
+        skip(name);
+        deps.log.warn('Telegram attachment upload failed');
+        return false;
+      }
+    }
+    if (!upload && items.length >= MAX_OUT_ATTACHMENTS) {
       skip(name);
       return false;
     }
@@ -441,6 +495,10 @@ export async function collectOutboundAttachments(
       const localPath = localTaskImagePath(ref.url);
       const name = attachmentDisplayName(ref.alt, localPath ?? ref.url);
       const limitMiB = localPath ? deps.localImageOverLimitMiB?.(localPath) : undefined;
+      if (upload && localPath && limitMiB !== undefined && await isAllowedFilePath(localPath)) {
+        await push(localPath, MAX_OUT_IMAGE_BYTES, name);
+        continue;
+      }
       skip(limitMiB === undefined ? name : overLimitName(name, limitMiB));
       continue;
     }
@@ -483,6 +541,7 @@ export async function collectOutboundAttachments(
           skip(attachmentDisplayName(ref.label));
           continue;
         }
+        if (upload && !order.has(absPath)) order.set(absPath, ref.start);
         implicitPaths.delete(absPath);
         await push(absPath, mediaLimit(absPath), attachmentDisplayName(ref.label, absPath));
       } catch {
@@ -493,7 +552,7 @@ export async function collectOutboundAttachments(
   }
 
   const seenFile = new Set<string>();
-  for (const ref of collectXdtFileRefs(refScanText)) {
+  for (const ref of collectXdtFileRefs(upload ? finalText : refScanText)) {
     const url = ref.url;
     if (fileAbsPathByUrl.has(url)) continue;
     let absPath: string;
@@ -513,10 +572,12 @@ export async function collectOutboundAttachments(
       skip(name);
       continue;
     }
+    if (upload) order.set(absPath, Math.min(ref.start, order.get(absPath) ?? Infinity));
     implicitPaths.delete(absPath);
     if (await push(absPath, deps.provider === 'x' ? mediaLimit(absPath) : MAX_OUT_FILE_BYTES, name)) sentFileAbsPaths.add(absPath);
   }
 
+  if (upload) items.sort((a, b) => (order.get(a.absPath) ?? -1) - (order.get(b.absPath) ?? -1));
   const selected = deps.provider === 'x' ? selectXMedia(items, implicitPaths) : items;
   for (const item of items) {
     if (selected.includes(item)) continue;
@@ -568,5 +629,6 @@ export async function collectOutboundAttachments(
     : transformed;
 
   const attachments = selected.flatMap((item) => (item.attachment ? [item.attachment] : []));
-  return { text, attachments, xMediaIds, skipped };
+  const copyNotice = copies.map(file => '🎞️ → ' + file).join('\n');
+  return { text: copyNotice ? [text.trimEnd(), copyNotice].filter(Boolean).join('\n\n') : text, attachments, xMediaIds, skipped };
 }

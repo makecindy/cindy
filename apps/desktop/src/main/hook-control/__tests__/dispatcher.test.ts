@@ -2950,6 +2950,29 @@ describe('dispatcher 核心语义', () => {
     fr.finish();
   });
 
+  it('warns on a buffered Telegram upload after reconnect to a legacy server without persisting its bytes or token', async () => {
+    const terminalLedger = memoryTerminalLedger();
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner, terminalLedger });
+    const c = collector();
+    const upload = vi.fn(async () => '12345678-1234-1234-1234-123456789abc');
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], upload);
+    d.handleDispatch('conn-1', telegramDispatch(), c.send);
+    await tick();
+    expect(fr.calls[0]?.uploadTelegram).toBe(upload);
+    c.setOnline(false);
+    d.onDisconnected('conn-1');
+    fr.finish({ finalText: 'done', attachments: [
+      { name: 'demo.mp4', mimeType: 'video/mp4', dataBase64: '', telegramUploadId: await upload() },
+    ] });
+    await tick();
+    expect(terminalLedger.records[0]?.turnEnd?.attachments).toBeUndefined();
+    c.setOnline(true);
+    d.onConnected('conn-1', c.send, []);
+    expect(c.last('turn.end')?.payload.finalText).toContain('demo.mp4');
+    expect(c.last('turn.end')?.payload.attachments).toBeUndefined();
+  });
+
   it('回归: 完成后重建 dispatcher 再收到同 requestId -> 回放终态, 不重跑', async () => {
     const terminalLedger = memoryTerminalLedger();
     const firstRunner = fakeRunner();

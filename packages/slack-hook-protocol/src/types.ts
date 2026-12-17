@@ -104,7 +104,12 @@ export interface TaskDispatchOptions {
   effort?: string | null;
 }
 
+export const TELEGRAM_UPLOAD_FEATURE = 'telegram-upload-v1';
+export const TELEGRAM_UPLOAD_CHUNK = 1024 * 1024;
+export const TELEGRAM_UPLOAD_LIMIT = 50 * 1024 * 1024;
+
 export interface TaskAttachment {
+  telegramUploadId?: string;
   name: string | null;
   mimeType: string;
   dataBase64: string;
