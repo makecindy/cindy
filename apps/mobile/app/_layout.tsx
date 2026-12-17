@@ -1,6 +1,7 @@
 import { useCarPlayLaunchGate } from '@/carplay/useCarPlayLaunchGate';
 import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
+import { OwnedSharedTasksProvider } from '@/session/OwnedSharedTasksProvider';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
 import { recoverUnownedPrecreatedWorktrees } from '@/session/completePrecreatedWorktreeRecovery';
@@ -16,6 +17,7 @@ import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
 import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
+import { CloudComputerEntryPrefetchBridge } from '@/device-link/CloudComputerEntryPrefetchBridge';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
 import { startMobileStructuredDiagnostics } from '@/debug/mobileStructuredDiagnostics';
@@ -28,6 +30,7 @@ import { UsageWidgetBridge } from '@/widgets/UsageWidgetBridge';
 import { AgentActivityBridge } from '@/widgets/AgentActivityBridge';
 import { ShortcutsForegroundBridge, ShortcutsRuntimeBridge } from '@/shortcuts/ShortcutsBridge';
 import { HandheldModeBridge } from '@/handheld/HandheldModeBridge';
+import { DeferredStartupMount } from '@/session/useDeferredStartupMount';
 import {
   DarkTheme as NavigationDarkTheme,
   DefaultTheme as NavigationLightTheme,
@@ -64,10 +67,9 @@ import {
   MobileLoginHandoffProvider,
   useLoginHandoff,
 } from '@/auth/MobileLoginHandoffContext';
-import {
-  DeviceLinkProvider,
-  useDeviceLink,
-} from '@/device-link/DeviceLinkContext';
+import { DeviceLinkProvider } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { PushNotificationsBridge } from '@/notifications/PushNotificationsBridge';
 import { NotificationActionBridge } from '@/notifications/NotificationActionBridge';
 import { useLockedLaunchGate } from '@/notifications/lockedLaunchGate';
@@ -87,6 +89,7 @@ import {
 } from '@/theme/statusBarSync';
 import { createNavigationTheme } from '@/theme/navigationTheme';
 import { MobileLoginHandoffStage } from '@/components/MobileLoginHandoffStage';
+import { MobileVoiceOverlayHost } from '@/session/MobileVoiceOverlayHost';
 import {
   StartupSplashOverlay,
   useStartupSplash,
@@ -330,7 +333,9 @@ function NavigationGate() {
   return (
     <NavigationThemeProvider value={navigationTheme}>
       <IncomingShareBridge />
-      <ShortcutsForegroundBridge />
+      <DeferredStartupMount waitForSplash={false}>
+        <ShortcutsForegroundBridge />
+      </DeferredStartupMount>
       {Platform.OS === 'android' ? (
         <StatusBar style={statusBarStyle} />
       ) : null}
@@ -340,7 +345,9 @@ function NavigationGate() {
         <ResidentHomeListProvider>
         <HomeRosterStoreProvider>
         <PluginPromptReadsProvider>
-        <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
+        <OwnedSharedTasksProvider>
+          <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
+        </OwnedSharedTasksProvider>
         </PluginPromptReadsProvider>
         </HomeRosterStoreProvider>
         </ResidentHomeListProvider>
@@ -383,12 +390,8 @@ function AuthHandoffBridge() {
 
 function PrecreatedWorktreeRecoveryBridge() {
   const auth = useAuth();
-  const {
-    status: deviceLinkStatus,
-    connectionEpoch,
-    openLink,
-    invoke,
-  } = useDeviceLink();
+  const { openLink, invoke } = useDeviceLinkActions();
+  const { status: deviceLinkStatus, connectionEpoch } = useDeviceLinkPeerConnection();
   const inFlightRef = useRef<{
     accountId: string;
     promise: Promise<void>;
@@ -472,6 +475,21 @@ function PrecreatedWorktreeRecoveryBridge() {
   return null;
 }
 
+function DeferredStartupBridges() {
+  return (
+    <DeferredStartupMount>
+      <CarPlayCompanionBridge />
+      <WatchVoiceBridge />
+      <RemoteHistoryPrefetchBridge />
+      <CloudComputerEntryPrefetchBridge />
+      <UsageWidgetBridge />
+      <AgentActivityBridge />
+      <ShortcutsRuntimeBridge />
+      <HandheldModeBridge />
+    </DeferredStartupMount>
+  );
+}
+
 function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
   const otaReady = useStartupOtaGate(channel);
   const credentialsReadable = useLockedLaunchGate();
@@ -494,18 +512,12 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
       <PushNotificationsBridge />
       <DeviceLinkProvider>
         <NotificationActionBridge />
-        <CarPlayCompanionBridge />
-        <WatchVoiceBridge />
         <TaskBadgeBridge />
         <PeerFileTransport />
         <PrecreatedWorktreeRecoveryBridge />
         <MobileOutboxBridge />
-        <RemoteHistoryPrefetchBridge />
-        <UsageWidgetBridge />
-        <AgentActivityBridge />
-        <ShortcutsRuntimeBridge />
         <StructuredDiagnosticsBridge />
-        <HandheldModeBridge />
+        <DeferredStartupBridges />
         <RootErrorBoundary fallback={renderErrorFallback}>
           <NavigationGate />
         </RootErrorBoundary>
@@ -592,6 +604,7 @@ function RootLayout() {
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
                 <MobileUpdateNoticeSheet />
+                <MobileVoiceOverlayHost />
               </StartupSplashOverlay>
             </MobileLoginHandoffProvider>
           </LocaleProvider>

@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "已完整带上对话记录",
     "handoffCoverageCondensed": "已压缩较早的对话，原记录仍保留",
     "handoffContentTitle": "交接内容",
+    "resumedComplete": "已续接原任务，已补充期间记录",
+    "resumedCondensed": "已续接原任务，期间记录已压缩",
+    "workLogSize": "工作记录 · {{total}} 项",
     "sessionResumedPill": "已续接原任务",
     "handoffContentDesc": "交接内容——切换时发送给新引擎的上下文摘要（不计入对话记录，仅在此展示）",
     "handoffContentDescEnglishSource": "交接内容——切换时发送给新引擎的上下文摘要，原文为英文（不计入对话记录，仅在此展示）",
@@ -373,6 +376,8 @@
     "loadingOriginal": "正在加载原图…",
     "sourceMissing": "源图片已不在这台电脑上，请重新导入原文件。",
     "deviceOffline": "电脑尚未连接，请恢复连接后重试。",
+    "agentNetUnavailable": "请确认手机和电脑都已开启 Agent-Net，重新连接后再试。",
+    "checkAgentNet": "请检查 Agent-Net 设置",
     "cancelAnnotation": "取消标注",
     "cancel": "取消",
     "undoLastStroke": "撤销上一笔",
@@ -395,6 +400,7 @@
     "annotateImageUnavailable": "标注图片（暂不可用）"
   },
   "queue": {
+    "savingLocally": "正在保存…",
     "continueSystemInstruction": "继续未完成的任务（系统指令）",
     "systemInstruction": "系统指令",
     "withSource": "{{source}}：{{message}}",

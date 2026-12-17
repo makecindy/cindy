@@ -7,10 +7,12 @@ import { getDbClient, isDbClientNotReadyError } from '../localDb/client/current.
 import type { PersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
 import {
   readTaskInboxViewFromDb,
+  resolveCallerTaskOwnerFromDb,
   type TaskInboxLiveSessionLike,
   type TaskInboxRow,
 } from '../localDb/taskInboxViewCore.js';
 import { getPluginHostToolCaller } from './hostToolCaller.js';
+import { createCompanionCloudHistoryCallbacks, type CompanionCloudHistoryDeps } from './companionCloudHistory.js';
 import { readChatHistoryMessages, type ChatHistoryReaderDeps } from './remoteChatHistory.js';
 
 export interface HistoryTaskInboxCallbacksDeps {
@@ -21,17 +23,25 @@ export interface HistoryTaskInboxCallbacksDeps {
   getLiveSession?(sessionId: string): TaskInboxLiveSessionLike | null | undefined;
   isProjectMuted?(row: TaskInboxRow): boolean;
   listQueuedCounts?(sessionIds: string[]): Promise<Record<string, number> | null>;
+  getUserDataDir?(): string | null;
 }
 
 export function createHistoryToolCallbacks(deps: {
   authorizeCall: ToolCallAuthorizer;
   invokeRemote: ChatHistoryReaderDeps['invokeRemote'];
   taskInbox?: HistoryTaskInboxCallbacksDeps;
+  companionCloud?: Omit<CompanionCloudHistoryDeps, 'readLocalMessages'>;
 }): Pick<NonNullable<XdtHelperMcpDeps['history']>,
-  'resolveSessionScope' | 'listWorkdirs' | 'listSessions' | 'listTasks' | 'getMessages' | 'searchChatHistory'> {
+  'resolveSessionScope' | 'listWorkdirs' | 'listSessions' | 'listTasks' | 'resolveCallerTaskOwner'
+  | 'getMessages' | 'searchChatHistory' | 'searchCompanionRooms'> {
   const failure = (error: unknown) => ({ ok: false as const,
     errorCode: isDbClientNotReadyError(error) ? 'HOST_NOT_READY' as const : 'INTERNAL' as const,
     message: error instanceof Error ? error.message : String(error) });
+  const getMessages = (args: Parameters<NonNullable<XdtHelperMcpDeps['history']>['getMessages']>[0]) =>
+    readChatHistoryMessages(args, { readLocal: getMessagesForHistory, invokeRemote: deps.invokeRemote });
+  const cloudHistory = deps.companionCloud && createCompanionCloudHistoryCallbacks({
+    ...deps.companionCloud, readLocalMessages: getMessagesForHistory,
+  });
   return {
     async resolveSessionScope({ callerSessionId, callerMemoryScopeKey }) {
       try {
@@ -59,9 +69,18 @@ export function createHistoryToolCallbacks(deps: {
               return failure(error);
             }
           },
+          async resolveCallerTaskOwner(args: { callerSessionId?: string; teammateId?: string }) {
+            try {
+              const owner = await resolveCallerTaskOwnerFromDb(getDbClient().drizzle, args);
+              return { ok: true as const, ...owner };
+            } catch (error) {
+              return failure(error);
+            }
+          },
         }
       : {}),
-    getMessages: args => readChatHistoryMessages(args, { readLocal: getMessagesForHistory, invokeRemote: deps.invokeRemote }),
+    getMessages: cloudHistory ? cloudHistory.wrapGetMessages(getMessages) : getMessages,
+    ...(cloudHistory ? { searchCompanionRooms: cloudHistory.searchCompanionRooms } : {}),
     async searchChatHistory(args) {
       try { return { ok: true, result: await searchChatHistoryHybrid(args) }; }
       catch (error) { return failure(error); }

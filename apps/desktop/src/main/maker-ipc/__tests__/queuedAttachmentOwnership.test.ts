@@ -3,6 +3,27 @@ import { describe, expect, it, vi } from 'vitest';
 import { QueuedAttachmentOwnershipRegistry } from '../queuedAttachmentOwnership';
 
 describe('QueuedAttachmentOwnershipRegistry', () => {
+  it('transfers attached parts before discarding the removed queue row and survives editing', async () => {
+    const registry = new QueuedAttachmentOwnershipRegistry();
+    const cleanups = [vi.fn(), vi.fn()];
+    for (const [index, id] of ['a', 'b'].entries()) {
+      const owner = registry.register('s', id, undefined, { parts: [{
+        refs: [id], cleanup: cleanups[index]!, receipt: { kind: 'cache', url: id },
+      }] })!;
+      registry.activateCurrentOwner('s', id, owner);
+    }
+    registry.transferCurrent('s', 'b', 'a');
+    await registry.discardClient('s', 'b');
+    expect(registry.getCurrentReceipts('s', 'a').map(r => r.url)).toEqual(['a', 'b']);
+    expect(cleanups[1]).not.toHaveBeenCalled();
+    const surviving = registry.retainReferencedOwners('s', 'a', null, ref => ref === 'b');
+    registry.activateCurrentOwner('s', 'a', surviving!);
+    await registry.discardSuperseded('s', 'a');
+    expect(registry.getCurrentReceipts('s', 'a').map(r => r.url)).toEqual(['b']);
+    expect(cleanups[0]).toHaveBeenCalledOnce();
+    expect(cleanups[1]).not.toHaveBeenCalled();
+  });
+
   it('defers discard during persistence and transfers ownership to the durable row', async () => {
     const cleanup = vi.fn(async () => {});
     const registry = new QueuedAttachmentOwnershipRegistry();

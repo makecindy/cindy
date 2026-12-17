@@ -22,7 +22,7 @@ const WHY_KNOWN: Record<ModelGroupTraceWhy, true> = {
   drain: true, drainNext: true, headroom: true, weighted: true,
   usageHabit: true, autoBalance: true, lessBusy: true, secondaryFallback: true, paygFallback: true, tierFallback: true, creditsFallback: true,
   standby: true, secondaryReserve: true, paygReserve: true, tierReserve: true,
-  off: true, unavailable: true, limited: true, tight: true, noVision: true,
+  off: true, unavailable: true, limited: true, belowReserve: true, tight: true, noVision: true,
 };
 const WHY = Object.keys(WHY_KNOWN) as ModelGroupTraceWhy[];
 

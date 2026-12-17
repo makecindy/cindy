@@ -476,3 +476,46 @@ describe('fixed cache directories', () => {
     );
   });
 });
+
+describe('cleanup keeps media a committed document reports while protection is loading', () => {
+  it('withholds an aged blob reported by the replacement frame during the snapshot read', async () => {
+    const { EventEmitter } = await import('node:events');
+    const registry = await import('../draftUrlRegistry');
+    const blob = await seedBlob('navigated-draft', { aged: true });
+    const original = { frameToken: 'first' };
+    const sender = Object.assign(new EventEmitter(), { id: 91, mainFrame: original });
+    const report = (frame: object, urls: string[]) =>
+      registry.reportDraftUrls(sender as never, urls, frame as never);
+    try {
+      report(original, []);
+      sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+      sender.emit('did-fail-load', {}, -3, 'aborted', 'https://frame.example', false);
+      expect(registry.getAllRegisteredDraftUrls).toThrow();
+      sender.emit('did-stop-loading');
+      const handlers = createStorageIpcHandlers({
+        getQueueScanTexts: () => [],
+        loadSnapshotPayloads: async () => {
+          sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+          sender.mainFrame = { frameToken: 'second' };
+          sender.emit('did-navigate');
+          report(sender.mainFrame, [blob.url]);
+          return [];
+        },
+        getRegisteredDraftUrls: registry.getAllRegisteredDraftUrls,
+        draftRevision: registry.draftProtectionRevision,
+        db,
+        legacyRootDir: legacyRoot,
+      });
+      const result = await handlers.cleanup({
+        draftUrls: [], zeroRefHashes: [blob.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
+      });
+      expect(result.protectionComplete).toBe(true);
+      expect(result.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(await ledger.getBlobInfo(blob.hash, db)).not.toBeNull();
+      expect(fs.readFileSync(blobStore.resolveHashRef(blob.hash, blob.ext).absPath, 'utf8')).toBe('navigated-draft');
+    } finally {
+      sender.emit('destroyed');
+      registry.resetDraftUrlRegistry();
+    }
+  });
+});

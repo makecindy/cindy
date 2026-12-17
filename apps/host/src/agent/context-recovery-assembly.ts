@@ -14,6 +14,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/contextOverflowRollover.ts';
 import {
   classifyCodexHistoryWithPorts,
+  clearNativeSessionRecoveryWithPorts,
   commitContextRecoveryWithPorts,
   contextRecoveryAbortSignal,
   contextRecoveryRebuilt,
@@ -33,7 +34,7 @@ import { messageToCamel } from '../../../desktop/src/main/localDb/mapper.js';
 import { markOversizedInputSkippedRow } from '../../../desktop/src/main/localDb/messageMutations.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.ts';
-import { commitContextRebuildWithPorts } from '../../../desktop/src/main/localDb/contextRebuildPersistence.ts';
+import { clearUnusedNativeSessionInDrizzle, commitContextRebuildWithPorts } from '../../../desktop/src/main/localDb/contextRebuildPersistence.ts';
 import { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../../../desktop/src/main/localDb/contextRebuildQueries.ts';
 import { COMPANION_SESSION_IDS_LIMIT } from '../../../desktop/src/main/maker-ipc/agentHandoff.ts';
 import { listBotRecallSessionIds } from '../../../desktop/src/main/localDb/botHistoryScope.ts';
@@ -149,14 +150,24 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
       createId: () => createId(),
       log: host.log,
     }, sessionId, handoff, meta, signal),
-    setPendingHandoff: (sessionId, handoff, expectedGeneration) => {
+    clearNativeSession: (sessionId, expectedClearedAt, expectedSdkSessionId, signal) => clearNativeSessionRecoveryWithPorts({
+      captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
+      getCurrentDbClientSnapshot: () => {
+        runtime.assertCurrent();
+        return getCurrentDbClientSnapshot();
+      },
+      clearUnusedNativeSessionInDb: (id, clearedAt, sdkId) =>
+        clearUnusedNativeSessionInDrizzle(getDbClient().drizzle, id, clearedAt, sdkId),
+      broadcastSessionPatched: (id, patch) => host.publish({ type: 'session_changed', sessionId: id, patch }),
+    }, sessionId, expectedClearedAt, expectedSdkSessionId, signal),
+    setPendingHandoff: (...args) => {
       runtime.assertCurrent();
-      return host.pendingHandoff.set(sessionId, handoff, expectedGeneration);
+      return host.pendingHandoff.set(...args);
     },
     readPendingHandoffGeneration: sessionId => host.pendingHandoff.readGeneration(sessionId),
     hasPendingUnconsumedHandoff: async sessionId => Boolean(await findPendingAgentHandoff(sessionId)),
-    onRebuilt: sessionId => {
-      contextRecoveryRebuilt(callbacks, sessionId);
+    onRebuilt: (sessionId, source) => {
+      contextRecoveryRebuilt(callbacks, sessionId, source);
       runtime.noteRebuilt(sessionId);
     },
     getRecoveryAbortSignal: (sessionId, claim) => contextRecoveryAbortSignal(callbacks, sessionId, claim),

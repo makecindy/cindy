@@ -30,6 +30,7 @@ const helper = (key: string, domain: string, title: string, summary: string, too
   ({ key, domain, title, summary, tools, aliases, notes, server: 'cindy_helper' });
 const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
   'native.send_to_session': [
+    '创建普通任务', '新建普通任务', '创建任务', '新建任务', 'create a task', 'create task',
     '给共享任务发消息', '向共享任务发送消息', '发给别人共享的任务', 'message a shared task', 'send to shared task',
     '发消息给另一个任务会话', '发消息给另一个任务', '发消息给另一个会话',
     '给另一个任务发消息', '给已有任务发消息', '向另一个任务发送消息', '向另一个会话发送消息',
@@ -49,12 +50,14 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
   ],
 };
 export const CONTROL_CATALOG: readonly Control[] = [
+  helper('models.available', 'models', '可用模型和常用情况', '按型号或来源查合并路由、混合组、直连、额度与重置时间。用 query 搜索，或传 overview=true 查看默认配置和近期用量。', ['list_available_models'], ['常用模型', '模型目录', '可用模型', '剩余额度', '重置时间', 'available models', 'model usage']),
   helper('models.provider-sharing', 'models', '供应商分享成员', '查询自己分享的成员、暂停恢复与成员模型范围；默认本机，可指定同账号已授权电脑。', ['list_provider_share_members', 'set_provider_share_member_status', 'get_provider_share_model_access', 'set_provider_share_model_access'], ['供应商分享成员', '供应商组', '分享', '成员', '暂停分享', 'provider', 'sharing']),
   helper('models.subscription-usage', 'models', '订阅用量', '只读查询执行电脑上各 Claude/Codex 账号的套餐、额度窗口与更新时间；插件需声明用量读取权限。', ['get_subscription_usage'], ['usage', 'quota', '用量', '额度', '配额', '订阅', '账号', 'Claude', 'Codex']),
   helper('models.session-quota', 'models', '任务额度', '只读查询任务实际执行来源的额度窗口和余额。支持已授权的同账号电脑与供应商分享。', ['get_session_quota'], ['session quota', '任务额度', '会话额度', '远程额度', '分享额度']),
   helper('application.settings-navigation', 'application', '设置跳转与连接入口', '生成绑定目标电脑的设置链接；桌面、手机和远程查看均保留归属。需要用户去设置时展示此入口，账号授权优先用连接卡片。', ['get_settings_link'], ['设置', '跳转', '卡片', '打开设置', 'settings', 'navigation', 'link', '连接']),
   setting('tasks.auto-archive', 'tasks', '存储空间与自动归档', '当前账号在本机的闲置任务自动归档开关、保留天数、可归档与保留的任务数量。', 'task-management', ['自动归档', '闲置任务', '存储空间', 'auto archive', 'idle tasks', 'retention']),
   helper('devices.remote-consent', 'devices', '远程控制授权请求', '请求同账号在线电脑弹出本机确认窗口，由用户开启持续有效的远程控制设置。', ['request_remote_control'], ['远程控制', '授权', '弹窗', 'remote control', 'consent'], '使用 list_machines 的精确设备 ID；只有目标电脑返回 enabled 才能继续原操作。拒绝、超时或旧版无响应不代表同意。'),
+  helper('devices.ai-virtual-display', 'devices', 'AI 独立虚拟屏', '创建、查询、销毁独立 AI 虚拟屏（macOS CoreGraphics 扩展屏 / Linux Hyprland 无头输出或 Xvfb），并将浏览器或指定窗口迁入画布而不抢占主屏焦点。默认本机，可传 device 操作同账号在线电脑。', ['get_ai_virtual_display', 'start_ai_virtual_display', 'stop_ai_virtual_display', 'move_window_to_ai_virtual_display'], ['虚拟屏', '虚拟显示器', 'AI 虚拟屏', '无头显示', '工作画布', '不抢焦点', 'virtual display', 'headless', 'xvfb', 'canvas'], '仅同账号任务可用，不对共享任务访客开放；Windows 当前明确返回不支持。传 device 时取 list_machines 的精确设备 ID，旧版宿主返回 UNSUPPORTED_BY_HOST。'),
   helper('devices.wol', 'devices', '局域网远程唤醒 (WOL)', '通过同一局域网内在线的同账号 Cindy 电脑作为代理，向同账号离线电脑发送 WOL 魔术包以远程唤醒。', ['wake_machine'], ['唤醒', '远程唤醒', '局域网唤醒', '开机', 'wol', 'wake', 'wake on lan', 'wake machine'], '使用 list_machines 的精确设备 ID；仅限同账号电脑，共享任务访客不可用。若代理端返回 WOL_PROXY_UPDATE_REQUIRED，请先升级局域网内在线代理电脑的 Cindy。'),
   setting('application.preferences', 'application', '语言、主题与通知', '发送快捷键、链接打开方式、动效、消息导航和首页偏好。', 'preferences', ['language', 'theme', 'notification', '语言', '主题', '通知', '快捷键', '动效', '链接'], false),
   setting('appearance.wallpaper', 'appearance', '字体与内置壁纸', '字体、字号、窗口缩放、内置壁纸及效果；自定义图片导入另查 appearance.assets。', 'appearance', ['wallpaper', 'font', '壁纸', '背景', '字体', '字号', '缩放']),
@@ -166,6 +169,7 @@ export type ControlQuery = { key?: string; category?: string; toolQuery?: string
 interface ToolInfo { name: string; description: string; inputSchema?: unknown; }
 interface Deps {
   registry: XdtHelperToolRegistry;
+  taskOptions?: () => Promise<Record<string, unknown>>;
   allowedNames(): Promise<ReadonlySet<string>>;
   readRuntime?: RuntimeCapabilityReader;
   scopeKey(): string;
@@ -229,7 +233,8 @@ export function createControlReader(deps: Deps) {
       if (control.delegate) return { ok: true, control: { key: control.key, title: control.title, kind: 'delegate', summary: control.summary, availability: 'delegated', next: control.delegate } };
       const scoped = query.operation ? { ...control, tools: [query.operation] } : control;
       const found = await toolsFor(scoped, !!query.operation, allowed);
-      const operations = found.tools.map(tool => ({ name: tool.name, description: query.operation ? tool.description : tool.description.slice(0, 180),
+      const options = found.tools.some(tool => tool.name === 'send_to_session') ? await deps.taskOptions?.() : {};
+      const operations = found.tools.map(tool => ({ name: tool.name, ...(tool.name === 'send_to_session' ? options : {}), description: query.operation ? tool.description : tool.description.slice(0, 180),
         call: { server: control.server, tool: 'call_tool', args: { name: tool.name, ...(control.section ? { args: { section: control.section } } : {}) } },
         ...(query.operation ? { inputSchema: tool.inputSchema, schemaComplete: !!tool.inputSchema }
           : { describe: { server: 'cindy_helper', tool: 'call_tool', args: { name: 'get_capabilities', args: { scope: 'control', key: control.key, operation: tool.name } } } }),
@@ -273,6 +278,7 @@ export function createControlReader(deps: Deps) {
     }
     const page = matching.slice(offset, offset + 5);
     const items = await Promise.all(page.map(async item => ({ key: item.key, title: item.title, summary: item.summary,
+      ...(item.key === 'native.send_to_session' ? await deps.taskOptions?.() : {}),
       availability: item.delegate ? 'delegated' : (await toolsFor(item, false, allowed)).reason,
       next: next(item.key),
     })));

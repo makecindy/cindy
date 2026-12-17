@@ -1,3 +1,5 @@
+import { subscribePeerDeliveryRecovery } from '@/device-link/peerDeliveryRecovery';
+import { createOutboxWatchdog } from './outboxWatchdog';
 import { readChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { useEffect, useRef, useSyncExternalStore } from "react";
@@ -87,7 +89,7 @@ if (Platform?.OS === 'ios' || Platform?.OS === 'android') {
     ),
   });
 }
-import { isDurableOutboxSettled, type DurableOutboxRecord } from "./durableOutbox";
+import { isDurableOutboxHandedOff, isDurableOutboxSettled, isDurableOutboxUnsent, type DurableOutboxRecord } from "./durableOutbox";
 import type { InputProjection, RemoteSession } from "./types";
 import {
   canConnectOutboxPeer,
@@ -141,9 +143,13 @@ export function MobileOutboxBridge() {
     const guard = () => {
       if (!isCurrent()) throw new Error("OUTBOX_OWNER_CHANGED");
     };
-    const needsReconciliation = (record: DurableOutboxRecord) =>
-      outboxNeedsReconciliation(record,
-        findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
+    const parked = (record: DurableOutboxRecord) =>
+      !record.creation && !record.cancelRequested && !record.historyConfirmation && !record.historyConfirmed
+      && !isDurableOutboxSettled(record) && (record.suspended || record.state === 'failed')
+      && isDurableOutboxUnsent(record);
+    const needsReconciliation = (record: DurableOutboxRecord) => !parked(record) &&
+      outboxNeedsReconciliation(record, isDurableOutboxHandedOff(record)
+        && findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
     const durableTasks = new Map<string, number>();
     const durableDevices = new Map<string, number>();
     const knownClearBoundaries = new Map<string, { epoch: number; value: number | null }>();
@@ -437,7 +443,7 @@ export function MobileOutboxBridge() {
       validateResource: async (r, ref) => {
         await latest.current.link.openLink(r.deviceId);
         guard();
-        await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language);
+        await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language, r.thread);
         guard();
       },
       accepted: async (record) => {
@@ -575,7 +581,13 @@ export function MobileOutboxBridge() {
         if (isCurrent()) Alert.alert(i18n.t("session.outbox.restoreFailed"));
       });
     const off = subscribeNewSessionCreationTasks(run, "delivery");
-    const offSessions = remoteSessionStore.subscribe(run);
+    const hasSessionWork = () => mobileDurableOutbox.getSnapshot().some(record => !record.chat && !parked(record));
+    let sessionWork = hasSessionWork();
+    const runIfActive = () => {
+      if (messageLeases.leases.size > 0 || mobileDurableOutbox.getSnapshot().some(record =>
+        !record.chat && (isDurableOutboxSettled(record) || needsReconciliation(record)))) run();
+    };
+    const offSessions = remoteSessionStore.subscribe(runIfActive);
     let prevUnresponsive = new Set(unresponsiveDevicesStore.getSnapshot());
     const offUnresponsive = unresponsiveDevicesStore.subscribe(() => {
       const nextUnresponsive = unresponsiveDevicesStore.getSnapshot();
@@ -593,7 +605,14 @@ export function MobileOutboxBridge() {
       if (recovered) delivery.wake();
       run();
     });
-    const timer = setInterval(run, 2_000);
+    const offPeerRecovery = subscribePeerDeliveryRecovery(deviceId => {
+      if (!isCurrent() || !getCurrentMobileOutboxRecords().some(record =>
+        record.deviceId === deviceId && !record.chat && !record.suspended && needsReconciliation(record))) return;
+      delivery.wake(deviceId);
+      run();
+    });
+    const watchDelivery = createOutboxWatchdog(runIfActive, 2_000);
+    watchDelivery(isCurrent() && sessionWork);
     const syncAttachmentContinuation = () => {
       if (!isCurrent()) return;
       const records = mobileDurableOutbox.getSnapshot();
@@ -605,7 +624,16 @@ export function MobileOutboxBridge() {
         AppState.currentState !== "active",
       );
     };
-    const offOutboxContinuation = mobileDurableOutbox.subscribe(syncAttachmentContinuation);
+    const offOutboxContinuation = mobileDurableOutbox.subscribe(() => {
+      if (!isCurrent()) return;
+      const next = hasSessionWork();
+      if (sessionWork !== next) {
+        sessionWork = next;
+        watchDelivery(next);
+        if (next || messageLeases.leases.size > 0) run();
+      }
+      syncAttachmentContinuation();
+    });
     const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(() => {
       if (!isCurrent()) return;
       if (AppState.currentState !== "active") {
@@ -636,11 +664,12 @@ export function MobileOutboxBridge() {
       off();
       offSessions();
       offUnresponsive();
+      offPeerRecovery();
       offNetwork();
       offOutboxContinuation();
       offBgUploadComplete();
       clearOutboxSessionHandoffs();
-      clearInterval(timer);
+      watchDelivery(false);
       appState.remove();
       messageLeases.dispose();
     };
@@ -690,7 +719,7 @@ export function MobileOutboxBridge() {
         runnerRef.current?.wake(deviceId);
       }
     }
-    void runnerRef.current?.run().catch(() => undefined);
+    if (deviceIds.size > 0) void runnerRef.current?.run().catch(() => undefined);
   }, [link.status, link.connectionEpoch, link.presenceVersion, link.getConnectionState]);
   return null;
 }

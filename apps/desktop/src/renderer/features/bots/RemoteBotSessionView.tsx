@@ -20,6 +20,7 @@ import { retryDeviceLinkDeviceList, useDeviceLinkDeviceList, useDeviceLinkDevice
 import { useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
 import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
 import { useBotProfilesLoadState } from './botStore';
+import { PartnerTaskDoneVisitScope } from './partnerTaskDoneAckStore';
 const CloudCompanionOfflineView = lazy(() => import('./CloudCompanionOfflineView')
   .then((module) => ({ default: module.CloudCompanionOfflineView })));
 
@@ -62,7 +63,9 @@ export function RemoteBotSessionView() {
       }
     }
   }
-  return <RemoteBotSessionGate key={JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, botId, requestedSessionId])} />;
+  return <PartnerTaskDoneVisitScope key={JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, botId, requestedSessionId])}>
+    <RemoteBotSessionGate />
+  </PartnerTaskDoneVisitScope>;
 }
 
 function RemoteBotSessionGate() {
@@ -222,8 +225,19 @@ function RemoteBotSessionGate() {
     const timer = setTimeout(() => setRetry(value => value + 1), 5_000);
     return () => clearTimeout(timer);
   }, [failed, bot?.online, ready]);
-  const identity = useMemo(() => ready ? { ...ready, canonicalChat: !failed && validatedSessionId === bot?.sessionId } : null,
-    [ready, failed, validatedSessionId, bot?.sessionId]);
+  const identity = useMemo(
+    () =>
+      ready
+        ? {
+            ...ready,
+            name: bot?.name || ready.name,
+            avatar: bot?.avatar ?? ready.avatar,
+            avatarColor: bot?.avatarColor ?? ready.avatarColor,
+            canonicalChat: !failed && validatedSessionId === bot?.sessionId,
+          }
+        : null,
+    [ready, failed, validatedSessionId, bot?.sessionId, bot?.name, bot?.avatar, bot?.avatarColor],
+  );
 
   const acknowledge = useCallback((at: number) => {
     if ((!requestedSessionId || ready?.sessionId === requestedSessionId) && !originalTask && isDataOwnerGenerationCurrent(readOwner.current) && bot?.online && !failed && ready?.id === bot.id && ready.deviceId === bot.deviceId

@@ -1153,6 +1153,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     });
     daemon.attachEdgeManager({
       edge,
+      setStandby: () => {},
       reconcileUpstreamCapabilities: () => {},
       dispose: () => edge?.stop(),
     } as unknown as RemoteDaemonEdgeManager);
@@ -1306,6 +1307,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     });
     daemon.attachEdgeManager({
       edge,
+      setStandby: () => {},
       reconcileUpstreamCapabilities: () => {},
       dispose: () => edge?.stop(),
     } as unknown as RemoteDaemonEdgeManager);

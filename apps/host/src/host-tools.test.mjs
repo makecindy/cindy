@@ -143,7 +143,8 @@ test('Node history provider reads the current owner database and refuses a stale
     hiddenAt: null, lastActivityAt: 1, companionJson: null }];
   const database = { drizzle: { select(fields) {
     const result = fields.cnt ? [{ sessionId: rows[0].id, cnt: 2 }] : rows;
-    const query = { then: resolve => { afterRead(); resolve(result); } };
+    const all = () => { afterRead(); return result; };
+    const query = { all, then: resolve => resolve(all()) };
     for (const key of ['from', 'where', 'orderBy', 'groupBy', 'limit']) query[key] = () => query;
     return query;
   } } };

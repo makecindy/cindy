@@ -6475,6 +6475,60 @@ describe('driver update download progress helpers', () => {
       }),
     ).toBe('arm64');
     expect(
+      resolveCuaDriverHostArch('win32', 'unknown', {
+        processArch: 'x64',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'AMD64',
+          PROCESSOR_ARCHITEW6432: 'ARM64',
+        },
+      }),
+    ).toBe('arm64');
+    expect(
+      resolveCuaDriverHostArch('win32', 'unknown', {
+        processArch: 'ia32',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'x86',
+          PROCESSOR_ARCHITEW6432: 'AMD64',
+        },
+      }),
+    ).toBe('x64');
+    expect(
+      resolveCuaDriverHostArch('win32', '', {
+        processArch: 'x64',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'AMD64',
+          PROCESSOR_ARCHITEW6432: ' arm64 ',
+        },
+      }),
+    ).toBe('arm64');
+    expect(
+      resolveCuaDriverHostArch('win32', 'unknown', {
+        processArch: 'x64',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'ARM64',
+          PROCESSOR_ARCHITEW6432: '',
+        },
+      }),
+    ).toBe('arm64');
+    expect(
+      resolveCuaDriverHostArch('win32', 'unknown', {
+        processArch: 'ia32',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'AMD64',
+          PROCESSOR_ARCHITEW6432: 'x86',
+        },
+      }),
+    ).toBe('x64');
+    expect(
+      getCuaDriverReleaseAssetName('0.7.0', 'win32', 'unknown', {
+        processArch: 'x64',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'AMD64',
+          PROCESSOR_ARCHITEW6432: 'ARM64',
+        },
+      }),
+    ).toBe('cua-driver-rs-0.7.0-windows-arm64.zip');
+    expect(
       getCuaDriverReleaseAssetName('0.7.0', 'win32', 'unknown', {
         processArch: 'x64',
         env: { PROCESSOR_ARCHITECTURE: 'ARM64' },

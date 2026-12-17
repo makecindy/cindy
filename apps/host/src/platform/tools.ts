@@ -16,6 +16,7 @@ import { gateBuiltinMcpProviders } from '../../../desktop/src/main/mcp-integrati
 import type { GhostBrowserExtensionSlot } from '../../../desktop/src/main/cindy-brain/browserExtensionSlot.js';
 import { hostOutbound, resolveHostOutboundProxy } from '../outbound.mjs';
 import { createHostPowerMonitor } from './power.mjs';
+import { readHostDeviceName } from './machine-status.js';
 
 export function createHostPlatformTools(options: {
   profileDir: string;
@@ -46,7 +47,7 @@ export function createHostPlatformTools(options: {
   const loader = createUserRecipeLoader(() => { check(); return options.profileDir; });
   const writer = createUserRecipeWriter({ userRecipesDir: loader.userRecipesDir,
     openPath: async () => { throw new Error('UNSUPPORTED_CAPABILITY: Host has no folder window'); } });
-  const browser = createBrowserRuntime({ tempDir: () => os.tmpdir(), settings, managedLaunch: options.managedLaunch, recipes: { ...loader, ...writer },
+  const browser = createBrowserRuntime({ tempDir: () => os.tmpdir(), deviceName: () => readHostDeviceName(), settings, managedLaunch: options.managedLaunch, recipes: { ...loader, ...writer },
     secretIo: options.secretIo,
     createEmbeddedBackend: options.createEmbeddedBackend ?? (options.client ? (() => {
       const executorKey = randomUUID();

@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 import { eq, sql } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../client/current.js';
 import { sessions } from '../schema.js';
-import { projectForNewTask } from '../../mcp-integrations/projectManagementCore.js';
+import { projectForNewTask, projectForUserTask } from '../../mcp-integrations/projectManagementCore.js';
 import { openSession } from '../sessionOpening.js';
 import { sessionCreateToRow, sessionToCamel, normalizeRemoteHostId } from '../mapper.js';
 import { ensureDialogueWorkspaceDir } from '../dialogueWorkspace.js';
@@ -22,7 +22,9 @@ import { managedWorktreeRoot } from '../../worktree/managedResourcePath.js';
 import { withWorktreeResourceLocks } from '../../worktree/resourceLock.js';
 import { createLogger } from '../../logger.js';
 import { withSessionRouteLock } from '../sessionRouteLock.js';
+import { createWorktreeCreateProgressEmitter } from '../../worktree/createProgressThrottleCore.js';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../worktree/types.js';
+import type { WorktreeProvisioningProgress } from '../../../shared/worktreeProvisioning.js';
 import { isValidWorktreeSparseProfileId } from '../../../shared/worktreeSparseProfile.js';
 
 const log = createLogger('local-db-sessions');
@@ -48,8 +50,13 @@ export interface UserSessionCreatePorts {
   senderId: number;
   userDataDir: string;
   notifyPluginSessionCreated(input: { sessionId: string; workdir?: string }): void;
+  onWorktreeCreateProgress?: (sessionId: string, progress: WorktreeProvisioningProgress) => void;
   localPluginWorktrees?: {
-    create(request: CreateWorktreeReq, assertCurrent: () => void): Promise<CreateWorktreeResp>;
+    create(
+      request: CreateWorktreeReq,
+      assertCurrent: () => void,
+      onProgress?: (progress: WorktreeProvisioningProgress) => void,
+    ): Promise<CreateWorktreeResp>;
     discard(sessionId: string, path: string, canRemove: () => Promise<boolean>): Promise<unknown>;
   };
 }
@@ -176,9 +183,13 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       remoteHostId: createBody?.remoteHostId,
       userData: ports.userDataDir,
     });
-    const membership = requestedKind === 'project' && !createBody?.remoteHostId
-      ? await projectForNewTask(explicitWorkingDir, createBody?.projectDir)
-      : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
+    const localUserProject = createBody?.workspaceKind === 'project' && !createBody.remoteHostId &&
+      createBody.projectDir === undefined && !ports.review && !createBody.source && !isDeviceLinkInvoke();
+    const membership = localUserProject && explicitWorkingDir
+      ? await projectForUserTask(explicitWorkingDir)
+      : requestedKind === 'project' && !createBody?.remoteHostId
+        ? await projectForNewTask(explicitWorkingDir, createBody?.projectDir)
+        : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
     assertOwner();
     const workspaceKind = membership?.workspaceKind ?? requestedKind;
     if (ports.expectedWorkspaceKind && ports.expectedWorkspaceKind !== workspaceKind)
@@ -253,7 +264,14 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
             ownerInflight.add(id);
           }, undefined, () => 'createUserSession:reserve');
           try {
-            const result = await worktrees.create(request, assertCurrent);
+            const onProgress = ports.onWorktreeCreateProgress
+              ? createWorktreeCreateProgressEmitter((progress) => {
+                  ports.onWorktreeCreateProgress?.(request.sessionId, progress);
+                })
+              : undefined;
+            const result = await (onProgress
+              ? worktrees.create(request, assertCurrent, onProgress)
+              : worktrees.create(request, assertCurrent));
             if (!result.ok) throwIpcError('PRECONDITION_FAILED', 'Could not create the task worktree');
             const worktreePath = normalizeWorkingDirForStorage(result.meta.path)!;
             const isWorktreeUnclaimed = async () => {

@@ -7,6 +7,8 @@ export default {
   real: 'Live ErrorBanner, failed automation banner, historical error card, subagent error notice, ErrorNotice, localized details and redaction',
   notCovered: 'Live scheduler execution, host transport and new-task navigation; covered separately by targeted tests',
   cases: {
+    'claude-login': { about: 'Claude session sign-in recovery in the live banner', viewport: { width: 560, height: 210 } },
+    'claude-login-history': { about: 'Claude session sign-in guidance after reopening a task', viewport: { width: 320, height: 260 } },
     'safety-refusal': { about: 'Provider safety refusal offers Switch model & retry and smart-route switch without same-model Retry', viewport: { width: 640, height: 300 } },
     'safety-refusal-switched': { about: 'Provider safety refusal unlocks Retry after manually switching to another model', viewport: { width: 640, height: 240 } },
     'plugin-resume-timeout': { about: 'A cold ACP resume timeout lets the user retry the retained message' },
@@ -15,7 +17,7 @@ export default {
     'started-recovery': { about: '#14826: the same error after acceptance remains an interrupted reply', viewport: { width: 320, height: 300 } },
     'catalog-unconfirmed': { about: 'Unconfirmed model catalog retains the saved selection at 320 px', viewport: { width: 320, height: 440 } },
     'pr-dns': { about: 'Remote PR check DNS failure and actual probe time', viewport: { width: 320, height: 300 } },
-    'pre-run-blocked': { about: '#10609: a confirmed startup check block explains that execution did not begin', viewport: { width: 320, height: 300 } },
+    'pre-run-blocked': { about: '#10609: a confirmed startup check block explains that execution did not begin', viewport: { width: 320, height: 380 } },
     'embedded-schedule': { about: 'Embedded task failure keeps its warning without actions that replace the main route', viewport: { width: 320, height: 300 } },
     default: { about: 'Historical automatic execution failure' },
     narrow: { about: 'Automatic execution failure at 320 px', viewport: { width: 320, height: 540 } },
@@ -30,9 +32,17 @@ export default {
     'resume-live-narrow': { about: '#10187: live refusal at 320 px', viewport: { width: 320, height: 540 } },
     'resume-history-narrow': { about: '#10187: persisted refusal at 320 px', viewport: { width: 320, height: 540 } },
     'plugin-sign-in': { about: '2026-11-30: a local plugin engine task whose account must sign in offers a sign-in button' },
+    'plugin-action-required': { about: 'Plugin supplies a localized plain-text reason and a settings action' },
+    'plugin-managed-sign-in': { about: 'A plugin-managed engine opens its own settings' },
+    'plugin-managed-sign-in-narrow': { about: 'Plugin sign-in guidance at 320 px', viewport: { width: 320, height: 320 } },
     'plugin-sign-in-narrow': { about: '2026-11-30: plugin engine sign-in action at 320 px', viewport: { width: 320, height: 540 } },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('claude-login')) {
+      assert.ok(await page.getByText(await ui.t('chat.errorBanner.claudeSessionLoginMismatch'), { exact: true }).isVisible());
+      assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '0');
+      return;
+    }
     if (ui.case === 'safety-refusal') {
       assert.ok(await page.getByText(await ui.t('chat.errorBanner.providerSafetyRefusal'), { exact: true }).isVisible());
       assert.equal(await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).count(), 0);
@@ -86,6 +96,7 @@ export default {
     }
     if (ui.case === 'pre-run-blocked') {
       const notice = page.getByTestId('unread-failed-schedule-banner');
+      assert.ok(await notice.getByText(/Release monitor.*release-check\.mjs.*HTTP 404.*4/s).isVisible());
       assert.ok(await notice.getByText(await ui.t('chat.unreadFailedScheduleBanner.preRunBlocked'), { exact: true }).isVisible());
       const show = notice.getByRole('button', { name: await ui.t('chat.errorBanner.networkShowRaw'), exact: true });
       assert.equal(await show.getAttribute('aria-expanded'), 'false');
@@ -106,6 +117,29 @@ export default {
       for (const key of ['settings.tabs.providers', 'settings.sections.auxiliaryModels']) {
         assert.equal(await page.getByRole('button', { name: await ui.t(key), exact: true }).count(), expected);
       }
+      return;
+    }
+    if (ui.case === 'plugin-action-required') {
+      await page.getByText(/Example Worker[:：]/).waitFor({ state: 'visible' });
+      const retry = page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true });
+      await retry.click();
+      assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '1');
+      await page.getByRole('button', {
+        name: await ui.t('chat.errorBanner.openNamedPluginSettings', { pluginName: 'Example Worker' }),
+        exact: true,
+      }).click();
+      await page.locator('[data-route="/plugins?ghost=example-worker&section=settings&device=local"]')
+        .waitFor({ state: 'visible' });
+      return;
+    }
+    if (ui.case.startsWith('plugin-managed-sign-in')) {
+      const message = await ui.t('chat.errorBanner.pluginLoginRequired', { pluginName: 'Example Worker' });
+      await page.getByText(message, { exact: true }).waitFor({ state: 'visible' });
+      const action = page.getByRole('button', { name: await ui.t('chat.errorBanner.openPluginSettings'), exact: true });
+      assert.ok(await action.isVisible());
+      await action.click();
+      await page.locator('[data-route="/plugins?ghost=example-worker&section=settings&device=local"]')
+        .waitFor({ state: 'visible' });
       return;
     }
     if (ui.case.startsWith('plugin-sign-in')) {

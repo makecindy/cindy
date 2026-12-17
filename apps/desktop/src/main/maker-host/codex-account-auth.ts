@@ -256,10 +256,18 @@ function codexAccountState(providerId: string): AuthState {
   }
 }
 
-async function prepareCodexAccountHome(providerId: string, managedRoots: readonly string[], managedSkills: Awaited<ReturnType<NonNullable<AgentDeps['getManagedSkills']>>>): Promise<string> {
+async function prepareCodexAccountHome(
+  providerId: string,
+  managedRoots: readonly string[],
+  managedSkills: Awaited<ReturnType<NonNullable<AgentDeps['getManagedSkills']>>>,
+  appDataDir?: string,
+): Promise<string> {
   if (!codexAccountState(providerId).authenticated) throw new Error('Codex account requires login');
   const home = codexAccountHome(providerId);
-  await Promise.all([prepareCodexGlobalSkillsLinks(home, { managedRoots, managedSkills }), prepareCodexGlobalRulesCopy(home)]);
+  await Promise.all([
+    prepareCodexGlobalSkillsLinks(home, { managedRoots, appDataDir, managedSkills }),
+    prepareCodexGlobalRulesCopy(home),
+  ]);
   const plugins = await prepareCodexGlobalPluginsBridge(home, {
     capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
   });

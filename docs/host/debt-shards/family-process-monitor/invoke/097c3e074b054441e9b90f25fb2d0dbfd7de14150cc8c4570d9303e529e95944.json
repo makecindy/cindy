@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "process-monitor:terminate-agent",
+  "row": "| `process-monitor:terminate-agent` | invoke | contract | — | 0 | `process-monitor/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -49,6 +49,7 @@ function initialEstimatedTotalMs(databaseBytes: number): number {
 export function beginDbSlimmingStartupProgress(
   request: DbSlimmingRequestRecord,
   now: () => number = Date.now,
+  cancellable = request.phase === 'scheduled',
 ): DbSlimmingStartupProgressJob {
   if (activeJob) throw new Error('database cleanup startup progress is already active');
   const startedAt = now();
@@ -60,7 +61,7 @@ export function beginDbSlimmingStartupProgress(
       requestId: request.id,
       phase: 'preparing',
       progress: 1,
-      cancellable: request.phase === 'scheduled',
+      cancellable,
       startedAt,
       updatedAt: startedAt,
       estimatedTotalMs: initialEstimatedTotalMs(request.beforeBytes),

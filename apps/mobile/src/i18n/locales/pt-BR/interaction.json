@@ -210,6 +210,10 @@
     "input_handoff": {
       "title": "Entrada manual necessária",
       "label": "Entrada manual"
+    },
+    "plugin_publish_confirm": {
+      "title": "Escolher a visibilidade",
+      "label": "Publicar"
     }
   },
   "rewind": {
@@ -569,5 +573,41 @@
     "attribution": "Por {{name}}",
     "environment": "Ambiente incluído",
     "identitySettings": "Nome e conta"
+  },
+  "pluginPublish": {
+    "confirmTitle": "Publicar {{name}}",
+    "cancel": "Cancelar",
+    "confirm": "Publicar",
+    "denied": {
+      "title": "Não é possível publicar este plugin",
+      "forbidden": "A publicação por membros está desativada na sua organização ou você não tem permissão para publicar. Fale com um administrador.",
+      "archived": "Este plugin está arquivado e não pode receber novas versões.",
+      "commonManaged": "Este plugin é gerenciado pelos administradores e não pode ser publicado nem alterado aqui.",
+      "repositoryManaged": "Este plugin é publicado pelo repositório de código. Publique novas versões por lá."
+    },
+    "all": "Todos os membros",
+    "specified": "Departamentos e membros específicos",
+    "keepCurrent": "Manter a visibilidade atual",
+    "blockedLocked": "Você não pode alterar a visibilidade deste plugin, ou ela não pôde ser lida agora. Cancele e publique sem defini-la, ou peça ao autor do plugin para alterá-la.",
+    "blockedLegacyRoles": "A visibilidade atual deste plugin inclui condições de função antigas e não pode ser alterada ao publicar. Cancele e publique sem defini-la, depois altere-a nos detalhes do plugin.",
+    "notFound": "Não encontrado",
+    "ambiguous": "Várias pessoas têm esse nome. Escolha no seletor.",
+    "roleLabels": {
+      "owner": "Proprietário",
+      "admin": "Administrador",
+      "finance": "Financeiro",
+      "department_manager": "Administrador de departamento",
+      "member": "Membro"
+    },
+    "tooMany": "{{kind}}: no máximo {{max}}, {{count}} selecionados. Remova alguns primeiro.",
+    "search": "Pesquise departamentos, nomes de membros ou e-mails",
+    "remove": "Remover {{name}}",
+    "addEmail": "Adicionar por e-mail {{email}}",
+    "loadMore": "Carregar mais",
+    "selected": "{{count}} selecionados",
+    "retry": "Tentar novamente",
+    "members": "Membros",
+    "departments": "Departamentos",
+    "loadFailed": "Não foi possível carregar"
   }
 }

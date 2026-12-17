@@ -16,7 +16,7 @@ async function fixture(t: TestContext, options: { opener?: boolean } = {}) {
   await persist();
   const state = { leased: true, ownerId: 'owner-a', holdGeneration: 1, starts: 0, opened: [] as string[], refreshes: 0, wecomAdds: 0, revokeOnDefaults: false,
     successor: null as BotImConnectionAddPorts | null, feishuPayload: null as { assertWritable?: () => void } | null,
-    onAdopt: () => {}, onWecomAdd: () => {}, onSetConfig: () => {}, wecomSwapped: false, removals: { original: [] as string[], successor: [] as string[] } };
+    onAdopt: () => {}, onWecomAdd: () => {}, onSetConfig: () => {}, wecomSwapped: false, wecomClosed: false, removals: { original: [] as string[], successor: [] as string[] } };
   const admission = { assertCurrent() { if (!state.leased) throw new Error('lease retired'); } };
   let hook = (_stage: string) => {};
   const telegram = {
@@ -77,7 +77,7 @@ async function fixture(t: TestContext, options: { opener?: boolean } = {}) {
       assertCommittedOwner();
       return { ok: true };
     } }),
-    wecom: () => wecom[state.wecomSwapped ? 'successor' : 'original'],
+    wecom: () => (state.wecomClosed ? null : wecom[state.wecomSwapped ? 'successor' : 'original']),
     sessionAuth: () => ({
       config: () => ({}) as never,
       resolveDefaults: (async () => { if (state.revokeOnDefaults) state.leased = false; return { agentKind: 'pi', model: 'm', providerId: 'p1' }; }) as never,
@@ -188,6 +188,21 @@ test('T3: a WeCom rollback stays on the original executor and stops once the lea
     f.state.wecomSwapped = false;
   }
   assert.deepEqual(f.state.removals, { original: ['bic_w'], successor: [] });
+});
+
+test('T3: releasing the Host IM runtime during WeCom polling retires cleanly without unhandled rejection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await fixture(t);
+  const rejections: unknown[] = [];
+  const onRejection = (reason: unknown) => { rejections.push(reason); };
+  process.on('unhandledRejection', onRejection);
+  t.after(() => { process.off('unhandledRejection', onRejection); });
+  await f.call('botImConnection:wecom-registration-begin', { botId: 'bot-1' });
+  f.state.wecomClosed = true;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual(rejections, []);
+  assert.equal(f.state.wecomAdds, 0);
 });
 
 test('adopt: a committed adoption is delivered across a hold renewal of the same owner but not to another owner', async t => {

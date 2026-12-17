@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "言谈之录悉承",
     "handoffCoverageCondensed": "旧讯已约，原录犹存",
     "handoffContentTitle": "交接之文",
+    "resumedComplete": "旧谈已续，间录已补",
+    "resumedCondensed": "旧谈已续，间录从简",
+    "workLogSize": "事录 · {{total}} 项",
     "sessionResumedPill": "已续原差事",
     "handoffContentDesc": "交接之文——转换时遣予新引擎之上下文摘要（不入言谈录，唯示于此）",
     "handoffContentDescEnglishSource": "交接之文——转换时遣予新引擎之上下文摘要，原文为英文（不入言谈录，唯示于此）",
@@ -373,6 +376,8 @@
     "loadingOriginal": "方载原图…",
     "sourceMissing": "原图已不在此机，请重纳原卷。",
     "deviceOffline": "机尚未连接，请复连后再试。",
+    "agentNetUnavailable": "请查手机与电脑是否皆已启用 Agent-Net，复连后再试。",
+    "checkAgentNet": "请查 Agent-Net 设置",
     "cancelAnnotation": "罢标注",
     "cancel": "罢",
     "undoLastStroke": "撤上一笔",
@@ -395,6 +400,7 @@
     "annotateImageUnavailable": "标注此图（暂不可用）"
   },
   "queue": {
+    "savingLocally": "方存…",
     "continueSystemInstruction": "续未竟之差事（系统指令）",
     "systemInstruction": "系统之令",
     "withSource": "{{source}}：{{message}}",

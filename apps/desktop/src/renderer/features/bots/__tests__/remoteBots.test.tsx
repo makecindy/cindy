@@ -3,7 +3,8 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   owner: 'owner-a',
-  devices: [] as any[],
+  authenticated: true,
+  devices: [] as any[] | null,
   invoke: vi.fn(),
   cloudEnabled: false,
   actors: [] as Array<{ externalId: string; homeDeviceId: string | null }>,
@@ -16,7 +17,7 @@ vi.mock('../companionCloudStore', () => ({
   companionCloudApi: () => ({ listCindyCopies: h.copies }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ dataOwnerId: h.owner, isAuthenticated: true }),
+  useAuth: () => ({ dataOwnerId: h.owner, isAuthenticated: h.authenticated }),
 }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => h.devices,
@@ -26,6 +27,7 @@ import { useRemoteBotSync, useRemoteBots, useRemoteCindyIds, markRemoteBotRead, 
 import { parseRemoteCollectionListRequest, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { parseRemoteBots, remoteBotKey, isRemoteBotUnread } from '../remoteBotRoster';
 import { setDataOwnerGeneration, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { resetBotReadStateForTests, startBotReadStateSync, getBotReadStateSyncStatus, subscribeBotReadState } from '../botReadState';
 import { botReadStateFixture } from './botReadStateFixture';
 let reads: ReturnType<typeof botReadStateFixture>;
@@ -68,6 +70,8 @@ beforeEach(async () => {
   h.actors = [];
   h.copies.mockReset();
   h.owner = `owner-${Math.random()}`;
+  h.authenticated = true;
+  revokedDevicesStore.clearAll();
   setDataOwnerGeneration(h.owner);
   reads = botReadStateFixture();
   h.devices = [host('a'), host('b')];
@@ -138,19 +142,28 @@ it('keeps a corrupt migration source intact even after the main window obtains a
   localStorage.setItem(key, '{corrupt');
   stopReads = startBotReadStateSync();
   await readStateSettled();
-  const { result } = renderHook(useRoster);
-  await waitFor(() => expect(result.current).toHaveLength(2));
-  expect(getBotReadStateSyncStatus().corruptSources).toContain(key);
-  expect(localStorage.getItem(key)).toBe('{corrupt');
+  vi.useFakeTimers();
+  try {
+    const { result } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(result.current).toHaveLength(2);
+    expect(getBotReadStateSyncStatus().corruptSources).toContain(key);
+    expect(localStorage.getItem(key)).toBe('{corrupt');
+  } finally { vi.useRealTimers(); }
 });
 it('lets secondary mirrors update but never replace the main window roster cache', async () => {
   window.history.replaceState({}, '', '/?secondaryWindow=1');
   const write = vi.spyOn(Storage.prototype, 'setItem');
-  const { result } = renderHook(useRoster);
-  await waitFor(() => expect(result.current).toHaveLength(2));
-  act(() => markRemoteBotRead('a', 'same-bot', 300));
-  expect(result.current.find(bot => bot.deviceId === 'a')?.readAt).toBe(300);
-  expect(write).not.toHaveBeenCalled();
+  vi.useFakeTimers();
+  try {
+    const { result } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(result.current).toHaveLength(2);
+    act(() => markRemoteBotRead('a', 'same-bot', 300));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(result.current.find(bot => bot.deviceId === 'a')?.readAt).toBe(300);
+    expect(write).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
 });
 
 describe('remote teammate roster', () => {
@@ -235,6 +248,30 @@ it('does not let a late initial online state undo a stopped relay push', async (
   await act(async () => finish({ linkStatus: 'online' }));
   expect(h.invoke).not.toHaveBeenCalled();
 });
+it('requires fresh choice evidence after reconnect even if the first roster read fails', async () => {
+  h.devices = [host('a')];
+  const pending = collection();
+  Object.assign(pending.items[0].display, { teammateActivity: { phase: 'needs-interaction', hasPendingChoice: true } });
+  h.invoke.mockResolvedValue(pending);
+  const { result } = renderHook(useRoster);
+  await waitFor(() => expect(result.current[0]?.hasPendingChoice).toBe(true));
+  act(() => h.status({ status: 'reconnecting' }));
+  expect(result.current[0]).toMatchObject({ online: false });
+  expect(result.current[0].hasPendingChoice).toBeFalsy();
+  h.invoke.mockRejectedValue(new Error('roster temporarily unavailable'));
+  act(() => h.status({ status: 'online' }));
+  await waitFor(() => expect(result.current[0].online).toBe(true));
+  expect(result.current[0].hasPendingChoice).toBeFalsy();
+  expect(result.current[0].teammateActivity).toBeUndefined();
+
+  h.invoke.mockResolvedValue(collection());
+  act(() => h.status({ status: 'online' }));
+  await waitFor(() => expect(result.current[0].hasPendingChoice).toBe(false));
+  h.invoke.mockResolvedValue(pending);
+  act(() => h.status({ status: 'online' }));
+  await waitFor(() => expect(result.current[0].hasPendingChoice).toBe(true));
+});
+
 it('keeps cached companions offline on reconnect and preserves device-qualified unread state', async () => {
   const withReply = (at: number) => { const value = collection(); Object.assign(value.items[0].display, { lastReplyAt: at }); return value; };
   h.invoke.mockResolvedValue(withReply(100));
@@ -330,6 +367,26 @@ const taskReads = () => h.invoke.mock.calls.filter(call => call[1] === 'maker:bo
 const rosterReads = () => h.invoke.mock.calls.filter(call => call[1] === REMOTE_RESOURCE_LIST_CHANNEL).length;
 
 describe('remote roster invalidation', () => {
+  it('refreshes a completed remote conversation when its last choice opens or closes', async () => {
+    let pending = false;
+    h.invoke.mockImplementation(async (device, channel) => {
+      if (channel !== REMOTE_RESOURCE_LIST_CHANNEL) return { ok: true, delegations: [] };
+      const response = collection();
+      Object.assign(response.items[0].display, {
+        teammateActivity: { phase: 'completed', hasPendingChoice: device === 'a' && pending },
+      });
+      return response;
+    });
+    const { result } = renderHook(useRoster);
+    await waitFor(() => expect(result.current).toHaveLength(2));
+    for (const value of [true, false]) {
+      pending = value;
+      act(() => h.push({ deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId: 'teammates' } }));
+      await waitFor(() => expect(result.current.find(bot => bot.deviceId === 'a')?.hasPendingChoice).toBe(value));
+      expect(result.current.find(bot => bot.deviceId === 'b')?.hasPendingChoice).toBe(false);
+    }
+  });
+
   it('ignores group changes and still refreshes on a payload-less notification', async () => {
     h.devices = [host('a')];
     vi.useFakeTimers();
@@ -540,6 +597,244 @@ const teammatesAB = () => {
 const createdBy = (sessionId: string) => ({ ok: true, delegations: [
   { requestingBotId: sessionId === 'canonical' ? 'same-bot' : 'second-bot', childSessionId: `${sessionId}-child` }] });
 const taskTargets = () => h.invoke.mock.calls.filter(call => call[1] === 'maker:bot-delegations:list').map(call => call[2][0]);
+
+const rosterWithBots = (count: number) => ({
+  collectionId: 'teammates',
+  items: Array.from({ length: count }, (_, i) => {
+    const number = String(i).padStart(3, '0');
+    return {
+      ref: { collectionId: 'teammates', kind: 'bot', id: `bot-${number}` },
+      display: { title: `Fixture ${number}`, lastReplyAt: 100 },
+      links: [{ rel: 'conversation', target: { kind: 'session', sessionId: `session-${number}` } }],
+    };
+  }),
+});
+
+it('does not write the roster cache for read acknowledgements', async () => {
+  h.devices = [host('a')];
+  h.invoke.mockImplementation(async (_device, channel) => channel === REMOTE_RESOURCE_LIST_CHANNEL
+    ? rosterWithBots(8) : { ok: true, delegations: [] });
+  const key = `cindy.remoteBots.v1.${h.owner}`;
+  const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  vi.useFakeTimers();
+  try {
+    const { result } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const saved = window.localStorage.getItem(key)!;
+    expect(JSON.parse(saved)).toHaveLength(8);
+    setItem.mockClear();
+    for (let at = 200; at < 210; at++) {
+      await act(async () => { markRemoteBotRead('a', 'bot-000', at); });
+      expect(result.current[0].readAt).toBe(at);
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const writes = setItem.mock.calls.filter(([written]) => written === key);
+    expect({ writes: writes.length, bytes: writes.reduce((total, [, value]) => total + Buffer.byteLength(value), 0) })
+      .toEqual({ writes: 0, bytes: 0 });
+    expect(window.localStorage.getItem(key)).toBe(saved);
+  } finally { vi.useRealTimers(); }
+});
+
+it('batches 64 delegation results in the roster cache while publishing progress immediately', async () => {
+  h.devices = [host('a')];
+  const roster = rosterWithBots(64);
+  const attribution = (suffix: string) => ({ ok: true, delegations: [{ requestingBotId: `bot-${suffix}`, childSessionId: `child-${suffix}` }] });
+  let first!: (result: unknown) => void;
+  let second!: (result: unknown) => void;
+  h.invoke.mockImplementation(async (_device, channel, [session]) => {
+    if (channel === REMOTE_RESOURCE_LIST_CHANNEL) return roster;
+    if (session === 'session-000') return new Promise(resolve => { first = resolve; });
+    if (session === 'session-001') return new Promise(resolve => { second = resolve; });
+    return attribution(String(session).slice(-3));
+  });
+  const key = `cindy.remoteBots.v1.${h.owner}`;
+  const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  vi.useFakeTimers();
+  try {
+    const { result } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    setItem.mockClear();
+    await act(async () => { first(attribution('000')); });
+    expect(result.current[0].delegatedSessionIds).toEqual(['child-000']);
+    expect(result.current[1].delegatedSessionIds).toBeUndefined();
+    await act(async () => { second(attribution('001')); });
+    expect(result.current.filter(bot => bot.delegatedSessionIds?.length === 1)).toHaveLength(64);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const saved = window.localStorage.getItem(key)!;
+    expect(JSON.parse(saved)[63].delegatedSessionIds).toEqual(['child-063']);
+    const writes = setItem.mock.calls.filter(([written]) => written === key);
+    expect({ writes: writes.length, bytes: writes.reduce((total, [, value]) => total + Buffer.byteLength(value), 0) })
+      .toEqual({ writes: 1, bytes: Buffer.byteLength(saved) });
+  } finally { vi.useRealTimers(); }
+});
+
+it('retries an unchanged roster after a failed cache write', async () => {
+  h.devices = [host('a')];
+  h.invoke.mockImplementation(async (_device, channel) => channel === REMOTE_RESOURCE_LIST_CHANNEL
+    ? collection() : createdBy('canonical'));
+  const key = `cindy.remoteBots.v1.${h.owner}`;
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('storage temporarily unavailable'); });
+  vi.useFakeTimers();
+  try {
+    renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(window.localStorage.getItem(key)).toBeNull();
+    act(() => h.status({ status: 'online' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const attempts = setItem.mock.calls.filter(([written]) => written === key);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0][1]).toBe(attempts[1][1]);
+    expect(window.localStorage.getItem(key)).toBe(attempts[1][1]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('keeps completed delegations when a newer roster supersedes a pending read', async () => {
+  h.devices = [host('a')];
+  const held: Array<(value: unknown) => void> = [];
+  h.invoke.mockImplementation(async (_device, channel, [session]) => {
+    if (channel === REMOTE_RESOURCE_LIST_CHANNEL) return teammatesAB();
+    if (session === 'canonical') return createdBy(session);
+    return new Promise(resolve => { held.push(resolve); });
+  });
+  vi.useFakeTimers();
+  try {
+    const { result } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current[0].delegatedSessionIds).toEqual(['canonical-child']);
+    await act(async () => { h.status({ status: 'online' }); });
+    expect(held).toHaveLength(2);
+    await act(async () => { held[0]({ ok: true, delegations: [{ requestingBotId: 'second-bot', childSessionId: 'stale' }] }); });
+    expect(result.current.map(bot => bot.delegatedSessionIds)).toEqual([['canonical-child'], undefined]);
+    await act(async () => { held[1](createdBy('second')); await vi.advanceTimersByTimeAsync(500); });
+    expect(result.current.map(bot => bot.delegatedSessionIds)).toEqual([['canonical-child'], ['second-child']]);
+    expect(taskTargets()).toEqual(['canonical', 'second', 'second']);
+    const saved = JSON.parse(window.localStorage.getItem(`cindy.remoteBots.v1.${h.owner}`)!);
+    expect(saved.map((bot: { delegatedSessionIds: string[] }) => bot.delegatedSessionIds)).toEqual([['canonical-child'], ['second-child']]);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['revocation', 'empty roster'] as const)('commits %s and ignores the interrupted delegation', async (reason) => {
+  h.devices = [host('a')];
+  let finish!: (value: unknown) => void;
+  let roster = collection();
+  h.invoke.mockImplementation(async (_device, channel) => channel === REMOTE_RESOURCE_LIST_CHANNEL
+    ? roster : new Promise(resolve => { finish = resolve; }));
+  const key = `cindy.remoteBots.v1.${h.owner}`;
+  const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  vi.useFakeTimers();
+  try {
+    const { result } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(JSON.parse(window.localStorage.getItem(key)!)).toHaveLength(1);
+    setItem.mockClear();
+    await act(async () => {
+      if (reason === 'revocation') revokedDevicesStore.markRevoked('a');
+      else { roster = { ...roster, items: [] }; h.status({ status: 'online' }); }
+    });
+    expect(window.localStorage.getItem(key)).toBe('[]');
+    await act(async () => { finish(createdBy('canonical')); await vi.advanceTimersByTimeAsync(500); });
+    expect(result.current).toEqual([]);
+    expect(setItem.mock.calls.filter(([written]) => written === key)).toEqual([[key, '[]']]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('commits a revocation while the device directory is unavailable', async () => {
+  h.devices = [host('a'), host('b')];
+  h.invoke.mockImplementation(async (_device, channel) => channel === REMOTE_RESOURCE_LIST_CHANNEL
+    ? collection() : { ok: true, delegations: [] });
+  const key = `cindy.remoteBots.v1.${h.owner}`;
+  const storedDevices = () => JSON.parse(window.localStorage.getItem(key) ?? '[]').map((bot: { deviceId: string }) => bot.deviceId);
+  const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  vi.useFakeTimers();
+  try {
+    const { result, rerender, unmount } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(getBotReadStateSyncStatus().phase).toBe('ready');
+    expect(storedDevices()).toEqual(['a', 'b']);
+    setItem.mockClear();
+
+    h.devices = null;
+    rerender();
+    act(() => revokedDevicesStore.markRevoked('a'));
+    const visible = result.current.map(bot => bot.deviceId);
+    const storedAtRevocation = storedDevices();
+    unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+    expect({ visible, storedAtRevocation, storedAfterUnmount: storedDevices(),
+      writes: setItem.mock.calls.filter(([written]) => written === key).length })
+      .toEqual({ visible: ['b'], storedAtRevocation: ['b'], storedAfterUnmount: ['b'], writes: 1 });
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['main', 'secondary'] as const)('handles a revocation while the first read snapshot is loading in the %s window', async (windowRole) => {
+  stopReads();
+  resetBotReadStateForTests();
+  h.devices = null;
+  if (windowRole === 'secondary') window.history.replaceState({}, '', '/?secondaryWindow=1');
+  const key = `cindy.remoteBots.v1.${h.owner}`;
+  window.localStorage.setItem(key, JSON.stringify(['a', 'b'].map(deviceId => ({
+    id: 'same-bot', deviceId, deviceName: deviceId, name: 'Writer',
+    avatar: '', avatarColor: '', description: '', preview: '', activityAt: 100,
+  }))));
+  const storedDevices = () => JSON.parse(window.localStorage.getItem(key) ?? '[]').map((bot: { deviceId: string }) => bot.deviceId);
+  const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  const readState = reads.bridge.botReadState;
+  let releaseSnapshot!: () => void;
+  const held = new Promise<void>(resolve => { releaseSnapshot = resolve; });
+  const read = vi.spyOn(reads.bridge, 'botReadState').mockImplementationOnce(async request => {
+    await held;
+    return readState(request);
+  });
+
+  vi.useFakeTimers();
+  try {
+    stopReads = startBotReadStateSync();
+    const { result, unmount } = renderHook(useRoster);
+    await act(async () => {});
+    expect(read.mock.calls[0]?.[0].action).toBe('snapshot');
+    expect(getBotReadStateSyncStatus().phase).toBe('loading');
+    expect(result.current.map(bot => bot.deviceId)).toEqual(['a', 'b']);
+
+    act(() => revokedDevicesStore.markRevoked('a'));
+    expect(result.current.map(bot => bot.deviceId)).toEqual(['b']);
+    expect(storedDevices()).toEqual(['a', 'b']);
+    expect(setItem).not.toHaveBeenCalled();
+
+    await act(async () => { releaseSnapshot(); await readStateSettled(); });
+    unmount();
+    expect({ devices: storedDevices(), writes: setItem.mock.calls.filter(([written]) => written === key).length })
+      .toEqual(windowRole === 'main' ? { devices: ['b'], writes: 1 } : { devices: ['a', 'b'], writes: 0 });
+  } finally {
+    releaseSnapshot();
+    vi.useRealTimers();
+  }
+});
+
+it.each(['switch', 'logout', 'new generation'] as const)('cancels a queued roster cache write on %s', async (boundary) => {
+  const previous = h.owner;
+  h.devices = [host('a')];
+  h.invoke.mockImplementation(async (_device, channel) => channel === REMOTE_RESOURCE_LIST_CHANNEL
+    ? collection() : createdBy('canonical'));
+  const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  vi.useFakeTimers();
+  try {
+    const { result, rerender } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current[0].delegatedSessionIds).toEqual(['canonical-child']);
+    expect(setItem).not.toHaveBeenCalled();
+    if (boundary === 'switch') h.owner = 'new-owner';
+    if (boundary === 'logout') h.authenticated = false;
+    setDataOwnerGeneration(h.authenticated ? h.owner : null);
+    if (boundary !== 'new generation') { h.devices = []; rerender(); }
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(setItem.mock.calls.some(([written]) => written === `cindy.remoteBots.v1.${previous}`)).toBe(false);
+    if (boundary !== 'new generation') expect(result.current).toEqual([]);
+  } finally {
+    if (!h.authenticated) setDataOwnerGeneration(previous);
+    vi.useRealTimers();
+  }
+});
 
 it('a superseded round timing out late cannot pause the round that replaced it', async () => {
   h.devices = [host('a')];

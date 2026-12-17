@@ -3,11 +3,10 @@ import { i18n } from '@/i18n';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import {
   mobileSessionBulkPatch,
-  type MobileSessionBulkAction,
   type MobileSessionBulkPatch,
 } from '@/session/sessionSelection';
 
-export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'copyLink' | 'fork' | 'snooze' | 'wake';
+export type SessionSwipeAction = 'pin' | 'unpin' | 'markUnread' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake';
 
 export interface SessionOptionsContext {
   pinnedSection?: true;
@@ -54,11 +53,23 @@ export function createSwipeRowRegistry(): SwipeRowRegistry {
 }
 
 export interface LatestWriteGuard {
-  begin(key: string, fields: readonly string[], observeFields?: readonly string[]): { isLatest(): boolean };
+  begin(
+    key: string,
+    fields: readonly string[],
+    observeFields?: readonly string[],
+  ): { isLatest(): boolean; markSettled(): void };
+  advanceSnapshotFences(key: string, fields: readonly string[]): void;
+  captureSnapshot(key: string, fields: readonly string[]): { staleFields(): string[] };
 }
 
 export function createLatestWriteGuard(): LatestWriteGuard {
   const seqs = new Map<string, number>();
+  const snapshotFences = new Map<string, number>();
+  const bumpSnapshotFences = (slots: readonly string[]) => {
+    for (const slot of slots) {
+      snapshotFences.set(slot, (snapshotFences.get(slot) ?? 0) + 1);
+    }
+  };
   return {
     begin(key, fields, observeFields = []) {
       const mine = fields.map((field) => {
@@ -67,12 +78,34 @@ export function createLatestWriteGuard(): LatestWriteGuard {
         seqs.set(slot, seq);
         return [slot, seq] as const;
       });
+      const mineSlots = mine.map(([slot]) => slot);
+      bumpSnapshotFences(mineSlots);
       const observed = observeFields.map((field) => {
         const slot = `${key} ${field}`;
         return [slot, seqs.get(slot)] as const;
       });
+      let settled = false;
       return {
         isLatest: () => [...mine, ...observed].every(([slot, seq]) => seqs.get(slot) === seq),
+        markSettled: () => {
+          if (settled) return;
+          settled = true;
+          bumpSnapshotFences(mineSlots);
+        },
+      };
+    },
+    advanceSnapshotFences(key, fields) {
+      bumpSnapshotFences(fields.map((field) => `${key} ${field}`));
+    },
+    captureSnapshot(key, fields) {
+      const captured = fields.map((field) => {
+        const slot = `${key} ${field}`;
+        return [field, slot, snapshotFences.get(slot)] as const;
+      });
+      return {
+        staleFields: () => captured
+          .filter(([, slot, seq]) => snapshotFences.get(slot) !== seq)
+          .map(([field]) => field),
       };
     },
   };
@@ -239,14 +272,17 @@ export function buildSessionActionMenu(
   snooze?: { snoozedUntil?: string | null; snoozedAt?: string | null; userSendAt?: string | null },
   allowAiRename = false,
   allowFork = false,
+  allowMarkUnread = false,
 ): SessionActionMenuItem[] {
   const pinToggle = pinToggleAction(pinnedAt);
   const statusToggle = statusToggleAction(status);
   return [
     { action: 'rename', label: i18n.t('session.menu.renameAction') },
     ...(allowAiRename ? [{ action: 'aiRename' as const, label: i18n.t('devices.list.renameSession.aiAction') }] : []),
-    { action: 'copyLink', label: i18n.t('session.menu.copyLinkAction') },
     { action: pinToggle.action, label: pinToggle.label },
+    ...(allowMarkUnread && status === 'active'
+      ? [{ action: 'markUnread' as const, label: i18n.t('session.menu.markAsUnread') }]
+      : []),
     ...(allowFork && status === 'active' ? [{ action: 'fork' as const, label: i18n.t('session.menu.fork') }] : []),
     ...(status !== 'archived' && snooze ? [
       { action: 'snooze' as const, label: i18n.t('devices.list.menu.inbox.snooze') },
@@ -258,7 +294,7 @@ export function buildSessionActionMenu(
 }
 
 export function swipeActionPatch(
-  action: MobileSessionBulkAction,
+  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake' | 'markUnread'>,
   now?: number,
 ): MobileSessionBulkPatch {
   return mobileSessionBulkPatch(action, now);

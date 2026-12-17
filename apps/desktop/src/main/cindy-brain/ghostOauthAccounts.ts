@@ -557,6 +557,35 @@ export class GhostOauthAccountManager {
     ).length;
   }
 
+  projectSecretStates(
+    instanceKey: string,
+    runtimeManifest: GhostManifest,
+  ): { expiredAccountCount: number; oauthScopeStale?: { secretKey: string; missingScopeCount: number } } {
+    let expiredAccountCount = 0;
+    let oauthScopeStale: { secretKey: string; missingScopeCount: number } | undefined;
+    for (const secret of runtimeManifest.network?.secrets ?? []) {
+      if (secret.source !== 'oauth' || !secret.oauth) continue;
+      const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secret.key)));
+      for (const account of manifest.accounts) {
+        if (account.status === 'expired' && account.expiredReason === 'oauth_client_changed') {
+          expiredAccountCount += 1;
+        }
+      }
+      if (oauthScopeStale !== undefined) continue;
+      const defaultRow = manifest.accounts.find((account) => account.id === manifest.defaultAccountId);
+      if (!defaultRow) continue;
+      const defaultExpired = defaultRow.reused
+        ? this.resolveReusableAccount(instanceKey, secret.key, secret.oauth, defaultRow.reused) === null
+        : defaultRow.status === 'expired';
+      if (defaultExpired) continue;
+      const missing = accountMissingScopes(secret.oauth.scopes ?? [], defaultRow);
+      if (missing.length > 0) {
+        oauthScopeStale = { secretKey: secret.key, missingScopeCount: missing.length };
+      }
+    }
+    return { expiredAccountCount, oauthScopeStale };
+  }
+
   private readClientConfig(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
@@ -659,7 +688,7 @@ export class GhostOauthAccountManager {
     return accounts;
   }
 
-  async reuseAccount(instanceKey: string, secretKey: string, decl: GhostOauthDecl, ref: GhostOauthAccountReference): Promise<GhostOauthConnectResult> {
+  async reuseAccount(instanceKey: string, secretKey: string, decl: GhostOauthDecl, ref: GhostOauthAccountReference, assertCurrent?: () => void): Promise<GhostOauthConnectResult> {
     const source = this.resolveReusableAccount(instanceKey, secretKey, decl, ref);
     if (!source) return { ok: false, error: 'INVALID_CONFIG' };
     const target = this.captureConnectTarget(instanceKey);
@@ -678,6 +707,7 @@ export class GhostOauthAccountManager {
       const row: AccountRow = existing ?? { id: randomUUID(), label: source.row.label, displayLabel: source.row.displayLabel,
         status: 'connected', createdAt: Date.now(), authScopes: [...source.scopes], authFace: 'subset', reused: { ...ref } };
       const next = { ...manifest, accounts: existing ? manifest.accounts : [...manifest.accounts, row], defaultAccountId: row.id };
+      assertCurrent?.();
       if (!this.deps.vault.store(instanceKey, accountsKey(secretKey), JSON.stringify(next))) return { ok: false as const, error: 'VAULT_WRITE_FAILED' as const };
       this.notifyConnected(instanceKey, secretKey, row.displayLabel ?? row.label);
       return { ok: true as const, account: toView(row, row.id, this.readAvatar(ref.instanceKey, ref.secretKey, ref.accountId), decl.scopes) };
