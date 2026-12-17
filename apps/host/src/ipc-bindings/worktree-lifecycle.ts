@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 import { gitWorktreeRepositoryAccess } from './git-worktree.js';
@@ -112,6 +113,9 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
         profileHoldGeneration: () => ports.profileHoldGeneration(),
       });
       return withRepository(args, ctx, async (repo, input) => {
+        if (path.relative(repo.root, request.baseRepo) !== path.relative(repo.root, repo.physical)) {
+          throwIpcError('PERMISSION_DENIED', 'Select the physical project directory to create a worktree');
+        }
         if (repo.gitDir !== repo.commonDir || !(await hasReadableGitHead(repo.root, async dir =>
           dir === repo.gitDir && authorizeGitDir(input.scope)(dir)))) {
           throwIpcError('PERMISSION_DENIED', 'The primary repository could not be verified');

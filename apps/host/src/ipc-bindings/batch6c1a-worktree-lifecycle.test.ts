@@ -316,6 +316,24 @@ test('Host keeps local long path recovery out of replayed receipts and registry 
   assert.deepEqual(await f.read('create', request), created);
 });
 
+test('Host refuses a project alias before creating a worktree', { timeout: 30_000 }, async context => {
+  const fixtureData = await fixture(context);
+  const project = path.join(fixtureData.repo, 'group', 'app');
+  fs.mkdirSync(project, { recursive: true });
+  const alias = path.join(fixtureData.repo, 'alias');
+  fs.writeFileSync(path.join(project, 'entry.txt'), 'nested');
+  const git = (...args: string[]) => execFileSync('git', ['-C', fixtureData.repo, ...args]);
+  git('add', 'group/app');
+  git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'nested');
+  fs.symlinkSync(project, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const onDemand of [false, true]) {
+    const request = { ...creation(alias), agentKind: 'codex', onDemand };
+    const response = await fixtureData.invoke('worktree:create', [request]);
+    assert.equal(response.status, 403, fixtureData.explain(response));
+    assert.equal(fs.existsSync(path.join(fixtureData.repo, '.cindy-worktrees', request.name)), false);
+  }
+});
+
 test('Host preserves the selected subproject in a reservation without extending the wire result', { timeout: 30_000 }, async context => {
   const fixtureData = await fixture(context);
   const project = path.join(fixtureData.repo, 'group', 'app');
