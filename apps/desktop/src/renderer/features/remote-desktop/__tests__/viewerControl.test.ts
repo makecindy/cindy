@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { RemoteDesktopLease, RemoteDesktopRequest } from '@cindy/device-link';
+import { DEFAULT_VIEWER_PREFERENCES } from '../../../../shared/remoteDesktopViewer';
 import type {
   RememberedViewerResolution,
   RemoteDesktopViewerApi,
@@ -151,6 +152,7 @@ async function fixture(
       }
     },
     resolution: memory,
+    preferences: async () => ({ ...DEFAULT_VIEWER_PREFERENCES, privacyScreen: false }),
     ...options.api,
   } satisfies RemoteDesktopViewerApi;
   const root = options.root ?? { clientWidth: 960, clientHeight: 1920 };
