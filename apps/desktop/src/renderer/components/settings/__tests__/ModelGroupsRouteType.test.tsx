@@ -21,7 +21,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => i18nValue,
 }));
-vi.mock('react-router-dom', () => ({ useInRouterContext: () => false }));
+vi.mock('react-router-dom', () => ({ useInRouterContext: () => false, useNavigate: () => vi.fn() }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: (...args: unknown[]) => h.toastError(...args), success: vi.fn() } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
