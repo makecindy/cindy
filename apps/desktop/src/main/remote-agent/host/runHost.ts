@@ -795,6 +795,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     authorization?: { receipt: string; record: CaptureCompanyUsage } }>();
   const startingRuns = new WeakSet<Run>();
   const confirmedStartupStops = new WeakSet<Run>();
+  const pendingStartupStops = new WeakMap<Run, Promise<void>>();
   const pendingStandbyCompletions = new Set<Run>();
   const uploads = new Map<string, Upload>();
   const groupSwitchTokens = new Map<string, GroupSwitchOffer>();
@@ -1945,8 +1946,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         || error instanceof AgentNotAuthenticatedError) {
         confirmedStartupStops.add(run);
         await settleArchiveMarker(run, 'startup-ended');
-      } else if (run.archiveMarker && error instanceof AgentStartupCleanupPendingError) {
-        void error.whenStopped.then(() => settleArchiveMarker(run, 'startup-ended')).catch(() => undefined);
+      } else if (error instanceof AgentStartupCleanupPendingError) {
+        const stopped = error.whenStopped.then(() => {
+          confirmedStartupStops.add(run);
+          void settleArchiveMarker(run, 'startup-ended');
+        }, () => undefined);
+        pendingStartupStops.set(run, stopped);
       }
       throw error;
     }
@@ -5523,6 +5528,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         await finishRun(run, request.mode === 'detach' ? 'detached' : 'closed', request.reason, true, false, request.mode);
         if (request.confirmStartupStop && !run.relay && !run.groupRouted) {
           await runStarts.get(run);
+          await pendingStartupStops.get(run);
           if (confirmedStartupStops.has(run)) return { startupStopped: true };
         }
         return {};

@@ -2031,7 +2031,7 @@ describe('remote agent round trip', () => {
     } finally { await host.dispose(); }
   });
 
-  it.each(['confirmed', 'legacy', 'rpc-failure', 'native-failure'])('fences late remote startup cleanup: %s', async mode => {
+  it.each(['confirmed', 'legacy', 'rpc-failure', 'native-failure', 'deferred-success', 'deferred-failure'])('fences late remote startup cleanup: %s', async mode => {
     const nativeClose = Promise.withResolvers<void>();
     const receipt = Promise.withResolvers<void>();
     const hostReplied = vi.fn();
@@ -2039,6 +2039,12 @@ describe('remote agent round trip', () => {
     const closed = vi.fn();
     const host = createHost(undefined, undefined, async input => {
       await gate.promise;
+      if (mode.startsWith('deferred-')) {
+        closed();
+        throw new AgentStartupCleanupPendingError('native cleanup pending', {
+          cause: new Error('startup stopped'), whenStopped: nativeClose.promise,
+        });
+      }
       const agent = fakeHostedAgent(input);
       return { ...agent, async close() {
         closed();
@@ -2082,13 +2088,14 @@ describe('remote agent round trip', () => {
       await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
       expect(settled).not.toHaveBeenCalled();
       expect(hostReplied).not.toHaveBeenCalled();
-      nativeClose.resolve();
+      if (mode === 'deferred-failure') nativeClose.reject(new Error('cleanup failed'));
+      else nativeClose.resolve();
       await vi.waitFor(() => expect(hostReplied).toHaveBeenCalledTimes(1));
       expect(host.limitUsage().total).toBe(0);
       expect(settled).not.toHaveBeenCalled();
       receipt.resolve();
       await cleanup;
-      expect(settled).toHaveBeenCalledExactlyOnceWith(mode === 'confirmed');
+      expect(settled).toHaveBeenCalledExactlyOnceWith(mode === 'confirmed' || mode === 'deferred-success');
       expect(closed).toHaveBeenCalledTimes(1);
       expect(hostSends).toHaveLength(0);
     } finally {
