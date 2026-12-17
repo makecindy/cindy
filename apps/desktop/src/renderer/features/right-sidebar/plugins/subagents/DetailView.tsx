@@ -670,7 +670,7 @@ function TranscriptDetailView({
                   if (intent === 'native' || intent === null) return;
                   event.preventDefault();
                   if (intent === 'ignore') return;
-                  void submitControl(composerActionForIntent(intent));
+                  void submitControl(composerActionForIntent(intent === 'steer' ? 'steer' : 'queue'));
                 }}
                 disabled={controlBusy}
                 maxLength={32_000}

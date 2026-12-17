@@ -3041,7 +3041,7 @@ export class AgentInputCoordinator {
           cur.pendingQueue = cur.pendingQueue.filter((q) => q.clientId !== item.clientId);
           this.removePendingCompactWaitClientId(cur, item.clientId);
           cur.queueEditLocks.delete(item.clientId);
-          if (cur.pendingQueue.length === 0) cur.queuePaused = false;
+          if (cur.pendingQueue.length === 0 && !opts.requireQueueHead) cur.queuePaused = false;
         }
         observation.policyBlocked = true;
         this.deps.onUserMessageBlocked?.(sessionId, item, verdict);
@@ -3259,7 +3259,7 @@ export class AgentInputCoordinator {
         latest.pendingQueue = latest.pendingQueue.filter((row) => row.clientId !== item.clientId);
         this.removePendingCompactWaitClientId(latest, item.clientId);
         latest.queueEditLocks.delete(item.clientId);
-        if (latest.pendingQueue.length === 0) latest.queuePaused = false;
+        if (latest.pendingQueue.length === 0 && !opts?.requireQueueHead) latest.queuePaused = false;
         observation.policyBlocked = true;
         log.info('discarding revoked queued steer before delivery', {
           sessionId, clientId: item.clientId, reason: queuedSteerRevocation, errorCode: queuedSteerRevocation,
@@ -3486,7 +3486,9 @@ export class AgentInputCoordinator {
     const sameVendorTurn =
       steerVendorTurnGeneration !== null &&
       this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration;
-    const previousBurstSendAt = sameVendorTurn && steerOwnerTurn ? this.burstOwnerSendAt(steerOwnerTurn) : undefined;
+    const sameBurstTurn = sameVendorTurn && this.deps.getTurnSessionIdentity?.(sessionId) === steerRuntime;
+    const previousBurstSendAt = sameBurstTurn && steerOwnerTurn ? this.burstOwnerSendAt(steerOwnerTurn) : undefined;
+    const acceptedBurstSendAt = sameBurstTurn && this.isBurstOwnerInput(item) ? item.hostAcceptedAtMs : undefined;
     if (sameVendorTurn && workerRecoverySource && !workerRecoverySource.signal.aborted &&
         this.deps.getTurnSessionIdentity?.(sessionId) === workerRecoverySource.runtime) {
       this.deps.workerInputs?.add(item.createOpts);
@@ -3494,9 +3496,9 @@ export class AgentInputCoordinator {
       workerRecoverySource = undefined;
     }
     accepted.activeTurn = {
-      burstOwnerSendAtMs: previousBurstSendAt !== undefined && this.isBurstOwnerInput(item)
-        ? Math.max(previousBurstSendAt, item.hostAcceptedAtMs ?? previousBurstSendAt)
-        : previousBurstSendAt,
+      burstOwnerSendAtMs: acceptedBurstSendAt === undefined
+        ? previousBurstSendAt
+        : Math.max(previousBurstSendAt ?? 0, acceptedBurstSendAt),
       replyInputClientIds: sameVendorTurn
         ? this.getActiveInputClientIds(sessionId, steerVendorTurnGeneration ?? undefined) : undefined,
       item,

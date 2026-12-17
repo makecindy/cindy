@@ -3565,6 +3565,25 @@ describe('burst follow-up delivery', () => {
     await followUp?.('C');
     expect(h.steerToAgent).not.toHaveBeenCalled();
     expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual(['B', 'C']);
+    h.setRunning(false);
+    coordinator.onTurnEvent(sid, 'done');
+    const dispatched = () => h.sendToAgent.mock.calls.flatMap(([, , , opts]) => queuedSendClientIds(opts));
+    await vi.waitFor(() => expect(dispatched()).toEqual(['A', 'B', 'C']));
+  });
+
+  it('starts the owners interval when their explicit steer succeeds in a turn started elsewhere', async () => {
+    const h = createHarness();
+    const { coordinator } = h;
+    await coordinator.ensureQueueRestored(sid);
+    coordinator.enqueue(sid, makeItem('A', 'Unauthored input'));
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
+    expect(coordinator.captureBurstFollowUp(sid, 30_000)).toBeUndefined();
+    await expect(coordinator.steer(sid, ownerInput('B'))).resolves.toBe(true);
+    const followUp = coordinator.captureBurstFollowUp(sid, 30_000);
+    expect(followUp).toBeTypeOf('function');
+    coordinator.enqueue(sid, ownerInput('C'));
+    await followUp?.('C');
+    expect(h.onSteerAccepted.mock.calls.map(([, input]) => input.clientId)).toEqual(['B','C']);
   });
 
   it('keeps a queued input in place if a pause arrives before the provider accepts it', async () => {
