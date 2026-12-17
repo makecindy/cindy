@@ -17619,6 +17619,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Permitir que esta janela navegue e crie pastas neste projeto remoto?",
+      "allowWindow": "Permitir acesso",
       "title": "Adicionar projeto remoto",
       "hint": "Selecione um host remoto conectado ou dispositivo controlável e escolha a pasta deste projeto.",
       "host": "Host remoto / dispositivo",

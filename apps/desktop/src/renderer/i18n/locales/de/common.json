@@ -17458,6 +17458,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Diesem Fenster erlauben, in diesem Remote-Projekt Ordner zu durchsuchen und zu erstellen?",
+      "allowWindow": "Zugriff erlauben",
       "title": "Remote-Projekt hinzufügen",
       "hint": "Wähle einen verbundenen Remote-Host oder ein steuerbares Gerät und dann den Ordner dieses Projekts.",
       "host": "Remote-Host / Gerät",

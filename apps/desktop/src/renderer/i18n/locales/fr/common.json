@@ -17619,6 +17619,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Autoriser cette fenêtre à parcourir et à créer des dossiers dans ce projet distant ?",
+      "allowWindow": "Autoriser l’accès",
       "title": "Ajouter un projet distant",
       "hint": "Choisissez un hôte distant connecté ou un appareil contrôlable, puis sélectionnez le dossier de ce projet.",
       "host": "Hôte distant / appareil",

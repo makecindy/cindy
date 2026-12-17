@@ -1,3 +1,9 @@
+import { EventEmitter } from 'node:events';
+import { createHostIpcDocumentPolicy } from '@cindy/maker-shared/host-ipc-registry';
+import { SSH_PROJECT_DIRECTORY_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/sshProjectDirectory.js';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { createSshProjectWindowCore } from '../../../desktop/src/main/host-window-adapters/sshProjectWindowCore.js';
+import { bindSshProjectDirectory } from './ssh-project-directory.js';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -56,7 +62,7 @@ const manager = { hostId: 'isolated', agent: 'pi' };
 
 let migratedDatabase: Buffer | undefined;
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, projects = false) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'wave4-ssh-')));
   const profile = path.join(root, 'CindyHost', resolveHostRegion());
@@ -181,8 +187,12 @@ async function fixture(context: TestContext) {
   const assembly = createHostAssemblyContext(sources);
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
-  const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 7);
+  const entries = [...HOST_IPC_FAMILIES[family], ...projects ? SSH_PROJECT_DIRECTORY_IPC : []];
+  const bindings = {
+    ...assembleHostFamilies(manifest, assembly)[family],
+    ...projects ? bindSshProjectDirectory(services as unknown as Parameters<typeof bindSshProjectDirectory>[0]) : {},
+  };
+  assert.equal(entries.length, projects ? 10 : 7);
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -255,7 +265,7 @@ async function fixture(context: TestContext) {
     const ticket = (await opened.json()).result;
     assert.ok(route.authenticatedDocument(connection, document, owner));
     return {
-      document, ticket,
+      document, ticket, connection,
       call: (suffix: string, args: unknown[] = [], documentTicket = ticket) =>
         post(suffix, { args, documentTicket }),
       plugin: (name: string, input: unknown) =>
@@ -266,7 +276,7 @@ async function fixture(context: TestContext) {
     };
   }
   return {
-    root, profile, admission, state, openWindow, release: occupancy.release, switchOwner, client, requests, hostSsh, autoReview,
+    db, url, token, instanceId, root, profile, admission, state, openWindow, release: occupancy.release, switchOwner, client, requests, hostSsh, autoReview,
     hold() { state.held = true; state.generation++; },
     beforeReply(run: () => void | Promise<void>) { beforeSend = run; },
     abort() { const controller = new AbortController(); requestSignal = controller.signal; return () => controller.abort(); },
@@ -385,8 +395,8 @@ const alias = { id: 'saved' };
 const sample = 'invalid Zml4dHVyZQ== synthetic';
 type Perturb = () => void | Promise<void>;
 
-async function sshReadFixture(t: TestContext) {
-  const f = await fixture(t);
+async function sshReadFixture(t: TestContext, projects = false) {
+  const f = await fixture(t, projects);
   const home = path.join(f.root, 'synthetic-home');
   const ssh = path.join(home, '.ssh');
   const key = path.join(ssh, 'pair');
@@ -431,7 +441,7 @@ async function sshReadFixture(t: TestContext) {
     const keyEpoch = probe.epoch;
     return { fingerprint: String(keyEpoch), assertCurrent: () => assert.equal(keyEpoch, probe.epoch) };
   });
-  t.mock.method(host, 'exec', async (command: string, opts: ExecOpts) => {
+  if (!projects) t.mock.method(host, 'exec', async (command: string, opts: ExecOpts) => {
     assert.equal(command, 'bash -l -s');
     assert.equal(opts.label, 'check codex auth');
     assert.equal(opts.maxOutputBytes, 4096);
@@ -590,5 +600,260 @@ for (const cause of ['key', 'public', 'config', 'account', 'retire', 'switch', '
       assert.equal(f.probe.dispatches, 1);
     }
     assert.ok(reached);
+  });
+}
+
+const [statPath, listDirectory, makeDirectory] = SSH_PROJECT_DIRECTORY_IPC;
+const project = '/srv/synthetic';
+const child = project + '/child';
+
+async function directoryFixture(t: TestContext) {
+  const f = await sshReadFixture(t, true);
+  const now = Date.now();
+  f.db.prepare('INSERT INTO sessions (id,title,working_dir,project_dir,remote_host_id,workspace_kind,hidden_at,status,created_at,updated_at)' +
+    " VALUES ('original', 'synthetic', ?, ?, ?, 'project', NULL, 'active', ?, ?)").run(project, project, alias.id, now, now);
+  const local = path.join(f.root, 'remote');
+  fs.mkdirSync(local);
+  const history: string[] = [];
+  const transport = {
+    before: undefined as Perturb | undefined, after: undefined as Perturb | undefined,
+    lose: false, replaced: false, mkdirMs: 0,
+  };
+  const host = f.hostSsh.pool.get(alias.id)!;
+  t.mock.method(host, 'exec', async (command: string, opts: ExecOpts) => {
+    const [mode, root, dev, ino, target] = command.slice(1, -1).split("' '").slice(-5);
+    assert.equal(opts.label, 'ssh-directory-' + mode);
+    assert.equal(root, project);
+    assert.ok(target === project || target === child);
+    await transport.before?.();
+    opts.beforeDispatch!();
+    history.push(mode);
+    const info = fs.statSync(local, { bigint: true });
+    const device = String(info.dev);
+    const inode = String(info.ino + (transport.replaced ? 1n : 0n));
+    const file = target === child ? path.join(local, 'child') : local;
+    const failed = { stdout: '', exitCode: 65, signal: null, stderr: '' };
+    if (mode !== 'select' && (dev !== device || ino !== inode)) return failed;
+    if (mode === 'create') {
+      const start = performance.now();
+      fs.mkdirSync(file);
+      transport.mkdirMs = performance.now() - start;
+      if (transport.lose) throw new Error('synthetic lost receipt');
+    }
+    const kind = fs.existsSync(file) ? 'dir' : 'missing';
+    if (kind === 'missing' && mode !== 'stat') return failed;
+    const rows = mode === 'list' ? fs.readdirSync(file).map(name => [name, 'dir']) : [];
+    await transport.after?.();
+    return { stdout: JSON.stringify([project, device, inode, target, kind, rows]), stderr: '', exitCode: 0, signal: null };
+  });
+  const open = async () => {
+    const page = await f.openWindow();
+    const lifetime = new AbortController();
+    const owner = getActiveDataOwnerPushStamp();
+    const stream = { id: page.connection, instance: f.instanceId, owner, signal: lifetime.signal };
+    const state = {
+      stream, owner, trusted: true, pending: undefined as Perturb | undefined,
+      approved: true, prompts: 0, ticket: '', phases: [] as string[],
+    };
+    const proxy = createHostIpcProxy({
+      baseUrl: f.url, token: f.token, instanceId: f.instanceId,
+      readOwner: () => ({ ...state.owner, canEnterApp: true }), applyAuthState() {},
+      modelConnection: () => state.stream, documentPolicy: createHostIpcDocumentPolicy(SSH_PROJECT_DIRECTORY_IPC),
+    });
+    const frame = { frameToken: randomUUID(), detached: false };
+    const sender = Object.assign(new EventEmitter(), { id: 1, mainFrame: frame, isDestroyed: () => false });
+    const event = { sender, senderFrame: frame };
+    const document = new AbortController();
+    const caller = { id: randomUUID(), signal: document.signal };
+    t.after(() => { document.abort(); lifetime.abort(); });
+    const invoke = createSshProjectWindowCore<typeof event>({
+      trusted: e => state.trusted && e.sender === sender,
+      owner: () => state.owner, connection: () => state.stream,
+      async confirm(source, target, signal) {
+        assert.equal(source, event);
+        assert.equal(signal.aborted, false);
+        assert.deepEqual(target, { user: 'fixture', hostname: 'example.invalid', port: 2222, root: project });
+        state.prompts++;
+        await state.pending?.();
+        return state.approved;
+      },
+      async invoke(entry, args, original) {
+        state.phases.push((args[1] as { phase: string }).phase);
+        const reply = await proxy.invoke(entry, args, original);
+        if ((reply as { selection?: { ticket: string } }).selection)
+          state.ticket = (reply as { selection: { ticket: string } }).selection.ticket;
+        return reply;
+      },
+    });
+    const action = (entry = statPath, target = project) => invoke(event, entry, [{ ...alias, path: target }], caller);
+    const direct = (entry: typeof statPath, target: string, phase: string, ticket: string) =>
+      proxy.invoke(entry, [{ ...alias, path: target }, { phase, ticket }], caller);
+    return { action, state, direct, event, sender, document, caller, invoke, lifetime };
+  };
+  return { ...f, transport, history, open, local };
+}
+
+test('SSH project original window selection binds all three operations and checks the physical root', async t => {
+  const f = await directoryFixture(t);
+  const a = await f.open();
+  const b = await f.open();
+  await assert.rejects(a.action(listDirectory));
+  await assert.rejects(a.action(makeDirectory, child));
+  for (const bad of ['~', '/', '/srv', project + '-other', project + '/../elsewhere', child])
+    await assert.rejects(a.action(statPath, bad));
+  assert.deepEqual(f.history, []);
+  assert.equal(a.state.prompts, 0);
+  assert.deepEqual(await a.action(), { kind: 'dir', resolvedPath: project });
+  const ticket = a.state.ticket;
+  assert.ok(ticket);
+  await assert.rejects(a.direct(statPath, project, 'accept', ticket));
+  await assert.rejects(b.direct(listDirectory, project, 'use', ticket));
+  await assert.rejects(a.direct(makeDirectory, project + '-other', 'use', ticket));
+  await assert.rejects(a.direct(makeDirectory, project, 'use', ticket));
+  await assert.rejects(a.direct(makeDirectory, project + '/../outside', 'use', ticket));
+  assert.deepEqual(await a.action(statPath, child), { kind: 'missing', resolvedPath: child });
+  assert.deepEqual(await a.action(makeDirectory, child), { resolvedPath: child });
+  assert.deepEqual(await a.action(listDirectory), { resolvedPath: project, entries: [{ name: 'child', kind: 'dir' }] });
+  assert.deepEqual(f.history, ['select', 'stat', 'stat', 'create', 'list']);
+  assert.deepEqual(fs.readdirSync(f.local), ['child']);
+  assert.equal(a.state.prompts, 1);
+  f.transport.replaced = true;
+  await assert.rejects(a.action(listDirectory));
+});
+
+test('SSH project refuses renderer proofs, cross-window approval, parallel selection and cancelled replay', async t => {
+  const f = await directoryFixture(t);
+  const a = await f.open();
+  const b = await f.open();
+  const input = { ...alias, path: project };
+  await assert.rejects(a.invoke(a.event, statPath, [input, { phase: 'offer' }], a.caller));
+  await assert.rejects(a.invoke(a.event, statPath, [{ ...input, ticket: randomUUID() }], a.caller));
+  a.state.trusted = false;
+  await assert.rejects(a.action());
+  a.state.trusted = true;
+  await assert.rejects(a.invoke({ ...a.event, senderFrame: b.sender.mainFrame }, statPath, [input], a.caller));
+  assert.deepEqual(a.state.phases, []);
+  a.state.approved = false;
+  a.state.pending = async () => {
+    await assert.rejects(a.action());
+    await assert.rejects(b.direct(statPath, project, 'accept', a.state.ticket));
+    await assert.rejects(a.direct(statPath, child, 'accept', a.state.ticket));
+    await assert.rejects(a.direct(listDirectory, project, 'use', a.state.ticket));
+  };
+  await assert.rejects(a.action());
+  assert.deepEqual(a.state.phases, ['offer', 'cancel']);
+  await assert.rejects(a.direct(statPath, project, 'accept', a.state.ticket));
+  await assert.rejects(a.action(makeDirectory, child));
+  assert.deepEqual(f.history, []);
+  const late = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  b.state.pending = () => { entered.resolve(); return late.promise; };
+  const selection = b.action();
+  await Promise.race([entered.promise, selection.then(() => assert.fail('Premature selection'))]);
+  b.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  try { await assert.rejects(selection); } finally { late.resolve(); }
+  assert.deepEqual(b.state.phases, ['offer']);
+  assert.deepEqual(f.history, []);
+});
+
+for (const loss of ['project', 'config', 'target', 'hold', 'device', 'frame', 'document', 'stream'] as const) {
+  test('SSH project revalidates ' + loss + ' across the native decision before any dispatch', async t => {
+    const f = await directoryFixture(t);
+    const a = await f.open();
+    a.state.pending = () => {
+      switch (loss) {
+        case 'project': f.db.prepare('UPDATE sessions SET hidden_at = 1').run(); break;
+        case 'config': fs.appendFileSync(f.config, '\n# revision'); break;
+        case 'target': f.probe.epoch++; break;
+        case 'hold': f.hold(); f.state.held = false; break;
+        case 'device': f.state.device = true; break;
+        case 'frame': a.sender.mainFrame = { ...a.sender.mainFrame }; break;
+        case 'document': a.document.abort(); break;
+        case 'stream': a.state.stream = { ...a.state.stream }; break;
+      }
+    };
+    await assert.rejects(a.action());
+    assert.equal(a.state.prompts, 1);
+    assert.deepEqual(f.history, []);
+  });
+}
+
+test('SSH project hold at dispatch creates nothing, a lost mkdir receipt is read back without replay', async t => {
+  const f = await directoryFixture(t);
+  const a = await f.open();
+  await a.action();
+  let reached = false;
+  f.transport.before = () => { reached = true; f.hold(); };
+  await assert.rejects(a.action(makeDirectory, child));
+  assert.ok(reached);
+  assert.deepEqual(fs.readdirSync(f.local), []);
+  f.state.held = false;
+  f.transport.before = undefined;
+  await assert.rejects(a.direct(makeDirectory, child, 'use', a.state.ticket));
+  await a.action();
+  f.transport.lose = true;
+  assert.deepEqual(await a.action(makeDirectory, child), { resolvedPath: child });
+  assert.deepEqual(await a.action(makeDirectory, child), { resolvedPath: child });
+  assert.deepEqual(f.history, ['select', 'stat', 'select', 'stat', 'create', 'verify', 'verify']);
+});
+
+test('SSH project holds after creation preserve the receipt and invalidate the next dispatch', async t => {
+  const f = await directoryFixture(t);
+  const a = await f.open();
+  await a.action();
+  const slow = Reflect.get(globalThis, SLOW_FS_MARK) as { seed: number; min: number; max: number } | undefined;
+  const samples: number[] = [];
+  if (slow) {
+    const original = fs.promises.readFile;
+    const draw = slowFsDelays(slow.seed, Math.max(1, slow.min), Math.max(1, slow.max));
+    t.mock.method(fs.promises, 'readFile', async (...args: Parameters<typeof original>) => {
+      const result = await original(...args);
+      if (args[0] === f.config) {
+        const start = performance.now();
+        // real-wait: Measure the seeded delay at the actual configuration reread before directory dispatch.
+        await delay(draw());
+        samples.push(performance.now() - start);
+      }
+      return result;
+    });
+  }
+  f.beforeReply(f.hold);
+  assert.deepEqual(await a.action(makeDirectory, child), { resolvedPath: child });
+  assert.equal(f.state.held, true);
+  if (slow) {
+    assert.ok(samples.length > 0 && samples.every(ms => ms > 0));
+    assert.ok(f.transport.mkdirMs > 0);
+    t.diagnostic('SSH.config.readFile seed=' + slow.seed + ' pid=' + process.pid +
+      ' elapsedMs=' + samples.map(ms => ms.toFixed(3)) + ' simulated.mkdirMs=' + f.transport.mkdirMs.toFixed(3));
+  }
+  f.state.held = false;
+  await assert.rejects(a.action(listDirectory));
+  assert.deepEqual(f.history, ['select', 'stat', 'create']);
+});
+
+for (const loss of ['release', 'account', 'db', 'reconnect', 'disconnect', 'project', 'document', 'abort'] as const) {
+  test('SSH project suppresses late success on ' + loss + ' without repeating the write', async t => {
+    const f = await directoryFixture(t);
+    const a = await f.open();
+    await a.action();
+    const abort = f.abort();
+    let reached = false;
+    f.beforeReply(() => {
+      reached = true;
+      switch (loss) {
+        case 'release': f.release(); break;
+        case 'account': f.switchOwner('owner-b'); f.switchOwner('owner-a'); break;
+        case 'db': clearCurrentDbClient(f.client); setCurrentDbClient(f.client, 'owner-a'); break;
+        case 'reconnect': f.probe.epoch++; break;
+        case 'disconnect': a.lifetime.abort(); break;
+        case 'project': f.db.prepare("UPDATE sessions SET status='deleted'").run(); break;
+        case 'document': a.document.abort(); break;
+        case 'abort': abort(); break;
+      }
+    });
+    await assert.rejects(a.action(makeDirectory, child));
+    assert.ok(reached);
+    assert.deepEqual(f.history, ['select', 'stat', 'create']);
+    assert.deepEqual(fs.readdirSync(f.local), ['child']);
   });
 }

@@ -17456,6 +17456,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Allow this window to browse and create folders in this remote project?",
+      "allowWindow": "Allow access",
       "title": "Add remote project",
       "hint": "Pick a connected remote host or controllable device, then choose this project's folder.",
       "host": "Remote host / device",

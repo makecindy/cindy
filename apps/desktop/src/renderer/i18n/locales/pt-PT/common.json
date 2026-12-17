@@ -17619,6 +17619,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Permitir que esta janela explore e crie pastas neste projeto remoto?",
+      "allowWindow": "Permitir acesso",
       "title": "Adicionar projeto remoto",
       "hint": "Escolha um anfitrião remoto ligado ou um dispositivo controlável e, em seguida, a pasta deste projeto.",
       "host": "Anfitrião remoto / dispositivo",
