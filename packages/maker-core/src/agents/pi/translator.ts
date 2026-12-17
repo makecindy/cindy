@@ -801,7 +801,6 @@ function isPiConcurrencyLimit(message: string): boolean {
     && !matchesDeterministicUsageExhaustionText(message);
 }
 
-// Keep evidence on the pending error object only. Display text and retry progress are not proof.
 const confirmedPiImageCountRejections = new WeakSet<PiPendingAssistantError>();
 
 function isPiImageCountRejection(rawError: string): boolean {
@@ -1415,7 +1414,7 @@ function translatePiEventInternal(
           type: 'error',
           data: {
             ...terminalError,
-            ...terminalPiImageCountPresentation(terminalError),
+            ...(pendingAssistantError ? terminalPiImageCountPresentation(pendingAssistantError) : {}),
             usage,
             piCacheRecoverySafe: ctx.cacheRecoveryHasOutput === false,
             ...(ctx.cacheRecoveryHandled ? { piCacheRecoveryHandled: true } : {}),
