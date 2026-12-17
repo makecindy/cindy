@@ -6068,6 +6068,40 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
+  it('keeps an inherited native model hot when its window relies on Pi compaction defaults', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'pi-native', sourceProviderId: 'native-account', name: 'Inherited', baseUrl: 'http://b.test',
+        inheritModels: true, modelIdAliases: { 'catalog-alias': 'catalog-model' },
+        models: [{ id: 'catalog-model', wireId: 'wire-model' }] },
+    ], env: {} }));
+    captured.requestHandler = async (command) => {
+      if (command.type === 'get_available_models') return { success: true, data: { models: [
+        { provider: 'pi-native', id: 'wire-model', contextWindow: 400_000 },
+      ] } };
+      return { success: true, data: command.type === 'get_state'
+        ? { sessionFile: '/mock/s.jsonl', model: { contextWindow: 400_000 } }
+        : {} };
+    };
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'inherited-default-compaction', workingDir: cwd,
+      model: 'catalog-alias', providerId: 'native-account',
+    });
+    try {
+      const settings = JSON.parse(readFileSync(
+        path.join(captured.env.PI_CODING_AGENT_DIR!, 'settings.json'), 'utf8',
+      )) as { compaction?: { reserveTokens?: number; modelOverrides?: Record<string, unknown> } };
+      expect(settings.compaction?.reserveTokens).toBeUndefined();
+      expect(settings.compaction?.modelOverrides?.['cindy-runtime-router/selected-task']).toBeUndefined();
+      expect(await handle.previewModelSwitch?.('catalog-alias', { providerId: 'native-account' }))
+        .toMatchObject({ action: 'hot', targetContextWindow: 400_000 });
+      expect(await handle.requiresModelSwitchRebuild?.('catalog-alias', { providerId: 'native-account' }))
+        .toBe(false);
+      await handle.setModel!('catalog-alias', { providerId: 'native-account' });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps a learned inherited window below a later Cindy working-window override', async () => {
     let workingWindow: number | undefined;
     const deps = byomDeps(async () => ({ providers: [

@@ -948,6 +948,7 @@ describe("PiAgent native auto-compaction ownership", () => {
         handle.setModel!("p", { contextWindowBudget: 10_000 }),
       ).rejects.toThrow(/native compaction settings/);
       expect(knobs.rpcCalls.some((call) => call.type === "set_model")).toBe(false);
+      expect(["hot", "refresh"]).toContain((await handle.previewModelSwitch?.("p"))?.action);
     } finally {
       await handle.close();
     }
