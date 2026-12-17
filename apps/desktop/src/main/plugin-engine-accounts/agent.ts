@@ -24,12 +24,12 @@ import {
   type PluginEngineAccountLease,
 } from './runtime.js';
 
-function accountCapability(lease: PluginEngineAccountLease, model: () => string | undefined): NativeSubscriptionAccount {
+function accountCapability(lease: PluginEngineAccountLease, selection: Pick<StartSessionOptions, 'model'>): NativeSubscriptionAccount {
   return {
     id: `plugin-engine:${lease.accountId}`,
     configDir: lease.accountDir ?? '',
     defaultProfile: lease.accountDir === undefined,
-    assertCurrent: () => lease.assertDispatchable(model()),
+    assertCurrent: () => lease.assertDispatchable(selection.model),
     readState: async () => ({ authenticated: true }),
   };
 }
@@ -63,12 +63,11 @@ function startedWithoutRequestedModel(engineKey: string, options: StartSessionOp
   return !!offered?.length && !offered.some(entry => entry.id === model);
 }
 
-function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease, model: string | undefined): AgentSessionHandle {
+function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease, selection: Pick<StartSessionOptions, 'model'>): AgentSessionHandle {
   let closing = false;
-  let currentModel = model;
   const prepareDispatch = () => {
     if (closing) throw new Error('Subscription account runtime is closing');
-    lease.assertDispatchable(handle.model || currentModel);
+    lease.assertDispatchable(selection.model);
     lease.prepareQuotaDispatch();
   };
   if (handle.negotiatedCapabilities) lease.observeModels(handle.negotiatedCapabilities.availableModels);
@@ -82,7 +81,7 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
-          const recheck = lease.recheckDispatch(target.model || currentModel);
+          const recheck = lease.recheckDispatch(selection.model);
           if (recheck) {
             const settled = await recheck.then(() => undefined, (error: unknown) => ({ error }));
             args[1]?.signal?.throwIfAborted();
@@ -94,7 +93,7 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
           try {
             return await target.send(...args);
           } catch (error) {
-            lease.observeFailure(error, currentModel, 'run');
+            lease.observeFailure(error, selection.model, 'run');
             if (!closing) lease.running(false);
             throw error;
           }
@@ -103,14 +102,14 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
         return (instructions?: string, beforeDispatch?: () => Promise<void>) =>
           target.compactSession!(instructions, async () => {
             await beforeDispatch?.();
-            const refresh = lease.recheckDispatch(target.model || currentModel);
+            const refresh = lease.recheckDispatch(selection.model);
             if (refresh) await refresh;
             prepareDispatch();
           });
       if (property === 'setModel' && target.setModel)
         return async (...args: Parameters<NonNullable<AgentSessionHandle['setModel']>>) => {
           const result = await target.setModel!(...args);
-          currentModel = args[0];
+          selection.model = args[0];
           return result;
         };
       if (property === 'close' || property === 'detach') {
@@ -129,7 +128,7 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
       if (property === 'events')
         return async function* () {
           for await (const event of target.events()) {
-            if (event.type === 'error' && isTerminalTurnEvent(event)) lease.observeFailure(event.data, currentModel, 'run');
+            if (event.type === 'error' && isTerminalTurnEvent(event)) lease.observeFailure(event.data, selection.model, 'run');
             if (event.type === 'session_id') await lease.bind([`native:${target.id}`]);
             if (!closing) {
               const models = quotaReceiptModels(event);
@@ -199,10 +198,11 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             const current = lease;
             let handle: AgentSessionHandle | undefined;
             try {
-              handle = await target.startSession({ ...options, [NATIVE_SUBSCRIPTION_ACCOUNT]: accountCapability(current, () => handle?.model ?? options.model) });
+              const selection = { model: options.model };
+              handle = await target.startSession({ ...options, [NATIVE_SUBSCRIPTION_ACCOUNT]: accountCapability(current, selection) });
               if (startedWithoutRequestedModel(ref.engineKey, options, handle)) throw new PluginEngineAccountModelUnavailableError();
               await current.bind([...keys, `native:${handle.id}`]);
-              return wrapHandle(handle, current, options.model);
+              return wrapHandle(handle, current, selection);
             } catch (error) {
               let failure: unknown = error;
               const modelMissing = error instanceof PluginEngineAccountModelUnavailableError;

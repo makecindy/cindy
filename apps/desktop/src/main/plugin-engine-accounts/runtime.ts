@@ -1181,14 +1181,16 @@ export async function checkBoundPluginAccountForNetworkRecovery(
   return !snapshot.failed && !identityUnconfirmed(snapshot, account);
 }
 
-export async function refreshPluginEngineAccountForSend(engineKey: string, accountId: string): Promise<void> {
+export async function refreshPluginEngineAccountForSend(engineKey: string, accountId: string, model?: string): Promise<void> {
   const ref = parsePluginEngineProviderId(pluginEngineProviderId(engineKey));
   if (!ref) return;
   const state = currentRuntime();
-  const read = Promise.all([readStatus(state, ref, accountId), readUsage(state, ref, accountId)]).catch(() => {});
+  const report = readStatus(state, ref, accountId);
+  const read = Promise.all([report, readUsage(state, ref, accountId)]).catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([read, new Promise<void>(resolve => { timer = setTimeout(resolve, SELECTION_READ_BUDGET_MS); })]);
+    if (pluginAccountModelSource(engineKey, model) === 'reported') await report;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }

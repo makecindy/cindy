@@ -170,7 +170,7 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
     if (deps.isRunning(sessionId)) return false;
     const placement = pool.placement?.[task.accountId] ?? null;
     if (pool.accounts.filter(entry => (pool.placement?.[entry.id] ?? null) === placement).length < 2) return false;
-    await refreshPluginEngineAccountForSend(task.engineKey, task.accountId);
+    await refreshPluginEngineAccountForSend(task.engineKey, task.accountId, task.model);
     if (!readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model) || deps.isRunning(sessionId)) return false;
     try {
       return await handOff(sessionId, row, task, deps, 'blocked');
