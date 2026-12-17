@@ -353,6 +353,20 @@ it.each(['control', 'meta'])(
   },
 );
 
+it('leaves Ctrl+Win shortcuts out of Windows clipboard sync', () => {
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  const input = document.getElementById('keyboard-input')!;
+  for (const code of ['KeyV', 'KeyC', 'KeyX']) {
+    for (const type of ['keydown', 'keyup'])
+      input.dispatchEvent(new KeyboardEvent(type, { code, ctrlKey: true, metaKey: true, bubbles: true }));
+  }
+  vi.advanceTimersByTime(34);
+  expect(messages.filter((m) => m.type === 'clipboardIntent')).toEqual([]);
+  expect(events().filter((e) => e.kind === 'key')).toHaveLength(6);
+});
+
 it('recognizes Shift+Insert paste and Ctrl+Insert copy on control-modifier hosts', () => {
   viewer.receive({
     type: 'init',
@@ -766,7 +780,7 @@ it.each(['key', 'button', 'scroll'])('keeps a held modifier around ordinary %s i
     pointer('pointerup');
   } else {
     stage.dispatchEvent(
-      new WheelEvent('wheel', { deltaY: 32, ctrlKey: true, bubbles: true, cancelable: true }),
+      new WheelEvent('wheel', { clientX: 500, clientY: 352, deltaY: 32, ctrlKey: true, bubbles: true, cancelable: true }),
     );
   }
   input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlLeft', bubbles: true }));
@@ -803,6 +817,31 @@ it('forwards Cmd+W to the remote computer while the picture owns the keyboard', 
     { kind: 'key', code: 'MetaLeft', down: false },
   ]);
 });
+it('targets the zoomed picture before scrolling without a preceding mouse move', () => {
+  viewer.receive({ type: 'zoom', factor: 2 });
+  stage.dispatchEvent(new WheelEvent('wheel', { clientX: 750, clientY: 352, deltaY: 120 }));
+  vi.advanceTimersByTime(33);
+  expect(messages.filter((m) => m.type === 'input').map((m) => m.events)).toEqual([[
+    { kind: 'move', x: 0.625, y: 0.5 },
+    { kind: 'scroll', dx: 0, dy: 120 },
+  ]]);
+});
+
+it('ignores wheel input in the letterbox and clears sub-pixel remainders on control loss', () => {
+  viewer.receive({ type: 'zoom', factor: 0.5 });
+  const wheel = (clientX: number, deltaY: number) =>
+    stage.dispatchEvent(new WheelEvent('wheel', { clientX, clientY: 352, deltaY }));
+  wheel(100, 120);
+  vi.advanceTimersByTime(33);
+  expect(events()).toEqual([]);
+  wheel(500, 0.8);
+  viewer.receive({ type: 'control', enabled: false });
+  viewer.receive({ type: 'control', enabled: true });
+  wheel(500, 0.4);
+  vi.advanceTimersByTime(33);
+  expect(events().filter((e) => e.kind === 'scroll')).toEqual([]);
+});
+
 it('maps real mouse movement, right button and wheel to the picture below the toolbar', () => {
   pointer('pointermove');
   vi.advanceTimersByTime(34);
@@ -810,7 +849,7 @@ it('maps real mouse movement, right button and wheel to the picture below the to
   expect(document.getElementById('cursor')!.style.display).toBe('none');
   pointer('pointerdown', 500, 352, 2);
   pointer('pointerup', 500, 352, 2);
-  stage.dispatchEvent(new WheelEvent('wheel', { deltaY: 32, bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new WheelEvent('wheel', { clientX: 500, clientY: 352, deltaY: 32, bubbles: true, cancelable: true }));
   vi.advanceTimersByTime(33);
   expect(events()).toContainEqual({ kind: 'button', button: 2, down: true, x: 0.5, y: 0.5 });
   expect(events()).toContainEqual({ kind: 'button', button: 2, down: false, x: 0.5, y: 0.5 });
@@ -821,7 +860,7 @@ it('carries sub-pixel wheel deltas instead of letting hosts truncate them away',
   vi.advanceTimersByTime(34);
   const wheel = (deltaX: number, deltaY: number) =>
     stage.dispatchEvent(
-      new WheelEvent('wheel', { deltaX, deltaY, bubbles: true, cancelable: true }),
+      new WheelEvent('wheel', { clientX: 500, clientY: 352, deltaX, deltaY, bubbles: true, cancelable: true }),
     );
   wheel(0, 0.4);
   wheel(0, 0.4);
@@ -837,7 +876,7 @@ it('carries sub-pixel wheel deltas instead of letting hosts truncate them away',
 });
 it('coalesces a wheel burst on the input tick and flushes it before a button edge', () => {
   const wheel = (deltaY: number) =>
-    stage.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }));
+    stage.dispatchEvent(new WheelEvent('wheel', { clientX: 500, clientY: 352, deltaY, bubbles: true, cancelable: true }));
   wheel(2);
   vi.advanceTimersByTime(8);
   wheel(3);
@@ -845,7 +884,10 @@ it('coalesces a wheel burst on the input tick and flushes it before a button edg
   expect(events()).toEqual([]);
   vi.advanceTimersByTime(1);
   expect(messages.filter((m) => m.type === 'input')).toHaveLength(1);
-  expect(events()).toEqual([{ kind: 'scroll', dx: 0, dy: 5 }]);
+  expect(events()).toEqual([
+    { kind: 'move', x: 0.5, y: 0.5 },
+    { kind: 'scroll', dx: 0, dy: 5 },
+  ]);
   messages = [];
   wheel(4);
   wheel(5);
@@ -999,12 +1041,19 @@ it('routes pure pointer moves over unordered input-move-v1 while keeping discret
   expect(reliable.send).not.toHaveBeenCalled();
   pointer('pointerdown', 200, 352);
   expect(reliable.send).toHaveBeenCalledTimes(1);
+  stage.dispatchEvent(new WheelEvent('wheel', { clientX: 200, clientY: 352, deltaX: -120 }));
+  vi.advanceTimersByTime(4);
+  expect(unordered.send).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(reliable.send.mock.calls[1][0]).events).toEqual([
+    { kind: 'move', x: 0.2, y: 0.5 },
+    { kind: 'scroll', dx: -120, dy: 0 },
+  ]);
   unordered.readyState = 'closed';
   unordered.onclose?.();
   expect(messages.some((message) => message.type === 'channelClosed')).toBe(false);
   vi.advanceTimersByTime(4);
   pointer('pointermove', 300, 352);
-  expect(reliable.send).toHaveBeenCalledTimes(2);
+  expect(reliable.send).toHaveBeenCalledTimes(3);
   reliable.readyState = 'closed';
   reliable.onclose?.();
   expect(messages.filter((message) => message.type === 'channelClosed')).toEqual([

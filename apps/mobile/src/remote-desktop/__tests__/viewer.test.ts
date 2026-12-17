@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import vm from "node:vm";
+import { parseRemoteDesktopRequest } from "@cindy/device-link";
 import { DESKTOP_TRANSFORM_SCRIPT } from "../geometry";
 import { remoteDesktopViewerHtml } from "../viewerHtml";
 
@@ -319,6 +320,235 @@ describe("native media overlay", () => {
     v.messages.length = 0;
     return v;
   }
+
+  it.each([
+    ["ASCII", "a".repeat(18000)],
+    ["Chinese", "中".repeat(12288) + "😀"],
+    ["mixed", "文本\t😀\n".repeat(3000)],
+    ["escaped", "\u0001".repeat(4096)],
+  ])("delivers %s input within Windows native and fallback limits", (_, text) => {
+    const v = liveTouchViewer();
+    v.send({ type: "keyboard", enabled: true });
+    v.elements["keyboard-input"].value = "\u200b" + text;
+    v.keyboardInput("input");
+    const batches = () => v.messages.filter((m) => m.type === "input");
+    for (let index = 0; index < batches().length && index < 64; index++) {
+      const { sequence, events } = batches()[index];
+      expect(Buffer.byteLength(JSON.stringify({ sequence, events }))).toBeLessThanOrEqual(32768);
+      parseRemoteDesktopRequest({ op: "input", lease: "native", sequence, events });
+      v.ack();
+    }
+    expect(batches().flatMap((m) => m.events?.map((e) => e.text)).join("")).toBe(text);
+  });
+
+  it("drops the unsent text tail when control is revoked before acknowledgement", () => {
+    const v = liveTouchViewer();
+    v.send({ type: "keyboard", enabled: true });
+    v.elements["keyboard-input"].value = "\u200b" + "中".repeat(12288) + "tail";
+    v.keyboardInput("input");
+    const first = v.messages.find((m) => m.type === "input")!;
+    expect(first.events?.map((event) => event.text).join("")).toBe("中".repeat(8192));
+    v.send({ type: "control", enabled: false, release: true });
+    v.send({ type: "ack", epoch: first.epoch, sequence: first.sequence });
+    v.send({ type: "control", enabled: true });
+    v.flush();
+    expect(v.messages.filter((m) => m.type === "input").slice(1).map((m) => m.events))
+      .toEqual([[{ kind: "release" }]]);
+  });
+
+  it("keeps Chinese candidate navigation and cancellation on the phone", () => {
+    const v = liveTouchViewer();
+    v.send({ type: "keyboard", enabled: true });
+    v.keyboardInput("compositionstart");
+    for (const code of ["ArrowDown", "ArrowRight", "Escape"]) {
+      v.key("keydown", code, code);
+      v.key("keyup", code, code);
+    }
+    v.elements["keyboard-input"].value = "\u200b深圳";
+    v.keyboardInput("compositionend");
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([{ kind: "text", text: "深圳" }]);
+    v.ack();
+    v.key("keydown", "ArrowRight", "ArrowRight");
+    v.flush();
+    expect(v.messages.at(-1)?.events).toEqual([{ kind: "key", code: "ArrowRight", down: true }]);
+  });
+
+  it.each([80, 120])("applies an unambiguous two-finger pinch to %i points in the first frame", (span) => {
+    const v = liveTouchViewer();
+    v.pointer("pointerdown", 1, 150, 300);
+    v.pointer("pointerdown", 2, 250, 300);
+    v.pointer("pointermove", 1, 200 - span / 2, 300);
+    v.pointer("pointermove", 2, 200 + span / 2, 300);
+    v.frame(16);
+    expect(parseFloat(v.elements.image.style.width)).toBeCloseTo(4 * span);
+    v.pointer("pointerup", 1, 200 - span / 2, 300);
+    v.pointer("pointerup", 2, 200 + span / 2, 300);
+    v.flush();
+    expect(v.messages.filter((m) => m.type === "input")).toEqual([]);
+  });
+
+  it("waits for the trailing finger before classifying a large parallel swipe", () => {
+    const v = liveTouchViewer();
+    v.pointer("pointerdown", 1, 150, 300);
+    v.pointer("pointerdown", 2, 250, 300);
+    v.pointer("pointermove", 1, 180, 300);
+    v.frame(16);
+    expect(v.elements.image.style.width).toBe("400px");
+    v.pointer("pointermove", 2, 280, 300);
+    v.frame(16);
+    v.flush();
+    expect(v.elements.image.style.width).toBe("400px");
+    expect(v.messages.flatMap((m) => m.events ?? [])).toMatchObject([
+      { kind: "move" }, { kind: "scroll", dx: -30, dy: 0 },
+    ]);
+  });
+
+  it("zooms a sheet, scrolls, taps, right-drags and types Chinese before switching windows", () => {
+    const v = liveTouchViewer();
+    v.send({ type: "mouseButtons", enabled: true, native: true });
+    const settle = () => { v.flush(); v.ack(); };
+    const events = () => v.messages.flatMap((m) => m.events ?? []);
+    const pair = (left: number, right: number, y: number, type: string) => {
+      v.pointer(type, 1, left, y);
+      v.pointer(type, 2, right, y);
+      v.frame();
+    };
+    pair(150, 250, 300, "pointerdown");
+    pair(100, 300, 300, "pointermove");
+    v.frame(40);
+    pair(100, 300, 300, "pointerup");
+    settle();
+    expect(parseFloat(v.elements.image.style.width)).toBeCloseTo(800);
+    expect(events()).toEqual([]);
+    pair(190, 290, 320, "pointerdown");
+    pair(190, 290, 300, "pointermove");
+    pair(190, 290, 300, "pointerup");
+    settle();
+    v.pointer("pointerdown", 3, 240, 300);
+    v.pointer("pointerup", 3, 240, 300);
+    settle();
+    const right = (event: string) => v.send({ type: "nativeMouse", control: "right", event, id: 0, y: 100 });
+    right("pointerdown");
+    settle();
+    v.pointer("pointerdown", 4, 240, 300);
+    v.pointer("pointermove", 4, 244, 300);
+    right("pointerup");
+    settle();
+    v.pointer("pointerup", 4, 244, 300);
+    settle();
+    v.send({ type: "keyboard", enabled: true });
+    v.keyboardInput("compositionstart");
+    v.key("keydown", "ArrowDown", "ArrowDown");
+    v.elements["keyboard-input"].value = "\u200b统计";
+    v.keyboardInput("compositionend");
+    settle();
+    v.send({ type: "keyboard", enabled: false });
+    for (const code of ["AltLeft", "Tab"]) v.key("keydown", code);
+    for (const code of ["Tab", "AltLeft"]) v.key("keyup", code);
+    settle();
+    const cell = { x: expect.closeTo(0.55), y: expect.closeTo(0.5) };
+    const end = { x: expect.closeTo(0.555), y: expect.closeTo(0.5) };
+    expect(events()).toEqual([
+      { kind: "move", ...cell },
+      { kind: "scroll", dx: 0, dy: 20 },
+      { kind: "button", button: 0, down: true, ...cell },
+      { kind: "button", button: 0, down: false, ...cell },
+      { kind: "button", button: 2, down: true, ...cell },
+      { kind: "move", ...end },
+      { kind: "button", button: 2, down: false, ...end },
+      { kind: "text", text: "统计" },
+      { kind: "key", code: "AltLeft", down: true },
+      { kind: "key", code: "Tab", down: true },
+      { kind: "key", code: "Tab", down: false },
+      { kind: "key", code: "AltLeft", down: false },
+    ]);
+    expect(v.messages.filter((m) => m.fieldTap)).toHaveLength(1);
+
+    v.key("keydown", "ShiftLeft");
+    right("pointerdown");
+    settle();
+    v.send({ type: "releaseInput" });
+    settle();
+    v.send({ type: "control", enabled: false });
+    const paused = events().length;
+    expect(events().at(-1)).toEqual({ kind: "release" });
+    v.pointer("pointerdown", 5, 200, 300);
+    v.pointer("pointerup", 5, 200, 300);
+    settle();
+    v.send({ type: "control", enabled: true });
+    v.key("keyup", "ShiftLeft");
+    right("pointerup");
+    settle();
+    expect(events()).toHaveLength(paused);
+    v.pointer("pointerdown", 6, 240, 300);
+    v.pointer("pointerup", 6, 240, 300);
+    settle();
+    expect(events().slice(paused)).toEqual([
+      { kind: "button", button: 0, down: true, ...cell },
+      { kind: "button", button: 0, down: false, ...cell },
+    ]);
+  });
+
+  it.each(["touch", "pointer"])("suppresses an extra left press when a mouse button overlaps a %s gesture", (mode) => {
+    vi.useFakeTimers();
+    try {
+      const v = liveTouchViewer();
+      v.send({ type: "mode", mode });
+      v.ack();
+      v.send({ type: "mouseButtons", enabled: true, native: true });
+      const right = (event: string) => v.send({ type: "nativeMouse", control: "right", event, id: 0, y: 90 });
+      for (const buttonFirst of [true, false]) {
+        if (buttonFirst) right("pointerdown");
+        v.pointer("pointerdown", 1, 200, 300);
+        if (!buttonFirst) right("pointerdown");
+        v.ack();
+        right("pointerup");
+        v.ack();
+        vi.advanceTimersByTime(401);
+        v.pointer("pointerup", 1, 200, 300);
+        v.flush();
+        v.ack();
+      }
+      const press = { kind: "button", button: 2, x: 0.5, y: 0.5 };
+      expect(v.messages.flatMap((m) => m.events ?? []).filter((e) => e.kind === "button"))
+        .toEqual([true, false, true, false].map((down) => ({ ...press, down })));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("consumes only the native touchpad tap that shared a mouse button", () => {
+    const v = liveTouchViewer();
+    v.send({ type: "mouseButtons", native: true, enabled: true });
+    v.send({ type: "nativeTouchpad", phase: "start" });
+    for (const event of ["pointerdown", "pointerup"]) {
+      v.send({ type: "nativeMouse", control: "right", event, id: 0, y: 100 });
+      v.ack();
+    }
+    v.send({ type: "nativeTouchpad", tap: true });
+    v.send({ type: "nativeTouchpad", phase: "end" });
+    expect(v.messages.filter((m) => m.fieldTap)).toHaveLength(0);
+    v.send({ type: "nativeTouchpad", phase: "start" });
+    v.send({ type: "nativeTouchpad", tap: true });
+    v.send({ type: "nativeTouchpad", phase: "end" });
+    expect(v.messages.filter((m) => m.fieldTap)).toHaveLength(1);
+  });
+
+  it("does not send a late modifier release after returning from view only", () => {
+    const v = liveTouchViewer();
+    v.key("keydown", "ControlLeft");
+    v.flush();
+    v.ack();
+    v.send({ type: "control", enabled: false, release: true });
+    v.ack();
+    v.send({ type: "control", enabled: true });
+    v.key("keyup", "ControlLeft");
+    v.flush();
+    expect(v.messages.flatMap((m) => m.events ?? [])).toEqual([
+      { kind: "key", code: "ControlLeft", down: true },
+      { kind: "release" },
+    ]);
+  });
 
   it("sends a live tap and its focus hint together before the input timer", async () => {
     const v = liveTouchViewer();
