@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppShellCover } from '@/contexts/AppShellCoverContext';
+import { useAuth } from '@/contexts/AuthContext';
 import { useEnvCheck } from '@/contexts/EnvCheckContext';
 import { useUpdateStatus } from '@/hooks/useUpdateStatus';
 
@@ -85,6 +86,8 @@ export function useSplash() {
     checkEnvironment,
   } = useEnvCheck();
   const { startupTarget } = useAppShellCover();
+  const { mode } = useAuth();
+  const localAppReady = mode === 'local' && startupTarget === 'app';
   const { errorCode: updateErrorCode } = useUpdateStatus();
 
   const [phase, setPhase] = useState<SplashPhase>('init');
@@ -149,10 +152,10 @@ export function useSplash() {
     if (envStatus !== 'passed') return;
     if (phase === 'fading_out' && startupTarget === 'splash') {
       setPhase('splash_passed');
-    } else if (phase === 'splash_passed' && minTimeElapsed && startupTarget !== 'splash') {
+    } else if (phase === 'splash_passed' && startupTarget !== 'splash' && (localAppReady || minTimeElapsed)) {
       setPhase('fading_out');
     }
-  }, [envStatus, phase, minTimeElapsed, startupTarget]);
+  }, [envStatus, phase, minTimeElapsed, startupTarget, localAppReady]);
 
   useEffect(() => {
     if (phase !== 'fading_out') return;
