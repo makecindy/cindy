@@ -339,7 +339,7 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
           formValues: envelope.formValues,
           modelSelection: envelope.modelSelection,
         },
-        args => cards.action(request, grant, args),
+        (args, pick) => cards.action(request, grant, args, pick),
       );
     }
     if (envelope.phase === 'dispatch') {

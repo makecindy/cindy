@@ -23,6 +23,7 @@ import {
   ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
+import { GhostCardActionDispatcher } from '../../../desktop/src/main/cindy-brain/cardActionDispatch.js';
 import { upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { renderMailCard } from '../../../desktop/src/main/cindy-brain/mailCards.js';
@@ -1062,4 +1063,264 @@ test('profile hold, hold-generation recovery, post-ACK delivery across hold and 
   assert.notEqual(afterRestart.status, 200);
   assert.equal(restarted.cardEvents.length, 0);
   assert.equal(f.usageEventCount(), 1);
+});
+
+test('concurrent draft cards in the same window keep their own selected file, content and receipt when interleaved', async t => {
+  const f = await createFixture(t);
+  const win = await f.host.openWindow('main');
+
+  const specs = [
+    { id: 'first', fileName: 'first.txt', body: 'first-draft-payload', kind: 'attach' as const },
+    { id: 'second', fileName: 'second.txt', body: 'second-draft-payload', kind: 'attach' as const },
+    { id: 'inline', fileName: 'inline.png', body: 'inline-image-payload', kind: 'image' as const },
+    { id: 'plain', fileName: 'plain.txt', body: 'plain-attach-payload', kind: 'attach' as const },
+  ];
+  const cards = await Promise.all(specs.map(async spec => {
+    const key = randomUUID();
+    const { html, values } = f.makeMailCard(key);
+    const callId = `mail-${spec.id}`;
+    const file = path.join(f.filesDir, spec.fileName);
+    await f.saveCard(callId, f.host.ghostKey, html.replaceAll('draft-1', `draft-${spec.id}`));
+    await writeFile(file, spec.body);
+    return { ...spec, callId, file, values, actionId: `mail:${spec.kind}:${key}` };
+  }));
+
+  let dialogQueue = [cards[0]!.file, cards[1]!.file];
+  installCardMailAttachmentPickerWindow({
+    window: () => win.win,
+    owner: () => JSON.stringify([f.readOwner().dataOwnerId, f.readOwner().ownerGeneration]),
+    dialog: {
+      showOpenDialog: async () => {
+        const nextFile = dialogQueue.shift();
+        assert.ok(nextFile, 'Expected queued picker file');
+        return { canceled: false, filePaths: [nextFile] };
+      },
+    },
+  });
+
+  const firstPaused = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  const inlinePaused = Promise.withResolvers<void>();
+  const releaseInline = Promise.withResolvers<void>();
+  t.after(() => {
+    releaseFirst.resolve();
+    releaseInline.resolve();
+  });
+
+  const originalDispatch = GhostCardActionDispatcher.prototype.dispatch;
+  t.mock.method(GhostCardActionDispatcher.prototype, 'dispatch', function (
+    this: GhostCardActionDispatcher,
+    ...args: Parameters<typeof originalDispatch>
+  ) {
+    const callId = args[0];
+    const deps = Reflect.get(this, 'deps') as { resolvePersistedCard: (id: string) => Promise<unknown> };
+    if (callId === cards[0]!.callId) {
+      const read = deps.resolvePersistedCard;
+      let pausedOnce = false;
+      deps.resolvePersistedCard = async id => {
+        const record = await read(id);
+        if (!pausedOnce) {
+          pausedOnce = true;
+          firstPaused.resolve();
+          await releaseFirst.promise;
+        }
+        return record;
+      };
+    } else if (callId === cards[2]!.callId) {
+      const read = deps.resolvePersistedCard;
+      let pausedOnce = false;
+      deps.resolvePersistedCard = async id => {
+        const record = await read(id);
+        if (!pausedOnce) {
+          pausedOnce = true;
+          inlinePaused.resolve();
+          await releaseInline.promise;
+        }
+        return record;
+      };
+    }
+    return originalDispatch.apply(this, args);
+  });
+
+  const firstPromise = win.invokeActionThroughAdapter(cards[0]!.callId, cards[0]!.actionId, undefined, cards[0]!.values);
+  await Promise.race([
+    firstPaused.promise,
+    firstPromise.then(res => assert.fail(`first action settled before pausing: ${JSON.stringify(res)}`)),
+  ]);
+  const secondResult = await win.invokeActionThroughAdapter(cards[1]!.callId, cards[1]!.actionId, undefined, cards[1]!.values);
+  assert.deepEqual(secondResult, { ok: true });
+  releaseFirst.resolve();
+  const firstResult = await firstPromise;
+  assert.deepEqual(firstResult, { ok: true });
+
+  assert.equal(f.host.cardEvents.length, 2);
+  assert.equal(f.host.cardEvents[0]!.event.callId, cards[1]!.callId);
+  assert.equal(f.host.cardEvents[1]!.event.callId, cards[0]!.callId);
+  for (const card of [cards[0]!, cards[1]!]) {
+    const delivered = f.host.cardEvents.find(item => item.event.callId === card.callId)?.event;
+    assert.ok(delivered?.mailAttachment, `Expected delivered attachment for ${card.callId}`);
+    assert.equal(delivered.mailAttachment.filename, card.fileName);
+    assert.equal(delivered.mailAttachment.sha256, createHash('sha256').update(card.body).digest('hex'));
+    assert.equal(await readFile(delivered.mailAttachment.path, 'utf8'), card.body);
+    assert.ok(delivered.clickId);
+  }
+  assert.notEqual(f.host.cardEvents[0]!.event.clickId, f.host.cardEvents[1]!.event.clickId);
+  assert.equal(f.usageEventCount(), 2);
+
+  dialogQueue = [cards[2]!.file, cards[3]!.file];
+  const inlinePromise = win.invokeActionThroughAdapter(cards[2]!.callId, cards[2]!.actionId, undefined, cards[2]!.values);
+  await Promise.race([
+    inlinePaused.promise,
+    inlinePromise.then(res => assert.fail(`inline action settled before pausing: ${JSON.stringify(res)}`)),
+  ]);
+  const plainResult = await win.invokeActionThroughAdapter(cards[3]!.callId, cards[3]!.actionId, undefined, cards[3]!.values);
+  assert.deepEqual(plainResult, { ok: true });
+  releaseInline.resolve();
+  const inlineResult = await inlinePromise;
+  assert.deepEqual(inlineResult, { ok: true });
+
+  const deliveredPlain = f.host.cardEvents.find(item => item.event.callId === cards[3]!.callId)?.event;
+  const deliveredInline = f.host.cardEvents.find(item => item.event.callId === cards[2]!.callId)?.event;
+  assert.equal(deliveredPlain?.mailAttachment?.filename, 'plain.txt');
+  assert.equal(deliveredPlain?.mailAttachment?.contentId, undefined);
+  assert.equal(await readFile(deliveredPlain!.mailAttachment!.path, 'utf8'), 'plain-attach-payload');
+  assert.equal(deliveredInline?.mailAttachment?.filename, 'inline.png');
+  assert.ok(deliveredInline?.mailAttachment?.contentId);
+  assert.equal(await readFile(deliveredInline!.mailAttachment!.path, 'utf8'), 'inline-image-payload');
+  assert.equal(f.usageEventCount(), 4);
+  assert.equal(f.state.mountCalls, 1);
+});
+
+test('concurrent sibling cancel, tamper rejection and purpose mismatch isolate cleanup to own authorization', async t => {
+  const f = await createFixture(t);
+  const win = await f.host.openWindow('main');
+
+  async function makeDraft(suffix: string, fileName: string, body: string) {
+    const key = randomUUID();
+    const { html, values } = f.makeMailCard(key);
+    const callId = `mail-${suffix}`;
+    const file = path.join(f.filesDir, fileName);
+    await f.saveCard(callId, f.host.ghostKey, html.replaceAll('draft-1', `draft-${suffix}`));
+    await writeFile(file, body);
+    return { callId, file, fileName, body, values, actionId: `mail:attach:${key}` };
+  }
+
+  const cancelA = await makeDraft('cancel-a', 'cancel-a.txt', 'cancel-a-bytes');
+  const keepB = await makeDraft('keep-b', 'keep-b.txt', 'keep-b-bytes');
+  const beginA = await win.invokeRaw('ghosts:card:action', {
+    phase: 'begin-mail-pick',
+    callId: cancelA.callId,
+    actionId: cancelA.actionId,
+    formValues: cancelA.values,
+  });
+  const beginB = await win.invokeRaw('ghosts:card:action', {
+    phase: 'begin-mail-pick',
+    callId: keepB.callId,
+    actionId: keepB.actionId,
+    formValues: keepB.values,
+  });
+  assert.equal(beginA.status, 200);
+  assert.equal(beginB.status, 200);
+  const ticketA = (beginA.body.result as { ticket: string }).ticket;
+  const ticketB = (beginB.body.result as { ticket: string }).ticket;
+  assert.equal((await win.invokeRaw('ghosts:card:action', { phase: 'cancel-mail-pick', ticket: ticketA })).status, 200);
+
+  const statB = fs.lstatSync(keepB.file, { bigint: true });
+  const commitB = await win.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick',
+    ticket: ticketB,
+    selection: {
+      document: win.docId,
+      file: keepB.file,
+      dev: String(statB.dev),
+      ino: String(statB.ino),
+      ctime: String(statB.ctimeNs),
+      size: String(statB.size),
+    },
+    callId: keepB.callId,
+    actionId: keepB.actionId,
+    formValues: keepB.values,
+  });
+  assert.equal(commitB.status, 200);
+  assert.deepEqual(commitB.body.result, { ok: true });
+  assert.equal(f.host.cardEvents.length, 1);
+  assert.equal(f.host.cardEvents[0]!.event.callId, keepB.callId);
+  assert.equal(f.host.cardEvents[0]!.event.mailAttachment?.filename, keepB.fileName);
+  assert.equal(await readFile(f.host.cardEvents[0]!.event.mailAttachment!.path, 'utf8'), keepB.body);
+  assert.equal(f.usageEventCount(), 1);
+
+  const tamperA = await makeDraft('tamper-a', 'tamper-a.txt', 'tamper-a-orig');
+  const okB = await makeDraft('ok-b', 'ok-b.txt', 'ok-b-payload');
+  const purposeC = await makeDraft('purpose-c', 'purpose-c.txt', 'purpose-c-bytes');
+
+  const tamperPaused = Promise.withResolvers<void>();
+  const releaseTamper = Promise.withResolvers<void>();
+  t.after(() => releaseTamper.resolve());
+
+  let dialogFiles = [tamperA.file, okB.file, purposeC.file];
+  installCardMailAttachmentPickerWindow({
+    window: () => win.win,
+    owner: () => JSON.stringify([f.readOwner().dataOwnerId, f.readOwner().ownerGeneration]),
+    dialog: {
+      showOpenDialog: async () => {
+        const nextFile = dialogFiles.shift();
+        assert.ok(nextFile);
+        return { canceled: false, filePaths: [nextFile] };
+      },
+    },
+  });
+
+  const originalDispatch = GhostCardActionDispatcher.prototype.dispatch;
+  t.mock.method(GhostCardActionDispatcher.prototype, 'dispatch', function (
+    this: GhostCardActionDispatcher,
+    ...args: Parameters<typeof originalDispatch>
+  ) {
+    const callId = args[0];
+    const deps = Reflect.get(this, 'deps') as {
+      resolvePersistedCard: (id: string) => Promise<unknown>;
+      pickMailAttachment?: (inline: boolean, sessionId: string) => Promise<unknown>;
+    };
+    if (callId === tamperA.callId) {
+      const read = deps.resolvePersistedCard;
+      let pausedOnce = false;
+      deps.resolvePersistedCard = async id => {
+        const record = await read(id);
+        if (!pausedOnce) {
+          pausedOnce = true;
+          tamperPaused.resolve();
+          await releaseTamper.promise;
+        }
+        return record;
+      };
+    } else if (callId === purposeC.callId && deps.pickMailAttachment) {
+      const realPick = deps.pickMailAttachment;
+      deps.pickMailAttachment = (_inline, sessionId) => realPick(true, sessionId);
+    }
+    return originalDispatch.apply(this, args);
+  });
+
+  const tamperPromise = win.invokeActionThroughAdapter(tamperA.callId, tamperA.actionId, undefined, tamperA.values);
+  await Promise.race([
+    tamperPaused.promise,
+    tamperPromise.then(res => assert.fail(`tamper action settled before pausing: ${JSON.stringify(res)}`)),
+  ]);
+  await writeFile(tamperA.file, 'tamper-a-modified-after-selection');
+  const okBResult = await win.invokeActionThroughAdapter(okB.callId, okB.actionId, undefined, okB.values);
+  assert.deepEqual(okBResult, { ok: true });
+  releaseTamper.resolve();
+  const tamperResult = await tamperPromise;
+  assert.deepEqual(tamperResult, { ok: false });
+
+  const deliveredOkB = f.host.cardEvents.find(item => item.event.callId === okB.callId)?.event;
+  assert.ok(deliveredOkB?.mailAttachment);
+  assert.equal(deliveredOkB.mailAttachment.filename, okB.fileName);
+  assert.equal(await readFile(deliveredOkB.mailAttachment.path, 'utf8'), okB.body);
+  assert.equal(f.host.cardEvents.some(item => item.event.callId === tamperA.callId), false);
+  assert.equal(f.usageEventCount(), 2);
+
+  const purposeResult = await win.invokeActionThroughAdapter(purposeC.callId, purposeC.actionId, undefined, purposeC.values);
+  assert.deepEqual(purposeResult, { ok: false });
+  assert.equal(f.host.cardEvents.some(item => item.event.callId === purposeC.callId), false);
+  assert.equal(f.usageEventCount(), 2);
+  assert.equal(f.state.mountCalls, 1);
 });

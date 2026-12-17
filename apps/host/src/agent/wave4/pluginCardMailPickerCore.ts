@@ -24,6 +24,7 @@ import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/
 import { getHostDocumentLifetime, requireHostWindowBinding } from '../../ipc/document-lifetime.js';
 import type { createHostPluginRuntime } from '../../plugins/runtime.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
+import type { CardMailPickTarget, PluginCardPorts } from './plugin43/cards.js';
 
 const INLINE_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
@@ -47,6 +48,7 @@ interface MailPickTicket {
   readonly registration: DocumentRegistration;
   readonly document: string;
   readonly owner: HostIpcOwnerStamp;
+  readonly ownerScope: string;
   readonly callId: string;
   readonly actionId: string;
   readonly inline: boolean;
@@ -59,14 +61,6 @@ interface MailPickTicket {
   readonly expiresAt: number;
   readonly check: () => void;
   readonly dispose: () => void;
-}
-
-interface PendingMailSelection {
-  readonly registration: DocumentRegistration;
-  readonly path: string;
-  readonly inline: boolean;
-  readonly sessionId: string;
-  readonly check: () => void;
 }
 
 export interface PluginCardMailPickerPorts {
@@ -171,7 +165,6 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
   const now = ports.now ?? Date.now;
   const tempNonce = randomUUID();
   const tickets = new Map<string, MailPickTicket>();
-  const pendingSelections = new Map<DocumentRegistration, PendingMailSelection[]>();
   const createdTempDirs = new Set<string>();
 
   function getTempRoot(): string {
@@ -327,6 +320,7 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
       registration: grant.registration,
       document: grant.registration.document,
       owner,
+      ownerScope: scope,
       callId,
       actionId,
       inline,
@@ -380,7 +374,7 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
       formValues?: unknown;
       modelSelection?: unknown;
     },
-    runAction: (args: readonly unknown[]) => Promise<{ ok: boolean }>,
+    runAction: (args: readonly unknown[], pick: PluginCardPorts['pick']) => Promise<{ ok: boolean }>,
   ): Promise<{ ok: boolean }> {
     requireNativeOrigin(caller, grant);
     purgeExpiredTickets();
@@ -410,34 +404,75 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
       expired('Mail attachment picker context changed');
     }
     entry.check();
-    const activeGhost = runtime.getGhostReadOnly(entry.ghostId);
-    const currentScope = activeOwnerScopeKey();
-    if (
-      !activeGhost?.enabled
-      || installedGhostMutationTargetToken(activeGhost, currentScope) !== entry.approvalToken
-    ) {
-      expired('Plugin approval changed before mail attachment commit');
-    }
+    const assertApprovedGhost = () => {
+      const activeGhost = runtime.getGhostReadOnly(entry.ghostId);
+      const currentScope = activeOwnerScopeKey();
+      if (
+        !activeGhost?.enabled
+        || installedGhostStoragePart(activeGhost) !== entry.ghostId
+        || activeGhost.approval.state !== 'approved'
+        || !activeGhost.approval.revision
+        || currentScope !== entry.ownerScope
+        || installedGhostMutationTargetToken(activeGhost, currentScope) !== entry.approvalToken
+      ) {
+        expired('Plugin approval changed before mail attachment commit');
+      }
+    };
+    assertApprovedGhost();
 
     const verifyFile = pinSelection(selection, entry.inline);
     const verifyAll = () => {
       requireNativeOrigin(caller, grant);
       grant.assertBeforeCommit();
       entry.check();
+      assertApprovedGhost();
       verifyFile();
     };
     verifyAll();
 
-    const pending: PendingMailSelection = {
-      registration: grant.registration,
-      path: selection.file,
-      inline: entry.inline,
-      sessionId: entry.sessionId,
-      check: verifyAll,
+    let consumed = false;
+    let released = false;
+    const assertTargetMatches = (
+      registration: DocumentRegistration,
+      inline: boolean,
+      session: string,
+      target?: CardMailPickTarget,
+    ) => {
+      if (
+        !target
+        || registration !== entry.registration
+        || registration !== grant.registration
+        || registration.document !== entry.document
+        || !matchesHostIpcOwnerStamp(registration.owner, entry.owner)
+        || inline !== entry.inline
+        || session !== entry.sessionId
+        || target.callId !== entry.callId
+        || target.actionId !== entry.actionId
+        || target.ghostId !== entry.ghostId
+        || target.approvalToken !== entry.approvalToken
+      ) {
+        deny('Mail attachment authorization does not match card action');
+      }
     };
-    const queue = pendingSelections.get(grant.registration) ?? [];
-    queue.push(pending);
-    pendingSelections.set(grant.registration, queue);
+    const pickForAction: PluginCardPorts['pick'] = async (registration, inline, session, signal, target) => {
+      signal.throwIfAborted();
+      if (consumed || released) {
+        deny('Mail attachment authorization is no longer available');
+      }
+      assertTargetMatches(registration, inline, session, target);
+      verifyAll();
+      consumed = true;
+      return {
+        registration,
+        path: selection.file,
+        check: () => {
+          signal.throwIfAborted();
+          if (released) deny('Mail attachment authorization released');
+          assertTargetMatches(registration, inline, session, target);
+          verifyAll();
+        },
+      };
+    };
 
     try {
       return await runAction([
@@ -447,42 +482,14 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
         input.formValues,
         false,
         input.modelSelection,
-      ]);
+      ], pickForAction);
     } finally {
-      const remaining = pendingSelections.get(grant.registration);
-      if (remaining) {
-        const index = remaining.indexOf(pending);
-        if (index !== -1) remaining.splice(index, 1);
-        if (remaining.length === 0) pendingSelections.delete(grant.registration);
-      }
+      released = true;
     }
   }
 
-  async function pick(
-    registration: DocumentRegistration,
-    inline: boolean,
-    session: string,
-    signal: AbortSignal,
-  ) {
-    signal.throwIfAborted();
-    const queue = pendingSelections.get(registration);
-    const next = queue?.shift();
-    if (queue && queue.length === 0) pendingSelections.delete(registration);
-    if (!next) {
-      deny('Controlled mail attachment picker authorization required');
-    }
-    if (next.registration !== registration || next.inline !== inline || next.sessionId !== session) {
-      deny('Mail attachment authorization does not match card action');
-    }
-    next.check();
-    return {
-      registration,
-      path: next.path,
-      check: () => {
-        signal.throwIfAborted();
-        next.check();
-      },
-    };
+  async function refuseUnboundPick(): Promise<never> {
+    deny('Controlled mail attachment picker authorization required');
   }
 
   async function stage(sessionId: string, bytes: Buffer, ext?: string): Promise<string> {
@@ -558,7 +565,6 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
       if (entry.runtime === runtime) entry.dispose();
     }
     if (ports.plugins() === runtime || !ports.plugins()?.current()) {
-      pendingSelections.clear();
       for (const dir of [...createdTempDirs]) {
         createdTempDirs.delete(dir);
         void fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -571,7 +577,6 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
       entry.dispose();
     }
     tickets.clear();
-    pendingSelections.clear();
     for (const dir of [...createdTempDirs]) {
       createdTempDirs.delete(dir);
       void fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -582,7 +587,7 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
     beginMailPick,
     cancelMailPick,
     commitMailPick,
-    pick,
+    pick: refuseUnboundPick,
     stage,
     recordAccepted,
     disposeForRuntime,
