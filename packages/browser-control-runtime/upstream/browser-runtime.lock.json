@@ -15,6 +15,10 @@
   ],
   "patches": [
     {
+      "file": "extension/src/browser-control-state.ts",
+      "desc": "expose live state to the synchronous Windows ownership boundary"
+    },
+    {
       "file": "extension/src/browser/cdp.ts",
       "desc": "let callers create automation-only tabs without activating the headed browser window"
     },
@@ -204,7 +208,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "08a3ca81c72e518b2c6886547d59d8f6c8611522e6327d040459db2b0fd73964",
+  "contentHash": "c3b567ab21e650a4fa4e9bf1f46b963119608d7078f268e71764c0067a1a2758",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

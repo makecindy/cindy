@@ -57,10 +57,9 @@ type Props = ViewProps & {
   inputLabel: string;
   inputHint: string;
   inputID?: string;
-  trackCaretPosition?: boolean;
   onDocumentChange(event: Event<{ document: unknown; revision: number }>): void;
   onSelectionChange(
-    event: Event<{ start: number; end: number; revision: number; caret?: { x: number; y: number }; typing?: boolean }>,
+    event: Event<{ start: number; end: number; revision: number }>,
   ): void;
   onFocusChange(event: Event<{ focused: boolean }>): void;
   onContentHeight(event: Event<{ height: number }>): void;
@@ -77,10 +76,10 @@ type Props = ViewProps & {
 };
 const nativeComposerModule = requireOptionalNativeModule<{
   available?: boolean;
+  interruptedKeyboardRecovery?: boolean;
   keyboardRecovery?: boolean;
   detachDraftForSend?: boolean;
   detachDraftAfterEdits?: boolean;
-  caretPosition?: boolean;
 }>("CindyComposer");
 export const nativeComposerAvailable = !!nativeComposerModule;
 export const nativeComposerEarlyEditsAvailable = nativeComposerModule?.detachDraftAfterEdits === true;
@@ -108,7 +107,8 @@ export const ComposerNativeInput = forwardRef<
   const onBlurRef = useRef(props.onBlur);
   onBlurRef.current = props.onBlur;
   const keyboardRecovery = useIosKeyboardFocusRecovery({
-    enabled: !nativeKeyboardRecoveryAvailable,
+    enabled: nativeComposerModule?.interruptedKeyboardRecovery !== true,
+    nativeHandlesHide: nativeKeyboardRecoveryAvailable,
     editable: props.editable !== false,
     blur: () => { void native.current?.blur(); },
     focus: () => { void native.current?.focus(); },
@@ -257,9 +257,6 @@ export const ComposerNativeInput = forwardRef<
         inputHint={props.accessibilityHint ?? ""}
         inputLabel={props.accessibilityLabel}
         inputID={props.testID}
-        {...(nativeComposerModule?.caretPosition ? {
-          trackCaretPosition: !!props.onCaretPosition && !props.hidden && !props.caretHidden,
-        } : {})}
         textColor={props.theme.text}
         caretColor={props.caretHidden ? "transparent" : props.theme.focus}
         chipColor={props.theme.chip}
@@ -273,11 +270,8 @@ export const ComposerNativeInput = forwardRef<
           props.onChangeDocument(document);
         }}
         onSelectionChange={({ nativeEvent }) => {
-          if (nativeEvent.revision < revision.current) return;
-          selection.current = { start: nativeEvent.start, end: nativeEvent.end };
-          if (nativeEvent.caret && !props.hidden && !props.caretHidden) {
-            props.onCaretPosition?.(nativeEvent.caret, nativeEvent.typing === true);
-          }
+          if (nativeEvent.revision >= revision.current)
+            selection.current = nativeEvent;
         }}
         onFocusChange={({ nativeEvent }) => {
           if (nativeEvent.focused) {

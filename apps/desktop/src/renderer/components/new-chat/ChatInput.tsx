@@ -92,6 +92,7 @@ import {
 } from './GhostCommandDecoration';
 import {
   commandPaletteReplacementNames,
+  getEditedSlashCommandEnd,
   replaceSlashCommandRunWithText,
   resolveSlashCommandRunEnd,
   setSlashCommandRoster,
@@ -236,7 +237,7 @@ import {
   resolveIntentReselectEffort,
   resolveProviderSwitchEffort,
 } from './sourceSwitch';
-import { useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
+import { isMovedCodexSubscriptionAccount, useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { PermissionSelector } from './PermissionSelector';
 import { PluginWriteAccessRecovery } from './PluginWriteAccessRecovery';
@@ -1183,9 +1184,28 @@ export function ChatInput({
       perfLog.debug(`chat-input:commit key=${perfCommitKey} dur=${Math.round(durMs)}ms`);
     }
   }, [perfCommitKey]);
-  const [newGoalOpen, setNewGoalOpen] = useState(false);
-  const [newGoalInitial, setNewGoalInitial] = useState('');
   const inSessionGoalEnabled = !!sessionId && !sharedGuest && !hideRuntimeControls;
+  const goalDataOwner = getDataOwnerGeneration();
+  const goalDialogScope = useMemo(() => ({ sessionId, storageKey, deviceLinkDeviceId, owner: goalDataOwner, enabled: inSessionGoalEnabled }),
+    [sessionId, storageKey, deviceLinkDeviceId, goalDataOwner, inSessionGoalEnabled]);
+  type GoalDialogRequest = { scope: typeof goalDialogScope; key: number; initialObjective: string };
+  const [sessionGoalDialog, setSessionGoalDialog] = useState<GoalDialogRequest | null>(null);
+  const goalDialogKey = useRef(0);
+  const activeGoalDialog = inSessionGoalEnabled && sessionGoalDialog?.scope === goalDialogScope
+    ? sessionGoalDialog : null;
+  const goalDialogCommit = useRef<{ scope: typeof goalDialogScope; active: GoalDialogRequest | null } | null>(null);
+  useLayoutEffect(() => {
+    goalDialogCommit.current = { scope: goalDialogScope, active: activeGoalDialog };
+    if (!activeGoalDialog && sessionGoalDialog) {
+      setSessionGoalDialog((current) => current === sessionGoalDialog ? null : current);
+    }
+    return () => { goalDialogCommit.current = null; };
+  }, [goalDialogScope, activeGoalDialog, sessionGoalDialog]);
+  const openSessionGoalDialog = useCallback((initialObjective = '') => {
+    if (!goalDialogScope.enabled || goalDialogCommit.current?.scope !== goalDialogScope) return;
+    const request = { scope: goalDialogScope, key: ++goalDialogKey.current, initialObjective };
+    setSessionGoalDialog((current) => current?.scope === goalDialogScope ? current : request);
+  }, [goalDialogScope]);
   useEffect(() => {
     if (!sessionId) return;
     return window.electronAPI.maker.onDesktopCommandTriggered?.((payload) => {
@@ -1194,10 +1214,10 @@ export function ChatInput({
         payload.goalAction === 'open-dialog' &&
         payload.sessionId === sessionId
       ) {
-        setNewGoalOpen(true);
+        openSessionGoalDialog();
       }
     });
-  }, [sessionId]);
+  }, [sessionId, openSessionGoalDialog]);
   useEffect(() => {
     if (!sessionId) return;
     return window.electronAPI.maker.onSessionCredentialSwitchApplied?.((payload) => {
@@ -1747,6 +1767,8 @@ export function ChatInput({
     sessionId && !catalogDeviceId && !sshHostId ? activeProviderId : null,
     null,
   );
+  const followsMovedCodexAccount = runtimeAgentKind === 'codex'
+    && isMovedCodexSubscriptionAccount(activeProviderId, taskAccount);
   const taskSourceProvider = useMemo(
     () => sessionId && !catalogDeviceId && !sshHostId
       && activeProviderId === (runtimeEffective ? runtimeEffective.providerId : initialProviderId)
@@ -4201,6 +4223,14 @@ export function ChatInput({
     });
   }, [deviceLinkDeviceId, reloadSlashCommands]);
   useEffect(() => {
+    if (deviceLinkDeviceId) return;
+    return window.electronAPI.ghosts.onChanged(({ rosterChanged }) => {
+      reloadSlashCommands(
+        rosterChanged || paletteAgentKind !== 'pi' ? { forceReload: true } : undefined,
+      );
+    });
+  }, [deviceLinkDeviceId, paletteAgentKind, reloadSlashCommands]);
+  useEffect(() => {
     const roster = buddy
       ? composerSlashCommands.map((command) => {
           const buddyLabel = buddySkillLabel(command, buddy);
@@ -4402,12 +4432,11 @@ export function ChatInput({
         ? serializeEditorContent(activeEditor).text.trim()
         : '';
     if (inSessionGoalEnabled) {
-      setNewGoalInitial(draftText);
-      setNewGoalOpen(true);
+      openSessionGoalDialog(draftText);
       return;
     }
     onNewGoal?.(draftText);
-  }, [inSessionGoalEnabled, onNewGoal]);
+  }, [inSessionGoalEnabled, onNewGoal, openSessionGoalDialog]);
 
   const composerSuggestionActions = useMemo<ComposerSuggestionAction[]>(() => {
     const actions: ComposerSuggestionAction[] = [];
@@ -4656,8 +4685,10 @@ export function ChatInput({
 
   useEffect(() => {
     if (!slashOpen) return;
-    reloadSlashCommands({ forceReload: true });
-  }, [slashOpen, reloadSlashCommands]);
+    reloadSlashCommands(
+      deviceLinkDeviceId != null || paletteAgentKind !== 'pi' ? { forceReload: true } : undefined,
+    );
+  }, [deviceLinkDeviceId, paletteAgentKind, slashOpen, reloadSlashCommands]);
   useEffect(() => {
     if (!slashOpen) {
       piRuntimeRetryRef.current = 0;
@@ -4789,7 +4820,12 @@ export function ChatInput({
       const replacementNames = commandPaletteReplacementNames(cmd);
       const buddyLabel = buddySkillLabel(cmd, slashPaletteBuddy);
       if (buddyLabel) replacementNames.push(buddyLabel);
-      const runEnd = resolveSlashCommandRunEnd(
+      const editedEnd = trigger.sigil === '/' ? getEditedSlashCommandEnd(editor.state, from) : undefined;
+      const editedEndWithSpace = editedEnd !== undefined &&
+        editor.state.doc.textBetween(editedEnd, Math.min(editedEnd + 1, editor.state.doc.content.size)) === ' '
+        ? editedEnd + 1
+        : editedEnd;
+      const runEnd = editedEndWithSpace ?? resolveSlashCommandRunEnd(
         editor.state.doc,
         from,
         trigger.query,
@@ -6782,12 +6818,16 @@ export function ChatInput({
             );
         if (!isSessionScopeCurrent(sourceSessionId, currentSessionIdRef.current)) return false;
         const registeredIntent = makerChatStore.getAgentSwitchIntent(sourceSessionId);
+        const registeredIntentRev = makerChatStore.getAgentSwitchIntentRev(sourceSessionId);
         const registeredIntentMatchesCurrent =
           registeredIntent !== null &&
           registeredIntent.target === targetAgentKind &&
           registeredIntent.model === newModelId &&
           (providerId === null || registeredIntent.providerId === providerId) &&
-          registeredIntent.agentDeviceId === relocateTo;
+          (registeredIntent.agentDeviceId === relocateTo ||
+            (registeredIntentRev !== intentRevAtSend &&
+              registeredIntent.agentDeviceId === null && relocateTo === undefined &&
+              agentDeviceId === null && !deviceLinkDeviceId && !remoteHostId));
         const ackAction = resolveAgentSwitchAckAction({
           deferred: result.deferred === true,
           switched: result.switched,
@@ -6799,7 +6839,7 @@ export function ChatInput({
             writeSeqAtStart: writeSeq,
             writeSeqNow: getAgentSwitchWriteSeq(sourceSessionId),
             intentRevAtStart: intentRevAtSend,
-            intentRevNow: makerChatStore.getAgentSwitchIntentRev(sourceSessionId),
+            intentRevNow: registeredIntentRev,
           },
         });
         if (ackAction === 'discard') return false;
@@ -6930,6 +6970,7 @@ export function ChatInput({
       modelMemory,
       taskComputerModelMemory,
       deviceLinkDeviceId,
+      remoteHostId,
       agentLocationAware,
       agentDeviceId,
       effectiveAgentDeviceId,
@@ -7915,6 +7956,7 @@ export function ChatInput({
                   {
                     effort: atomicEffort,
                     fastMode: restoredFast,
+                    ...(newProviderId === 'openai' ? { taskChoice: true as const } : {}),
                     ...(targetThinking !== undefined ? { thinking: targetThinking } : {}),
                     ...(confirmedContextWindow ? { confirmedContextWindow } : {}),
                   } as {
@@ -7922,6 +7964,7 @@ export function ChatInput({
                     fastMode: boolean | 'ultrafast';
                     thinking?: boolean;
                     confirmedContextWindow?: number;
+                    taskChoice?: true;
                   },
                 );
               },
@@ -8632,7 +8675,7 @@ export function ChatInput({
       silentSwitchTarget={canAttemptBaselineRecovery ? silentSwitchTarget : undefined}
       preserveDraftModel={preserveDraftModel}
       {...(taskSourceProvider ? { taskSourceProvider } : {})}
-      reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
+      reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
       actualRoute={!!sessionId}
       subscriptionTaskId={sessionId ?? undefined}
       taskStarted={taskStarted}
@@ -9070,13 +9113,18 @@ export function ChatInput({
               </div>
             </VoiceInputPointerHintLayer>
 
-            {inSessionGoalEnabled && (
+            {activeGoalDialog && (
               <NewGoalDialog
-                open={newGoalOpen}
-                onOpenChange={setNewGoalOpen}
+                key={activeGoalDialog.key}
+                open
+                onOpenChange={(open) => {
+                  if (!open) setSessionGoalDialog((current) => current === activeGoalDialog ? null : current);
+                }}
                 sessionId={sessionId}
-                initialObjective={newGoalInitial}
+                initialObjective={activeGoalDialog.initialObjective}
                 onCreated={() => {
+                  if (goalDialogCommit.current?.active !== activeGoalDialog
+                    || !isDataOwnerGenerationCurrent(activeGoalDialog.scope.owner)) return;
                   const ed = editorRef.current;
                   if (!ed || ed.isDestroyed) return;
                   isRestoringRef.current = true;

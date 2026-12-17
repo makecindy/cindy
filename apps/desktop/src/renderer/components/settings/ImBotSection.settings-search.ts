@@ -123,7 +123,7 @@ export const imBotSettings = defineSettings({
   },
   cindyWecom: {
     id: 'imBot.cindy.wecom',
-    isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),
+    isVisible: (context) => context.mode === 'cloud' && showCindyGroup(context) && context.officialWecomVisible === true,
     fallbackTargetId: 'im-bot-apps',
     tab: 'im-bot',
     targetId: 'cindy-im-wecom',
@@ -134,6 +134,7 @@ export const imBotSettings = defineSettings({
       'settings.remoteControl.hook.wecom.bindCode.label',
       'settings.remoteControl.hook.wecom.bindCode.hint',
       'settings.remoteControl.hook.wecom.disabledHint',
+      'settings.remoteControl.hook.wecom.pluginLabel',
     ],
     aliases: ['WeCom', '企业微信', '企业微信组织', 'WeCom organization', 'official WeCom bot'],
   },

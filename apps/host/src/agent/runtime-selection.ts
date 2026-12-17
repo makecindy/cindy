@@ -35,6 +35,7 @@ import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/mai
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import {
   createHandleSetModel,
+  piModelSelectionUnderLockOptions,
   type InternalRuntimeSelectionOptions,
   type SessionRuntimeSelectionPorts,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts';
@@ -269,7 +270,13 @@ void everyStartPortListed;
 
 export interface HostRuntimeStartPorts {
   buildCreateOptsWithStderr<O extends object>(opts: O): O & { remoteHostId?: string | null };
-  checkWorkDirExists(sessionId: string, workingDir: string | undefined, agentKind: string, remoteHostId: string | null | undefined): Promise<boolean>;
+  checkWorkDirExists(
+    sessionId: string,
+    workingDir: string | undefined,
+    agentKind: string,
+    remoteHostId: string | null | undefined,
+    options?: { suppressMissingBroadcast?: boolean },
+  ): Promise<boolean>;
   synthesizeOrcaVendorOptionsFromDb(sessionId: string, opts: object): Promise<unknown>;
   readSessionExtraDirsFromDb(sessionId: string): Promise<string[]>;
   readSessionWritableDirsFromDb(sessionId: string): Promise<string[]>;
@@ -555,6 +562,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       readSessionExtraDirsFromDb: sessionId => deps.inputQueue.startPorts().readSessionExtraDirsFromDb(sessionId),
       directoryGrantsForRuntime,
       readSessionWritableDirsFromDb: sessionId => deps.inputQueue.startPorts().readSessionWritableDirsFromDb(sessionId),
+      prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId) =>
+        deps.inputQueue.startPorts().checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, { suppressMissingBroadcast: true }),
       ensureRemoteReadyForSessionStart: params => deps.inputQueue.startPorts().ensureRemoteReadyForSessionStart(params),
       bootstrapSession: (opts, assertAccess, nativeHistoryResume) =>
         deps.inputQueue.startPorts().bootstrapSession(opts, assertAccess, nativeHistoryResume),
@@ -1066,11 +1075,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         assertSelectionCurrent?: () => void;
       }) {
       const result = await handleSetModel(id, model, providerId, undefined, undefined, {
-        source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+        ...piModelSelectionUnderLockOptions(previousRoute, options),
         assertSelectionCurrent: options?.assertSelectionCurrent,
-        ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
-        ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
-        ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
       });
       if (result.superseded || result.contextWindowConfirmationRequired) {
         throw new Error('Pi model selection needs confirmation or was superseded');

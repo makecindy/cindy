@@ -4,14 +4,14 @@ import * as groupSettingsStore from '../groupBotSettingsStore.js';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import { setTimeout as yieldToIo } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import ts from 'typescript';
+import { createSessionControlInputBuilder } from './sessionControlInputHarness.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
-import { HOST_ONLY_AGENT_PREFIX, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 const avatarUpload = vi.hoisted(() => vi.fn());
 const videoPut = vi.hoisted(() => vi.fn());
 vi.mock('../../ossPublicUpload.js', () => ({ uploadPublicAsset: avatarUpload }));
@@ -5312,15 +5312,7 @@ describe('Chat Server result delivery and refresh', () => {
   });
 
   it('recognizes an attachment-wrapped welcome after actual queue persistence', async () => {
-    const source = (await readFile(new URL('../register.ts', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
-    const start = source.indexOf('  async function buildSessionControlInputItem(params: {');
-    const end = source.indexOf('  const orcaInterAgentDispatcher:', start);
-    if (start < 0 || end < start) throw new Error('Queue builder not found');
-    const build = new Function('buildCreateOptsForQueuedSession', 'permissionModeOrAsk', 'UI_ACTION_TRIGGER_PREFIX', 'HOST_ONLY_AGENT_PREFIX', 'bindTaskActionInput',
-      ts.transpileModule(`${source.slice(start, end)}\nreturn buildSessionControlInputItem;`, {
-        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-      }).outputText)(async () => ({ agentKind: 'codex', model: 'm', permissionMode: 'ask' }),
-      (mode: string) => mode, '[UI_ACTION_TRIGGER]', HOST_ONLY_AGENT_PREFIX, () => {});
+    const build = createSessionControlInputBuilder({ agentKind: 'codex', model: 'm', permissionMode: 'ask' });
     const text = '[UI_ACTION_TRIGGER]You are participating as yourself in a Cindy group chat. The host has validated a server-issued event confirming that a real human joined this group.';
     const queued: AgentInputQueuedMessage = await build({ targetSessionId: 'lane', clientId: 'random-queue-id',
       message: text, persistedContent: text, meta: {}, toolsDisabled: true,
@@ -9649,6 +9641,45 @@ describe('Chat Server result delivery and refresh', () => {
       await service.chatServer!.refreshProfile();
       expect(await service.updateGroup({ groupId: roomId, slowmodeSeconds: 60 })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
       expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'lockTopic', messageId: rootMsgId, locked: false } })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
+    });
+
+    it.each([['admin', true], ['member', false]] as const)('locks a topic for a phone through the computer only with the direct authority (%s)', async (role, allowed) => {
+      const { createBotGroupRemoteResourceProvider } = await import('../botGroupRemoteResourceCore.js');
+      const members = [makeMember(selfId, 'human', 'Self', role), makeMember(peerId, 'human', 'Peer', role === 'admin' ? 'member' : 'owner')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      const topicRoot = makeMessage(rootMsgId, 1, peerId, { entry_mode: 'topic', title: 'Open Topic' });
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupTopicLock: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [topicRoot], cursor: '1' } };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [topicRoot] };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}` && method === 'GET') return { body: topicRoot };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}/lock` && method === 'PATCH') return { body: { locked: true } };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      const provider = createBotGroupRemoteResourceProvider(() => service, {
+        captureScope: () => () => true,
+        remoteVisibility: async botIds => new Map(botIds.map(botId => [botId, true])),
+        topicLockManagement: true,
+      });
+      const ref = { collectionId: groupChatContract.BOT_GROUP_REMOTE_COLLECTION_ID, kind: groupChatContract.BOT_GROUP_REMOTE_RESOURCE_KIND, id: roomId };
+      const phone = { protocolVersion: 1, primitives: [groupChatContract.BOT_GROUP_CHAT_PRIMITIVE], locale: 'zh-CN' };
+      const resource = await provider.get!({ controllerDeviceId: 'phone-1' }, { client: phone, ref });
+      const data = resource.blocks?.[0]?.data as groupChatContract.BotGroupRemoteChatData;
+      expect(data.supportsTopicLockManagement).toBe(true);
+      expect(data.messages.find(message => message.id === rootMsgId)?.canLock).toBe(allowed ? true : undefined);
+      const lock = provider.invoke!({ controllerDeviceId: 'phone-1' }, { client: phone, collectionId: groupChatContract.BOT_GROUP_REMOTE_COLLECTION_ID,
+        actionId: 'lockTopic', resourceRef: ref, input: { messageId: rootMsgId, locked: true } });
+      const lockCalls = () => fixture.handle.mock.calls.filter(([r, m]) => r === `/conversations/${roomId}/messages/${rootMsgId}/lock` && m === 'PATCH');
+      if (allowed) {
+        await expect(lock).resolves.toEqual({ effects: [{ kind: 'refresh-resource', ref }] });
+        expect(lockCalls()).toHaveLength(1);
+        expect(lockCalls()[0]?.[2]).toMatchObject({ locked: true });
+      } else {
+        await expect(lock).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'TOPIC_LOCK_FORBIDDEN' });
+        expect(lockCalls()).toHaveLength(0);
+      }
     });
 
     it('isolates 429 SLOWMODE_LIMITED from global rate-limit retry and surfaces TOPIC_LOCKED on thread replies', async () => {

@@ -20,7 +20,7 @@ const sdkMock = vi.hoisted(() => ({
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   createSdkMcpServer: (config: unknown) => config,
-  tool: (name: string, _description: string, _schema: unknown, invoke: () => unknown) => ({ name, invoke }),
+  tool: (name: string, description: string, _schema: unknown, invoke: () => unknown) => ({ name, description, invoke }),
   forkSession: sdkMock.forkSession,
   query: sdkMock.query,
 }));
@@ -264,6 +264,22 @@ describe('ClaudeCodeAgent plan mode', () => {
         data: originalBase64,
       },
     }]);
+    expect(validateBuffer).toHaveBeenCalledOnce();
+  });
+
+  it('explains a rejected image without creating a native file mention or losing user text', async () => {
+    const workingDir = await makeTempDir();
+    const imagePath = path.join(workingDir, '@broken.png');
+    await fs.writeFile(imagePath, Buffer.from('89504e470d0a1a0a', 'hex'));
+    const validateBuffer = vi.fn(async () => false);
+    const content = await toClaudeSdkContent([
+      { type: 'text', text: 'FIRST_TEXT keep this request' },
+      { type: 'image', path: imagePath, mimeType: 'image/png' },
+    ], { process: async input => input, validateBuffer });
+    expect(content).toEqual(expect.stringContaining('FIRST_TEXT keep this request'));
+    expect(content).toEqual(expect.stringContaining('failed image validation'));
+    expect(content).not.toContain('@');
+    expect(content).not.toContain(workingDir);
     expect(validateBuffer).toHaveBeenCalledOnce();
   });
 
@@ -526,6 +542,48 @@ describe('ClaudeCodeAgent plan mode', () => {
     }
   });
 
+  it.each((['allow', 'deny', 'guest', 'cancel', 'revoked', 'changed'] as const).flatMap(outcome => [
+    { outcome, emptyFirst: true }, { outcome, emptyFirst: false },
+  ]))('confirms snapshot checkout ($outcome, empty first: $emptyFirst)', async ({ outcome, emptyFirst }) => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    let owner = outcome !== 'guest';
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => owner };
+    const query = { requested: false, invoke: vi.fn(), snapshot };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'snapshot-external', workingDir: await makeTempDir(), model: 'claude-opus-4-6',
+      readOnlyTools: true, imProjectQuery: query,
+    });
+    try {
+      const resolver = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: outcome === 'deny' ? 'deny' : 'allow',
+        ...(outcome === 'changed' ? { updatedInput: { purpose: 'changed' } } : {}),
+      }));
+      handle.setInteractionResolver(resolver);
+      await handle.setPermissionMode!('auto');
+      await handle.send({ type: 'user', content: 'Read the public repository using gh repo view' });
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      for (const tool_name of emptyFirst ? [] : ['WebFetch', 'WebSearch', 'Bash', 'Edit']) {
+        const result = await check({ hook_event_name: 'PreToolUse', tool_name, tool_input: {} });
+        expect(result.hookSpecificOutput.permissionDecision).toBe('deny');
+        if (tool_name !== 'Edit') expect(result.hookSpecificOutput.permissionDecisionReason).toContain('cindy_request_worktree');
+      }
+      expect(query.requested).toBe(false);
+      const tool = options.mcpServers.cindy_project.tools[1];
+      expect(tool.description).toContain('external_read');
+      const requests = [tool.invoke(emptyFirst ? {} : { purpose: 'external_read' }), tool.invoke({ purpose: 'external_read' })];
+      expect(query.requested).toBe(false);
+      if (outcome === 'cancel') await handle.abort();
+      if (outcome === 'revoked') owner = false;
+      await Promise.all(requests);
+      await expect(tool.invoke({})).resolves.toMatchObject({ isError: true });
+      expect(resolver).toHaveBeenCalledTimes(outcome === 'guest' ? 0 : 1);
+      expect(query.requested).toBe(outcome === 'allow');
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
   it('uses a pinned snapshot for ordinary sessions without granting file access to a sibling directory', async () => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     const workingDir = await makeTempDir();
@@ -544,6 +602,8 @@ describe('ClaudeCodeAgent plan mode', () => {
         .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
       const tool = options.mcpServers.cindy_project.tools[0];
       expect(tool.name).toBe('cindy_project_query');
+      await expect(tool.invoke({ operation: 'github_info', arguments_json: '{}' }))
+        .resolves.toMatchObject({ isError: true, content: [{ text: expect.stringContaining('cindy-github') }] });
       await expect(tool.invoke({ operation: 'snapshot_read', arguments_json: '{"path":"test.ts"}' }))
         .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
       expect(snapshot.activate).not.toHaveBeenCalled();
@@ -889,8 +949,9 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
-  it('keeps a truncated image as a path reference instead of native inline data', async () => {
+  it('explains a truncated image without sending a path for native hydration', async () => {
     const { handle, queryPrompt, workingDir } = await startPlanSession(false);
+    const iterator = handle.events()[Symbol.asyncIterator]();
     const imagePath = path.join(workingDir, 'truncated.png');
     await fs.writeFile(
       imagePath,
@@ -907,7 +968,15 @@ describe('ClaudeCodeAgent plan mode', () => {
     });
 
     const sdkInput = (await nextInput).value;
-    expect(sdkInput?.message?.content).toBe(`@"${imagePath}" Inspect this image.`);
+    expect(sdkInput?.message?.content).toContain('Inspect this image.');
+    expect(sdkInput?.message?.content).toContain('failed image validation');
+    expect(sdkInput?.message?.content).not.toContain('@');
+    expect(sdkInput?.message?.content).not.toContain(imagePath);
+    const events = [await nextEvent(iterator), await nextEvent(iterator)];
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'error',
+      data: { message: expect.stringContaining('was omitted because its data is invalid'), isTerminal: false },
+    }));
     await handle.close();
   });
 

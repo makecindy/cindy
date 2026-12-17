@@ -57,6 +57,10 @@ export function isIndependentSchedulerOrigin(origin: AgentInputQueuedMessage['or
   return origin?.kind === 'scheduler' && !origin.runId && !isHookSchedulerOrigin(origin);
 }
 
+export function isKeyedScriptDelivery(item: Pick<AgentInputQueuedMessage, 'origin' | 'clientId'>): boolean {
+  return item.clientId.startsWith('schedule-delivery:') && isIndependentSchedulerOrigin(item.origin);
+}
+
 export function canRecoverDirectSessionOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
   return !origin || origin.kind === 'session' || isIndependentSchedulerOrigin(origin);
 }

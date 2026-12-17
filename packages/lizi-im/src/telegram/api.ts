@@ -19,6 +19,18 @@ export interface TelegramApiClient {
   fetchFile?(filePath: string, signal: AbortSignal): Promise<Response>;
 }
 
+function transportCodeOf(error: unknown): string | undefined {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && code.length > 0) return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
 export function createTelegramApiClient(
   token: string,
   fetcher: typeof fetch = (input, init) => fetch(input, init),
@@ -35,7 +47,9 @@ export function createTelegramApiClient(
     } catch (error) {
       if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
         throw new DOMException(redact(error.message), error.name);
-      throw new Error(error instanceof Error ? redact(error.message) : 'Telegram request failed');
+      if (!(error instanceof Error)) throw new Error('Telegram request failed');
+      const code = transportCodeOf(error);
+      throw new Error(`${redact(error.message)}${code ? ` (${code})` : ''}`);
     }
   }
 

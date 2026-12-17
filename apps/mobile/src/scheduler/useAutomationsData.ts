@@ -30,7 +30,8 @@ import {
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
-import { formatRemoteError } from '@/device-link/remoteStatus';
+import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
 import {
   getActiveSelfHostedRelay,
   getSelfHostedRelayRouteGeneration,
@@ -848,7 +849,7 @@ export function useAutomationsData(focused: boolean) {
               runs: prev[key]?.runs ?? [],
               loading: false,
               loadingMore: false,
-              error: formatRemoteError(err),
+              error: humanizeRemoteError(err),
               limit: resolvedLimit,
               hasMore: prev[key]?.hasMore ?? false,
             },
@@ -919,7 +920,7 @@ export function useAutomationsData(focused: boolean) {
   );
 
   const runNow = useCallback(
-    async (item: HostedAutomationItem): Promise<void> => {
+    async (item: HostedAutomationItem): Promise<'unconfirmed' | void> => {
       const { deviceId, schedule } = item;
       const key = item.key;
       setKeyBusy(key, true);
@@ -927,7 +928,17 @@ export function useAutomationsData(focused: boolean) {
         await openLink(deviceId);
         if (!isCurrent()) return;
         const maker = makeTransport(deviceId);
-        await maker.schedule.runNow(schedule.id);
+        try {
+          await maker.schedule.runNow(schedule.id);
+        } catch (error) {
+          if (!isCurrent()) return;
+          if (isTransientRemoteError(error) || /TIMEOUT|TIMED OUT|DEVICE_UNRESPONSIVE|PEER_RESET|NETWORK_ERROR/i.test(formatRemoteError(error))) {
+            void loadDeviceSchedules(deviceId, { silent: true });
+            void loadRuns(deviceId, schedule.id);
+            return 'unconfirmed';
+          }
+          throw error;
+        }
         if (isCurrent()) {
           await Promise.all([
             loadDeviceSchedules(deviceId, { silent: true }),

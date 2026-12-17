@@ -162,11 +162,22 @@
     "retry": "Recargar tarea",
     "back": "Volver"
   },
+  "recovery": {
+    "partial": "No se pudieron cargar algunas opciones",
+    "listFailed": "No se pudo cargar la lista",
+    "checking": "Comprobando el reintento…",
+    "followingPaused": "Envío de mensajes posteriores en pausa",
+    "retained": "Sin enviar · Mensaje conservado",
+    "creation": "No se creó la tarea · Mensaje conservado",
+    "reviewAutomation": "Ver automatización",
+    "runUnconfirmed": "El equipo aún no ha respondido. Puede que la tarea ya se haya iniciado. Revisa el historial de ejecuciones.",
+    "runAgain": "No se ha confirmado la última ejecución. Volver a iniciarla podría duplicarla. ¿Continuar?"
+  },
   "failedScheduleNotice": {
     "modelCatalogUnconfirmed": "No se ha podido confirmar la lista de modelos. Se ha conservado el modelo seleccionado. Actualiza la lista de modelos y vuelve a intentarlo.",
     "actionScheduled": "La autorización para esta acción caducó. La próxima ejecución sigue programada.",
     "actionExpired": "La autorización de la tarea para esta acción ha caducado. Consulta la última ejecución de la automatización.",
-    "modelRebuildRetry": "No se envió la instrucción. Abre la automatización en tu ordenador y selecciona «Ejecutar ahora» para volver a intentarlo.",
+    "modelRebuildRetry": "La instrucción no se envió tras cambiar de modelo. Abre la automatización y toca «Ejecutar ahora» para reintentar.",
     "modelOverloaded": "El servicio del modelo seleccionado estuvo temporalmente saturado y una ejecución automática no pudo completarse.",
     "actionRecovered": "La autorización para esta acción caducó. La misma automatización se ejecutó correctamente más tarde.",
     "text": "Error en la ejecución automática.",
@@ -932,6 +943,7 @@
     "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Este motor de complemento no puede usar las herramientas de la computadora donde está la tarea, así que por ahora no puede ejecutarla desde otra computadora. Elige otro motor o modelo.",
     "REMOTE_AGENT_RESUME_REJECTED": "El ordenador que ejecuta el modelo no puede reanudar esta tarea. Crea una nueva tarea desde la lista de tareas y copia el contenido que necesites para continuar. La tarea original y los mensajes en cola se conservan.",
     "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Este modelo ha alcanzado el límite de participación de modelo establecido por su propietario. Elige otro modelo disponible para continuar.",
+    "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Este proveedor compartido alcanzó el límite de uso de 30 días fijado por quien comparte. Cambia a otro proveedor o pide que ajuste el límite.",
     "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Esa computadora no permite el uso remoto de este proveedor. En esa computadora, activa «Permitir uso remoto» en Configuración → Proveedores o elige otro modelo.",
     "REMOTE_AGENT_FORK_FAILED": "La computadora que ejecuta el Agent no pudo iniciar una nueva tarea desde aquí. Inténtalo de nuevo o prueba con un mensaje diferente.",
     "REMOTE_AGENT_SHARE_PAUSED": "El propietario pausó este recurso compartido para ti, así que no puedes usar estos modelos hasta que lo reanude. Cambia a otro modelo para continuar.",
@@ -1166,6 +1178,8 @@
       "gone": "La rama de restauración ya no existe, por lo que no se puede restaurar desde la aplicación",
       "noWorktree": "Esta tarea no tiene un worktree que se pueda restaurar",
       "referencesUnverified": "No se pudo comprobar si otra tarea sigue usando este worktree",
+      "inUse": "Otra tarea sigue usando este worktree",
+      "stateChanged": "El worktree cambió después de guardarse, así que se dejó intacto para no sobrescribir nada",
       "gitError": "Git no pudo volver a crear este worktree",
       "unknown": "Error desconocido"
     },

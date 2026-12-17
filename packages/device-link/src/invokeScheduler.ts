@@ -8,6 +8,8 @@ import { diagnosticChannel, diagnosticRef } from './stallDiagnostics.js';
 export interface InvokeDiagnostic {
   channel: string;
   request: string;
+  latestHistory?: boolean;
+  playbackRead?: boolean;
   source?: 'renderer' | 'main' | 'mobile' | 'client';
 }
 
@@ -29,6 +31,7 @@ interface Job {
   diagnostic?: InvokeDiagnostic;
   file: boolean;
   sessionList: boolean;
+  mobileTail: boolean;
   queuedAt: number;
   startedAt?: number;
   start(): void;
@@ -42,11 +45,16 @@ interface PeerQueue {
   running: Set<Job>;
 }
 
+type AdmissionReason = 'full' | 'expired' | 'slow';
+type AdmissionObserver =
+  | ((peer: string, reason: AdmissionReason, snapshot: Record<string, unknown>) => void)
+  | { report(peer: string, reason: AdmissionReason, snapshot: () => Record<string, unknown>): void };
+
 export class InvokeScheduler {
   private readonly peers = new Map<string, PeerQueue>();
 
   constructor(private readonly isPressured: (peerId: string) => boolean = () => false,
-    private readonly observe?: (peer: string, reason: 'full' | 'expired' | 'slow', snapshot: Record<string, unknown>) => void,
+    private readonly observe?: AdmissionObserver,
     private readonly now: () => number = () => performance.now()) {}
 
   snapshot(peerId: string): Record<string, unknown> {
@@ -70,10 +78,14 @@ export class InvokeScheduler {
       running: summarize(peer?.running ?? []), waiting: summarize(peer?.jobs ?? []) };
   }
 
-  private report(peer: string, reason: 'full' | 'expired' | 'slow', diagnostic?: InvokeDiagnostic, waitMs?: number): void {
+  private report(peer: string, reason: AdmissionReason, diagnostic?: InvokeDiagnostic, waitMs?: number): void {
     if (!this.observe) return;
-    try { this.observe(peer, reason, { ...this.snapshot(peer), channel: diagnosticChannel(diagnostic?.channel ?? 'unknown'),
-      request: diagnosticRef(diagnostic?.request), source: diagnostic?.source ?? 'client', waitMs }); } catch { }
+    const snapshot = () => ({ ...this.snapshot(peer), channel: diagnosticChannel(diagnostic?.channel ?? 'unknown'),
+      request: diagnosticRef(diagnostic?.request), source: diagnostic?.source ?? 'client', waitMs });
+    try {
+      if (typeof this.observe === 'function') this.observe(peer, reason, snapshot());
+      else this.observe.report(peer, reason, snapshot);
+    } catch { }
   }
 
   run<T>(
@@ -89,7 +101,7 @@ export class InvokeScheduler {
       ? (priority ? "background" : "foreground")
       : priority;
     const background = resolved === "background";
-    const file = resolved === 'foreground' && (diagnostic?.channel === 'file-browser:remote-op' || diagnostic?.channel === FILE_PEER_CHANNEL);
+    const file = resolved === 'foreground' && (diagnostic?.channel === 'file-browser:remote-op' || diagnostic?.channel === FILE_PEER_CHANNEL || diagnostic?.playbackRead === true);
     const sessionList = background && diagnostic?.channel === 'local-db:sessions:list';
     const deviceId = capacityKey(peerId);
     let peer = this.peers.get(deviceId);
@@ -116,6 +128,7 @@ export class InvokeScheduler {
       const job: Job = {
         file,
         sessionList,
+        mobileTail: resolved === 'foreground' && diagnostic?.source === 'mobile' && diagnostic.latestHistory === true,
         peerId,
         priority: resolved,
         diagnostic,
@@ -233,6 +246,10 @@ export class InvokeScheduler {
       let index = -1;
       if (state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE) {
         index = state.jobs.findIndex((job) => job.priority === "interactive");
+      }
+      if (index < 0 && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE - 1) {
+        const tail = state.jobs.findIndex(job => job.mobileTail);
+        if (tail >= 0 && ![...state.running].some(job => job.mobileTail)) index = tail;
       }
       if (index < 0 && state.active < MAX_ACTIVE) {
         index = state.jobs.findIndex((job) => job.priority === "foreground" && (!job.file || state.files < MAX_FILE_ACTIVE));
