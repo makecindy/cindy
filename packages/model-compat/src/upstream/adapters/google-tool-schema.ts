@@ -82,7 +82,7 @@ function normalizeType(value: unknown, out: Schema, preserveNullType: boolean): 
 
 function sanitizeEnum(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  const values = [...new Set(value.filter((item): item is string => typeof item === "string"))];
+  const values = [...new Set(value.filter((item): item is string => typeof item === "string" && item.length > 0))];
   return values.length > 0 ? values : undefined;
 }
 

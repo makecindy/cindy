@@ -575,6 +575,41 @@ function loadBashTimeoutHelpers(): {
   return factory();
 }
 
+function loadProviderRequestHook(): (event: any, ctx: any) => Promise<any> {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const payloadStart = source.indexOf('function astraResponsesPayload');
+  const fastStart = source.indexOf('async function nativeFastPayload');
+  const fastEnd = source.indexOf('\n}\n', fastStart) + 3;
+  const geminiStart = source.indexOf('function sanitizeGeminiToolPayload');
+  const geminiCode = geminiStart >= 0
+    ? source.slice(geminiStart, source.indexOf('\n}\n', geminiStart) + 3)
+    : '';
+  const hookEnd = source.indexOf('\n  const mcpGateway');
+  const hookStart = source.lastIndexOf("  pi.on('before_provider_request'", hookEnd);
+  if (payloadStart < 0 || fastStart <= payloadStart || fastEnd <= fastStart || hookStart < 0 || hookEnd <= hookStart) {
+    throw new Error('provider request hook was not found in the generated bridge');
+  }
+  const handlers = new Map<string, (event: any, ctx: any) => any>();
+  const compiled = ts.transpileModule(
+    source.slice(payloadStart, fastStart)
+      + source.slice(fastStart, fastEnd)
+      + geminiCode
+      + source.slice(hookStart, hookEnd),
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  runInNewContext(compiled, {
+    pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); } },
+    process: { env: {} },
+    performance: { now: () => 0 },
+    runtimeRequestModel: () => undefined,
+    modelRequestControlActive: false,
+    runtimeModelControl: async () => ({}),
+  });
+  const hook = handlers.get('before_provider_request');
+  if (!hook) throw new Error('before_provider_request handler was not registered');
+  return hook;
+}
+
 function loadQuestionTool(): { execute: (...args: any[]) => Promise<any> } {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf('function registerCindyQuestionTool');
@@ -2774,8 +2809,8 @@ it('re-surfaces the disclosure set once after compaction instead of editing ever
   const sendWorker = { name: 'send_to_worker', description: 'd', inputSchema: { type: 'object' } };
   gateway.add('cindy_memory', client, [callTool]);
   gateway.add('cindy_orca', client, [sendWorker]);
-  gateway.disclosedSchemas.set('cindy_memory\u0000call_tool', gateway.schemaFingerprint(callTool));
-  gateway.disclosedSchemas.set('cindy_orca\u0000send_to_worker', gateway.schemaFingerprint(sendWorker));
+  gateway.disclosedSchemas.set('cindy_memory^@call_tool', gateway.schemaFingerprint(callTool));
+  gateway.disclosedSchemas.set('cindy_orca^@send_to_worker', gateway.schemaFingerprint(sendWorker));
   handlers.get('session_compact')!({ reason: 'threshold' });
   const note = handlers.get('before_agent_start')!({ systemPrompt: 'base' });
   expect(note?.message?.customType).toBe('cindy-mcp-disclosure-state');
@@ -2787,8 +2822,8 @@ it('re-surfaces the disclosure set once after compaction instead of editing ever
   expect(text).toContain('re-inspect just the tools you need via cindy_mcp_list_tools instead of guessing');
   expect(handlers.get('before_agent_start')!({ systemPrompt: 'base' })).toBeUndefined();
 
-  gateway.disclosedSchemas.set('cindy_ghosts\u0000gone_tool', gateway.schemaFingerprint(callTool));
-  gateway.disclosedSchemas.set('cindy_memory\u0000call_tool', 'stale-fingerprint');
+  gateway.disclosedSchemas.set('cindy_ghosts^@gone_tool', gateway.schemaFingerprint(callTool));
+  gateway.disclosedSchemas.set('cindy_memory^@call_tool', 'stale-fingerprint');
   handlers.get('session_compact')!({ reason: 'manual' });
   const filtered = handlers.get('before_agent_start')!({ systemPrompt: 'base' });
   const filteredText = filtered?.message?.content?.[0]?.text ?? '';
@@ -2988,6 +3023,82 @@ it('routes Bot shortcuts through the scoped helper entry without exposing them t
     await tool.execute('call-1', args, controller.signal);
     expect(calls.at(-1)).toEqual({ method: 'tools/call', params: { name: 'call_tool', arguments: { name, args } }, signal: controller.signal });
   }
+});
+
+it('strips empty-string enum values from Gemini-bound tool payloads at the provider request hook, and leaves other providers untouched', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const client = { request: async () => ({ content: [{ type: 'text', text: 'ok' }] }) };
+  const gateway = new context.Gateway();
+  gateway.add('cindy_helper', client, [
+    { name: 'list_tools', inputSchema: { type: 'object' } },
+    { name: 'call_tool', inputSchema: { type: 'object' } },
+  ]);
+  const bot: any[] = [];
+  gateway.register({ registerTool: (tool: unknown) => bot.push(tool) }, { botMemoryFacade: true });
+
+  const geminiModel = { api: 'google-generative-ai', id: 'gemini-2.5-pro', provider: 'cindy' };
+  const payload = {
+    model: 'gemini-2.5-pro',
+    contents: [{ role: 'user', parts: [{ text: 'Do the task' }] }],
+    config: {
+      tools: [{ functionDeclarations: [
+        ...bot.map((tool: any) => ({
+          name: tool.name,
+          description: tool.description,
+          parametersJsonSchema: tool.parameters,
+        })),
+        { name: 'probe_required_empty', description: 'probe', parametersJsonSchema: {
+          type: 'object',
+          properties: { mode: { type: 'string', enum: [''] }, flag: { const: '' } },
+          required: ['mode'],
+        } },
+      ] }],
+    },
+  };
+  const hook = loadProviderRequestHook();
+  const result = await hook({ payload }, { model: geminiModel });
+  expect(result).not.toBe(payload);
+  expect(result.model).toBe('gemini-2.5-pro');
+  expect(result.contents).toEqual(payload.contents);
+  const emptyValues: string[] = [];
+  const visit = (schema: unknown, trail: string): void => {
+    if (!schema || typeof schema !== 'object') return;
+    const record = schema as Record<string, unknown>;
+    if (Array.isArray(record.enum) && record.enum.includes('')) emptyValues.push(`${trail}.enum`);
+    if (record.const === '') emptyValues.push(`${trail}.const`);
+    for (const [key, value] of Object.entries(record)) {
+      if (key === 'enum' || key === 'const') continue;
+      visit(value, `${trail}.${key}`);
+    }
+  };
+  for (const entry of result.config.tools) {
+    for (const declaration of entry.functionDeclarations) visit(declaration.parametersJsonSchema, declaration.name);
+  }
+  expect(emptyValues).toEqual([]);
+  const probe = result.config.tools[0].functionDeclarations.find((d: any) => d.name === 'probe_required_empty');
+  expect(probe.parametersJsonSchema.properties.mode.enum).toBeUndefined();
+  expect(probe.parametersJsonSchema.properties.mode.type).toBe('string');
+  expect(probe.parametersJsonSchema.properties.flag.const).toBeUndefined();
+  expect(probe.parametersJsonSchema.required).toEqual(['mode']);
+  const inputProbe = payload.config.tools[0].functionDeclarations.find((d: any) => d.name === 'probe_required_empty')!;
+  expect(inputProbe.parametersJsonSchema.properties.mode.enum).toEqual(['']);
+  expect(inputProbe.parametersJsonSchema.properties.flag.const).toBe('');
+  expect(await hook({ payload }, { model: { api: 'anthropic-messages', id: 'claude', provider: 'cindy' } })).toBe(payload);
+  const cleanPayload = { model: 'gemini-2.5-pro', contents: [], config: { tools: [{ functionDeclarations: [{
+    name: 'read', description: 'read', parametersJsonSchema: { type: 'object', properties: { path: { type: 'string' } } },
+  }] }] } };
+  expect(await hook({ payload: cleanPayload }, { model: geminiModel })).toBe(cleanPayload);
 });
 
 
