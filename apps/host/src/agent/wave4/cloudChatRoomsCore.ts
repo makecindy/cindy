@@ -466,6 +466,7 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
         thread: unsupported,
         listThreads: unsupported,
         readers: unsupported,
+        reactorsPage: unsupported,
       },
       async mutateMask(input, beforeSend) {
         if (!ctx.identity.supportsMaskHistory || !ctx.identity.personalMask || !input.action) {

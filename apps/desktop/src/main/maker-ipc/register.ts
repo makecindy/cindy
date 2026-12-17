@@ -1864,6 +1864,7 @@ import {
   peekModelGroupSessionBinding,
   projectModelGroupSessionListBinding,
   readActiveModelGroupBindingForDispatch,
+  readModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
@@ -18023,6 +18024,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return documents.room(event, input?.groupId, async chat =>
       chat ? chat.reactors(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REACTORS_PAGE, async (event, input) => {
+    return documents.room(event, input?.groupId, async chat =>
+      chat ? chat.reactorsPage(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
+  });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_CREATEINVITE, async (event, input) => {
     return documents.room(event, input?.groupId, async chat =>
       chat ? chat.createInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
@@ -20278,6 +20283,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     applyPendingAgentSwitch: (sessionId) =>
       applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true }),
     hasPendingAgentSwitch: (sessionId) => !!agentSwitchPending.get(sessionId),
+    hasLiveModelGroupRoute: async (sessionId) =>
+      !!(await readModelGroupBindingForDispatch(sessionId)) ||
+      ((await readSessionSource(sessionId)) === 'bot' && !(await isModelGroupSessionDetachedForDispatch(sessionId))),
+    prepareLiveModelGroupRoute: (sessionId, hasImages) =>
+      runDesktopModelGroupBeforeSend(sessionId, { bootstrapAfterSwitch: true, hasImages }),
     peekPendingHandoff: (sessionId) => agentHandoffPending.peek(sessionId),
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),
     shouldQueueNewTurn: (sessionId, orcaReport): boolean => inputCoordinator.shouldQueueNewTurn(sessionId, orcaReport),

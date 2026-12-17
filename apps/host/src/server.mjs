@@ -21,6 +21,7 @@ import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { HOST_IM_STATUS_INVALIDATED, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
+import { bindConsentTransport, isConsentPath } from './agent/wave4/privacyConsentCore.js';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
 import { HOST_MIGRATION_PROGRESS as migration, SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
@@ -357,8 +358,10 @@ export function createHostServer(input) {
         || ['/control/platform', '/control/remote', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       const deletionControl = deps.ipcRoute?.deletionReplies && nativeDocument() && documentStream &&
         url.pathname === hostIpcPath(DOCUMENT_LIFETIME_CONTROL) && request.method === 'POST';
+      const consent = request.method === 'POST' && isConsentPath(url.pathname) && nativeDocument() && !!deps.nativeWindowPublicKey;
+      const signedOutConsent = consent && deps.isCleanlySignedOutIdle?.() === true;
       if (ownerRequest) {
-        if (!nativeUninstallDrain && (ownerPaused || logoutFlight || (!deletionControl && deps.isOwnerReady?.() === false))) {
+        if (!nativeUninstallDrain && (ownerPaused || logoutFlight || (!deletionControl && !signedOutConsent && deps.isOwnerReady?.() === false))) {
           if (request.method === 'POST' && url.pathname.startsWith('/api/relaunch/')) {
             if (!isWebAuthorized(request, deps)) { send(response, 401, { error: 'unauthorized' }); return; }
             if (!isTrustedNativeClient()) {
@@ -639,6 +642,15 @@ export function createHostServer(input) {
             documentStream.signal.addEventListener('abort', onAborted, { once: true });
           }
           try {
+            if (consent) {
+              const key = deps.nativeWindowPublicKey;
+              bindConsentTransport(controller.signal, {
+                key, instance: deps.instanceId, signedOut: signedOutConsent,
+                active: () => !stopping && !ownerPaused && !logoutFlight && ingressOwnerDrain === ownerDrainGeneration &&
+                  !response.destroyed && !response.writableEnded && nativeDocument() && key === deps.nativeWindowPublicKey &&
+                  (signedOutConsent ? deps.isCleanlySignedOutIdle?.() === true : deps.isOwnerReady?.() === true),
+              });
+            }
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,

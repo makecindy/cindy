@@ -29,6 +29,7 @@ import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.j
 import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
+import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostComposerDraftPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
@@ -571,6 +572,8 @@ import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { REGIONAL_PUSH_CHANNELS } from './im/regionalPushDelivery.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
+import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsService.js';
+import { isConsentChannel } from './privacyConsentCore.js';
 import { createHostWindowRoles } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
@@ -778,8 +781,11 @@ import {
   type ReadSpreadsheetPreviewParams,
   type SpreadsheetPreviewData,
 } from '../shared/spreadsheetPreview.js';
-import { copyPngToClipboard } from './pngClipboard.js';
-import { COPY_PNG_TO_CLIPBOARD_CHANNEL } from '../shared/pngClipboard.js';
+import { copyPngToClipboard, readImageFromClipboard } from './pngClipboard.js';
+import {
+  COPY_PNG_TO_CLIPBOARD_CHANNEL,
+  READ_IMAGE_FROM_CLIPBOARD_CHANNEL,
+} from '../shared/pngClipboard.js';
 import { copyTextToClipboard } from './textClipboard.js';
 import {
   copyFileToClipboardLinux,
@@ -2062,6 +2068,7 @@ function installHostClientMode(): boolean {
     );
     return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
   };
+  attachConsentWriter();
   const routed = registerHostIpcProxies({
     ipcMain,
     observeEvent: (channel, event, [sessionId]) => {
@@ -2080,6 +2087,17 @@ function installHostClientMode(): boolean {
         () => ipcProxy.invoke(entry, args, document));
       }
       if (isSshProjectDirectory(entry.channel)) return sshProjectWindow(event, entry, args, document);
+      if (isConsentChannel(entry.channel)) {
+        const accept = hostWindowRoles.consent(event, document, entry.channel, {
+          instance: delegation.instanceId,
+          profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
+          owner() {
+            const auth = authManager.getAuthState();
+            return isAppSessionBoundaryPending() || auth.ownerBoundaryPending ? null : auth;
+          },
+        });
+        return invokeHostConsent(entry.channel, accept, body => ipcProxy.invoke(entry, [body], document));
+      }
       if (/^(?:(?:wecomBot|wechatBot|dingtalkBot):|botImConnection:wecom-registration-)/.test(entry.channel)
         && regionalClientGate.phase() === 'remote') {
         const origin = await openRegionalClientWindow(event.sender);
@@ -2617,6 +2635,10 @@ function installHostClientMode(): boolean {
         ? null : projectWindowOwnerStamp();
       if (isHostPreferencePush(channel)) {
         deliverHostPreferencePush(channel, payload, ownerStamp, BrowserWindow.getAllWindows(), isTrustedAppRendererWindow, currentOwner);
+        return;
+      }
+      if (isHostComposerDraftPush(channel)) {
+        deliverHostComposerDraftPush(payload, ownerStamp, BrowserWindow.getAllWindows(), isTrustedAppRendererWindow, currentOwner);
         return;
       }
       if (channel === COMPANION_WALLPAPERS_CHANGED_CHANNEL) {
@@ -9563,6 +9585,16 @@ const registerIpcHandlers = () => {
       write: (data) => clipboard.write(data),
     }),
   );
+
+  if (process.platform === 'win32') {
+    ipcMain.handle(READ_IMAGE_FROM_CLIPBOARD_CHANNEL, (event, ...args) =>
+      readImageFromClipboard(event, args, {
+        assertTrustedSender: assertTrustedAppRendererEvent,
+        isFocusedSender: ({ sender }) => isFocusedAppContentWindow(BrowserWindow.fromWebContents(sender)),
+        readImage: () => clipboard.readImage(),
+      }),
+    );
+  }
 
   ipcMain.handle(COPY_TEXT_TO_CLIPBOARD_CHANNEL, (event, params) =>
     copyTextToClipboard(event, params, {
