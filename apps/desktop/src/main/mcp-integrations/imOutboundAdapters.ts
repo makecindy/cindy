@@ -1407,15 +1407,17 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'telegram': {
             const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
-            const usePhoto = !params.asDocument && isSendPhotoMime(params.mimeType);
+            const kind = params.asDocument ? 'document'
+              : params.mimeType === 'video/mp4' ? 'video'
+              : isSendPhotoMime(params.mimeType) ? 'photo' : 'document';
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
               resolved.assertTargetCurrent,
               async (tempPath) => {
-                if (usePhoto || params.caption || params.replyToMessageId || params.silent) {
+                if (kind !== 'document' || params.asDocument || params.caption || params.replyToMessageId || params.silent) {
                   return telegramIm.sendMedia(resolved.lane, {
-                    kind: usePhoto ? 'photo' : 'document',
+                    kind,
                     absPath: tempPath,
                     ...(params.caption ? { caption: params.caption } : {}),
                     ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),

@@ -286,6 +286,28 @@ export interface TelegramOutboundMedia {
   disableNotification?: boolean;
 }
 
+async function uploadLocalMedia(
+  api: TelegramApiClient,
+  form: FormData,
+  absPath: string,
+  name: string,
+  kind: TelegramOutboundMediaKind,
+): Promise<TgMessage> {
+  const spec = TELEGRAM_OUTBOUND_MEDIA[kind];
+  const mp4 = kind === 'video' && path.extname(absPath).toLowerCase() === '.mp4';
+  const file = new Blob([fs.readFileSync(absPath)], mp4 ? { type: 'video/mp4' } : undefined);
+  form.set(spec.field, file, name);
+  try {
+    return await api.callForm<TgMessage>(spec.method, form);
+  } catch (err) {
+    if (!mp4 || !(err instanceof TelegramApiError) || err.errorCode !== 400
+      || !/VIDEO_CONTENT_TYPE_INVALID|VIDEO_FILE_INVALID|failed to process (?:the )?video/i.test(err.message)) throw err;
+    form.delete(spec.field);
+    form.set('document', file, name);
+    return api.callForm<TgMessage>('sendDocument', form);
+  }
+}
+
 export interface TelegramConfigState {
   status: IMStatus;
   ownerUserId: string | null;
@@ -1285,8 +1307,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         form.set('message_thread_id', String(target.message_thread_id));
       }
       const name = displayName ?? path.basename(absPath);
-      form.set('document', new Blob([fs.readFileSync(absPath)]), name);
-      const sent = await api.callForm<TgMessage>('sendDocument', form);
+      const kind = path.extname(absPath).toLowerCase() === '.mp4' ? 'video' : 'document';
+      const sent = await uploadLocalMedia(api, form, absPath, name, kind);
       this.recordOwnEcho(userId, '', sent, [name]);
       return { ok: true, messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)) };
     } catch (err) {
@@ -1346,8 +1368,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       if (reply.reply_parameters) form.set('reply_parameters', JSON.stringify(reply.reply_parameters));
       if (input.disableNotification) form.set('disable_notification', 'true');
       if (caption && captionAllowed) form.set('caption', caption);
-      form.set(spec.field, new Blob([fs.readFileSync(input.absPath)]), path.basename(input.absPath));
-      sent = await api.callForm<TgMessage>(spec.method, form);
+      sent = await uploadLocalMedia(api, form, input.absPath, path.basename(input.absPath), input.kind);
     } else {
       const source = input.url?.trim() || input.fileId?.trim();
       if (!source) throw new Error('NO_SOURCE');

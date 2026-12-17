@@ -7,7 +7,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
-import { hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
+import { telegramIm } from '../../im/index.js';
+import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
 import {
   createImOutboundCallerAuthorizer,
   createImOutboundMcpServer,
@@ -906,6 +907,37 @@ describe('Slack adapter for cindy_im', () => {
     expect(fakeFetch).toHaveBeenCalledTimes(2);
     expect(fakeFetch).toHaveBeenLastCalledWith(uploadUrl, expect.objectContaining({
       method: 'POST', redirect: 'error', credentials: 'omit', body: new Uint8Array(Buffer.from('abc')),
+    }));
+  });
+});
+
+describe('personal Telegram MP4 delivery', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    { asDocument: false, kind: 'video' },
+    { asDocument: true, kind: 'document' },
+  ])('uses $kind for a topic upload and preserves send options', async ({ asDocument, kind }) => {
+    vi.spyOn(telegramIm, 'getStatus').mockReturnValue({ kind: 'connected', appId: '123' });
+    vi.spyOn(telegramIm, 'botContextId', 'get').mockReturnValue('123');
+    vi.spyOn(telegramIm, 'getOwnerUserId').mockReturnValue('111');
+    const send = vi.spyOn(telegramIm, 'sendMedia').mockResolvedValue({ messageId: '7' });
+    const adapter = createDesktopImOutboundAdapter(fetch);
+    const target = {
+      transport: 'personal' as const, channel: 'telegram' as const, scopeId: '123',
+      kind: 'group' as const, chatId: '-100888', threadId: '42',
+    };
+    const params = {
+      bytes: Buffer.from('video'), fileName: 'clip.mp4', mimeType: 'video/mp4',
+      threadId: '42', idempotencyKey: 'clip', asDocument,
+    };
+    expect(await adapter.sendFile(target, params, vi.fn())).toMatchObject({ ok: true, messageId: '7' });
+    expect(send).toHaveBeenCalledExactlyOnceWith('g/-100888/42', expect.objectContaining({ kind }));
+    await adapter.sendFile(target, {
+      ...params, caption: '成片', replyToMessageId: '6', silent: true, idempotencyKey: 'clip-with-caption',
+    }, vi.fn());
+    expect(send).toHaveBeenLastCalledWith('g/-100888/42', expect.objectContaining({
+      kind, caption: '成片', replyToMessageId: '6', disableNotification: true,
     }));
   });
 });

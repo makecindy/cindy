@@ -16,6 +16,7 @@ import {
 
 const MAX_OUT_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_OUT_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_TELEGRAM_VIDEO_BYTES = 20 * 1024 * 1024;
 const MAX_OUT_ATTACHMENTS = 8;
 const MAX_OUT_TOTAL_BYTES = 30 * 1024 * 1024;
 const MAX_X_IMAGES = 4;
@@ -102,6 +103,8 @@ export function buildHookPromptNote(im: string | undefined): string {
   if (im !== 'telegram') return attachmentNote;
   return (
     `${attachmentNote}\n` +
+    '发送视频时,在最终回复中用 `[视频名](xdt-file:///绝对路径.mp4)` 列出成片,工具返回的 cindy-media:// 视频地址可原样用作链接目标,无需另行发送。' +
+    '单个视频最多 20 MiB,所有附件合计最多 30 MiB、8 个。\n' +
     '[Telegram 回复格式] 最终回复使用 GitHub Flavored Markdown 的常用结构' +
     '(短段落、标题、列表、引用、链接、表格和 fenced code block)。' +
     '不要输出原始 HTML 或 Telegram 专用标签;工具调用和思考进度由系统单独呈现,' +
@@ -307,6 +310,8 @@ export async function collectOutboundAttachments(
   const implicitPaths = new Set<string>();
   const sentFileAbsPaths = new Set<string>();
   const sentMediaPaths = new Set<string>();
+  const isTelegramVideo = (p: string) => deps.provider === 'telegram' && guessMime(p).startsWith('video/');
+  const shouldAttachLink = (url: string) => deps.provider === 'x' || isTelegramVideo(url);
   const mediaLimit = (p: string): number => deps.provider === 'x'
     ? guessMime(p) === 'image/gif' ? 15 * 1024 * 1024
       : guessMime(p).startsWith('video/') ? MAX_OUT_FILE_BYTES : MAX_OUT_IMAGE_BYTES
@@ -348,11 +353,13 @@ export async function collectOutboundAttachments(
 
   const push = async (
     absPath: string,
-    maxBytes: number,
+    defaultMaxBytes: number,
     name: string,
     mimeOverride?: string,
   ): Promise<boolean> => {
-    if (deps.provider === 'x' && sentMediaPaths.has(absPath)) return true;
+    const telegramVideo = isTelegramVideo(absPath);
+    if ((deps.provider === 'x' || telegramVideo) && sentMediaPaths.has(absPath)) return true;
+    const maxBytes = telegramVideo ? MAX_TELEGRAM_VIDEO_BYTES : defaultMaxBytes;
     if (deps.provider === 'x' && ![
       'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/quicktime',
     ].includes(mimeOverride ?? guessMime(absPath))) {
@@ -369,8 +376,19 @@ export async function collectOutboundAttachments(
       items.push({ absPath, name, mimeType });
       return true;
     }
+    const fits = (size: number): boolean => {
+      if (size > 0 && size <= maxBytes && totalBytes + size <= MAX_OUT_TOTAL_BYTES) return true;
+      const limitBytes = size > maxBytes ? maxBytes : MAX_OUT_TOTAL_BYTES;
+      skip(size === 0 ? name : overLimitName(name || path.basename(absPath), Math.floor(limitBytes / (1024 * 1024))));
+      deps.log.warn(`outbound attachment skipped by size (${absPath}: ${size} bytes)`);
+      return false;
+    };
     let bytes: Buffer;
     try {
+      if (telegramVideo && !deps.readFile) {
+        const stat = await fsp.stat(absPath);
+        if (!fits(stat.isFile() ? stat.size : 0)) return false;
+      }
       bytes = await readFile(absPath);
     } catch (err) {
       skip(name);
@@ -395,16 +413,7 @@ export async function collectOutboundAttachments(
         deps.log.warn(`outbound image compressed to fit the limit (${absPath}: ${original} -> ${bytes.length} bytes)`);
       }
     }
-    if (
-      bytes.length === 0 ||
-      bytes.length > maxBytes ||
-      totalBytes + bytes.length > MAX_OUT_TOTAL_BYTES
-    ) {
-      const limitBytes = bytes.length > maxBytes ? maxBytes : MAX_OUT_TOTAL_BYTES;
-      skip(bytes.length === 0 ? name : overLimitName(name || path.basename(absPath), Math.floor(limitBytes / (1024 * 1024))));
-      deps.log.warn(`outbound attachment skipped by size (${absPath}: ${bytes.length} bytes)`);
-      return false;
-    }
+    if (!fits(bytes.length)) return false;
     totalBytes += bytes.length;
     sentMediaPaths.add(absPath);
     items.push({
@@ -459,13 +468,20 @@ export async function collectOutboundAttachments(
     await push(absPath, mediaLimit(absPath), imageNameByPath.get(absPath) ?? attachmentDisplayName('', absPath));
   }
 
-  if (deps.provider === 'x') {
+  const collectManagedLinks = deps.provider === 'x' || deps.provider === 'telegram';
+  const finalLinks = collectManagedLinks ? managedMediaLinks(finalText).filter(ref => shouldAttachLink(ref.url)) : [];
+  if (collectManagedLinks) {
     const seenLinks = new Set<string>();
-    for (const ref of managedMediaLinks(refScanText)) {
+    const links = deps.provider === 'x' && refScanText !== finalText ? managedMediaLinks(refScanText) : finalLinks;
+    for (const ref of links) {
       if (seenLinks.has(ref.url)) continue;
       seenLinks.add(ref.url);
       try {
         const { absPath } = deps.resolveImageUrl(ref.url);
+        if (deps.provider === 'telegram' && !isTelegramVideo(absPath)) {
+          skip(attachmentDisplayName(ref.label));
+          continue;
+        }
         implicitPaths.delete(absPath);
         await push(absPath, mediaLimit(absPath), attachmentDisplayName(ref.label, absPath));
       } catch {
@@ -521,18 +537,16 @@ export async function collectOutboundAttachments(
 
   const imageUrls = new Map([...visitedImageUrls].map((url) => [url, url]));
   let deliveryText = finalText;
-  if (deps.provider === 'x') {
-    for (const ref of managedMediaLinks(finalText).reverse()) {
-      deliveryText = deliveryText.slice(0, ref.start) + ref.label + deliveryText.slice(ref.end);
-    }
+  for (const ref of finalLinks.reverse()) {
+    deliveryText = deliveryText.slice(0, ref.start) + ref.label + deliveryText.slice(ref.end);
   }
   let captionText = rewriteTaskImageReferences(deliveryText, imageUrls, (ref) =>
     ref.alt ? `🖼️ _${ref.alt.replace(/[*_\[\]\\]/g, '\\$&')}_` : '',
   );
-  if (deps.provider === 'x') {
+  if (collectManagedLinks && captionText.includes('cindy-media://')) {
     const definitions: Definition[] = [];
     visit(mediaLinkParser.parse(captionText), 'definition', (node) => {
-      if (node.url.startsWith('cindy-media://')) definitions.push(node);
+      if (node.url.startsWith('cindy-media://') && shouldAttachLink(node.url)) definitions.push(node);
     });
     for (const node of definitions.reverse()) {
       const start = node.position?.start.offset;

@@ -3654,6 +3654,46 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
     });
   });
 
+  it('sendFile prefers a playable MP4 in the original topic and keeps other files as documents', async () => {
+    await connect();
+    const apiForm = vi.spyOn(api, 'callForm');
+    const file = path.join(tmpDir, 'clip.MP4');
+    fs.writeFileSync(file, 'video-bytes');
+    expect(await im.sendFile('g/-100200/9', file, 'demo.mp4')).toMatchObject({ ok: true });
+    const [method, form] = apiForm.mock.calls[0]!;
+    expect(method).toBe('sendVideo');
+    expect(form.get('chat_id')).toBe('-100200');
+    expect(form.get('message_thread_id')).toBe('9');
+    expect(form.get('video')).toMatchObject({ name: 'demo.mp4', type: 'video/mp4' });
+    const other = path.join(tmpDir, 'note.txt');
+    fs.writeFileSync(other, 'text');
+    await im.sendFile(OWNER_ID, other);
+    expect(apiForm.mock.calls[1]?.[0]).toBe('sendDocument');
+  });
+
+  it('falls back to a document only after explicit MP4 format rejection', async () => {
+    await connect();
+    const file = path.join(tmpDir, 'clip.mp4');
+    fs.writeFileSync(file, 'video-bytes');
+    const apiForm = vi.spyOn(api, 'callForm')
+      .mockRejectedValueOnce(new TelegramApiError('sendVideo', 400, 'VIDEO_CONTENT_TYPE_INVALID'));
+    const input = { kind: 'video' as const, absPath: file, caption: 'demo', disableNotification: true };
+    await im.sendMedia('g/-100200/9', input);
+    expect(apiForm.mock.calls.map(([method]) => method)).toEqual(['sendVideo', 'sendDocument']);
+    const form = apiForm.mock.calls[1]![1];
+    expect(form.get('document')).toMatchObject({ name: 'clip.mp4' });
+    expect(form.has('video')).toBe(false);
+    expect(form.get('message_thread_id')).toBe('9');
+    expect(form.get('caption')).toBe('demo');
+    expect(form.get('disable_notification')).toBe('true');
+    for (const err of [new Error('timeout'), new TelegramApiError('sendVideo', 400, 'chat not found'),
+      new TelegramApiError('sendVideo', 429, 'Too Many Requests')]) {
+      apiForm.mockClear().mockRejectedValueOnce(err);
+      await expect(im.sendMedia(OWNER_ID, input)).rejects.toBe(err);
+      expect(apiForm).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('sendMedia: 本地文件走 multipart, 贴纸不带说明, 缺来源直接报错', async () => {
     await connect();
     const file = path.join(tmpDir, 'clip.mp4');

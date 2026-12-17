@@ -671,7 +671,7 @@ const IM_SEND_FILE_SCHEMA = z.object({
   caption: z.string().min(1).max(MAX_CAPTION_CHARS).optional().describe('Optional caption sent with the file.'),
   thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override.'),
   reply_to_message_id: z.string().min(1).max(128).optional().describe('Optional message_id to reply to where supported.'),
-  as_document: z.boolean().optional().describe('Force sending images as uncompressed document/file attachments where supported (Telegram, Feishu).'),
+  as_document: z.boolean().optional().describe('Send images (Telegram, Feishu) or MP4 videos (Telegram) as document attachments.'),
   silent: z.boolean().optional().describe('Send silently without notification sound where supported (Telegram, Discord).'),
   idempotency_key: z.string().min(1).max(128).optional().describe('Optional caller idempotency key.'),
 });
