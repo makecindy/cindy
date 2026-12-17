@@ -6551,6 +6551,15 @@ export type GhostPipeTaskViewResult =
       message: string;
     };
 
+export type GhostContextUsageResult =
+  | { ok: false; errorCode: 'PERMISSION_DENIED' | 'UNAVAILABLE' | 'UNSUPPORTED' }
+  | { ok: true; status: 'waiting'; routeGeneration: string }
+  | ({ ok: true; status: 'available'; routeGeneration: string; source: 'codex-last-input';
+      sampledAt: number; usedTokens: number } & (
+    | { windowTrusted: false }
+    | { windowTrusted: true; contextWindow: number; percentage: number }
+  ));
+
 export interface GhostPipeSessionStateRequest {
   type: 'session-state-request';
   sessionIds: string[];
@@ -7355,7 +7364,7 @@ export type GhostRuntimeControlPointResult = GhostControlPointResult
   | { action: 'transform'; ghostId: string; ghostName: string; request: Record<string, unknown>; readbackTool?: string };
 
 
-export interface GhostPipeCompanionsChanged { type: 'companions-changed'; subscriptionId: string; seq: number }
+export interface GhostPipeCompanionsChanged { type: 'companions-changed'; subscriptionId: string; seq: number; reason?: 'heartbeat' }
 
 export interface GhostPipeRoutineSubscriptions {
   type: 'routine-subscriptions';

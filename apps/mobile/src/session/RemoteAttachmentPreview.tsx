@@ -278,6 +278,7 @@ function RemoteAttachmentBody({
     shareAbort.current = request;
     const work = (async () => {
       let uri = local;
+      let stage: 'resolve' | 'download' | 'share' = 'resolve';
       let releaseShareSource: (() => void) | undefined;
       try {
         let shareTarget = file;
@@ -287,6 +288,7 @@ function RemoteAttachmentBody({
           releaseShareSource = shareTarget.protectLocalFile?.();
           uri = null;
         }
+        stage = 'download';
         if (!uri)
           uri = await downloadRemoteMediaShareTemp(
             shareTarget.url,
@@ -295,10 +297,15 @@ function RemoteAttachmentBody({
             request.signal,
           );
         if (!uri) throw new Error("PREVIEW_DOWNLOAD_FAILED");
-        if (alive.current)
+        stage = 'share';
+        if (alive.current && !request.signal.aborted)
           await Sharing.shareAsync(uri, { mimeType: shareTarget.mimeType });
-      } catch {
-        if (alive.current) presentNativeInformationalAlert(t("groupChat.server.attachmentFailed"));
+      } catch (error) {
+        if (alive.current && !request.signal.aborted) {
+          const key = stage === 'resolve' ? attachmentFailureKey(error)
+            : stage === 'download' ? 'files.preview.downloadFailed' : 'files.browser.shareFailed';
+          presentNativeInformationalAlert(t(key));
+        }
       } finally {
         if (uri && uri !== local) remove(uri);
         releaseShareSource?.();
@@ -308,13 +315,6 @@ function RemoteAttachmentBody({
     })();
     shareWork.current = work;
   }, [file, local, name, t]);
-  const center = (text: string) => (
-    <View style={styles.center}>
-      <Text style={[textStyles.body, { color: colors.textSecondary }]}>
-        {text}
-      </Text>
-    </View>
-  );
   return (
     <View style={[styles.root, { backgroundColor: colors.surface }]}>
       {kind === 'audio' && Platform.OS === 'android' ? (
@@ -421,7 +421,24 @@ function RemoteAttachmentBody({
             style={styles.root}
           />
         ) : (
-          center(t("files.preview.unsupportedType"))
+          <View style={styles.center}>
+            <Text style={[textStyles.body, styles.reason, { color: colors.textSecondary }]}>
+              {t("files.preview.unsupportedType")}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("files.preview.a11yExportShareFile")}
+              accessibilityState={{ busy: sharing, disabled: sharing }}
+              disabled={sharing}
+              onPress={share}
+              style={({ pressed }) => [styles.retry, styles.primary, { backgroundColor: colors.cta }, pressed && mobileInteractionStyles.pressed]}
+              testID="message.attachmentPreviewShare"
+            >
+              {sharing ? <ActivityIndicator color={colors.ctaText} /> : (
+                <Text style={[textStyles.body, { color: colors.ctaText }]}>{t("files.preview.exportShare")}</Text>
+              )}
+            </Pressable>
+          </View>
         )}
       </View>
       <PreviewFooter />

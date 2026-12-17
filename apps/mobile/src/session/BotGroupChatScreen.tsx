@@ -1263,6 +1263,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const threadRootMessage = threadRootId ? group?.messages.find(message => message.id === threadRootId) : undefined;
   const rootDeleted = Boolean(threadRootMessage?.deleted);
   const rootLocked = Boolean(threadRootMessage && !threadRootMessage.deleted && threadRootMessage.locked);
+  const topicLockAvailable = chat.server || group?.supportsTopicLockManagement === true;
 
   const composerSlowmodeScope: BotGroupSlowmodeScope = !threadRootId && topicMode ? 'topic_post' : 'message';
   const composerSlowmodeSeconds = group ? activeBotGroupSlowmodeSeconds({
@@ -1286,7 +1287,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, [group, composerSlowmodeScope, composerSlowmodeSeconds, topicMode]);
 
   const toggleLockTopic = useCallback((message: BotGroupMessageView) => {
-    if (!chat.server || !message.canLock) return;
+    if (!topicLockAvailable || !message.canLock) return;
     void (async () => {
       try {
         await chat.act('lockTopic', { messageId: message.id, locked: !message.locked });
@@ -1294,7 +1295,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         report(error, 'groupChat.thread.lockTopicFailed');
       }
     })();
-  }, [chat, report]);
+  }, [chat, report, topicLockAvailable]);
 
   const deleteMessage = useCallback((message: BotGroupMessageView) => {
     if (!chat.server || !message.canDelete) return;
@@ -1743,7 +1744,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       onOpenTopic: !deviceId && chat.server ? openTopic : undefined,
       onRevealShare: revealShare,
       onShare: chat.shareToMain && !topicMode ? shareToMain : undefined,
-      onToggleLockTopic: chat.server && !group.archived && !group.dissolvedAt ? toggleLockTopic : undefined,
+      onToggleLockTopic: topicLockAvailable && !group.archived && !group.dissolvedAt ? toggleLockTopic : undefined,
       onDeleteMessage: chat.server && !group.archived && !group.dissolvedAt ? deleteMessage : undefined,
       onReact: !deviceId && chat.server && !direct ? react : undefined,
       onLoadReactors: chat.reactors,
