@@ -764,7 +764,9 @@ function CardControls({
         return;
       }
       if (!["http:", "https:"].includes(url.protocol)) return;
-      void Linking.openURL(url.href).catch(() => setUnknown(true));
+      // 外链在手机本地打开，和电脑连接无关：打不开只提示一句，不把整张卡锁成「状态未确认」
+      setActionFailed(false);
+      void Linking.openURL(url.href).catch(() => { if (current()) setActionFailed(true); });
     } else if (action.prompt !== undefined) {
       setPrompt(action);
       setDraft("");
@@ -1355,7 +1357,9 @@ function CardControls({
             const host = action.url && !ghostCardSessionLinkId(action.url) ? linkHost(action.url) : undefined;
             const label = host ? t("plugins.openLinkHost", { host }) : action.label;
             const prSecondary = !!settingsAction && !primary && !host && !sendNow;
-            const disabled = action.disabled || busy || uploading || unknown || status !== "online" || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'));
+            // 外链只在手机本地打开浏览器，不随电脑连接、其它按钮处理中或状态未确认而锁住
+            const externalLink = !!action.url && !ghostCardSessionLinkId(action.url);
+            const disabled = action.disabled || (!externalLink && (busy || uploading || unknown || status !== "online")) || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'));
             return (
               <Pressable
                 key={action.id}
