@@ -350,6 +350,7 @@ export type CindyMediaToolRequest =
   | { action: 'list_models'; capability?: CindyMediaCapability }
   | { action: 'resolve_local_path'; url: string }
   | { action: 'import_image'; path: string }
+  | { action: 'import_media'; path: string }
   | {
       action: 'prepare';
       providerId?: string;

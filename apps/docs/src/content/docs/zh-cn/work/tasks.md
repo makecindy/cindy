@@ -4,6 +4,8 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/cindy-media/publishImage.ts"
+  - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -42,7 +44,7 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-16
-verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
+verifiedRevision: a1e23a02711dfecd5c71484ab4ebd7196577a3e5
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -117,6 +119,10 @@ verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
 在任务菜单（侧栏任务右键或任务顶部的 **···**）中打开 **移动任务**，选一个项目，或选 **选择项目文件夹**、**新建项目…**、**移到对话**。任务留在同一台电脑，换到新位置继续。
 
 任务正在运行时，Cindy 会先问你怎么移：选 **这一轮结束后再移**，这一轮结束后任务会自动移过去，提示里的 **取消移动** 可以撤回；选 **立即停止并移走**，会先停止这一轮，再移动任务。
+
+## 在任务里预览本地视频或音频
+
+在原任务里告诉 Cindy 文件相对项目文件夹的位置，例如“请直接预览 `renders/final.mp4`，不要发布到公网”。回复可以直接引用任务里的文件。要在移动或删除源文件后继续预览，先让 Cindy 把文件导入当前任务，等导入成功后再移动或删除原件。单个音视频文件的导入上限为 48 MiB，更大的文件请保留在原路径。
 
 ## 在另一台电脑继续任务
 

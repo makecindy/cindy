@@ -109,6 +109,10 @@ describe('deviceHostedEnvironmentNote', () => {
     const note = deviceHostedEnvironmentNote(hosted({ mcpServers: ['cindy'] }), '/shadow');
     expect(note).toContain('import_image');
     expect(note).toContain('xdt_image_urls');
+    expect(note).toContain('import_media');
+    expect(note).toContain('video.src');
+    expect(note).toContain('audio.src');
+    expect(deviceHostedEnvironmentNote(hosted(), '/shadow')).not.toContain('import_media');
     expect(deviceHostedEnvironmentNote(hosted(), '/shadow')).not.toContain('import_image');
   });
   it('uses an agent-local workspace while preserving the execution platform and shell', () => {

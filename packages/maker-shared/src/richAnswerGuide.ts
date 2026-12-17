@@ -8,7 +8,7 @@ const COMPONENT_SYNTAX_GUIDE = `Components and props (no arbitrary HTML, CSS or 
 - icon: name (mail, calendar, folder, chart, check, info, clock, location, coffee, image, users, star), label, text?. size?, strokeWidth?.
 - stack/group: vertical children. row/grid: columns?, mobileColumns?, weights? (relative column widths); layout:"aside" for side-by-side content.
 - divider.
-- image/video/audio: src (existing managed reference, URL or task file), alt, caption. Reuse actual media; never invent asset URLs or embed base64 data. Video src accepts a playable media file URL or a YouTube watch/share/shorts URL (the host uses the site player). Other website pages are links, not video files; link to those pages instead of treating them as media bytes.
+- image/video/audio: src (existing managed reference, URL or task file), alt, caption. Reuse actual media; never invent asset URLs or embed base64 data. For local video/audio previews, use a real task path (e.g. renders/final.mp4) or managed reference, without publishing files to public storage. Video src accepts a playable media file URL or a YouTube watch/share/shorts URL (the host uses the site player). Other website pages are links, not video files; link to those pages instead of treating them as media bytes.
 - code: text, language. math: text (LaTeX). diagram: text (Mermaid; svg and composed components can also express diagrams).
 - stat: label, value, prefix?, suffix?.
 - chart: label, variant:"bar"|"line", data:[{label,value}], color? (role), colors? (bar roles), height?, yMin?, yMax?, includeZero?, ticks?, decimals?, showValues?, showLabels?, showPoints?, pointRadius?, strokeWidth?, showGrid?, left?, right?, top?, bottom?. Line domains fit the data unless specified. Chart options are optional; use svg for other chart types or custom composition.
@@ -93,7 +93,7 @@ Basic kinds and props:
 - button: {label,send} submits literal nonempty text (up to 16000 chars) as a user message only on an explicit click; shown beside the button.
 - stat: {label,value,prefix?,suffix?}.
 - chart: {label,variant:"bar"|"line",data:[{label,value}],height?,yMin?,yMax?,includeZero?,decimals?,showValues?}. Values here are numbers. Do not invent data; use supplied or verified values.
-- image/video/audio: {src,alt?,caption?}. Use existing managed media, task paths or URLs; never invent assets or embed base64. Video takes playable files or YouTube URLs; other webpages are links.
+- image/video/audio: {src,alt?,caption?}. Use existing managed media, task paths or URLs; never invent assets or embed base64. Preview local video/audio via task paths or managed refs without publishing them. Video takes playable files or YouTube URLs; other webpages are links.
 
 Layout and typography are yours; colors belong to Cindy. No backgrounds or arbitrary colors. Optional props.style: {fontSize?,fontWeight?,lineHeight?,gap?,padding?,width?,maxWidth?,textAlign?,color?}; color uses primary/secondary/tertiary or success/warning/danger. Fit first where the user reads now ([客户端说明] names a phone or another computer; no note: this computer), readable at 320 px in both modes. Rows/grids stack below 600 px without mobileColumns; layout props and style may use {ref:"$width"} (live answer width, px), and hidden:true omits a node. Split complex diagrams instead of shrinking their labels.
 
