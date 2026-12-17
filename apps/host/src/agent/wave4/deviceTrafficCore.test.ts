@@ -38,6 +38,8 @@ interface ReporterRecord {
   ownerGeneration: number;
   retiring: boolean;
   alive: boolean;
+  connectionGeneration?: number;
+  streamDisconnectOnly?: boolean;
 }
 
 type CaptureInvokeEvent = Parameters<typeof bindCaptureReports>[0];
@@ -105,6 +107,8 @@ async function setup(context: TestContext) {
       ownerGeneration: options.ownerGeneration ?? stamp.ownerGeneration,
       retiring: options.retiring ?? false,
       alive: options.alive ?? true,
+      connectionGeneration: options.connectionGeneration,
+      streamDisconnectOnly: options.streamDisconnectOnly,
     };
     reporters.set(slotKey(documentId, transport), record);
     return record;
@@ -119,6 +123,8 @@ async function setup(context: TestContext) {
       generation: record.generation,
       stream: record.stream,
       windowMode: record.windowMode,
+      ...(record.connectionGeneration !== undefined ? { connectionGeneration: record.connectionGeneration } : {}),
+      ...(record.streamDisconnectOnly !== undefined ? { wasStreamDisconnectOnly: () => record.streamDisconnectOnly === true } : {}),
       get retiring() {
         return record.retiring;
       },
@@ -1015,4 +1021,156 @@ test('authoritative document revocation drains in-flight writes, blocks old gene
     source: key3, time: now, sequence: 1, sent: 2, received: 3,
   });
   assert.deepEqual(await f.readStore().read(), [[tick, 37, 48, 0, 0]]);
+});
+
+test('stream disconnect rebinds same key only on strictly newer connectionGeneration after draining in-flight writes and blocks stale, hijacked, or un-retired rebind', async t => {
+  const f = await setup(t);
+  const now = Math.floor(Date.now() / 15_000) * 15_000 - 30_000;
+  const tick = Math.floor(now / 15_000);
+  const hourSlot = Math.floor(tick / TICKS_PER_HOUR) % 25;
+
+  const doc1 = f.makeWindow('capture-sse-doc-1');
+  const rec1 = f.registerReporter(doc1.documentId, 'direct-link', {
+    reporter: 'capture-direct:live-1',
+    generation: 1,
+    stream: 'dl-live-1',
+    connectionGeneration: 1,
+    streamDisconnectOnly: false,
+  });
+  const key1 = captureReporterKey(rec1);
+
+  await f.core.report(doc1.makeRequest(), doc1.grant, 'direct-link:host:traffic', {
+    source: key1, time: now, sequence: 1, sent: 40, received: 42,
+  });
+
+  const lockFile = path.join(f.trafficDir(), `${hourSlot}.json.lock`);
+  const lockAcquired = Promise.withResolvers<void>();
+  const releaseLock = Promise.withResolvers<void>();
+  const lockHolder = withCrossProcessLock(lockFile, { label: 'test-sse-drain' }, async status => {
+    assert.equal(status.held, true);
+    lockAcquired.resolve();
+    await releaseLock.promise;
+  });
+  await lockAcquired.promise;
+
+  const writeEntered = Promise.withResolvers<void>();
+  f.state.beforeWrite = () => { writeEntered.resolve(); };
+  const inFlightOld = f.core.report(doc1.makeRequest(), doc1.grant, 'direct-link:host:traffic', {
+    source: key1, time: now, sequence: 2, sent: 80, received: 84,
+  });
+  const oldOutcome = inFlightOld.then(() => ({ ok: true as const }), error => ({ ok: false as const, error }));
+  await writeEntered.promise;
+  f.state.beforeWrite = undefined;
+  await new Promise<void>(resolve => setImmediate(resolve));
+
+  rec1.streamDisconnectOnly = true;
+  rec1.alive = false;
+  doc1.abort.abort();
+
+  const doc2 = f.makeWindow('capture-sse-doc-2');
+  const rec2 = f.registerReporter(doc2.documentId, 'direct-link', {
+    reporter: 'capture-direct:live-1',
+    generation: 1,
+    stream: 'dl-live-1',
+    connectionGeneration: 2,
+    streamDisconnectOnly: false,
+  });
+  assert.equal(captureReporterKey(rec2), key1);
+
+  await assert.rejects(
+    f.core.report(doc2.makeRequest(), doc2.grant, 'direct-link:host:traffic', {
+      source: key1, time: now, sequence: 2, sent: 80, received: 84,
+    }),
+    /PRECONDITION_FAILED.*still draining/,
+  );
+
+  releaseLock.resolve();
+  await lockHolder;
+  assert.equal((await oldOutcome).ok, false);
+  assert.deepEqual(await f.readStore().read(), [[tick, 40, 42, 0, 0]]);
+
+  const docStaleConn = f.makeWindow('capture-sse-stale-conn');
+  f.registerReporter(docStaleConn.documentId, 'direct-link', {
+    reporter: 'capture-direct:live-1',
+    generation: 1,
+    stream: 'dl-live-1',
+    connectionGeneration: 1,
+    streamDisconnectOnly: false,
+  });
+  await assert.rejects(
+    f.core.report(docStaleConn.makeRequest(), docStaleConn.grant, 'direct-link:host:traffic', {
+      source: key1, time: now, sequence: 2, sent: 80, received: 84,
+    }),
+    /PERMISSION_DENIED/,
+  );
+
+  const docHijackSameGen = f.makeWindow('capture-sse-hijack');
+  const hijackRec = f.registerReporter(docHijackSameGen.documentId, 'direct-link', {
+    reporter: 'capture-direct:other',
+    generation: 1,
+    stream: 'dl-other',
+    connectionGeneration: 2,
+    streamDisconnectOnly: false,
+  });
+  await assert.rejects(
+    f.core.report(docHijackSameGen.makeRequest(), docHijackSameGen.grant, 'direct-link:host:traffic', {
+      source: captureReporterKey(hijackRec), time: now, sequence: 1, sent: 1, received: 1,
+    }),
+    /PERMISSION_DENIED/,
+  );
+
+  await f.core.report(doc2.makeRequest(), doc2.grant, 'direct-link:host:traffic', {
+    source: key1, time: now, sequence: 2, sent: 80, received: 84,
+  });
+  assert.deepEqual(await f.readStore().read(), [[tick, 80, 84, 0, 0]]);
+
+  rec2.retiring = true;
+  await f.core.report(doc2.makeRequest(), doc2.grant, 'direct-link:host:traffic', {
+    source: key1, time: now, sequence: 3, sent: 90, received: 96,
+  });
+  rec2.streamDisconnectOnly = true;
+  rec2.alive = false;
+  doc2.abort.abort();
+
+  const doc3 = f.makeWindow('capture-sse-doc-3');
+  const rec3 = f.registerReporter(doc3.documentId, 'direct-link', {
+    reporter: 'capture-direct:live-1',
+    generation: 1,
+    stream: 'dl-live-1',
+    connectionGeneration: 3,
+    retiring: false,
+    streamDisconnectOnly: false,
+  });
+  await assert.rejects(
+    f.core.report(doc3.makeRequest(), doc3.grant, 'direct-link:host:traffic', {
+      source: key1, time: now, sequence: 4, sent: 100, received: 106,
+    }),
+    /PERMISSION_DENIED.*retiring/,
+  );
+
+  rec3.retiring = true;
+  await f.core.report(doc3.makeRequest(), doc3.grant, 'direct-link:host:traffic', {
+    source: key1, time: now, sequence: 4, sent: 100, received: 106, final: true,
+  });
+  assert.deepEqual(await f.readStore().read(), [[tick, 100, 106, 0, 0]]);
+
+  const doc4 = f.makeWindow('capture-sse-doc-4');
+  f.registerReporter(doc4.documentId, 'direct-link', {
+    reporter: 'capture-direct:live-1',
+    generation: 1,
+    stream: 'dl-live-1',
+    connectionGeneration: 4,
+    retiring: true,
+    streamDisconnectOnly: false,
+  });
+  await f.core.report(doc4.makeRequest(), doc4.grant, 'direct-link:host:traffic', {
+    source: key1, time: now, sequence: 4, sent: 100, received: 106, final: true,
+  });
+  await assert.rejects(
+    f.core.report(doc4.makeRequest(), doc4.grant, 'direct-link:host:traffic', {
+      source: key1, final: true,
+    }),
+    /PERMISSION_DENIED/,
+  );
+  assert.deepEqual(await f.readStore().read(), [[tick, 100, 106, 0, 0]]);
 });

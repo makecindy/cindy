@@ -174,6 +174,7 @@ interface CaptureTrafficWindowRecord {
   readonly connectionGeneration: number;
   readonly streams: readonly CaptureTrafficStreamSpec[];
   readonly isRetiring: () => boolean;
+  readonly wasStreamDisconnectOnly?: () => boolean;
   readonly assertActive?: () => void;
 }
 const captureTrafficRegistrars = new WeakMap<
@@ -1140,6 +1141,8 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         generation: spec.generation,
         stream: spec.stream,
         windowMode: transport === 'file-peer' ? 'files' : 'direct',
+        connectionGeneration: record.connectionGeneration,
+        wasStreamDisconnectOnly: record.wasStreamDisconnectOnly,
         get retiring() {
           return record.isRetiring() || binding.isRetiring();
         },
@@ -1754,6 +1757,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       connectionGeneration: endorsement.connectionGeneration,
       streams,
       isRetiring: endorsement.isRetiring,
+      wasStreamDisconnectOnly: endorsement.wasStreamDisconnectOnly,
       assertActive: endorsement.assertActive,
     }));
   }

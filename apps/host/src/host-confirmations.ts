@@ -26,6 +26,7 @@ export interface HostCaptureTrafficEndorsement {
   readonly connectionGeneration: number;
   readonly streams: readonly CaptureTrafficStreamSpec[];
   readonly isRetiring: () => boolean;
+  readonly wasStreamDisconnectOnly?: () => boolean;
   readonly assertActive?: () => void;
 }
 

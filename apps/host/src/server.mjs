@@ -919,9 +919,11 @@ export function createHostServer(input) {
             response.write('data: ' + JSON.stringify({ ...event, type: 'host_skill_progress' }) + '\n\n');
             response.flush?.();
           }) : undefined;
+        let onDisconnectStream;
+        let onRevokeStream;
         const unsubscribe = deps.events.subscribe((event) => {
           if (response.writableEnded) return;
-          if (!isWebAuthorized(request, deps)) { response.end(); return; }
+          if (!isWebAuthorized(request, deps)) { onRevokeStream?.(); response.end(); return; }
           writeEvent(event, true);
           response.flush?.();
         });
@@ -940,10 +942,25 @@ export function createHostServer(input) {
           const windows = new AbortController();
           const owner = { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration };
           const registeredDocuments = new Map();
+          let transportDisconnected = false;
+          let streamRevoked = false;
+          onRevokeStream = () => { streamRevoked = true; };
+          const disconnectStream = () => {
+            if (transportDisconnected) return;
+            transportDisconnected = true;
+            if (documentStreams.get(streamId) === stream) documentStreams.delete(streamId);
+            registeredDocuments.clear();
+            controller.abort();
+          };
+          onDisconnectStream = disconnectStream;
           const stream = {
             id: streamId, signal: controller.signal,
             ...windowOpenProof(key, deps.instanceId, streamId, challenge, AbortSignal.any([controller.signal, windows.signal])),
+            isTransportDisconnectOnly() {
+              return transportDisconnected && !streamRevoked && !stopping && !logoutFlight && !windows.signal.aborted;
+            },
             retire() {
+              streamRevoked = true;
               registeredDocuments.clear();
               controller.abort();
             },
@@ -991,6 +1008,7 @@ export function createHostServer(input) {
                       connectionGeneration: life.windowBinding.connectionGeneration,
                       streams: life.windowBinding.streams,
                       isRetiring: () => active() && life.isCaptureRetiring?.() === true,
+                      wasStreamDisconnectOnly: () => life.wasStreamDisconnectOnly?.() === true,
                       assertActive() {
                         if (!active()) throw new Error('Window changed');
                         life.assertCurrent();
@@ -1046,19 +1064,16 @@ export function createHostServer(input) {
           };
           const progress = progressHeaders['x-cindy-wallpaper-progress'] === '1' && wallpaperWriter(response, stream, owner);
           documentStreams.set(streamId, stream);
-          response.once('close', () => {
-            if (documentStreams.get(streamId) === stream) documentStreams.delete(streamId);
-            registeredDocuments.clear();
-            controller.abort();
-          });
+          response.once('close', disconnectStream);
         }
         const keepAlive = setInterval(() => {
           if (response.writableEnded) return;
-          if (!isWebAuthorized(request, deps)) { response.end(); return; }
+          if (!isWebAuthorized(request, deps)) { onRevokeStream?.(); response.end(); return; }
           response.write(': ping\n\n');
         }, 15_000);
-        const revoke = deps.webAuth.onRevoke(() => response.end());
+        const revoke = deps.webAuth.onRevoke(() => { onRevokeStream?.(); response.end(); });
         request.on('close', () => {
+          onDisconnectStream?.();
           disconnectSearch?.();
           disconnectGitWatch?.();
           disconnectController?.();

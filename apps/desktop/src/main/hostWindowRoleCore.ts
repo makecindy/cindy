@@ -20,6 +20,7 @@ import { captureConsent, type ConsentChannel } from './privacyConsentCore.js';
 
 const identity = generateKeyPairSync('ed25519');
 export const nativeWindowPublicKey = identity.publicKey;
+const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 type Role = 'main' | 'secondary';
 type SenderEvent = IpcMainEvent | IpcMainInvokeEvent;
@@ -169,14 +170,23 @@ export function createHostWindowRoles(source: WindowSource) {
     check();
   }
 
-  function open(documentId: string, signal: AbortSignal, stream: ModelPageConnection, owner: HostIpcOwnerView, born: number, current: () => boolean) {
+  function open(
+    documentId: string,
+    signal: AbortSignal,
+    stream: ModelPageConnection,
+    owner: HostIpcOwnerView,
+    born: number,
+    current: () => boolean,
+    expectedDocumentId = documentId,
+  ) {
     const target = targets.get(signal);
     const captureTarget = target ? undefined : captureTargets.get(signal);
     const progress = ready;
     if ((!target && !captureTarget) || !progress || progress.signal.aborted || progress.streamId !== stream.id) return;
     if (captureTarget) {
       captureTarget.check();
-      if (captureTarget.id !== documentId || stream.signal.aborted || !owner.canEnterApp || !owner.dataOwnerId
+      if (captureTarget.id !== expectedDocumentId || !UUID_V7_RE.test(documentId)
+        || stream.signal.aborted || !owner.canEnterApp || !owner.dataOwnerId
         || !matchesHostIpcOwnerStamp(stream.owner, owner)) expired();
       const ownerStamp = Object.freeze({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration });
       const instanceId = stream.instance, streamId = stream.id, connectionGeneration = generation;
@@ -248,7 +258,7 @@ export function createHostWindowRoles(source: WindowSource) {
       };
     }
     target!.check();
-    if (target!.id !== documentId || stream.signal.aborted || !owner.canEnterApp || !owner.dataOwnerId ||
+    if (target!.id !== documentId || expectedDocumentId !== documentId || stream.signal.aborted || !owner.canEnterApp || !owner.dataOwnerId ||
         !matchesHostIpcOwnerStamp(stream.owner, owner)) expired();
     const ownerStamp = Object.freeze({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration });
     const instanceId = stream.instance, streamId = stream.id, connectionGeneration = generation;

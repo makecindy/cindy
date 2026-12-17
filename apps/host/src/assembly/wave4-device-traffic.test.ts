@@ -259,7 +259,10 @@ async function setupProductionLoopback(
 
   let stream: ModelPageConnection | undefined;
   const ready = Promise.withResolvers<ModelPageConnection>();
+  let beforeReconnect: (() => void) | undefined;
+  let reconnected = Promise.withResolvers<ModelPageConnection>();
   const stopBridge = startHostEventBridge({
+    beforeEvents: async () => { beforeReconnect?.(); },
     baseUrl: url,
     instanceId,
     token,
@@ -268,7 +271,10 @@ async function setupProductionLoopback(
     onPluginPush() {},
     onModelConnection(next) {
       stream = next;
-      if (next) ready.resolve(next);
+      if (next) {
+        ready.resolve(next);
+        reconnected.resolve(next);
+      }
     },
     onWallpaperProgressReady: roles.ready,
     onError() {},
@@ -447,6 +453,20 @@ async function setupProductionLoopback(
     roles,
     proxy,
     stream: stream!,
+    getStream: () => stream!,
+    async reconnect() {
+      const previous = stream!;
+      reconnected = Promise.withResolvers<ModelPageConnection>();
+      beforeReconnect = () => proxy.invalidate();
+      stopBridge.reconnect();
+      const replacement = await reconnected.promise;
+      assert.equal(previous.signal.aborted, true);
+      assert.notEqual(replacement.id, previous.id);
+      assert.equal(replacement.instance, previous.instance);
+      assert.deepEqual(replacement.owner, previous.owner);
+      assert.equal(replacement.signal.aborted, false);
+      return replacement;
+    },
     desktopBridge,
     trackAnyDoc: () => trackAnyDoc!,
     trackCaptureDoc: () => trackCaptureDoc!,
@@ -455,6 +475,7 @@ async function setupProductionLoopback(
     rawCall,
     rawOpenDocument,
     advanceNow(ms: number) { currentNow += ms; },
+    setNow(ms: number) { currentNow = ms; },
     getNow: () => currentNow,
     readTrafficStore() {
       return createTrafficHourStore(ownerScopedUserDataPath('device-link', 'traffic-v1'), { warn() {} }).read();
@@ -779,4 +800,182 @@ test('wave4-device-traffic real HTTP/SSE render-process-gone revokes capture doc
   const hours = await f.readTrafficStore();
   assert.equal(hours.reduce((sum, item) => sum + item[1], 0), 35);
   assert.equal(hours.reduce((sum, item) => sum + item[2], 0), 45);
+});
+
+for (const shouldReconnect of [false, true]) {
+  test(`wave4-device-traffic preserves live capture windows across same-owner SSE reconnect=${shouldReconnect} without reopening or re-registering`, async (context: TestContext) => {
+    const openedDocIds: string[] = [];
+    let firstDirectTicket = '';
+    const f = await setupProductionLoopback(context, {
+      fetchDecorator: base => async (input, init) => {
+        const urlText = String(input);
+        const response = await base(input, init);
+        if (urlText.includes(encodeURIComponent(DOCUMENT_LIFETIME_CONTROL)) && typeof init?.body === 'string') {
+          const parsed = JSON.parse(init.body) as { operation?: string; windowBinding?: { windowRole?: string } };
+          if (parsed.operation === 'open' && parsed.windowBinding?.windowRole) {
+            const headers = (init.headers ?? {}) as Record<string, string>;
+            const docId = headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+            if (docId) openedDocIds.push(docId);
+            if (!firstDirectTicket && parsed.windowBinding.windowRole === 'capture-direct') {
+              const cloned = await response.clone().json() as { result?: unknown };
+              if (typeof cloned.result === 'string') firstDirectTicket = cloned.result;
+            }
+          }
+        }
+        return response;
+      },
+    });
+
+    const direct = f.createCaptureWindow('direct');
+    const files = f.createCaptureWindow('files');
+    f.desktopBridge.register(direct.port, direct.event, 'direct-link', 'agent-net-rtc');
+    f.desktopBridge.register(files.port, files.event, 'file-peer');
+
+    async function runRound(round: number) {
+      await f.desktopBridge.sample(direct.event, 'direct-link', 10 * round, 11 * round);
+      await f.desktopBridge.sample(files.event, 'file-peer', 30 * round, 31 * round);
+      await f.desktopBridge.sample(direct.event, 'agent-net-rtc', 50 * round, 51 * round);
+    }
+
+    await runRound(1);
+    f.advanceNow(15_000);
+    await runRound(2);
+
+    const oldDocId = openedDocIds[0];
+    assert.ok(oldDocId);
+    assert.ok(firstDirectTicket);
+
+    if (shouldReconnect) {
+      await f.reconnect();
+      assert.equal((await f.rawOpenDocument(oldDocId)).status, 403);
+      assert.equal(
+        (await f.rawCall('direct-link:host:traffic', oldDocId, firstDirectTicket, [
+          { source: 'stale', time: f.getNow(), sequence: 99, sent: 999, received: 999 },
+        ])).status,
+        403,
+      );
+    }
+
+    assert.equal(direct.isDestroyed(), false);
+    assert.equal(files.isDestroyed(), false);
+
+    f.advanceNow(15_000);
+    await runRound(3);
+    f.advanceNow(15_000);
+    await runRound(4);
+
+    const totals = (await f.readTrafficStore()).reduce(
+      (acc, row) => [acc[0] + row[1], acc[1] + row[2], acc[2] + row[3], acc[3] + row[4]],
+      [0, 0, 0, 0],
+    );
+    assert.deepEqual(totals, [160, 168, 200, 204]);
+    if (shouldReconnect) {
+      assert.ok(openedDocIds.length >= 4);
+      assert.notEqual(openedDocIds[2], oldDocId);
+    }
+  });
+}
+
+test('wave4-device-traffic SSE reconnect preserves exact accounting across pre-disk failure, post-disk lost reply, cross-hour backlog, and retiring settlement', async (context: TestContext) => {
+  let failDirectBeforeHost = 0;
+  let dropFileReplyAfterHost = 0;
+  let dropFinalReplyAfterHost = 0;
+  const f = await setupProductionLoopback(context, {
+    fetchDecorator: base => async (input, init) => {
+      const urlText = String(input);
+      if (urlText.includes(encodeURIComponent('direct-link:host:traffic')) && failDirectBeforeHost > 0) {
+        failDirectBeforeHost -= 1;
+        throw new Error('Simulated failure before Host disk commit');
+      }
+      const response = await base(input, init);
+      if (urlText.includes(encodeURIComponent('file-peer:host:traffic')) && typeof init?.body === 'string') {
+        const parsed = JSON.parse(init.body) as { args?: Array<{ final?: boolean }> };
+        if (parsed.args?.[0]?.final === true && dropFinalReplyAfterHost > 0) {
+          dropFinalReplyAfterHost -= 1;
+          throw new Error('Simulated lost final HTTP reply after Host disk commit');
+        }
+        if (parsed.args?.[0]?.final !== true && dropFileReplyAfterHost > 0) {
+          dropFileReplyAfterHost -= 1;
+          throw new Error('Simulated lost sample HTTP reply after Host disk commit');
+        }
+      }
+      return response;
+    },
+  });
+
+  const currentHourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+  const prevHourTime = currentHourStart - 3_600_000 - 30_000;
+  const nextHourTime = currentHourStart - 3_600_000 + 30_000;
+  const prevHour = Math.floor(prevHourTime / 3_600_000);
+  const nextHour = Math.floor(nextHourTime / 3_600_000);
+  assert.equal(nextHour, prevHour + 1);
+  f.setNow(prevHourTime);
+
+  const direct = f.createCaptureWindow('direct');
+  const files = f.createCaptureWindow('files');
+  f.desktopBridge.register(direct.port, direct.event, 'direct-link', 'agent-net-rtc');
+  f.desktopBridge.register(files.port, files.event, 'file-peer');
+
+  await f.desktopBridge.sample(direct.event, 'direct-link', 40, 42);
+  await f.desktopBridge.sample(direct.event, 'agent-net-rtc', 50, 51);
+  await f.desktopBridge.sample(files.event, 'file-peer', 30, 31);
+
+  f.advanceNow(15_000);
+  failDirectBeforeHost = 1;
+  await assert.rejects(
+    f.desktopBridge.sample(direct.event, 'direct-link', 80, 84),
+    /Simulated failure before Host disk commit|RESULT_UNKNOWN|CONNECTION_FAILED/,
+  );
+
+  dropFileReplyAfterHost = 1;
+  await assert.rejects(
+    f.desktopBridge.sample(files.event, 'file-peer', 60, 62),
+    /Simulated lost sample HTTP reply after Host disk commit|RESULT_UNKNOWN/,
+  );
+
+  const beforeReconnect = await f.readTrafficStore();
+  const sumRows = (rows: typeof beforeReconnect) => rows.reduce(
+    (acc, row) => [acc[0] + row[1], acc[1] + row[2], acc[2] + row[3], acc[3] + row[4]],
+    [0, 0, 0, 0],
+  );
+  assert.deepEqual(sumRows(beforeReconnect), [100, 104, 50, 51]);
+
+  f.setNow(nextHourTime);
+  await f.reconnect();
+
+  await f.desktopBridge.sample(direct.event, 'direct-link', 105, 111);
+  await f.desktopBridge.sample(direct.event, 'agent-net-rtc', 65, 67);
+  await f.desktopBridge.sample(files.event, 'file-peer', 80, 84);
+
+  const afterCrossHour = await f.readTrafficStore();
+  const prevHourRows = afterCrossHour.filter(row => Math.floor(row[0] / 240) === prevHour);
+  const nextHourRows = afterCrossHour.filter(row => Math.floor(row[0] / 240) === nextHour);
+  assert.deepEqual(sumRows(prevHourRows), [140, 146, 50, 51]);
+  assert.deepEqual(sumRows(nextHourRows), [45, 49, 15, 16]);
+  assert.deepEqual(sumRows(afterCrossHour), [185, 195, 65, 67]);
+
+  files.markRetiring();
+  const filesFinal = f.desktopBridge.takeFinal(files.sender);
+  assert.ok(filesFinal);
+  dropFinalReplyAfterHost = 1;
+  await assert.rejects(
+    filesFinal.flush({ sent: 90, received: 96 }),
+    /Simulated lost final HTTP reply after Host disk commit|RESULT_UNKNOWN/,
+  );
+
+  await f.reconnect();
+  await filesFinal.flush({ sent: 90, received: 96 });
+  files.destroy();
+
+  const afterFinal = await f.readTrafficStore();
+  assert.deepEqual(sumRows(afterFinal), [195, 207, 65, 67]);
+
+  direct.sender.emit('render-process-gone');
+  direct.destroy();
+  await f.desktopBridge.drainRevokedTransports(['direct-link', 'agent-net-rtc']);
+  const direct2 = f.createCaptureWindow('direct');
+  f.desktopBridge.register(direct2.port, direct2.event, 'direct-link', 'agent-net-rtc');
+  await f.desktopBridge.sample(direct2.event, 'direct-link', 5, 7);
+  const finalTotals = sumRows(await f.readTrafficStore());
+  assert.deepEqual(finalTotals, [200, 214, 65, 67]);
 });

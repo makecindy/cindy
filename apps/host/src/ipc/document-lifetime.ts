@@ -35,6 +35,7 @@ type Stream = {
   signal: AbortSignal;
   current?(stamp: HostIpcOwnerStamp): boolean;
   readonly windowSignal?: AbortSignal;
+  isTransportDisconnectOnly?(): boolean;
   takeWindowBinding?(stamp: HostIpcOwnerStamp): AnyWindowBinding | undefined;
   authorizeCaptureRetiring?(
     document: string,
@@ -249,7 +250,8 @@ function verifyRoot(root: ProjectRootIdentity) {
 export function createHostDocumentRegistry(now = Date.now) {
   type Document = {
     document: string; created: number; born: number; ticket: string; abort: AbortController; expires: number; timer?: NodeJS.Timeout;
-    pending?: () => boolean; instance: string; windowBinding?: AnyWindowBinding; captureRetiring?: boolean; stream?: Stream; used: Map<string, number>;
+    pending?: () => boolean; instance: string; windowBinding?: AnyWindowBinding; captureRetiring?: boolean;
+    closeReason?: 'explicit' | 'expired' | 'stream-closed'; stream?: Stream; used: Map<string, number>;
   };
   const active = new Map<string, Document>();
   const retired = new Map<string, number>();
@@ -258,7 +260,7 @@ export function createHostDocumentRegistry(now = Date.now) {
   const key = (s: Scope) => JSON.stringify([s.document, s.owner.dataOwnerId, s.owner.ownerGeneration, !!s.stream]);
   const createdAt = (document: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(document)
     ? Number.parseInt(document.slice(0, 8) + document.slice(9, 13), 16) : 0;
-  function close(id: string, created: number) {
+  function close(id: string, created: number, reason: 'explicit' | 'expired' | 'stream-closed' = 'explicit') {
     const life = active.get(id);
     active.delete(id);
     if (retired.size >= 4096 && !retired.has(id)) {
@@ -269,6 +271,7 @@ export function createHostDocumentRegistry(now = Date.now) {
     }
     retired.set(id, created);
     if (life) {
+      life.closeReason = reason;
       if (life.stream && isCaptureTrafficWindowBinding(life.windowBinding)) {
         retiredCaptureTickets.set(id, { stream: life.stream, instance: life.instance, ticket: life.ticket });
       }
@@ -279,13 +282,13 @@ export function createHostDocumentRegistry(now = Date.now) {
   }
   function get(id: string) {
     const life = active.get(id);
-    if (life && life.expires <= now()) { close(id, life.created); return undefined; }
+    if (life && life.expires <= now()) { close(id, life.created, 'expired'); return undefined; }
     return life;
   }
   function arm(id: string, life: Document, until: number) {
     clearTimeout(life.timer);
     life.expires = until;
-    life.timer = setTimeout(() => { if (active.get(id) === life) close(id, life.created); }, Math.max(1, until - now()));
+    life.timer = setTimeout(() => { if (active.get(id) === life) close(id, life.created, 'expired'); }, Math.max(1, until - now()));
     life.timer.unref();
   }
   return {
@@ -303,7 +306,10 @@ export function createHostDocumentRegistry(now = Date.now) {
         ...(life.windowBinding && {
           windowBinding: life.windowBinding,
           retire() { if (active.get(id) === life) close(id, life.created); },
-          ...(isCaptureTrafficWindowBinding(life.windowBinding) ? { isCaptureRetiring: () => life.captureRetiring === true } : {}),
+          ...(isCaptureTrafficWindowBinding(life.windowBinding) ? {
+            isCaptureRetiring: () => life.captureRetiring === true,
+            wasStreamDisconnectOnly: () => life.closeReason === 'stream-closed',
+          } : {}),
         }),
       });
       regionalTickets.set(handle, (original, ticket, instance, stamp) => {
@@ -369,7 +375,8 @@ export function createHostDocumentRegistry(now = Date.now) {
       const lifetime = windowBinding ? stream?.windowSignal : stream?.signal;
       lifetime?.addEventListener('abort', () => {
         if (active.get(id) === next && (stream?.signal.aborted || !next.pending?.())) {
-          close(id, created);
+          const reason = stream?.isTransportDisconnectOnly?.() === true ? 'stream-closed' : 'explicit';
+          close(id, created, reason);
           if (!windowBinding) retired.delete(id);
         }
       }, { once: true, signal: next.abort.signal });
