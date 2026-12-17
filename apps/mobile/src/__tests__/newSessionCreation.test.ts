@@ -1179,6 +1179,18 @@ describe('newSessionCreation pipeline', () => {
     expect(getNewSessionCreationTask('s9')).toBeNull();
   });
 
+  it('finds a failed draft from the same Windows project without changing its stored path', async () => {
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('project unavailable'); }) });
+    const draft = { ...DRAFT, workingDir: 'D:\\Projects\\Cindy' };
+    startNewSessionCreation(makeParams('failed-project', maker, { draft }));
+    await flushPipeline();
+    expect(findFailedCreationForEditor('dev-1', 'd:/projects/cindy/')).toMatchObject({
+      sessionId: 'failed-project', draft: { workingDir: draft.workingDir },
+    });
+    expect(findFailedCreationForEditor('dev-2', 'd:/projects/cindy/')).toBeUndefined();
+    expect(findFailedCreationForEditor('dev-1', 'D:/Projects/Cindy/.cindy-worktrees/topic')).toBeUndefined();
+  });
+
   it('createSession 确定性失败 → 不重试,create-failed(重试面),守卫仍挡同步', async () => {
     const maker = makeMaker({
       createSession: vi.fn(async () => {
