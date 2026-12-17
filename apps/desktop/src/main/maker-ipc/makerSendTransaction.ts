@@ -1788,16 +1788,22 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           && deps.prepareMissingAcpSession && deps.reconcileCreateOptsWithDb && deps.peekPendingHandoff) {
           const generation = lazy.missingAcpGeneration;
           const providerId = co.providerId;
+          let superseded = false;
           const assertRoute = () => {
             requestedSendOpts.signal?.throwIfAborted();
-            if (!sessionRuntimeGenerationMatches(sessionId, generation)) throw new Error('Plugin route changed');
+            if (!sessionRuntimeGenerationMatches(sessionId, generation)) {
+              superseded = true;
+              throw new Error('Plugin route changed');
+            }
           };
           const assertCurrent = () => {
             assertRoute();
             if (deps.getSession(sessionId)) {
+              superseded = true;
               throw new Error('Session changed during plugin history recovery');
             }
           };
+          let stage = 'prepare';
           try {
             assertCurrent();
             await deps.prepareMissingAcpSession(sessionId, assertCurrent, requestedSendOpts.signal, {
@@ -1805,11 +1811,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               userClientId: freshInputClientId,
               onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
             });
+            stage = 'reconcile';
             await deps.reconcileCreateOptsWithDb(sessionId, co);
+            stage = 'check-handoff';
             if (co.resumeSessionId || co.agentKind !== 'acp' || co.providerId !== providerId || co.agentDeviceId
               || co.remoteHostId || !await deps.peekPendingHandoff(sessionId)) return lazy.result;
             assertCurrent();
-          } catch {
+          } catch (error) {
+            if (!superseded && !requestedSendOpts.signal?.aborted && !(error instanceof Error && error.name === 'AbortError')) {
+              deps.log.warn('send: ACP history recovery failed', { stage });
+            }
             return lazy.result;
           }
           lazy = await lazyCreateSession(sessionId, co, assertRoute);
