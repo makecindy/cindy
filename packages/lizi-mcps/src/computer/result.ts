@@ -104,6 +104,9 @@ function withoutForegroundRetryAdvice(text: string): string {
 const BACKGROUND_FIRST_HINT = 'If the expected change is missing, first try another background route: the element\'s window-local coordinates, double_click, a menu bar item, a keyboard shortcut or set_value. Foreground delivery moves the person\'s pointer and is refused while they use this computer; use it only when no background route works.';
 const SELECTION_ONLY_HINT = 'Only the accessibility selection was written; the app may not have run its click action (Xcode\'s project navigator does not). If the expected change is missing, click the row\'s window-local coordinates or double_click it in the background.';
 
+const PEN_DRAG = /\bsynthetic-pen injection\b/;
+const PEN_DRAG_HINT = 'This drag was delivered as touch, so text stays unselected and mouse-only controls may not move. If the expected change is missing, try set_value or a keyboard selection; if neither fits, observe again and repeat the drag with delivery_mode:"foreground". Foreground delivery moves the person\'s pointer and is refused while they use this computer.';
+
 export function normalizePointerAdvice(name: string, data: unknown): unknown {
   if (!POINTER_TOOLS.has(name) || !data || typeof data !== 'object' || Array.isArray(data)) return data;
   const result = data as Record<string, unknown>;
@@ -112,8 +115,10 @@ export function normalizePointerAdvice(name: string, data: unknown): unknown {
   const summary = stripped(result.summary);
   const hint = stripped(result.hint);
   const selectionOnly = isSelectionOnlyClick(name, result);
-  if (!selectionOnly && summary === result.summary && hint === result.hint) return data;
-  const advice = selectionOnly ? SELECTION_ONLY_HINT : BACKGROUND_FIRST_HINT;
+  const penDrag = name === 'drag' && result.effect !== 'confirmed'
+    && typeof result.summary === 'string' && PEN_DRAG.test(result.summary);
+  if (!selectionOnly && !penDrag && summary === result.summary && hint === result.hint) return data;
+  const advice = penDrag ? PEN_DRAG_HINT : selectionOnly ? SELECTION_ONLY_HINT : BACKGROUND_FIRST_HINT;
   return {
     ...result,
     ...(summary === undefined ? {} : { summary }),

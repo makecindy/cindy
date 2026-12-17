@@ -1285,6 +1285,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   it.each([
     { effort: 'high' as const },
     { fastMode: false },
+    { fastMode: true },
+    { fastMode: 'ultrafast' as const },
   ])('refreshes inherited queued axes after settling the owner route: %j', async (override) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     h.setModel.mockImplementation(async (model: string) => { Object.assign(h.session, { model }); });
@@ -1296,7 +1298,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       metaFastMode: false,
       availableModels: [{ id: 'owner-new-model', efforts: ['low', 'high'], defaultEffort: 'low' }],
       prepareModelPreferences: vi.fn(async (_id: string, hasOverride: boolean) => {
-        expect(hasOverride).toBe(true);
+        expect(hasOverride).toBe(override.fastMode !== false);
         opts.metaModel = 'owner-new-model';
         opts.metaFastMode = true;
         Object.assign(h.session, { model: 'owner-new-model' });
@@ -1313,7 +1315,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     h.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(outcome).resolves.toMatchObject({ sessionId: SESSION_ID });
     expect(h.setModel).toHaveBeenLastCalledWith('owner-new-model', { providerId: 'owner-new-source' });
-    expect(mocks.setSessionFastMode).toHaveBeenLastCalledWith(SESSION_ID, override.fastMode ?? true);
+    expect(mocks.setSessionFastMode).toHaveBeenLastCalledWith(SESSION_ID, override.fastMode === 'ultrafast' ? 'ultrafast' : true);
     if (override.effort) expect(h.setEffort).toHaveBeenLastCalledWith(override.effort);
     expect(opts.prepareModelPreferences).toHaveBeenCalledOnce();
   });

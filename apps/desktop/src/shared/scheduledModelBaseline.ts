@@ -107,3 +107,21 @@ export function scheduledBaselineModelGroupId(raw: string | null | undefined): s
   if (!baseline || baseline.pendingBotProfileVersion || !baseline.modelGroupId) return null;
   return baseline.modelGroupId;
 }
+
+export function isNoopScheduledModelBaseline(baseline: ScheduledModelBaseline, current: {
+  agentKind: string;
+  agentDeviceId?: string | null;
+  model?: string | null;
+  providerId: string | null;
+  effort?: string | null;
+  fastMode?: ScheduledModelBaseline['fastMode'] | null;
+  permissionMode?: string | null;
+}): boolean {
+  return baseline.pendingBotProfileVersion === undefined && !baseline.modelGroupId
+    && baseline.accountId == null && !Object.keys(baseline.priorTaskAccounts ?? {}).length
+    && baseline.thinking === undefined && baseline.agentDeviceId !== undefined
+    && baseline.agentKind === current.agentKind && baseline.agentDeviceId === (current.agentDeviceId ?? null)
+    && baseline.model === current.model && baseline.providerId === current.providerId
+    && baseline.effort === (current.effort || null) && baseline.fastMode === current.fastMode
+    && (baseline.permissionMode === undefined || baseline.permissionMode === current.permissionMode);
+}
