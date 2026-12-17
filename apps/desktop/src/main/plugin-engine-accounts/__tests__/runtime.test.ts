@@ -2203,6 +2203,16 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('limits inherited model group candidates to the declared catalog', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(B, { state: 'signed-in', models: ['neon'] });
+    expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'hydrogen', A)).toBe(true);
+    expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', A)).toBe(false);
+    expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', B)).toBe(true);
+    expect(listPluginEnginePoolSources(PROVIDER, 'neon')?.filter(entry => entry.usable).map(entry => entry.id)).toEqual([B]);
+    expect(listPluginEnginePoolSources(PROVIDER)?.find(entry => entry.id === A)?.declaredModelIds).toEqual(new Set(['hydrogen']));
+  });
+
   it('keeps an unknown original login only for declared models on the current task', async () => {
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }, { id: 'helium', name: 'Helium' }] }];
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === 'default') }));

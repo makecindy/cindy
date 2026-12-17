@@ -592,11 +592,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         const hostRoutedAcpModelChanged =
           Boolean(acpHostProviderIdFromProviderId(runtimeStatus.providerId))
           && target.model !== runtimeStatus.model;
-        const accountChanged = !hostRoutedAcpModelChanged && !!(live || runtimeStatus.sdkSessionId) &&
+        const accountChanged = !hostRoutedAcpModelChanged &&
           await preparePluginEngineModelSwitch(sessionId, runtimeStatus, target.model, {
             detachModelGroup,
             isRunning: isSessionInTurn,
             rebuild: async (id, assertCurrent) => {
+              if (!live && !runtimeStatus.sdkSessionId) return;
               if (!contextOverflowRolloverHolder) throwIpcError('PRECONDITION_FAILED', 'Session recovery is unavailable');
               await rebuildForAccountChange(contextOverflowRolloverHolder, id, () => {
                 assertRuntimeOwnerCurrent();
