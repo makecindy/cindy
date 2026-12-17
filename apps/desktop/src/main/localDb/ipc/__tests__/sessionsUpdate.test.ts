@@ -9,7 +9,7 @@ import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
 import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx';
-import { readNewTaskWorkspaceKind, projectForNewTask } from '../../../mcp-integrations/projectManagementCore';
+import { readNewTaskWorkspaceKind, projectForNewTask, resolveSessionProject } from '../../../mcp-integrations/projectManagementCore';
 import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../../shared/worktreeProvisioning';
@@ -2899,6 +2899,12 @@ it.each([
       expect.objectContaining({ id, workingDir, projectDir: workingDir, workspaceKind: 'project' })),
   ]));
   expect(await projectForNewTask(workingDir)).toMatchObject({ projectDir: source === 'cursor' ? parent : null });
+  expect(await resolveSessionProject({ callerSessionId: 'first' })).toEqual({ ok: true, projectDir: workingDir });
+  expect(await resolveSessionProject({ callerSessionId: 'first', projectDir: workingDir }))
+    .toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+  expect(await resolveSessionProject({ callerSessionId: 'first', projectDir: null }))
+    .toEqual({ ok: true, projectDir: null });
+  expect(db.prepare('SELECT path FROM recent_workdirs WHERE path = ?').get(workingDir)).toBeUndefined();
   const saved = path.join(parent, 'saved.sqlite');
   await db.backup(saved);
   const reopened = new Database(saved, { readonly: true });
@@ -2947,12 +2953,19 @@ it('only infers visible, ready local imports and respects exact registration and
     .resolves.toMatchObject({ workspaceKind: 'project', projectDir: workingDir });
   expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([{ path: workingDir }]);
   db.prepare('DELETE FROM recent_workdirs').run();
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toEqual({ ok: true, projectDir: workingDir });
+  db.prepare("UPDATE sessions SET hidden_at = 1 WHERE id = 'registered'").run();
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
+  db.prepare("UPDATE sessions SET hidden_at = NULL WHERE id = 'registered'").run();
   db.prepare("UPDATE session_imports SET status = 'failed'").run();
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
   db.prepare("UPDATE session_imports SET status = 'ready'").run();
   db.prepare("UPDATE sessions SET hidden_at = 1 WHERE id = 'codex-local'").run();
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
   db.prepare("UPDATE sessions SET hidden_at = NULL, remote_host_id = 'remote' WHERE id = 'codex-local'").run();
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
 });
 
