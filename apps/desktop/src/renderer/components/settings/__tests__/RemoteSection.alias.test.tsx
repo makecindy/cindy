@@ -54,6 +54,71 @@ async function openForm(hosts: RemoteHostSnapshot[] = []) {
   return add;
 }
 
+async function clickButton(name: string) {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name }));
+  });
+}
+
+it('explains the client mode limit before and after reloading hosts and keeps connection controls usable', async () => {
+  const remoteSsh = {
+    list: vi.fn(async () => ({ hosts: [] })),
+    reloadConfig: vi.fn(async () => ({ hosts: [legacyHost] })),
+    onStatusChanged: () => () => {},
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+    add: vi.fn(),
+    update: vi.fn(),
+    remove: vi.fn(),
+  };
+  vi.stubGlobal('electronAPI', { hostClientMode: true, remoteSsh });
+  await act(async () => {
+    render(<RemoteSection showTitle={false} />);
+  });
+
+  expect(remoteSsh.list).toHaveBeenCalledOnce();
+  expect(screen.getByText('settings.remote.empty.title')).toBeTruthy();
+  expect(screen.queryByText('settings.remote.empty.hint')).toBeNull();
+  expect(screen.getByText('settings.remote.clientModeHint')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'settings.remote.button.add' })).toBeNull();
+
+  await clickButton('settings.remote.button.reload');
+  expect(screen.getByText(legacyHost.config.id)).toBeTruthy();
+  expect(screen.getByText('settings.remote.clientModeHint')).toBeTruthy();
+  for (const action of ['add', 'edit', 'remove']) {
+    expect(screen.queryByRole('button', { name: `settings.remote.button.${action}` })).toBeNull();
+  }
+  await clickButton('settings.remote.button.connect');
+  expect(remoteSsh.connect).toHaveBeenCalledWith(legacyHost.config.id);
+  await clickButton('settings.remote.button.disconnect');
+  expect(remoteSsh.disconnect).toHaveBeenCalledWith(legacyHost.config.id);
+  expect(remoteSsh.add).not.toHaveBeenCalled();
+  expect(remoteSsh.update).not.toHaveBeenCalled();
+  expect(remoteSsh.remove).not.toHaveBeenCalled();
+});
+
+it('submits edits and removes a managed host on the standalone desktop', async () => {
+  const remoteSsh = {
+    list: async () => ({ hosts: [legacyHost] }),
+    onStatusChanged: () => () => {},
+    update: vi.fn(),
+    remove: vi.fn(),
+  };
+  vi.stubGlobal('electronAPI', { hostClientMode: false, remoteSsh });
+  await act(async () => {
+    render(<RemoteSection showTitle={false} />);
+  });
+  expect(screen.queryByText('settings.remote.clientModeHint')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'settings.remote.button.edit' }));
+  fireEvent.change(screen.getByLabelText('settings.remote.add.displayName'), { target: { value: 'Studio' } });
+  await clickButton('settings.remote.edit.submit');
+  expect(remoteSsh.update).toHaveBeenCalledWith(expect.objectContaining({ id: legacyHost.config.id, displayName: 'Studio' }));
+  await clickButton('settings.remote.button.remove');
+  expect(remoteSsh.remove).toHaveBeenCalledWith(legacyHost.config.id);
+  expect(screen.getByText('settings.remote.empty.hint')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'settings.remote.button.add' })).toBeTruthy();
+});
+
 it('explains an SSH alias conflict while keeping the existing edit and remove boundaries', async () => {
   const conflict = { ...legacyHost, config: {
     ...legacyHost.config, id: 'conflict', hostname: 'conflict.example.com',

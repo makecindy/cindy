@@ -2244,6 +2244,7 @@
       "footnote": "第一版仅支持 SSH 连接管理。在远端运行 Agent 的能力将在后续版本中加入。",
       "viaAuth": "通过 {{label}} 认证",
       "managedAliasConflict": "此 SSH 别名在 Cindy 管理的配置和外部配置中均有定义。连接信息为只读，无法在此移除该主机。",
+      "clientModeHint": "客户端模式下无法添加、编辑或移除主机。",
       "readOnlyFromSshConfig": "连接信息来自 SSH 配置",
       "importedAgentHint": "使用本机 SSH 密钥代理（ssh-agent）完成认证。终端 ssh 能连接，不代表代理已就绪。",
       "agentError": {
@@ -7923,6 +7924,8 @@
           "unlink": "解绑企业微信",
           "unlinkConfirmTitle": "解绑企业微信（组织）？",
           "unlinkConfirmDescription": "解绑后企业微信将不能再向这台设备派发消息；本地项目和其他渠道不受影响。",
+          "pluginLabel": "我的文档、日程 · 企业微信插件",
+          "pluginOpen": "打开",
           "status": {
             "checking": "正在检查服务器支持…",
             "unavailable": "当前服务器尚未开放",
@@ -14720,6 +14723,10 @@
         "reactionCount": "{{emoji}} · {{count}} 人回应",
         "reactionTotal": "{{emoji}} · {{count}} 次回应",
         "reactionWho": "{{emoji}} · {{count}} 人回应：{{names}}",
+        "reactionPeople_other": "{{count}} 人回应",
+        "reactorsShown_other": "已显示 {{count}} 人",
+        "reactorsRemaining_other": "及另外 {{count}} 人",
+        "reactorsLoadFailed": "名单暂时无法加载",
         "reactorSelf": "你",
         "reactorFormer": "{{name}}（已不在群中）",
         "reactorsUnavailable_one": "另有 {{count}} 位成员的信息暂不可用",
@@ -20143,7 +20150,9 @@
       "connectionAdded": "「{{label}}」连接地址已添加"
     },
     "ghostPreview": {
-      "opened": "打开了一个预览页面"
+      "opened": "打开了一个预览页面",
+      "remoteExpiredTitle": "预览已失效",
+      "remoteExpiredBody": "回到对话里，再点一次插件卡片上的按钮。"
     },
     "sideChat": {
       "returnMain": "返回主任务",

@@ -2,7 +2,7 @@ import { vi } from 'vitest';
 import type { CompanionMaterializeHost } from '../materialize.js';
 import type { CompanionMirrorRow } from '../mirror.js';
 import { createCompanionCloudState } from '../state.js';
-import type { CompanionApi } from '../types.js';
+import { currentCompanionRequestGuard, withoutCompanionRequestGuard, type CompanionApi } from '../types.js';
 
 export function rejection(status: number, code: string, details?: Record<string, unknown>) {
   return Object.assign(new Error(code), { status, details });
@@ -22,9 +22,11 @@ export type ApiHandler = (route: string, method: string, data: unknown, actorId?
 export function fakeApi(handler: ApiHandler) {
   const calls: Array<{ route: string; method: string; data: unknown; actorId?: string }> = [];
   const api = vi.fn(async (requested: string, method = 'GET', data?: unknown, actorId?: string) => {
+    const check = currentCompanionRequestGuard();
+    check?.();
     const route = requested.startsWith('/preferences?key=') ? '/preferences' : requested;
     calls.push({ route, method, data, actorId });
-    return handler(route, method, data, actorId);
+    return withoutCompanionRequestGuard(() => handler(route, method, data, actorId));
   }) as unknown as CompanionApi;
   return { api, calls };
 }

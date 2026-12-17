@@ -4,7 +4,7 @@ import { messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source'
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import type { CompanionCloudState } from './state.js';
-import { chatRejection, errorCode, isTransientAttachmentFailure, type CompanionApi, type CompanionLog } from './types.js';
+import { chatRejection, errorCode, isTransientAttachmentFailure, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 
 export interface CompanionMirrorRow {
   id: string;
@@ -175,13 +175,17 @@ export function createCompanionMirror(deps: {
     const body = { kind: 'direct', name: name.trim().slice(0, 160) || '伙伴', participants: [actorId], sourceId: actorId };
     let room: { id: string };
     try {
-      assertWritable?.();
-      room = await request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body });
+      room = await withCompanionRequestGuard(
+        assertWritable,
+        () => request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body }),
+      );
     } catch (error) {
       if (!chatRejection(error, 409, 'OPERATION_CONFLICT')) throw error;
       const suffix = createHash('sha256').update(body.name).digest('hex').slice(0, 12);
-      assertWritable?.();
-      room = await request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body });
+      room = await withCompanionRequestGuard(
+        assertWritable,
+        () => request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body }),
+      );
     }
     if (assertWritable && (typeof room?.id !== 'string' || !/^[0-9a-f-]{1,64}$/i.test(room.id))) throw new Error('INVALID_ROOM_ID');
     assertWritable?.();
