@@ -3,7 +3,7 @@ import { isCarouselFenceLanguage } from '@cindy/maker-shared/markdown-carousel';
 const FENCE_LINE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 
 export function isOrdinaryFenceLanguage(info: string): boolean {
-  return /^[\w+-]+$/.test(info) && !/\b(?:diff|patch|mermaid|math)\b/i.test(info) && !isCarouselFenceLanguage(info);
+  return /^[\w+-]+$/.test(info) && !/\b(?:diff|patch|mermaid|math)\b/i.test(info) && !/^svg$/i.test(info) && !isCarouselFenceLanguage(info);
 }
 
 function scanFences(md: string) {
