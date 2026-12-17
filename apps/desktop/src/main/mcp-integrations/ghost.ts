@@ -151,7 +151,7 @@ import { invalidManualArgument, lookupManual, searchManuals } from '../cindy-bra
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 
 import {
-  FORGE_GUIDE, FORGE_PAGE_MANUAL, packGhostDir, prepareForgePackage, scaffoldGhostDir,
+  loadForgeGuide, packGhostDir, prepareForgePackage, scaffoldGhostDir,
   type ForgePackOptions, type ForgePackResult, type ForgePreparedResult,
 } from '../cindy-brain/forge.js';
 import { describeForgeAuthoring } from '../cindy-brain/forgeAuthoringReview.js';
@@ -3434,10 +3434,10 @@ function getCindyGhostsMcpDeps(
       return savedFiles.length && !callSessionContext?.remoteHostId && !handoffExpired() ? { ...base, xdt_saved_files: savedFiles } : base;
     },
     async forgeGuide(): Promise<string> {
-      return FORGE_GUIDE;
+      return (await loadForgeGuide()).FORGE_GUIDE;
     },
     async forgePageManual(): Promise<string> {
-      return FORGE_PAGE_MANUAL;
+      return (await loadForgeGuide()).FORGE_PAGE_MANUAL;
     },
     async forgeScaffold(request): Promise<CindyForgeScaffoldResult> {
       return withForgeOwnerLease(async () => {
