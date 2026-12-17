@@ -76,7 +76,7 @@ export interface ApplyRuntimeSetModelChangeInput {
   forceSessionRebuild?: boolean;
   contextWindowBudget?: number | null;
   refreshPiConfiguration?: boolean;
-  assertSessionCloseSupported?: () => void;
+  assertSessionCloseSupported?: (piTargetWindow?: number | null) => void;
   admit?: () => void;
   beforeMutation?: () => Promise<void>;
   isSessionInTurn?: (sessionId: string) => boolean;
@@ -178,9 +178,11 @@ export async function applyRuntimeSetModelChange(
         codexAuthInjection: input.codexAuthInjection,
       })
     : false;
-  const needsPiPreview = sess?.agentKind === 'pi' &&
-    (sess.model !== model || currentProviderId !== nextProviderId || input.refreshPiConfiguration === true ||
-      input.contextWindowBudget !== undefined);
+  const needsPiPreview = sess?.agentKind === 'pi' && (
+    sess.model !== model || currentProviderId !== nextProviderId ||
+    input.refreshPiConfiguration === true || input.contextWindowBudget !== undefined ||
+    (input.forceSessionRebuild !== true && !!sess.previewModelSwitch)
+  );
   const piPreview = needsPiPreview
     ? await sess.previewModelSwitch?.(model, targetOptions)
     : undefined;
@@ -270,7 +272,7 @@ export async function applyRuntimeSetModelChange(
   }
 
   if (sess && (shouldCloseSession || requiresCodexThreadRelink)) {
-    input.assertSessionCloseSupported?.();
+    input.assertSessionCloseSupported?.(piPreview?.targetContextWindow);
     if (input.beforeMutation) await input.beforeMutation();
     input.admit?.();
     const busy = isSelfBusy();

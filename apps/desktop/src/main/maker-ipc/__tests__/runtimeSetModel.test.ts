@@ -1239,6 +1239,53 @@ describe('applyRuntimeSetModelChange', () => {
     expect(getSessionProvider(sessionId)).toBe('xd');
   });
 
+  it.each(['hot', 'refresh', 'rebuild', 'unavailable'] as const)(
+    'checks the live Pi configuration before a same-route effort change (%s)', async action => {
+      const sessionId = rememberSession('pi-same-route');
+      setSessionProvider(sessionId, 'xd');
+      const model = 'gpt-6.3-astra';
+      const previewModelSwitch = vi.fn(async () => ({
+        action, targetContextWindow: 272_000, windowVerified: false, reason: 'native settings unavailable',
+      }));
+      const setModel = vi.fn();
+      const closeSession = vi.fn();
+      const wakeSessionInputQueue = vi.fn();
+      const registerPendingCredentialSwitch = vi.fn();
+      let busy = true;
+      const live = { id: sessionId, agentKind: 'pi' as const, model, previewModelSwitch, setModel,
+        isTurnRunning: () => busy };
+      const input = { maker: { getSession: () => live, listActiveSessions: () => [live], closeSession },
+        sessionId, model, providerId: 'xd', effort: 'high' as const, wakeSessionInputQueue, registerPendingCredentialSwitch };
+
+      if (action === 'unavailable') {
+        await expect(applyRuntimeSetModelChange(input)).rejects.toThrow('native settings unavailable');
+        expect(setModel).not.toHaveBeenCalled();
+      } else if (action === 'rebuild') {
+        await expect(applyRuntimeSetModelChange(input)).resolves.toEqual({ status: 'deferred' });
+        expect(registerPendingCredentialSwitch).toHaveBeenCalledExactlyOnceWith(sessionId, {
+          model, providerId: 'xd', forceSessionRebuild: true,
+        });
+        expect(closeSession).not.toHaveBeenCalled();
+        expect(wakeSessionInputQueue).not.toHaveBeenCalled();
+        busy = false;
+        await expect(applyRuntimeSetModelChange({ ...input, forceSessionRebuild: true }))
+          .resolves.toEqual({ status: 'applied', retiredRuntime: true });
+        expect(closeSession).toHaveBeenCalledExactlyOnceWith(sessionId, 'runtime-refresh');
+        expect(wakeSessionInputQueue).toHaveBeenCalledExactlyOnceWith(sessionId);
+        expect(setModel).not.toHaveBeenCalled();
+      } else {
+        await expect(applyRuntimeSetModelChange(input)).resolves.toEqual({ status: 'applied' });
+        expect(setModel).toHaveBeenCalledExactlyOnceWith(model, { providerId: 'xd', effort: 'high' });
+      }
+      expect(previewModelSwitch).toHaveBeenCalledExactlyOnceWith(model, { providerId: 'xd' });
+      if (action !== 'rebuild') {
+        expect(closeSession).not.toHaveBeenCalled();
+        expect(wakeSessionInputQueue).not.toHaveBeenCalled();
+        expect(registerPendingCredentialSwitch).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('retires only a Pi runtime whose preview proves a rebuild is required', async () => {
     const sessionId = rememberSession('runtime-set-model-pi-stop-switch');
     setSessionProvider(sessionId, 'openai');
