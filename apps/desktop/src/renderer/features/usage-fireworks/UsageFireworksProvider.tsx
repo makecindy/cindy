@@ -92,8 +92,8 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
     let baseline: {
       todayKey: string;
       peerVersion?: number;
-      earlierDays: TokenUsageDay[];
-      recentDays: TokenUsageDay[];
+      days: TokenUsageDay[];
+      localTodayTokens: number;
       checkedAt: number;
     } | null = null;
     const isCurrent = () => !closed && isWindowShown() && isDataOwnerGenerationCurrent(owner);
@@ -111,10 +111,10 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
       }, REFRESH_DELAY_MS);
     };
 
-    const read = async (days: 1 | 'all', live: boolean) => {
-      const result = await usage.getHistory({ days, modelDays: 1, device: 'all', forceRefresh: true }) as UsageHistoryPayload | null;
+    const read = async (days: 1 | 'all', device: 'all' | 'local', live: boolean) => {
+      const result = await usage.getHistory({ days, modelDays: 1, device, forceRefresh: true }) as UsageHistoryPayload | null;
       if (!isCurrent()) return null;
-      if (result?.devicesSyncing) {
+      if (device === 'all' && result?.devicesSyncing) {
         schedule(live);
         return null;
       }
@@ -122,6 +122,25 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
         throw new Error('Usage snapshot unavailable');
       }
       return result;
+    };
+
+    const dayTokens = (days: readonly TokenUsageDay[], day: string): number =>
+      days.find((entry) => entry.day === day)?.tokens ?? 0;
+
+    const replaceLocalToday = (
+      days: readonly TokenUsageDay[],
+      todayKey: string,
+      previousLocalTokens: number,
+      currentLocalTokens: number,
+    ): TokenUsageDay[] | null => {
+      const delta = currentLocalTokens - previousLocalTokens;
+      if (delta < 0) return null;
+      if (delta === 0) return [...days];
+      const index = days.findIndex((entry) => entry.day === todayKey);
+      if (index < 0) return [...days, { day: todayKey, tokens: delta }];
+      return days.map((entry, entryIndex) =>
+        entryIndex === index ? { ...entry, tokens: (entry.tokens ?? 0) + delta } : entry,
+      );
     };
 
     const applyProgress = (next: Progress, live: boolean) => {
@@ -153,32 +172,91 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
       inFlight = true;
       try {
         const previous = baseline;
-        const recent = previous ? await read(1, live) : null;
-        if (!isCurrent() || (previous && !recent)) return;
         const checkedAt = performance.now();
-        if (previous && recent && recent.todayKey === previous.todayKey && recent.peerVersion === previous.peerVersion
-          && checkedAt - previous.checkedAt < HISTORY_REFRESH_MS) {
-          previous.recentDays = recent.days;
-          applyProgress(tokenMilestoneProgress([...previous.earlierDays, ...recent.days]), live || pendingLive);
-        } else {
-          const history = await read('all', live || pendingLive);
+        if (!previous) {
+          const history = await read('all', 'all', false);
           if (!isCurrent() || !history) return;
-          const next = tokenMilestoneProgress(history.days);
-          const liveUnlock = (live || pendingLive) && previous !== null && history.todayKey >= previous.todayKey
-            && history.peerVersion === previous.peerVersion
-            && next.reached > tokenMilestoneProgress([
-              ...history.days.filter((day) => day.day < previous.todayKey),
-              ...previous.recentDays,
-            ]).reached;
+          const local = await read(1, 'local', false);
+          if (!isCurrent() || !local || local.todayKey !== history.todayKey) return;
           baseline = {
             todayKey: history.todayKey,
             peerVersion: history.peerVersion,
-            earlierDays: history.days.filter((day) => day.day < history.todayKey),
-            recentDays: history.days.filter((day) => day.day >= history.todayKey),
+            days: history.days,
+            localTodayTokens: dayTokens(local.days, local.todayKey),
             checkedAt,
           };
-          applyProgress(next, liveUnlock);
+          applyProgress(tokenMilestoneProgress(history.days), false);
+          retries = 0;
+          return;
         }
+
+        if (checkedAt - previous.checkedAt >= HISTORY_REFRESH_MS) {
+          const history = await read('all', 'all', false);
+          if (!isCurrent() || !history) return;
+          const local = await read(1, 'local', false);
+          if (!isCurrent() || !local || local.todayKey !== history.todayKey) return;
+          const previousProgress = tokenMilestoneProgress(previous.days);
+          const nextProgress = tokenMilestoneProgress(history.days);
+          const localDays = replaceLocalToday(
+            previous.days,
+            previous.todayKey,
+            previous.localTodayTokens,
+            dayTokens(local.days, local.todayKey),
+          );
+          const localProgress = localDays ? tokenMilestoneProgress(localDays) : previousProgress;
+          const liveUnlock = (live || pendingLive) && history.peerVersion === previous.peerVersion
+            && localProgress.reached > previousProgress.reached;
+          baseline = {
+            todayKey: history.todayKey,
+            peerVersion: history.peerVersion,
+            days: history.days,
+            localTodayTokens: dayTokens(local.days, local.todayKey),
+            checkedAt,
+          };
+          applyProgress(nextProgress, liveUnlock);
+          retries = 0;
+          return;
+        }
+
+        const local = await read(1, 'local', live || pendingLive);
+        if (!isCurrent() || !local) return;
+        if (local.todayKey !== previous.todayKey) {
+          const history = await read('all', 'all', live || pendingLive);
+          if (!isCurrent() || !history) return;
+          const previousProgress = tokenMilestoneProgress(previous.days);
+          const nextProgress = tokenMilestoneProgress(history.days);
+          const localProgress = tokenMilestoneProgress([
+            ...previous.days,
+            { day: local.todayKey, tokens: dayTokens(local.days, local.todayKey) },
+          ]);
+          const liveUnlock = (live || pendingLive) && history.peerVersion === previous.peerVersion
+            && localProgress.reached > previousProgress.reached;
+          baseline = {
+            todayKey: history.todayKey,
+            peerVersion: history.peerVersion,
+            days: history.days,
+            localTodayTokens: dayTokens(local.days, local.todayKey),
+            checkedAt,
+          };
+          applyProgress(nextProgress, liveUnlock);
+          retries = 0;
+          return;
+        }
+
+        const currentLocalTokens = dayTokens(local.days, local.todayKey);
+        const nextDays = replaceLocalToday(
+          previous.days,
+          previous.todayKey,
+          previous.localTodayTokens,
+          currentLocalTokens,
+        );
+        if (!nextDays) {
+          schedule(live || pendingLive);
+          return;
+        }
+        previous.days = nextDays;
+        previous.localTodayTokens = currentLocalTokens;
+        applyProgress(tokenMilestoneProgress(nextDays), live || pendingLive);
         retries = 0;
       } catch {
         if (retries++ < MAX_RETRIES) schedule(live);
