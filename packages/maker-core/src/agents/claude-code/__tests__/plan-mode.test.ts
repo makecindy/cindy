@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { PINNED_SKILL_INVOCATION } from '../../base-agent.js';
 import type { AgentDeps, RemoteClaudeRoute } from '../../base-agent.js';
@@ -20,7 +21,7 @@ const sdkMock = vi.hoisted(() => ({
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   createSdkMcpServer: (config: unknown) => config,
-  tool: (name: string, description: string, _schema: unknown, invoke: () => unknown) => ({ name, description, invoke }),
+  tool: (name: string, description: string, schema: unknown, invoke: () => unknown) => ({ name, description, schema, invoke }),
   forkSession: sdkMock.forkSession,
   query: sdkMock.query,
 }));
@@ -540,6 +541,43 @@ describe('ClaudeCodeAgent plan mode', () => {
     } finally {
       await handle.close();
     }
+  });
+
+  it.each([
+    { input: {}, approval: {}, action: 'this task' },
+    { input: { purpose: 'task' }, approval: {}, action: 'this task' },
+    { input: { purpose: 'external_read' }, approval: { purpose: 'external_read' }, action: 'the external query' },
+  ])('routes the snapshot request to the expected permission card for %j', async ({ input, approval, action }) => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => true };
+    const query = { requested: false, invoke: vi.fn(), snapshot };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'snapshot-purpose', workingDir: await makeTempDir(), model: 'claude-opus-4-6',
+      readOnlyTools: true, imProjectQuery: query,
+    });
+    try {
+      const resolver = vi.fn(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'deny' }));
+      handle.setInteractionResolver(resolver);
+      await handle.send({ type: 'user', content: 'Continue in an isolated copy' });
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const blocked = await check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {} });
+      expect(blocked.hookSpecificOutput.permissionDecision).toBe('deny');
+      const tool = options.mcpServers.cindy_project.tools[1];
+      const schema = z.object(tool.schema);
+      expect(schema.safeParse({ purpose: 'task' }).success).toBe(true);
+      expect(schema.safeParse({ purpose: 'unknown' }).success).toBe(false);
+      expect(z.toJSONSchema(schema)).toMatchObject({ properties: { purpose: { enum: ['task', 'external_read'] } } });
+      expect(tool.description).toContain('cindy_request_worktree with {}');
+      expect(blocked.hookSpecificOutput.permissionDecisionReason).toContain('cindy_request_worktree with {}');
+      await tool.invoke(schema.parse(input));
+      expect(resolver).toHaveBeenCalledWith(expect.objectContaining({
+        toolName: 'cindy_request_worktree', input: approval,
+        description: 'Check out an isolated project copy to continue ' + action + '. This does not approve any command or network access.',
+      }));
+      expect(query.requested).toBe(false);
+    } finally { await handle.close(); }
   });
 
   it.each((['allow', 'deny', 'guest', 'cancel', 'revoked', 'changed'] as const).flatMap(outcome => [
