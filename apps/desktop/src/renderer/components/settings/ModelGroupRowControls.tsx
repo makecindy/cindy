@@ -482,6 +482,8 @@ export function ReservePercentRow({ value, onChange }: {
   const pendingRef = useRef<number | null>(null);
   const [dragValue, setDragValue] = useState<number | null>(null);
   const dragPointerIdRef = useRef<number | null>(null);
+  const dragStartValueRef = useRef<number | null>(null);
+  const dragStartedDirtyRef = useRef(false);
   const [draft, setDraft] = useState(() => String(committed));
   const [editing, setEditing] = useState(false);
   const draftDirtyRef = useRef(false);
@@ -512,6 +514,8 @@ export function ReservePercentRow({ value, onChange }: {
   const commitPercent = (next: number) => {
     const clamped = clampReservePercent(next);
     dragPointerIdRef.current = null;
+    dragStartValueRef.current = null;
+    dragStartedDirtyRef.current = false;
     draftDirtyRef.current = false;
     setDragValue(null);
     setDraft(String(clamped));
@@ -556,6 +560,8 @@ export function ReservePercentRow({ value, onChange }: {
   const handleInputChange = (raw: string) => {
     cancellingRef.current = false;
     dragPointerIdRef.current = null;
+    dragStartValueRef.current = null;
+    dragStartedDirtyRef.current = false;
     draftDirtyRef.current = true;
     setEditing(true);
     setDragValue(null);
@@ -696,15 +702,26 @@ export function ReservePercentRow({ value, onChange }: {
             onPointerDown={(event) => {
               if (event.button === 0 && event.isPrimary !== false && dragPointerIdRef.current === null) {
                 dragPointerIdRef.current = event.pointerId;
+                dragStartValueRef.current = displayPercent;
+                dragStartedDirtyRef.current = draftDirtyRef.current;
                 if (draftDirtyRef.current) setDragValue(displayPercent);
               }
             }}
             onPointerUp={(event) => {
               if (dragPointerIdRef.current !== event.pointerId) return;
+              const startValue = dragStartValueRef.current;
+              const startedDirty = dragStartedDirtyRef.current;
+              const stillDirty = draftDirtyRef.current;
               dragPointerIdRef.current = null;
+              dragStartValueRef.current = null;
+              dragStartedDirtyRef.current = false;
               setDragValue(null);
-              if (draftDirtyRef.current) {
+              if (stillDirty) {
                 commitDraft();
+                return;
+              }
+              if (startedDirty && startValue !== null && displayPercent === startValue) {
+                commitPercent(displayPercent);
                 return;
               }
               if (pendingRef.current === null) {
@@ -714,10 +731,14 @@ export function ReservePercentRow({ value, onChange }: {
             onPointerCancel={(event) => {
               if (dragPointerIdRef.current !== event.pointerId) return;
               dragPointerIdRef.current = null;
+              dragStartValueRef.current = null;
+              dragStartedDirtyRef.current = false;
             }}
             onLostPointerCapture={(event) => {
               if (dragPointerIdRef.current !== event.pointerId) return;
               dragPointerIdRef.current = null;
+              dragStartValueRef.current = null;
+              dragStartedDirtyRef.current = false;
             }}
             onValueChange={(next) => {
               const pct = next[0];
@@ -735,6 +756,8 @@ export function ReservePercentRow({ value, onChange }: {
             onValueCommit={(next) => {
               sliderCancellingRef.current = false;
               dragPointerIdRef.current = null;
+              dragStartValueRef.current = null;
+              dragStartedDirtyRef.current = false;
               const pct = next[0];
               if (typeof pct !== 'number') return;
               commitPercent(pct);
@@ -742,6 +765,8 @@ export function ReservePercentRow({ value, onChange }: {
             onValueCancel={() => {
               sliderCancellingRef.current = true;
               dragPointerIdRef.current = null;
+              dragStartValueRef.current = null;
+              dragStartedDirtyRef.current = false;
               draftDirtyRef.current = false;
               setDragValue(null);
               setDraft(String(effectiveCommitted));

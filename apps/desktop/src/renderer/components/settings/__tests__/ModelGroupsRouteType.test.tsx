@@ -1096,6 +1096,22 @@ describe('ModelGroupsSection route type selector', () => {
     fireEvent.pointerUp(slider, { pointerId: 5, clientX: 42 });
     expect(onChange).toHaveBeenCalledTimes(4);
     expect(onChange).toHaveBeenLastCalledWith(42);
+
+    act(() => {
+      input.focus();
+    });
+    fireEvent.change(input, { target: { value: '37' } });
+    fireEvent.pointerDown(slider, { button: 0, isPrimary: true, pointerId: 6, clientX: 37 });
+    expect(document.activeElement).toBe(slider);
+    fireEvent.pointerMove(slider, { pointerId: 6, clientX: 50 });
+    expect(Number(slider.getAttribute('aria-valuenow'))).toBeGreaterThan(40);
+    fireEvent.pointerMove(slider, { pointerId: 6, clientX: 37 });
+    const returned = Number(slider.getAttribute('aria-valuenow'));
+    expect(returned).toBe(37);
+    fireEvent.pointerUp(slider, { pointerId: 6, clientX: 37 });
+    expect(onChange).toHaveBeenCalledTimes(5);
+    expect(onChange).toHaveBeenLastCalledWith(37);
+    expect(input.value).toBe('37');
   });
 
   it('resets unsaved reserve input state when switching directly between routes with the same reservePercent', async () => {
