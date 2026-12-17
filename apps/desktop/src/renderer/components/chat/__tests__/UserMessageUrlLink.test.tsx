@@ -87,6 +87,7 @@ import {
 } from '@/hooks/useLinkOpenPreference';
 import { setDataOwnerGeneration, __testing as owner } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
+import { PrLinkAddScope } from '../PrLinkAddScope';
 import { UserMessageUrlLink } from '../UserMessageUrlLink';
 
 const URL = 'https://example.com/path';
@@ -446,6 +447,53 @@ describe('UserMessageUrlLink', () => {
     } finally {
       owner.reset();
     }
+  });
+
+  it('keeps a pending add across link remounts and allows retry after one failure', async () => {
+    let rejectAdd!: (reason: Error) => void;
+    prState.manage.mockReturnValueOnce(new Promise((_, reject) => { rejectAdd = reject; }));
+    const link = (key: number) => (
+      <PrLinkAddScope sessionId="session-a">
+        <UserMessageUrlLink key={key} url={prRef(7).url} sessionId="session-a" />
+      </PrLinkAddScope>
+    );
+    const view = render(link(1));
+    const open = () => {
+      fireEvent.contextMenu(screen.getByRole('link'));
+      return screen.getByText('chat.markdownRenderer.addPrToHeader') as HTMLButtonElement;
+    };
+    fireEvent.click(open());
+    view.rerender(link(2));
+    const pending = open();
+    expect(pending.disabled).toBe(true);
+    fireEvent.click(pending);
+    expect(prState.manage).toHaveBeenCalledTimes(1);
+    await act(async () => rejectAdd(new Error('failure')));
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(pending.disabled).toBe(false);
+    prState.manage.mockResolvedValueOnce([prRef(7)]);
+    fireEvent.click(pending);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+    expect(prState.manage).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a late reply when the message stream moves to another task', async () => {
+    const stream = (id: string) => (
+      <PrLinkAddScope sessionId={id}>
+        <UserMessageUrlLink key={id} url={prRef(7).url} sessionId={id} />
+      </PrLinkAddScope>
+    );
+    const view = render(stream('session-a'));
+    prState.manage.mockResolvedValueOnce([prRef(7)]);
+    fireEvent.contextMenu(screen.getByRole('link'));
+    fireEvent.click(screen.getByText('chat.markdownRenderer.addPrToHeader'));
+    view.rerender(stream('session-b'));
+    await act(async () => {});
+    expect(prState.manage).toHaveBeenCalledTimes(1);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('confirms only the save when a remote host returns no list', async () => {

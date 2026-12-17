@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactElement, type MouseEvent } from 'react';
+import { useRef, useState, type ReactElement, type MouseEvent } from 'react';
 import { GitPullRequest, Globe, Link2, PanelRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
@@ -22,6 +22,7 @@ import {
   DropdownMenuShortcut,
 } from '@/components/ui/dropdown-menu';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { usePrLinkAdd } from './PrLinkAddScope';
 import { activePrRefs, resolvePrHeaderPlacement } from './prHeaderPlacement';
 import { linkMenuPosition } from './linkInteraction';
 import { openInSidebar } from './messageLinkActions';
@@ -52,16 +53,8 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
   const triggerRef = useRef<HTMLElement | null>(null);
   const refs = usePrRefsForSession(sessionId ?? '');
   const { invalidateRemotePrRefs, statusSource } = usePrActions();
-  const adding = useRef<AbortController | null>(null);
-  const [busy, setBusy] = useState(false);
-  useLayoutEffect(
-    () => () => {
-      adding.current?.abort();
-      adding.current = null;
-    },
-    [sessionId],
-  );
   const pr = state ? parseSessionPrUrl(state.url) : null;
+  const { busy, begin } = usePrLinkAdd(sessionId, pr ? prStatusKey(pr) : undefined);
   const activeRefs = activePrRefs(refs);
   const associatedIndex = pr
     ? activeRefs.findIndex((ref) => prStatusKey(ref) === prStatusKey(pr))
@@ -74,7 +67,6 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
       !sessionId ||
       !pr ||
       alreadyAdded ||
-      adding.current ||
       state?.sessionId !== sessionId ||
       !isDataOwnerGenerationCurrent(state.owner)
     )
@@ -82,9 +74,9 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
     const requestSessionId = sessionId;
     const owner = state.owner;
     const input = { sessionId: requestSessionId, action: 'add' as const, url: pr.url };
-    const request = new AbortController();
+    const request = begin(prStatusKey(pr));
+    if (!request) return;
     const current = () => !request.signal.aborted && isDataOwnerGenerationCurrent(owner);
-    adding.current = request;
     setState(null);
     try {
       let session = sessionsStore.findById(requestSessionId);
@@ -135,15 +127,11 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
                   : 'failed';
       toast.error(t(`ccAgent.gitContext.pr.manage.errors.${key}`));
     } finally {
-      if (adding.current === request) {
-        adding.current = null;
-        setBusy(false);
-      }
+      request.finish();
     }
   }
 
   const openAt = (x: number, y: number, url: string): void => {
-    setBusy(adding.current !== null);
     setState({ x, y, url, sessionId, owner: getDataOwnerGeneration() });
   };
   const onContextMenu = (event: MouseEvent<HTMLElement>, url: string) => {

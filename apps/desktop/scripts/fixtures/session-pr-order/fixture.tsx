@@ -1,6 +1,8 @@
+import { useLayoutEffect, useState } from 'react';
 import type { PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import { MarkdownRenderer } from '../../../src/renderer/components/chat/MarkdownRenderer';
+import { PrLinkAddScope } from '../../../src/renderer/components/chat/PrLinkAddScope';
 import { UserMessageUrlLink } from '../../../src/renderer/components/chat/UserMessageUrlLink';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { Tooltip } from '../../../src/renderer/components/ui/tooltip';
@@ -39,10 +41,29 @@ const statuses: PrStatusResult[] = refs.map((ref, index) => ({
 const added = ctx.case === 'add-merged' ? refs[1] : remote ? refs[0] : null;
 let linked = added ? refs.slice(2) : refs;
 let notifyChanged: ((event: { sessionId: string }) => void) | undefined;
+let finishReply: (() => void) | undefined;
+let replyFinished: (() => void) | undefined;
+
+function Reply({ url }: { url: string }) {
+  const [streaming, setStreaming] = useState(true);
+  useLayoutEffect(() => {
+    finishReply = () => setStreaming(false);
+    if (!streaming) replyFinished?.();
+    return () => { finishReply = undefined; };
+  }, [streaming]);
+  return <MarkdownRenderer workingDir="" currentSessionId={session.id} content={url} isStreaming={streaming} />;
+}
+
 type ManageInput = { action: string; url?: string };
 type StatusQuery = { prNumber: number };
 const manage = async ({ action, url }: ManageInput) => {
   if (action === 'add' && added && url === added.url) {
+    if (!remote) {
+      await new Promise<void>((resolve) => {
+        replyFinished = resolve;
+        finishReply?.();
+      });
+    }
     linked = [added, ...linked];
     notifyChanged?.({ sessionId: session.id });
   }
@@ -87,11 +108,13 @@ void mountPage({
           <GitContextBadge session={session} />
           {added && (
             <div className="mt-12">
-              {remote ? (
-                <UserMessageUrlLink url={added.url} sessionId={session.id} />
-              ) : (
-                <MarkdownRenderer workingDir="" currentSessionId={session.id} content={added.url} isStreaming />
-              )}
+              <PrLinkAddScope sessionId={session.id}>
+                {remote ? (
+                  <UserMessageUrlLink url={added.url} sessionId={session.id} />
+                ) : (
+                  <Reply url={added.url} />
+                )}
+              </PrLinkAddScope>
               <ToastContainer />
             </div>
           )}

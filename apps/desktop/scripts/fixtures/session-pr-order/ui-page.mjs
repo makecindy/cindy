@@ -12,7 +12,7 @@ export default {
   },
   cases: {
     default: { about: 'Recently mentioned closed and merged PRs, and three open PRs' },
-    'add-merged': { about: 'Add a merged PR from the chat link menu with three open PRs' },
+    'add-merged': { about: 'Finish streaming before the merged PR add returns, with three open PRs' },
     'add-closed-remote': { about: 'Add a closed PR to a remote task with three open PRs' },
   },
   async check(page, ui) {
@@ -41,7 +41,9 @@ export default {
       const message = ui.role === 'before'
         ? await ui.t('chat.markdownRenderer.prAddedToHeader')
         : await ui.t('chat.markdownRenderer.prSavedNotInHeader');
-      await page.getByText(message, { exact: true }).waitFor();
+      const feedback = page.getByText(message, { exact: true });
+      await feedback.waitFor();
+      assert.equal(await feedback.count(), 1);
       await checkHeader();
       await ui.capture('add-feedback');
       await link.click({ button: 'right' });
