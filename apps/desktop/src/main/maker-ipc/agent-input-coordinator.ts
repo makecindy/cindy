@@ -652,6 +652,7 @@ interface QueuedReplayBatch {
 
 interface ActiveTurn {
   latestSteeringClientId?: string;
+  burstOwnerSendAtMs?: number;
   replyInputClientIds?: string[];
   item: AgentInputQueuedMessage | null;
   bypassQueuePause?: boolean;
@@ -1042,6 +1043,7 @@ interface SteerOptions {
   expectedTurnSession?: object;
   expectedTurnGeneration?: number;
   controlInput?: { fromQueue: boolean };
+  requireQueueHead?: boolean;
 }
 
 function isSafetyRefusalTurnFailure(
@@ -2734,6 +2736,42 @@ export class AgentInputCoordinator {
     return 'queued';
   }
 
+  captureBurstFollowUp(sessionId: string, intervalMs: number): ((clientId: string) => Promise<void>) | undefined {
+    const state = this.states.get(sessionId);
+    const turn = state?.activeTurn;
+    if (!state || !turn) return undefined;
+    const session = this.deps.getTurnSessionIdentity?.(sessionId);
+    const generation = this.deps.getTurnGeneration?.(sessionId);
+    const previousSendAt = this.burstOwnerSendAt(turn);
+    if (!session || generation == null || generation !== turn.vendorTurnGeneration || previousSendAt === undefined) return undefined;
+    const gap = Date.now() - previousSendAt;
+    if (gap < 0 || gap > intervalMs || state.pendingQueue.length || state.pendingCompacts.length || this.isQueuePaused(sessionId)) return undefined;
+
+    return async (clientId) => {
+      const item = state.pendingQueue[0];
+      if (this.states.get(sessionId) !== state || state.activeTurn !== turn || item?.clientId !== clientId ||
+          !this.isBurstOwnerInput(item) || this.isControlSteerBlocked(sessionId, state, item, { fromQueue: true, ownSteer: false })) return;
+      await this.steerObserved(sessionId, item, {
+        fallbackToTurn: false,
+        removeFromQueue: true,
+        controlInput: { fromQueue: true },
+        requireQueueHead: true,
+        expectedTurnSession: session,
+        expectedTurnGeneration: generation,
+      });
+    };
+  }
+
+  private isBurstOwnerInput(item: AgentInputQueuedMessage): boolean {
+    return this.inputHasOwnerAuthor(item, false) && item.silent !== true && !item.fromMobileClient;
+  }
+
+  private burstOwnerSendAt(turn: ActiveTurn): number | undefined {
+    if (turn.delivery === 'steer') return turn.burstOwnerSendAtMs;
+    const items = turn.batchItems ?? (turn.item ? [turn.item] : []);
+    return items.every(item => this.isBurstOwnerInput(item)) ? items.at(-1)?.hostAcceptedAtMs : undefined;
+  }
+
   private isControlSteerBlocked(
     sessionId: string,
     state: SessionInputState,
@@ -3055,6 +3093,7 @@ export class AgentInputCoordinator {
         || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
           sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
         ))
+        || (opts?.requireQueueHead === true && (current.pendingQueue[0]?.clientId !== item.clientId || current.pendingCompacts.length > 0))
         || (opts?.removeFromQueue === true && this.isHeldQueueRow(current, item.clientId))) {
         const latest = current;
         const clearedHere = this.clearSteeringMarker(latest, item.clientId, {
@@ -3370,7 +3409,7 @@ export class AgentInputCoordinator {
         );
         this.removePendingCompactWaitClientId(accepted, item.clientId);
         accepted.queueEditLocks.delete(item.clientId);
-        if (accepted.pendingQueue.length === 0) accepted.queuePaused = false;
+        if (accepted.pendingQueue.length === 0 && !opts.requireQueueHead) accepted.queuePaused = false;
       }
       const detachedAcceptedTurn: ActiveTurn = {
         item,
@@ -3417,7 +3456,7 @@ export class AgentInputCoordinator {
       accepted.pendingQueue = accepted.pendingQueue.filter((q) => q.clientId !== item.clientId);
       this.removePendingCompactWaitClientId(accepted, item.clientId);
       accepted.queueEditLocks.delete(item.clientId);
-      if (accepted.pendingQueue.length === 0) accepted.queuePaused = false;
+      if (accepted.pendingQueue.length === 0 && !opts.requireQueueHead) accepted.queuePaused = false;
     }
     const priorError = accepted.error;
     const priorErrorReason = accepted.errorReason;
@@ -3436,6 +3475,7 @@ export class AgentInputCoordinator {
     const sameVendorTurn =
       steerVendorTurnGeneration !== null &&
       this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration;
+    const previousBurstSendAt = sameVendorTurn && steerOwnerTurn ? this.burstOwnerSendAt(steerOwnerTurn) : undefined;
     if (sameVendorTurn && workerRecoverySource && !workerRecoverySource.signal.aborted &&
         this.deps.getTurnSessionIdentity?.(sessionId) === workerRecoverySource.runtime) {
       this.deps.workerInputs?.add(item.createOpts);
@@ -3443,6 +3483,9 @@ export class AgentInputCoordinator {
       workerRecoverySource = undefined;
     }
     accepted.activeTurn = {
+      burstOwnerSendAtMs: previousBurstSendAt !== undefined && this.isBurstOwnerInput(item)
+        ? Math.max(previousBurstSendAt, item.hostAcceptedAtMs ?? previousBurstSendAt)
+        : previousBurstSendAt,
       replyInputClientIds: sameVendorTurn
         ? this.getActiveInputClientIds(sessionId, steerVendorTurnGeneration ?? undefined) : undefined,
       item,

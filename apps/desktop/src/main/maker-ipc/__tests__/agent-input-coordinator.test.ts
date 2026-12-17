@@ -3521,6 +3521,66 @@ describe('async question input admission', () => {
   });
 });
 
+describe('burst follow-up delivery', () => {
+  const sid = 'burst-task';
+  const ownerInput = (id: string) => makeItem(id, id, { autoReviewUserText: id });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('includes the interval boundary, renews it on success and keeps an expired burst queued', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+    const h = createHarness();
+    const { coordinator } = h;
+    const send = async (id: string) => {
+      const followUp = coordinator.captureBurstFollowUp(sid, 30_000);
+      coordinator.enqueue(sid, ownerInput(id));
+      await followUp?.(id);
+    };
+    await send('A');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    now.mockReturnValue(130_000);
+    await send('B');
+    now.mockReturnValue(160_000);
+    await send('C');
+    now.mockReturnValue(191_000);
+    await send('D');
+    now.mockReturnValue(192_000);
+    await send('E');
+    expect(h.onSteerAccepted.mock.calls.map(([, input]) => input.clientId)).toEqual(['B', 'C']);
+    expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual(['D', 'E']);
+  });
+
+  it('keeps ordinary follow-up behind an explicit queue send even before the projection reaches the composer', async () => {
+    const h = createHarness();
+    const { coordinator } = h;
+    coordinator.enqueue(sid, ownerInput('A'));
+    await flush();
+    const followUp = coordinator.captureBurstFollowUp(sid, 30_000);
+    expect(followUp).toBeTypeOf('function');
+    coordinator.enqueue(sid, ownerInput('B'));
+    coordinator.enqueue(sid, ownerInput('C'));
+    await followUp?.('C');
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual(['B', 'C']);
+  });
+
+  it('leaves the same queue row pending when the provider turn changes during input preparation', async () => {
+    const h = createHarness();
+    const { coordinator } = h;
+    coordinator.enqueue(sid, ownerInput('A'));
+    await flush();
+    const followUp = coordinator.captureBurstFollowUp(sid, 30_000);
+    expect(followUp).toBeTypeOf('function');
+    coordinator.enqueue(sid, ownerInput('B'));
+    h.setTurnGeneration(1);
+    await followUp?.('B');
+    coordinator.enqueue(sid, ownerInput('B'));
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual(['B']);
+  });
+});
+
 describe('agent-chosen control steering', () => {
   const sid = 'lead-report';
   function expected(h: ReturnType<typeof createHarness>) {
