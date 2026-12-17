@@ -4,7 +4,7 @@ import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CO
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewSteerIntent } from './autoReviewUserIntent.js';
 import { TurnDispatchRejectedError, type MainOwnedSendContext } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { isUnconfirmedRemoteInput } from '../remote-agent/controller/runClient.js';
+import { isUndispatchedRemoteInput } from '../remote-agent/controller/runClient.js';
 import { isSteerDeliveryUncertainError } from './steerDeliveryCore.js';
 import { noteInteractionRouteSteer } from './interactionRouter.js';
 import { noteAppSteer } from './channelTurnSignal.js';
@@ -295,14 +295,13 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       noteInteractionRouteSteer(sess);
       noteAppSteer(sessionId);
       const guarded = so[MCP_APP_MESSAGE_GUARD] || so.beforeProviderStart || appContext?.text;
-      awaitingSteerAck = !guarded;
       await sess.steer(steerPayload as never, {
+        onProviderDispatch: () => { awaitingSteerAck = true; },
         ...(guarded ? {
           beforeProviderStart: async () => {
             await so[MCP_APP_MESSAGE_GUARD]?.();
             await appContext?.assertCurrent();
             await so.beforeProviderStart?.();
-            awaitingSteerAck = true;
           },
         } : {}),
         logTitle: meta?.title,
@@ -324,7 +323,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       log.info('steer: delivered', { sessionId, agentKind: sess.agentKind });
     } catch (err) {
       const uncertain = isSteerDeliveryUncertainError(err);
-      if (awaitingSteerAck && !(err instanceof TurnDispatchRejectedError) && (uncertain || isUnconfirmedRemoteInput(err))) {
+      if (awaitingSteerAck && !(err instanceof TurnDispatchRejectedError) && !isUndispatchedRemoteInput(err)) {
         steerNotePlan?.markDeviceUncertain();
       }
       if (!uncertain) releaseGuestSteer?.();

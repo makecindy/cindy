@@ -15,7 +15,10 @@ function setup(agentKind = 'codex') {
     capabilities: { sameTurnSteer: { supported: true } },
     isTurnRunning: () => true,
     getTurnGeneration: () => 1,
-    steer: vi.fn(async (_message: unknown, _opts?: { beforeProviderStart?: () => Promise<void> }) => undefined),
+    steer: vi.fn(async (_message: unknown, opts?: { beforeProviderStart?: () => Promise<void>; onProviderDispatch?: () => void }) => {
+      await opts?.beforeProviderStart?.();
+      opts?.onProviderDispatch?.();
+    }),
   };
   const deps: MakerSteerTransactionDeps = {
     maker: {
@@ -90,27 +93,35 @@ describe('voice dictation note on steered input', () => {
     expect(steeredAt(session, 5)).toBe(String(steeredAt(session, 0)).replace('phone', 'again'));
   });
 
-  it('reasserts local once after an unconfirmed phone steer even across unknown input', async () => {
-    const { session, steer } = setup();
-    const local = stampLocalRendererInput(undefined);
-    await steer('session-1', 'start', local);
-    session.steer.mockRejectedValueOnce(new Error('Codex turn/steer did not acknowledge within 10000ms'));
-    await expect(steer('session-1', 'phone', { fromMobileClient: true })).rejects.toThrow('did not acknowledge');
-    await steer('session-1', 'internal', { [DEVICE_INPUT_ORIGIN]: 'unknown' });
-    await steer('session-1', 'back', local);
-    await steer('session-1', 'again', local);
-    expect(steeredAt(session, 0)).toBe('start');
-    expect(steeredAt(session, 1)).toContain('[客户端说明]');
-    expect(steeredAt(session, 2)).toBe('internal');
-    expect(steeredAt(session, 3)).toContain('切回本机');
-    expect(steeredAt(session, 4)).toBe('again');
-  });
+  it.each(['Codex turn/steer did not acknowledge within 10000ms', 'provider disconnected'])(
+    'reasserts local once after an unconfirmed phone steer even across unknown input: %s', async message => {
+      const { session, steer } = setup();
+      const local = stampLocalRendererInput(undefined);
+      await steer('session-1', 'start', local);
+      session.steer.mockImplementationOnce(async (_message, opts) => {
+        opts?.onProviderDispatch?.();
+        throw new Error(message);
+      });
+      await expect(steer('session-1', 'phone', { fromMobileClient: true })).rejects.toThrow(message);
+      await steer('session-1', 'internal', { [DEVICE_INPUT_ORIGIN]: 'unknown' });
+      await steer('session-1', 'back', local);
+      await steer('session-1', 'again', local);
+      expect(steeredAt(session, 0)).toBe('start');
+      expect(steeredAt(session, 1)).toContain('[客户端说明]');
+      expect(steeredAt(session, 2)).toBe('internal');
+      expect(steeredAt(session, 3)).toContain('切回本机');
+      expect(steeredAt(session, 4)).toBe('again');
+    },
+  );
 
   it('reannounces the same phone after an uncertain local correction without accepting the correction', async () => {
     const { session, steer } = setup();
     const phone = { fromMobileClient: true };
     await steer('session-1', 'phone', phone);
-    session.steer.mockRejectedValueOnce(new Error('Codex steer cancelled before acceptance; delivery uncertain (request already dispatched)'));
+    session.steer.mockImplementationOnce(async (_message, opts) => {
+      opts?.onProviderDispatch?.();
+      throw new Error('Codex steer cancelled before acceptance; delivery uncertain (request already dispatched)');
+    });
     await expect(steer('session-1', 'back', stampLocalRendererInput(undefined))).rejects.toThrow('delivery uncertain');
     await steer('session-1', 'retry', phone);
     await steer('session-1', 'again', phone);
@@ -123,7 +134,10 @@ describe('voice dictation note on steered input', () => {
     const { session, steer } = setup();
     const phone = { fromMobileClient: true };
     const error = new TurnDispatchRejectedError('delivery uncertain was explicitly rejected');
-    session.steer.mockRejectedValueOnce(error);
+    session.steer.mockImplementationOnce(async (_message, opts) => {
+      opts?.onProviderDispatch?.();
+      throw error;
+    });
     await expect(steer('session-1', 'rejected', phone)).rejects.toThrow('explicitly rejected');
     await expect(steer('session-1', 'guarded', {
       ...phone, beforeProviderStart: async () => { throw new Error('guard did not acknowledge within 100ms'); },

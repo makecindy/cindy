@@ -32,6 +32,7 @@ import {
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
   codexThreadStartupRejection,
+  TurnDispatchRejectedError,
   TurnDispatchUnconfirmedError,
   PI_CACHE_RECOVERY_EXPECTATION,
   MODEL_REQUEST_CONTROL,
@@ -80,7 +81,7 @@ import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
-import { isUnconfirmedRemoteInput, RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
+import { isUndispatchedRemoteInput, RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
 import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
@@ -1787,6 +1788,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
       let userMessagePersisted = !!recovery || alreadyPersistedUserMessage;
       let providerDispatchStarted = false;
+      let awaitingSendAck = false;
       let reservedRetryGeneration: number | undefined;
       let undoSchedulerRetryDispatch: (() => void) | undefined;
       let sendAccepted = false;
@@ -2654,6 +2656,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
             providerDispatchStarted = true;
           },
+          onProviderDispatch: () => { awaitingSendAck = true; },
         }));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence, reconnectInput?.liveQuotaOnly) : send());
@@ -2725,8 +2728,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ) };
       } catch (error) {
         const failure = sendEvidence?.failure;
-        const uncertain = failure ? failure.kind === 'unconfirmed' : providerDispatchStarted &&
-          (error instanceof TurnDispatchUnconfirmedError || isUnconfirmedRemoteInput(error));
+        const uncertain = failure ? failure.kind === 'unconfirmed' : awaitingSendAck &&
+          !(error instanceof TurnDispatchRejectedError) && !isUndispatchedRemoteInput(error);
         if (uncertain) {
           wireNotePlan?.markDeviceUncertain();
         } else {

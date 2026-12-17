@@ -108,10 +108,11 @@ function isUnwrittenBackpressure(error: unknown): boolean {
   return transport instanceof DeviceLinkError && transport.code === 'BACKPRESSURE' && transport.inFlight === false;
 }
 
-const unconfirmedRemoteInputs = new WeakSet<Error>();
+const unwrittenRemoteInputs = new WeakSet<Error>();
 
-export function isUnconfirmedRemoteInput(error: unknown): boolean {
-  return error instanceof Error && unconfirmedRemoteInputs.has(error);
+export function isUndispatchedRemoteInput(error: unknown): boolean {
+  return error instanceof RemoteAgentRemoteError ? error.info.code === 'TURN_DISPATCH_REJECTED'
+    : error instanceof Error && unwrittenRemoteInputs.has(error);
 }
 
 function isInvokeResultTimeout(error: unknown): error is Error {
@@ -464,8 +465,9 @@ export class RemoteAgentRunClient implements PolledRun {
       requestWritten = true;
       return await result;
     } catch (error) {
-      if (sendMethod && (requestWritten || receiptMissing) && error instanceof Error && !(error instanceof RemoteAgentRemoteError)) {
-        unconfirmedRemoteInputs.add(error);
+      if (sendMethod && error instanceof Error) {
+        if (requestWritten || receiptMissing) unwrittenRemoteInputs.delete(error);
+        else unwrittenRemoteInputs.add(error);
       }
       throw error;
     } finally {

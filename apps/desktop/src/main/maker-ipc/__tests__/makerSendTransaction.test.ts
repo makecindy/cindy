@@ -65,7 +65,7 @@ import {
   PINNED_SKILL_INVOCATION,
   type AgentKind,
   type AgentEvent,
-  type Session,
+  Session,
   type SessionSendOptions,
   type SessionSendResult,
   type UserMessage,
@@ -7214,13 +7214,54 @@ describe('message source notes', () => {
     expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
   });
 
+  it.each(['phone', 'local', 'observer-veto'] as const)(
+    'only reasserts an injected phone note after a local Codex turn/start failure (%s)', async phase => {
+      const { session, deps, transaction } = setup();
+      deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
+      const failure = new Error('Codex turn/start failed: Error: request timed out');
+      const send = vi.fn().mockRejectedValue(failure);
+      const stopped = Promise.withResolvers<void>();
+      const runtime = new Session({
+        id: session.id, agentKind: 'codex', workDir: session.workDir, turnStallMs: 0,
+        capabilities: {} as never, logger: createConsoleLogger('device-note'),
+        handle: {
+          send, setInteractionResolver: vi.fn(), isTurnRunning: () => false,
+          events: async function* () { await stopped.promise; }, close: async () => stopped.resolve(),
+        } as never,
+      });
+      if (phase === 'observer-veto') runtime.setTurnLifecycleObserver({
+        beforeProviderStart: vi.fn(), onUndispatched: vi.fn(), onTerminal: vi.fn(),
+        onDispatching: () => { throw failure; },
+      });
+      vi.mocked(session.send).mockImplementationOnce(runtime.send.bind(runtime));
+      const local = stampLocalRendererInput(undefined);
+      try {
+        await expect(transaction.sendToAgentAccepted(session.id, 'first', undefined,
+          phase === 'local' ? local : { sourceDevice: phone })).rejects.toBe(failure);
+        if (phase === 'observer-veto') expect(send).not.toHaveBeenCalled();
+        else expect(send.mock.calls[0][0].content).toBe(phase === 'phone' ? phoneNote + '\n\nfirst' : 'first');
+        await transaction.sendToAgentAccepted(session.id, 'back', undefined, local);
+        const back = vi.mocked(session.send).mock.lastCall?.[0];
+        if (phase === 'phone') expect(back).toContain('切回本机');
+        else expect(back).toBe('back');
+        await transaction.sendToAgentAccepted(session.id, 'next', undefined, local);
+        expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
   it.each(['before-dispatch', 'unconfirmed', 'rejected'] as const)(
     'only reasserts local for a dispatched unconfirmed provider send (%s)', async phase => {
       const { session, deps, transaction } = setup();
       deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
       const failure = new TurnDispatchUnconfirmedError('no provider acknowledgement');
       vi.mocked(session.send).mockImplementationOnce(async (_message, opts) => {
-        if (phase !== 'before-dispatch') opts?.onDispatching?.();
+        if (phase !== 'before-dispatch') {
+          opts?.onDispatching?.();
+          opts?.onProviderDispatch?.();
+        }
         if (phase === 'rejected') return { accepted: false, reason: 'provider-rejected-before-dispatch' };
         throw failure;
       });

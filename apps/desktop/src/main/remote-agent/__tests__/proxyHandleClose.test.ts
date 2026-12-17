@@ -5,7 +5,7 @@ import { AgentNotAuthenticatedError, Session, toSessionDispatchOutcome, type Age
 import { describe, expect, it, vi } from 'vitest';
 import { routinePermissionSnapshot } from '../../maker-host/routinePermission';
 import { createRemoteAgentHandle, scopeRemoteCodexUsageEvent, type RemoteAgentHandleController, type RemoteAgentLink, type SharedReconnectSendEvidence } from '../controller/proxyHandle';
-import { isUnconfirmedRemoteInput, RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
+import { isUndispatchedRemoteInput, RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
@@ -107,7 +107,7 @@ describe('remote stream close settles the product turn', () => {
       const outcome = expect(f.session.send('possibly accepted')).rejects.toBe(timeout);
       await vi.advanceTimersByTimeAsync(REMOTE_AGENT_INVOKE_TIMEOUT_MS);
       await outcome;
-      expect(isUnconfirmedRemoteInput(timeout)).toBe(true);
+      expect(isUndispatchedRemoteInput(timeout)).toBe(false);
       expect(f.invoke.mock.calls.filter(([args]) => (args[0] as { method?: string }).method === 'send')).toHaveLength(1);
     } finally {
       vi.useRealTimers();
@@ -126,7 +126,7 @@ describe('remote stream close settles the product turn', () => {
           throw failure;
         });
         await expect(fixtureState.client.callWithId(randomUUID(), method, [])).rejects.toBe(failure);
-        expect(isUnconfirmedRemoteInput(failure)).toBe(written);
+        expect(isUndispatchedRemoteInput(failure)).toBe(!written);
       }
     } finally {
       await fixtureState.session.close();
