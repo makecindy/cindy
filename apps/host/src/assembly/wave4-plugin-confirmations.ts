@@ -2,7 +2,6 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { createWave4PluginConfirmationsCore } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
-import type { wireWave4PluginConfirmations } from './wiring/wave4-plugin-confirmations.js';
 
 type PluginConfirmationsCore = ReturnType<typeof createWave4PluginConfirmationsCore>;
 type TaskApprovalResult = Awaited<ReturnType<PluginConfirmationsCore['requestTaskApproval']>>;
@@ -12,7 +11,7 @@ type ModelPickerResolveResult = Awaited<ReturnType<PluginConfirmationsCore['reso
 
 declare module './family-ports.js' {
   interface HostFamilySources {
-    readonly wave4PluginConfirmations?: ReturnType<typeof wireWave4PluginConfirmations>['wave4PluginConfirmations'];
+    readonly wave4PluginConfirmations?: () => PluginConfirmationsCore;
   }
 }
 

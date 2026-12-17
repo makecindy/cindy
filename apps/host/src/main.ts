@@ -237,7 +237,7 @@ import { createMaintenanceServices, type ReceiverPorts } from './assembly/mainte
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
 import { createWave4RuntimeOwners, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
-import { createWave4ConfirmationsWiring, type Wave4ConfirmationsWiring } from './assembly/wiring/wave4-plugin-confirmations.js';
+import { createWave4ConfirmationsWiring, type Wave4ConfirmationsWiring } from './assembly/wave4-plugin-confirmations-window.js';
 import { startHostProductionOwner } from './assembly/production-owner-startup.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';

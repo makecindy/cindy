@@ -52,7 +52,7 @@ import { createHostAssemblyContext } from './context.js';
 import { wave4PluginConfirmations } from './wave4-plugin-confirmations.js';
 import { hostAssemblySources } from './wiring/index.js';
 import { batchOneSources } from './wiring/services.js';
-import { createWave4ConfirmationsWiring } from './wiring/wave4-plugin-confirmations.js';
+import { createWave4ConfirmationsWiring } from './wave4-plugin-confirmations-window.js';
 
 const entries = HOST_IPC_FAMILIES['wave4-plugin-confirmations']!;
 const lifetime = 'internal:document-lifetime';

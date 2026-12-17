@@ -1,28 +1,14 @@
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
-import type { HostTaskWriteAdmissionDeps } from '../../agent/provisional-session-commit.js';
+import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import {
   createHostPluginWindowPrompts,
   createPluginConfirmationWindowCapabilities,
-  createWave4PluginConfirmationsCore,
   type HostPluginWindowPrompts,
-} from '../../agent/wave4/pluginConfirmationsCore.js';
-import { createWave4WindowRegistrar, type createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
-import { createHostConfirmations } from '../../host-confirmations.js';
-import type { DomainAdmissionLease } from '../domain-admission.js';
-import { createWave4GroupRoomWindowCapabilities } from '../wave4-group-rooms-window.js';
-import type { SharedWiringServices } from './services.js';
-import type { WorktreesServices } from './worktrees.js';
-
-export type Wave4PluginConfirmationsServices = Pick<
-  SharedWiringServices,
-  | 'admission'
-  | 'eventHub'
-  | 'pluginWindowPrompts'
-  | 'readSessionOwnerStamp'
-  | 'sessionControlAdmission'
-  | 'targetedConfirmations'
-  | 'taskWriteAdmission'
-> & Pick<WorktreesServices, 'plugins'>;
+} from '../agent/wave4/pluginConfirmationsCore.js';
+import { createWave4WindowRegistrar, type createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
+import { createHostConfirmations } from '../host-confirmations.js';
+import type { DomainAdmissionLease } from './domain-admission.js';
+import { createWave4GroupRoomWindowCapabilities } from './wave4-group-rooms-window.js';
 
 type Wave4Owners = ReturnType<typeof createWave4RuntimeOwners>;
 
@@ -73,25 +59,6 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
     close() {
       pluginWindowPrompts.close();
       confirmations.close();
-    },
-  };
-}
-
-export function wireWave4PluginConfirmations(ports: Wave4PluginConfirmationsServices) {
-  let core: ReturnType<typeof createWave4PluginConfirmationsCore> | undefined;
-  return {
-    wave4PluginConfirmations() {
-      return core ??= createWave4PluginConfirmationsCore({
-        admission: ports.taskWriteAdmission,
-        lease: () => ports.sessionControlAdmission?.current() ?? ports.admission,
-        plugins: () => ports.plugins,
-        confirmations: () => ports.targetedConfirmations,
-        windowPrompts: () => ports.pluginWindowPrompts ?? null,
-        readOwnerStamp: () => ports.readSessionOwnerStamp(),
-        publishPush: (channel, payload, ownerStamp) => {
-          ports.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp });
-        },
-      });
     },
   };
 }
