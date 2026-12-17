@@ -5,7 +5,7 @@ import type { BrowseListResult } from '../remoteBrowseAdapters';
 
 const mocks = vi.hoisted(() => ({
   devices: [] as Array<{ deviceId: string; name: string }>,
-  sessions: [],
+  sessions: [] as Array<{ remoteHostId: string; workspaceKind: string; workingDir: string }>,
   t: (key: string) => key,
   listDir: vi.fn(async (): Promise<BrowseListResult> => ({ resolvedPath: '~', parent: null, entries: [] })),
   statPath: vi.fn(),
@@ -18,15 +18,19 @@ vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: mock
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm }),
 }));
-vi.mock('../remoteBrowseAdapters', () => ({
-  sshBrowseAdapter: () => mocks,
-  deviceLinkBrowseAdapter: () => mocks,
-}));
+vi.mock('../remoteBrowseAdapters', async importOriginal => {
+  const actual = await importOriginal<typeof import('../remoteBrowseAdapters')>();
+  return {
+    sshBrowseAdapter: (id: string) => window.electronAPI.hostClientMode ? actual.sshBrowseAdapter(id) : mocks,
+    deviceLinkBrowseAdapter: () => mocks,
+  };
+});
 import { AddRemoteProjectDialog } from '../AddRemoteProjectDialog';
 
 afterEach(() => {
   cleanup();
   mocks.devices = [];
+  mocks.sessions = [];
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -174,4 +178,62 @@ it('starts on Browse for a fixed Worker device, reuses the supplied list, and cr
   expect(mocks.mkdirP).toHaveBeenCalledExactlyOnceWith('/new-folder');
   expect(mocks.confirm.mock.invocationCallOrder[1]).toBeLessThan(mocks.mkdirP.mock.invocationCallOrder[0]!);
   expect(invoke).not.toHaveBeenCalled();
+});
+
+describe('attached SSH project browser', () => {
+  const root = '/saved';
+  const child = root + '/new';
+
+  async function browse() {
+    mocks.sessions = [{ remoteHostId: 'audit', workspaceKind: 'project', workingDir: root }];
+    const onProjectAdded = vi.fn();
+    const statRemotePath = vi.fn().mockResolvedValueOnce({ kind: 'dir', resolvedPath: root })
+      .mockResolvedValueOnce({ kind: 'missing', resolvedPath: child });
+    const listRemoteDir = vi.fn().mockResolvedValue({ resolvedPath: root, entries: [{ name: 'src', kind: 'dir' }] });
+    const mkdirPRemote = vi.fn().mockResolvedValue({ resolvedPath: child });
+    vi.stubGlobal('electronAPI', { hostClientMode: true, remoteSsh: {
+      list: async () => ({ hosts: [{ status: 'ready', config: { id: 'audit', user: 'test', hostname: 'example.test' } }] }),
+      statRemotePath, listRemoteDir, mkdirPRemote,
+    } });
+    render(<AddRemoteProjectDialog open initialMode="browse" onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
+    fireEvent.click(await screen.findByTitle(root));
+    expect(statRemotePath).not.toHaveBeenCalled();
+    expect(listRemoteDir).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.tabBrowse' }));
+    await screen.findByText('src');
+    expect(statRemotePath.mock.calls).toEqual([['audit', root, 'select-project']]);
+    expect(listRemoteDir.mock.calls).toEqual([['audit', root]]);
+    expect(screen.getByTitle('newChat.addRemoteProject.parent').hasAttribute('disabled')).toBe(true);
+    const input = screen.getByRole('textbox');
+    for (const path of ['/saved-other', '/saved/../escape', '~']) {
+      fireEvent.change(input, { target: { value: path } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+    }
+    expect(listRemoteDir).toHaveBeenCalledTimes(1);
+    fireEvent.change(input, { target: { value: child } });
+    return { statRemotePath, mkdirPRemote, onProjectAdded };
+  }
+
+  it.each(['dir', 'missing'])('only adds the created child after a matching readback (%s)', async kind => {
+    const { statRemotePath, mkdirPRemote, onProjectAdded } = await browse();
+    mocks.confirm.mockResolvedValueOnce(true);
+    statRemotePath.mockResolvedValueOnce({ kind, resolvedPath: child });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' })); });
+    expect(mkdirPRemote.mock.calls).toEqual([['audit', child]]);
+    expect(statRemotePath.mock.calls.slice(1)).toEqual([['audit', child], ['audit', child]]);
+    expect(onProjectAdded.mock.calls).toEqual(kind === 'dir' ? [[{ kind: 'ssh', hostId: 'audit', path: child }]] : []);
+  });
+
+  it('drops an outstanding create decision on blur and requires another selection', async () => {
+    const { mkdirPRemote, onProjectAdded } = await browse();
+    let decide!: (yes: boolean) => void;
+    mocks.confirm.mockReturnValueOnce(new Promise<boolean>(resolve => { decide = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+    fireEvent.blur(window);
+    await act(async () => decide(true));
+    expect(mkdirPRemote).not.toHaveBeenCalled();
+    expect(onProjectAdded).not.toHaveBeenCalled();
+    expect(screen.getByTitle(root)).toBeTruthy();
+  });
 });

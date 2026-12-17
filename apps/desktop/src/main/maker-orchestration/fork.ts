@@ -339,9 +339,9 @@ function buildForkRecoveryMarker(opts: {
     agentMeta: row.agentMeta,
   })).filter((row) => row.role !== 'error' || isHandoffSafetyRefusal(row));
   const replay = buildHandoff(replayRows, {
-    fromAgentKind: dbToMakerEngineKind(opts.agentKind),
     fromLabel: label,
     toLabel: label,
+    fromAgentKind: dbToMakerEngineKind(opts.agentKind),
     targetContextWindow: opts.targetContextWindow,
     sessionId: opts.sessionId,
     reason: opts.reason === 'idle-gap' ? 'native-session-recovery' : opts.reason,
