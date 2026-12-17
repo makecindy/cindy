@@ -841,6 +841,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
   }
   const uploads = new Map<string, TelegramUpload>();
+  // A reconnect replaces the uploader while a run may still be generating its answer; resolve the live one per transfer.
+  const liveUpload = (connectionId: string): TelegramUpload | undefined => uploads.has(connectionId)
+    ? async (...args) => {
+      const current = uploads.get(connectionId);
+      if (!current) throw new Error('UPLOAD_FAILED');
+      return current(...args);
+    }
+    : undefined;
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
   const xMediaRelay = createXMediaRelay();
   const recoveryDeliveries = new Map<string, (delivered: boolean) => void>();
@@ -1418,7 +1426,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   const backgroundResults = createBackgroundResults({
-    upload: id => uploads.get(id),
+    upload: id => liveUpload(id),
     bindings, runner,
     generation: () => accountGeneration,
     log,
@@ -1529,7 +1537,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const cancelWatch = watch({
       sessionId,
       workingDir: entry.workingDir,
-      ...(entry.source?.im === 'telegram' ? { uploadTelegram: uploads.get(entry.connectionId) } : {}),
+      ...(entry.source?.im === 'telegram' ? { uploadTelegram: liveUpload(entry.connectionId) } : {}),
       ...(entry.source ? { source: entry.source } : {}),
       laneKind: deriveLaneKind(entry.externalKey),
       isDirAuthorized: (dir) => dirStillAllowed(entry.connectionId, dir, sessionId),
@@ -1863,7 +1871,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           ...(projectAccess ? { projectAccess } : {}),
           ...(task.run.attachments?.length ? { attachmentPreparationKey: task } : {}),
           ...xVideoRelayOption(task, runningEntry),
-          ...(task.run.source?.im === 'telegram' ? { uploadTelegram: uploads.get(task.connectionId) } : {}),
+          ...(task.run.source?.im === 'telegram' ? { uploadTelegram: liveUpload(task.connectionId) } : {}),
           isCancelRequested: () => cancelRequested.has(requestKey),
           cancelSignal: runningEntry.cancelAbort.signal,
           onTurnTerminal: () => { runningEntry.observing = false; },

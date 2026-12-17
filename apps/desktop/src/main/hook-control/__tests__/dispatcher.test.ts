@@ -2959,7 +2959,8 @@ describe('dispatcher 核心语义', () => {
     d.onConnected('conn-1', c.send, ['telegram-upload-v1'], upload);
     d.handleDispatch('conn-1', telegramDispatch(), c.send);
     await tick();
-    expect(fr.calls[0]?.uploadTelegram).toBe(upload);
+    await fr.calls[0]?.uploadTelegram?.('/tmp/demo.mp4');
+    expect(upload).toHaveBeenCalledWith('/tmp/demo.mp4');
     c.setOnline(false);
     d.onDisconnected('conn-1');
     fr.finish({ finalText: 'done', attachments: [
@@ -2971,6 +2972,22 @@ describe('dispatcher 核心语义', () => {
     d.onConnected('conn-1', c.send, []);
     expect(c.last('turn.end')?.payload.finalText).toContain('demo.mp4');
     expect(c.last('turn.end')?.payload.attachments).toBeUndefined();
+  });
+
+  it('uses the uploader of the current connection for a run that began before a reconnect', async () => {
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner });
+    const c = collector();
+    const stale = vi.fn(async () => 'stale');
+    const fresh = vi.fn(async () => 'fresh');
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], stale);
+    d.handleDispatch('conn-1', telegramDispatch(), c.send);
+    await tick();
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], fresh);
+    await expect(fr.calls[0]?.uploadTelegram?.('/tmp/demo.mp4')).resolves.toBe('fresh');
+    expect(stale).not.toHaveBeenCalled();
+    d.onDisconnected('conn-1');
+    await expect(fr.calls[0]?.uploadTelegram?.('/tmp/demo.mp4')).rejects.toThrow('UPLOAD_FAILED');
   });
 
   it('回归: 完成后重建 dispatcher 再收到同 requestId -> 回放终态, 不重跑', async () => {
