@@ -172,12 +172,12 @@ async function prepareRemoteCollabEnable(p: RemoteCollabEnableParams) {
 
 export async function requestRemoteCollabForSession(
   p: RemoteCollabEnableParams,
-  beforeWrite: (supportsDeferredAssignment: boolean) => void | Promise<void>,
-  confirmWrite?: () => void,
+  beforeWrite: (supportsDeferredAssignment: boolean) => void,
+  preflight?: () => Promise<void>,
 ) {
   const { options, supportsDeferredAssignment } = await prepareRemoteCollabEnable(p);
-  await beforeWrite(supportsDeferredAssignment);
-  confirmWrite?.();
+  if (preflight) await preflight();
+  beforeWrite(supportsDeferredAssignment);
   return makerApiForDevice(p.deviceId).enableOrca(p.leadSessionId, options);
 }
 

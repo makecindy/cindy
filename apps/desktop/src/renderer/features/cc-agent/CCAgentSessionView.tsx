@@ -508,7 +508,7 @@ import {
 } from '@/lib/fileDrop';
 import { getCollaborationStartErrorMessage, hasWorkerProjectFields } from './collaborationErrors';
 import { useCollabProjectPolicy } from './hooks/useCollabProjectPolicy';
-import { resolveCollabEntryPolicy } from './collabEntryPolicy';
+import { resolveCollabEntryPolicy, resolveRemoteFirstTeamDevice } from './collabEntryPolicy';
 import { consumePendingRemoteCollab } from './remoteCollabHandoff';
 import { startNewTaskTeam } from './startNewTaskTeam';
 import { canShowOrcaLeadComposerTeam, OrcaLeadComposerTeam } from './OrcaLeadComposerTeam';
@@ -3826,8 +3826,7 @@ function CCAgentSessionContent({
     if (isCompactRail) return;
 
     if (edge === 'enabled') {
-      if (remoteDeviceId && orcaTeamEnableRuns.getSnapshot().runs.some(run => run.remoteFirstTeam
-        && run.sourceSessionId === collabSessionId && run.leadDeviceId === remoteDeviceId)) return;
+      if (remoteDeviceId && orcaTeamEnableRuns.tracksRemoteFirstEnable(collabSessionId, remoteDeviceId)) return;
       void revealOrcaWorkersTab(collabSessionId).catch((err) => {
         log.warn('revealOrcaWorkersTab after external enable failed', err);
       });
@@ -3901,8 +3900,14 @@ function CCAgentSessionContent({
 
   const collabEnableEligible = allowCollabToggle && !enableBusy && !collabEnabled && !readOnly
     && session?.status === 'active' && session.id === collabSessionId;
+  const remoteTeamDeviceId = resolveRemoteFirstTeamDevice({
+    session, sessionId: collabSessionId, deviceId: remoteDeviceId,
+    mappedDeviceId: localSessionFromList ? undefined : storeRemoteDeviceId, writeBlocked: remoteWritesBlocked,
+    companionChat: !!botChatIdentity, hostClientMode: !!window.electronAPI?.hostClientMode,
+  });
   const teamEnableEligible = collabEnableEligible && isOrcaTeamModeEnabled()
-    && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode;
+    && (remoteTeamDeviceId ? collabPolicy.enabled && !collabPolicy.loading && !collabPolicy.unavailable
+      : !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode);
   const mountedTeamLead = useRef(collabSessionId);
   mountedTeamLead.current = collabSessionId;
   useEffect(() => {
@@ -8020,6 +8025,7 @@ function CCAgentSessionContent({
         viewId={teamProgressViewId}
         viewVisible={viewVisible}
         eligible={teamEnableEligible}
+        remoteTeamDeviceId={remoteTeamDeviceId}
         leadName={botChatIdentity?.name || leadPaneLabel}
         taskTitle={session?.title && !isDefaultDraftSessionTitle(session.title) ? session.title : undefined}
         onSwitchToSingle={(activeLeadId) => {

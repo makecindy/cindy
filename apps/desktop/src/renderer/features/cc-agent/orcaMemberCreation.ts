@@ -9,7 +9,7 @@ import { getSessionOnDevice, orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/
 import * as sessionService from '@/lib/sessionService';
 import { extractIpcError } from '@/utils/ipcError';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { isRemoteSessionWriteBlocked } from './lib/remoteSessionWriteGuard';
+import { isRemoteFirstTeamLead } from './collabEntryPolicy';
 import { RemoteWorkerProjectCapabilityError } from './collaborationErrors';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
 import {
@@ -333,21 +333,17 @@ export function createOrcaEnableRequest() {
           await enableRemoteCollabForSession(remote);
           return { status: 'single-complete', leadSessionId: targetLeadId };
         }
-        const receipt = await requestRemoteCollabForSession(remote, async (supportsDeferredAssignment) => {
+        const receipt = await requestRemoteCollabForSession(remote, supportsDeferredAssignment => {
           assertCreationMayProceed(shouldProceed);
-          if (input.remoteFirstTeam) {
-            const lead = await getSessionOnDevice(targetLeadId, deviceId);
-            if (lead.id !== targetLeadId || lead.status !== 'active' || lead.orcaRole || lead.orcaRemoteLead
-              || lead.remoteHostId || lead.source === 'shared' || lead.source === 'bot' || isRemoteSessionWriteBlocked(lead)
-              || (lead.workspaceKind !== 'project' && lead.workspaceKind !== 'dialogue')
-              || (lead.deviceLinkDeviceId && lead.deviceLinkDeviceId !== deviceId)) {
-              throw new OrcaCreationCancelled('Remote Lead is no longer eligible for first team creation');
-            }
-            assertCreationMayProceed(shouldProceed);
-          }
           input.onRemoteDeferredAssignmentSupport?.(supportsDeferredAssignment);
           stage = 'remote-write';
-        }, () => assertCreationMayProceed(shouldProceed));
+        }, input.remoteFirstTeam ? async () => {
+          assertCreationMayProceed(shouldProceed);
+          const lead = await getSessionOnDevice(targetLeadId, deviceId);
+          if (!isRemoteFirstTeamLead(lead, targetLeadId, deviceId)) {
+            throw new OrcaCreationCancelled('Remote Lead is no longer eligible for first team creation');
+          }
+        } : undefined);
         return creationReceipt(receipt, targetLeadId, label);
       }
 

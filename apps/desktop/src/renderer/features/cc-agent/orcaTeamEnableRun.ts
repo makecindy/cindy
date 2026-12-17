@@ -194,6 +194,13 @@ export const orcaTeamEnableRuns = {
     return () => { listeners.delete(listener); };
   },
   getSnapshot: () => snapshot,
+  tracksRemoteFirstEnable(leadSessionId: string, deviceId: string): boolean {
+    return snapshot.runs.some(run => {
+      if (!run.remoteFirstTeam || !isTeamEnableRunForSession(run, leadSessionId, deviceId) || runState.get(run)?.teamEnded) return false;
+      const status = run.queue.getSnapshot().members[0]?.progress.status;
+      return status === 'creating' || status === 'created' || status === 'uncertain';
+    });
+  },
   findChatCardRun(sessionId: string, runId: string) {
     return snapshot.runs.find(run => run.id === runId && (!run.remoteFirstTeam || isTeamEnableRunForSession(run, sessionId))
       && runState.get(run)?.card?.leadSessionId === sessionId);
