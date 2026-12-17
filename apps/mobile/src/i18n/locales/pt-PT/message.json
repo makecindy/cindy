@@ -376,6 +376,8 @@
     "loadingOriginal": "A carregar a imagem original…",
     "sourceMissing": "A imagem de origem não existe neste computador. Importe novamente o ficheiro original.",
     "deviceOffline": "O computador está offline. Restabeleça a ligação e tente novamente.",
+    "agentNetUnavailable": "Verifique se o Agent-Net está ativado no telemóvel e no computador. Volte a ligá-los e tente novamente.",
+    "checkAgentNet": "Verifique o Agent-Net",
     "cancelAnnotation": "Cancelar anotação",
     "cancel": "Cancelar",
     "undoLastStroke": "Anular último traço",
@@ -398,12 +400,13 @@
     "annotateImageUnavailable": "Anotar imagem (indisponível)"
   },
   "queue": {
+    "savingLocally": "A guardar…",
     "continueSystemInstruction": "Continuar a tarefa inacabada (instrução do sistema)",
     "systemInstruction": "Instrução do sistema",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Tentar enviar novamente",
     "clearError": "Limpar erro",
-    "usageLimitAutoContinueAt": "Continua automaticamente às {{time}}",
+    "usageLimitAutoContinueAt": "Retoma automática · {{time}}",
     "usageLimitAutoContinueCancel": "Cancelar continuação automática",
     "networkRecoveryAutoContinue": "Continua automaticamente quando a rede regressar",
     "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo voltar a ligar",

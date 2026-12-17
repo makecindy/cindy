@@ -152,5 +152,6 @@ void mountPage({
   render: (ctx) => ctx.case === 'numbered-paste' ? <NumberedPaste source={String(ctx.data.source)} />
     : ctx.case === 'context' ? <HookContextFixture /> : ctx.case === 'orca' ? <OrcaMessagesFixture />
     : ctx.case === 'sources' ? <SourceMessagesFixture />
-    : ctx.case === 'long-inline-code' ? <LongInlineCodeFixture /> : <Fixture composerOnly={ctx.case === 'lists'} />,
+    : ctx.case === 'long-inline-code' ? <LongInlineCodeFixture />
+    : <Fixture composerOnly={ctx.case === 'lists' || ctx.case === 'slash-pill-wrap'} />,
 });

@@ -1,9 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { TEST_CDN_BASE_URL as CDN_EXTERNAL_BASE_URL } from '../../test/vitest/clientEndpointsFixture';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
+import { ENDPOINT_MANIFEST_BASE_URL } from '../../shared/endpoints';
 
 const originalPlatform = process.platform;
 const originalArch = process.arch;
@@ -35,6 +37,10 @@ const getBaseUrl = vi.fn(() => CDN_EXTERNAL_BASE_URL);
 const isDev = vi.fn(() => false);
 const syncWindowsVersionAfterUpdate = vi.fn(async () => undefined);
 const download = vi.fn();
+const requestResponse = vi.fn();
+const readBetaReleaseSchema = vi.fn();
+vi.mock('../downloader/http', () => ({ requestResponse }));
+vi.mock('../betaReleaseMetadata', () => ({ readBetaReleaseSchema }));
 const hotUpdateAgentBinary = vi.fn(async () => ({ ready: true, applied: true, changed: true }));
 vi.mock('../agent-binaries/index.js', () => ({ hotUpdate: hotUpdateAgentBinary }));
 type TestAutoUpdateSettings = {
@@ -385,6 +391,252 @@ afterEach(() => {
 });
 
 describe.sequential('updateService', () => {
+describe('explicit Beta recovery to the official release', () => {
+  const payload = 'verified release';
+  const sha256 = createHash('sha256').update(payload).digest('hex');
+  const version = '0.0.63';
+  const schema = 12;
+  const beforeInstall = vi.fn(async () => undefined);
+  const releaseFence = vi.fn(async () => undefined);
+  const resourcesDescriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+
+  function manifest() {
+    const key = `${process.platform}-${process.arch}`;
+    const arch = process.platform === 'darwin' ? `-${process.arch}` : '';
+    const asset = { size: payload.length, sha256 };
+    return { app: {
+      version,
+      hotfix: { ...asset, file: `hotfix/${key}/cindy-${version}${arch}-hotfix.zip` },
+      installer: { ...asset, file: `app/${key}/cindy-${version}-amd64.deb` },
+    } };
+  }
+
+  function mockUpdaterEvent(event: 'spawn' | 'error') {
+    spawnProcess.mockImplementationOnce(() => ({
+      unref: vi.fn(),
+      on: vi.fn((name: string, listener: () => void) => {
+        if (name === event) queueMicrotask(listener);
+      }),
+    }));
+  }
+
+  beforeEach(() => {
+    vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
+    vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    Object.defineProperty(process, 'resourcesPath', { value: TEST_ROOT, configurable: true });
+    fs.writeFileSync(path.join(TEST_ROOT, 'cindy-updater.exe'), 'updater');
+    readUpdateChannelSettings.mockReturnValue({ enableBeta: true, orgDefaultEnableBeta: false });
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    checkDebianManagedInstallation.mockReturnValue({ status: 'managed' });
+    requestResponse.mockReset().mockImplementation(async () => Response.json(manifest()));
+    readBetaReleaseSchema.mockReset().mockResolvedValue(schema);
+    beforeInstall.mockReset().mockResolvedValue(undefined);
+    releaseFence.mockClear();
+    acquirePiSubagentLaunchFenceSpy.mockResolvedValue(releaseFence);
+    hasActivePiSubagentRunsSyncSpy.mockReturnValue(false);
+    stopAllPiSubagentRunsForExitSpy.mockResolvedValue(true);
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.writeFileSync(targetPath, payload);
+      return { path: targetPath, size: payload.length, sha256 };
+    });
+  });
+  afterEach(() => {
+    vi.mocked(os.tmpdir).mockRestore();
+    vi.mocked(process.exit).mockRestore();
+    if (resourcesDescriptor) Object.defineProperty(process, 'resourcesPath', resourcesDescriptor);
+    else Reflect.deleteProperty(process, 'resourcesPath');
+  });
+
+  it.each(['win32', 'darwin', 'linux'] as const)(
+    'pins the %s release before service startup and hands it off only after consent',
+    async (platform) => {
+      const service = await freshUpdateService(platform, 'x64');
+      runningTranslated.mockReturnValue(true);
+      await expect(service.prepareBetaRelease()).resolves.toEqual({ version, schema });
+      expect(requestResponse.mock.calls[0][0]).toBe(`${ENDPOINT_MANIFEST_BASE_URL}/manifest-${platform}-x64.json?t=${Date.now()}`);
+      const targetPath = path.join(TEST_USER_DATA, 'updates', 'beta-release', platform === 'linux' ? 'installer.deb' : 'hotfix.zip');
+      const asset = platform === 'linux' ? manifest().app.installer : manifest().app.hotfix;
+      expect(download).toHaveBeenCalledWith(expect.objectContaining({
+        url: `${ENDPOINT_MANIFEST_BASE_URL}/${asset.file}`, targetPath, sha256,
+        expectedSize: payload.length, maxBytes: payload.length, redirect: 'error',
+      }));
+      expect(readBetaReleaseSchema).toHaveBeenCalledWith(targetPath, platform);
+      expect(readBetaReleaseSchema.mock.invocationCallOrder[0]).toBeGreaterThan(download.mock.invocationCallOrder[0]);
+      expect(service.getUpdateStatus()).toBe('idle');
+      expect(spawnProcess).not.toHaveBeenCalled();
+      mockUpdaterEvent('spawn');
+      await service.installBetaRelease(version, schema, beforeInstall);
+      expect(requestResponse).toHaveBeenCalledTimes(2);
+      expect(fetchManifest).not.toHaveBeenCalled();
+      expect(getBaseUrl).not.toHaveBeenCalled();
+      expect(download).toHaveBeenCalledOnce();
+      expect(beforeInstall).toHaveBeenCalledOnce();
+      expect(spawnProcess).toHaveBeenCalledOnce();
+      expect(spawnProcess.mock.invocationCallOrder[0]).toBeGreaterThan(beforeInstall.mock.invocationCallOrder[0]);
+      const [, args] = spawnProcess.mock.calls[0] as unknown as [string, string[]];
+      if (platform === 'win32') expect(args).toContain(targetPath);
+      if (platform === 'darwin') expect(fs.readFileSync(args[0], 'utf8')).toContain(targetPath);
+      if (platform === 'linux') {
+        expect(args[1]).toContain(targetPath);
+        expect(args[1]).toContain(sha256);
+      }
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'))).toBe(false);
+      expect(process.exit).toHaveBeenCalledWith(0);
+    },
+  );
+
+  it('refuses missing or changed package metadata and an altered release after confirmation', async () => {
+    const service = await freshUpdateService('darwin', 'arm64');
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('release_target_changed');
+    readBetaReleaseSchema.mockRejectedValueOnce(new Error('missing metadata'));
+    await expect(service.prepareBetaRelease()).rejects.toThrow('missing metadata');
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('release_target_changed');
+    await service.prepareBetaRelease();
+    await expect(service.installBetaRelease('1.0.0', schema, beforeInstall)).rejects.toThrow('release_target_changed');
+    await expect(service.installBetaRelease(version, schema + 1, beforeInstall)).rejects.toThrow('release_target_changed');
+    const changed = manifest();
+    changed.app.hotfix.sha256 = 'ab'.repeat(32);
+    requestResponse.mockResolvedValueOnce(Response.json(changed));
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('release_target_changed');
+    fs.writeFileSync(download.mock.calls[1][0].targetPath, 'x'.repeat(payload.length));
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('release_checksum_failed');
+    expect(beforeInstall).not.toHaveBeenCalled();
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('refuses redirects, prereleases, URLs, mismatched architectures, invalid hashes and download failures', async () => {
+    const service = await freshUpdateService('darwin', 'x64');
+    const { app } = manifest();
+    requestResponse.mockResolvedValueOnce(new Response(null, { status: 302 }));
+    await expect(service.prepareBetaRelease()).rejects.toThrow('release_manifest_unavailable');
+    for (const invalid of [
+      { ...app, version: '0.0.63-beta' },
+      { ...app, hotfix: { ...app.hotfix, file: 'https://untrusted.invalid/app.zip' } },
+      { ...app, hotfix: { ...app.hotfix, file: app.hotfix.file.replace('darwin-x64', 'darwin-arm64') } },
+      { ...app, hotfix: { ...app.hotfix, sha256: '1234' } },
+      { ...app, hotfix: { ...app.hotfix, size: 0 } },
+    ]) {
+      requestResponse.mockResolvedValueOnce(Response.json({ app: invalid }));
+      await expect(service.prepareBetaRelease()).rejects.toThrow(/release_(version|asset)_invalid/);
+    }
+    expect(download).not.toHaveBeenCalled();
+    download.mockRejectedValueOnce(new Error('checksum'));
+    await expect(service.prepareBetaRelease()).rejects.toThrow('checksum');
+    expect(readBetaReleaseSchema).not.toHaveBeenCalled();
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('excludes all normal update entry points and keeps their staged patch on a cancelled recovery', async () => {
+    const service = await freshUpdateService('darwin', 'x64');
+    service.initUpdateService();
+    try {
+      await expect(service.checkForUpdate(updateManifest())).resolves.toBe('ready');
+      const info = path.join(TEST_USER_DATA, 'updates', 'patch-info.json');
+      const original = fs.readFileSync(info, 'utf8');
+      let finishRequest!: (response: Response) => void;
+      requestResponse.mockImplementationOnce(() => new Promise(resolve => { finishRequest = resolve; }));
+      const pending = service.prepareBetaRelease();
+      await expect(service.prepareBetaRelease()).rejects.toThrow('update_busy');
+      expect(await service.checkForUpdate(updateManifest('0.0.66'))).toBe('idle');
+      expect(await ipcHandlers.get('update-check-startup')?.()).toMatchObject({ hasUpdate: false });
+      finishRequest(Response.json(manifest()));
+      await pending;
+      await expect(service.installBetaRelease(version, schema, async () => {
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        expect(await ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).toMatchObject({ accepted: false });
+        await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('update_busy');
+        throw new Error('marker_failed');
+      })).rejects.toThrow('marker_failed');
+      expect(service.isUpdateRelaunchImminent()).toBe(false);
+      expect(releaseFence).toHaveBeenCalledOnce();
+      expect(fs.readFileSync(info, 'utf8')).toBe(original);
+      expect(service.getUpdateStatus()).toBe('ready');
+      expect(spawnProcess).not.toHaveBeenCalled();
+      expect(process.exit).not.toHaveBeenCalled();
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('checks activity before and after fencing and aborts before handoff on a failed busy probe', async () => {
+    const service = await freshUpdateService('win32', 'x64');
+    await service.prepareBetaRelease();
+    const busy = vi.fn(async () => false).mockRejectedValueOnce(new Error('unavailable'));
+    service.setUpdateAutoRelaunchBusyProbe(busy);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('update_busy');
+    expect(acquirePiSubagentLaunchFenceSpy).not.toHaveBeenCalled();
+    hasActivePiSubagentRunsSyncSpy.mockReturnValueOnce(true);
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('update_busy');
+    expect(stopAllPiSubagentRunsForExitSpy).not.toHaveBeenCalled();
+    busy.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('update_busy');
+    expect(beforeInstall).not.toHaveBeenCalled();
+    stageBundledWindowsUpdaterRuntime.mockReturnValueOnce('blocked');
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('runtime_missing');
+    expect(beforeInstall).not.toHaveBeenCalled();
+    expect(spawnProcess).not.toHaveBeenCalled();
+    expect(releaseFence).toHaveBeenCalledTimes(3);
+  });
+
+  it('propagates asynchronous spawn errors and clears the Linux lock and launch fence', async () => {
+    const service = await freshUpdateService('linux', 'x64');
+    await service.prepareBetaRelease();
+    const dir = path.join(TEST_USER_DATA, 'updates');
+    const patch = path.join(dir, 'beta.deb');
+    const info = path.join(dir, 'patch-info.json');
+    fs.writeFileSync(patch, 'previous');
+    fs.writeFileSync(info, JSON.stringify({ fileName: 'beta.deb', version: '0.0.65', enableBeta: true }));
+    mockUpdaterEvent('error');
+    await expect(service.installBetaRelease(version, schema, beforeInstall)).rejects.toThrow('updater_spawn_failed');
+    expect(beforeInstall).toHaveBeenCalledOnce();
+    expect(process.exit).not.toHaveBeenCalled();
+    expect(service.isUpdateRelaunchImminent()).toBe(false);
+    expect(fs.existsSync(service.getUpdateLockPath())).toBe(false);
+    expect(releaseFence).toHaveBeenCalledOnce();
+    expect(fs.existsSync(info)).toBe(true);
+    expect(fs.readFileSync(patch, 'utf8')).toBe('previous');
+    mockUpdaterEvent('spawn');
+    freezeSessionActiveTurnMarkers.mockImplementationOnce(() => {
+      expect(fs.existsSync(info)).toBe(false);
+      expect(fs.existsSync(patch)).toBe(false);
+      expect(fs.readFileSync(path.join(dir, 'beta-release', 'installer.deb'), 'utf8')).toBe(payload);
+    });
+    await service.installBetaRelease(version, schema, beforeInstall);
+    expect(freezeSessionActiveTurnMarkers).toHaveBeenCalledOnce();
+  });
+
+  it('allows recovery after switching Beta off in this session but rejects an ordinary stable start', async () => {
+    const service = await freshUpdateService('darwin', 'arm64');
+    service.initUpdateService();
+    try {
+      let finishWrite!: () => void;
+      writeEnableBeta.mockImplementationOnce(() => new Promise<undefined>(resolve => {
+        finishWrite = () => {
+          readUpdateChannelSettings.mockReturnValue({ enableBeta: false, orgDefaultEnableBeta: false });
+          resolve(undefined);
+        };
+      }));
+      const switching = ipcHandlers.get('update-channel-settings-set')?.({}, { enableBeta: false });
+      expect(writeEnableBeta).toHaveBeenCalledWith(false);
+      await expect(service.prepareBetaRelease()).rejects.toThrow('update_busy');
+      expect(download).not.toHaveBeenCalled();
+      finishWrite();
+      await expect(switching).resolves.toMatchObject({ enableBeta: false });
+      await expect(service.prepareBetaRelease()).resolves.toEqual({ version, schema });
+      mockUpdaterEvent('spawn');
+      await service.installBetaRelease(version, schema, beforeInstall);
+      expect(beforeInstall).toHaveBeenCalledOnce();
+      expect(spawnProcess).toHaveBeenCalledOnce();
+    } finally {
+      service.stopUpdateService();
+    }
+    const stable = await freshUpdateService('darwin', 'arm64');
+    await expect(stable.prepareBetaRelease()).rejects.toThrow('release_unsupported');
+    expect(download).toHaveBeenCalledOnce();
+  });
+});
+
 describe('installation version repair scope', () => {
   it.each(['darwin', 'linux'] as const)('does not add metadata work to %s startup', async (platform) => {
     const service = await freshUpdateService(platform);

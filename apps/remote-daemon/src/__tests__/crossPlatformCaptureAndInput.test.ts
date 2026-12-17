@@ -285,12 +285,22 @@ rl.on('line', (line) => {
 
     expect(await adapter.canControl()).toBe(true);
     await adapter.startInput!('display:2');
-    const injected = await adapter.injectInput!([{ kind: 'move', x: 0.5, y: 0.5 }]);
-    expect(injected).toBe(true);
-    await adapter.releaseInput!();
+    const text = '中\ud83d🚀\udc00\\ud83d';
+    const event = { kind: 'text', text } as const;
+    try {
+      await expect(adapter.injectInput!([event])).resolves.toBe(true);
+      await expect(adapter.injectInput!([{ kind: 'move', x: 0.5, y: 0.5 }])).resolves.toBe(true);
+    } finally {
+      await adapter.releaseInput!();
+    }
+    expect(event.text).toBe(text);
 
-    const firstInput = JSON.parse((await fs.readFile(inputLog, 'utf8')).trim().split('\n')[0]);
-    expect(firstInput).toEqual([{ kind: 'move', x: -960, y: 640 }]);
+    const lines = (await fs.readFile(inputLog, 'utf8')).trim().split('\n');
+    expect(lines.map((line) => JSON.parse(line))).toEqual([
+      [{ kind: 'text', text: '中\ufffd🚀\ufffd\\ud83d' }],
+      [{ kind: 'move', x: -960, y: 640 }],
+      [{ kind: 'release' }],
+    ]);
   });
 
   it('releases control after the native input helper exits and reacquires on the same viewing lease', async () => {

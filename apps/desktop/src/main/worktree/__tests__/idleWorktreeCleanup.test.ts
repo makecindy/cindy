@@ -1841,7 +1841,9 @@ describe('auto-cleanup policy & background sweep', () => {
       return { stdout: '', stderr: '' };
     };
 
+    const start = Date.now();
     const candidates = await listWorktreeCleanupCandidates(repo, {
+      now: () => start,
       primaryRepoResolved: true,
       gitExec: timeoutExec,
       readActiveSessionPaths: async () => [],
@@ -1862,6 +1864,7 @@ describe('auto-cleanup policy & background sweep', () => {
 
     statusCalls = 0;
     const hostCandidates = await listWorktreeCleanupCandidates(repo, {
+      now: () => start + 60_000,
       primaryRepoResolved: true,
       protectUninspectable: true,
       gitExec: timeoutExec,
@@ -1885,6 +1888,7 @@ describe('auto-cleanup policy & background sweep', () => {
 
     let healthyStatusCalls = 0;
     const healthyRes = await listWorktreeCleanupCandidates(repo, {
+      now: () => start + 120_000,
       primaryRepoResolved: true,
       gitExec: async (args) => {
         if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
@@ -2084,13 +2088,50 @@ describe('auto-cleanup policy & background sweep', () => {
     isMacOs: false,
   });
 
+  it('cools only the timed-out repository before root discovery and retries at the deadline', async () => {
+    const slow = makeStuckFixture(1, 'slow');
+    const other = makeFixtureRepo();
+    let now = Date.now();
+    const estimateDiskBytes = vi.fn(async () => ({ bytes: 12, approximate: false }));
+    const exec = vi.fn<NonNullable<IdleCleanupDeps['gitExec']>>(async (args, cwd) => {
+      if (args.includes('--git-common-dir')) return { stdout: path.join(cwd!, '.git'), stderr: '' };
+      if (args[0] === 'worktree') return { stdout: cwd === slow.repo ? slow.porcelain : '', stderr: '' };
+      if (args[0] === 'status') throw timedOut(args);
+      return { stdout: '', stderr: '' };
+    });
+    const deps = { ...listDeps(exec), primaryRepoResolved: false, now: () => now, estimateDiskBytes };
+    await listWorktreeCleanupCandidates(slow.repo, deps);
+    expect(estimateDiskBytes).not.toHaveBeenCalled();
+    exec.mockClear();
+    now += 59_999;
+    await expect(listWorktreeCleanupCandidates(slow.repo, deps)).rejects.toThrow('cooling down');
+    expect(exec).not.toHaveBeenCalled();
+    await expect(listWorktreeCleanupCandidates(other.repo, deps)).resolves.toMatchObject({ items: [] });
+    expect(exec).toHaveBeenCalled();
+    now += 1;
+    await expect(listWorktreeCleanupCandidates(slow.repo, deps)).resolves.toMatchObject({ items: [{ category: 'caution' }] });
+  });
+
+  it('isolates listing timeouts by owner and ignores ordinary Git errors', async () => {
+    const { repo } = makeFixtureRepo();
+    const exec = vi.fn<NonNullable<IdleCleanupDeps['gitExec']>>(async () => ({ stdout: '', stderr: '' }));
+    const deps = { ...listDeps(exec), probeScope: 'owner-a' };
+    exec.mockRejectedValueOnce(new Error('unavailable')).mockRejectedValueOnce(timedOut(['worktree', 'list']));
+    await expect(listWorktreeCleanupCandidates(repo, deps)).rejects.toThrow('unavailable');
+    await expect(listWorktreeCleanupCandidates(repo, deps)).rejects.toMatchObject({ timedOut: true });
+    await expect(listWorktreeCleanupCandidates(repo, deps)).rejects.toThrow('cooling down');
+    await expect(listWorktreeCleanupCandidates(repo, { ...deps, probeScope: 'owner-b' })).resolves.toMatchObject({ items: [] });
+    expect(exec).toHaveBeenCalledTimes(3);
+  });
+
   it('stops merge and idle git probes for every remaining worktree once the cleanup candidate scan circuit trips', async () => {
     const stuck = makeStuckFixture(60, 'stuck', new Date(Date.UTC(2026, 9, 1)));
     const stuckGit = countingExec(stuck.porcelain, async (args) => {
       throw timedOut(args);
     });
 
-    const res = await listWorktreeCleanupCandidates(stuck.repo, listDeps(stuckGit.exec));
+    const start = Date.now();
+    const res = await listWorktreeCleanupCandidates(stuck.repo, { ...listDeps(stuckGit.exec), now: () => start });
 
     expect(stuckGit.spawns.get('status') ?? 0).toBeLessThanOrEqual(4);
     expect(stuckGit.spawnedWorktrees.size).toBeLessThanOrEqual(4);
@@ -2113,7 +2154,7 @@ describe('auto-cleanup policy & background sweep', () => {
       if (args[0] === 'reflog') return { stdout: `HEAD@{${healthyEpoch}}`, stderr: '' };
       return { stdout: '', stderr: '' };
     });
-    const healthy = await listWorktreeCleanupCandidates(stuck.repo, listDeps(healthyGit.exec));
+    const healthy = await listWorktreeCleanupCandidates(stuck.repo, { ...listDeps(healthyGit.exec), now: () => start + 60_000 });
     expect(Object.fromEntries(healthyGit.spawns)).toEqual({ status: 60, 'ls-files': 60, 'merge-base': 60, log: 60, reflog: 60 });
     expect(healthy.items.every((item) => item.category === 'safe' && item.merged && item.idleDays > 0)).toBe(true);
   });

@@ -136,7 +136,7 @@ beforeEach(() => {
     value: {
       cindyMediaStorage: storageApi(),
       taskManagement: {
-        read: vi.fn(async () => ({ enabled: false, days: 7 })),
+        read: vi.fn(async () => ({ enabled: true, days: 7 })),
         preview: vi.fn(async () => ({ candidateCount: 0, keptCount: 23, lastCheckAt: null })),
         onChanged: vi.fn(() => () => undefined),
         onArchived: vi.fn(() => () => undefined),
@@ -149,6 +149,28 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('StorageManagementCard fixed cache directories', () => {
+  it('disables only empty caches and updates the action after clearing attachments', async () => {
+    const api = window.electronAPI.cindyMediaStorage;
+    const stats = await storageApi().stats();
+    vi.mocked(api.stats).mockResolvedValueOnce({
+      ...stats,
+      fixedCaches: {
+        legacyImages: { bytes: 0, fileCount: 0 },
+        chatAttachments: { bytes: 1024, fileCount: 1 },
+      },
+      remoteMedia: { bytes: 0, fileCount: 0 },
+    });
+    render(<StorageManagementCard />);
+    const button = (key: string) =>
+      screen.getByRole('button', { name: 'settings.about.storage.' + key }) as HTMLButtonElement;
+    await waitFor(() => expect(button('legacyImagesClearButton').disabled).toBe(true));
+    expect(button('legacyImagesOpenButton').disabled).toBe(false);
+    expect(button('remoteMediaClearButton').disabled).toBe(true);
+    expect(button('chatAttachmentsClearButton').disabled).toBe(false);
+    fireEvent.click(button('chatAttachmentsClearButton'));
+    await waitFor(() => expect(button('chatAttachmentsClearButton').disabled).toBe(true));
+  });
+
   it('scans only remote image copies and requires confirmation before clearing that scope', async () => {
     const api = window.electronAPI.cindyMediaStorage;
     vi.mocked(api.scan).mockResolvedValue({
