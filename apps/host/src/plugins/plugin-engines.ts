@@ -14,6 +14,7 @@ import { createPluginEngineRemoteUse } from '../../../desktop/src/main/maker-hos
 import { createRemoteProviderAccessStore } from '../../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { registerPluginEnginesIpc } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import {
+  listPluginEnginePoolSources,
   listPluginEngineSeparateProviders,
   readPluginEnginePoolModels,
   onPluginEngineAccountsChanged,
@@ -74,6 +75,7 @@ export function createHostPluginEngines(deps: HostPluginEnginesDeps) {
     accountProviders: {
       list: listPluginEngineSeparateProviders,
       models: readPluginEnginePoolModels,
+      sources: listPluginEnginePoolSources,
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),
     },
     isCurrentOwner,
