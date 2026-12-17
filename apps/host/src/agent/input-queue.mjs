@@ -1818,6 +1818,7 @@ export function createInputQueue(deps) {
             assertSshAcceptance();
             if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
             coordinator.enqueue(id, prepared.item, {
+              handoffFirstInput: handoff?.handoffFirstInput === true,
               resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation,
               ...(caller && queued.durableDelivery ? { deferDrain: true } : {}),
             });
@@ -2547,6 +2548,7 @@ export function createInputQueue(deps) {
       },
       hasRunningTurns: () => [...states.keys()].some(id => executor.isRunning(id) || executor.isRecovering(id)),
       listRunningTurnSessionIds: () => [...states.keys()].filter(id => executor.isRunning(id) || executor.isRecovering(id)),
+      listSessionsPreparingHandoffFirstInput: () => coordinator.listSessionsPreparingHandoffFirstInput(),
       scanIdleRelease: async () => { await idleRelease?.scanNow(); },
       beginStop() {
         closing = true;

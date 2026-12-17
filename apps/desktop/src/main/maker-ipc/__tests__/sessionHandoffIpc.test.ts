@@ -570,7 +570,7 @@ describe('maker:session:handoff (receiving computer)', () => {
       const { id, deps, rows } = creationFixture();
       deps.preflightWorktree = vi.fn(async () => ({ ok: true as const, baseRepo: '/destination/project' }));
       deps.beginAsyncWorktree = vi.fn(async () => ({ state: 'failed' as const, message: 'git worktree add failed' }));
-      deps.rollbackUnsentSession = vi.fn(async (sid) => { rows.delete(sid); });
+      deps.rollbackUnsentSession = vi.fn(async (sid) => rows.delete(sid));
       const send = vi.fn();
       const handle = createSessionHandoffHandler({ create: createRemoteSessionOpener(deps), send, validate: async () => true });
       const res = await handle('source-device', {
