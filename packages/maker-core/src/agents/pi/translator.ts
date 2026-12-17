@@ -191,6 +191,7 @@ export interface PiTranslateContext {
   pendingPlans: Map<string, unknown>;
   pendingWorkerDispatches: Set<string>;
   workerDispatched: boolean;
+  hasPendingCheckout?: () => boolean;
   activeCompaction: { generation: number; background: boolean; model?: string } | null;
 }
 
@@ -1398,6 +1399,7 @@ function translatePiEventInternal(
       }
       const silentStop = outcome === 'completed'
         && !ctx.workerDispatched
+        && !ctx.hasPendingCheckout?.()
         && !hostAbortRequested
         && !safetyRefusalStopped
         && pendingAssistantError === null

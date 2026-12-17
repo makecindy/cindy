@@ -56,6 +56,59 @@ function makeDeps(overrides: Partial<GitSnapshotCoordinatorDeps> = {}): GitSnaps
 beforeEach(() => vi.clearAllMocks());
 afterEach(() => vi.useRealTimers());
 
+describe('managed WSL snapshot boundaries', () => {
+  const workingDir = '//wsl.localhost/Ubuntu/home/dev/project/.cindy-worktrees/task';
+
+  function setup() {
+    const cancel = vi.fn();
+    const deferWslTurn = vi.fn<NonNullable<GitSnapshotCoordinatorDeps['deferWslTurn']>>(() => cancel);
+    const wslRoot = vi.fn().mockResolvedValue(workingDir);
+    const deps = makeDeps({
+      deferWslTurn, wslRoot, initializeProjectGit: vi.fn(),
+      getSessionContext: vi.fn().mockResolvedValue({ workingDir, agentKind: 'pi' }),
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+    const checkout = () => deferWslTurn.mock.calls[0][1](new AbortController().signal);
+    return { coordinator, checkout, cancel, deps, wslRoot };
+  }
+
+  it('waits for checkout before saving both boundaries in the managed tree', async () => {
+    const { coordinator, checkout, deps } = setup();
+    await coordinator.onTurnStart('s1');
+    expect(deps.getSessionContext).not.toHaveBeenCalled();
+    await checkout();
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
+    await coordinator.onTurnEnd('s1');
+    expect(vi.mocked(deps.createShadowSavepoint).mock.calls.map(([root, input]) => [root, input.meta.kind]))
+      .toEqual([[workingDir, 'turn-start'], [workingDir, 'after-edit']]);
+    expect(deps.detectRepoRoot).not.toHaveBeenCalled();
+  });
+
+  it.each(['onTurnEnd', 'onTurnAbort', 'onSessionClosed'] as const)(
+    'discards pending checkout at %s without inspecting the placeholder',
+    async end => {
+      const { coordinator, checkout, cancel, deps } = setup();
+      await coordinator.onTurnStart('s1');
+      await coordinator[end]('s1');
+      expect(cancel).toHaveBeenCalledTimes(1);
+      await expect(checkout()).rejects.toThrow('WSL checkout turn ended');
+      expect(deps.getSessionContext).not.toHaveBeenCalled();
+      expect(deps.createShadowSavepoint).not.toHaveBeenCalled();
+    },
+  );
+
+  it('stops at a revoked WSL root without reusing a cached path or falling back to Git discovery', async () => {
+    const { coordinator, checkout, deps, wslRoot } = setup();
+    await coordinator.onTurnStart('s1');
+    await checkout();
+    wslRoot.mockResolvedValue(null);
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
+    expect(deps.detectRepoRoot).not.toHaveBeenCalled();
+    expect(deps.initializeProjectGit).not.toHaveBeenCalled();
+  });
+});
+
 describe('durable snapshot dispatch intent', () => {
   it('rejects a stalled intent and never starts Git after its late resolution', async () => {
     vi.useFakeTimers();

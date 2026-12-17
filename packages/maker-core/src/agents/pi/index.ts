@@ -3820,6 +3820,9 @@ export class PiAgent extends BaseAgent {
       };
     }
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
+    if (imQuery?.snapshot) {
+      ctx.hasPendingCheckout = () => imQuery.requested === true && !!imQuery.snapshot && !imQuery.snapshot.activated;
+    }
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
     const announcedPlanCalls = new Set<string>();

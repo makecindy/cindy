@@ -16,6 +16,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import { messages } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
 import { getUserDataDir } from '../userDataPath.js';
+import { deferWslTurn, isManagedWslPath, validatedWslRoot } from '../worktree/wslWorktree.js';
 import { detectCwd } from '../worktree/detectCwd.js';
 import { readGitSafetySettings } from './git-safety-settings-store.js';
 
@@ -94,6 +95,8 @@ export function createGitSnapshotCoordinator(
   const logger = deps.logger ?? log;
 
   return new GitSnapshotCoordinator({
+    deferWslTurn: (id, begin) => deferWslTurn(id, maker.getSession?.(id)?.workDir, begin),
+    wslRoot: (id, cwd) => isManagedWslPath(cwd) ? validatedWslRoot(id, cwd) : undefined,
     shouldSkipDispatchIntent: (sessionId) => {
       const live = maker.getSession?.(sessionId);
       if (!live) return false;
