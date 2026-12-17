@@ -2755,6 +2755,7 @@ function createChatServer(
       const readBefore = i.markRead && !i.before ? await markThreadRead(i.groupId, root, page, cache ? s : undefined) : undefined;
       assertThreadReadable();
       if (cache && cache.generation(i.groupId) !== revision) return retry();
+      if (bypassQueue) cache?.invalidate(i.groupId);
       return { root: rootViews[0]!, executionFailures, replies, hasMore: page.length === 50,
         ...hiddenNoticePageBoundary(page, replies.length),
         ...(revision ? { historyRevision: revision, messageUpdates } : {}),

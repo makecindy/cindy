@@ -310,6 +310,40 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     await timed(() => background);
   });
 
+  it('catches up before a cached topic refresh can restore replies older than a bypass result', async () => {
+    const groupId = rooms[0];
+    const root = { ...message, replyCount: 1, revision: 1 };
+    const reply = { ...message, id: '50000000-0000-4000-8000-000000000002', seq: '2', threadRootId: root.id, revision: 1 };
+    const editedReply = { ...reply, revision: 2, content: [{ type: 'text', text: 'Edited during the history read' }] };
+    const store: ChatHistoryStore = { read: async () => undefined, write: async () => undefined };
+    service.dispose();
+    service = withChatServer(local as unknown as BotGroupChatService, { onChanged, chatHistoryStore: () => store } as unknown as BotGroupChatServiceDeps);
+    let edited = false;
+    fixture.handle.mockImplementation((route: string) => {
+      if (route.endsWith('/snapshot')) return { body: { room: room(groupId), members: [], messages: [root],
+        cursor: edited ? '58' : '57', reads: [] } };
+      if (route.startsWith('/changes?')) return { body: { cursor: edited ? '58' : '57',
+        changes: edited ? [{ type: 'message.updated', data: { message: editedReply } }] : [], hasMore: false } };
+      if (route.endsWith(`/messages/${root.id}`)) return { body: root };
+      if (route.includes(`threadRootId=${root.id}`)) return { body: [edited ? editedReply : reply] };
+      return response(route);
+    });
+    const open = (sourceMessageIds?: string[]) => service.chatServer!.thread({ groupId, rootId: root.id, sourceMessageIds });
+    const initial = await timed(() => open());
+    expect(initial.value).toMatchObject({ ok: true, replies: [{ id: reply.id, content: 'hello' }] });
+    fixture.timing = route => ({ serve: 100, deliver: route.includes('before=5') ? 8000 : 100 });
+    const background = service.getGroup(groupId, { beforeSequence: 5 });
+    await vi.advanceTimersByTimeAsync(350);
+    expect(fixture.routes.some(route => route.includes('before=5'))).toBe(true);
+    edited = true;
+    const bypass = await timed(() => open());
+    expect(bypass.ms).toBeLessThan(1500);
+    expect(bypass.value).toMatchObject({ ok: true, replies: [{ id: reply.id, content: 'Edited during the history read' }] });
+    await timed(() => background);
+    const refreshed = await timed(() => open([reply.id]));
+    expect(refreshed.value).toMatchObject({ ok: true, replies: [{ id: reply.id, content: 'Edited during the history read' }] });
+  });
+
   it.each(['subscribe', 'revoke'])('protects a topic read during cold history initialization (%s)', async scenario => {
     const groupId = rooms[0];
     const otherRoot = { ...message, id: '50000000-0000-4000-8000-000000000002', seq: '2' };
