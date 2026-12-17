@@ -2047,6 +2047,102 @@ describe('AcpSession per-turn permission gate', () => {
     return { agent, ...opened, asked };
   }
 
+  async function cancelToolAndFinishNextTurn(agent: FakeAgent, session: AcpSession, events: AgentEvent[]) {
+    await session.send({ type: 'user', content: 'A' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'reused', title: 'Tool A', status: 'in_progress' });
+    await session.abort();
+    agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+    await session.send({ type: 'user', content: 'B' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+  }
+
+  it('completes a reused background permission tool with the last completed turn ID without mixing in child or old results', async () => {
+    const { agent, session, events, ended } = await openGated({ permissionMode: 'bypassPermissions' });
+    try {
+      await cancelToolAndFinishNextTurn(agent, session, events);
+      const start = events.length;
+      const permission = { options: PERMISSION_OPTIONS, ...requestMeta(agent, 1) };
+      agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child' });
+      await expect(agent.requestPermission({
+        ...permission, sessionId: 'child', toolCall: { toolCallId: 'reused', title: 'Child tool', kind: 'read' },
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'child result' }, 'child');
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+
+      await expect(agent.requestPermission({
+        ...permission, toolCall: { toolCallId: 'reused', title: 'Background tool B', kind: 'read' },
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'background B result' });
+      await session.close();
+      await ended;
+
+      const background = events.slice(start);
+      expect(background.filter(event => event.type === 'agent_task_update')
+        .flatMap(event => asRecord(event.data).subagentTranscript ?? [])).toContainEqual(expect.objectContaining({
+        childId: 'child', toolCallId: 'reused', toolPhase: 'end', content: 'child result',
+      }));
+      expect(background.filter(event => asRecord(event.data).toolUseId === 'reused')).toMatchObject([
+        { type: 'tool_use', turnScope: 'background', data: { toolName: 'Background tool B' } },
+        { type: 'tool_result_full', turnScope: 'background', data: { fullText: 'background B result', isError: false } },
+      ]);
+      expect(background).toContainEqual({
+        type: 'tool_result', turnScope: 'background', data: { summary: 'done', toolUseIds: ['reused'] },
+      });
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it.each(['missing', 'expired'] as const)('rejects a background permission request with a %s turn ID', async (scope) => {
+    const { agent, session, events, ended, asked } = await openGated({ permissionMode: 'bypassPermissions' });
+    try {
+      await cancelToolAndFinishNextTurn(agent, session, events);
+      const start = events.length;
+      const meta = scope === 'expired' ? requestMeta(agent, 0) : {};
+      await expect(agent.requestPermission({
+        ...meta, toolCall: { toolCallId: 'reused', title: 'Invalid background tool', kind: 'read' }, options: PERMISSION_OPTIONS,
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+      await session.close();
+      await ended;
+
+      expect(asked).toHaveLength(0);
+      const results = events.slice(start).filter(event => event.type === 'tool_result_full').map(event => event.data);
+      expect(results).toMatchObject([{ toolUseId: 'reused', isError: true }]);
+      expect(results).not.toContainEqual(expect.objectContaining({ fullText: 'late A' }));
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it('keeps the cancelled ID suppressed after an ungated background permission request', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { permissionMode: 'bypassPermissions' });
+    try {
+      await cancelToolAndFinishNextTurn(agent, session, events);
+      const start = events.length;
+      await expect(agent.requestPermission({
+        _meta: { permissionGate: { turnId: 'unverified' } },
+        toolCall: { toolCallId: 'reused', title: 'Ungated background tool', kind: 'read' }, options: PERMISSION_OPTIONS,
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+      await session.close();
+      await ended;
+
+      const results = events.slice(start).filter(event => event.type === 'tool_result_full').map(event => event.data);
+      expect(results).toEqual([{ toolUseId: 'reused', fullText: 'Interrupted before the tool finished.', isError: true }]);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
   it('refuses a policy turn on an agent without the gate, before anything reaches the agent', async () => {
     const agent = createFakeAgent();
     const { session } = await open(agent);
@@ -2212,6 +2308,420 @@ describe('AcpSession stop and failure', () => {
     await sending;
     await Promise.resolve();
     expect(agent.methods()).toEqual(['initialize', 'session/new']);
+  });
+
+  it('ignores an update for a cancelled tool until a later prompt declares that ID', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'a', title: 'Tool A', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reordered-a', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'reordered-a', title: 'Reordered A tool', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'finishing', title: 'Finishing', status: 'in_progress' });
+      await session.abort();
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'finishing', status: 'completed' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+      expect(events).toContainEqual({ type: 'tool_result', data: { summary: 'done', toolUseIds: ['finishing'] } });
+      expect(events).toContainEqual({ type: 'tool_result', data: { summary: 'failed', toolUseIds: ['a'] } });
+      const beforeB = events.length;
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'completed', rawOutput: 'late A' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reordered-a', status: 'completed', rawOutput: 'late reordered A' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'unknown', status: 'completed', rawOutput: 'out of order' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'new', title: 'New B tool', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'new', status: 'completed', rawOutput: 'new B result' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'a', title: 'Reused B tool', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'completed', rawOutput: 'reused B result' });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+      const bEvents = events.slice(beforeB);
+      expect(bEvents.filter(event => event.type === 'tool_use').map(event => event.data)).toMatchObject([
+        { toolUseId: 'unknown', toolName: 'tool' },
+        { toolUseId: 'new', toolName: 'New B tool' },
+        { toolUseId: 'a', toolName: 'Reused B tool' },
+      ]);
+      expect(bEvents.filter(event => event.type === 'tool_result_full').map(event => event.data)).toMatchObject([
+        { toolUseId: 'unknown', fullText: 'out of order' },
+        { toolUseId: 'new', fullText: 'new B result' },
+        { toolUseId: 'a', fullText: 'reused B result' },
+      ]);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it('discards late MCP receipts for a cancelled call before a same-ID replacement settles', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const bucket = createMcpToolResultBucket();
+    const input = { tool: 'ghost_call', arguments: { value: 'same' } };
+    const invocation = (id: string) => ({ 'cindy/acpInvocationId': id });
+    const receipt = (owner: string, invocationId: string) => bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input,
+      invocationId,
+      fullText: JSON.stringify({ text: owner, xdt_card_id: `card-${owner}`, xdt_anchor_card_id: `anchor-${owner}` }),
+      isError: false,
+    });
+    const { session, events, ended } = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+      takeMcpToolResult: (query) => bucket.take(query),
+    });
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({
+        sessionUpdate: 'tool_call', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: input, _meta: invocation('51bc58bd-97eb-4530-bfaa-1b395d1fa5fa'), status: 'in_progress',
+      });
+      await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+
+      receipt('A stale', '51bc58bd-97eb-4530-bfaa-1b395d1fa5fa');
+      expect(bucket.size()).toBe(0);
+
+      const beforeB = events.length;
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.update({
+        sessionUpdate: 'tool_call', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: input, _meta: invocation('713bf49e-8e66-46f7-ab03-b35e1e25caed'), status: 'in_progress',
+      });
+      receipt('B current', '713bf49e-8e66-46f7-ab03-b35e1e25caed');
+      agent.update({
+        sessionUpdate: 'tool_call_update', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: input, _meta: invocation('51bc58bd-97eb-4530-bfaa-1b395d1fa5fa'), status: 'completed', rawOutput: 'late A',
+      });
+      agent.update({
+        sessionUpdate: 'tool_call_update', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: input, _meta: invocation('713bf49e-8e66-46f7-ab03-b35e1e25caed'), status: 'completed',
+      });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      expect(events.slice(beforeB).filter((event) => event.type === 'tool_result_full').map((event) => event.data)).toEqual([
+        {
+          toolUseId: 'same-id',
+          fullText: JSON.stringify({ text: 'B current', xdt_card_id: 'card-B current', xdt_anchor_card_id: 'anchor-B current' }),
+          isError: false,
+        },
+      ]);
+      expect(bucket.size()).toBe(0);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it('quarantines only a cancelled legacy MCP receipt identity', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const bucket = createMcpToolResultBucket();
+    const sameInput = { value: 'same' };
+    const otherInput = { value: 'different' };
+    const record = (input: unknown, text: string) => bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input,
+      fullText: JSON.stringify({ text, xdt_card_id: `card-${text}` }),
+      isError: false,
+    });
+    const { session, events, ended } = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+      takeMcpToolResult: (query) => bucket.take(query),
+    });
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({
+        sessionUpdate: 'tool_call', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: sameInput, status: 'in_progress',
+      });
+      await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+
+      record(sameInput, 'A stale');
+      expect(bucket.size()).toBe(0);
+
+      const beforeB = events.length;
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.update({
+        sessionUpdate: 'tool_call', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: sameInput, status: 'in_progress',
+      });
+      record(sameInput, 'B ambiguous');
+      agent.update({
+        sessionUpdate: 'tool_call_update', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: sameInput, status: 'completed',
+      });
+      agent.update({
+        sessionUpdate: 'tool_call', toolCallId: 'different-input', name: 'mcp__cindy__ghost_call',
+        rawInput: otherInput, status: 'in_progress',
+      });
+      record(otherInput, 'B fresh');
+      agent.update({
+        sessionUpdate: 'tool_call_update', toolCallId: 'different-input', name: 'mcp__cindy__ghost_call',
+        rawInput: otherInput, status: 'completed',
+      });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      expect(events.slice(beforeB).filter((event) => event.type === 'tool_result_full').map((event) => event.data)).toMatchObject([
+        { toolUseId: 'same-id', fullText: '' },
+        { toolUseId: 'different-input', fullText: JSON.stringify({ text: 'B fresh', xdt_card_id: 'card-B fresh' }) },
+      ]);
+      expect(bucket.size()).toBe(0);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it('binds invocation metadata from an accepted permission introduction', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const bucket = createMcpToolResultBucket();
+    const invocationId = '713bf49e-8e66-46f7-ab03-b35e1e25caed';
+    const input = { value: 'permission' };
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'bypassPermissions',
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+      takeMcpToolResult: (query) => bucket.take(query),
+    });
+    try {
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const permission = await agent.requestPermission({
+        toolCall: {
+          toolCallId: 'permission-call',
+          name: 'mcp__cindy__ghost_call',
+          rawInput: input,
+          _meta: { 'cindy/acpInvocationId': invocationId },
+        },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(permission).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      bucket.record({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        invocationId,
+        input,
+        fullText: 'B host receipt',
+        isError: false,
+      });
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'permission-call',
+        name: 'mcp__cindy__ghost_call',
+        rawInput: input,
+        _meta: { 'cindy/acpInvocationId': invocationId },
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: 'B engine result' } }],
+      });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      expect(events.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
+        toolUseId: 'permission-call',
+        fullText: 'B engine result',
+        isError: false,
+      });
+      expect(bucket.size()).toBe(0);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it('accepts a permission-introduced native call after a tagged MCP call reuses its ID', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const bucket = createMcpToolResultBucket();
+    const invocationId = 'b62d239a-d463-4784-9a79-047e7bbef3dd';
+    const mcpInput = { value: 'A' };
+    const nativeInput = { path: '/tmp/report' };
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'bypassPermissions',
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+      takeMcpToolResult: (query) => bucket.take(query),
+    });
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'reused',
+        name: 'mcp__cindy__ghost_call',
+        rawInput: mcpInput,
+        status: 'in_progress',
+        _meta: { 'cindy/acpInvocationId': invocationId },
+      });
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'reused',
+        name: 'mcp__cindy__ghost_call',
+        rawInput: mcpInput,
+        status: 'completed',
+        rawOutput: 'A result',
+        _meta: { 'cindy/acpInvocationId': invocationId },
+      });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const permission = await agent.requestPermission({
+        toolCall: { toolCallId: 'reused', name: 'Read', rawInput: nativeInput },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(permission).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'reused',
+        name: 'Read',
+        rawInput: nativeInput,
+        status: 'completed',
+        rawOutput: 'B native result',
+      });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(2));
+
+      expect(events.filter((event) => event.type === 'tool_result_full').at(-1)?.data).toMatchObject({
+        toolUseId: 'reused',
+        fullText: 'B native result',
+        isError: false,
+      });
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it('accepts an explicit background declaration of a cancelled tool ID after the next prompt ends', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'reused', title: 'Tool A', status: 'in_progress' });
+      await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      const beforeBackground = events.length;
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'reused', title: 'Background tool', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'background result' });
+      await session.close();
+      await ended;
+
+      expect(events.slice(beforeBackground).filter(event =>
+        event.type === 'tool_use' || event.type === 'tool_result_full' || event.type === 'tool_result',
+      )).toMatchObject([
+        { type: 'tool_use', turnScope: 'background', data: { toolUseId: 'reused', toolName: 'Background tool' } },
+        { type: 'tool_result_full', turnScope: 'background', data: { toolUseId: 'reused', fullText: 'background result', isError: false } },
+        { type: 'tool_result', turnScope: 'background', data: { toolUseIds: ['reused'], summary: 'done' } },
+      ]);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it.each(['notification', 'permission request'] as const)('reuses a cancelled tool ID first registered by %s without mixing in child results', async (registration) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { permissionMode: 'bypassPermissions' });
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const toolA = { toolCallId: 'reused', title: 'Tool A', kind: 'read' };
+      if (registration === 'permission request') {
+        await expect(agent.requestPermission({ toolCall: toolA, options: PERMISSION_OPTIONS }))
+          .resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      } else {
+        agent.update({ ...toolA, sessionUpdate: 'tool_call', status: 'in_progress' });
+      }
+      await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+
+      const beforeB = events.length;
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child' });
+      await expect(agent.requestPermission({
+        sessionId: 'child', toolCall: { toolCallId: 'reused', title: 'Child tool', kind: 'read' }, options: PERMISSION_OPTIONS,
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'child result' }, 'child');
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+
+      await expect(agent.requestPermission({
+        toolCall: { toolCallId: 'reused', title: 'Tool B', kind: 'read' }, options: PERMISSION_OPTIONS,
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'B result' });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      const bEvents = events.slice(beforeB);
+      const childEntries = bEvents.filter(event => event.type === 'agent_task_update')
+        .flatMap(event => asRecord(event.data).subagentTranscript ?? []);
+      expect(childEntries).toContainEqual(expect.objectContaining({
+        childId: 'child', toolCallId: 'reused', toolPhase: 'end', content: 'child result',
+      }));
+      expect(bEvents.filter(event => event.type === 'tool_use' && asRecord(event.data).toolUseId === 'reused')).toMatchObject([
+        { data: { toolName: 'Tool B' } },
+      ]);
+      expect(bEvents.filter(event => event.type === 'tool_result_full' && asRecord(event.data).toolUseId === 'reused')).toMatchObject([
+        { data: { fullText: 'B result', isError: false } },
+      ]);
+      expect(bEvents).toContainEqual({ type: 'tool_result', data: { summary: 'done', toolUseIds: ['reused'] } });
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it('keeps a cancelled tool ID suppressed when a permission request fails turn validation', async () => {
+    const agent = createFakeAgent({ handlers: { initialize: () => ({
+      protocolVersion: 1, authMethods: [], _meta: { permissionGate: { supported: true } },
+    }) } });
+    const { session, events, ended } = await open(agent, { permissionMode: 'bypassPermissions' });
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'reused', title: 'Tool A', status: 'in_progress' });
+      await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+
+      const beforeB = events.length;
+      await session.send({ type: 'user', content: 'B' }, { toolsDisabled: true });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      await expect(agent.requestPermission({
+        toolCall: { toolCallId: 'reused', title: 'Disabled tool', kind: 'read' }, options: PERMISSION_OPTIONS,
+        _meta: agent.prompts[1]!.params._meta,
+      })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'reused', status: 'completed', rawOutput: 'late A' });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      expect(events.slice(beforeB).filter(event =>
+        event.type === 'tool_use' || event.type === 'tool_result' || event.type === 'tool_result_full',
+      )).toEqual([]);
+    } finally {
+      await session.close();
+      await ended;
+    }
   });
 
   it('retires the endpoint when the agent ignores a cancel past the grace period', async () => {
@@ -8630,5 +9140,153 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     });
     await standaloneSession.close();
     expect(capabilitiesSeen).toEqual([['agy:agy', ['gemini-4-neon']]]);
+  });
+});
+
+describe('ACP invocation lifecycle', () => {
+  it('accepts a fresh native declaration when reusing a completed tagged MCP tool ID', () => {
+    const bucket = createMcpToolResultBucket();
+    const invocationId = '51bc58bd-97eb-4530-bfaa-1b395d1fa5fa';
+    const input = { value: 'same' };
+    bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input,
+      invocationId,
+      fullText: 'A receipt',
+      isError: false,
+    });
+    const translator = new AcpUpdateTranslator({
+      blockIdPrefix: 'acp-invocation-lifecycle',
+      mcpServerNames: ['cindy'],
+      mcpInvocationOwners: new Map(),
+      takeMcpToolResult: (query) => bucket.take(query),
+    });
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'reused',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: input,
+      status: 'in_progress',
+      _meta: { 'cindy/acpInvocationId': invocationId },
+    });
+    const firstResult = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'reused',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: input,
+      status: 'completed',
+      _meta: { 'cindy/acpInvocationId': invocationId },
+    });
+    expect(firstResult.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: 'reused',
+      fullText: 'A receipt',
+    });
+    translator.finish({ stopReason: 'end_turn' });
+    translator.beginPrompt();
+
+    const nextUse = translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'reused',
+      name: 'Read',
+      kind: 'read',
+      rawInput: { path: '/tmp/report' },
+      status: 'in_progress',
+    });
+    expect(nextUse.some((event) => event.type === 'tool_use')).toBe(true);
+    const nextResult = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'reused',
+      status: 'completed',
+      rawOutput: 'B native result',
+    });
+    expect(nextResult.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: 'reused',
+      fullText: 'B native result',
+    });
+  });
+
+  it('keeps a tracked tagged invocation when permission accepts its existing tool call', () => {
+    const invocationId = '5a18b49e-1b57-44ee-9daf-c5d623087ecd';
+    const translator = new AcpUpdateTranslator({
+      blockIdPrefix: 'acp-permission-existing-invocation',
+      mcpServerNames: ['cindy'],
+      mcpInvocationOwners: new Map(),
+      takeMcpToolResult: () => null,
+    });
+    const fields = {
+      toolCallId: 'existing-tagged-call',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: { value: 'B' },
+      status: 'in_progress' as const,
+      mcpInvocationId: invocationId,
+    };
+
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      ...fields,
+      _meta: { 'cindy/acpInvocationId': invocationId },
+    });
+    translator.acceptToolCall({ ...fields, mcpInvocationId: undefined }, false);
+
+    const result = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: fields.toolCallId,
+      name: fields.name,
+      rawInput: fields.rawInput,
+      status: 'completed',
+      rawOutput: 'tagged B result',
+      _meta: { 'cindy/acpInvocationId': invocationId },
+    });
+
+    expect(result.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: fields.toolCallId,
+      fullText: 'tagged B result',
+    });
+  });
+
+  it('reclaims retired invocation owners before the session owner limit', () => {
+    const owners = new Map();
+    let receiptText = '';
+    const translator = new AcpUpdateTranslator({
+      blockIdPrefix: 'acp-invocation-cap',
+      mcpServerNames: ['cindy'],
+      mcpInvocationOwners: owners,
+      takeMcpToolResult: (query) => query.invocationId ? { fullText: receiptText, isError: false } : null,
+    });
+    const invocationIdFor = (index: number) => `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`;
+    let finalResult: ReturnType<typeof translator.handleUpdate> = [];
+
+    for (let index = 0; index <= 4_096; index += 1) {
+      const invocationId = invocationIdFor(index);
+      const toolCallId = `mcp-${index}`;
+      receiptText = `receipt-${index}`;
+      translator.handleUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId,
+        name: 'mcp__cindy__ghost_call',
+        rawInput: { index },
+        status: 'in_progress',
+        _meta: { 'cindy/acpInvocationId': invocationId },
+      });
+      finalResult = translator.handleUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId,
+        name: 'mcp__cindy__ghost_call',
+        rawInput: { index },
+        status: 'completed',
+        _meta: { 'cindy/acpInvocationId': invocationId },
+      });
+      translator.finish({ stopReason: 'end_turn' });
+      translator.beginPrompt();
+    }
+
+    expect(finalResult.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: 'mcp-4096',
+      fullText: 'receipt-4096',
+    });
+    expect(owners.size).toBe(4_096);
+    expect(owners.has(invocationIdFor(0))).toBe(false);
+    expect(owners.has(invocationIdFor(4_096))).toBe(true);
   });
 });
