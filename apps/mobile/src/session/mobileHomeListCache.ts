@@ -199,6 +199,7 @@ export async function getCachedHomeListState(userId: string, scopeKey = userId):
   const deletionsAtReadStart = getHomeDeviceDeletions(scopeKey);
   const key = JSON.stringify([trimmed, scopeKey]);
   let read: Promise<CachedHomeListState>;
+  await pendingWrite;
   if (trimmed && prefetchedHomeList?.key === key) {
     read = prefetchedHomeList.promise;
     prefetchedHomeList = null;
@@ -273,6 +274,51 @@ async function updateStoredHomeList(
   lastPersistedContentByUser.delete(JSON.stringify([userId, scopeKey]));
   if (saved.devices.length) await AsyncStorage.setItem(key, JSON.stringify(saved));
   else await AsyncStorage.removeItem(key);
+}
+
+export function cacheConfirmedHomeSessionStatus(
+  userId: string,
+  deviceId: string,
+  sessionId: string,
+  patch: Partial<RemoteSession>,
+  isCurrent: () => boolean,
+  scopeKey = userId,
+): Promise<void> {
+  const { status, archivedAt, updatedAt } = patch;
+  if (!userId || (status !== 'archived' && status !== 'active')) return Promise.resolve();
+  if (!isCurrent()) return Promise.resolve();
+  const epoch = writeEpoch;
+  const ownerKey = JSON.stringify([userId, scopeKey]);
+  return enqueueHomeCacheWrite(async () => {
+    if (epoch !== writeEpoch || !isCurrent()) return;
+    let changed = false;
+    await updateStoredHomeList(userId, scopeKey, (saved) => {
+      if (epoch !== writeEpoch || !isCurrent()) return false;
+      const device = saved.devices.find(item => item?.deviceId === deviceId);
+      const row = Array.isArray(device?.sessions) ? device.sessions.find(item => item?.id === sessionId) : undefined;
+      if (!row) return false;
+      const statusChanged = row.status !== status;
+      const nextArchivedAt = status === 'active' ? null
+        : typeof archivedAt === 'string' ? archivedAt : (statusChanged ? null : row.archivedAt);
+      const snoozeValue = (field: 'snoozedAt' | 'snoozedUntil') => {
+        const value = patch[field];
+        return typeof value === 'string' || value === null ? value : (statusChanged ? null : row[field]);
+      };
+      const snoozedAt = snoozeValue('snoozedAt');
+      const snoozedUntil = snoozeValue('snoozedUntil');
+      if (!statusChanged && (row.archivedAt ?? null) === (nextArchivedAt ?? null)
+        && (row.snoozedAt ?? null) === (snoozedAt ?? null)
+        && (row.snoozedUntil ?? null) === (snoozedUntil ?? null)) return false;
+      row.status = status;
+      row.archivedAt = nextArchivedAt;
+      row.snoozedAt = snoozedAt;
+      row.snoozedUntil = snoozedUntil;
+      if (typeof updatedAt === 'string' && updatedAt > row.updatedAt) row.updatedAt = updatedAt;
+      changed = true;
+      return true;
+    });
+    if (changed && prefetchedHomeList?.key === ownerKey) prefetchedHomeList = null;
+  }).catch(() => undefined);
 }
 
 async function writeHomeListSnapshot(

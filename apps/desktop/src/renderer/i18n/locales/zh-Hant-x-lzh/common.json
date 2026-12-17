@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "餘籌 {{remaining}} / {{total}}"
     },
+    "minimax": {
+      "title": "MiniMax 套餐餘量",
+      "currentWindow": "當前時段",
+      "thirdPartyTitle": "外部套餐餘量"
+    },
     "mimo": {
       "usage": "察 MiMo Token Plan 耗用",
       "period": "當期",
@@ -559,6 +564,37 @@
       "pausedOnSave": "存而啟之後，此模型之新請求將暫停。",
       "enforcement": "及於後續之訊；已始之耗用或逾上限。",
       "modelUnavailable": "模型不可用"
+    },
+    "memberTokenLimit": {
+      "menuItem": "耗用上限",
+      "title": "耗用上限",
+      "description": "定 {{name}} 近 30 個自然日內最大 token 之耗用。預設不設限，僅計輸入＋輸出 token（不計快取），不涉己用；亦及經此人轉分享之呼叫。",
+      "currentUsedLabel": "近 30 日已耗（不計快取）",
+      "window": "所計之期：{{start}} — {{end}}",
+      "empty": "尚無耗用資料",
+      "unavailable": "耗用資料不可得",
+      "loading": "方讀取耗用上限…",
+      "enable": "限近 30 日最大耗用",
+      "maxTokens": "近 30 日最大耗用",
+      "placeholder": "如 100",
+      "unitLabel": "耗用單位",
+      "unitB": "B",
+      "unitM": "M",
+      "unitK": "K",
+      "unitToken": "Token",
+      "pausedOnSave": "依今之紀錄已達上限，存後將暫停此人之新請求。",
+      "enforcement": "及於後續之訊；已始之復不截斷，期滿滾動或增限後自復。",
+      "invalid": "請填大於 0 之有效上限數值。",
+      "loadFailed": "未能讀取耗用上限，請重開此設定。",
+      "saveFailed": "未能儲存耗用上限，請重試。",
+      "needsUpdate": "請先更新供方所在電腦之 Cindy，而後定耗用上限。",
+      "statusBlocked": "已達上限",
+      "rowSummary": "30 日上限 {{used}} / {{limit}}",
+      "rowSummaryUnavailable": "30 日上限 {{limit}} · 資料不可得",
+      "yourLimit": "吾之近 30 日耗用上限",
+      "progress": "近 30 日已耗 {{used}} · 上限 {{limit}}（不計快取）",
+      "progressUnavailable": "上限 {{limit}} · 耗用資料不可得",
+      "paused": "此分享已達分享者所設近 30 日耗用上限。可易他供方以續，或請分享者調限。"
     },
     "modelAccess": {
       "title": "許遠端呼叫之模型",
@@ -1330,6 +1366,7 @@
     "live": "即景",
     "controlling": "方控",
     "viewOnly": "僅覽",
+    "encryptionRequired": "密連未成。請核兩端 Cindy 皆已登入且在線，再試。",
     "upgrade": "請升級機端 Cindy，而後用遠端桌面。",
     "disabled": "請於機端之 規制 → 遠端控制 中啟遠端桌面。",
     "busy": "他裝置或 Agent 方操作此機。請先止他裝置之操作，或候 Agent 操作畢。",
@@ -1445,6 +1482,10 @@
     "privacyScreen": "連時啟隱私畫面",
     "privacyScreenHint": "遠端控制時覆此機之屏。有人於機前點按或按鍵，先問斷連與否。",
     "privacyActive": "隱私畫面已啟。有人於機前點按或按鍵，先問斷連與否。",
+    "privacyStarting": "正啟隱私畫面",
+    "privacyStartFailed": "未能確知諸屏皆蔽，已斷連。請察彼機版本及權限。",
+    "privacyStartTimeout": "久候隱私畫面之應而未至，已斷連。",
+    "connectWithoutPrivacy": "停用隱私畫面並連接",
     "privacyFailed": "未能啟隱私畫面，機屏或仍可見。",
     "privacyPermissionRequired": "未能啟隱私畫面，機屏或仍可見。如果被控電腦是 Mac，請在那台電腦上檢查執行中的 Cindy 是否有控制權限。",
     "hostMute": "受控者噤聲",
@@ -1550,7 +1591,7 @@
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 設定已存，然 Cindy 重整未成。請重載 SSH 設定。",
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy 不能安全管理此 SSH 設定。請重載，並確認 Cindy 所有權標記尚存且主機別名唯一。",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy 不能安全重現此主機之部分 SSH 設定規則。終端 SSH 或仍可成；請察 Match、條件式 Include、IdentityAgent、IdentitiesOnly 與公開金鑰設定。",
-    "SSH_AGENT_UNAVAILABLE": "本機 SSH 密鑰之代理（ssh-agent）不可用。請察其已啟，並以 ssh-add -l 驗所需之鑰已載；排障之法見「管理密鑰」。",
+    "SSH_AGENT_UNAVAILABLE": "本機 SSH 密鑰之代理（ssh-agent）不可用。請察其已啟，並以 ssh-add -l 驗所需之鑰已載；排障之法見「管理密鑰」。若用未加密之 IdentityFile，亦可於首宣此別名之實 SSH 設定檔（~/.ssh/config 或 Include 所引之檔案，如 ~/.ssh/cindy.conf）明啟私鑰直連，再點「再讀 ~/.ssh/config」。",
     "SSH_HOST_PREFS_WRITE_FAILED": "主機仍已存，然顯示名稱或 Agent Proxy 設定未能存。請察此機儲存權限而後再試。",
     "REMOTE_WORKDIR_INVALID": "遠端案目錄無效，請重擇案目錄。",
     "REMOTE_WORKDIR_NOT_FOUND": "遠端案目錄不存，請重擇案目錄。",
@@ -2208,7 +2249,8 @@
       "agentError": {
         "environmentUnset": "IdentityAgent 所引環境變數，Cindy 尚未設。請為 Cindy 設之，或正 SSH 設定之 IdentityAgent",
         "endpointEmpty": "IdentityAgent 解析之端點為空。請正 SSH 設定之 IdentityAgent",
-        "endpointUnavailable": "IdentityAgent 所定 SSH 密鑰代理端點不可用。請察該端點及其代理；預設 ssh-agent 或用別端點"
+        "endpointUnavailable": "IdentityAgent 所定 SSH 密鑰代理端點不可用。請察該端點及其代理；預設 ssh-agent 或用別端點",
+        "defaultUnavailable": "本機 SSH 密鑰之代理（ssh-agent）不可用。請察其已啟，並以 ssh-add -l 驗所需之鑰已載；排障之法見「管理密鑰」。若允 Cindy 讀未加密私鑰入處理程序記憶體以簽章，可改首宣此別名之實 SSH 設定檔（~/.ssh/config 或 Include 所引之檔案，如 ~/.ssh/cindy.conf；勿於 Include 後復添同名主機塊），於該塊內將已有驗證標記（如 {{agentMarker}}）替換為 {{marker}}，無標記時再獨添 {{marker}}（留同塊 IdentityFile），再點「再讀 ~/.ssh/config」（直連僅支未加密私鑰）。"
       },
       "configWarning": "SSH 設定中有若干規則 Cindy 無法解析，主機列表或連線資訊或與終端 SSH 不一。",
       "configDiagnostic": {
@@ -2443,6 +2485,9 @@
         "addFailed": "增機未成",
         "addConflict": "增機之際 SSH 設定有變。請重新載入設定，核該主機條目後再試。",
         "connectFailed": "連線未成",
+        "connectTimeout": "未能通 {{target}} 之 TCP。請查主機與埠、防火牆或安全群組之限，及本機出口是否為伺服器所禁。",
+        "handshakeTimeout": "至 {{target}} 之 TCP 已通，然 SSH 握手未成。請查其埠之 SSH 服務在否、是否過載。",
+        "authTimeout": "TCP 與 SSH 握手俱成，然至 {{target}} 之認證未及逾時而畢。請查本機 ssh-agent 是在待確認否、或缺其鑰，及伺服器認證（如 LDAP、兩步之驗）是否遲回。",
         "disconnectFailed": "斷開未成",
         "removeFailed": "移除未成",
         "autoConnectFailed": "自動連線設定存之未成",
@@ -5413,6 +5458,7 @@
         "manualModel": "模型 ID（無從自取時填之）",
         "modelTypeAutomatic": "自辨",
         "manualModelTypeHint": "同 ID 可更其類型；自辨則復目錄中之類型。",
+        "realtimeHttpsRequired": "此 HTTP 位址非迴路位址，不可用於即時語音。請填供方所給之 HTTPS 位址。",
         "mediaOnlyTestHint": "此連線唯含非言談模型。可取模型列表以驗目錄存取，此處不驗模型呼叫。",
         "manualAdd": "親增模型",
         "manualId": "模型 ID",
@@ -8811,12 +8857,14 @@
         "fullAccessConfirm": {
           "title": "令「{{name}}」以完全存取行之乎？",
           "description": "此後於此群新開之差事皆徑行，不復逐項確認，群中無論何人 @ 機器人皆然。群議之言由成員掌之，請確保群中之人皆可信。",
+          "dmDescription": "此後於此機器人任一私話中新開之差事，皆以完全存取行之，不復逐項確認。",
           "confirm": "改為完全存取",
           "cancel": "罷"
         },
         "widerConfirm": {
           "title": "寬「{{name}}」之權柄乎？",
           "description": "此後於此群新開之差事，將由「{{current}}」易為「{{next}}」，群中無論何人 @ 機器人皆然。群議之言由成員掌之，請確保群中之人皆可信。",
+          "dmDescription": "此後於此機器人任一私話中新開之差事，其權柄由「{{current}}」易為「{{next}}」。",
           "confirm": "仍改之",
           "cancel": "罷"
         },
@@ -17360,6 +17408,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "許此窗於遠端此專案中瀏覽、新建資料夾乎？",
+      "allowWindow": "准許",
       "title": "增遠端之案",
       "hint": "擇一已連之遠端主機或遠端裝置，並擇此案之卷匣。",
       "host": "遠端主機 / 裝置",
@@ -17792,6 +17842,11 @@
       "cancel": "罷"
     },
     "pendingQueue": {
+      "steerWaiting": "待回音…",
+      "steerDelivered": "已插言",
+      "steerTurn": "已另啟一輪",
+      "steerQueued": "尚在隊中，毋須重發。",
+      "steerUnconfirmed": "插言未明，請察消息。",
       "waitingForDevice": "尚未發，俟彼機復通乃發",
       "stopping": "方止",
       "queued": "方候",
@@ -18888,6 +18943,7 @@
       "acpModelNotOffered": "上次啟動，法器引擎未備所選模型。",
       "turnPolicyUnsupported": "此引擎不能逐條核權。請易用他者（如 Codex），再於原處發訊。",
       "chooseAnotherModel": "另擇模型",
+      "imageOmitted": "圖「{{name}}」損，故略之。文已存，若需可另傳圖。",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前訊未遣。點「再試」可依原樣遣發。若遣新訊，則取代前訊。",
       "retryTitle": "再遣末一訊",
@@ -18918,6 +18974,8 @@
       "accountBoundaryPending": "Cindy 方易名籍之態，暫不能始此差事。稍候片刻，點「再試」；若屢見之，請重啟 Cindy。",
       "codexThreadStale": "Codex 鑑權之式已易，此差事不能續 —— 請新開差事，方生效。",
       "codexStartupAuthBlocked": "模型所出未獲授權，Codex 未能啟動，原信未發。請於供此任務模型之電腦或服務復授權，再試。",
+      "codexFallbackMetadataStale": "此差事不能始：Codex 之版本與本機 {{appName}} 所期者不符。",
+      "codexFallbackMetadataStaleRecovery": "請將本機 {{appName}} 與 Codex 更新至最新，然後點「再試」。若仍不成，請以此錯告諸 {{appName}} 之眾。",
       "codexTaskLoginDisconnected": "此務所用 Codex 登入已斷，請復登 ChatGPT 後重試。",
       "codexSharedAuthLinkUnavailable": "本機之 Codex 已登入，而此差事不能讀其登入：指向其之連結建不出來（Windows 常權之下，通常建不了）。請確認此電腦之 {{appName}} 有權建立連結（Windows 上可以管理員之身執行一次，或開啟開發人員模式），而後點「再試」。亦可點「重登 ChatGPT」，使 Cindy 以自有之一份登入行此差事。",
       "codexResumeNotReady": "Codex 暫不能復此差事，請稍後再試",
@@ -19114,6 +19172,8 @@
         "gone": "所復之分支已不存，不能於產品內復之",
         "noWorktree": "此差事無可復之 worktree",
         "referencesUnverified": "未能查明他務是否仍用此 worktree",
+        "inUse": "他務仍用此 worktree",
+        "stateChanged": "此 worktree 存後已變，為免覆寫，姑仍其舊",
         "gitError": "Git 不能重建此 worktree",
         "unknown": "未知之謬"
       },
@@ -19656,6 +19716,7 @@
       "prAlreadyInHeader": "已在頂列",
       "prAddedToHeader": "已入頂列，狀態隨差事而行",
       "prAssociatedNotInHeader": "已關聯，未入頂列",
+      "prSaved": "關聯已存",
       "prSavedNotInHeader": "關聯已存；頂列三席已滿，可於差事頂列之 PR 管理中固定之",
       "linkCopied": "連結已錄",
       "viewSourceFile": "觀原碼",
@@ -21492,7 +21553,7 @@
           "pin": "固於頂列",
           "unpin": "解固",
           "pinLimit": "至多固 3 個 PR",
-          "reorderHint": "按 Alt+↑/↓ 於已固或未固之組內調序。",
+          "reorderHint": "曳之，可於已固或未固之組內調序。",
           "dragHandle": "拖而排序 {{repo}} {{numberLabel}}",
           "remove": "除 PR",
           "errors": {
@@ -22075,6 +22136,7 @@
         "menu": "升為案之自運",
         "noWorkingDir": "無 workingDir 之差事，不可升",
         "pluginEngine": "法器引擎唯行於此機，不可升為項目之差事",
+        "script": "案之自運，不可用「唯行指令碼」之法",
         "success": "已升為案之自運"
       },
       "editProject": {
@@ -27537,6 +27599,7 @@
     "loginSignedInElsewhere": "命令列猶登他號，重登不能易之。請先於命令列登出，復點「重登」；另增之號，可移出而復增。",
     "unassigned": "帳號待定",
     "boundUnavailable": "帳號已不可用",
+    "codexLoginUnconfirmed": "未能核實 Codex 之 ChatGPT 登入。請查 Codex 是否以 ChatGPT 帳號登入，再試。",
     "providerManagedAuth": "Codex 目前供方未提供 ChatGPT 帳號資訊。請於新增供方時選「$t(subscriptionAccounts.signIn.anotherAccount)」，另用獨立目錄",
     "signIn": {
       "checking": "正察本機帳號…",
@@ -27655,7 +27718,9 @@
       "cancel": "取消",
       "undo": "撤回",
       "close": "關閉",
-      "moveList": "擬移之事",
+      "ratioMoves": "依比分調 · {{count}}",
+      "disabledMoves": "自停用之源遷出 · {{count}}",
+      "rangeSources": "所選日數內之源分布",
       "pendingList": "待換之事",
       "waiting": "候次訊",
       "taskCount_other": "{{count}} 事",

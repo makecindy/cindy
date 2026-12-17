@@ -1045,7 +1045,11 @@ export function createMakerHookSessionRunner(
         ...(root ? { requiresProjectAccess: true } : {}) };
     },
 
-    async run(req: HookRunRequest, releaseSendLock = (): void => {}) {
+    async run(
+      req: HookRunRequest,
+      releaseSendLock = (): void => {},
+      initialSourceSwitch: { sourceSwitch?: { from: string; to: string }; cause: ModelGroupSwitchCause } | null = null,
+    ) {
       let currentReleaseSendLock: (() => void) | null = releaseSendLock;
       const releaseCurrentSendLock = (): void => {
         const unlock = currentReleaseSendLock;
@@ -1447,7 +1451,7 @@ export function createMakerHookSessionRunner(
       let startupFallbackAttempts = 0;
       const startupSourceSwitchState: {
         current: { sourceSwitch?: { from: string; to: string }; cause: ModelGroupSwitchCause } | null;
-      } = { current: null };
+      } = { current: initialSourceSwitch };
       const startReusedSessionWithFallback = async () => {
         while (true) {
           try {
@@ -2764,6 +2768,7 @@ export function createMakerHookSessionRunner(
         }
         throw err;
       };
+      let preDispatchSourceSwitch: { sourceSwitch?: { from: string; to: string }; cause: ModelGroupSwitchCause } | null = null;
       const tryPreDispatchRecovery = async (
         err: unknown,
         allowAccountSwitch: boolean,
@@ -2808,7 +2813,10 @@ export function createMakerHookSessionRunner(
                 allowBotFallback: decision.allowBotFallback,
                 isCurrent,
               });
-              if (fallbackResult.outcome === 'switched') return 'switched';
+              if (fallbackResult.outcome === 'switched') {
+                preDispatchSourceSwitch = { sourceSwitch: fallbackResult.sourceSwitch, cause: decision.cause };
+                return 'switched';
+              }
             } catch (fallbackErr) {
               if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
               log.warn(
@@ -2852,7 +2860,10 @@ export function createMakerHookSessionRunner(
                 allowBotFallback: true,
                 isCurrent,
               });
-              if (fallbackResult.outcome === 'switched') return 'switched';
+              if (fallbackResult.outcome === 'switched') {
+                preDispatchSourceSwitch = { sourceSwitch: fallbackResult.sourceSwitch, cause: decision.cause };
+                return 'switched';
+              }
             } catch (fallbackErr) {
               if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
               log.warn(
@@ -2965,7 +2976,7 @@ export function createMakerHookSessionRunner(
           return { status: 'error', finalText: '', errorMessage: imText('imBot.text.hook.run.liveSessionDirUnmapped'), durationMs: 0 };
         }
         if (!isCurrent()) return cancelledOutcome();
-        return await runner.run(req, releaseOnce);
+        return await runner.run(req, releaseOnce, preDispatchSourceSwitch);
       } finally {
         releaseOnce();
       }

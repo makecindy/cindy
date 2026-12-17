@@ -266,9 +266,8 @@ function AskUserQuestionForm({
   const isMultiSelect = !isWithdrawn && currentQ?.multiSelect === true;
   const options = isWithdrawn ? [] : askQuestionOptions(currentQ);
   const pageIndicator = totalQuestions > 1 ? `${currentIndex + 1}/${totalQuestions}` : undefined;
-  const imageAttachmentsEnabled = Boolean(
-    allowImageAttachments && pending.delivery === 'async' && !currentQ?.answerConstraints,
-  );
+  const combinedAnswersEnabled = pending.delivery === 'async' && !currentQ?.answerConstraints;
+  const imageAttachmentsEnabled = Boolean(allowImageAttachments && combinedAnswersEnabled);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const dragCounterRef = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -311,7 +310,7 @@ function AskUserQuestionForm({
   };
   const hasAttachedImages = imageAttachmentsEnabled && attachedImages.length > 0;
   const singleSelectDraftMode =
-    imageAttachmentsEnabled && !isMultiSelect && !isWithdrawn && options.length > 0 && (showCustomInput || hasAttachedImages);
+    combinedAnswersEnabled && !isMultiSelect && !isWithdrawn && options.length > 0 && (showCustomInput || hasAttachedImages);
   const selectedSingleOption = singleSelectDraftMode
     ? options.find((opt) => selectedLabels.has(opt.label))?.label ?? ''
     : '';
