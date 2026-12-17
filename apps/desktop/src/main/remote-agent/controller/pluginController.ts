@@ -96,18 +96,22 @@ export function remotePluginUsageOf(event: unknown): RemotePluginUsage | undefin
   return projectUsage(data?.usage);
 }
 
-const MAX_CODEX_RECEIPTS_PER_RUN = 4096;
+const MAX_USAGE_RECEIPTS_PER_RUN = 4096;
 
-function createCodexUsageReader() {
+function createReceiptUsageReader(agent: 'codex' | 'pi') {
   const seen = new Set<string>();
+  const receiptType = agent === 'pi' ? 'pi/request_usage' : 'codex/usage_receipt';
   return (event: unknown): RemotePluginUsage | undefined => {
     const source = record(event);
     const data = record(source?.data);
     const raw = record(data?.usage);
-    const usage = source?.type === 'account_usage' && data?.type === 'codex/usage_receipt'
+    const usage = source?.type === 'account_usage' && data?.type === receiptType
       ? projectUsage(raw) : remotePluginUsageOf(event);
-    if (!usage || !Array.isArray(raw?.segments)) return usage;
-    const segments = normalizeTurnUsageSegments(raw.segments);
+    const entries = agent === 'pi' ? raw?.receipts : raw?.segments;
+    if (!usage || !Array.isArray(entries)) return usage;
+    const settlement = agent === 'pi' ? identifier(raw?.settlementId) : undefined;
+    if (agent === 'pi' && !settlement) return usage;
+    const segments = normalizeTurnUsageSegments(entries);
     const total = sumTurnUsageSegments(segments);
     if (!segments.length || total.inputTokens !== (usage.inputTokens ?? 0)
       || total.outputTokens !== (usage.outputTokens ?? 0) || total.cacheReadTokens !== (usage.cacheReadTokens ?? 0)
@@ -115,9 +119,10 @@ function createCodexUsageReader() {
     const fresh = segments.filter(segment => {
       const id = identifier(segment.id);
       if (!id) return true;
-      if (seen.has(id)) return false;
-      seen.add(id);
-      if (seen.size > MAX_CODEX_RECEIPTS_PER_RUN) {
+      const key = settlement ? JSON.stringify([settlement, id]) : id;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      if (seen.size > MAX_USAGE_RECEIPTS_PER_RUN) {
         const oldest = seen.values().next().value;
         if (oldest !== undefined) seen.delete(oldest);
       }
@@ -133,7 +138,7 @@ function createCodexUsageReader() {
 }
 
 export function createRemoteUsageReader(agent: RemoteAgentEngineKind) {
-  if (agent === 'codex') return createCodexUsageReader();
+  if (agent === 'codex' || agent === 'pi') return createReceiptUsageReader(agent);
   if (agent !== 'claude-code') return remotePluginUsageOf;
   let previous: RemotePluginUsage | undefined;
   return (event: unknown): RemotePluginUsage | undefined => {
@@ -143,6 +148,7 @@ export function createRemoteUsageReader(agent: RemoteAgentEngineKind) {
     const data = record(source?.data);
     const raw = record(data?.usage);
     if (source?.type !== 'done' || source.turnScope === 'background' || record(source.agentMeta)?.parentUuid
+      || (data?.type !== 'result' && (data?.reason !== undefined || Array.isArray(data?.usageSegments)))
       || !raw || !('input_tokens' in raw || 'output_tokens' in raw)) return current;
     const baseline = previous;
     previous = current;

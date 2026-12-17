@@ -96,6 +96,35 @@ describe('remote plugin negotiation', () => {
 });
 
 describe('remote plugin usage delivery', () => {
+  it('does not subtract from synthetic Claude usage or replace the SDK baseline', () => {
+    const read = createRemoteUsageReader('claude-code');
+    const result = (input: number) => ({ type: 'done', data: { type: 'result', usage: { input_tokens: input } } });
+    expect(read(result(100))).toEqual({ inputTokens: 100 });
+    for (const reason of ['sdk_stream_crashed', 'stream_end', 'remote_daemon_closed']) {
+      expect(read({ type: 'done', data: { reason, usage: { input_tokens: 150 }, usageSegments: [
+        { inputTokens: 150, includedInTurnTotal: true },
+      ] } })).toEqual({ inputTokens: 150 });
+    }
+    expect(read(result(175))).toEqual({ inputTokens: 75 });
+  });
+
+  it('counts Pi receipts once per settlement including partially overlapping turn totals', () => {
+    const read = createRemoteUsageReader('pi');
+    const first = { id: 'pi:1', inputTokens: 11, outputTokens: 1 };
+    const second = { id: 'pi:2', inputTokens: 5, outputTokens: 2, unpriced: true };
+    const usage = { settlementId: 'turn-1', receipts: [first], inputTokens: 11, outputTokens: 1 };
+    const receipt = { type: 'account_usage', data: { type: 'pi/request_usage', usage } };
+    expect(read(receipt)).toEqual({ inputTokens: 11, outputTokens: 1 });
+    const done = { type: 'done', data: { usage: {
+      ...usage, receipts: [first, second], inputTokens: 16, outputTokens: 3, segments: [first],
+    } } };
+    expect(read(done)).toEqual({ inputTokens: 5, outputTokens: 2 });
+    expect(read(receipt)).toBeUndefined();
+    expect(read(done)).toBeUndefined();
+    expect(read({ type: 'done', data: { usage: { ...usage, settlementId: 'turn-2' } } }))
+      .toEqual({ inputTokens: 11, outputTokens: 1 });
+  });
+
   it('deduplicates a Codex receipt that precedes the final total and keeps receipt IDs local to each run', () => {
     const read = createRemoteUsageReader('codex');
     const usage = { promptTokens: 10, segments: [{ id: 'request', inputTokens: 10 }] };

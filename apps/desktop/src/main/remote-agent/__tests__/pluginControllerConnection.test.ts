@@ -238,6 +238,23 @@ describe('remote plugins over a real connection', () => {
 });
 
 describe('remote plugin usage over a connection', () => {
+  it('delivers standalone Pi compactions without waiting for a usage-bearing turn end', async () => {
+    const port = pluginPort();
+    const task = await startTask({ port, kind: 'pi', script: async agent => {
+      const receipt = { id: 'pi-compact:1', inputTokens: 16, outputTokens: 2, cacheReadTokens: 4, cacheCreateTokens: 3 };
+      for (const settlementId of ['pi-compact:first', 'pi-compact:first', 'pi-compact:second']) {
+        agent.emit({ type: 'account_usage', turnScope: 'background', data: { type: 'pi/request_usage', usage: {
+          settlementId, receipts: [receipt], segments: [receipt], segmentsComplete: true,
+          inputTokens: 16, outputTokens: 2, cacheReadTokens: 4, cacheCreationTokens: 3,
+        } } });
+      }
+      agent.emit({ type: 'done', data: {} });
+    } });
+    await task.turn();
+    const counters = { inputTokens: 16, outputTokens: 2, cacheReadTokens: 4, cacheCreationTokens: 3 };
+    expect(port.usage.mock.calls).toEqual([[SESSION, 'pi', counters], [SESSION, 'pi', counters]]);
+  });
+
   it('reports a late Codex receipt once and excludes segments already counted by done', async () => {
     const port = pluginPort();
     const task = await startTask({ port, kind: 'codex', script: async agent => {
