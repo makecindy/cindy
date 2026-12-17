@@ -1405,6 +1405,7 @@ export class AgentInputCoordinator {
   private readonly restoredUnconfirmedBatch = new WeakSet<AgentInputQueuedMessage>();
   private readonly restoredQueueItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
+  private readonly manualUiContinuations = new WeakSet<AgentInputQueuedMessage>();
   private readonly manualUiInputs = new WeakSet<AgentInputQueuedMessage>();
   private readonly priorityInputs = new WeakSet<AgentInputQueuedMessage>();
   private readonly ownerManualCompanionFailoverItems = new WeakSet<AgentInputQueuedMessage>();
@@ -2404,8 +2405,9 @@ export class AgentInputCoordinator {
     opts?.beforeNewInput?.();
     this.deps.assertNewInputAccepted?.();
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
-    if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
-      this.manualUiInputs.add(item);
+    if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume) {
+      if (!item.originalSyntheticTrigger) this.manualUiInputs.add(item);
+      else if (isUiContinuationItem(item)) this.manualUiContinuations.add(item);
     }
     if (sharedReconnectTarget && !item.autoResume && !item.originalSyntheticTrigger) {
       this.localSessionReconnectTargets.set(item, sharedReconnectTarget);
@@ -7739,7 +7741,8 @@ export class AgentInputCoordinator {
         && !!startupFailureSignals
         && this.isResumableTurnErrorCandidate(sessionId, message, startupFailureSignals, item);
       const deferredRemoteStartup = result.kind === 'host-send' && !!result[REMOTE_STARTUP_CLEANUP];
-      const manualRemoteFailure = this.manualUiInputs.has(item) && !isAutomaticOriginItem(item)
+      const manualRemoteFailure = (this.manualUiInputs.has(item) || this.manualUiContinuations.has(item))
+        && !isAutomaticOriginItem(item)
         && result.kind === 'host-send' && (result.code === 'LAZY_CREATE_FAILED' || deferredRemoteStartup)
         && !!(result.remoteAgentDeviceId || item.createOpts?.agentDeviceId)
         && isRemoteStartupRestartRecoverableError(message);

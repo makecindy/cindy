@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentInputCoordinator, markManualSchedulerContinuation, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import { createHostSendFailure, REMOTE_STARTUP_CLEANUP } from '../../maker-host/send-outcome.js';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../shared/interruptedTurn.js';
 import { probeSharedTask, readStartupRecoveryRemainingMs } from '../../../shared/sharedTaskRecovery.js';
 import {
   REMOTE_STARTUP_DEFAULT_MAX_ATTEMPTS,
@@ -66,8 +67,7 @@ function createHarness(opts: HarnessOptions = {}) {
   return { coordinator, sendToAgent, emitProjection };
 }
 
-function remoteItem(clientId: string, agentDeviceId: string | null = 'share:s1') {
-  const text = `prompt-${clientId}`;
+function remoteItem(clientId: string, agentDeviceId: string | null = 'share:s1', text = `prompt-${clientId}`) {
   return {
     clientId,
     text,
@@ -185,6 +185,20 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     const { coordinator, sendToAgent } = createHarness();
     coordinator.enqueue('manual', markManualSchedulerContinuation({ ...remoteItem('job', 'peer'),
       origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'nightly', runId: 'run' } }), { manualUiSend: true });
+    await vi.advanceTimersByTimeAsync(REMOTE_STARTUP_WINDOW_MS);
+    expect(coordinator.getProjection('manual').error).toContain('[TIMEOUT]');
+    expect(sendToAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['desktop', 'scheduler'])('surfaces startup failure immediately for explicit %s continuation', async source => {
+    vi.useFakeTimers();
+    const { coordinator, sendToAgent } = createHarness();
+    const input = remoteItem('job', 'peer', CONTINUE_AFTER_APP_EXIT_PROMPT);
+    coordinator.enqueue('manual', source === 'scheduler' ? markManualSchedulerContinuation({
+      ...input, origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'nightly', runId: 'run' },
+    }) : input, { manualUiSend: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('manual').error).toContain('[TIMEOUT]');
     await vi.advanceTimersByTimeAsync(REMOTE_STARTUP_WINDOW_MS);
     expect(coordinator.getProjection('manual').error).toContain('[TIMEOUT]');
     expect(sendToAgent).toHaveBeenCalledTimes(1);
