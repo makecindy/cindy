@@ -794,6 +794,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const reportingHandshakes = new Map<string, { nonce?: string; expires: number; owner: unknown;
     authorization?: { receipt: string; record: CaptureCompanyUsage } }>();
   const startingRuns = new WeakSet<Run>();
+  const confirmedStartupStops = new WeakSet<Run>();
   const pendingStandbyCompletions = new Set<Run>();
   const uploads = new Map<string, Upload>();
   const groupSwitchTokens = new Map<string, GroupSwitchOffer>();
@@ -1942,6 +1943,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     } catch (error) {
       if (error instanceof AgentStartupStoppedError || error instanceof AgentStartupResourcesReleasedError
         || error instanceof AgentNotAuthenticatedError) {
+        confirmedStartupStops.add(run);
         await settleArchiveMarker(run, 'startup-ended');
       } else if (run.archiveMarker && error instanceof AgentStartupCleanupPendingError) {
         void error.whenStopped.then(() => settleArchiveMarker(run, 'startup-ended')).catch(() => undefined);
@@ -2397,7 +2399,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     } finally {
       if (run.startupAbort === startupAbort) run.startupAbort = undefined;
       if (drainingCancelledStartup()) await run.tunnel?.close().catch(() => undefined);
-      if (!nativeStartRequested) await settleArchiveMarker(run, 'startup-ended');
+      if (!nativeStartRequested) {
+        confirmedStartupStops.add(run);
+        await settleArchiveMarker(run, 'startup-ended');
+      }
       startupComplete = true;
       if (startupBatchWindowOpened) {
         run.execBatchWindowDepth = Math.max(0, (run.execBatchWindowDepth ?? 1) - 1);
@@ -3551,6 +3556,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   async function closeStartupHandle(run: Run, handle: AgentSessionHandle): Promise<void> {
     try {
       await handle.close({ reason: 'navigation' });
+      confirmedStartupStops.add(run);
       await settleArchiveMarker(run, 'closed');
     } catch (error) {
       rememberUnconfirmedNativeStop(run, handle);
@@ -3597,6 +3603,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (mode === 'detach' && run.handle.detach) await run.handle.detach({ reason: teardown });
         else {
           await run.handle.close({ reason: teardown });
+          confirmedStartupStops.add(run);
           stopped = true;
         }
       } catch (error) {
@@ -5514,6 +5521,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const run = runs.get(key(controller, request.runId));
         if (!run) return {};
         await finishRun(run, request.mode === 'detach' ? 'detached' : 'closed', request.reason, true, false, request.mode);
+        if (request.confirmStartupStop && !run.relay && !run.groupRouted) {
+          await runStarts.get(run);
+          if (confirmedStartupStops.has(run)) return { startupStopped: true };
+        }
         return {};
       }
     }

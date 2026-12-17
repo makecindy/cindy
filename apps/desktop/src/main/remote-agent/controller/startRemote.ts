@@ -97,7 +97,7 @@ import {
 import { ExecServerRelay } from './execServerRelay';
 import type { ManagedSkillOverlay } from './managedSkillOverlay';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
-import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
+import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, RemoteStartupDeadlineError, type RemoteAgentInvoke } from './runClient';
 import type { RemoteSendHop } from '../sendDiagnostics';
 import { isSharedTaskAuthorizationDenied } from './poller';
 
@@ -1651,6 +1651,7 @@ async function prepareAndStartRemoteAgentSession(
     },
   };
 
+  let deadlineStop: Promise<void> | undefined;
   const cancelStart = () => {
     if (linkState === 'closed') return;
     linkState = 'closed';
@@ -1661,7 +1662,10 @@ async function prepareAndStartRemoteAgentSession(
     });
     active = null;
     if (client) {
-      void client.close('close', 'navigation').catch(() => undefined);
+      const deadline = signal.reason instanceof RemoteStartupDeadlineError;
+      const closing = client.close('close', 'navigation', deadline);
+      if (deadline) deadlineStop = closing;
+      void closing.catch(() => undefined);
       client.abandon('start-cancelled');
     }
     void disposeLocal().catch(error => {
@@ -1781,6 +1785,7 @@ async function prepareAndStartRemoteAgentSession(
     });
   } catch (error) {
     await disposeLocal();
+    await deadlineStop;
     if (signal.aborted) throw new AgentStartupResourcesReleasedError(signal.reason);
     throw localizeRemoteError(error);
   } finally {

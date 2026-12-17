@@ -404,6 +404,9 @@ describe('remote agent channel', () => {
       expect(parseRemoteAgentRequest({ op: 'push', runId, seq: 3, hold, frames: [{ connId: 'c1', kind: 'message', data: '{}' }] }))
         .toEqual({ op: 'push', runId, seq: 3, ...(hold === true ? { hold: true } : {}), frames: [{ connId: 'c1', kind: 'message', data: '{}' }] });
     }
+    const close = { op: 'close', runId, mode: 'close', reason: 'navigation' };
+    expect(parseRemoteAgentRequest({ ...close, confirmStartupStop: true })).toEqual({ ...close, confirmStartupStop: true });
+    expect(parseRemoteAgentRequest({ ...close, confirmStartupStop: 'true' })).toEqual(close);
     expect(parseRemoteAgentRequest({ op: 'close', runId, mode: 'detach', reason: 'navigation' })).toEqual({ op: 'close', runId, mode: 'detach', reason: 'navigation' });
     expect(parseRemoteAgentRequest({ op: 'upload', uploadId: otherId, index: 0, data: 'AAAA' }))
       .toEqual({ op: 'upload', uploadId: otherId, index: 0, data: 'AAAA' });

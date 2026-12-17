@@ -38,7 +38,7 @@ import type {
   StartSessionOptions,
   UserMessage,
 } from '@cindy/maker-core';
-import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager, Session,
+import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupCleanupPendingError, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager, Session,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
 import { DeviceLinkError, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
@@ -2031,17 +2031,35 @@ describe('remote agent round trip', () => {
     } finally { await host.dispose(); }
   });
 
-  it('closes a late remote start exactly once without sending after the device deadline', async () => {
+  it.each(['confirmed', 'legacy', 'rpc-failure', 'native-failure'])('fences late remote startup cleanup: %s', async mode => {
+    const nativeClose = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<void>();
+    const hostReplied = vi.fn();
     const gate = Promise.withResolvers<void>();
     const closed = vi.fn();
     const host = createHost(undefined, undefined, async input => {
       await gate.promise;
       const agent = fakeHostedAgent(input);
-      return { ...agent, async close() { closed(); await agent.close(); } };
+      return { ...agent, async close() {
+        closed();
+        await nativeClose.promise;
+        await agent.close();
+        if (mode === 'native-failure') throw new Error('native close unconfirmed');
+      } };
     });
     const { invoke } = makeDeps(host);
     const start = createDeviceAgentStarter({
-      remoteInvoke: async (_device, _channel, args) => ({ ok: true, result: await invoke(args) }),
+      remoteInvoke: async (_device, _channel, args) => {
+        const request = args[0] as { op: string; confirmStartupStop?: boolean };
+        const result = await invoke(args);
+        if (request.op === 'close' && request.confirmStartupStop) {
+          hostReplied();
+          await receipt.promise;
+          if (mode === 'rpc-failure') throw new Error('close reply lost');
+          if (mode === 'legacy') return { ok: true, result: {} };
+        }
+        return { ok: true, result };
+      },
       rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
       captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
     });
@@ -2050,18 +2068,34 @@ describe('remote agent round trip', () => {
       const result = start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
         sessionId: 'late-start', workingDir: project, model: 'm',
       } });
-      const rejected = expect(result).rejects.toThrow('[REMOTE_AGENT_TIMEOUT]');
+      const rejected = result.catch((error: unknown) => error);
       await vi.waitFor(() => expect(hostInputs).toHaveLength(1), { interval: 1 });
       await vi.advanceTimersByTimeAsync(30_000);
-      await rejected;
+      const error = await rejected;
+      if (!(error instanceof AgentStartupCleanupPendingError)) throw error;
+      expect(error.message).toContain('[REMOTE_AGENT_TIMEOUT]');
+      const settled = vi.fn();
+      const cleanup = error.whenStopped.then(() => settled(true), () => settled(false));
       vi.useRealTimers();
+      expect(settled).not.toHaveBeenCalled();
       gate.resolve();
-      await vi.waitFor(() => expect(host.limitUsage().total).toBe(0));
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+      expect(settled).not.toHaveBeenCalled();
+      expect(hostReplied).not.toHaveBeenCalled();
+      nativeClose.resolve();
+      await vi.waitFor(() => expect(hostReplied).toHaveBeenCalledTimes(1));
+      expect(host.limitUsage().total).toBe(0);
+      expect(settled).not.toHaveBeenCalled();
+      receipt.resolve();
+      await cleanup;
+      expect(settled).toHaveBeenCalledExactlyOnceWith(mode === 'confirmed');
       expect(closed).toHaveBeenCalledTimes(1);
       expect(hostSends).toHaveLength(0);
     } finally {
       vi.useRealTimers();
       gate.resolve();
+      nativeClose.resolve();
+      receipt.resolve();
       await host.dispose();
     }
   });

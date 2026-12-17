@@ -168,7 +168,7 @@ export type RemoteAgentRequest =
   | { op: 'poll'; runs: Array<{ runId: string; cursor: number; hold?: true; walkApproval?: RemoteAgentWalkApproval }>; waitMs?: number; maxBytes?: number }
   | { op: 'reply'; runId: string; requestId: string; payload: RemoteAgentPayload }
   | { op: 'push'; runId: string; seq: number; frames: RemoteAgentPushFrame[]; hold?: true }
-  | { op: 'close'; runId: string; mode: 'close' | 'detach'; reason: RemoteAgentTeardownReason }
+  | { op: 'close'; runId: string; mode: 'close' | 'detach'; reason: RemoteAgentTeardownReason; confirmStartupStop?: true }
   | { op: 'forget'; relay: string }
   | { op: 'forget'; directGuest: { shareId: string; memberId: string; guestDeviceId: string;
       forgetId: string; cleanupEpoch: number } }
@@ -769,6 +769,7 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
         op: 'close',
         runId: id(v.runId),
         mode: oneOf(v.mode, ['close', 'detach'] as const),
+        ...(v.mode === 'close' && v.confirmStartupStop === true ? { confirmStartupStop: true as const } : {}),
         reason: oneOf(v.reason, REMOTE_AGENT_TEARDOWN_REASONS),
       };
     case 'forget':
