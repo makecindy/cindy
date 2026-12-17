@@ -636,18 +636,20 @@ describe('plugin engine account pool', () => {
     expect(third!.accountId).toBe(second!.accountId);
   });
 
-  async function startQuotaHandle(initialModel = 'claude-sonnet', taskId = 'quota-task') {
+  async function startQuotaHandle(initialModel = 'claude-sonnet', taskId = 'quota-task', selectedModel = 'gemini-neon') {
     await writePluginEngineBindings(ENGINE, [`task:${taskId}`], A, PROVIDER);
     const queue: AgentEvent[] = [];
     const capabilityListeners = new Set<() => void>();
     let effectiveModel = initialModel;
+    let nativeAccount: StartSessionOptions[typeof NATIVE_SUBSCRIPTION_ACCOUNT];
     const reportModel = (model: string) => {
       effectiveModel = model;
       for (const listener of capabilityListeners) listener();
     };
     const agent = withPluginEngineAccounts({
       kind: 'acp',
-      async startSession() {
+      async startSession(options: StartSessionOptions) {
+        nativeAccount = options[NATIVE_SUBSCRIPTION_ACCOUNT];
         return {
           id: `native-${taskId}`,
           get model() { return effectiveModel; },
@@ -674,7 +676,7 @@ describe('plugin engine account pool', () => {
       },
     } as unknown as BaseAgent);
     const handle = await agent.startSession({ providerId: PROVIDER, sessionId: taskId, workingDir: '/w',
-      model: 'gemini-neon' } as StartSessionOptions);
+      model: selectedModel } as StartSessionOptions);
     const models = (id = A, now = Date.now()) => readLocalPluginAccountQuotaModels(ENGINE, id, now);
     const emit = async (...events: AgentEvent[]) => {
       queue.push(...events);
@@ -683,8 +685,29 @@ describe('plugin engine account pool', () => {
     const publish = (usageModel: string) => emit({
       type: 'done', data: { type: 'acp/prompt_end', usageModel, usage: { outputTokens: 12 } },
     });
-    return { handle, models, emit, publish, reportModel };
+    return { handle, models, emit, publish, reportModel, assertNative: () => nativeAccount!.assertCurrent() };
   }
+
+  it('keeps implicit native defaults distinct from explicit account-only model choices', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    const { handle, assertNative, reportModel, models } = await startQuotaHandle('auto', 'implicit', 'default');
+    try {
+      assertNative();
+      await handle.send({ type: 'user', content: 'default' });
+      expect(models()).toEqual(['auto']);
+      await handle.compactSession!();
+      await handle.setModel?.('neon');
+      reportModel('auto');
+      expect(assertNative).toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      await expect(handle.send({ type: 'user', content: 'explicit' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      await handle.setModel?.('default');
+      reportModel('auto');
+      assertNative();
+      await handle.send({ type: 'user', content: 'default again' });
+    } finally {
+      await handle.close();
+    }
+  });
 
   it('keeps running and recent quota models on the executing account, not on another login', async () => {
     const { handle, models, emit, publish } = await startQuotaHandle();
@@ -1417,6 +1440,32 @@ describe('plugin engine account pool', () => {
       }
       expect(read).toHaveBeenCalledTimes(1);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['supported', 'withdrawn'])('waits for a slow live Neon report before failover (%s)', async result => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', models: ['neon'] });
+    h.status.set(B, { state: 'signed-in', models: ['neon'] });
+    await writePluginEngineBindings(ENGINE, ['task:slow-live'], A, PROVIDER);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    const readSession = async () => ({ status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'old' });
+    const rebuild = vi.fn(async () => {});
+    const probe = Promise.withResolvers<Awaited<ReturnType<typeof pluginHarnesses.readPluginHarnessAccountStatus>>>();
+    vi.useFakeTimers();
+    try {
+      await vi.advanceTimersByTimeAsync(61_000);
+      vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockReturnValueOnce(probe.promise);
+      const move = preparePluginEngineAccountForSend('slow-live', { readSession, isRunning: () => false, rebuild });
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(rebuild).not.toHaveBeenCalled();
+      probe.resolve({ state: 'signed-in', models: result === 'supported' ? ['neon'] : ['hydrogen'] });
+      expect(await move).toBe(result === 'withdrawn');
+      expect(rebuild).toHaveBeenCalledTimes(result === 'withdrawn' ? 1 : 0);
+      expect(readPluginEngineBinding(ENGINE, 'task:slow-live')?.accountId).toBe(result === 'withdrawn' ? B : A);
+    } finally {
+      probe.resolve(null);
       vi.useRealTimers();
     }
   });
