@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createComputerMcpServer } from '@cindy/mcps/computer';
-import { cleanupComputerDriverSession, getComputerMcpDeps } from '../mcp-integrations/computer.desktop.js';
+import { cleanupComputerDriverSession, getComputerMcpDeps, USER_INPUT_ACTIVE_WINDOW_MS } from '../mcp-integrations/computer.desktop.js';
 import { createLogger } from '../logger.js';
 import { verifyWindowDrag } from './windowDrag.js';
 import { windowStateElements } from './windowStateElements.js';
@@ -49,6 +49,14 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
   const check = (condition: unknown, message: string) => {
     if (!condition) throw new Error(message);
     checks.push(message);
+  };
+  const waitForIdle = async () => {
+    currentStep = 'wait for native input to settle';
+    const idleDeadline = Date.now() + 10_000;
+    while (powerMonitor.getSystemIdleTime() * 1000 < USER_INPUT_ACTIVE_WINDOW_MS) {
+      if (Date.now() >= idleDeadline) throw new Error('Native input did not settle before the next capture');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
   };
   try {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-cua-smoke-'));
@@ -150,12 +158,7 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       const clicked = await call('click', { ...pointer, capture_id: fresh.data.capture_id });
       check(clicked.ok, 'fresh desktop click is delivered');
       check(await window.webContents.executeJavaScript("document.getElementById('count').textContent") === '1', 'desktop click reached own fixture exactly once');
-      currentStep = 'wait for native input to settle';
-      const idleDeadline = Date.now() + 10_000;
-      while (powerMonitor.getSystemIdleTime() < 3) {
-        if (Date.now() >= idleDeadline) throw new Error('Native input did not settle before the next capture');
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
+      await waitForIdle();
       const after = await call('get_desktop_state', captureArgs);
       check(after.ok, 'desktop can be observed after input');
       const slider = await window.webContents.executeJavaScript(`(() => {
@@ -276,10 +279,22 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
     check(set.ok, 'set_value dispatched successfully');
     if (set.outcome?.status === 'unknown') {
       check(
-        set.postcheck?.tool === 'get_window_state',
+        set.postcheck?.ok && set.postcheck.tool === 'get_window_state',
         'unknown input receives one state postcheck',
       );
-      check(set.postcheck?.reusable_snapshot === false, 'automatic observation is evidence only');
+      if (set.postcheck.reusable_snapshot === true) {
+        const snapshot = set.postcheck.data?.snapshot_id;
+        check(typeof snapshot === 'string' && snapshot.length > 0, 'stable rows carry a snapshot');
+        const staleText = await call('set_value', {
+          ...targetArgs,
+          element_token: `${snapshot}:${input!.element_token!.split(':').at(-1)}`,
+          value: 'stale input',
+        });
+        check(staleText.errorCode === 'STALE_SNAPSHOT', 'carried rows cannot authorize text input');
+      } else {
+        check(set.postcheck.reusable_snapshot === false && !set.postcheck.data?.snapshot_id,
+          'automatic observation without stable rows is evidence only');
+      }
     }
     check(
       (await window.webContents.executeJavaScript('document.getElementById("message").value')) ===
@@ -399,10 +414,19 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
     };
     if (nativeTypingPassed)
       checks.push('bounded postcheck and independent DOM confirm multilingual native typing');
+    if (process.platform === 'darwin') {
+      const refused = await verifyWindowDrag(window, targetArgs, call, screen, process.platform, {
+        mode: 'default', screenshot: path.join(root, 'drag-background.png'),
+      });
+      check('refused' in refused && refused.refused, 'macOS refuses a host drag without changing the selection');
+      await waitForIdle();
+    }
     currentStep = 'window drag';
-    const drag = await verifyWindowDrag(window, targetArgs, call, screen);
+    const drag = await verifyWindowDrag(window, targetArgs, call, screen, process.platform, {
+      mode: 'foreground', screenshot: path.join(root, 'drag-foreground.png'),
+    });
     report.drag = drag;
-    if ('passed' in drag) check(drag.passed, 'independent DOM confirms drag selection');
+    if (!('skipped' in drag)) check('passed' in drag && drag.passed, 'independent DOM confirms drag selection');
     const missingApp = await call('launch_app', { name: `Cindy Smoke Missing ${sessionId}` });
     check(
       !missingApp.ok && missingApp.errorCode === 'APP_NOT_INSTALLED',
