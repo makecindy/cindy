@@ -2100,3 +2100,66 @@ it('preserves receipt ordering across full coordinator snapshots so fresh sends 
     vi.useRealTimers();
   }
 });
+
+it('discards stale persisted receiptTick on restore so historical receipts reconcile immediately', async () => {
+  vi.useFakeTimers();
+  const bridge = coordinatedBridge();
+  await bridge.main.access({
+    action: 'put',
+    owner: bridge.owner(),
+    entry: {
+      ...draft({ clientId: 'c-legacy-tick', text: '带旧渲染进程 tick 的历史回执' }),
+      status: 'sent',
+      createdAt: 1,
+      after: 0,
+      attachments: [],
+      messageId: 'server-legacy-tick',
+      receiptTick: 500,
+    },
+  });
+  mocks.getBotGroup.mockImplementation(async (_groupId, options) => {
+    if (options?.beforeSequence === 101) {
+      return {
+        ok: true,
+        group: {
+          hasMoreBefore: false,
+          pageOldestSequence: 50,
+          messages: [msg({ id: 'server-legacy-tick', sequence: 50, content: '带旧渲染进程 tick 的历史回执', isSelf: true })],
+        },
+      };
+    }
+    return {
+      ok: true,
+      group: {
+        hasMoreBefore: true,
+        pageOldestSequence: 101,
+        messages: [msg({ id: 'server-latest', sequence: 101, content: '最新消息', isSelf: false })],
+      },
+    };
+  });
+  vi.stubGlobal('window', new EventTarget());
+  const stopViewer = registerBotGroupTimelineViewer('g1');
+  const stopOutbox = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible('g1', [])).toEqual(['c-legacy-tick:sent']);
+    expect(getBotGroupOutbox('g1')[0]?.receiptTick).toBeUndefined();
+
+    noteBotGroupTimeline(
+      'g1',
+      [msg({ id: 'server-latest', sequence: 101, content: '最新消息', isSelf: false })],
+      beginBotGroupTimelineRead(),
+      { hasMoreBefore: true, beforeSequence: 101 },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mocks.getBotGroup).toHaveBeenCalledTimes(1);
+    expect(mocks.getBotGroup).toHaveBeenCalledWith('g1', { beforeSequence: 101 });
+    expect(visible('g1', [])).toEqual([]);
+  } finally {
+    stopViewer();
+    stopOutbox();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});

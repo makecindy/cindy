@@ -233,7 +233,11 @@ function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = fals
     const baseRow = hostOwnsOutbox && raw.status !== 'sent' && !isExplicitBotGroupOutboxSubmission(raw)
       ? { ...raw, status: 'failed' as const, legacyNeedsExplicitSubmit: true }
       : raw;
-    const row = receiptTick !== undefined ? { ...baseRow, receiptTick } : baseRow;
+    const row = receiptTick !== undefined
+      ? { ...baseRow, receiptTick }
+      : baseRow.receiptTick !== undefined
+        ? { ...baseRow, receiptTick: undefined }
+        : baseRow;
     locallyRetained.delete(entryKey(row.input.groupId, row.input.clientId));
     group.entries = [...group.entries.filter(entry => entry.input.clientId !== row.input.clientId), row]
       .sort((a, b) => (a.queueOrdinal ?? Infinity) - (b.queueOrdinal ?? Infinity));
