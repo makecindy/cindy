@@ -14,7 +14,7 @@ import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionSt
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createIntegrationCache } from '../../../desktop/src/main/cindy-media/integrationCacheCore.js';
 import { createPersistentImageCache } from '../../../desktop/src/main/device-link/persistentImageCacheCore.js';
-import { createMediaWindows, type DrainRequest } from '../../../desktop/src/main/device-link/mediaWindowDrainCore.js';
+import { createMediaWindows, drainReceiptBytes, type DrainRequest } from '../../../desktop/src/main/device-link/mediaWindowDrainCore.js';
 import { remoteMediaTraffic } from '../../../desktop/src/main/device-link/remoteMediaDrainCore.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 
@@ -74,12 +74,27 @@ async function handle(input: Command) {
       createHostPlatformRpc(socket, {
         assertCurrent() {},
         async execute(value, signal) {
+          const method = (value as { method: string }).method;
+          if (method === 'freeze' || method === 'resume') return true;
           const request = value as DrainRequest;
           if (request.method !== 'media.drain') return { protocol: 1, pid: process.pid, id: 'peer', mediaChannel: media.channel };
           if (mode === 'replay') return prior;
+          if (request.phase === 'release' && mode === 'missing-release') return null;
           const result = media.drain(request, signal);
           entered.resolve();
           prior = await result;
+          if (request.phase === 'release') {
+            if (mode === 'lost-release') return null;
+            if (mode === 'wrong-release') {
+              const other = { ...request, connectionGeneration: request.connectionGeneration + 1 };
+              await assert.rejects(media.drain(other, signal), /REMOTE_MEDIA_PARTICIPANTS_CHANGED/);
+              return sign(null, drainReceiptBytes(other), keys.privateKey).toString('base64url');
+            }
+            if (mode === 'delayed-release') {
+              delayed.resolve();
+              await resumed.promise;
+            }
+          }
           if (request.phase === 'hold') {
             if (mode === 'disconnect') socket.terminate();
             if (mode === 'drop-hold') return null;
@@ -143,7 +158,14 @@ async function handle(input: Command) {
       if (socket.readyState !== WebSocket.CLOSED) await new Promise<void>(resolve => socket.once('close', () => resolve()));
       store.recordLocal('device', 'after-close', bytes, 'image/png');
       return count();
+    case 'probe':
+      try {
+        remoteMediaTraffic.capture()();
+        store.recordLocal('device', 'probe', bytes, 'image/png');
+        return 'available';
+      } catch (error) { return String(error); }
     case 'excluded': return mode === 'excluded';
+    case 'release-reply': resumed.resolve(); return true;
     case 'waiting': await delayed.promise; return true;
     case 'resume': await cancelled.promise; resumed.resolve(); return true;
     case 'entered': await entered.promise; return count();

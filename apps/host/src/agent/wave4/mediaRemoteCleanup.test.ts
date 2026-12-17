@@ -409,7 +409,8 @@ async function fixture(t: TestContext, separate = false) {
       assert.equal(fs.existsSync(tmp), expected);
     } };
   }
-  return { send, profile, controllers, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
+  const identity = { id: 'peer', pid: peer?.pid ?? process.pid };
+  return { bridge, identity, send, profile, controllers, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
 }
 
 const cycle = ['begin', 'clear', 'finish', 'clear', 'delete'];
@@ -783,6 +784,7 @@ test('Desktop process disconnect during pause preserves the ledger and unblocks 
   assert.notEqual((await f.a.call()).status, 200);
   f.item.exists(true);
   assert.equal(await f.send('after-disconnect'), 1);
+  assert.equal(f.bridge.status().inFlight, 0);
   assert.ok(!f.events.includes('delete'));
 });
 
@@ -843,4 +845,72 @@ test('Desktop process drains both windows and the persistent cache before a fres
   f.item.exists(false);
   assert.equal(row(), hash);
   assert.equal(await f.send('read'), true);
+});
+
+for (const freeze of [false, true]) {
+  test('media upgrade boundary audit ' + freeze, async t => {
+    const f = await fixture(t, true);
+    let preparing: Promise<string> | undefined;
+    let active = 0;
+    if (freeze) f.state.afterFinish = () => {
+      active = f.bridge.status().inFlight;
+      preparing = f.bridge.control('prepare', f.identity).then(() => 'prepared', error => error.message);
+    };
+    const first = (await f.a.call()).status;
+    f.state.afterFinish = () => {};
+    const preparation = await preparing;
+    if (preparation === 'prepared') await f.bridge.control('cancel', f.identity);
+    const probe = await f.send('probe');
+    const retry = (await f.a.call()).status;
+    const gate = f.bridge.status();
+    t.diagnostic(JSON.stringify({ freeze, first, active, preparation, probe, retry, gate }));
+    assert.equal(probe, 'available');
+    assert.equal(first, 200);
+    assert.equal(retry, 200);
+    assert.equal(f.events.filter(event => event === 'delete').length, 1);
+    f.item.exists(false);
+    assert.deepEqual(gate, { attached: true, paused: false, inFlight: 0, waiting: 0 });
+    if (freeze) {
+      assert.equal(active, 1);
+      assert.equal(preparation, 'PLATFORM_OPERATIONS_BUSY');
+    }
+    assert.deepEqual(await f.bridge.control('prepare', f.identity), f.identity);
+    assert.equal(f.bridge.status().paused, true);
+    assert.deepEqual(await f.bridge.control('cancel', f.identity), { resumed: true });
+    assert.equal(await f.send('probe'), 'available');
+    assert.equal((await f.a.call()).status, 200);
+  });
+}
+
+test('media upgrade waits for a matching release receipt and retries only the original release', async t => {
+  const f = await fixture(t, true);
+  f.draft.report(2, [f.item.url]);
+  for (const mode of ['missing-release', 'lost-release', 'wrong-release']) {
+    await f.send('mode', { mode });
+    assert.notEqual((await f.a.call()).status, 200, mode);
+    assert.equal(f.bridge.status().inFlight, 1);
+    await assert.rejects(f.bridge.control('prepare', f.identity), /PLATFORM_OPERATIONS_BUSY/);
+    const probe = await f.send<string>('probe');
+    if (mode === 'missing-release') assert.match(probe, /REMOTE_MEDIA_CACHE_CLEARED/);
+    else assert.equal(probe, 'available');
+    await f.send('mode', { mode: '' });
+    assert.equal((await f.b.call()).status, 200);
+    assert.equal(f.bridge.status().inFlight, 0);
+    assert.equal(await f.send('probe'), 'available');
+    f.item.exists(true);
+  }
+  await f.send('mode', { mode: 'delayed-release' });
+  const cleanup = f.a.call();
+  try {
+    await Promise.race([f.send('waiting'), cleanup.then(() => assert.fail('release not acknowledged'))]);
+    await assert.rejects(f.bridge.control('prepare', f.identity), /PLATFORM_OPERATIONS_BUSY/);
+    assert.notEqual((await f.b.call()).status, 200);
+  } finally { await f.send('release-reply'); }
+  assert.equal((await cleanup).status, 200);
+  assert.equal(f.bridge.status().inFlight, 0);
+  await f.bridge.control('prepare', f.identity);
+  assert.notEqual((await f.a.call()).status, 200);
+  await f.bridge.control('cancel', f.identity);
+  assert.equal(await f.send('probe'), 'available');
+  f.item.exists(true);
 });

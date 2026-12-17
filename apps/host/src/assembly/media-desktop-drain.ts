@@ -10,7 +10,7 @@ export async function drainMediaDesktop(ctx: HostIpcHandlerContext, documents: R
   const window = captureMediaWindow(ctx);
   const bridge = (ctx as HostIpcHandlerContext & { platformClient?: ReturnType<typeof createPlatformClientBridge> }).platformClient;
   if (!bridge || window.documentId !== ctx.callerDocument) throw Error('MEDIA_WINDOW_UNAVAILABLE');
-  const client = bridge.captureMediaClient();
+  const client = await bridge.captureMediaClient();
   const signal = AbortSignal.any([cancelled, window.signal]);
   const request: DrainRequest = {
     method: 'media.drain', phase: 'drain', instanceId: window.instanceId, streamId: window.streamId, documentId: window.documentId,
@@ -30,17 +30,17 @@ export async function drainMediaDesktop(ctx: HostIpcHandlerContext, documents: R
       throw Error('MEDIA_DRAIN_UNCONFIRMED');
   }
   await exchange(request);
-  let requested = false;
+  let settle: (() => Promise<void>) | undefined;
   return {
     check,
     async confirm() {
       check();
-      if (requested) throw Error('MEDIA_DRAIN_ALREADY_REQUESTED');
-      requested = true;
+      if (settle) throw Error('MEDIA_DRAIN_ALREADY_REQUESTED');
+      settle = client.reserveHold(() => exchange({ ...request, phase: 'release' }));
       await exchange({ ...request, phase: 'hold' });
     },
     async release() {
-      if (requested) await exchange({ ...request, phase: 'release' });
+      await settle?.();
     },
   };
 }

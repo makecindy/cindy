@@ -59,6 +59,7 @@ export function createMediaWindows(key: KeyObject) {
       let sequence = 0;
       let pending: { bytes: Buffer; check: Check } | undefined;
       let held: { release: Check; bytes: Buffer } | undefined;
+      let released: Buffer | undefined;
       let closed = false;
       function finish() {
         if (!held) return;
@@ -70,8 +71,11 @@ export function createMediaWindows(key: KeyObject) {
         if (closed || request.method !== 'media.drain') changed();
         if (request.phase === 'release') {
           const bytes = drainReceiptBytes(request);
-          if (!held?.bytes.equals(bytes)) changed();
-          finish();
+          if (held) {
+            if (!held.bytes.equals(bytes)) changed();
+            finish();
+            released = bytes;
+          } else if (!released?.equals(bytes)) changed();
           return sign(null, bytes, key).toString('base64url');
         }
         if (request.phase === 'hold') {
@@ -93,6 +97,7 @@ export function createMediaWindows(key: KeyObject) {
             !Number.isSafeInteger(request.sequence) || request.sequence <= sequence ||
             typeof request.operation !== 'string' || !/^[a-f0-9-]{36}$/.test(request.operation) ||
             request.instanceId !== ports.instanceId || !Array.isArray(request.documents)) changed();
+        released = undefined;
         sequence = request.sequence;
         pending = undefined;
         const initial = revision;
