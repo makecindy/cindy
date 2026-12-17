@@ -3,7 +3,7 @@ import {
   InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, StallDiagnostics, acceptedPushDeflateDictionaries,
   bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
   encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
-  isMediaPlaybackRead, isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_SUBSCRIBE_CHANNEL, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, isLatestHistoryRead, resolveInvokePriority,
+  isMediaPlaybackRead, isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, isLatestHistoryRead, resolveInvokePriority,
   type ListingUnderlyingControls, type DeviceLinkErrorCode, type DeviceLinkPeerLinkSnapshot, type DeviceLinkPeerRouteStateChanged, type DeviceLinkTransferCodec,
   type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type OutboundSendGuard, type PresenceSnapshot,
   type PushPayload, diagnosticChannel, diagnosticRef, invokeIntendedHoldMs, shortDeviceRef,
@@ -929,7 +929,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (!session) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
     const peer = this.peer(dst);
     const { channel, args, ...extra } = payload;
-    const topics = channel === DL_SUBSCRIBE_CHANNEL && isRecord(args?.[0]) ? args[0].topics : undefined;
+    const subscriptionChange = channel === DL_SUBSCRIBE_CHANNEL || channel === DL_UNSUBSCRIBE_CHANNEL;
+    const topics = subscriptionChange && isRecord(args?.[0]) ? args[0].topics : undefined;
     const unlinkedSessions = !isScopedPeer(dst) && Array.isArray(topics) && topics.length === 1 && topics[0] === 'sessions';
     const effectiveTimeoutMs = timeoutMs ?? this.requestTimeout();
     const deadline = performance.now() + effectiveTimeoutMs;

@@ -1,4 +1,4 @@
-import { DL_SUBSCRIBE_CHANNEL } from '@cindy/device-link';
+import { DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { SessionHandle, SessionResult } from '../session/peer.js';
 import { AgentNetSessionLinks } from '../session/sessionLinks.js';
@@ -34,20 +34,26 @@ afterEach(() => { vi.useRealTimers(); });
 const resources = { channel: 'maker:remote-resources:list', args: [{ collectionId: 'skills', client: { protocolVersion: 1, primitives: [] } }] };
 const catalog = { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] };
 
-it('permits only the same-account sessions subscription after outbound close', async () => {
+it.each([DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL])('permits only the same-account sessions topic for %s after outbound close', async channel => {
   const { links, calls } = setup();
   try {
     await links.openLink('peer', {});
     links.closeLink('peer', 'user', 'outbound');
-    const subscribe = (topics: string[]) => links.invoke('peer', { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics }] });
-    const listing = subscribe(['sessions']);
-    expect(calls.map(call => call.channel)).toEqual([DL_SUBSCRIBE_CHANNEL]);
-    calls[0]!.respond('subscribed');
-    await expect(listing).resolves.toEqual({ ok: true, result: 'subscribed' });
-    await expect(subscribe(['sessions', 'session:detail'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
-    await expect(subscribe(['session:detail'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    const invoke = (deviceId: string, topics: string[]) => links.invoke(deviceId, { channel, args: [{ topics }] });
+    const listing = invoke('peer', ['sessions']);
+    expect(calls.map(call => call.channel)).toEqual([channel]);
+    calls[0]!.respond('done');
+    await expect(listing).resolves.toEqual({ ok: true, result: 'done' });
+    await expect(invoke('peer', ['sessions', 'session:detail'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    await expect(invoke('peer', ['session:detail'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    await expect(invoke('peer', [])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    for (const scoped of [sharedTaskGuestPeer('task', 'member', 'guest'), providerShareHostPeer('share', 'host')]) {
+      await links.openLink(scoped, {});
+      links.closeLink(scoped, 'user', 'outbound');
+      await expect(invoke(scoped, ['sessions'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    }
     await expect(links.invoke('peer', { channel: 'maker:worker:update', args: [] })).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
-    expect(calls.map(call => call.channel)).toEqual([DL_SUBSCRIBE_CHANNEL]);
+    expect(calls.map(call => call.channel)).toEqual([channel]);
   } finally { links.stop(); }
 });
 
