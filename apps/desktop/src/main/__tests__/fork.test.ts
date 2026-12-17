@@ -1069,6 +1069,57 @@ describe('forkSessionAtMessage', () => {
       }
     },
   );
+  it('omits ACP audio bytes from fork recovery handoff text', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      for (const table of [sessions, messages]) {
+        const config = getTableConfig(table);
+        sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
+          `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`,
+        ).join(', ')})`);
+      }
+      const db = drizzle(sqlite, { schema });
+      db.insert(sessions).values({ id: 'src-session', title: 'Audio', sdkSessionId: 'native-source',
+        agentDeviceId: 'device-b', agentKind: 'acp', model: 'audio-model',
+        providerId: 'acp-plugin:fixture:engine', createdAt: 1, updatedAt: 1 }).run();
+      const audioData = 'UklGRgAAAABXQVZF';
+      db.insert(messages).values([
+        { id: 'q', clientId: 'q', sessionId: 'src-session', role: 'user', content: '"question"', createdAt: 1000 },
+        { id: 't', clientId: 't', sessionId: 'src-session', role: 'tool_result',
+          content: JSON.stringify({ fullText: JSON.stringify({ content: [
+            { type: 'text', text: 'receipt 42' },
+            { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: audioData },
+          ] }) }), createdAt: 1001 },
+        { id: 'a', clientId: 'a', sessionId: 'src-session', role: 'assistant', content: '"answer"',
+          agentMeta: JSON.stringify({ uuid: 'missing-anchor' }), createdAt: 1002 },
+      ]).run();
+      snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
+      commitContextRebuildMock.mockImplementationOnce((sessionId, handoff, meta) => commitContextRebuildWithPorts({
+        now: Date.now, createId: randomUUID, tx: (name, args) => snapshotClient!.tx(name, args),
+      }, sessionId, handoff, meta));
+      createMessageMock.mockImplementationOnce(async (sessionId, body) => {
+        const { row } = await writeMessageRow(snapshotClient!, sessionId, body);
+        return messageToCamel(row);
+      });
+      remoteInvokeMock.mockImplementation(async (_device, _channel, [request]) => request.op === 'caps'
+        ? { ok: true, result: { version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024,
+            maxPayloadBytes: 2048, nativeFork: true } }
+        : { ok: false, error: { code: 'REMOTE_AGENT_FORK_FAILED', message: 'native history unavailable' } });
+      const child = await forkSessionAtMessage('src-session', 'a');
+      const markerRow = sqlite.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'context_rebuild'")
+        .get(child.id) as { content: string };
+      const marker = JSON.parse(markerRow.content);
+      expect(marker.sourceAgentKind).toBe('acp');
+      expect(marker.handoff).not.toContain(audioData);
+      expect(marker.handoff).toContain('[audio omitted]');
+      expect(marker.handoff).toContain('spoken receipt');
+      expect(marker.handoff).toContain('receipt 42');
+    } finally {
+      await snapshotClient?.dispose();
+      snapshotClient = null;
+      sqlite.close();
+    }
+  });
   it.each([
     ['append', 'inproc'], ['rewind', 'inproc'], ['delete', 'inproc'], ['edit', 'inproc'], ['unchanged', 'inproc'],
     ['append', 'file'], ['append', 'inline'], ['remote-append', 'inproc'],

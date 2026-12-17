@@ -19,7 +19,8 @@ import { WorkerTeamView } from '../WorkerTeamView';
 import { workerTeamAppendDraftScope } from '../workerTeamDraftMemory';
 import { createOrcaEnableRequest } from '../orcaMemberCreation';
 import { createWorkerDraft, type WorkerMemberDraft } from '../workerFormDraft';
-import type { WorkerTeamDevice, WorkerTeamDraft, WorkerTeamExistingMember, WorkerTeamLimits } from '../workerTeamDraft';
+import type { SelectableCompanion } from '../WorkerFormFields';
+import { workerTeamMemberDraft, type WorkerTeamDevice, type WorkerTeamDraft, type WorkerTeamExistingMember, type WorkerTeamLimits } from '../workerTeamDraft';
 import { favoriteFieldValue, restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
 
 const recognition = vi.hoisted(() => new Map<string, PromiseWithResolvers<string | null>>());
@@ -114,11 +115,12 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} identity={null} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, onArchiveExistingMember, submitHint, onOpenLimitSettings, restoreMember = () => createWorkerDraft(false) }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, onArchiveExistingMember, submitHint, onOpenLimitSettings, restoreMember = () => createWorkerDraft(false) }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
   devices?: readonly WorkerTeamDevice[];
+  companions?: readonly SelectableCompanion[];
   devicesReady?: boolean;
   draftMemoryScope?: React.ComponentProps<typeof WorkerTeamView>['draftMemoryScope'];
   directory?: string;
@@ -173,7 +175,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesRead
         devicesReady={devicesReady}
         draftMemoryScope={draftMemoryScope}
         roles={['developer', 'reviewer']}
-        companions={[]}
+        companions={companions}
         limits={limits}
         onOpenLimitSettings={onOpenLimitSettings}
         favoritesContext={favoritesContext}
@@ -1361,6 +1363,79 @@ describe('team favorites', () => {
   beforeEach(() => {
     vi.stubEnv('DEV', true);
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  });
+
+  it.each([
+    { name: '  Release companion with a very long name  ', expected: 'Release companion with a very lo' },
+    { name: '   ', expected: 'teammate' },
+    { name: undefined, expected: 'teammate' },
+  ])('snapshots a companion with a blank draft role and name $name', async ({ name, expected }) => {
+    setUpFavoriteStorage();
+    const values = { ...createWorkerDraft(false), selectedRole: null, customRole: '  ', selectedBotKey: 'local:release-bot' };
+    const companion = name === undefined ? undefined : { name };
+    const snapshot = snapshotWorkerTeamMember(values, companion);
+    expect(snapshot.role).toBe(expected);
+    expect(snapshotWorkerTeamMember(restoreWorkerTeamFavoriteMember(snapshot), companion)).toEqual(snapshot);
+    const result = await saveOrcaTeamFavorite(ownerId, { name: 'Release', members: [snapshot] });
+    expect(result.ok).toBe(true);
+  });
+
+  it('saves a companion model route with an empty provider and optional location fields', async () => {
+    setUpFavoriteStorage();
+    const companion: SelectableCompanion = {
+      key: 'local:release-bot', id: 'release-bot', kind: 'local', name: 'Release buddy',
+      description: '', deviceId: null, deviceName: null, supported: true,
+      bot: {
+        id: 'release-bot', name: 'Release buddy', description: '', avatar: '', avatarColor: '',
+        enabled: true, skills: [], createdAt: 1, sessions: [],
+        capabilities: {
+          harness: 'codex', model: 'companion-model', effort: '', fastMode: false,
+          modelChain: [{ harness: 'codex', model: 'companion-model', providerId: '', effort: '', fastMode: false, agentDeviceId: '', modelGroup: '' }],
+          skillMode: 'inherit', skillsExcluded: [], toolsetMode: 'inherit', toolsets: [],
+          mcpMode: 'inherit', mcpServers: [], memory: true, permissions: 'auto',
+        },
+      },
+    };
+    const values = workerTeamMemberDraft({ kind: 'companion', companion }, () => ({ ...createWorkerDraft(false), selectedRole: null }));
+    expect(values.providerSource).toBe('');
+    const snapshot = snapshotWorkerTeamMember(values, companion);
+    expect(snapshot).toMatchObject({ role: companion.name, providerId: null, model: 'companion-model' });
+    expect(snapshot).not.toHaveProperty('agentDeviceId');
+    expect(snapshot).not.toHaveProperty('modelGroup');
+    const result = await saveOrcaTeamFavorite(ownerId, { name: 'Release', members: [snapshot] });
+    expect(result.ok).toBe(true);
+  });
+
+  it('saves a directly added remote companion and retains its role when reapplied', async () => {
+    setUpFavoriteStorage();
+    const device = { deviceId: 'remote', name: 'Mini', platform: null, supported: true, online: true, supportsCompanionWorker: true };
+    const bot = {
+      deviceId: device.deviceId, deviceName: device.name, id: 'reviewer', name: 'Tutor', online: true,
+      avatar: '', avatarColor: '', description: '', preview: '', activityAt: 1, sessionId: null,
+    };
+    const companion = { ...bot, bot, key: 'remote:reviewer', kind: 'remote' as const, supported: true };
+    const planner = (ready: boolean) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom} initiallyEmpty
+      favoritesContext={localFavoriteContext} devicesReady={ready} devices={ready ? [device] : []} companions={ready ? [companion] : []}
+      restoreMember={() => ({ ...createWorkerDraft(false), selectedRole: null })} />;
+    const user = userEvent.setup();
+    const view = render(planner(true));
+    await user.click(screen.getByRole('button', { name: 'Open planner' }));
+    await user.click(screen.getByRole('button', { name: 'Mini orca.createWorker.deviceOnline' }));
+    const picker = within(screen.getByRole('dialog', { name: 'orca.teamView.addToComputer' }));
+    await user.click(picker.getByRole('radio', { name: 'Tutor· Mini' }));
+    await user.click(picker.getByRole('button', { name: 'orca.teamView.addMember' }));
+    const nav = within(screen.getByRole('navigation'));
+    await user.click(nav.getByRole('button', { name: 'orca.teamView.favorites.saveNew' }));
+    expect(listOrcaTeamFavorites(ownerId)[0]?.members).toMatchObject([{ botId: bot.id, executionDeviceId: device.deviceId, role: bot.name }]);
+    const favorite = nav.getByRole('button', { name: bot.name });
+    expect(within(favorite).queryByText('orca.teamView.favorites.modified')).toBeNull();
+    view.rerender(planner(false));
+    expect(within(favorite).queryByText('orca.teamView.favorites.modified')).toBeNull();
+    view.rerender(planner(true));
+    await user.click(nav.getByRole('button', { name: 'orca.teamView.favorites.blank' }));
+    await user.click(favorite);
+    expect(within(favorite).queryByText('orca.teamView.favorites.modified')).toBeNull();
+    expect(screen.getByText('orca.teamView.favorites.saved')).toBeTruthy();
   });
 
   it('flags a missing favorite computer only after the device list resolves', async () => {

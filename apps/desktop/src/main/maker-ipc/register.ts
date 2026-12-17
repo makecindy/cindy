@@ -2067,6 +2067,7 @@ import {
   turnUiLanguageFromSendOpts,
 } from './uiLanguageErrorNote.js';
 import {
+  assertPluginInstallAlwaysAllowDecisionOrigin,
   assertResolveInteractionOrigin,
   attributeSubmittedCard,
   completeSharedProviderTrustDecision,
@@ -11898,6 +11899,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const { handoff, handoffCoverage } = buildHandoff(history, {
           fromLabel: label,
           toLabel: label,
+          fromAgentKind: session.agentKind,
           sessionId,
           targetContextWindow: await resolveDesktopHandoffWindow(sessionId, {
             ...row, agentKind: session.agentKind,
@@ -28055,6 +28057,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (pendingInteractionResolvers.get(requestId) !== pendingQuestion) return { accepted: false };
         if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, decision]);
       }
+      assertPluginInstallAlwaysAllowDecisionOrigin({
+        decision: submitted.decision,
+        sharedTask: Boolean(sharedTask),
+        assertTrustedLocalRenderer: () => assertTrustedAppRendererEvent(event),
+        getPending: () => pendingInteractionResolvers.get(requestId),
+      });
       if (
         !(await completeSharedProviderTrustDecision({
           requestId,
@@ -28589,6 +28597,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const { handoff: baseHandoff, handoffCoverage } = buildHandoff(source, {
       fromLabel: 'the plugin engine',
       toLabel: 'the plugin engine',
+      fromAgentKind: dbToMakerEngineKind(row.agentKind),
       sessionId,
       targetContextWindow,
       reason: 'native-session-recovery',

@@ -18305,8 +18305,6 @@
     },
     "planReview": {
       "title": "Passer en revue le plan de l'Agent",
-      "hintSelect": "Sélectionnez du texte pour laisser un commentaire à l'Agent",
-      "hintEditMode": "Utilisez le mode @ Commentaire pour laisser des commentaires en ligne",
       "restoreAria": "Restaurer la visionneuse de plan",
       "toolbar": {
         "edit": "Modifier le plan",
@@ -18360,6 +18358,8 @@
       "alwaysAllowScoped": "Toujours autoriser {{scope}} dans cette tâche",
       "alwaysAllowScopedHint": "S'applique à toute la tâche, et uniquement à ce qui est listé ici.",
       "alwaysAllowSessionHint": "S'applique à toute la tâche, pas seulement à cette demande.",
+      "alwaysAllowForgePlugin": "Toujours autoriser",
+      "alwaysAllowForgePluginHint": "Ne plus demander de confirmation lors des mises à jour de ce plugin développé localement depuis le même dossier.",
       "autoReviewUnavailable": "La revue automatique n'a pas pu aboutir. Confirmez si vous autorisez cette action.",
       "autoReviewReason": "La revue automatique nécessite votre décision : {{reason}}",
       "titleCommand": "Autoriser l'exécution de cette commande ?",
