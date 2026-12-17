@@ -17,14 +17,20 @@ import { setCustomProviders } from '../../../../desktop/src/main/maker-host/acti
 import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { hostOutbound } from '../../outbound.mjs';
 import { createProviderFetchSources } from './providerFetchSources.js';
+import { providerCustomFamily } from '../../assembly/provider-custom.js';
+import { createProviderSettingsQueues } from '../../ipc-bindings/provider-custom.js';
+import { getCustomProvider, createCustomProvider } from '../../../../desktop/src/main/maker-host/custom-provider-store.js';
+import type { HostAssemblyContext } from '../../assembly/context.js';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, writable = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'provider-fetch-')));
   configureUserDataDir(root);
   const occupancy = await acquireHostAdmission(root, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
   const lease = Object.assign(occupancy.admission!, { assertDeliveryCurrent: () => occupancy.admission!.assertCurrent() });
   const db = new Database(join(root, 'providers.db'));
-  db.exec("CREATE TABLE custom_providers (id TEXT PRIMARY KEY, name TEXT); INSERT INTO custom_providers VALUES ('fixture','original')");
+  if (writable) db.exec('CREATE TABLE custom_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, runtimes TEXT NOT NULL, '
+    + 'auth TEXT, sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)');
+  else db.exec("CREATE TABLE custom_providers (id TEXT PRIMARY KEY, name TEXT); INSERT INTO custom_providers VALUES ('fixture','original')");
   const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
   setCurrentDbClient(client, 'owner');
   const requests: IncomingMessage[] = [];
@@ -208,4 +214,97 @@ test('saved OAuth model discovery refreshes through the guarded transport and pr
   await assert.rejects(list());
   assert.deepEqual(f.requests.map(r => r.method), ['POST', 'GET', 'POST']);
   assert.deepEqual(f.db.prepare('SELECT value FROM tokens').get(), { value: 'replacement' });
+});
+
+async function refreshFixture(t: TestContext) {
+  const fixtureState = await fixture(t, true);
+  const { sources, url } = fixtureState;
+  const initial = { id: 'fixture', name: 'Fixture', runtimes: { codex: { baseUrl: url, models: [{ id: 'manual', name: 'Manual' }] } } };
+  await createCustomProvider(initial);
+  const handlers = providerCustomFamily.bind({
+    providerDocument: () => ({ diagnostics: sources }),
+    assertWritable() {},
+    providerCustom: {
+      providerSettingsQueues: createProviderSettingsQueues(),
+      providerCustom: {
+        getConfig: () => ({
+          customProviderHeaders: { splitCustomProviderHeaders: (config: unknown) => ({ config, headers: {} }) },
+          publicViewsReadOnly: () => [], list: async () => [],
+          mutationSecrets: { readHeaders: () => null, readKey: () => null },
+        }),
+        codexHostChange: () => ({
+          listBusyLocalSessionIds: () => ['busy'],
+          prepare: async () => ({ async finalize() {}, cancel() {} }),
+        }),
+        hasProviderGroup: () => false,
+      },
+      withAvailabilityPolicyMutation: async (_id: string, run: () => unknown) => run(),
+      broadcastProviderChanged() {}, broadcastReferenceModelPricingChanged() {},
+      isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => 0,
+    },
+  } as unknown as HostAssemblyContext);
+  const update = handlers['maker:provider:custom:update'];
+  return { ...fixtureState, update, initial, read: () => getCustomProvider('fixture') };
+}
+
+test('persists a Host listing only for the document that discovered the models', async t => {
+  const { sources, makeCaller, spec, update, initial, read, respond, state } = await refreshFixture(t);
+  respond((_req, res) => res.end(JSON.stringify({ data: [{ id: 'upstream' }] })));
+  const result = await sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
+  assert.ok(result.listingReceipt);
+  const config = structuredClone(initial);
+  const models = [...config.runtimes.codex.models, { id: 'upstream', name: 'Upstream', discoveredMetadata: {}, listedUpstream: true }];
+  config.runtimes.codex.models = models;
+  const args = [config, {}, { listingReceipts: { codex: result.listingReceipt } }];
+  const original = state.document;
+  state.document = {};
+  await assert.rejects(async () => update(args, makeCaller()));
+  state.document = original;
+  await update(args, makeCaller());
+  assert.deepEqual((await read())?.runtimes.codex?.models.filter(model => model.listedUpstream).map(model => model.id), ['upstream']);
+  await assert.rejects(async () => update(args, makeCaller()));
+  for (const missing of [true, false]) {
+    const id = missing ? 'replacement' : 'upstream';
+    respond((_req, res) => res.end(JSON.stringify({ data: [{ id }] })));
+    const next = await sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
+    assert.ok(next.listingReceipt);
+    const refreshed = structuredClone(config);
+    refreshed.runtimes.codex.models = models.map(model => model.id === 'upstream' && missing
+      ? { ...model, missingUpstream: true } : model);
+    await update([refreshed, {}, { listingReceipts: { codex: next.listingReceipt } }], makeCaller());
+    const stored = (await read())?.runtimes.codex?.models;
+    assert.deepEqual(stored?.map(model => model.id), ['manual', 'upstream']);
+    assert.deepEqual(stored?.filter(model => model.missingUpstream).map(model => model.id), missing ? ['upstream'] : []);
+  }
+});
+
+test('a newer listing supersedes an older response before the settings write', async t => {
+  const { sources, makeCaller, spec, update, initial, read } = await refreshFixture(t);
+  const list = () => sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
+  const older = await list();
+  const newer = await list();
+  assert.ok(older.listingReceipt && newer.listingReceipt);
+  const save = (receipt: string) => update([initial, {}, { listingReceipts: { codex: receipt } }], makeCaller());
+  const before = await read();
+  await assert.rejects(async () => save(older.listingReceipt!));
+  assert.deepEqual(await read(), before);
+  await save(newer.listingReceipt);
+});
+
+test('a pending Codex reload confirmation permits one confirmed save with the same listing', async t => {
+  const { sources, makeCaller, spec, update, initial, read } = await refreshFixture(t);
+  const result = await sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
+  assert.ok(result.listingReceipt);
+  const config = structuredClone(initial);
+  Object.assign(config.runtimes.codex, { supportsImageGeneration: true, wireProtocol: 'openai-responses' });
+  const options = { source: 'manual-settings', listingReceipts: { codex: result.listingReceipt } };
+  const before = await read();
+  assert.deepEqual(await update([config, {}, options], makeCaller()), {
+    ok: false, confirmationRequired: 'codex-image-generation-reload', busyCount: 1,
+  });
+  assert.deepEqual(await read(), before);
+  const confirm = async () => update([config, {}, { ...options, codexImageGenerationRestartPolicy: 'interrupt' }], makeCaller());
+  await confirm();
+  assert.equal((await read())?.runtimes.codex?.supportsImageGeneration, true);
+  await assert.rejects(confirm);
 });
