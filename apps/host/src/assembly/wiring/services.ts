@@ -39,8 +39,8 @@ import { getActiveCatalog, getActiveCatalogRevision, setActiveCatalog, setDiscov
 import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/maker-host/codexModelMapping.js';
 import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
-import WebSocket from 'ws';
-import { createHostWebSocketAgent, hostOutbound } from '../../outbound.mjs';
+import { hostOutbound } from '../../outbound.mjs';
+import { createHostSharedTaskNetworkPorts } from '../../agent/wave4/sharedTaskSelectionCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, writeAppearanceSettingsPatch } from '../../profile-settings.mjs';
@@ -659,35 +659,19 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
         realm: () => s.account.realm === 'cn' || s.account.realm === 'global' ? s.account.realm : hostPackageRegion(),
         credentials: authorize => s.captureOwnerCredentials?.('codec', authorize) ?? null,
         transport: () => source.captureSharedTaskTransport?.() ?? null,
-        network: {
-          selection: () => {
-            const activeRealm = s.account.realm === 'cn' || s.account.realm === 'global' ? s.account.realm : hostPackageRegion();
-            const endpoints = readAuthEndpoints(activeRealm, source.configDir ?? s.layout?.configDir);
-            return {
-              subject: s.accountUser?.id ?? s.runtime.owner ?? null,
-              realm: activeRealm,
-              app: activeRealm === 'cn' ? 'cindycn' : 'cindy',
-              serverRoot: endpoints.deviceLinkApiBaseUrl ?? '',
-              authApiBaseUrl: endpoints.authApiBaseUrl,
-              encryptedActive: false,
-              allowLegacy: true,
-              service: null,
-            };
-          },
-          displayName: () => s.accountUser?.name ?? s.accountUser?.email ?? readHostDeviceName() ?? null,
-          member: async (_route, guard) => {
-            guard();
-            throwIpcError('UNSUPPORTED_CAPABILITY', 'Encrypted sharing member client unavailable');
-          },
+        network: createHostSharedTaskNetworkPorts({
+          profileDir,
+          current: source.current,
+          account: () => s.account,
+          accountUser: () => s.accountUser,
+          runtimeOwner: () => s.runtime.owner,
+          deviceId: () => (s.currentDeviceId === device ? device : null),
+          hasExplicitDeviceId: () => device !== undefined || s.currentDeviceId !== undefined,
+          endpointDir: () => source.configDir ?? (process.env.CINDY_HOST_ENDPOINT_DIR?.trim() || s.layout?.configDir),
+          transport: () => source.captureSharedTaskTransport?.() ?? null,
+          credentials: authorize => s.captureOwnerCredentials?.('codec', authorize) ?? null,
           serverApi: s.serverApi,
-          outboundFetch: (input, init, beforeDispatch) => hostOutbound.outboundFetch(input, init, beforeDispatch),
-          openSocket: async (url, options, guard) => {
-            guard();
-            const agent = await createHostWebSocketAgent(url);
-            guard();
-            return new WebSocket(url, { headers: options?.headers, agent } as WebSocket.ClientOptions) as never;
-          },
-        },
+        }),
         queue: (sessionId, clientId) => {
           const items = queue?.projection?.(sessionId)?.items;
           const item = Array.isArray(items) ? items.find((entry: { clientId?: unknown }) => entry?.clientId === clientId) : undefined;

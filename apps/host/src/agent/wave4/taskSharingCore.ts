@@ -48,12 +48,13 @@ import type { createHostDeviceLink } from '../../device-link.js';
 import { createHostSharedTaskApi } from '../../shared-tasks.js';
 import type { HostOrca } from '../orca.js';
 import { cutoverSharedTasks, type SharingTransfer } from '../shared-task-cutover.js';
-import type { SharedTaskNetworkPorts } from '../shared-task-network.js';
+import { sharedTaskSelectionStamp, type SharedTaskNetworkPorts } from '../shared-task-network.js';
 import { createSharedTaskResources } from '../shared-task-resources.js';
 import { createSharedTaskTransport, type SharedTaskTransportPorts } from '../shared-task-transport.js';
 import { captureWindow, type OperationAuthority } from '../m10/deviceOperationOrigin.js';
 import { createOrcaProjectGrant } from '../m10/orcaProjectGrant.js';
 import { registerSharedTaskDeletion, type DeviceOpsPorts } from './deviceOpsBridge.js';
+import type { SharedTaskEncryptedMemberPort } from './sharedTaskSelectionCore.js';
 
 export type TaskSharingChannel = 'shared-task:account' | 'maker:shared-task';
 export type TaskSharingScope = {
@@ -69,20 +70,24 @@ type DeviceLinkTransport = NonNullable<ReturnType<ReturnType<typeof createHostDe
 type SharedRuntime = Pick<
   Awaited<ReturnType<typeof startHostSharedTasks>>,
   'stop' | 'rollback' | 'maker:shared-task' | 'shared-task:account' | 'authorizeTransport' | 'captureGuestDelegation' | 'openJoined' | 'withSessionDeletion'
->;
+> & { released?: () => boolean };
 type CutoverRuntime = Awaited<ReturnType<typeof cutoverSharedTasks>>;
 
 export interface TaskSharingTransportSource {
   links: SharedTaskTransportPorts['links'];
   routed?: SharedTaskTransportPorts['routed'];
   dispatch: SharedTaskTransportPorts['dispatch'];
-  settings: Pick<ReturnType<typeof createDeviceLinkSettingsStore>, 'updateDeviceLinkSetting' | 'readDeviceLinkSettings'>;
+  settings: Pick<ReturnType<typeof createDeviceLinkSettingsStore>, 'updateDeviceLinkSetting' | 'readDeviceLinkSettings'> & {
+    inspectDeviceLinkSettings?: ReturnType<typeof createDeviceLinkSettingsStore>['inspectDeviceLinkSettings'];
+  };
   getHello: SharedTaskTransportPorts['getHello'];
   deviceId(): string | null;
   generation(): number;
   hasCapability(capability: string): boolean;
   isOnline(): boolean;
   networkId?(): string | undefined;
+  encryptedMember?: SharedTaskEncryptedMemberPort;
+  closeConnection?(): void | Promise<void>;
   assertCurrent: Check;
   bindSharedTaskHandler?: DeviceLinkTransport['bindSharedTaskHandler'];
 }
@@ -202,16 +207,23 @@ async function assertSessionMovableHost(
 }
 
 interface ActiveSharing {
+  readonly mode: 'direct' | 'transfer';
   readonly runtime: SharedRuntime;
   readonly transport: ReturnType<typeof createSharedTaskTransport> | null;
   readonly owner: string;
   readonly ownerGeneration: number;
   readonly realm: 'cn' | 'global';
+  readonly deviceId: string;
   readonly db: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
   readonly lease: Lease;
   readonly assertRetained?: Check;
+  readonly isConnectionCurrent: () => boolean;
+  readonly markRetiring: () => void;
+  readonly isReleased: () => boolean;
   readonly unbindDevice: () => void;
   readonly unregisterDeletion: () => void;
+  readonly isUnbound: () => boolean;
+  readonly disposeTransport: () => void;
 }
 
 export function createTaskSharingCore(ports: TaskSharingPorts) {
@@ -220,7 +232,8 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
   let retired = false;
   let stopping: Promise<void> | undefined;
   let active: ActiveSharing | undefined;
-  let opening: { key: string; promise: Promise<ActiveSharing> } | undefined;
+  let retiring: { entry: ActiveSharing; promise?: Promise<void> } | undefined;
+  let opening: { ownerKey: string; key: string; promise: Promise<ActiveSharing> } | undefined;
 
   function windowAuthority(request: HostIpcHandlerContext, grant: TaskSharingScope): OperationAuthority {
     return {
@@ -241,8 +254,51 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
     };
   }
 
-  function startupKey(owner: string, ownerGeneration: number, realm: string, db: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>, lease: Lease) {
+  function ownerStartupKey(
+    owner: string,
+    ownerGeneration: number,
+    realm: string,
+    db: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>,
+    lease: Lease,
+  ) {
     return `${owner}\u0000${ownerGeneration}\u0000${realm}\u0000${db.clientEpoch}\u0000${lease.profile}`;
+  }
+
+  function retireEntry(entry: ActiveSharing): Promise<void> {
+    if (retiring && retiring.entry !== entry) {
+      return Promise.reject(throwIpcError('PRECONDITION_FAILED', 'Another shared task runtime retirement is pending'));
+    }
+    if (retiring?.promise) return retiring.promise;
+    entry.markRetiring();
+    if (active === entry) active = undefined;
+    const slot: { entry: ActiveSharing; promise?: Promise<void> } = retiring ?? { entry };
+    retiring = slot;
+    const run = (async () => {
+      entry.unbindDevice();
+      entry.unregisterDeletion();
+      try {
+        await entry.runtime.stop();
+      } catch (error) {
+        if (entry.isReleased() && entry.isUnbound()) {
+          entry.disposeTransport();
+          if (retiring === slot) retiring = undefined;
+        }
+        throw error;
+      }
+      if (!entry.isReleased()) {
+        unavailable('Shared task runtime lock not released');
+      }
+      if (!entry.isUnbound()) {
+        unavailable('Shared task runtime handlers not unbound');
+      }
+      entry.disposeTransport();
+      if (retiring === slot) retiring = undefined;
+    })().catch(error => {
+      if (slot.promise === run) slot.promise = undefined;
+      throw error;
+    });
+    slot.promise = run;
+    return run;
   }
 
   function assertOwnerRetained(
@@ -281,166 +337,286 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
     if (transferInput) return startFromTransfer(transferInput);
     const direct = ports.sharedTasks;
     if (!direct) unavailable('Shared task ports unavailable');
-    const stamp = ports.readOwnerStamp();
-    const owner = stamp.dataOwnerId;
-    const ownerGeneration = stamp.ownerGeneration;
-    const db = getCurrentDbClientSnapshot();
-    const lease = ports.admission();
-    const realm = direct.realm();
-    if (!owner || !db || db.userId !== owner || !lease || ports.isOwnerBoundaryPending()) unavailable();
-    assertOwnerLive(owner, ownerGeneration, db, lease);
-    const key = startupKey(owner, ownerGeneration, realm, db, lease);
-    if (active) {
-      if (active.owner === owner && active.ownerGeneration === ownerGeneration && active.realm === realm &&
-          active.db === db && active.lease === lease) {
-        return active;
-      }
-      unavailable('Shared task runtime belongs to another owner generation');
-    }
-    if (opening) {
-      if (opening.key !== key) unavailable('Shared task startup already in flight for another owner');
-      const ready = await opening.promise;
-      assertOwnerLive(owner, ownerGeneration, db, lease, true);
-      if (active !== ready) unavailable();
-      return ready;
-    }
-    const flight = (async (): Promise<ActiveSharing> => {
-      const transportSource = direct.transport();
-      const deviceId = direct.deviceId() ?? transportSource?.deviceId() ?? null;
-      if (!transportSource || !deviceId) unavailable('Device link transport unavailable');
-      const checkRetained = () => {
-        assertOwnerRetained(owner, ownerGeneration, db, lease);
-        transportSource.assertCurrent();
-      };
-      const checkDelivery = () => {
-        assertOwnerLive(owner, ownerGeneration, db, lease, true);
-        transportSource.assertCurrent();
-      };
-      const resourceAdmission = {
-        profile: lease.profile,
-        assertCurrent() {
-          if (closing || retired || lifetime.signal.aborted || stopping) unavailable();
-          if (ports.heldReason()) unavailable('Profile held');
-          lease.assertCurrent();
-          ports.assertWritable();
-        },
-        assertDeliveryCurrent() {
-          if (retired) unavailable();
-          if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
-          else lease.assertCurrent();
-        },
-      };
-      const codec = direct.credentials(checkDelivery);
-      if (!codec) unavailable('Shared task credentials unavailable');
-      let liveRuntime: SharedRuntime | undefined;
-      let builtNetwork: SharedTaskResources['network'] | undefined;
-      let transport: ReturnType<typeof createSharedTaskTransport> | null = null;
-      let unbindDevice = () => {};
-      let unregisterDeletion = () => {};
-      let started: SharedRuntime | undefined;
-      try {
-        const resources = await createSharedTaskResources({
-          profile: ports.profileDir,
-          owner,
-          deviceId,
-          admission: resourceAdmission,
-          db: db.client,
-          credentials: codec,
-          settings: transportSource.settings,
-          network: direct.network,
-          assertLocked: checkRetained,
-          assertOwner: checkRetained,
-          invitations: () => direct.invitations?.() ?? [],
-          queue: direct.queue,
-          interaction: direct.interaction,
-          changed: direct.changed,
-          revoke: (id, member) => { transport?.revoke(id, member); },
-          refreshFailed: direct.refreshFailed,
-        });
-        builtNetwork = resources.network;
-        transport = createSharedTaskTransport({
-          links: transportSource.links,
-          routed: transportSource.routed,
-          owner,
-          realm,
-          deviceId,
-          assertCurrent: checkDelivery,
-          allowLegacy: () => builtNetwork!.allowLegacy(),
-          getHello: transportSource.getHello,
-          source: () => createHostSharedTaskApi(ports.profileDir, owner, deviceId, codec, builtNetwork!, checkDelivery),
-          runtime: () => liveRuntime,
-          networkId: () => transportSource.networkId?.(),
-          dispatch: transportSource.dispatch,
-        });
-        let closedConnection = false;
-        const activeTransport = transport;
-        started = await startHostSharedTasks({
-          ...resources,
-          async connect(checkBeforeHello) {
-            checkBeforeHello(owner, deviceId, realm);
-            if (!transportSource.isOnline() || !transportSource.hasCapability(SHARED_TASK_CAPABILITY)) {
-              throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Shared task relay is offline');
-            }
-            const epoch = transportSource.generation();
-            return {
-              owner,
-              realm,
-              deviceId: () => (closedConnection ? null : transportSource.deviceId()),
-              generation: () => (closedConnection ? -1 : transportSource.generation() === epoch ? epoch : -1),
-              hasCapability: cap => !closedConnection && transportSource.hasCapability(cap),
-              scoped: activeTransport.scoped,
-              async close() { closedConnection = true; },
-            };
-          },
-        });
-        liveRuntime = started;
-        checkDelivery();
-        const entry: ActiveSharing = {
-          runtime: started,
-          transport,
-          owner,
-          ownerGeneration,
-          realm,
-          db,
-          lease,
-          unbindDevice: () => unbindDevice(),
-          unregisterDeletion: () => unregisterDeletion(),
-        };
-        const deletion = Object.freeze({
-          withSessionDeletion<T>(caller: SharedTaskCaller, sessionId: string, remove: (check: Check) => Promise<T>) {
-            if (caller.kind !== 'document' || caller.owner !== owner) unavailable();
-            const check = () => {
-              if (active !== entry || retired || stopping) unavailable();
-              assertOwnerLive(owner, ownerGeneration, db, lease);
-              caller.assertCurrent();
-            };
-            check();
-            return started!.withSessionDeletion({ kind: 'document', owner, assertCurrent: check }, sessionId, remove);
-          },
-        });
-        unregisterDeletion = registerSharedTaskDeletion(db, source => {
-          if (active !== entry || source.originalLease !== lease || source.realm !== realm ||
-              source.owner.dataOwnerId !== owner || source.owner.ownerGeneration !== ownerGeneration) return;
-          try { checkDelivery(); return deletion; } catch { return undefined; }
-        });
-        if (transportSource.bindSharedTaskHandler) {
-          unbindDevice = transportSource.bindSharedTaskHandler((peer, raw, assertAuthorized) =>
-            pairedSharedTaskCommand(peer, raw, assertAuthorized),
-          );
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (closing || retired || lifetime.signal.aborted || stopping) unavailable();
+      const stamp = ports.readOwnerStamp();
+      const owner = stamp.dataOwnerId;
+      const ownerGeneration = stamp.ownerGeneration;
+      const db = getCurrentDbClientSnapshot();
+      const lease = ports.admission();
+      const realm = direct.realm();
+      if (!owner || !db || db.userId !== owner || !lease || ports.isOwnerBoundaryPending()) unavailable();
+      assertOwnerLive(owner, ownerGeneration, db, lease);
+      const ownerKey = ownerStartupKey(owner, ownerGeneration, realm, db, lease);
+      const liveTransport = direct.transport();
+      const liveDeviceId = direct.deviceId() ?? liveTransport?.deviceId() ?? null;
+      const liveEpoch = liveTransport?.generation() ?? -1;
+      const liveSelectionStamp = sharedTaskSelectionStamp(direct.network.selection());
+      const key = `${ownerKey}\u0000${liveDeviceId ?? ''}\u0000${liveEpoch}\u0000${liveSelectionStamp}`;
+
+      if (active) {
+        if (active.owner !== owner || active.ownerGeneration !== ownerGeneration || active.realm !== realm ||
+            active.db !== db || active.lease !== lease) {
+          unavailable('Shared task runtime belongs to another owner generation');
         }
-        active = entry;
-        return entry;
-      } catch (error) {
-        unbindDevice();
-        unregisterDeletion();
-        transport?.dispose();
-        await started?.stop().catch(() => {});
-        throw error;
+        if (active.isConnectionCurrent()) {
+          return active;
+        }
+        if (active.mode !== 'direct') {
+          unavailable('Shared task transfer runtime retired');
+        }
       }
-    })();
-    opening = { key, promise: flight };
-    try { return await flight; }
-    finally { if (opening?.promise === flight) opening = undefined; }
+      if (opening) {
+        if (opening.ownerKey !== ownerKey) {
+          unavailable('Shared task startup already in flight for another owner');
+        }
+        if (opening.key === key) {
+          const ready = await opening.promise;
+          assertOwnerLive(owner, ownerGeneration, db, lease, true);
+          if (active !== ready || !ready.isConnectionCurrent()) denied('Shared task authority changed');
+          return ready;
+        }
+        await opening.promise.catch(() => undefined);
+        continue;
+      }
+
+      const flight = (async (): Promise<ActiveSharing> => {
+        if (active) {
+          if (active.owner !== owner || active.ownerGeneration !== ownerGeneration || active.realm !== realm ||
+              active.db !== db || active.lease !== lease || active.mode !== 'direct') {
+            unavailable('Shared task runtime belongs to another owner generation');
+          }
+          if (active.isConnectionCurrent()) return active;
+          await retireEntry(active);
+        }
+        if (retiring) {
+          if (retiring.entry.owner !== owner || retiring.entry.ownerGeneration !== ownerGeneration ||
+              retiring.entry.realm !== realm || retiring.entry.db !== db || retiring.entry.lease !== lease) {
+            unavailable('Shared task retirement pending for another owner generation');
+          }
+          await retireEntry(retiring.entry);
+        }
+        if (retiring || active) unavailable('Previous shared task runtime still active');
+        assertOwnerLive(owner, ownerGeneration, db, lease);
+
+        const transportSource = direct.transport();
+        const deviceId = direct.deviceId() ?? transportSource?.deviceId() ?? null;
+        if (!transportSource || !deviceId) unavailable('Device link transport unavailable');
+        if (!transportSource.isOnline() || !transportSource.hasCapability(SHARED_TASK_CAPABILITY)) {
+          throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Shared task relay is offline');
+        }
+        transportSource.assertCurrent();
+        const initialSelectionStamp = sharedTaskSelectionStamp(direct.network.selection());
+
+        let entryRetiring = false;
+        let deviceUnbound = false;
+        let deletionUnregistered = false;
+        let transportDisposed = false;
+        let connectedEpoch: number | undefined;
+        let liveRuntime: SharedRuntime | undefined;
+        let builtNetwork: SharedTaskResources['network'] | undefined;
+        let transport: ReturnType<typeof createSharedTaskTransport> | null = null;
+        let rawUnbindDevice = () => {};
+        let rawUnregisterDeletion = () => {};
+        let started: Awaited<ReturnType<typeof startHostSharedTasks>> | undefined;
+
+        const unbindDevice = () => {
+          if (deviceUnbound) return;
+          rawUnbindDevice();
+          deviceUnbound = true;
+        };
+        const unregisterDeletion = () => {
+          if (deletionUnregistered) return;
+          rawUnregisterDeletion();
+          deletionUnregistered = true;
+        };
+        const disposeTransport = () => {
+          if (transportDisposed) return;
+          transport?.dispose();
+          transportDisposed = true;
+        };
+
+        const checkRetained = () => {
+          assertOwnerRetained(owner, ownerGeneration, db, lease);
+          if (!entryRetiring) transportSource.assertCurrent();
+        };
+        const checkDelivery = () => {
+          assertOwnerLive(owner, ownerGeneration, db, lease, true);
+          if (entryRetiring) denied('Shared task authority changed');
+          transportSource.assertCurrent();
+        };
+        const resourceAdmission = {
+          profile: lease.profile,
+          assertCurrent() {
+            if (closing || retired || lifetime.signal.aborted || stopping) unavailable();
+            if (entryRetiring) denied('Shared task authority changed');
+            if (ports.heldReason()) unavailable('Profile held');
+            lease.assertCurrent();
+            ports.assertWritable();
+          },
+          assertDeliveryCurrent() {
+            if (retired) unavailable();
+            if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+            else lease.assertCurrent();
+          },
+        };
+        const codec = direct.credentials(checkDelivery);
+        if (!codec) unavailable('Shared task credentials unavailable');
+
+        try {
+          const resources = await createSharedTaskResources({
+            profile: ports.profileDir,
+            owner,
+            deviceId,
+            admission: resourceAdmission,
+            db: db.client,
+            credentials: codec,
+            settings: transportSource.settings,
+            network: direct.network,
+            assertLocked: checkRetained,
+            assertOwner: checkRetained,
+            invitations: () => direct.invitations?.() ?? [],
+            queue: direct.queue,
+            interaction: direct.interaction,
+            changed: direct.changed,
+            revoke: (id, member) => { transport?.revoke(id, member); },
+            refreshFailed: direct.refreshFailed,
+          });
+          builtNetwork = resources.network;
+          transport = createSharedTaskTransport({
+            links: transportSource.links,
+            routed: transportSource.routed,
+            owner,
+            realm,
+            deviceId,
+            assertCurrent: checkDelivery,
+            allowLegacy: () => builtNetwork!.allowLegacy(),
+            getHello: transportSource.getHello,
+            source: () => createHostSharedTaskApi(ports.profileDir, owner, deviceId, codec, builtNetwork!, checkDelivery),
+            runtime: () => liveRuntime,
+            networkId: () => transportSource.networkId?.(),
+            dispatch: transportSource.dispatch,
+          });
+          let closedConnection = false;
+          const activeTransport = transport;
+          const baseConnection = transportSource.links.crossAccountConnection();
+          started = await startHostSharedTasks({
+            ...resources,
+            async connect(checkBeforeHello) {
+              checkBeforeHello(owner, deviceId, realm);
+              if (!transportSource.isOnline() || !transportSource.hasCapability(SHARED_TASK_CAPABILITY)) {
+                throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Shared task relay is offline');
+              }
+              const epoch = transportSource.generation();
+              if (!Number.isSafeInteger(epoch) || epoch < 0) {
+                throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Shared task connection generation unavailable');
+              }
+              connectedEpoch = epoch;
+              return {
+                owner,
+                realm,
+                deviceId: () => (closedConnection ? null : transportSource.deviceId()),
+                generation: () => (closedConnection ? -1 : transportSource.generation() === epoch ? epoch : -1),
+                hasCapability: cap => !closedConnection && transportSource.hasCapability(cap),
+                scoped: activeTransport.scoped,
+                async close() {
+                  closedConnection = true;
+                  await transportSource.closeConnection?.();
+                },
+              };
+            },
+          });
+          liveRuntime = started;
+          checkDelivery();
+          if (connectedEpoch === undefined || !transportSource.isOnline() ||
+              transportSource.generation() !== connectedEpoch ||
+              transportSource.deviceId() !== deviceId ||
+              !transportSource.hasCapability(SHARED_TASK_CAPABILITY) ||
+              sharedTaskSelectionStamp(direct.network.selection()) !== initialSelectionStamp) {
+            denied('Shared task authority changed');
+          }
+          const isConnectionCurrent = () => {
+            if (entryRetiring || closing || retired || stopping || active !== entry) return false;
+            if (!transportSource.isOnline() || transportSource.generation() !== connectedEpoch ||
+                transportSource.deviceId() !== deviceId || !transportSource.hasCapability(SHARED_TASK_CAPABILITY)) {
+              return false;
+            }
+            if (!current(() => transportSource.assertCurrent())) return false;
+            const currentTransport = direct.transport();
+            if (!currentTransport || currentTransport.links.crossAccountConnection() !== baseConnection ||
+                !currentTransport.isOnline() || currentTransport.generation() !== connectedEpoch ||
+                currentTransport.deviceId() !== deviceId || !currentTransport.hasCapability(SHARED_TASK_CAPABILITY)) {
+              return false;
+            }
+            const currentDevice = direct.deviceId();
+            if (currentDevice !== null && currentDevice !== deviceId) return false;
+            return sharedTaskSelectionStamp(direct.network.selection()) === initialSelectionStamp;
+          };
+          const entry: ActiveSharing = {
+            mode: 'direct',
+            runtime: started,
+            transport,
+            owner,
+            ownerGeneration,
+            realm,
+            deviceId,
+            db,
+            lease,
+            isConnectionCurrent,
+            markRetiring: () => { entryRetiring = true; },
+            isReleased: () => started!.released(),
+            unbindDevice,
+            unregisterDeletion,
+            isUnbound: () => deviceUnbound && deletionUnregistered,
+            disposeTransport,
+          };
+          const deletion = Object.freeze({
+            withSessionDeletion<T>(caller: SharedTaskCaller, sessionId: string, remove: (check: Check) => Promise<T>) {
+              if (caller.kind !== 'document' || caller.owner !== owner) unavailable();
+              const check = () => {
+                if (retired || stopping) unavailable();
+                if (active !== entry || !entry.isConnectionCurrent()) denied('Shared task authority changed');
+                assertOwnerLive(owner, ownerGeneration, db, lease);
+                caller.assertCurrent();
+              };
+              check();
+              return started!.withSessionDeletion({ kind: 'document', owner, assertCurrent: check }, sessionId, remove);
+            },
+          });
+          rawUnregisterDeletion = registerSharedTaskDeletion(db, source => {
+            if (active !== entry || !entry.isConnectionCurrent() || source.originalLease !== lease || source.realm !== realm ||
+                source.owner.dataOwnerId !== owner || source.owner.ownerGeneration !== ownerGeneration) return;
+            try { checkDelivery(); return deletion; } catch { return undefined; }
+          });
+          if (transportSource.bindSharedTaskHandler) {
+            rawUnbindDevice = transportSource.bindSharedTaskHandler((peer, raw, assertAuthorized) =>
+              pairedSharedTaskCommand(peer, raw, assertAuthorized),
+            );
+          }
+          if (entryRetiring || closing || retired || stopping) denied('Shared task authority changed');
+          active = entry;
+          return entry;
+        } catch (error) {
+          entryRetiring = true;
+          try { unbindDevice(); } catch {}
+          try { unregisterDeletion(); } catch {}
+          if (started) {
+            try {
+              await started.stop();
+            } catch {
+              await started.rollback().catch(() => {});
+            }
+          }
+          if (!started || started.released()) disposeTransport();
+          throw error;
+        }
+      })();
+      opening = { ownerKey, key, promise: flight };
+      try { return await flight; }
+      finally { if (opening?.promise === flight) opening = undefined; }
+    }
+    denied('Shared task authority changed');
   }
 
   async function startFromTransfer(input: SharingTransfer): Promise<ActiveSharing> {
@@ -454,13 +630,17 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
         stamp.dataOwnerId !== owner || stamp.ownerGeneration !== ownerGeneration) {
       unavailable('Shared task transfer owner mismatch');
     }
-    const key = startupKey(owner, ownerGeneration, realm, db, lease);
+    const ownerKey = ownerStartupKey(owner, ownerGeneration, realm, db, lease);
+    const key = `${ownerKey}\u0000transfer\u0000${input.deviceId}`;
     if (active) {
-      if (active.owner === owner && active.ownerGeneration === ownerGeneration && active.realm === realm &&
-          active.db === db && active.lease === lease) {
+      if (active.mode === 'transfer' && active.owner === owner && active.ownerGeneration === ownerGeneration && active.realm === realm &&
+          active.db === db && active.lease === lease && active.isConnectionCurrent()) {
         return active;
       }
       unavailable('Shared task runtime already active for another owner');
+    }
+    if (retiring) {
+      unavailable('Previous shared task runtime retirement pending');
     }
     if (opening) {
       if (opening.key !== key) unavailable('Shared task transfer already in flight');
@@ -521,25 +701,53 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
         else lease.assertCurrent();
       };
       const transportSource = ports.sharedTasks?.transport() ?? null;
-      let unbindDevice = () => {};
-      let unregisterDeletion = () => {};
+      let entryRetiring = false;
+      let deviceUnbound = false;
+      let deletionUnregistered = false;
+      let stoppedTransfer = false;
+      let rawUnbindDevice = () => {};
+      let rawUnregisterDeletion = () => {};
+      const unbindDevice = () => {
+        if (deviceUnbound) return;
+        rawUnbindDevice();
+        deviceUnbound = true;
+      };
+      const unregisterDeletion = () => {
+        if (deletionUnregistered) return;
+        rawUnregisterDeletion();
+        deletionUnregistered = true;
+      };
+      const trackedRuntime: SharedRuntime = {
+        ...result,
+        async stop() {
+          await result.stop();
+          stoppedTransfer = true;
+        },
+      };
       const entry: ActiveSharing = {
-        runtime: result,
+        mode: 'transfer',
+        runtime: trackedRuntime,
         transport: null,
         owner,
         ownerGeneration,
         realm,
+        deviceId: input.deviceId,
         db,
         lease,
         assertRetained: retained,
-        unbindDevice: () => unbindDevice(),
-        unregisterDeletion: () => unregisterDeletion(),
+        isConnectionCurrent: () => !entryRetiring && !closing && !retired && !stopping && active === entry && current(retained),
+        markRetiring: () => { entryRetiring = true; },
+        isReleased: () => stoppedTransfer,
+        unbindDevice,
+        unregisterDeletion,
+        isUnbound: () => deviceUnbound && deletionUnregistered,
+        disposeTransport: () => {},
       };
       const deletion = Object.freeze({
         withSessionDeletion<T>(caller: SharedTaskCaller, sessionId: string, remove: (check: Check) => Promise<T>) {
           if (caller.kind !== 'document' || caller.owner !== owner) unavailable();
           const check = () => {
-            if (active !== entry) unavailable();
+            if (active !== entry || !entry.isConnectionCurrent()) unavailable();
             retained();
             assertOwnerLive(owner, ownerGeneration, db, lease);
             caller.assertCurrent();
@@ -548,20 +756,20 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
           return result.withSessionDeletion({ kind: 'document', owner, assertCurrent: check }, sessionId, remove);
         },
       });
-      unregisterDeletion = registerSharedTaskDeletion(db, source => {
-        if (active !== entry || source.originalLease !== lease || source.realm !== realm ||
+      rawUnregisterDeletion = registerSharedTaskDeletion(db, source => {
+        if (active !== entry || !entry.isConnectionCurrent() || source.originalLease !== lease || source.realm !== realm ||
             source.owner.dataOwnerId !== owner || source.owner.ownerGeneration !== ownerGeneration) return;
         try { retained(); return deletion; } catch { return undefined; }
       });
       if (transportSource?.bindSharedTaskHandler) {
-        unbindDevice = transportSource.bindSharedTaskHandler((peer, raw, assertAuthorized) =>
+        rawUnbindDevice = transportSource.bindSharedTaskHandler((peer, raw, assertAuthorized) =>
           pairedSharedTaskCommand(peer, raw, assertAuthorized),
         );
       }
       active = entry;
       return entry;
     })();
-    opening = { key, promise: flight };
+    opening = { ownerKey, key, promise: flight };
     try { return await flight; }
     finally { if (opening?.promise === flight) opening = undefined; }
   }
@@ -575,12 +783,19 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
     if (retired || stopping) unavailable();
     if (getDeviceLinkInvokeContext()) denied('Local native document required');
     const scope = captureWindow(windowAuthority(request, grant), request);
-    const runtimeEntry = active ?? await startSharing();
+    const currentActive = active;
+    const runtimeEntry = currentActive
+      && currentActive.owner === scope.owner.dataOwnerId
+      && currentActive.ownerGeneration === scope.owner.ownerGeneration
+      && currentActive.isConnectionCurrent()
+      ? currentActive
+      : await startSharing();
     if (runtimeEntry.owner !== scope.owner.dataOwnerId || runtimeEntry.ownerGeneration !== scope.owner.ownerGeneration) {
       unavailable('Shared task owner mismatch');
     }
     const deliver: Check = () => {
-      if (active !== runtimeEntry || retired || stopping) unavailable('Shared task runtime retired');
+      if (retired || stopping) unavailable('Shared task runtime retired');
+      if (active !== runtimeEntry || !runtimeEntry.isConnectionCurrent()) denied('Shared task authority changed');
       runtimeEntry.assertRetained?.();
       scope.deliver();
     };
@@ -608,10 +823,11 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
       denied('Only the paired account owner can manage shared tasks');
     }
     const runtimeEntry = active;
-    if (!runtimeEntry) unavailable('Shared task runtime not started');
+    if (!runtimeEntry || !runtimeEntry.isConnectionCurrent()) unavailable('Shared task runtime not started');
     const holdGeneration = ports.profileHoldGeneration();
     const authorize: Check = () => {
-      if (retired || stopping || active !== runtimeEntry) unavailable('Shared task runtime retired');
+      if (retired || stopping) unavailable('Shared task runtime retired');
+      if (active !== runtimeEntry || !runtimeEntry.isConnectionCurrent()) denied('Shared task authority changed');
       assertAuthorized();
       runtimeEntry.assertRetained?.();
       if (getDeviceLinkInvokeContext() !== origin || origin.sharedTask || origin.controllerDeviceId !== peer) denied();
@@ -641,21 +857,28 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
   }
 
   async function authorizeTransport(request: DelegationRequest): Promise<boolean> {
-    if (!active || retired || stopping) return false;
+    if (!active || retired || stopping || !active.isConnectionCurrent()) return false;
     return active.transport ? active.transport.authorizeTransport(request) : active.runtime.authorizeTransport(request);
   }
 
   function captureGuestDelegation(peer: string): Check {
-    if (!active || retired || stopping) unavailable();
+    if (!active || retired || stopping || !active.isConnectionCurrent()) unavailable();
     return active.transport ? active.transport.captureGuestDelegation(peer) : active.runtime.captureGuestDelegation(peer);
   }
 
   async function openJoined(request: HostIpcHandlerContext, grant: TaskSharingScope, sharedTaskId: string) {
     if (retired || stopping) unavailable();
     const scope = captureWindow(windowAuthority(request, grant), request);
-    const runtimeEntry = active ?? await startSharing();
+    const currentActive = active;
+    const runtimeEntry = currentActive
+      && currentActive.owner === scope.owner.dataOwnerId
+      && currentActive.ownerGeneration === scope.owner.ownerGeneration
+      && currentActive.isConnectionCurrent()
+      ? currentActive
+      : await startSharing();
     const deliver: Check = () => {
-      if (active !== runtimeEntry || retired || stopping) unavailable();
+      if (retired || stopping) unavailable();
+      if (active !== runtimeEntry || !runtimeEntry.isConnectionCurrent()) denied('Shared task authority changed');
       scope.deliver();
     };
     const check: Check = () => {
@@ -996,34 +1219,31 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
       try {
         const inflight = opening?.promise;
         if (inflight) await inflight.catch(() => {});
-        const currentActive = active;
-        active = undefined;
-        if (currentActive) {
-          currentActive.unbindDevice();
-          currentActive.unregisterDeletion();
+        const pendingEntry = retiring?.entry ?? active;
+        if (pendingEntry) {
           try {
-            await currentActive.runtime.stop();
+            await retireEntry(pendingEntry);
           } catch (error) {
             const stillOwned = current(() => {
-              assertOwnerRetained(currentActive.owner, currentActive.ownerGeneration, currentActive.db, currentActive.lease);
-              if (typeof currentActive.lease.assertDeliveryCurrent === 'function') {
-                currentActive.lease.assertDeliveryCurrent();
+              assertOwnerRetained(pendingEntry.owner, pendingEntry.ownerGeneration, pendingEntry.db, pendingEntry.lease);
+              if (typeof pendingEntry.lease.assertDeliveryCurrent === 'function') {
+                pendingEntry.lease.assertDeliveryCurrent();
               } else {
-                currentActive.lease.assertCurrent();
+                pendingEntry.lease.assertCurrent();
               }
             });
             if (stillOwned) throw error;
-          } finally {
-            currentActive.transport?.dispose();
+            if (retiring?.entry === pendingEntry) retiring = undefined;
+            if (active === pendingEntry) active = undefined;
+            try { pendingEntry.disposeTransport(); } catch {}
           }
         }
-      } finally {
         retired = true;
+      } catch (error) {
+        stopping = undefined;
+        throw error;
       }
-    })().catch(error => {
-      stopping = undefined;
-      throw error;
-    });
+    })();
   }
 
   return {
@@ -1035,7 +1255,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
     openJoined,
     enableOrca,
     createProjectFromTask: createProject,
-    hasActiveSharing: () => Boolean(active) && !closing && !retired && !stopping,
+    hasActiveSharing: () => Boolean(active) && !closing && !retired && !stopping && !retiring && active!.isConnectionCurrent(),
     close,
   };
 }

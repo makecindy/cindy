@@ -62,6 +62,9 @@ async function fixture(context: TestContext) {
     held: false,
     generation: 0,
     pending: false,
+    online: true,
+    linkEpoch: 1,
+    serverCalls: [] as Array<{ route: string; method: string }>,
     snapshots: [] as Array<{
       sharedTaskId: string; sessionId: string; ownerAccountId: string; hostDeviceId: string;
       status: string; revision: number; title: string; guests: unknown[];
@@ -196,14 +199,15 @@ async function fixture(context: TestContext) {
     withAvailabilityPolicyMutation: async (_scope, run) => run(),
   });
   const crossAccount = {
-    getConnectionEpoch: () => 1,
-    getStatus: () => 'online',
+    getConnectionEpoch: () => state.linkEpoch,
+    getStatus: () => (state.online ? 'online' : 'offline'),
     getSelfDeviceId: () => 'host-self',
     hasServerCapability: (cap: string) => cap === SHARED_TASK_CAPABILITY,
   };
   let shareSeq = 0;
   const serverApi = (async (route: string, opts: { method?: string; body?: unknown; beforeDispatch?: () => void }) => {
     opts.beforeDispatch?.();
+    state.serverCalls.push({ route, method: opts.method ?? 'GET' });
     if (route === '/api/device-link/shared-tasks' && (!opts.method || opts.method === 'GET')) {
       return { sharedTasks: state.snapshots };
     }
@@ -271,10 +275,10 @@ async function fixture(context: TestContext) {
       settings,
       getHello: () => ({ platform: process.platform, deviceName: 'Host', appVersion: '1.0.0', remoteControlEnabled: true, remoteDesktopEnabled: false, busy: false, capabilities: [SHARED_TASK_CAPABILITY] }),
       deviceId: () => 'host-self',
-      generation: () => 1,
+      generation: () => state.linkEpoch,
       hasCapability: (cap: string) => cap === SHARED_TASK_CAPABILITY,
-      isOnline: () => true,
-      assertCurrent() {},
+      isOnline: () => state.online,
+      assertCurrent() { if (!state.online) throw new Error('offline'); },
       bindSharedTaskHandler: () => () => {},
     }),
   } as unknown as Parameters<typeof batchTwoSources>[1]);
@@ -353,7 +357,7 @@ async function fixture(context: TestContext) {
   });
   const docAbort = new AbortController();
   const doc = { id: randomUUID(), signal: docAbort.signal };
-  return { root, profile, ownerDir, workDir, storage, proxy, doc, docAbort, baseUrl, token, state };
+  return { root, profile, ownerDir, workDir, storage, settings, proxy, doc, docAbort, baseUrl, token, state };
 }
 
 test('wave4-task-sharing serves all four channels over real HTTP with pickedProject and denies untrusted or unpicked calls', async t => {
@@ -422,6 +426,29 @@ test('wave4-task-sharing serves all four channels over real HTTP with pickedProj
     f.proxy.invoke(byChannel('shared-task:account'), [{ action: 'settings', guestDelegation: false }], f.doc),
     /PRECONDITION_FAILED|WRITER_STILL_RUNNING/,
   );
+  f.state.held = false;
+  f.state.generation++;
+
+  f.state.online = false;
+  f.state.linkEpoch++;
+  f.state.online = true;
+  const docA = { id: randomUUID(), signal: new AbortController().signal };
+  const docB = { id: randomUUID(), signal: new AbortController().signal };
+  const [reconnectedA, reconnectedB] = await Promise.all([
+    f.proxy.invoke(byChannel('shared-task:account'), [{ action: 'settings' }], docA),
+    f.proxy.invoke(byChannel('shared-task:account'), [{ action: 'settings' }], docB),
+  ]);
+  assert.deepEqual(reconnectedA, { guestDelegation: true });
+  assert.deepEqual(reconnectedB, { guestDelegation: true });
+
+  const callsBeforeEncryptedOnly = f.state.serverCalls.length;
+  await f.settings.writeDeviceLinkSetting('agentNetEnabled', true);
+  await f.settings.writeDeviceLinkSetting('agentNetOnlyEncrypted', true);
+  await assert.rejects(
+    f.proxy.invoke(byChannel('shared-task:account'), [{ action: 'owned' }], docA),
+    /SharedTask network unavailable|INTERNAL|PRECONDITION_FAILED/,
+  );
+  assert.equal(f.state.serverCalls.length, callsBeforeEncryptedOnly);
 
   const slow = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { seed: number; first: number[] } | undefined;
   if (process.env.CINDY_TEST_SLOW_FS === '1') {

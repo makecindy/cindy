@@ -2903,6 +2903,22 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       generation: () => client.crossAccountConnection().getConnectionEpoch(),
       hasCapability: (capability: string) => client.crossAccountConnection().hasServerCapability(capability),
       isOnline: () => client.crossAccountConnection().getStatus() === 'online',
+      networkId: () => (current() && !closed ? agentNet?.currentMember()?.certificate.networkId : undefined),
+      encryptedMember: agentNet ? {
+        active: () => current() && !closed && agentNet.active(),
+        current: () => (current() && !closed ? agentNet.currentMember() : null),
+        resolve: async (guard: () => void) => {
+          guard();
+          assertCurrent();
+          if (closed || !agentNet.active()) {
+            throwIpcError('UNSUPPORTED_CAPABILITY', 'Encrypted sharing member client unavailable');
+          }
+          const resolved = await agentNet.member();
+          guard();
+          assertCurrent();
+          return resolved;
+        },
+      } : undefined,
       assertCurrent,
       bindSharedTaskHandler,
     };

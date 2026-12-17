@@ -91,7 +91,6 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         auxiliary: input.auxiliary,
         members: input.members,
         appPath: path.dirname(input.layout.drizzleDir),
-        configDir: input.layout.configDir,
         plugins: input.plugins,
         captureSharedTaskTransport: () => {
           const link = input.deviceLink();
