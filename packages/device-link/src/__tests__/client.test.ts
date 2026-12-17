@@ -16599,6 +16599,43 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
     }
   });
 
+  it('upgrades a queued command listing payload with forceReload when a forced caller joins before dispatch', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const blocker = new Promise<void>((resolve) => { release = resolve; });
+    const scheduler = new InvokeScheduler();
+    const coalescer = new RemoteListingReadCoalescer(Date.now);
+    const plainPayload: InvokePayload = { channel: 'maker:list-agent-commands', args: ['pi'] };
+    const forcedPayload: InvokePayload = { channel: 'maker:list-agent-commands', args: ['pi', { forceReload: true }] };
+    const send = vi.fn(async (ctx?: { payload: InvokePayload }) => {
+      await blocker;
+      void ctx;
+      return { ok: true as const, result: [] };
+    });
+    const running = Array.from({ length: 12 }, () =>
+      scheduler.run('desktop', 'foreground', 2_000, () => blocker));
+    const submit = (payload: InvokePayload, budget: number) => coalescer.run(
+      'scope', 'desktop', payload, 'foreground', budget, undefined,
+      (priority, wait, execute) => scheduler.run('desktop', priority, wait, execute),
+      send,
+    ) ?? scheduler.run('desktop', 'foreground', budget, send);
+    try {
+      const plain = submit(plainPayload, 1_500).catch((error) => error);
+      await vi.advanceTimersByTimeAsync(20);
+      const forced = submit(forcedPayload, 1_500).catch((error) => error);
+      await vi.advanceTimersByTimeAsync(20);
+      release();
+      await Promise.all([plain, forced]);
+      expect(send).toHaveBeenCalledTimes(1);
+      const wireCtx = send.mock.calls[0]?.[0] as { payload: InvokePayload } | undefined;
+      expect(wireCtx?.payload.args?.[1]).toMatchObject({ forceReload: true });
+    } finally {
+      release();
+      await Promise.all(running);
+      vi.useRealTimers();
+    }
+  });
+
   it('evicts retired records alongside the inbound request history', () => {
     const host = makeRelayClient(new MemoryRelay(), 'desktop') as unknown as {
       rememberInboundInvokeChannel(env: Envelope): void;

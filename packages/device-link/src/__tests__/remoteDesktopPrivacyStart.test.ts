@@ -313,3 +313,26 @@ it("leaves ordinary connections unchanged and identifies terminal protection err
   expect(remoteDesktopFailureKey("DESKTOP_PRIVACY_UNAVAILABLE")).toBe("privacyStartFailed");
   expect(remoteDesktopFailureKey("DESKTOP_PRIVACY_TIMEOUT")).toBe("privacyStartTimeout");
 });
+
+it.each([{}, { resume: true }, { takeover: true }])(
+  "refuses to substitute a missing protected display and retries when it returns %o",
+  async (mode) => {
+    const target = { ...display, id: "second" };
+    const available = { ...caps, displays: [display] };
+    const { session, send } = setup(available, () => ({
+      ...confirmed,
+      display: available.displays.at(-1),
+    }));
+    const selected = { ...options, ...mode, displayId: target.id };
+    await expect(session.connect(selected)).rejects.toThrow("DESKTOP_PRIVACY_UNAVAILABLE");
+    expect(session.lease).toBeNull();
+    expect(send.mock.calls.map(([request]) => request.op)).toEqual(["capabilities"]);
+    available.displays.push(target);
+    await expect(session.connect(selected)).resolves.toMatchObject({
+      lease: { display: target, controlling: true, privacyActive: true },
+    });
+    expect(send.mock.calls.map(([request]) => request.op)).toEqual(["capabilities", "capabilities", "start"]);
+    expect(send.mock.calls[2][0]).toMatchObject({ displayId: target.id, privacyScreenOnStart: true });
+    await session.stop();
+  },
+);

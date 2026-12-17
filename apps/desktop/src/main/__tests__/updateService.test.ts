@@ -59,10 +59,20 @@ vi.mock('../updateScheduledRelaunchPrompt', () => ({
   promptScheduledRelaunch: (options: { countdownMs: number; signal: AbortSignal }) =>
     promptScheduledRelaunch(options),
 }));
-const spawnProcess = vi.fn(() => ({
-  unref: vi.fn(),
-  on: vi.fn(),
-}));
+function macJobFile(args: string[], name: string): string {
+  return path.join(path.dirname(args[2]), name);
+}
+
+const spawnProcess = vi.fn((command: string, args: string[]) => {
+  const on = vi.fn();
+  if (command === '/bin/launchctl') {
+    if (args[0] === 'bootstrap') fs.writeFileSync(macJobFile(args, 'ready'), String(process.pid));
+    on.mockImplementation((event: string, callback: (code: number) => void) => {
+      if (event === 'close') queueMicrotask(() => callback(0));
+    });
+  }
+  return { unref: vi.fn(), on };
+});
 type TestLinuxInstallation = { prefix: string; current: string; region: 'global' | 'cn' };
 const findLinuxUserInstallation = vi.fn<() => TestLinuxInstallation | null>(() => null);
 const recognizeLinuxUserInstallation = vi.fn<() => TestLinuxInstallation | null>(() => null);
@@ -265,6 +275,9 @@ function setArch(value: string): void {
 
 async function freshUpdateService(platform: NodeJS.Platform, arch: string = originalArch) {
   vi.resetModules();
+  if (platform === 'darwin') {
+    vi.spyOn(os, 'tmpdir').mockReturnValue(TEST_ROOT);
+  }
   setPlatform(platform);
   setArch(arch);
   return import('../updateService');
@@ -386,6 +399,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
+  if (vi.isMockFunction(os.tmpdir)) vi.mocked(os.tmpdir).mockRestore();
   setPlatform(originalPlatform);
   setArch(originalArch);
 });
@@ -464,7 +478,7 @@ describe('explicit Beta recovery to the official release', () => {
       expect(readBetaReleaseSchema.mock.invocationCallOrder[0]).toBeGreaterThan(download.mock.invocationCallOrder[0]);
       expect(service.getUpdateStatus()).toBe('idle');
       expect(spawnProcess).not.toHaveBeenCalled();
-      mockUpdaterEvent('spawn');
+      if (platform !== 'darwin') mockUpdaterEvent('spawn');
       await service.installBetaRelease(version, schema, beforeInstall);
       expect(requestResponse).toHaveBeenCalledTimes(2);
       expect(fetchManifest).not.toHaveBeenCalled();
@@ -475,7 +489,10 @@ describe('explicit Beta recovery to the official release', () => {
       expect(spawnProcess.mock.invocationCallOrder[0]).toBeGreaterThan(beforeInstall.mock.invocationCallOrder[0]);
       const [, args] = spawnProcess.mock.calls[0] as unknown as [string, string[]];
       if (platform === 'win32') expect(args).toContain(targetPath);
-      if (platform === 'darwin') expect(fs.readFileSync(args[0], 'utf8')).toContain(targetPath);
+      if (platform === 'darwin') {
+        expect(fs.readFileSync(macJobFile(args, 'update.sh'), 'utf8')).toContain(targetPath);
+        expect(fs.existsSync(macJobFile(args, 'commit'))).toBe(true);
+      }
       if (platform === 'linux') {
         expect(args[1]).toContain(targetPath);
         expect(args[1]).toContain(sha256);
@@ -624,7 +641,6 @@ describe('explicit Beta recovery to the official release', () => {
       finishWrite();
       await expect(switching).resolves.toMatchObject({ enableBeta: false });
       await expect(service.prepareBetaRelease()).resolves.toEqual({ version, schema });
-      mockUpdaterEvent('spawn');
       await service.installBetaRelease(version, schema, beforeInstall);
       expect(beforeInstall).toHaveBeenCalledOnce();
       expect(spawnProcess).toHaveBeenCalledOnce();
@@ -1647,6 +1663,79 @@ describe('binary version checks after an applied update', () => {
     }
   });
 
+  it('keeps Cindy open until the independent macOS task acknowledges and the launch succeeds', async () => {
+    const service = await freshUpdateService('darwin');
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    service.initUpdateService();
+    try {
+      await service.checkForUpdate(updateManifest());
+      let close!: (code: number) => void;
+      spawnProcess.mockImplementationOnce(() => ({
+        unref: vi.fn(),
+        on: vi.fn((event: string, listener: (code: number) => void) => {
+          if (event === 'close') close = listener;
+        }),
+      }));
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => { expect(close).toBeDefined(); });
+      const [command, args] = spawnProcess.mock.calls[0];
+      expect(command).toBe('/bin/launchctl');
+      expect(args.slice(0, 2)).toEqual(['bootstrap', `gui/${os.userInfo().uid}`]);
+      const plist = fs.readFileSync(args[2], 'utf8');
+      expect(plist).toContain('<key>KeepAlive</key><false/>');
+      expect(plist).toContain('<key>RunAtLoad</key><true/>');
+      expect(exit).not.toHaveBeenCalled();
+      close(0);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(exit).not.toHaveBeenCalled();
+      expect(fs.existsSync(macJobFile(args, 'commit'))).toBe(false);
+      fs.writeFileSync(macJobFile(args, 'ready'), String(process.pid));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(fs.existsSync(macJobFile(args, 'commit'))).toBe(true);
+      expect(exit).toHaveBeenCalledWith(0);
+    } finally {
+      exit.mockRestore();
+      service.stopUpdateService();
+    }
+  });
+
+  it.each(['denied', 'timeout', 'invalid-pid'])('cancels the macOS job on %s without quitting or retrying automatically', async (failure) => {
+    const service = await freshUpdateService('darwin');
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const release = vi.fn(async () => undefined);
+    acquirePiSubagentLaunchFenceSpy.mockResolvedValue(release);
+    service.initUpdateService();
+    try {
+      await service.checkForUpdate(updateManifest());
+      spawnProcess.mockImplementationOnce((_, args) => ({
+        unref: vi.fn(),
+        on: vi.fn((event: string, listener: (code: number) => void) => {
+          if (event !== 'close') return;
+          if (failure === 'invalid-pid') fs.writeFileSync(macJobFile(args, 'ready'), '0');
+          queueMicrotask(() => listener(failure === 'denied' ? 5 : 0));
+        }),
+      }));
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalled(); });
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(spawnProcess.mock.calls[1][1]).toEqual(['bootout', expect.stringContaining('/app.cindy.update.')]);
+      expect(fs.existsSync(path.dirname(spawnProcess.mock.calls[0][1][2]))).toBe(false);
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({ status: 'error', errorCode: 'updater_spawn_failed' });
+      expect(release).toHaveBeenCalledOnce();
+      expect(exit).not.toHaveBeenCalled();
+      const infoPath = path.join(TEST_USER_DATA, 'updates', 'patch-info.json');
+      expect(JSON.parse(fs.readFileSync(infoPath, 'utf8')).applyAttempts).toBe(1);
+      await service.checkForUpdate(updateManifest());
+      expect(JSON.parse(fs.readFileSync(infoPath, 'utf8')).applyAttempts).toBe(1);
+      await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({ accepted: false });
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'agent-binary-update-once.json'))).toBe(false);
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json'))).toBe(false);
+    } finally {
+      service.stopUpdateService();
+      exit.mockRestore();
+    }
+  });
+
   it('removes the marker when spawning the updater fails', async () => {
     const service = await freshUpdateService('darwin');
     service.initUpdateService();
@@ -2268,7 +2357,7 @@ describe('native architecture switch for Rosetta-translated macOS builds', () =>
       );
       expect(updatedInfo).toMatchObject({ version: '0.0.65', targetArch: 'arm64' });
       const [, spawnArgs] = (spawnProcess.mock.calls[0] ?? []) as unknown as [string, string[]];
-      const script = fs.readFileSync(spawnArgs[0], 'utf8');
+      const script = fs.readFileSync(macJobFile(spawnArgs, 'update.sh'), 'utf8');
       expect(script).toContain('xdt-maker-0.0.65-arm64.zip');
       expect(script).not.toContain('xdt-maker-0.0.65-x64.zip');
     } finally {
@@ -2402,6 +2491,36 @@ describe('app update forward-only policy', () => {
       }
     },
   );
+
+  it.each([1, 3])('keeps an interrupted Mac patch available for manual installation after %i attempts', async (applyAttempts) => {
+    fetchManifest.mockResolvedValue(updateManifest());
+    const dir = path.join(TEST_USER_DATA, 'updates');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'staged.zip'), 'update');
+    fs.writeFileSync(path.join(dir, 'patch-info.json'), JSON.stringify({
+      version: '0.0.65', fileName: 'staged.zip', sha256: 'abc', enableBeta: false, applyAttempts,
+    }));
+    const service = await freshUpdateService('darwin');
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    service.initUpdateService();
+    try {
+      await expect(ipcHandlers.get('update-check-startup')?.()).resolves.toMatchObject({
+        hasUpdate: true, action: 'none', version: '0.0.65',
+      });
+      expect(service.getUpdateStatus()).toBe('ready');
+      await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({ accepted: false });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(download).not.toHaveBeenCalled();
+      expect(spawnProcess).not.toHaveBeenCalled();
+      expect(exit).not.toHaveBeenCalled();
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(0); });
+      expect(spawnProcess).toHaveBeenCalledOnce();
+    } finally {
+      service.stopUpdateService();
+      exit.mockRestore();
+    }
+  });
 
   it.each(['darwin', 'win32'] as const)('still restores a newer staged patch when %s startup is offline', async (platform) => {
     vi.useFakeTimers();

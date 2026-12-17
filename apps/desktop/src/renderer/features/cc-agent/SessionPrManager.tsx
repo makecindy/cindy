@@ -394,6 +394,7 @@ export function SessionPrManager({
                     onReorder={(ids) => reorder(ids)}
                     renderItem={(ref) => renderRow(ref)}
                     disabled={busy}
+                    revertOnSpill
                     handle="[data-pr-drag-handle]"
                     filter="button, input, textarea, select, a, [data-no-drag]"
                     reducedMotion={reducedMotion}
