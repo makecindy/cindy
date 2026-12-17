@@ -18,7 +18,7 @@ const preference = {
   } },
 } as const;
 
-export const ANALYTICS_PREFERENCES = [
+export const ANALYTICS_PREFERENCES_IPC = [
   { ...preference, channel: 'analytics:settings-reset-enabled' },
   { ...preference, channel: 'analytics:settings-set-enabled' },
 ] as const satisfies readonly HostIpcEntry[];

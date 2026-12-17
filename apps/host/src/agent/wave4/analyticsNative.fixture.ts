@@ -8,7 +8,7 @@ import { createHostIpcProxy, registerHostIpcProxies } from '../../../../desktop/
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
 import { createAnalyticsTransfer } from '../../../../desktop/src/main/product-token-usage/analyticsTransferCore.js';
 import { createAnalyticsPreferenceStore } from '../../../../desktop/src/main/analyticsPreferenceStoreCore.js';
-import { ANALYTICS_PREFERENCES as entries } from '../../../../../packages/maker-shared/src/hostIpcEntries/analytics.js';
+import { ANALYTICS_PREFERENCES_IPC as entries } from '../../../../../packages/maker-shared/src/hostIpcEntries/analytics.js';
 
 async function start() {
   const config = once(process, 'message');

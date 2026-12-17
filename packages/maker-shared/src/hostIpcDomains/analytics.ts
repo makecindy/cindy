@@ -1,3 +1,5 @@
-import { ANALYTICS_PREFERENCES } from '../hostIpcEntries/analytics.js';
+import { ANALYTICS_PREFERENCES_IPC } from '../hostIpcEntries/analytics.js';
 
-export const families = { 'analytics-preferences': ANALYTICS_PREFERENCES };
+export const families = {
+  'analytics-preferences': ANALYTICS_PREFERENCES_IPC,
+};

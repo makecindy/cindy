@@ -1,5 +1,5 @@
-export { families as analytics } from './analytics.js';
 export { families as accountsCompanions } from './accounts-companions.js';
+export { families as analytics } from './analytics.js';
 export { families as catalogsCredentials } from './catalogs-credentials.js';
 export { families as devicesOrca } from './devices-orca.js';
 export { families as imConnections } from './im-connections.js';
