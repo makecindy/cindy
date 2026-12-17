@@ -35,7 +35,7 @@ export function HtmlPreviewLoading({ progress, title, poster }: { progress?: Htm
 
 const styles = StyleSheet.create({
   cover: { width: 96, height: 128, borderRadius: radius.container, marginBottom: spacing.sm },
-  title: { fontSize: typeScale.title, fontWeight: fontWeight.semibold, textAlign: 'center', marginBottom: spacing.sm },
+  title: { fontSize: typeScale.title, lineHeight: lineHeight.title, fontWeight: fontWeight.semibold, textAlign: 'center', marginBottom: spacing.sm },
   container: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: spacing.sm, padding: spacing.lg },
   hint: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, textAlign: 'center' },
   meta: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, maxWidth: '100%' },

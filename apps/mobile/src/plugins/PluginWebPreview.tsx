@@ -13,7 +13,7 @@ import { HtmlPreviewLoading } from '@/session/HtmlPreviewLoading';
 import { HTML_BROWSER_CONTROL_SIZE } from '@/session/HtmlBrowserChrome.types';
 import { useHtmlSnapshot } from '@/session/useHtmlSnapshot';
 import type { PrepareMobileHtmlPreview } from '@/session/mobileHtmlPreview';
-import { iconSize, iconStroke, radius, spacing, typeScale, useTheme } from '@/theme';
+import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
 import type { PreviewReader } from './pluginPreviewTransfer';
 
 export function PluginWebPreview({ intent, deviceId, read, onClose }: {
@@ -115,15 +115,15 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   notice: { position: 'absolute', flexDirection: 'row', alignItems: 'center', padding: spacing.sm,
     borderRadius: radius.container, borderWidth: StyleSheet.hairlineWidth },
-  warning: { flex: 1, fontSize: typeScale.footnote },
+  warning: { flex: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   controls: { position: 'absolute', flexDirection: 'row', borderRadius: radius.pill },
   header: { flexDirection: 'row', alignItems: 'center', paddingLeft: spacing.lg, paddingRight: spacing.sm },
-  heading: { flex: 1, fontSize: typeScale.body },
+  heading: { flex: 1, fontSize: typeScale.body, lineHeight: lineHeight.body },
   handle: { alignItems: 'flex-end' },
   tab: { height: HTML_BROWSER_CONTROL_SIZE, width: spacing.xl, borderTopLeftRadius: radius.pill,
     borderBottomLeftRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
   button: { height: HTML_BROWSER_CONTROL_SIZE, width: HTML_BROWSER_CONTROL_SIZE, borderRadius: radius.pill,
     alignItems: 'center', justifyContent: 'center' },
   error: { flex: 1, padding: spacing.xl, alignItems: 'center', justifyContent: 'center', gap: spacing.md },
-  message: { fontSize: typeScale.body, textAlign: 'center' },
+  message: { fontSize: typeScale.body, lineHeight: lineHeight.body, textAlign: 'center' },
 });
