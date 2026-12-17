@@ -21,8 +21,11 @@ import {
   setWorkerCreationPrefsCache,
 } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { setSessionRouteLockImplementation } from '../../../../desktop/src/main/localDb/sessionRouteLock.js';
+import { withSendToSessionLock } from '../../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { loadAgentInputQueueSnapshot, saveAgentInputQueueSnapshot } from '../../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
+import { batchTwoSources } from '../../assembly/wiring/services.js';
 import { createEventHub } from '../../events.mjs';
 import { resolveHostRegion } from '../../profile-path.mjs';
 import { hostRuntimeLayout } from '../../runtime-layout.mjs';
@@ -30,6 +33,7 @@ import { admitHostProfile } from '../handover-admission.js';
 import { configureHostOwner } from '../claude-auth.mjs';
 import { createInputQueue } from '../input-queue.mjs';
 import { createHostOrca } from '../orca.js';
+import { createHostTaskBusy } from '../session-close.js';
 import {
   createDeviceLinkWorkerCollaboration,
   createWorkerCollaborationCore,
@@ -295,7 +299,7 @@ async function setup(t: TestContext) {
     await fs.promises.rm(root, { recursive: true, force: true });
   });
 
-  return { root, profile, ownerDir, workDir, owner, db: opened.db, state, orca, core, deviceLink, openWindow, hold };
+  return { root, profile, ownerDir, workDir, owner, db: opened.db, lease, state, orca, core, deviceLink, openWindow, hold };
 }
 
 test('worker roles native and device-link paths enforce write-level hold on read replies and mirror owner scope', async t => {
@@ -419,31 +423,139 @@ test('schedule hook test enforces saved or same-document generated node scripts 
 
   const scriptFile = path.join(f.workDir, 'generated-hook.cjs');
   const command = 'cindy-node-script "generated-hook.cjs"';
-  fs.writeFileSync(scriptFile, "process.stdout.write('ok-from-hook');");
+  const marker = path.join(f.root, 'tampered-ran.txt');
+  const okBody = "process.stdout.write('ok-from-hook');";
+  const badBody = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');`;
+  fs.writeFileSync(scriptFile, okBody);
 
-  await assert.rejects(f.core.testPreRunHook(winA.makeRequest(), winA.grant, {
-    targetSessionId: 'lead',
-    command,
-  }), /PERMISSION_DENIED/);
+  await assert.rejects(f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command }), /PERMISSION_DENIED/);
 
-  f.core.recordGeneratedHook(winA.grant, 'lead', command, scriptFile);
-  const result = await f.core.testPreRunHook(winA.makeRequest(), winA.grant, {
-    targetSessionId: 'lead',
-    command,
-  });
+  await f.core.recordGeneratedHook(winA.grant, 'lead', command, scriptFile, okBody);
+  const result = await f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command });
   assert.equal(result.exitCode, 0);
   assert.equal(result.stdout, 'ok-from-hook');
 
-  await assert.rejects(f.core.testPreRunHook(winB.makeRequest(), winB.grant, {
-    targetSessionId: 'lead',
-    command,
-  }), /PERMISSION_DENIED/);
+  await assert.rejects(f.core.testPreRunHook(winB.makeRequest(), winB.grant, { targetSessionId: 'lead', command }), /PERMISSION_DENIED/);
+
+  fs.writeFileSync(scriptFile, badBody);
+  await assert.rejects(f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command }), /PERMISSION_DENIED/);
+  assert.equal(fs.existsSync(marker), false);
+
+  fs.writeFileSync(scriptFile, okBody);
+  await f.core.recordGeneratedHook(winA.grant, 'lead', command, scriptFile, okBody);
+  fs.unlinkSync(scriptFile);
+  fs.writeFileSync(scriptFile, badBody);
+  await assert.rejects(f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command }), /PERMISSION_DENIED/);
+  assert.equal(fs.existsSync(marker), false);
+
+  const outside = path.join(f.root, 'outside-hook.cjs');
+  fs.writeFileSync(outside, badBody);
+  fs.writeFileSync(scriptFile, okBody);
+  await f.core.recordGeneratedHook(winA.grant, 'lead', command, scriptFile, okBody);
+  fs.unlinkSync(scriptFile);
+  fs.symlinkSync(outside, scriptFile);
+  await assert.rejects(f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command }), /PERMISSION_DENIED/);
+  assert.equal(fs.existsSync(marker), false);
+  fs.unlinkSync(scriptFile);
+
+  const subDir = path.join(f.workDir, 'hooks');
+  const subFile = path.join(subDir, 'sub-hook.cjs');
+  const subCmd = 'cindy-node-script "hooks/sub-hook.cjs"';
+  fs.mkdirSync(subDir);
+  fs.writeFileSync(subFile, okBody);
+  await f.core.recordGeneratedHook(winA.grant, 'lead', subCmd, subFile, okBody);
+  fs.renameSync(subDir, path.join(f.workDir, 'hooks-old'));
+  fs.mkdirSync(subDir);
+  fs.writeFileSync(subFile, badBody);
+  await assert.rejects(f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command: subCmd }), /PERMISSION_DENIED/);
+  assert.equal(fs.existsSync(marker), false);
+
+  fs.writeFileSync(scriptFile, okBody);
+  await f.core.recordGeneratedHook(winA.grant, 'lead', command, scriptFile, okBody);
+  f.hold(true);
+  f.hold(false);
+  await assert.rejects(f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command }), /PERMISSION_DENIED/);
+
+  const savedFile = path.join(f.workDir, 'saved-user-hook.cjs');
+  const savedCmd = 'cindy-node-script "saved-user-hook.cjs"';
+  fs.writeFileSync(savedFile, "process.stdout.write('saved-ok');");
+  f.db.prepare("INSERT INTO schedules(id,name,prompt,cron_expr,timezone,agent_kind,target_session_id,working_dir,source,pre_run_hook_command,created_at,updated_at) VALUES('saved-1','s','p','0 * * * *','UTC','codex','lead',?,'user',?,1,1)").run(f.workDir, savedCmd);
+  const savedResult = await f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command: savedCmd });
+  assert.equal(savedResult.exitCode, 0);
+  assert.equal(savedResult.stdout, 'saved-ok');
 
   winA.retire();
-  await assert.rejects(f.core.testPreRunHook(winA.makeRequest(), winA.grant, {
-    targetSessionId: 'lead',
-    command,
-  }), /AbortError|PERMISSION_DENIED|PRECONDITION_FAILED/);
+  await assert.rejects(f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command: savedCmd }), /AbortError|PERMISSION_DENIED|PRECONDITION_FAILED/);
+});
+
+test('taskArchive reuses hostSessionStop busy protection, fails closed when unavailable, and re-checks before SQLite write', async t => {
+  const f = await setup(t);
+  const old = Date.now() - 30 * 86_400_000;
+  const ids = ['recovering', 'live-bg', 'claude-bg', 'settling', 'cont-pending', 'queued', 'file-confirm', 'plugin-auth', 'race-lock', 'race-write', 'idle-ok'];
+  const insert = f.db.prepare("INSERT INTO sessions (id, title, agent_kind, working_dir, project_dir, status, source, last_activity_at, created_at, updated_at) VALUES (?, ?, 'codex', ?, ?, 'active', 'desktop', ?, ?, ?)");
+  for (const id of ids) insert.run(id, id, f.workDir, f.workDir, old, old, old);
+  const flags = {
+    recovering: new Set(['recovering']), settling: new Set(['settling']),
+    continuation: new Set(['cont-pending']), queued: new Set(['queued']),
+    liveBg: new Set(['live-bg']), claudeBg: new Set(['claude-bg']),
+    fileConfirm: new Set(['file-confirm']), pluginAuth: new Set(['plugin-auth']),
+  };
+  let raceChecks = 0;
+  const busy = createHostTaskBusy({
+    maker: () => ({ getSession: id => ({ isTurnRunning: () => false, listBackgroundTasks: () => (flags.liveBg.has(id) ? [{}] : []) }) }),
+    queue: {
+      isTurnRunning: () => false, isTurnRecovering: id => flags.recovering.has(id),
+      isTurnSettling: id => flags.settling.has(id), isTurnContinuationPending: id => flags.continuation.has(id),
+      hasPendingQueuedWork: () => false, hasQueuedItems: id => flags.queued.has(id),
+    },
+    isProvisional: () => false,
+    hasBackgroundActivity: id => flags.claudeBg.has(id),
+    hasPendingInteraction: id => {
+      if (id === 'race-write' && ++raceChecks >= 5) flags.pluginAuth.add('race-write');
+      return flags.fileConfirm.has(id) || flags.pluginAuth.has(id);
+    },
+  });
+  const baseServices = {
+    agentGraph: {}, inputQueue: {}, eventHub: { publish() {} }, hostLog: { warn() {} },
+    currentGateway: () => null, taskWriteAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp }, layout: { packaged: false },
+  };
+  assert.equal(batchTwoSources(baseServices as never, { current: () => true } as never).taskArchive?.runtime(), null);
+  const wired = batchTwoSources({ ...baseServices, hostSessionStop: { busy } } as never, { current: () => true } as never);
+  const win = f.openWindow();
+  const archiveCore = createWorkerCollaborationCore({
+    profileDir: f.profile, profileHoldGeneration: () => f.state.generation, assertWritable() {},
+    readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false,
+    admission: () => f.lease, heldReason: () => null, orca: () => f.orca,
+    documents: () => [{ id: win.id, generation: win.grant.document.generation }], taskArchive: wired.taskArchive,
+  });
+  t.after(() => archiveCore.close());
+  const stamp = { ownerId: f.owner.dataOwnerId!, ownerGeneration: f.owner.ownerGeneration };
+  await archiveCore.taskManagement(win.makeRequest(), win.grant, { operation: 'protect', value: { ...stamp, viewed: ['lead'], drafts: [] } });
+  let onLock!: () => void;
+  const lockQueued = new Promise<void>(resolve => { onLock = resolve; });
+  setSessionRouteLockImplementation((id, work, getStage, signal) => {
+    if (id === 'race-lock') onLock();
+    return withSendToSessionLock(id, work, getStage, signal);
+  });
+  t.after(() => setSessionRouteLockImplementation(null));
+  const releaseLock = Promise.withResolvers<void>();
+  const holder = withSendToSessionLock('race-lock', () => releaseLock.promise);
+  t.after(async () => { releaseLock.resolve(); await holder; });
+  const firstCheck = archiveCore.checkTaskArchive(true);
+  await Promise.race([lockQueued, firstCheck.then(() => { throw new Error('race-lock did not queue'); })]);
+  flags.fileConfirm.add('race-lock');
+  releaseLock.resolve();
+  await holder;
+  await firstCheck;
+  assert.ok(raceChecks >= 5);
+  const statusOf = (id: string) => f.db.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get(id);
+  for (const kept of ids.filter(id => id !== 'idle-ok')) assert.equal(statusOf(kept), 'active', kept);
+  assert.equal(statusOf('idle-ok'), 'archived');
+  for (const set of Object.values(flags)) set.clear();
+  raceChecks = -100;
+  await archiveCore.checkTaskArchive(true);
+  for (const id of ids) assert.equal(statusOf(id), 'archived', id);
+  assert.equal(statusOf('lead'), 'active');
 });
 
 test('task management serves read, update, preview, protect, reset and blocks wrong owner or hold', async t => {

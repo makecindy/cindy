@@ -930,12 +930,13 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
           const result = await createNodeHookGenerator({ ...input.scripts, ...origin })(payload, ctx);
           if (result && typeof result === 'object' && 'ok' in result && result.ok === true &&
               payload && typeof payload === 'object' && 'targetSessionId' in payload) {
-            const generated = result as { command?: unknown; filePath?: unknown };
-            collaboration.recordGeneratedHook(
+            const generated = result as { command?: unknown; filePath?: unknown; content?: unknown };
+            await collaboration.recordGeneratedHook(
               grant,
               (payload as { targetSessionId?: unknown }).targetSessionId,
               generated.command,
               generated.filePath,
+              generated.content,
             );
           }
           return result;

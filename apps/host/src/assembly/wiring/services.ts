@@ -562,7 +562,12 @@ export function batchOneSources(s: BatchSource, source: {
 }
 
 export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & {
-  readonly interactionBroker?: { hasPending?(sessionId: string): boolean };
+  readonly hostSessionStop?: {
+    readonly busy?: {
+      readonly forArchive?: (sessionId: string) => boolean;
+      readonly forIdleClose?: (sessionId: string) => boolean;
+    };
+  };
 }, source: {
   current(): boolean;
   credentials: BatchTwoPorts['credentials'];
@@ -629,14 +634,17 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     assertImOwner: original, listAdoptable: () => original().listAdoptable(),
     taskArchive: {
       runtime() {
-        if (!source.current() || s.agentGraph !== graph || s.inputQueue !== queue) return null;
+        const stopBusy = s.hostSessionStop?.busy;
+        if (!source.current() || s.agentGraph !== graph || s.inputQueue !== queue ||
+            typeof stopBusy?.forArchive !== 'function' || typeof stopBusy?.forIdleClose !== 'function') {
+          return null;
+        }
+        const isRunning = (id: string) => stopBusy.forArchive!(id);
+        const isProtected = (id: string) => stopBusy.forIdleClose!(id);
         return {
-          busy: id => (typeof queue?.isTurnRunning === 'function' && queue.isTurnRunning(id))
-            || (typeof queue?.hasPendingQueuedWork === 'function' && queue.hasPendingQueuedWork(id))
-            || !!graph?.maker?.getSession(id)?.isTurnRunning(),
-          waiting: id => (typeof s.interactionBroker?.hasPending === 'function' && s.interactionBroker.hasPending(id))
-            || (typeof queue?.hasPendingQueuedWork === 'function' && queue.hasPendingQueuedWork(id)),
-          pending: async id => typeof queue?.hasPendingQueuedWork === 'function' && queue.hasPendingQueuedWork(id),
+          busy: isRunning,
+          waiting: id => !isRunning(id) && isProtected(id),
+          pending: async id => isRunning(id) || isProtected(id),
         };
       },
       remoteUnknown: () => getKnownControllerIds().length > 0,

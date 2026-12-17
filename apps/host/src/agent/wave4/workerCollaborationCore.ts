@@ -1,4 +1,5 @@
-import { realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import {
   isScopedPeer,
@@ -75,14 +76,51 @@ export interface WorkerCollaborationCorePorts extends HostTaskWriteAdmissionDeps
   taskArchive?: TaskArchiveHostPorts;
 }
 
+type PinnedProjectRoot = Awaited<ReturnType<typeof captureProjectRoot>>;
+
 interface ApprovedGeneratedHook {
   readonly registration: DocumentRegistration;
   readonly ownerId: string;
   readonly ownerGeneration: number;
+  readonly holdGeneration: number;
   readonly targetSessionId: string;
   readonly cwd: string;
   readonly command: string;
   readonly script: string;
+  readonly canonicalFile: string;
+  readonly fileIdentity: string;
+  readonly contentSha256: string;
+  readonly cwdRoot: PinnedProjectRoot;
+  readonly parentRoot: PinnedProjectRoot;
+  readonly assertSession: Check;
+}
+
+function readPinnedScript(file: string): { identity: string; sha256: string; bytes: Buffer; dev: bigint; ino: bigint } {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let fd: number | undefined;
+  try {
+    const lstat = lstatSync(file, { bigint: true });
+    if (!lstat.isFile() || lstat.nlink !== 1n || !lstat.ino) denied('Schedule hook file identity invalid');
+    fd = openSync(file, flags);
+    const fstat = fstatSync(fd, { bigint: true });
+    if (!fstat.isFile() || fstat.nlink !== 1n || fstat.dev !== lstat.dev || fstat.ino !== lstat.ino) {
+      denied('Schedule hook file identity changed');
+    }
+    const bytes = readFileSync(fd);
+    if (BigInt(bytes.byteLength) !== fstat.size) denied('Schedule hook file size changed');
+    return {
+      identity: [fstat.dev, fstat.ino, fstat.size, fstat.mtimeNs, fstat.ctimeNs].join(':'),
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      bytes,
+      dev: fstat.dev,
+      ino: fstat.ino,
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('PERMISSION_DENIED')) throw error;
+    return denied('Schedule hook file unreadable');
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 function unavailable(message = 'Worker collaboration service unavailable'): never {
@@ -142,42 +180,71 @@ export function createWorkerCollaborationCore(ports: WorkerCollaborationCorePort
     };
   }
 
-  function recordGeneratedHook(
+  async function recordGeneratedHook(
     grant: CollaborationScope,
     targetSessionId: unknown,
     command: unknown,
     filePath: unknown,
-  ): void {
-    if (retired || typeof targetSessionId !== 'string' || !targetSessionId.trim()) return;
+    content: unknown,
+  ): Promise<void> {
+    if (retired || grant.registration.signal.aborted || ports.isOwnerBoundaryPending() || ports.heldReason()) return;
+    if (typeof targetSessionId !== 'string' || !targetSessionId.trim() || typeof content !== 'string') return;
     if (typeof command !== 'string' || !command.trim() || typeof filePath !== 'string' || !path.isAbsolute(filePath)) return;
     const ownerId = grant.registration.owner.dataOwnerId;
-    if (!ownerId) return;
-    let sessionCwd: string | null = null;
+    const ownerGeneration = grant.registration.owner.ownerGeneration;
+    const liveBefore = ports.readOwnerStamp();
+    if (!ownerId || liveBefore.dataOwnerId !== ownerId || liveBefore.ownerGeneration !== ownerGeneration) return;
+    const holdGeneration = ports.profileHoldGeneration();
+    const sessionId = targetSessionId.trim();
+    let session: ReturnType<typeof captureLocalSession>;
     try {
-      sessionCwd = captureLocalSession(targetSessionId.trim(), ownerId).cwd;
+      session = captureLocalSession(sessionId, ownerId);
     } catch {
       return;
     }
+    const sessionCwd = session.cwd;
     if (!sessionCwd || !path.isAbsolute(sessionCwd)) return;
     const resolvedFile = path.resolve(filePath);
-    let canonicalCwd: string;
-    let canonicalFile: string;
+    let cwdRoot: PinnedProjectRoot;
+    let parentRoot: PinnedProjectRoot;
+    let pinned: ReturnType<typeof readPinnedScript>;
+    let directStat: ReturnType<typeof lstatSync>;
     try {
-      canonicalCwd = realpathSync.native(sessionCwd);
-      canonicalFile = realpathSync.native(resolvedFile);
+      [cwdRoot, parentRoot] = await Promise.all([
+        captureProjectRoot(sessionCwd),
+        captureProjectRoot(path.dirname(resolvedFile)),
+      ]);
+      const canonicalFile = path.join(parentRoot.canonical, path.basename(resolvedFile));
+      if (!canonicalFile.startsWith(cwdRoot.canonical + path.sep)) return;
+      directStat = lstatSync(resolvedFile, { bigint: true });
+      if (!directStat.isFile() || directStat.nlink !== 1n) return;
+      pinned = readPinnedScript(canonicalFile);
+      if (pinned.dev !== directStat.dev || pinned.ino !== directStat.ino) return;
+      const expectedNl = Buffer.from(content.endsWith('\n') ? content : `${content}\n`, 'utf8');
+      const expectedRaw = Buffer.from(content, 'utf8');
+      if (!pinned.bytes.equals(expectedNl) && !pinned.bytes.equals(expectedRaw)) return;
+      assertProjectRootSync(cwdRoot);
+      assertProjectRootSync(parentRoot);
+      session.assertCurrent();
     } catch {
       return;
     }
-    if (!canonicalFile.startsWith(canonicalCwd + path.sep)) return;
+    const liveAfter = ports.readOwnerStamp();
+    if (retired || grant.registration.signal.aborted || ports.isOwnerBoundaryPending() || ports.heldReason() ||
+        ports.profileHoldGeneration() !== holdGeneration ||
+        liveAfter.dataOwnerId !== ownerId || liveAfter.ownerGeneration !== ownerGeneration) {
+      return;
+    }
+    const canonicalFile = path.join(parentRoot.canonical, path.basename(resolvedFile));
     const trimmedCommand = command.trim();
     const cindyScript = parseCindyNodeScriptPath(trimmedCommand);
-    const relativeScript = path.relative(canonicalCwd, canonicalFile);
+    const relativeScript = path.relative(cwdRoot.canonical, canonicalFile);
     if (!relativeScript || relativeScript.split(/[\\/]/).includes('..') || path.isAbsolute(relativeScript)) return;
     const matchesCindy = Boolean(cindyScript && path.resolve(sessionCwd, cindyScript) === resolvedFile);
     const matchesNode = trimmedCommand === buildHookCommand(resolvedFile)
       || trimmedCommand === buildHookCommand(canonicalFile)
       || trimmedCommand === buildHookCommand(resolvedFile, sessionCwd)
-      || trimmedCommand === buildHookCommand(canonicalFile, canonicalCwd);
+      || trimmedCommand === buildHookCommand(canonicalFile, cwdRoot.canonical);
     if (!matchesCindy && !matchesNode) return;
     const script = matchesCindy ? cindyScript! : relativeScript;
     let entries = generatedHooks.get(grant.registration);
@@ -188,15 +255,22 @@ export function createWorkerCollaborationCore(ports: WorkerCollaborationCorePort
         generatedHooks.delete(grant.registration);
       }, { once: true });
     }
-    const key = `${targetSessionId.trim()}\u0000${sessionCwd}\u0000${command}`;
+    const key = `${sessionId}\u0000${sessionCwd}\u0000${command}`;
     entries.set(key, Object.freeze({
       registration: grant.registration,
       ownerId,
-      ownerGeneration: grant.registration.owner.ownerGeneration,
-      targetSessionId: targetSessionId.trim(),
+      ownerGeneration,
+      holdGeneration,
+      targetSessionId: sessionId,
       cwd: sessionCwd,
       command,
       script,
+      canonicalFile,
+      fileIdentity: pinned.identity,
+      contentSha256: pinned.sha256,
+      cwdRoot,
+      parentRoot,
+      assertSession: session.assertCurrent,
     }));
   }
 
@@ -258,11 +332,31 @@ export function createWorkerCollaborationCore(ports: WorkerCollaborationCorePort
         return {
           scripts: [entry.script],
           assertApproved() {
-            grant.registration.signal.throwIfAborted();
+            const revoke = (message: string): never => {
+              generatedHooks.get(grant.registration)?.delete(key);
+              denied(message);
+            };
+            if (retired || grant.registration.signal.aborted || generatedHooks.get(grant.registration)?.get(key) !== entry) {
+              revoke('Schedule hook approval expired');
+            }
             const live = ports.readOwnerStamp();
-            if (live.dataOwnerId !== entry.ownerId || live.ownerGeneration !== entry.ownerGeneration ||
-                generatedHooks.get(grant.registration)?.get(key) !== entry) {
-              denied('Schedule hook approval expired');
+            if (ports.isOwnerBoundaryPending() || ports.heldReason() ||
+                ports.profileHoldGeneration() !== entry.holdGeneration ||
+                live.dataOwnerId !== entry.ownerId || live.ownerGeneration !== entry.ownerGeneration) {
+              revoke('Schedule hook authorization changed');
+            }
+            try {
+              entry.assertSession();
+              assertProjectRootSync(entry.cwdRoot);
+              assertProjectRootSync(entry.parentRoot);
+              const liveFile = readPinnedScript(entry.canonicalFile);
+              if (liveFile.identity !== entry.fileIdentity || liveFile.sha256 !== entry.contentSha256) {
+                revoke('Schedule hook file modified after generation');
+              }
+            } catch (error) {
+              generatedHooks.get(grant.registration)?.delete(key);
+              if (error instanceof Error && error.message.includes('PERMISSION_DENIED')) throw error;
+              denied('Schedule hook physical identity changed');
             }
           },
         };
@@ -445,6 +539,7 @@ export function createWorkerCollaborationCore(ports: WorkerCollaborationCorePort
     testPreRunHook,
     createWorker,
     taskManagement,
+    checkTaskArchive: (force = true) => ensureTaskArchive().check(force),
     retireDocument(documentId: string) {
       archiveRuntime?.retire(documentId);
     },

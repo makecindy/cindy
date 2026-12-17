@@ -601,7 +601,7 @@ test('worker roles, permission preference, worker creation with pickedProject, a
     description: 'verify build',
     targetSessionId: 'lead',
     workingDir: f.workDir,
-  }) as { ok: boolean; command: string };
+  }) as { ok: boolean; command: string; filePath: string };
   assert.equal(generated.ok, true);
   const tested = await a.invoke(testHook, {
     targetSessionId: 'lead',
@@ -612,4 +612,8 @@ test('worker roles, permission preference, worker creation with pickedProject, a
 
   const otherWindow = await b.send(testHook, [{ targetSessionId: 'lead', command: generated.command }]);
   assert.notEqual(otherWindow.status, 200);
+
+  fs.writeFileSync(generated.filePath, 'process.stdout.write("tampered");\n');
+  const tampered = await a.send(testHook, [{ targetSessionId: 'lead', command: generated.command }]);
+  assert.notEqual(tampered.status, 200);
 });
