@@ -1,8 +1,9 @@
-import { builtInSkillsRoot, resolveBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
+import { builtInSkillsRoot, resolveBuiltInSkillsRoot, sharedBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { getAppDataDir, getUserDataDir } from '../userDataPath';
+import { getAppDataDir, getUserDataDir, isIsolatedUserDataDir } from '../userDataPath';
+import { CINDY_BUILT_IN_SKILL_NAMES } from '../../shared/cindyBuiltInSkills';
 import { createLogger } from '../logger';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file';
 import {
@@ -30,20 +31,40 @@ export function skillActivationKey(source: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+function migrateLegacyBuiltInRoot(value: string): string {
+  try {
+    const userDataDir = getUserDataDir();
+    const appDataDir = getAppDataDir();
+    if (!appDataDir || !isIsolatedUserDataDir(userDataDir)) return value;
+    const name = path.basename(value);
+    if (!(CINDY_BUILT_IN_SKILL_NAMES as readonly string[]).includes(name)) return value;
+    const normalize = (input: string) => {
+      const resolved = path.resolve(input);
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    if (normalize(path.dirname(value)) !== normalize(sharedBuiltInSkillsRoot(appDataDir))) return value;
+    return path.join(resolveBuiltInSkillsRoot(userDataDir, appDataDir), name);
+  } catch {
+    return value;
+  }
+}
+
 const store = createOverrideSettingsFile<SkillActivationPreferences>({
   filePath: () => path.join(getUserDataDir(), 'skillhub', 'activation-preferences.json'),
   defaults: { disabledPaths: [] },
   normalize: (raw) => {
     const values = (raw as Partial<SkillActivationPreferences> | null)?.disabledPaths;
     return { disabledPaths: Array.isArray(values)
-      ? [...new Set(values.filter((v): v is string => typeof v === 'string' && path.isAbsolute(v)))].sort()
+      ? [...new Set(values.filter((v): v is string => typeof v === 'string' && path.isAbsolute(v))
+        .map(migrateLegacyBuiltInRoot))].sort()
       : [],
       discoveryPaths: Object.fromEntries(Object.entries((raw as SkillActivationPreferences | null)?.discoveryPaths ?? {})
         .filter(([source, aliases]) => path.isAbsolute(source) && Array.isArray(aliases))
-        .map(([source, aliases]) => [source, aliases.filter((alias): alias is string =>
+        .map(([source, aliases]) => [migrateLegacyBuiltInRoot(source), aliases.filter((alias): alias is string =>
           typeof alias === 'string' && path.isAbsolute(alias))])),
       revisions: Object.fromEntries(Object.entries((raw as SkillActivationPreferences | null)?.revisions ?? {})
-        .filter(([source, revision]) => path.isAbsolute(source) && typeof revision === 'string')),
+        .filter(([source, revision]) => path.isAbsolute(source) && typeof revision === 'string')
+        .map(([source, revision]) => [migrateLegacyBuiltInRoot(source), revision])),
     };
   },
   log: createLogger('skillhub:activation'),
