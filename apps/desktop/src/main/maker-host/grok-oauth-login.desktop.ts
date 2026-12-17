@@ -10,11 +10,8 @@ export const { xaiCallbackCorsHeaders, XAI_CALLBACK_PORT_OCCUPIED_MESSAGE, Callb
   genericOAuthSecretIo: {
     read: (...args) => genericOAuthSecretIo.read(...args),
     readStrict: (...args) => genericOAuthSecretIo.readStrict(...args),
-    write: (id, value, assertCommit) => {
-      assertCommit?.();
-      return genericOAuthSecretIo.write(id, value);
-    },
-    remove: (...args) => genericOAuthSecretIo.remove(...args),
+    write: (id, value) => genericOAuthSecretIo.write(id, value),
+    remove: id => genericOAuthSecretIo.remove(id),
   },
   getProviderSecretStore: () => getProviderSecretStore(),
 });

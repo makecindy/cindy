@@ -2817,6 +2817,10 @@ describe('forkSessionAtMessage', () => {
     },
   ])('forks $name on that engine from Cindy\'s record', async ({ source, exit }) => {
     const priorUser = makeMessageRow({ id: 'u1', clientId: 'u1-client', role: 'user', createdAt: 2000, rowid: 10, agentKind: 'acp' });
+    const result = makeMessageRow({
+      id: 'r1', clientId: 'r1-client', role: 'tool_result', createdAt: 2100, rowid: 11, agentKind: 'acp',
+      content: JSON.stringify({ content: [{ type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: 'UklGRgAAAABXQVZF' }] }),
+    });
     const target = makeMessageRow({
       id: 'a1', clientId: 'a1-client', role: 'assistant', content: '"done"', createdAt: 2500, rowid: 20, agentKind: 'acp',
     });
@@ -2824,7 +2828,7 @@ describe('forkSessionAtMessage', () => {
       [makeSourceRow(source)],
       [target],
       [],
-      [priorUser, target],
+      [priorUser, result, target],
       [makeSourceRow({ id: 'forked-id', agentKind: 'acp', sdkSessionId: null, parentSessionId: 'src-session' })],
     );
     queryOneMock.mockResolvedValueOnce(null);
@@ -2839,7 +2843,11 @@ describe('forkSessionAtMessage', () => {
       agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', sdkSessionId: null,
       parentSessionId: 'src-session', fastMode: false,
     });
-    expect(forkRecoveryContentFromTx()).toMatchObject({
+    const recovery = forkRecoveryContentFromTx();
+    expect(recovery.handoff).toContain('[audio omitted]');
+    expect(recovery.handoff).toContain('spoken receipt');
+    expect(recovery.handoff).not.toContain('UklGRgAAAABXQVZF');
+    expect(recovery).toMatchObject({
       handoff: expect.stringContaining('could not be safely transferred'),
       reason: 'native-session-recovery',
       sourceAgentKind: 'acp',
