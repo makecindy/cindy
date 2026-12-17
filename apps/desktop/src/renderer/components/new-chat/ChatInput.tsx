@@ -4221,6 +4221,14 @@ export function ChatInput({
     });
   }, [deviceLinkDeviceId, reloadSlashCommands]);
   useEffect(() => {
+    if (deviceLinkDeviceId) return;
+    return window.electronAPI.ghosts.onChanged(({ rosterChanged }) => {
+      reloadSlashCommands(
+        rosterChanged || paletteAgentKind !== 'pi' ? { forceReload: true } : undefined,
+      );
+    });
+  }, [deviceLinkDeviceId, paletteAgentKind, reloadSlashCommands]);
+  useEffect(() => {
     const roster = buddy
       ? composerSlashCommands.map((command) => {
           const buddyLabel = buddySkillLabel(command, buddy);
@@ -4675,8 +4683,10 @@ export function ChatInput({
 
   useEffect(() => {
     if (!slashOpen) return;
-    reloadSlashCommands({ forceReload: true });
-  }, [slashOpen, reloadSlashCommands]);
+    reloadSlashCommands(
+      deviceLinkDeviceId != null || paletteAgentKind !== 'pi' ? { forceReload: true } : undefined,
+    );
+  }, [deviceLinkDeviceId, paletteAgentKind, slashOpen, reloadSlashCommands]);
   useEffect(() => {
     if (!slashOpen) {
       piRuntimeRetryRef.current = 0;

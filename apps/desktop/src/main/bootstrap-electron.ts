@@ -1165,6 +1165,7 @@ import {
   createProjectsRootSettingsHandlers,
 } from './createProjectFromTaskHost.js';
 import { createTaskExportDirectoryHandlers } from './task-export-settings.js';
+import { createSshProjectWindow, isSshProjectDirectory } from './host-window-adapters/sshProjectWindow.desktop.js';
 import { windowReviewStart } from './reviewer/windowReviewStart.js';
 import { cleanupActiveReviewArtifactSnapshots } from './reviewer/reviewArtifactSnapshot.js';
 import { MAKER_INVOKE as MAKER_IPC_INVOKE, MAKER_PUSH, MAKER_SEND } from './maker-ipc/channels.js';
@@ -2011,6 +2012,10 @@ function installHostClientMode(): boolean {
     const auth = authManager.getAuthState();
     return auth.canEnterApp && !isAppSessionBoundaryPending() && !auth.ownerBoundaryPending ? projectWindowOwnerStamp() : null;
   };
+  const sshProjectWindow = createSshProjectWindow({
+    owner: readMemberOwner, connection: () => modelConnection,
+    invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
+  });
   const memberRefresh = createOrcaMemberRefresh(readMemberOwner, (leads, owner) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send('host-client:orca-members-changed', leads, owner);
@@ -2033,6 +2038,7 @@ function installHostClientMode(): boolean {
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
       }
+      if (isSshProjectDirectory(entry.channel)) return sshProjectWindow(event, entry, args, document);
       if (/^(?:(?:wecomBot|wechatBot|dingtalkBot):|botImConnection:wecom-registration-)/.test(entry.channel)
         && regionalClientGate.phase() === 'remote') {
         const origin = await openRegionalClientWindow(event.sender);
@@ -2300,6 +2306,7 @@ function installHostClientMode(): boolean {
       },
       'trusted-main-window-main-frame': admitBillingMainWindowFrame(() => mainWindowRef),
     },
+    isFocusedSender: (event) => isFocusedAppContentWindow(BrowserWindow.fromWebContents(event.sender)),
   });
   claimProxiedChannels(ipcMain, (channel) => {
     console.log(`[bootstrap-electron] client mode keeps the host handler for ${channel}`);

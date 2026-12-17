@@ -1111,6 +1111,7 @@ function tailRecoveryKey(tail: AgentInputTailRecovery | undefined): string {
 
 function requiresTailRecoveryChange(error: string): boolean {
   return requiresAgentErrorConfigurationChange(error) || error.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')
+    || error.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')
     || isImageInputUnsupportedError(error);
 }
 
