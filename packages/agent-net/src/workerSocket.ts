@@ -213,8 +213,15 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         if (message.type === 'ready') { finish(); return; }
         if (message.type === 'failed') {
           const error = new Error(message.code);
-          finish(message.code === 'DEVICE_REVOKED' ? Object.assign(error, { code: message.code }) : error);
-          socket.dispose(message.code === 'AGENT_NET_UPGRADE_UNCONFIRMED' ? 1006 : 4410);
+          const confirmed =
+            message.code === 'DEVICE_REVOKED' ||
+            message.code === 'PROOF_INVALID' ||
+            message.code === 'CERTIFICATE_INVALID' ||
+            message.code === 'DEVICE_UNKNOWN';
+          finish(confirmed ? Object.assign(error, { code: message.code }) : error);
+          socket.dispose(
+            message.code === 'DEVICE_REVOKED' || message.code === 'AGENT_NET_CLOSED_4410' ? 4410 : 1006,
+          );
           return;
         }
         socket.receive(message);

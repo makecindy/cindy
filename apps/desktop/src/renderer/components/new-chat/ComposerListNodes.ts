@@ -134,33 +134,23 @@ function hardBreakListInputRule(
       if (paragraphOffsetIsInsideFence(paragraph, markerOffset)) return null;
       if (documentFenceStateBefore(state.doc, $markerStart.before(1))) return null;
 
-      const before = paragraph.content.cut(0, markerOffset - hardBreak.nodeSize);
-      const markerEnd = range.to - paragraphStart;
-      const followingBreak = followingHardBreakOffset(paragraph, markerEnd);
-      const itemContent = paragraph.content.cut(markerEnd, followingBreak);
-      const paragraphType = state.schema.nodes.paragraph;
+      const followingBreak = followingHardBreakOffset(paragraph, range.to - paragraphStart);
       const itemType = state.schema.nodes.listItem;
-      if (!paragraphType || !itemType) return null;
+      if (!itemType) return null;
 
-      const leadingParagraph = paragraph.type.create(paragraph.attrs, before, paragraph.marks);
-      const listParagraph = paragraph.type.create(paragraph.attrs, itemContent, paragraph.marks);
-      const list = type.create(
-        (match.data?.attributes as Record<string, unknown> | undefined) ?? {},
-        itemType.create(null, listParagraph),
-      );
-      const paragraphPosition = $markerStart.before(1);
-      const blocks = [leadingParagraph, list];
+      const tr = state.tr;
       if (followingBreak !== undefined) {
-        const rest = paragraph.content.cut(followingBreak + 1);
-        blocks.push(paragraph.copy(rest));
+        const nextLine = paragraphStart + followingBreak;
+        tr.delete(nextLine, nextLine + 1).split(nextLine);
       }
-      const tr = state.tr.replaceWith(
-        paragraphPosition,
-        paragraphPosition + paragraph.nodeSize,
-        Fragment.fromArray(blocks),
-      );
-      const listPosition = paragraphPosition + leadingParagraph.nodeSize;
-      tr.setSelection(TextSelection.create(tr.doc, listPosition + 3));
+      const breakPosition = range.from - hardBreak.nodeSize;
+      tr.delete(breakPosition, range.to).split(breakPosition);
+      const $item = tr.doc.resolve(breakPosition + 2);
+      tr.wrap(new NodeRange($item, $item, 0), [
+        { type, attrs: match.data?.attributes },
+        { type: itemType },
+      ]);
+      tr.setSelection(TextSelection.create(tr.doc, $item.pos + 2));
     },
   });
 }

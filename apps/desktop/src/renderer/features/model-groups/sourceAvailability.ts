@@ -19,7 +19,7 @@ import {
 } from '@cindy/maker-shared/quota-pool-math';
 import { accountUsageLimitFromExhaustedResets, accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../../shared/accountUsageLimit';
 import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
-import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { creditsBackupOf, singleRemoteCreditsAccount, type CreditsBackup } from './creditsBackup';
 import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
 import type { SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
@@ -290,25 +290,21 @@ export function codexSourceQuota(
 export function sourceQuotaStatus(
   options: readonly SourceOption[], source: ModelGroupSource, model?: string,
 ): { credits: CreditsBackup | null; left: number | null; blocked: boolean; usingCredits: boolean } | null {
-  if (source.agentDeviceId) return null;
-  const status = codexSourceQuota(poolAccountOf(options, source).account, model);
-  if (!status) return null;
+  const { option, account } = poolAccountOf(options, source);
+  const remote = !!source.agentDeviceId;
+  if (remote && (source.accountId || !option || !isSameAccountRemoteOpenAiSubscription(source.agentDeviceId, option.provider))) return null;
+  const quotaAccount = remote
+    ? singleRemoteCreditsAccount(option?.provider, option?.remotePool?.configured ? option.remotePool : undefined)
+    : account;
+  const status = codexSourceQuota(quotaAccount, model);
+  if (!status || (remote && status.left === null)) return null;
+  const credits = remote && (quotaAccount?.status !== 'ready' && quotaAccount?.status !== 'limited') ? null : status.credits;
   return {
-    credits: status.credits,
+    credits,
     left: status.left,
-    blocked: !!status.credits && source.allowCredits !== true && status.exhausted,
-    usingCredits: !!status.credits && source.allowCredits === true && status.exhausted,
+    blocked: !!credits && source.allowCredits !== true && status.exhausted,
+    usingCredits: !!credits && source.allowCredits === true && status.exhausted,
   };
-}
-
-export function remoteSourceQuotaStatus(
-  options: readonly SourceOption[], source: ModelGroupSource, model?: string,
-): { credits: CreditsBackup | null; left: number | null; usingCredits: boolean } | null {
-  if (!source.agentDeviceId || source.accountId) return null;
-  const option = options.find(item => item.key === modelGroupSourceKey(source));
-  if (!option || !isSameAccountRemoteOpenAiSubscription(source.agentDeviceId, option.provider)) return null;
-  const status = codexSourceQuota(singleRemoteCreditsAccount(option.provider, option.remotePool), model);
-  return status && { credits: status.credits, left: status.left, usingCredits: !!status.credits && status.exhausted };
 }
 
 function isAntigravityOption(
@@ -358,7 +354,9 @@ export function wholeSourceStatus(
   if (account?.status === 'signed-out' || (option?.provider ?? parent?.provider)?.connected === false) {
     return t('modelGroups.settings.notConnected');
   }
-  if (account && !account.apiKey && !runsOnLocalCredits(options, source)) {
+  const remoteCreditsAllowed = source.agentDeviceId && source.allowCredits
+    && sourceQuotaStatus(options, source, context?.models?.[0]?.id ?? undefined)?.credits;
+  if (account && !account.apiKey && !runsOnLocalCredits(options, source) && !remoteCreditsAllowed) {
     const knownMultiPool = isAntigravityOption(source, option, parent);
     const matchOptions: PluginWindowMatchOptions | undefined = knownMultiPool
       ? { strictModelMatch: true, knownMultiPool: true }
@@ -371,6 +369,19 @@ export function wholeSourceStatus(
     if (exhausted) return exhausted;
   }
   return option?.usable ? null : undefined;
+}
+
+function candidateModelUnavailable(candidate: ModelGroupCandidate, option: SourceOption | undefined): boolean {
+  if (!option) return false;
+  if (candidate.agentKind === 'acp') {
+    const engine = option.pluginEngine;
+    if (!engine || engine.models.length === 0 || candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL) return false;
+    return !engine.models.some(model => model.id === candidate.model);
+  }
+  const agent = candidate.agentKind === 'cc' ? 'claude-code' : candidate.agentKind;
+  const models = option.provider?.models?.[agent];
+  if (!models?.length) return false;
+  return !models.some(model => model.id === candidate.model);
 }
 
 export function candidateStatus(
@@ -387,10 +398,16 @@ export function candidateStatus(
     models: [{ id: candidate.model }],
   });
   if (whole) return whole;
+  if (!candidate.agentDeviceId && localProvidersLoaded
+    && candidateModelUnavailable(candidate, options.find(item => item.key === modelGroupSourceKey(candidate)))) {
+    return t('modelGroups.settings.notConnected');
+  }
   const key = modelGroupCandidateKey(candidate);
   const entries = traces.get(route.id)?.filter(entry => candidate.accountId ? modelGroupCandidateKey(entry) === key
     : modelGroupCandidateBaseKey(modelGroupCandidateKey(entry)) === key);
   if (!entries?.length || entries.some(entry => entry.why === 'off')) return undefined;
+  if (candidate.agentDeviceId && candidate.allowCredits
+    && sourceQuotaStatus(options, candidate, candidate.model)?.credits) return undefined;
   const now = Date.now();
   const reasons = entries.map(entry => {
     if (runsOnLocalCredits(options, entry)) return undefined;

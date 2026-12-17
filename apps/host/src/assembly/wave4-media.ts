@@ -12,7 +12,7 @@ import { getHostProtectedDraftMediaUrlsSync } from '../agent/composer-drafts.js'
 import { assertHostTaskOwner, captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
 import { captureSenderOutbox, createMediaDraftProtector, type MediaDraftPorts } from '../agent/wave4/mediaDraftProtector.js';
 import type { AppearanceSettings } from '../../../desktop/src/shared/appearanceSettings.js';
-import type { CompanionWallpaperSettings } from '../../../desktop/src/shared/companionWallpapers.js';
+import { COMPANION_WALLPAPERS_CHANGED_CHANNEL, type CompanionWallpaperSettings } from '../../../desktop/src/shared/companionWallpapers.js';
 import type { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
 import { hostBlobStore, hostChatAttachments } from '../media-store.js';
@@ -28,12 +28,15 @@ declare module './family-ports.js' {
   }
 }
 
+const clearChatAttachments = 'cindy-media:chat-attachments-clear';
 const report = 'cindy-media:report-draft-urls';
 const scan = 'cindy-media:storage-scan';
-const wallpapers = [
-  'appearance-settings:remove-wallpaper', 'companion-wallpapers:delete-entry',
-  'companion-wallpapers:remove-wallpaper', 'companion-wallpapers:reset', 'companion-wallpapers:set-patch',
+const companionWallpapers = [
+  'companion-wallpapers:delete-entry', 'companion-wallpapers:remove-wallpaper',
+  'companion-wallpapers:reset', 'companion-wallpapers:set-patch',
 ] as const;
+const companionSet = new Set<string>(companionWallpapers);
+const wallpapers = ['appearance-settings:remove-wallpaper', ...companionWallpapers] as const;
 const companionFields = {
   'result[*]': {
     wallpaperId: 'optional', wallpaperMotion: 'optional', wallpaperOverlay: 'optional', wallpaperVisibility: 'optional',
@@ -95,7 +98,7 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     };
   };
 
-  function bind(channel: typeof report | typeof scan): HostIpcBinding {
+  function bind(channel: typeof clearChatAttachments | typeof report | typeof scan): HostIpcBinding {
     return async (args, request) => {
       const { scope } = capture(request);
       const db = getCurrentDbClientSnapshot();
@@ -129,7 +132,11 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     };
   }
 
-  const bindings: Record<string, HostIpcBinding> = { [report]: bind(report), [scan]: bind(scan) };
+  const bindings: Record<string, HostIpcBinding> = {
+    [clearChatAttachments]: bind(clearChatAttachments),
+    [report]: bind(report),
+    [scan]: bind(scan),
+  };
   for (const name of wallpapers) {
     bindings[name] = async (args, request) => {
       const grant = capture(request);
@@ -138,6 +145,14 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
       grant.scope.assertCurrent();
       if (name === 'appearance-settings:remove-wallpaper') {
         ctx.publish({ type: 'settings_changed', domain: 'appearance', value: result });
+      } else if (companionSet.has(name)) {
+        ctx.publish({
+          type: 'plugin_push',
+          channel: COMPANION_WALLPAPERS_CHANGED_CHANNEL,
+          payload: result,
+          ownerStamp: { ...request.owner },
+        });
+        if (name === 'companion-wallpapers:delete-entry') return undefined;
       }
       return result;
     };
@@ -148,16 +163,18 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
 export const wave4MediaFamily = {
   family: 'wave4-media',
   ports: { mediaAdmission: 'eager', mediaRuntime: 'eager' },
+  nativeOwnerPushChannels: [COMPANION_WALLPAPERS_CHANGED_CHANNEL],
   bind: bindMedia,
-  replyChannels: [report, scan, ...wallpapers],
+  replyChannels: [clearChatAttachments, report, scan, ...wallpapers],
   replyScope: (ctx, channel) => {
     const db = getCurrentDbClientSnapshot();
     const lease = ctx.mediaAdmission?.();
-    const media = channel === report || channel === scan;
+    const media = channel === clearChatAttachments || channel === report || channel === scan;
     return () => (!media || (!!db && db === getCurrentDbClientSnapshot())) && !!lease && lease === ctx.mediaAdmission?.()
       && !ctx.localDbAdmission.isOwnerBoundaryPending();
   },
   resultFields: {
+    [clearChatAttachments]: { result: { cleared: 'required' } },
     'companion-wallpapers:reset': companionFields,
     'companion-wallpapers:set-patch': companionFields,
     'companion-wallpapers:remove-wallpaper': companionFields,

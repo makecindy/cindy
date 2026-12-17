@@ -30,6 +30,7 @@ import {
 import {
   createComposerDraftSyncBridge,
   isHostComposerDraftBridgeAvailable,
+  sameStagedImage,
   type RemoteDraftDevicePresence,
 } from './composerDraftSyncBridge';
 import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
@@ -215,7 +216,7 @@ interface DraftImageGeneration {
 interface LocalAttachmentOrder {
   hostIds: string[];
   projectedIds: string[];
-  adds: Map<string, string>;
+  adds: Map<string, { url: string | null; pendingInline: boolean }>;
 }
 const localAttachmentOrders = new Map<string, LocalAttachmentOrder>();
 function localAttachmentOrder(key: string, knownIds: Iterable<string>): LocalAttachmentOrder {
@@ -240,10 +241,6 @@ function startImageGeneration(key: string, id: string, url?: string): DraftImage
   return spill;
 }
 
-function sameStagedImage(left: AttachedFile, right: AttachedFile): boolean {
-  return left.category === 'image' && right.category === 'image' && !left.remoteTargetDeviceId && !right.remoteTargetDeviceId
-    && Boolean(left.path) && left.path === right.path && left.ext === right.ext && left.mimeType === right.mimeType && left.size === right.size;
-}
 const imageBudget = createDraftImageBudget({
   sessionId: (key) => {
     const prefix = ownerPrefix();
@@ -270,8 +267,12 @@ function storeDraft(key: string, draft: ComposerDraft): void {
   const order = localAttachmentOrders.get(key);
   if (!draft.attachments.length) localAttachmentOrders.delete(key);
   else if (order) {
-    for (const [id, url] of order.adds) {
-      if (!draft.attachments.some(file => file.id === id && file.url === url)) order.adds.delete(id);
+    for (const [id, { url }] of order.adds) {
+      const next = draft.attachments.find(file => file.id === id);
+      if (next && url && next.url === url) continue;
+      const prev = drafts.get(key)?.attachments.find(file => file.id === id);
+      if (!url && prev && next?.base64 && !next.url && sameStagedImage(prev, next)) continue;
+      order.adds.delete(id);
     }
   }
   for (const [id, spill] of draftImageGenerations.get(key) ?? []) {
@@ -350,6 +351,7 @@ export function mergeIncomingAttachments(
   targetDeviceId?: string,
   spills?: ReadonlyMap<string, DraftImageGeneration>,
   order?: LocalAttachmentOrder,
+  unconfirmedLocalAttachmentIds?: ReadonlySet<string>,
 ): AttachedFile[] {
   const existingById = new Map(existing.map((item) => [item.id, item]));
   const mergedIncoming = incoming.map((item) => {
@@ -398,9 +400,14 @@ export function mergeIncomingAttachments(
     const surviving = order.hostIds.filter(id => hostFiles.has(id));
     const unchanged = surviving.length === tail && surviving.every((id, index) => incoming[index]!.id === id);
     const prefix = unchanged ? order.projectedIds.flatMap(id => hostFiles.get(id) ?? []) : mergedIncoming.slice(0, tail);
-    const suffix = mergedIncoming.slice(tail).filter((file, index) => {
-      const url = order.adds.get(file.id);
-      return !url || incoming[tail + index]!.url !== url || existingById.get(file.id)?.url !== url;
+    const additions = mergedIncoming.slice(tail);
+    const hasExternalAdd = additions.some(file => !existingById.has(file.id));
+    const suffix = additions.filter((file, index) => {
+      const url = order.adds.get(file.id)?.url;
+      const prev = existingById.get(file.id);
+      const source = incoming[tail + index]!;
+      if (url) return source.url !== url || prev?.url !== url;
+      return url !== null || hasExternalAdd || !prev?.base64 || Boolean(source.url) || !sameStagedImage(prev, source);
     });
     anchors = [...prefix, ...suffix];
     order.hostIds = incoming.map(file => file.id);
@@ -410,6 +417,8 @@ export function mergeIncomingAttachments(
   const retained = existing.filter(item => {
     if (hostFiles.has(item.id) || spills?.get(item.id)?.url) return true;
     if (targetDeviceId) return item.remoteTargetDeviceId !== targetDeviceId;
+    if (unconfirmedLocalAttachmentIds?.has(item.id)) return true;
+    if (order?.adds.get(item.id)?.pendingInline && !item.url && item.base64 && item.category === 'image') return true;
     return !item.url?.startsWith('cindy-media://blobs/') && (!item.path || item.path.startsWith('clipboard://'));
   });
   const slots = Array.from({ length: anchors.length + 1 }, (): AttachedFile[] => []);
@@ -433,7 +442,9 @@ export function mergeIncomingAttachments(
 const syncBridge = createComposerDraftSyncBridge({
   beginLocalImageAdd: (localKey, id, url, knownIds) => {
     const key = draftKey(localKey);
-    localAttachmentOrder(key, knownIds).adds.set(id, url);
+    const add = { url, pendingInline: !url };
+    localAttachmentOrder(key, knownIds).adds.set(id, add);
+    if (!url) return { confirm: () => { add.pendingInline = false; } };
     const current = draftImageGenerations.get(key)?.get(id);
     return current?.url === url ? current : startImageGeneration(key, id, url);
   },
@@ -499,6 +510,7 @@ const syncBridge = createComposerDraftSyncBridge({
               update.targetDeviceId,
               update.targetDeviceId ? undefined : draftImageGenerations.get(key),
               order,
+              update.unconfirmedLocalAttachmentIds,
             )
           : update.attachments
         : existingAttachments;

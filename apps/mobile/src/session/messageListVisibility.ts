@@ -14,6 +14,19 @@ export class MessageListVisibility {
     for (const listener of this.viewportListeners) listener();
   }
 
+  private readonly oversized = new Set<string>();
+
+  updateOversized(key: string, onScreen: boolean): void {
+    if (onScreen === this.oversized.has(key)) return;
+    if (onScreen) this.oversized.add(key);
+    else this.oversized.delete(key);
+    for (const listener of this.listeners.get(key) ?? []) listener();
+  }
+
+  isOnScreen(key: string): boolean {
+    return this.isVisible(key) || this.oversized.has(key);
+  }
+
   private visibleKeys: Set<string> | undefined;
   private listeners = new Map<string, Set<() => void>>();
 

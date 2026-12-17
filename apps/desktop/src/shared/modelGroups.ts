@@ -1,5 +1,7 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { clampEffortToSupported, nearestSupportedEffort, type Effort as CatalogEffort } from '@cindy/model-providers';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
+import { isProviderShareAgentDeviceId } from './providerShare.js';
 import { ROUTE_STRATEGIES, type RouteStrategy } from './routeStrategy.js';
 
 export const MODEL_GROUPS_IPC = {
@@ -70,7 +72,7 @@ export interface ModelGroupSessionBindingView {
   pendingSwitch?: boolean;
   currentSelection?: ModelGroupSelection;
   pendingAccountId?: string;
-  alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId'>;
+  alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId' | 'agentDeviceId'>;
   currentAccountId?: string;
   taskEffort?: true;
   taskEffortLevel?: string;
@@ -93,7 +95,7 @@ export interface ModelGroupAlignmentPlanView {
   planId: string;
   total: number;
   unassigned: number;
-  sources: { key: string; actual: number; target: number | null; projected: number }[];
+  sources: { key: string; actual: number; target: number | null; projected: number; retiring?: true }[];
   aligned: boolean | null;
   moves: { sessionId: string; title: string; from: string; to: string; targetKey: string }[];
   blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'pending')[];
@@ -111,8 +113,9 @@ export interface ModelGroupAlignmentTaskView {
   activeAt: number;
   running: boolean;
   providerId?: string;
-  destination?: { source: string; model: string; providerId?: string };
+  destination?: { source: string; model: string; providerId?: string; agentDeviceId?: string; accountId?: string };
   reasons?: ModelGroupAlignmentMoveReason[];
+  fromDisabledSource?: true;
   stayReason?: ModelGroupAlignmentStayReason;
 }
 
@@ -126,7 +129,7 @@ export interface ModelGroupAlignmentDetails {
   proposed: ModelGroupAlignmentTaskView[];
   unchanged: ModelGroupAlignmentTaskView[];
   unchangedCounts: { reason: ModelGroupAlignmentStayReason; count: number }[];
-  sources: { key: string; actual: number; projected: number; target: number | null }[];
+  sources: ModelGroupAlignmentPlanView['sources'];
 }
 
 export interface ModelGroupAlignmentPendingView {
@@ -587,6 +590,10 @@ function agentKind(value: unknown): ModelGroupAgentKind | null {
   return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp' ? value : null;
 }
 
+function canConfigureSourceCredits(deviceId: string | undefined): boolean {
+  return !isProviderShareAgentDeviceId(deviceId) && !isSharedTaskPeer(deviceId);
+}
+
 function candidate(raw: unknown): ModelGroupCandidate | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Record<string, unknown>;
@@ -621,7 +628,7 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
     ...(weight !== 1 ? { weight } : {}),
     ...(tier ? { tier } : {}),
     ...(effort ? { effort } : {}),
-    ...(!agentDeviceId && !mergedId && value.allowCredits === true ? { allowCredits: true as const } : {}),
+    ...(canConfigureSourceCredits(agentDeviceId) && !mergedId && value.allowCredits === true ? { allowCredits: true as const } : {}),
   };
 }
 
@@ -637,6 +644,10 @@ const KNOWN_CATALOG_EFFORTS_MAP: Record<CatalogEffort, true> = {
 };
 const KNOWN_CATALOG_EFFORTS: ReadonlySet<string> = new Set(Object.keys(KNOWN_CATALOG_EFFORTS_MAP));
 const CUSTOM_MODEL_GROUP_EFFORTS: ReadonlySet<string> = new Set(MODEL_GROUP_EFFORTS);
+
+export function isModelGroupTaskEffort(value: unknown): value is CatalogEffort {
+  return typeof value === 'string' && KNOWN_CATALOG_EFFORTS.has(value);
+}
 
 export function sanitizeModelGroupRouteEffort(value: string | null | undefined): ModelGroupEffort | null {
   const trimmed = typeof value === 'string' ? value.trim() : '';
@@ -882,7 +893,7 @@ function normalizeSources(raw: unknown): ModelGroupSource[] {
       ...(entry.off === true ? { off: true } : {}),
       ...(weight !== 1 ? { weight } : {}),
       ...(tier ? { tier } : {}),
-      ...(!location && entry.allowCredits === true ? { allowCredits: true as const } : {}),
+      ...(canConfigureSourceCredits(location) && entry.allowCredits === true ? { allowCredits: true as const } : {}),
       ...(entry.sameModelsOnly === true ? { sameModelsOnly: true as const } : {}),
     }];
   }).slice(0, MODEL_GROUP_LIMITS.candidates);

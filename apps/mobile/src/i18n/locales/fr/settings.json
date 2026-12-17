@@ -54,8 +54,6 @@
     "reset": "Rétablir le réglage par défaut"
   },
   "appearance": {
-    "chatSnow": "Neige dans les conversations",
-    "chatSnowSaveFailed": "Impossible d’enregistrer le réglage de neige. Réessayez.",
     "title": "Apparence",
     "modeLabel": "Mode d'apparence",
     "options": {

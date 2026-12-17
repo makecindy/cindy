@@ -464,6 +464,7 @@ describe('TelegramIM', () => {
       contextId: String(BOT.id),
       text: 'hi',
       messageId: '111|2',
+      verifiedOwnerRespondentId: OWNER_ID,
     });
   });
 
@@ -2699,7 +2700,7 @@ describe('TelegramIM', () => {
     api.pushUpdates([reply(222)]);
     await vi.waitFor(() => expect(seen).toHaveLength(2));
     expect(messages).toHaveLength(0);
-    expect(seen[1]).toMatchObject({ messageId: sent.messageId, buttonId: 'question:reply', payload: { answerText: 'PDF' } });
+    expect(seen[1]).toMatchObject({ messageId: sent.messageId, buttonId: 'question:reply', actorIsOwner: false, payload: { answerText: 'PDF' } });
     await im.updateInteractiveCard(sent.messageId, { body: 'Answered', buttons: [] },
       { questionRespondentId: '222', questionClosed: true });
     api.pushUpdates([reply(111), reply(333)]);

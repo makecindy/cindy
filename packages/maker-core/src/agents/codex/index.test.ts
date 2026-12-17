@@ -1841,6 +1841,71 @@ describe('CodexAgent oneShot Goal ownership', () => {
 });
 
 describe('CodexAgent oneShot dispatch guard', () => {
+  it.each([
+    ['oauth', undefined, true], ['oauth', 'openai', true],
+    ['api-key', undefined, false], ['oauth', 'xd', false],
+  ] as const)('guards the utility host on %s for %s only when it uses a subscription', async (authSource, providerId, guarded) => {
+    const deps = createDeps();
+    deps.auth.getState = async () => ({ authenticated: true, authSource });
+    const agent = new CodexAgent(deps);
+    const access = new AbortController();
+    const admitDefaultSubscription = vi.fn(() => access.signal);
+    try {
+      const pending = agent.oneShot('title', {
+        providerId,
+        admitDefaultSubscription,
+        beforeDispatch: async route => {
+          if (route) access.abort();
+          return true;
+        },
+        timeoutMs: 100,
+      });
+      await expect(pending).rejects.toThrow(guarded ? 'aborted' : 'unexpected method: turn/start');
+      const methods = createdTransports[0].lines.map(line => JSON.parse(line).method);
+      expect(methods).toContain(Method.ThreadStart);
+      expect(methods.filter(method => method === Method.TurnStart)).toHaveLength(guarded ? 0 : 1);
+      expect(admitDefaultSubscription.mock.calls.length > 0).toBe(guarded);
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it.each([true, false])('interrupts a paused utility turn once when notified before its reply: %s', async notified => {
+    const agent = new CodexAgent(createDeps());
+    const access = new AbortController();
+    const receipt = deferred<void>();
+    const dispatched = deferred<void>();
+    MockCodexTransport.onCreate = transport => {
+      const write = transport.writeLine.bind(transport);
+      vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+        const request = JSON.parse(line);
+        if (request.method !== Method.TurnStart) return write(line);
+        if (notified) transport.emitMockLine({ method: 'turn/started', params: {
+          threadId: request.params.threadId, turn: { id: 'title-pending', status: 'inProgress', items: [] },
+        } });
+        dispatched.resolve();
+        void receipt.promise.then(() => transport.emitMockLine({ id: request.id, result: { turn: { id: 'title-pending' } } }));
+      });
+    };
+    const pending = agent.oneShot('title', { providerId: 'openai', admitDefaultSubscription: () => access.signal });
+    const interrupts = () => createdTransports[0].lines.map(line => JSON.parse(line))
+      .filter(request => request.method === Method.TurnInterrupt);
+    try {
+      await dispatched.promise;
+      access.abort();
+      if (notified) await vi.waitFor(() => expect(interrupts()).toHaveLength(1));
+      else expect(interrupts()).toHaveLength(0);
+      receipt.resolve();
+      await expect(pending).rejects.toThrow('aborted');
+      await vi.waitFor(() => expect(interrupts()).toHaveLength(1));
+      expect(interrupts()[0].params.turnId).toBe('title-pending');
+    } finally {
+      receipt.resolve();
+      await pending.catch(() => undefined);
+      await agent.dispose();
+    }
+  });
+
   it('fails closed without thread/start when ownership changes during host startup', async () => {
     const agent = new CodexAgent(createDeps());
     const order: string[] = [];
@@ -7137,6 +7202,28 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(unregisterCodexMcpThreadContext).toHaveBeenCalledWith('start-thread-id');
     expect(unregisterCodexMcpThreadContext).toHaveBeenCalledWith('child-thread-id');
     expect(unregisterCodexMcpThreadContext).toHaveBeenCalledWith('grandchild-thread-id');
+  });
+
+  it('probes the Cindy gateway for the registered descendant thread and instance', async () => {
+    const registerCodexDescendantMcpProbe = vi.fn();
+    const agent = new CodexAgent(createDeps({ systemPrompt: 'HOST PRODUCT PROMPT' }, {
+      registerCodexMcpThreadContext: vi.fn(), registerCodexDescendantMcpProbe,
+    }));
+    const host = installFakeHost(agent, undefined, { codexProxyActive: true });
+    const handle = await agent.startSession({
+      sessionId: 'probe-session', sessionInstanceId: 'probe-instance', model: 'gpt-5.4', workingDir: '/repo',
+    });
+    host.getThreadHandlers()?.descendantThreadStarted?.({ thread: { id: 'future-child', parentThreadId: 'start-thread-id' } });
+    expect(registerCodexDescendantMcpProbe).toHaveBeenCalledOnce();
+    const input = registerCodexDescendantMcpProbe.mock.calls[0]![0] as { threadId: string; sessionInstanceId: string; probe: () => Promise<boolean> };
+    expect(input).toMatchObject({ threadId: 'future-child', sessionInstanceId: 'probe-instance' });
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { ghost_call: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(true);
+    expect(host.request).toHaveBeenLastCalledWith(Method.McpServerStatusList,
+      expect.objectContaining({ threadId: 'future-child', serverName: 'cindy', detail: 'toolsAndAuthOnly' }), expect.anything());
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { ghost_info: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(false);
+    await handle.close();
   });
 
   it('keeps thread/start developerInstructions on the websocket provider and registers child route context', async () => {
@@ -14901,6 +14988,104 @@ describe('CodexAgent MCP thread context hooks', () => {
       }
     });
 
+    it('stops an automatic retry on subscription pause even after immediate re-enable', async () => {
+      vi.useFakeTimers();
+      try {
+        const agent = new CodexAgent(createDeps());
+        const host = installCapacityHost(agent);
+        const handle = await agent.startSession({ sessionId: 'pause-backoff', model: 'gpt-5.4', workingDir: '/repo' });
+        let access = new AbortController();
+        handle.setSubscriptionTurnGuard!(() => access.signal);
+        await handle.send({ type: 'user', content: 'hello' });
+        host.getThreadHandlers()!.error!({
+          threadId: 'start-thread-id', turnId: 'turn-1', willRetry: false, error: { message: CAPACITY_MESSAGE },
+        });
+        access.abort();
+        access = new AbortController();
+        await vi.advanceTimersByTimeAsync(40_000);
+        expect(turnStartCount(host)).toBe(1);
+        await handle.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('interrupts the active turn on subscription pause without shutting down its host', async () => {
+      const agent = new CodexAgent(createDeps());
+      const host = installCapacityHost(agent);
+      const handle = await agent.startSession({ sessionId: 'pause-active', model: 'gpt-5.4', workingDir: '/repo' });
+      const access = new AbortController();
+      handle.setSubscriptionTurnGuard!(() => access.signal);
+      await handle.send({ type: 'user', content: 'hello' });
+      access.abort(new Error('paused'));
+      await handle.abort();
+      expect(host.request).toHaveBeenCalledWith(Method.TurnInterrupt, { threadId: 'start-thread-id', turnId: 'turn-1' });
+      await expect(handle.steer({ type: 'user', content: 'extra' })).rejects.toThrow('paused');
+      expect(turnStartCount(host)).toBe(1);
+      await handle.close();
+    });
+
+    it('rechecks subscription pause on stale thread recovery', async () => {
+      const agent = new CodexAgent(createDeps());
+      const access = new AbortController();
+      const host = installFakeHost(agent, method => {
+        if (method === Method.TurnStart) throw new Error('thread not found');
+        if (method === Method.ThreadResume) access.abort(new Error('paused'));
+        return undefined;
+      });
+      const handle = await agent.startSession({ sessionId: 'pause-resume', model: 'gpt-5.4', workingDir: '/repo' });
+      handle.setSubscriptionTurnGuard!(() => access.signal);
+      await expect(handle.send({ type: 'user', content: 'hello' }, { throwOnStartFailure: true })).rejects.toThrow();
+      expect(access.signal.aborted).toBe(true);
+      expect(turnStartCount(host)).toBe(1);
+      await handle.close();
+    });
+
+    it('interrupts a late turn receipt after subscription pause and blocks new work', async () => {
+      const agent = new CodexAgent(createDeps());
+      const sent = deferred<void>();
+      const response = deferred<{ turn: { id: string } }>();
+      const host = installFakeHost(agent, method => {
+        if (method !== Method.TurnStart) return undefined;
+        sent.resolve();
+        return response.promise;
+      });
+      const handle = await agent.startSession({ sessionId: 'pause-pending', model: 'gpt-5.4', workingDir: '/repo' });
+      const access = new AbortController();
+      handle.setSubscriptionTurnGuard!(() => access.signal);
+      const pending = handle.send({ type: 'user', content: 'hello' });
+      await sent.promise;
+      access.abort(new Error('paused'));
+      response.resolve({ turn: { id: 'late' } });
+      await expect(pending).rejects.toThrow('cancelled');
+      expect(host.request).toHaveBeenCalledWith(Method.TurnInterrupt, { threadId: 'start-thread-id', turnId: 'late' });
+      await expect(handle.send({ type: 'user', content: 'next' })).rejects.toThrow('paused');
+      await expect(handle.steer({ type: 'user', content: 'extra' })).rejects.toThrow('paused');
+      expect(turnStartCount(host)).toBe(1);
+      expect(host.request.mock.calls.some(([method]) => method === Method.TurnSteer)).toBe(false);
+      await handle.close();
+    });
+
+    it('does not write a queued request after subscription pause', async () => {
+      const agent = new CodexAgent(createDeps());
+      const host = installCapacityHost(agent);
+      const handle = await agent.startSession({ sessionId: 'pause-write', model: 'gpt-5.4', workingDir: '/repo' });
+      const access = new AbortController();
+      handle.setSubscriptionTurnGuard!(() => access.signal);
+      const write = vi.fn();
+      host.request.mockImplementationOnce(async (method, _params, options) => {
+        expect(method).toBe(Method.TurnStart);
+        access.abort(new Error('paused'));
+        options?.beforeDispatch?.();
+        write();
+        return { turn: { id: 'never' } };
+      });
+      await expect(handle.send({ type: 'user', content: 'hello' }, { throwOnStartFailure: true })).rejects.toThrow();
+      expect(access.signal.aborted).toBe(true);
+      expect(write).not.toHaveBeenCalled();
+      await handle.close();
+    });
+
     it('cancels a pending overload retry when the user stops the turn', async () => {
       vi.useFakeTimers();
       try {
@@ -21671,6 +21856,11 @@ describe('CodexAgent MCP thread context hooks', () => {
       });
       expectSample(100, 1_000, true);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(120 - cachedInputTokens);
+      const routeGeneration = handle.readCurrentContext?.()?.routeGeneration;
+      expect(routeGeneration).toEqual(expect.any(String));
+      expect(handle.readCurrentContext?.()).toEqual({
+        routeGeneration, sample: { usedTokens: 10, sampledAt: 10_000, contextWindow: undefined },
+      });
       handlers.tokenUsageUpdated!({
         threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
           total: { totalTokens: 530, inputTokens: 30, outputTokens: 500, cachedInputTokens },
@@ -21681,12 +21871,16 @@ describe('CodexAgent MCP thread context hooks', () => {
       now = 11_000;
       handlers.tokenUsageUpdated!({
         threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
+          modelContextWindow: 8192,
           total: { totalTokens: 540, inputTokens: 40, outputTokens: 500, cachedInputTokens },
           last: { inputTokens: 10, outputTokens: 0, cachedInputTokens: 0 },
         },
       });
       expectSample(500, 5_000, false);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(540 - cachedInputTokens);
+      expect(handle.readCurrentContext?.()).toEqual({
+        routeGeneration, sample: { usedTokens: 10, sampledAt: 11_000, contextWindow: 8192 },
+      });
       handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
       await waitForExpectation(() => expect(events.some((event) => event.type === 'done')).toBe(true));
       expect(events.find((event) => event.type === 'done')?.data.usage.durationMs).toBe(5_000);
@@ -21695,6 +21889,7 @@ describe('CodexAgent MCP thread context hooks', () => {
         tokenSpeed: { tokens: 500, elapsedMs: 5_000, average: 100, streaming: false },
       });
       await handle.send({ type: 'user', content: 'next turn' });
+      expect(handle.readCurrentContext?.()).toEqual({ routeGeneration });
       expect(handle.getUsageSnapshot().outputTokens).toBe(0);
       expect(handle.getUsageSnapshot()).not.toHaveProperty('generationDurationMs');
     } finally {
@@ -36460,7 +36655,12 @@ describe('CodexAgent context window reporting', () => {
     expect(handle.getUsageSnapshot().contextWindow).toBe(372_000);
 
     if (!handle.setModel) throw new Error('expected setModel support');
+    const previous = handle.readCurrentContext?.();
+    expect(previous?.sample?.usedTokens).toBe(100);
+    expect(previous?.sample?.contextWindow).toBeUndefined();
     await handle.setModel('gpt-5.6-sol', { providerId: 'other' } as never);
+    expect(handle.readCurrentContext?.()?.routeGeneration).not.toBe(previous?.routeGeneration);
+    expect(handle.readCurrentContext?.()?.sample).toBeUndefined();
 
     await handle.send({ type: 'user', content: 'again' });
     handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } } as never);
@@ -39088,6 +39288,57 @@ describe('unpublished Codex runtime cleanup', () => {
   });
 });
 
+it.each([false, true])('recovers a catalog-observed plugin disconnect on the next turn (resumed: %s)', async resumed => {
+  const agent = new CodexAgent(createDeps());
+  const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  let state = 'connected';
+  let turns = 0;
+  let probes = 0;
+  const host = installFakeHost(agent, (method, params) => {
+    if (method === Method.ThreadResume || method === Method.ThreadStart) {
+      state = 'connected';
+      return { thread: { id: threadId }, model: 'gpt-5.4' };
+    }
+    if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+    if (method === Method.McpServerStatusList) {
+      const { serverName } = params as { serverName: string };
+      if (serverName === 'cindy_helper') {
+        return { data: [{ name: serverName, runtimeStatus: 'connected', tools: { list_tools: {}, call_tool: {} } }], nextCursor: null };
+      }
+      probes++;
+      const tools = turns === 0 ? { obsolete: {} } : { ghost_info: {}, ghost_call: {} };
+      return { data: [{ name: serverName, runtimeStatus: state, tools }], nextCursor: null };
+    }
+    if (method === Method.TurnStart) return { turn: { id: `turn-${++turns}` } };
+    return undefined;
+  }, { buildSessionMcpConfig: () => ({ 'mcp_servers.cindy.command': 'fixture', 'mcp_servers.cindy_helper.command': 'helper' }) });
+  try {
+    const handle = await agent.startSession({ sessionId: 'canvas', sessionInstanceId: 'canvas-instance',
+      ...(resumed ? { resumeSessionId: threadId } : {}), model: 'gpt-5.4', workingDir: '/repo' });
+    const catalog = () => handle.readMcpServerTools!('cindy');
+    expect((await catalog())?.tools).toEqual([{ name: 'obsolete' }]);
+    await handle.send({ type: 'user', content: 'first' });
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-1', status: 'completed' } });
+    state = 'failed';
+    const failed = { state: 'failed', tools: [] };
+    expect(await Promise.all([catalog(), catalog()])).toEqual([failed, failed]);
+    expect(state).toBe('failed');
+    const before = probes;
+    await handle.send({ type: 'user', content: 'read canvas' });
+    expect(probes - before).toBe(2);
+    expect((await catalog())?.tools).toEqual([{ name: 'ghost_info' }, { name: 'ghost_call' }]);
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-2', status: 'completed' } });
+    state = 'disabled';
+    expect(await catalog()).toEqual({ state: 'disabled', tools: [] });
+    const disabled = probes;
+    await handle.send({ type: 'user', content: 'continue' });
+    expect(probes).toBe(disabled);
+    expect(turns).toBe(3);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(resumed ? 2 : 1);
+    await handle.close();
+  } finally { await agent.dispose(); }
+});
+
 describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverName => {
   const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   async function setup(state: string | null | (() => string | null), background: () => Promise<unknown> = async () => ({ data: [], nextCursor: null }), recover = true) {
@@ -39644,6 +39895,43 @@ describe('Codex startup memory preparation overlap', () => {
 });
 
 describe('live review app-server transport', () => {
+  it.each(['capacity-empty', '429-empty'])('sends no further wire starts after subscription pause during %s', async fault => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'paused-rpc-'));
+    const ledger = path.join(dir, 'receipts');
+    const server = fileURLToPath(new URL('./__tests__/liveReviewServer.ts', import.meta.url));
+    const agent = new CodexAgent(createDeps());
+    const access = new AbortController();
+    vi.useFakeTimers();
+    try {
+      MockCodexTransport.onCreate = transport => {
+        const write = transport.writeLine.bind(transport);
+        vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+          const request = JSON.parse(line);
+          if (request.method !== Method.TurnStart) return write(line);
+          const wire = execFileSync(process.execPath, [server, ledger, fault], { input: line, encoding: 'utf8' });
+          const [reply, ...notifications] = JSON.parse(wire);
+          transport.emitMockLine(reply);
+          setTimeout(() => { for (const frame of notifications) transport.emitMockLine(frame); }, 1);
+        });
+      };
+      const handle = await agent.startSession({ sessionId: 'pause-wire', workingDir: dir, model: 'gpt-5.4' });
+      handle.setSubscriptionTurnGuard!(() => access.signal);
+      await handle.send({ type: 'user', content: 'initial' });
+      await vi.advanceTimersByTimeAsync(5);
+      access.abort(new Error('paused'));
+      await handle.abort();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(handle.send({ type: 'user', content: 'blocked' })).rejects.toThrow('paused');
+      const entries = (await fs.readFile(ledger, 'utf8')).trimEnd().split('\n');
+      expect(entries).toHaveLength(1);
+      expect(JSON.parse(entries[0])).toMatchObject({ n: 1, accepted: false });
+    } finally {
+      vi.useRealTimers();
+      await agent.dispose();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['healthy', 'missing', 'disconnect', 'capacity-empty', 'capacity-history', 'yield', 'ordinary-yield', 'ordinary-missing', 'ordinary-capacity',
     '429-empty', '429-history', 'ordinary-429-empty', 'ordinary-429-history'])(
     '%s counts wire starts, native history and actual receipts independently', async fault => {

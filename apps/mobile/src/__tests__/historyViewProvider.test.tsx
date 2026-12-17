@@ -25,6 +25,7 @@ import {
   type PresenceSnapshot,
 } from '@cindy/device-link';
 import { HISTORY_VIEW_VERSION, isHistoryViewUnavailable, type HistoryViewPage } from '@cindy/maker-shared/message-window';
+import { clearDeviceDirectoryCache, getCachedDeviceDirectory } from '../device-link/deviceDirectoryCache';
 import { DeviceLinkProvider, isLocalIpRouteReplaced, normalizeLocalIpSignature, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { createPluginManagementClient, type PluginManagementInvoke } from '../plugins/pluginManagementClient';
 import { createPluginManagementController } from '../plugins/pluginManagementController';
@@ -965,6 +966,20 @@ describe('Provider device roster reads', () => {
       expect(roster.partial).toBe('partial' in source ? true : undefined);
       expect(roster.accountDirectory).toBe(accountDirectory);
     });
+  });
+
+  it('persists a complete roster but never lets a partial roster overwrite the stored device directory', async () => {
+    const device = (deviceId: string): DeviceView => ({ deviceId, name: deviceId, platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: null, isSelf: false });
+    setMobileAuthOwner('owner');
+    clearDeviceDirectoryCache();
+    await act(async () => { render(); });
+    auth.apiFetch.mockResolvedValueOnce({ devices: [device('one'), device('two')] });
+    await act(async () => { await context.readDeviceList({ fresh: true }); });
+    expect(getCachedDeviceDirectory()?.map(row => row.deviceId)).toEqual(['one', 'two']);
+    auth.apiFetch.mockResolvedValueOnce({ devices: [device('one')], partial: true });
+    await act(async () => { await context.readDeviceList({ fresh: true }); });
+    expect(getCachedDeviceDirectory()?.map(row => row.deviceId)).toEqual(['one', 'two']);
   });
 
   it('keeps a complete private relay snapshot outside the account roster', async () => {
@@ -2324,22 +2339,42 @@ describe('Provider network recovery priority', () => {
     }
   });
 
-  it.each([true, false])('keeps an Agent-Net main connection on a physical route change (Agent-Net=%s)', async (agentNet) => {
+  it.each([
+    { enabled: true, encrypted: true, change: 'outage' },
+    { enabled: false, encrypted: false, change: 'outage' },
+    { enabled: false, encrypted: true, change: 'cellular' },
+    { enabled: false, encrypted: true, change: 'background' },
+  ])('recovers the actual primary on $change (enabled=$enabled, encrypted=$encrypted)', async ({ enabled, encrypted, change }) => {
     auth.deviceId = 'phone';
-    agentNetPrimary.socket = agentNet ? {} : null;
+    agentNetPrimary.socket = encrypted ? {} : null;
     agentNetNetworkChanged.mockClear();
     try {
-      await act(async () => { await setMobileAgentNetPreferences({ enabled: agentNet }); });
+      await act(async () => { await setMobileAgentNetPreferences({ enabled }); });
       const client = transport.clients.at(-1)!;
       const { createWebSocket } = client.options as { createWebSocket: (url: string, headers: Record<string, string>) => Promise<unknown> };
-      if (agentNet) await expect(createWebSocket('wss://relay.example/ws', {})).resolves.toBe(agentNetPrimary.socket);
+      if (encrypted) await expect(createWebSocket('wss://relay.example/ws', {})).resolves.toBe(agentNetPrimary.socket);
+      const next = change === 'outage' ? wifi : { ...wifi, type: 'CELLULAR' };
       await act(async () => {
         networkEvents.network(wifi);
-        networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
-        networkEvents.network(wifi);
+        if (change === 'background') {
+          networkEvents.state = 'background';
+          networkEvents.app('background');
+        }
+        if (change === 'outage') networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
+        networkEvents.network(next);
       });
-      expect(client.restartConnections).toHaveBeenCalledExactlyOnceWith('network-path-changed', { keepPrimary: agentNet });
-      if (agentNet) expect(agentNetNetworkChanged).toHaveBeenLastCalledWith({ routeChanged: true });
+      if (change === 'background') {
+        expect(agentNetNetworkChanged).not.toHaveBeenCalled();
+        expect(client.restartConnections).not.toHaveBeenCalled();
+        networkEvents.read.mockResolvedValueOnce(next);
+        await act(async () => {
+          networkEvents.state = 'active';
+          networkEvents.app('active');
+        });
+      }
+      await act(async () => networkEvents.network(next));
+      expect(client.restartConnections).toHaveBeenCalledExactlyOnceWith('network-path-changed', { keepPrimary: encrypted });
+      if (encrypted) expect(agentNetNetworkChanged).toHaveBeenCalledExactlyOnceWith({ routeChanged: true });
       else expect(agentNetNetworkChanged).not.toHaveBeenCalled();
     } finally {
       agentNetPrimary.socket = null;

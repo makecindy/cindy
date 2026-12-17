@@ -182,8 +182,13 @@ async function fixture(context: TestContext) {
   t.after(owners.retire);
   const ctx = createHostAssemblyContext(hostAssemblySources(services));
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY.filter(entry => entry.family === family), ctx)[family]!;
+  const mismatches: unknown[] = [];
+  t.after(() => assert.deepEqual(mismatches, []));
   const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
-    log: (record: { channel: string; outcome: string }) => { if (record.outcome === 'ok') control.onReply(record.channel); } });
+    log: (record: { channel: string; outcome: string }) => {
+      if (record.outcome === 'result_mismatch') mismatches.push(record);
+      if (record.outcome === 'ok') control.onReply(record.channel);
+    } });
   const server = createHostServer({ instanceId, token, ipcRoute: route, events, service: {}, probe: () => ({}),
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => true,
     connectController(...args: Parameters<typeof controllers.connect>) {
@@ -267,7 +272,18 @@ test('personal controls share the Host transports and return only the desktop vi
   assert.equal(linked.status.appId, f.discord.appId);
   assert.equal(linked.ownerUserId, f.discord.ownerUserId);
   assert.ok(!('connectionId' in linked));
-  assert.equal((await b.run('discordBot:reconnect')).status.kind, 'connected');
+  const releaseGuild = f.discord.holdNextGuildCreate();
+  try {
+    const reconnecting = await b.run('discordBot:reconnect');
+    assert.equal(reconnecting.status.kind, 'connecting');
+    assert.equal(reconnecting.ownerUserId, f.discord.ownerUserId);
+    assert.ok(!('connectionId' in reconnecting));
+  } finally {
+    releaseGuild(undefined);
+  }
+  const discord = f.telegram.discordRemote()!;
+  await until(() => discord.readStatus().status.kind === 'connected');
+  assert.equal(discord.readStatus().appId, f.discord.appId);
   assert.equal((await b.run('discordBot:disconnect')).status.kind, 'idle');
 });
 

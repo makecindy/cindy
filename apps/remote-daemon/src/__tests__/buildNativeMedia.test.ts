@@ -20,7 +20,7 @@ describe('build-native-media cargo targeting', () => {
     const root = path.resolve('daemon');
     const targets = new Set();
     for (const bundle of ['com.xd.cindy.remote-daemon', 'com.xd.cindycn.remote-daemon']) {
-      for (const arch of ['x64', 'arm64']) {
+      for (const arch of ['x64', 'arm64'] as const) {
         const release = desktopDaemonTarget(root, 'darwin', arch, bundle);
         expect(release.args).toEqual([`--desktop-arch=${arch}`]);
         targets.add(path.join(release.releaseBase, '0.1.183'));
@@ -76,10 +76,22 @@ describe('build-native-media cargo targeting', () => {
         hasCargoConfig: true,
       });
       expect(plan.cargoTarget).toBe(targetTriple);
-      expect(plan.mediaArgs).toEqual(['build', '--release', '--target', targetTriple]);
+      expect(plan.mediaArgs).toEqual([
+        'build', '--release', '--target', targetTriple,
+        '--config', path.join(desktopNativeDir, '.cargo', 'config.toml'),
+      ]);
       expect(plan.mediaBuiltPath).toBe(
         path.join(nativeMediaDir, 'target', targetTriple, 'release', 'cindy-remote-media.exe'),
       );
+      const launcherDir = path.join(nativeMediaDir, 'target', 'windows-launcher');
+      expect(plan.launcher).toEqual({
+        args: [
+          'build', '--locked', '--release', '--target', targetTriple,
+          '--manifest-path', path.join(path.dirname(nativeMediaDir), 'native-windows', 'Cargo.toml'),
+          '--target-dir', launcherDir, '--config', path.join(desktopNativeDir, '.cargo', 'config.toml'),
+        ],
+        builtPath: path.join(launcherDir, targetTriple, 'release', 'cindy-remote-launcher.exe'),
+      });
       expect(plan.winInputArgs).toEqual([
         'build',
         '--release',
@@ -105,6 +117,16 @@ describe('build-native-media cargo targeting', () => {
       );
     },
   );
+
+  it('requires the shared static runtime config only for Windows releases', () => {
+    const directories = { nativeMediaDir: 'native-media', desktopNativeDir: 'remote-desktop', arch: 'x64' } as const;
+    expect(() => buildNativeMediaCargoPlan({ ...directories, platform: 'win32', hasCargoConfig: false }))
+      .toThrow('Missing Windows static runtime cargo config');
+    for (const platform of ['darwin', 'linux'] as const) {
+      const plan = buildNativeMediaCargoPlan({ ...directories, platform, hasCargoConfig: true });
+      expect(plan.mediaArgs).not.toContain('--config');
+    }
+  });
 
   it('keeps default release layout on Linux and resolves cargo.exe on Windows', () => {
     const plan = buildNativeMediaCargoPlan({

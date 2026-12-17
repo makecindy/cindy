@@ -14,7 +14,7 @@ import { OutboxCreationError } from '@/device-link/remoteStatus';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { createMobileOutboxCreationHandlers } from '@/session/mobileOutboxCreation';
 import { buildOutboxItem } from '@/session/sessionOutbox';
-import type { RemoteSession } from '@/session/types';
+import type { QueuedRemoteMessage, RemoteSession } from '@/session/types';
 
 function makeDraft(overrides: Partial<NonNullable<DurableOutboxRecord['creation']>['draft']> = {}) {
   return {
@@ -225,6 +225,48 @@ function makeMockHarness(initial: DurableOutboxRecord) {
 describe('createMobileOutboxCreationHandlers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it.each([
+    ['remote', false], ['plugin', false], ['local', true], ['unresolved', true],
+    ['retry', true], ['no-worktree', true], ['base-directory', true],
+  ] as const)('only skips unsupported atomic worktree creation for a fresh fixed target (%s)', async (mode, shouldTry) => {
+    const record = makeRecord({
+      draft: makeDraft(mode === 'plugin'
+        ? { pluginEngine: { providerId: 'acp-plugin:fixture', model: 'fixture', permissionMode: 'ask', effort: 'medium' } }
+        : mode === 'local' ? {} : { agentDeviceId: 'other-host' }),
+      ...(mode === 'retry' ? { hostCreateStarted: true } : {}),
+      ...(mode === 'unresolved' ? { modelRoute: {
+        routeId: 'route-1', isSourceRoute: false, keptModelName: 'gpt-5', resolved: false,
+      } } : {}),
+      ...(mode === 'no-worktree' ? {} : { worktree: {
+        workingDir: '/repo/app', recoveryKey: 'recovery-key-1234567890', worktreeAccountId: 'official:user-1',
+        ...(mode === 'base-directory' ? { fallbackToBaseDir: true } : {}),
+      } }),
+    });
+    const harness = makeMockHarness(record);
+    const atomic = vi.fn(async () => { throw new Error('[UNSUPPORTED_CAPABILITY] fixture'); });
+    Object.assign(harness.host, { createSessionAndEnqueue: atomic });
+    const result = await harness.handlers.createSessionAndEnqueue(record,
+      { clientId: record.item.clientId, text: 'hello' } as QueuedRemoteMessage, harness.updateRecord);
+    expect(result).toEqual({ kind: 'unsupported' });
+    expect(atomic).toHaveBeenCalledTimes(shouldTry ? 1 : 0);
+    if (!shouldTry) expect(harness.updateRecord).not.toHaveBeenCalled();
+  });
+
+  it('keeps the queued draft when the task computer no longer confirms its BYOK route', async () => {
+    const selection = {
+      providerId: 'acp-plugin:fixture:droid@byok-fixture', model: 'fixture-model',
+      effort: 'max', permissionMode: 'ask',
+    };
+    const record = makeRecord({
+      draft: makeDraft({ pluginEngine: selection, firstMessage: 'Keep my draft' }),
+    }, { deviceId: 'computer-with-old-catalog' });
+    const harness = makeMockHarness(record);
+
+    await expect(harness.handlers.createMissingSession(record, harness.updateRecord)).rejects.toMatchObject({ failureKind: 'model' });
+    expect(harness.host.createSession).not.toHaveBeenCalled();
+    expect(harness.stored.creation?.draft).toMatchObject({ firstMessage: 'Keep my draft', pluginEngine: selection });
   });
 
   it('silently falls back to the project folder when deferred worktree detection is ineligible', async () => {

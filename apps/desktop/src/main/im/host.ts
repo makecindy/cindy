@@ -14,6 +14,7 @@ import {
   createDiscordIM,
   createDingTalkIM,
   createFeishuIM,
+  createTelegramApiClient,
   createWecomIM,
   type DiscordIMOptions,
   type FeishuIM,
@@ -37,7 +38,7 @@ import { discordUiText } from './discord/uiText';
 import { discordChannelAccessStore } from './discord/channelAccessStore';
 import { discordFinalTextStorage } from './discord/finalTextStorage';
 import { openDiscordWebSocket } from './discord/gatewaySocket';
-import { createOutboundHttpAgent, guardedOutboundFetch, resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
+import { createOutboundHttpAgent, guardedOutboundFetch, outboundFetch, resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
 import { telegramUiText } from './telegram/uiText';
 import {
   patchTelegramBehavior,
@@ -222,6 +223,7 @@ export const telegramIm = createPersonalTelegramTransport(host, {
   expiredCardNotice: () => telegramUiText.expiredCardNotice,
   behavior: readTelegramBehavior,
   translate: key => t(key),
+  fetch: outboundFetch,
 });
 export const dingtalkIm = createDingTalkIM(host, {
   get captureOwnership() { return regionalClientGate.personalOwnership('dingtalk'); },
@@ -342,6 +344,7 @@ export const {
   translate: key => t(key),
   resolveImageUrl: resolveManagedImageAbsPath,
   telegramExpired: () => telegramUiText.expiredCardNotice,
+  telegramApi: token => createTelegramApiClient(token, outboundFetch),
   discordExpired: () => discordUiText.expiredCardNotice,
   shouldAnnounceFeishuLifecycle,
   discordGatewayOptions,

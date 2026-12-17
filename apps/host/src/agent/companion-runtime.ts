@@ -16,6 +16,7 @@ import {
   type CompanionLog,
 } from '../../../desktop/src/main/companion-cloud/types.js';
 import type { createChatMediaCore } from '../../../desktop/src/main/maker-ipc/chatServerMediaCore.js';
+import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
 import { createWorkRequestGate, WorkRequestDeferred } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import { createHostCompanionWork, type CompanionRoom } from './companion-work.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -964,6 +965,10 @@ export function startHostCompanionRuntime(ports: {
 
   return {
     captureHome, captureInvitationHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    historyRuntime: (botId?: string): ReturnType<CompanionCloudHistoryDeps['getRuntime']> => {
+      if (!current() || identityBlocked || !runtime || (botId && runtime.isLocalOnly(botId))) return null;
+      return registryFresh() && registry?.enabled && !cloudSyncUnreadable && !cloudSyncSettling ? runtime : 'unavailable';
+    },
     shadowCheck(): ((botId: string) => boolean) | null {
       const active = runtime;
       return active ? botId => active.isShadowed(botId) : null;

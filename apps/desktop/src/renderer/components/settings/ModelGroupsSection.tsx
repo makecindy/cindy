@@ -1,5 +1,5 @@
 import { RoutingPrivacy, useRoutingAliases } from './routingPrivacy';
-import { candidateStatus, remoteSourceQuotaStatus, sourceQuotaStatus, sourceUsesPoolCredits, sourceQuotaForDisplay, wholeSourceStatus, type SourceAvailabilityContext } from '@/features/model-groups/sourceAvailability';
+import { candidateStatus, sourceQuotaStatus, sourceUsesPoolCredits, sourceQuotaForDisplay, wholeSourceStatus, type SourceAvailabilityContext } from '@/features/model-groups/sourceAvailability';
 import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Plus, Sparkles, X } from 'lucide-react';
@@ -24,6 +24,7 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
+import { Tip } from '@/components/ui/tooltip';
 import {
   saveModelGroups,
   useModelGroupCandidateNames,
@@ -73,10 +74,11 @@ import {
   SourceRouteRow,
   useSourceOptions,
 } from './ModelGroupsAutoRoutes';
-import type { ProviderTaskRouteIndex } from './providerTaskRows';
+import { describeProviderTaskTarget, recordedProviderTaskSource, type ProviderTaskRouteIndex } from './providerTaskRows';
+import { providerDisplayName } from '@/lib/providerDisplayName';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview, useModelGroupsOverviewData } from './ModelGroupsOverview';
-import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceQuotaBalance, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -585,6 +587,11 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       />
     );
   } else if (route) {
+    const alignmentHint = !target && modelGroupUsesAlignment(route.strategy)
+      ? modelGroupAutoSwitchOn(route)
+        ? t('modelGroups.settings.sourceOffAlignmentHint')
+        : t('modelGroups.settings.sourceOffAlignmentManualHint')
+      : null;
     const mergedOf = (candidate: ModelGroupCandidate) => {
       const merged = candidate.merged;
       if (!merged) return null;
@@ -609,6 +616,16 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       const merged = mergedOf(candidate);
       if (merged) return [merged.modelName, merged.name, t('modelGroups.settings.routeTypeProvider')].join(' · ');
       return [names.modelName, names.sourceLabel, modelGroupHarnessLabel(candidate.agentKind)].filter(Boolean).join(' · ');
+    };
+    const alignmentSourceLabel = (candidate: ModelGroupCandidate) => {
+      const merged = mergedOf(candidate);
+      if (merged) return merged.name;
+      const fallback = namesOf(candidate).sourceLabel;
+      if (!taskRouteIndex) return fallback;
+      const deviceId = candidate.agentDeviceId ?? null;
+      const target = describeProviderTaskTarget(taskRouteIndex, deviceId, candidate);
+      const source = recordedProviderTaskSource(taskRouteIndex, { ...candidate, deviceId }, target, fallback);
+      return typeof source === 'string' ? source : source ? providerDisplayName(source, t) : fallback;
     };
     const move = (key: string, delta: number) => updateRoute(route.id, (current) => {
       const index = current.candidates.findIndex((item) => modelGroupCandidateKey(item) === key);
@@ -821,7 +838,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
               title={t('modelGroups.settings.sources')}
               wrapHeader={modelGroupUsesAlignment(route.strategy)}
               action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
-                sourceLabels={new Map(expandMergedSources(route, config).candidates.map(candidate => [modelGroupCandidateRowKey(candidate), candidateLabel(candidate)]))} />}
+                sourceLabels={new Map(route.candidates.map(candidate => [modelGroupCandidateRowKey(candidate), alignmentSourceLabel(candidate)]))} />}
               description={route.strategy === 'weighted'
                 ? t('modelGroups.settings.weightHint')
                 : route.strategy === 'expiring'
@@ -852,7 +869,6 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                   const tier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
                   const reason = !candidate.off && availability.candidate(route, candidate);
                   const quota = !merged ? sourceQuotaForDisplay(sourceQuotaStatus(sourceOptions, candidate, candidate.model), reason, t) : null;
-                  const remoteQuota = !merged ? sourceQuotaForDisplay(remoteSourceQuotaStatus(sourceOptions, candidate, candidate.model), reason, t) : null;
                   const poolUsesCredits = !merged && sourceUsesPoolCredits(sourceOptions, candidate);
                   const hintReason = !merged || enabledMergedMembers.get(route.id)?.has(key) ? reason : undefined;
                   return (
@@ -907,7 +923,6 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           onChange={(checked) => void patchCandidate(key, (item) => ({
                             ...item, allowCredits: checked ? true : undefined,
                           }))} /></>}
-                        {remoteQuota && <> · <SourceQuotaBalance {...remoteQuota} usingCredits={remoteQuota.usingCredits && !reason && !candidate.off} /></>}
                         {poolUsesCredits && <SourcePoolCreditsNote />}
                       </>, merged ? hintReason : undefined)}
                       className={sourceRowClassName(candidate.off, !!reason || quota?.blocked === true)}
@@ -956,16 +971,20 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           <span className="flex shrink-0 items-center gap-1">
                             <RowIconButton label={t('modelGroups.settings.remove')}
                               onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
-                            <Switch
-                              data-setting-id={modelGroupsSettings.routes.id}
-                              checked={!candidate.off}
-                              aria-label={t('modelGroups.settings.useSource', { name: label })}
-                              onCheckedChange={(on) => void patchCandidate(key, (item) => {
-                                const { off: _off, ...rest } = item;
-                                void _off;
-                                return on ? rest : { ...rest, off: true };
-                              })}
-                            />
+                            <Tip text={!merged || merged.owner ? alignmentHint : null}>
+                              <span className="inline-flex">
+                                <Switch
+                                  data-setting-id={modelGroupsSettings.routes.id}
+                                  checked={!candidate.off}
+                                  aria-label={t('modelGroups.settings.useSource', { name: label })}
+                                  onCheckedChange={(on) => void patchCandidate(key, (item) => {
+                                    const { off: _off, ...rest } = item;
+                                    void _off;
+                                    return on ? rest : { ...rest, off: true };
+                                  })}
+                                />
+                              </span>
+                            </Tip>
                           </span>
                         </span>
                       }

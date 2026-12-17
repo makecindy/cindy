@@ -34,7 +34,17 @@ import type { CompanionHomeRegistry } from './homes.js';
 import type { CompanionArrivalNotice } from './capabilities.js';
 import { assertCompanionIdentity, CompanionIdentityConflict, CompanionRestoreBlockedError, materializeCompanion, rebuildPending, type CompanionHistoryAttachment, type CompanionMaterializeHost, type CompanionMaterializeResult, type CompanionRoomDownload, type CompanionWriteFence } from './materialize.js';
 import { createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
-import { createCompanionTranscriptCache, readAllRoomMessages, searchCompanionRooms, transcriptPageOf, type CompanionRoomSearchFilter, type CompanionRoomSearchResult } from './room.js';
+import {
+  createRoomScanFailureReporter,
+  createCompanionTranscriptCache,
+  readAllRoomMessages,
+  readCompanionRoomHistory,
+  searchCompanionRooms,
+  transcriptPageOf,
+  type CompanionRoomHistoryResult,
+  type CompanionRoomSearchFilter,
+  type CompanionRoomSearchResult,
+} from './room.js';
 import { resolveCompanionSkillFiles } from './skillFiles.js';
 import { isCindyCompanion, readProfileSnapshot } from './merge.js';
 import { importCloudHistory } from './materialize.js';
@@ -96,7 +106,9 @@ export interface CompanionCloudRuntime {
   kickMirror: (botId?: string) => void;
   roomIdFor: (botId: string) => string | null;
   isDirectRoom: (roomId: string) => boolean;
-  searchOtherRooms: (query: string, options: { teammateId?: string; filter?: CompanionRoomSearchFilter }) => Promise<CompanionRoomSearchResult>;
+  searchOtherRooms: (query: string, options: { teammateId?: string; excludeBotId?: string; filter?: CompanionRoomSearchFilter }) => Promise<CompanionRoomSearchResult>;
+  searchOwnRoom: (botId: string, query: string, filter?: CompanionRoomSearchFilter) => Promise<CompanionRoomSearchResult | null>;
+  readOwnRoomHistory: (botId: string, before?: string) => Promise<CompanionRoomHistoryResult | null>;
   syncNow: () => Promise<void>;
   reconcile: (localProfiles: Array<{ id: string; status: string }>) => Promise<void>;
   takeOver: (
@@ -520,6 +532,28 @@ export function startCompanionCloud(input: {
   };
 
   const transcripts = createCompanionTranscriptCache();
+  const reportRoomScanFailure = createRoomScanFailureReporter(input.log);
+  const ROOM_HISTORY_CACHE_MS = 30_000;
+  const roomHistoryCache = new Map<string, {
+    at: number;
+    before: string | undefined;
+    result: Extract<CompanionRoomHistoryResult, { failed: null }>;
+  }>();
+  const roomHistoryInFlight = new Map<string, {
+    before: string | undefined;
+    result: Promise<CompanionRoomHistoryResult | null>;
+  }>();
+  let roomHistoryGeneration = 0;
+  const invalidateRoomHistory = (actorId?: string) => {
+    roomHistoryGeneration += 1;
+    if (!actorId) {
+      roomHistoryCache.clear();
+      roomHistoryInFlight.clear();
+      return;
+    }
+    roomHistoryCache.delete(actorId);
+    roomHistoryInFlight.delete(actorId);
+  };
 
   const materializing = new Map<string, Promise<CompanionMaterializeResult>>();
   const autoRetryAt = new Map<string, number>();
@@ -1780,15 +1814,55 @@ export function startCompanionCloud(input: {
         ...(input.media ? {download:input.media.download} : {})});
       if (inserted > 0) state.update(botId,actor.id,entry => {entry.pendingRebuild=true;});
       transcripts.invalidate(roomId);
+      invalidateRoomHistory(actor.id);
       publish();
       return true;
     },
 
-    searchOtherRooms(query, { teammateId, filter }) {
+    searchOtherRooms(query, { teammateId, excludeBotId, filter }) {
+      if (!live()) return Promise.resolve({ hits: [], failed: [], incomplete: false });
       const others = (input.actors?.() ?? []).filter(actor => actor.kind === 'bot' && !actor.disabled && actor.homeDeviceId
-        && actor.homeDeviceId !== input.selfDeviceId && (!teammateId || actor.externalId === teammateId));
+        && actor.homeDeviceId !== input.selfDeviceId && (!excludeBotId || actor.externalId !== excludeBotId)
+        && (!teammateId || actor.externalId === teammateId));
       return searchCompanionRooms(input.api, others.map(actor => ({ id: actor.id, externalId: actor.externalId, name: actor.name,
-        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) })), query, filter);
+        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) })), query, filter, { reportFailure: reportRoomScanFailure });
+    },
+
+    async searchOwnRoom(botId, query, filter) {
+      if (!live() || localOnly(botId)) return null;
+      const actor = actorOf(botId);
+      if (!actor) return null;
+      const result = await searchCompanionRooms(input.api, [{ id: actor.id, externalId: actor.externalId, name: actor.name,
+        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) }], query, filter, { reportFailure: reportRoomScanFailure });
+      return live() && !localOnly(botId) ? result : null;
+    },
+
+    async readOwnRoomHistory(botId, before) {
+      if (!live() || localOnly(botId)) return null;
+      const actor = actorOf(botId);
+      if (!actor) return null;
+      const cached = roomHistoryCache.get(actor.id);
+      if (cached && Date.now() - cached.at < ROOM_HISTORY_CACHE_MS
+        && (before === undefined ? cached.before === undefined : cached.result.snapshotBefore === before)) return cached.result;
+      const pending = roomHistoryInFlight.get(actor.id);
+      if (pending && pending.before === before) return pending.result;
+      const generation = roomHistoryGeneration;
+      const run = readCompanionRoomHistory(input.api, {
+        id: actor.id,
+        externalId: actor.externalId,
+        name: actor.name,
+        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name),
+      }, { before, reportFailure: reportRoomScanFailure }).then((result) => {
+        if (!live() || localOnly(botId)) return null;
+        if (!result.failed && generation === roomHistoryGeneration && roomHistoryInFlight.get(actor.id)?.result === run) {
+          roomHistoryCache.set(actor.id, { at: Date.now(), before, result });
+        }
+        return result;
+      }).finally(() => {
+        if (roomHistoryInFlight.get(actor.id)?.result === run) roomHistoryInFlight.delete(actor.id);
+      });
+      roomHistoryInFlight.set(actor.id, { before, result: run });
+      return run;
     },
 
     async transcript(botId, before, assertWritable) {
@@ -1901,6 +1975,7 @@ export function startCompanionCloud(input: {
           entry.demoted = true;
         });
       }
+      invalidateRoomHistory(actor.id);
       publish();
       void refreshForeground?.().catch(() => undefined);
       return { ok: true };
@@ -1971,6 +2046,7 @@ export function startCompanionCloud(input: {
           if (!before.off) {
             await write(botId, false, Date.now(), fence.assertCurrent);
             sync.set(botId, { off: true, ...(before.since !== undefined ? { since: before.since } : {}) });
+            if (currentActor) invalidateRoomHistory(currentActor.id);
             publish();
           }
           const entry = state.bot(botId);
@@ -2066,6 +2142,7 @@ export function startCompanionCloud(input: {
     }),
 
     dispose() {
+      invalidateRoomHistory();
       repairDrafts.clear();
       oversizedMemoryBlocks.clear();
       disposed = true;
