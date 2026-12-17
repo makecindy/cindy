@@ -1,5 +1,6 @@
 import type { Root } from 'mdast';
 import type { Parser, PluggableList, Plugin } from 'unified';
+import { createLogger } from '@/lib/logger';
 
 interface ParsedMessage {
   source: string;
@@ -7,6 +8,9 @@ interface ParsedMessage {
   tree: Root;
 }
 
+const log = createLogger('MessageSnapshot');
+const COPY_WARNING_INTERVAL_MS = 60_000;
+let nextCopyWarningAt = 0;
 const MAX_SOURCE_CHARS = 64 * 1024;
 let snapshots = new WeakMap<object, ParsedMessage>();
 let storedChars = 0;
@@ -29,6 +33,11 @@ function copySyntax(tree: Root): Root | undefined {
   try {
     return copyNode(tree) as Root;
   } catch {
+    const now = Date.now();
+    if (now >= nextCopyWarningAt) {
+      nextCopyWarningAt = now + COPY_WARNING_INTERVAL_MS;
+      log.warn('syntax fallback', { stage: 'copy', code: 'TREE_COPY_FAILED' });
+    }
     return undefined;
   }
 }

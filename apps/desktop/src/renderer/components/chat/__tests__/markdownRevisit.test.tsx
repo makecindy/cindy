@@ -81,11 +81,28 @@ it('renders the original reply when a syntax tree cannot be copied', () => {
       });
     };
   };
+  const logToMain = vi.fn();
+  vi.stubGlobal('electronAPI', { logToMain });
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
   REMARK_PLUGINS_PRIVILEGED.push(uncopiable);
   try {
-    const view = render(<MarkdownRenderer workingDir="" content={content} messageSnapshot={{}} />);
-    expect(view.container.textContent).toContain(content);
+    const snapshot = {};
+    const revisit = () => {
+      const view = render(<MarkdownRenderer workingDir="" content={content} messageSnapshot={snapshot} />);
+      expect(view.container.textContent).toContain(content);
+      view.unmount();
+    };
+    revisit();
+    revisit();
+    expect(logToMain.mock.calls).toEqual([[
+      'warn', 'MessageSnapshot', 'syntax fallback {"stage":"copy","code":"TREE_COPY_FAILED"}',
+    ]]);
+    clock.mockReturnValue(61_000);
+    revisit();
+    expect(logToMain).toHaveBeenCalledTimes(2);
   } finally {
+    clock.mockRestore();
+    vi.unstubAllGlobals();
     REMARK_PLUGINS_PRIVILEGED.pop();
   }
 });
