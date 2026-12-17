@@ -506,6 +506,27 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     return { call, client, adapter, authorizeFile, invalidate: () => { valid = false; } };
   }
 
+  it('reports send_file limits in MiB for adapter and fallback formatting', async () => {
+    const h = await createHarness({
+      adapter: {
+        listTargets: async () => ({
+          targets: [],
+          channels: [
+            { channel: 'feishu', transport: 'personal', available: true, formatting: IM_CHANNEL_FORMATTING.feishu },
+            { channel: 'feishu', transport: 'official', available: true },
+            { channel: 'telegram', transport: 'official', available: true },
+            { channel: 'discord', transport: 'personal', available: true },
+            { channel: 'slack', transport: 'official', available: true },
+            { channel: 'slack', transport: 'personal', available: true },
+          ],
+        }),
+      },
+    });
+    const { body } = await h.call('list_targets');
+    expect(body.channels.map((entry: { formatting: { max_file_mb: number } }) => entry.formatting.max_file_mb))
+      .toEqual([30, 30, 50, 20, 1_000_000_000 / (1024 * 1024), 20]);
+  });
+
   it('registers all 9 tools, attaches per-channel formatting guidance, and handles v2 operations', async () => {
     const h = await createHarness();
     const { tools } = await h.client.listTools();
