@@ -6,13 +6,22 @@ import type { Readable } from 'node:stream';
 import type { IMAttachment } from '../types.js';
 import { getHost, getLog } from './moduleScope.js';
 import { audioVideoMimeOf, classifyInboundAttachment, type InboundKind } from '../inboundKind.js';
-import { mimeFromHeaders, streamToBuffer } from './mediaStore.js';
+import {
+  AttachmentOversizeError,
+  AttachmentTimeoutError,
+  contentLengthFromHeaders,
+  destroyStreamSafely,
+  isReadableStream,
+  mimeFromHeaders,
+  streamToBuffer,
+} from './mediaStore.js';
 import type {
   AttachmentRef,
   UnsupportedEntry,
 } from './incomingContent.js';
 
 export const MAX_FILE_SIZE = 30 * 1024 * 1024;
+export const ATTACHMENT_DOWNLOAD_TIMEOUT_MS = 30_000;
 
 export interface DownloadResult {
   attachments: IMAttachment[];
@@ -49,11 +58,13 @@ export async function downloadAttachments(
   };
 
   for (const ref of refs) {
+    if (scope && !scope.isCurrent(accountToken)) break;
     try {
       const one = await downloadOne(client, ref.messageId ?? messageId, ref, ctx);
       if ('attachment' in one) attachments.push(one.attachment);
       else unsupported.push(one.unsupported);
     } catch (err) {
+      if (err instanceof StaleAccountError) break;
       const msg = err instanceof Error ? err.message : String(err);
       const label =
         ref.kind === 'file'
@@ -117,6 +128,7 @@ async function downloadOne(
     try {
       const cached = ctx.history ? null : await media.getCachedImage('feishu', ref.imageKey);
       if (cached) {
+        ctx.assertAccountCurrent();
         const cachedOversize = oversizeEntry(label, fs.statSync(cached.absPath).size);
         if (cachedOversize) return { unsupported: cachedOversize };
         return {
@@ -129,9 +141,21 @@ async function downloadOne(
           },
         };
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof StaleAccountError) throw err;
     }
-    const { buffer, mimeType } = await fetchMessageResource(client, messageId, ref.imageKey, 'image');
+    ctx.assertAccountCurrent();
+    let fetched: { buffer: Buffer; mimeType: string };
+    try {
+      fetched = await fetchMessageResource(client, messageId, ref.imageKey, 'image');
+    } catch (err) {
+      if (err instanceof AttachmentOversizeError) {
+        return { unsupported: oversizeEntryFromError(label, err) };
+      }
+      throw err;
+    }
+    ctx.assertAccountCurrent();
+    const { buffer, mimeType } = fetched;
     const oversize = oversizeEntry(label, buffer.byteLength);
     if (oversize) return { unsupported: oversize };
     return storeImage(ctx, media, ref.imageKey, buffer, mimeType.toLowerCase(), label, (absPath) =>
@@ -148,7 +172,18 @@ async function downloadOne(
   if (ref.fileSize !== undefined && ref.fileSize > MAX_FILE_SIZE) {
     return { unsupported: oversizeEntry(label, ref.fileSize)! };
   }
-  const { buffer, mimeType } = await fetchMessageResource(client, messageId, ref.fileKey, 'file');
+  ctx.assertAccountCurrent();
+  let fetched: { buffer: Buffer; mimeType: string };
+  try {
+    fetched = await fetchMessageResource(client, messageId, ref.fileKey, 'file');
+  } catch (err) {
+    if (err instanceof AttachmentOversizeError) {
+      return { unsupported: oversizeEntryFromError(label, err) };
+    }
+    throw err;
+  }
+  ctx.assertAccountCurrent();
+  const { buffer, mimeType } = fetched;
   const oversize = oversizeEntry(label, buffer.byteLength);
   if (oversize) return { unsupported: oversize };
   const classified: InboundKind = ref.video
@@ -226,21 +261,192 @@ function oversizeEntry(name: string, bytes: number): UnsupportedEntry | null {
   return { type: 'oversize', label: `${name} 超过 30MB（实际 ${sizeMb}MB）` };
 }
 
+function oversizeEntryFromError(name: string, err: AttachmentOversizeError): UnsupportedEntry {
+  if (err.exact) {
+    return oversizeEntry(name, err.actualBytes) ?? { type: 'oversize', label: `${name} 超过 30MB` };
+  }
+  return { type: 'oversize', label: `${name} 超过 30MB` };
+}
+
+interface LarkMessageResourceResponse {
+  getReadableStream(): Readable;
+  headers?: Record<string, unknown>;
+}
+
+interface CancellableLarkClient {
+  request?: (payload: {
+    url: string;
+    method: 'GET';
+    params: { type: 'image' | 'file' };
+    responseType: 'stream';
+    $return_headers: true;
+    signal: AbortSignal;
+    timeout: number;
+  }) => Promise<unknown>;
+}
+
+function normalizeResourceResponse(raw: unknown): LarkMessageResourceResponse {
+  if (isReadableStream(raw)) {
+    const stream = raw as Readable;
+    return { getReadableStream: () => stream };
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as {
+      getReadableStream?: () => Readable;
+      data?: unknown;
+      headers?: Record<string, unknown>;
+    };
+    if (typeof obj.getReadableStream === 'function') {
+      return {
+        getReadableStream: () => obj.getReadableStream!(),
+        headers: obj.headers,
+      };
+    }
+    if (isReadableStream(obj.data)) {
+      const stream = obj.data as Readable;
+      return {
+        getReadableStream: () => stream,
+        headers: obj.headers,
+      };
+    }
+  }
+  throw new Error('unexpected message resource response');
+}
+
+function destroyRawResourceResponse(raw: unknown): void {
+  try {
+    const normalized = normalizeResourceResponse(raw);
+    destroyStreamSafely(normalized.getReadableStream());
+  } catch {
+    return;
+  }
+}
+
+function destroyResponseStream(res: LarkMessageResourceResponse): void {
+  try {
+    destroyStreamSafely(res.getReadableStream());
+  } catch {
+    return;
+  }
+}
+
+function destroyErrorResponseStream(err: unknown): void {
+  if (!err || typeof err !== 'object') return;
+  const responseData = (err as { response?: { data?: unknown } }).response?.data;
+  if (isReadableStream(responseData)) {
+    destroyStreamSafely(responseData);
+  }
+}
+
+function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  options: {
+    onTimeout?: (err: AttachmentTimeoutError) => void;
+    onLateResolve?: (value: T) => void;
+    onLateReject?: (err: unknown) => void;
+  } = {},
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const err = new AttachmentTimeoutError(timeoutMs);
+      options.onTimeout?.(err);
+      reject(err);
+    }, timeoutMs);
+    if (typeof (timer as { unref?: () => void }).unref === 'function') {
+      (timer as { unref: () => void }).unref();
+    }
+    promise.then(
+      (value) => {
+        if (settled) {
+          options.onLateResolve?.(value);
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) {
+          options.onLateReject?.(err);
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function fetchMessageResource(
   client: Lark.Client,
   messageId: string,
   fileKey: string,
   type: 'image' | 'file',
 ): Promise<{ buffer: Buffer; mimeType: string }> {
-  const res = (await client.im.v1.messageResource.get({
-    path: { message_id: messageId, file_key: fileKey },
-    params: { type },
-  })) as unknown as {
-    getReadableStream(): Readable;
-    headers?: Record<string, unknown>;
-  };
+  const deadlineAt = Date.now() + ATTACHMENT_DOWNLOAD_TIMEOUT_MS;
+  const controller = new AbortController();
+  const cancellable = client as unknown as CancellableLarkClient;
+  const requestPromise =
+    typeof cancellable.request === 'function'
+      ? cancellable.request({
+          url: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(fileKey)}`,
+          method: 'GET',
+          params: { type },
+          responseType: 'stream',
+          $return_headers: true,
+          signal: controller.signal,
+          timeout: ATTACHMENT_DOWNLOAD_TIMEOUT_MS,
+        })
+      : (client.im.v1.messageResource.get({
+          path: { message_id: messageId, file_key: fileKey },
+          params: { type },
+        }) as unknown as Promise<unknown>);
 
-  const buffer = await streamToBuffer(res.getReadableStream());
-  const mimeType = mimeFromHeaders(res.headers);
-  return { buffer, mimeType };
+  let rawRes: unknown;
+  try {
+    rawRes = await raceWithTimeout(requestPromise, ATTACHMENT_DOWNLOAD_TIMEOUT_MS, {
+      onTimeout: (err) => controller.abort(err),
+      onLateResolve: destroyRawResourceResponse,
+      onLateReject: destroyErrorResponseStream,
+    });
+  } catch (err) {
+    destroyErrorResponseStream(err);
+    throw err;
+  }
+
+  const res = normalizeResourceResponse(rawRes);
+  const declaredLength = contentLengthFromHeaders(res.headers);
+  if (declaredLength !== undefined && declaredLength > MAX_FILE_SIZE) {
+    const oversizeErr = new AttachmentOversizeError(MAX_FILE_SIZE, declaredLength, true);
+    controller.abort(oversizeErr);
+    destroyResponseStream(res);
+    throw oversizeErr;
+  }
+
+  const remainingTimeoutMs = deadlineAt - Date.now();
+  if (remainingTimeoutMs <= 0) {
+    const timeoutErr = new AttachmentTimeoutError(ATTACHMENT_DOWNLOAD_TIMEOUT_MS);
+    controller.abort(timeoutErr);
+    destroyResponseStream(res);
+    throw timeoutErr;
+  }
+
+  try {
+    const buffer = await streamToBuffer(res.getReadableStream(), {
+      maxBytes: MAX_FILE_SIZE,
+      timeoutMs: remainingTimeoutMs,
+    });
+    const mimeType = mimeFromHeaders(res.headers);
+    return { buffer, mimeType };
+  } catch (err) {
+    if (err instanceof AttachmentTimeoutError || err instanceof AttachmentOversizeError) {
+      controller.abort(err);
+    }
+    throw err;
+  }
 }

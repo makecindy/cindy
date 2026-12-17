@@ -7,8 +7,10 @@ const DIRECT_SEND_URL =
   "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend";
 const GROUP_SEND_URL = "https://api.dingtalk.com/v1.0/robot/groupMessages/send";
 export const MAX_DINGTALK_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_MEDIA_REDIRECTS = 3;
 const HTTP_TIMEOUT_MS = 30_000;
+export const DINGTALK_HTTP_TIMEOUT_MS = HTTP_TIMEOUT_MS;
 
 export type DingTalkFetch = typeof fetch;
 
@@ -17,9 +19,16 @@ export type DingTalkMediaFetcher = (
   maxBytes: number,
 ) => Promise<{ buffer: Uint8Array; mimeType?: string }>;
 
-interface AccessTokenCache {
-  value: string;
-  expiresAt: number;
+interface AccessTokenEntry {
+  readonly value: string;
+  readonly expiresAt: number;
+}
+
+class DingTalkResponseBodyError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "DingTalkResponseBodyError";
+  }
 }
 
 export interface DingTalkOutboundTarget {
@@ -46,8 +55,12 @@ function markdownTitle(text: string): string {
 }
 
 export class DingTalkApiClient {
-  private accessToken: AccessTokenCache | null = null;
-  private oapiAccessToken: AccessTokenCache | null = null;
+  private accessToken: AccessTokenEntry | null = null;
+  private oapiAccessToken: AccessTokenEntry | null = null;
+  private accessTokenInFlight: Promise<AccessTokenEntry> | null = null;
+  private oapiAccessTokenInFlight: Promise<AccessTokenEntry> | null = null;
+  private accessTokenGeneration = 0;
+  private oapiAccessTokenGeneration = 0;
   private readonly activeRequests = new Set<AbortController>();
   private closed = false;
 
@@ -60,18 +73,22 @@ export class DingTalkApiClient {
   clearAccessToken(): void {
     this.accessToken = null;
     this.oapiAccessToken = null;
+    this.accessTokenInFlight = null;
+    this.oapiAccessTokenInFlight = null;
+    this.accessTokenGeneration += 1;
+    this.oapiAccessTokenGeneration += 1;
   }
 
   close(): void {
     this.closed = true;
-    this.accessToken = null;
-    this.oapiAccessToken = null;
-    for (const controller of this.activeRequests) controller.abort();
+    this.clearAccessToken();
+    const reason = new Error("dingtalk API client is closed");
+    for (const controller of this.activeRequests) controller.abort(reason);
     this.activeRequests.clear();
   }
 
   async validateCredentials(): Promise<void> {
-    await this.getAccessToken();
+    await this.getAccessTokenEntry();
   }
 
   async sendText(target: DingTalkOutboundTarget, text: string, assertCurrent?: () => void): Promise<void> {
@@ -103,15 +120,13 @@ export class DingTalkApiClient {
   ): Promise<void> {
     if (target.sessionWebhook && this.isWebhookUsable(target)) {
       assertCurrent?.();
-      try {
-        await this.postJson(target.sessionWebhook, webhookBody);
+      if (await this.tryPostWebhook(target.sessionWebhook, webhookBody)) {
         return;
-      } catch {
       }
     }
 
     assertCurrent?.();
-    const token = await this.getAccessToken();
+    const token = await this.getAccessTokenEntry();
     assertCurrent?.();
     const recipient = target.kind === "group"
       ? { openConversationId: target.id }
@@ -154,7 +169,7 @@ export class DingTalkApiClient {
     target: DingTalkOutboundTarget,
     mediaId: string,
   ): Promise<void> {
-    const token = await this.getAccessToken();
+    const token = await this.getAccessTokenEntry();
     const body =
       target.kind === "group"
         ? {
@@ -180,7 +195,7 @@ export class DingTalkApiClient {
     downloadCode: string,
     guardedMediaFetcher?: DingTalkMediaFetcher,
   ): Promise<{ buffer: Uint8Array; mimeType: string }> {
-    const token = await this.getAccessToken();
+    const token = await this.getAccessTokenEntry();
     const response = await this.postJson(
       DOWNLOAD_URL,
       { downloadCode, robotCode: this.appKey },
@@ -202,30 +217,43 @@ export class DingTalkApiClient {
       }
       return validateDownloadedImage(downloaded.buffer);
     }
-    const res = await this.fetchTrustedMedia(normalizedDownloadUrl);
-    if (!res.ok)
-      throw new Error(`dingtalk media download failed: HTTP ${res.status}`);
-    const declaredLength = Number(res.headers.get("content-length") ?? 0);
-    if (declaredLength > MAX_DINGTALK_IMAGE_BYTES) {
-      throw new Error("dingtalk media exceeds the image size limit");
-    }
-    return validateDownloadedImage(
-      await readBodyLimited(res, MAX_DINGTALK_IMAGE_BYTES),
-    );
+    return this.withRequestBudget(async (signal) => {
+      const res = await this.fetchTrustedMedia(normalizedDownloadUrl, signal);
+      if (!res.ok) {
+        cancelResponseBody(res);
+        throw new Error(`dingtalk media download failed: HTTP ${res.status}`);
+      }
+      const declaredLength = Number(res.headers.get("content-length") ?? 0);
+      if (
+        Number.isFinite(declaredLength) &&
+        declaredLength > MAX_DINGTALK_IMAGE_BYTES
+      ) {
+        cancelResponseBody(res);
+        throw new Error("dingtalk media exceeds the image size limit");
+      }
+      return validateDownloadedImage(
+        await readBodyLimited(res, MAX_DINGTALK_IMAGE_BYTES, signal),
+      );
+    });
   }
 
-  private async fetchTrustedMedia(downloadUrl: string): Promise<Response> {
+  private async fetchTrustedMedia(
+    downloadUrl: string,
+    signal: AbortSignal,
+  ): Promise<Response> {
     let currentUrl = new URL(downloadUrl);
     for (let redirects = 0; redirects <= MAX_MEDIA_REDIRECTS; redirects += 1) {
       if (!isAllowedMediaHost(currentUrl)) {
         throw new Error("dingtalk media response returned an untrusted URL");
       }
-      const response = await this.fetchWithTimeout(currentUrl, {
-        redirect: "manual",
-      });
+      const response = await this.fetchWithSignal(
+        currentUrl,
+        { redirect: "manual" },
+        signal,
+      );
       if (!isRedirectResponse(response)) return response;
       const location = response.headers.get("location");
-      await response.body?.cancel();
+      cancelResponseBody(response);
       if (!location) {
         throw new Error("dingtalk media redirect is missing a location");
       }
@@ -257,52 +285,124 @@ export class DingTalkApiClient {
     );
   }
 
-  private async getAccessToken(): Promise<string> {
-    if (this.accessToken && this.accessToken.expiresAt - 60_000 > Date.now()) {
-      return this.accessToken.value;
+  private async tryPostWebhook(
+    webhookUrl: string,
+    body: Record<string, unknown>,
+  ): Promise<boolean> {
+    try {
+      await this.postJson(webhookUrl, body);
+      return true;
+    } catch (err) {
+      if (
+        this.closed ||
+        err instanceof DingTalkResponseBodyError ||
+        (err instanceof Error && err.name === "TimeoutError")
+      ) {
+        throw err;
+      }
+      return false;
     }
-    const body = await this.postJson(ACCESS_TOKEN_URL, {
-      appKey: this.appKey,
-      appSecret: this.appSecret,
-    });
-    const value = stringField(body, "accessToken");
-    if (!value) throw new Error("dingtalk access token response is invalid");
-    const expiresIn = numberField(body, "expireIn") ?? 7_200;
-    this.accessToken = {
-      value,
-      expiresAt: Date.now() + Math.max(60, expiresIn) * 1_000,
-    };
-    return value;
   }
 
-  private async getOapiAccessToken(): Promise<string> {
+  private invalidateAccessTokenEntry(entry: AccessTokenEntry): void {
+    if (this.accessToken === entry) {
+      this.accessToken = null;
+    }
+  }
+
+  private invalidateOapiAccessTokenEntry(entry: AccessTokenEntry): void {
+    if (this.oapiAccessToken === entry) {
+      this.oapiAccessToken = null;
+    }
+  }
+
+  private async getAccessTokenEntry(): Promise<AccessTokenEntry> {
+    if (this.closed) throw new Error("dingtalk API client is closed");
+    if (this.accessToken && this.accessToken.expiresAt - 60_000 > Date.now()) {
+      return this.accessToken;
+    }
+    if (this.accessTokenInFlight) {
+      return this.accessTokenInFlight;
+    }
+    const generation = this.accessTokenGeneration;
+    const request = (async (): Promise<AccessTokenEntry> => {
+      const body = await this.postJson(ACCESS_TOKEN_URL, {
+        appKey: this.appKey,
+        appSecret: this.appSecret,
+      });
+      const value = stringField(body, "accessToken");
+      if (!value) throw new Error("dingtalk access token response is invalid");
+      const expiresIn = numberField(body, "expireIn") ?? 7_200;
+      const entry: AccessTokenEntry = {
+        value,
+        expiresAt: Date.now() + Math.max(60, expiresIn) * 1_000,
+      };
+      if (!this.closed && this.accessTokenGeneration === generation) {
+        this.accessToken = entry;
+      }
+      return entry;
+    })();
+    this.accessTokenInFlight = request;
+    try {
+      return await request;
+    } finally {
+      if (this.accessTokenInFlight === request) {
+        this.accessTokenInFlight = null;
+      }
+    }
+  }
+
+  private async getOapiAccessTokenEntry(): Promise<AccessTokenEntry> {
+    if (this.closed) throw new Error("dingtalk API client is closed");
     if (
       this.oapiAccessToken &&
       this.oapiAccessToken.expiresAt - 60_000 > Date.now()
     ) {
-      return this.oapiAccessToken.value;
+      return this.oapiAccessToken;
     }
-    const url = new URL(OAPI_ACCESS_TOKEN_URL);
-    url.searchParams.set("appkey", this.appKey);
-    url.searchParams.set("appsecret", this.appSecret);
-    const res = await this.fetchWithTimeout(url, {
-      method: "GET",
-      redirect: "error",
-    });
-    const payload = (await res.json().catch(() => null)) as unknown;
-    if (!res.ok)
-      throw new Error(`dingtalk OAPI auth failed: HTTP ${res.status}`);
-    const value = stringField(payload, "access_token");
-    const errorCode = numberField(payload, "errcode");
-    if (!value || (errorCode !== null && errorCode !== 0)) {
-      throw new Error("dingtalk OAPI access token response is invalid");
+    if (this.oapiAccessTokenInFlight) {
+      return this.oapiAccessTokenInFlight;
     }
-    const expiresIn = numberField(payload, "expires_in") ?? 7_200;
-    this.oapiAccessToken = {
-      value,
-      expiresAt: Date.now() + Math.max(60, expiresIn) * 1_000,
-    };
-    return value;
+    const generation = this.oapiAccessTokenGeneration;
+    const request = (async (): Promise<AccessTokenEntry> => {
+      const url = new URL(OAPI_ACCESS_TOKEN_URL);
+      url.searchParams.set("appkey", this.appKey);
+      url.searchParams.set("appsecret", this.appSecret);
+      const payload = await this.withRequestBudget(async (signal) => {
+        const res = await this.fetchWithSignal(
+          url,
+          { method: "GET", redirect: "error" },
+          signal,
+        );
+        if (!res.ok) {
+          cancelResponseBody(res);
+          throw new Error(`dingtalk OAPI auth failed: HTTP ${res.status}`);
+        }
+        return readJsonWithSignal(res, signal);
+      });
+      const value = stringField(payload, "access_token");
+      const errorCode = numberField(payload, "errcode");
+      if (!value || (errorCode !== null && errorCode !== 0)) {
+        throw new Error("dingtalk OAPI access token response is invalid");
+      }
+      const expiresIn = numberField(payload, "expires_in") ?? 7_200;
+      const entry: AccessTokenEntry = {
+        value,
+        expiresAt: Date.now() + Math.max(60, expiresIn) * 1_000,
+      };
+      if (!this.closed && this.oapiAccessTokenGeneration === generation) {
+        this.oapiAccessToken = entry;
+      }
+      return entry;
+    })();
+    this.oapiAccessTokenInFlight = request;
+    try {
+      return await request;
+    } finally {
+      if (this.oapiAccessTokenInFlight === request) {
+        this.oapiAccessTokenInFlight = null;
+      }
+    }
   }
 
   private async uploadImageBytes(
@@ -310,21 +410,28 @@ export class DingTalkApiClient {
     mimeType: string,
     filename: string,
   ): Promise<string> {
-    const token = await this.getOapiAccessToken();
+    const token = await this.getOapiAccessTokenEntry();
     const url = new URL(OAPI_MEDIA_UPLOAD_URL);
-    url.searchParams.set("access_token", token);
+    url.searchParams.set("access_token", token.value);
     url.searchParams.set("type", "image");
     const form = new FormData();
     const arrayBuffer = new Uint8Array(bytes).buffer;
     form.append("media", new Blob([arrayBuffer], { type: mimeType }), filename);
-    const res = await this.fetchWithTimeout(url, {
-      method: "POST",
-      redirect: "error",
-      body: form,
+    const payload = await this.withRequestBudget(async (signal) => {
+      const res = await this.fetchWithSignal(
+        url,
+        { method: "POST", redirect: "error", body: form },
+        signal,
+      );
+      if (!res.ok) {
+        if (res.status === 401) {
+          this.invalidateOapiAccessTokenEntry(token);
+        }
+        cancelResponseBody(res);
+        throw new Error(`dingtalk media upload failed: HTTP ${res.status}`);
+      }
+      return readJsonWithSignal(res, signal);
     });
-    const payload = (await res.json().catch(() => null)) as unknown;
-    if (!res.ok)
-      throw new Error(`dingtalk media upload failed: HTTP ${res.status}`);
     const errorCode = numberField(payload, "errcode");
     const rawMediaId = stringField(payload, "media_id");
     if (!rawMediaId || (errorCode !== null && errorCode !== 0)) {
@@ -336,20 +443,44 @@ export class DingTalkApiClient {
   private async postJson(
     url: string,
     body: Record<string, unknown>,
-    accessToken?: string,
+    accessToken?: AccessTokenEntry,
   ): Promise<unknown> {
-    const res = await this.fetchWithTimeout(url, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        "Content-Type": "application/json",
-        ...(accessToken ? { "x-acs-dingtalk-access-token": accessToken } : {}),
-      },
-      body: JSON.stringify(body),
+    const payload = await this.withRequestBudget(async (signal) => {
+      const res = await this.fetchWithSignal(
+        url,
+        {
+          method: "POST",
+          redirect: "error",
+          headers: {
+            "Content-Type": "application/json",
+            ...(accessToken
+              ? { "x-acs-dingtalk-access-token": accessToken.value }
+              : {}),
+          },
+          body: JSON.stringify(body),
+        },
+        signal,
+      );
+      if (!res.ok) {
+        if (res.status === 401 && accessToken) {
+          this.invalidateAccessTokenEntry(accessToken);
+        }
+        cancelResponseBody(res);
+        throw new Error(`dingtalk API request failed: HTTP ${res.status}`);
+      }
+      try {
+        return await readJsonWithSignal(res, signal);
+      } catch (err) {
+        const detail =
+          err instanceof Error
+            ? err.message
+            : "dingtalk API response body read failed";
+        throw new DingTalkResponseBodyError(
+          `dingtalk API response body read failed: ${detail}`,
+          { cause: err },
+        );
+      }
     });
-    const payload = (await res.json().catch(() => null)) as unknown;
-    if (!res.ok)
-      throw new Error(`dingtalk API request failed: HTTP ${res.status}`);
     if (isRecord(payload)) {
       const code = payload.code;
       const legacyCode = payload.errcode;
@@ -365,20 +496,160 @@ export class DingTalkApiClient {
     return payload;
   }
 
-  private async fetchWithTimeout(
-    input: Parameters<DingTalkFetch>[0],
-    init: Parameters<DingTalkFetch>[1],
-  ): Promise<Response> {
+  private async withRequestBudget<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
     if (this.closed) throw new Error("dingtalk API client is closed");
     const controller = new AbortController();
     this.activeRequests.add(controller);
-    const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      controller.abort(
+        new DOMException(
+          `dingtalk API request timed out after ${HTTP_TIMEOUT_MS}ms`,
+          "TimeoutError",
+        ),
+      );
+    }, HTTP_TIMEOUT_MS);
+    if (typeof (timer as { unref?: () => void }).unref === "function") {
+      (timer as { unref: () => void }).unref();
+    }
     try {
-      return await this.fetcher(input, { ...init, signal: controller.signal });
+      return await operation(controller.signal);
     } finally {
       clearTimeout(timer);
       this.activeRequests.delete(controller);
     }
+  }
+
+  private async fetchWithSignal(
+    input: Parameters<DingTalkFetch>[0],
+    init: Parameters<DingTalkFetch>[1],
+    signal: AbortSignal,
+  ): Promise<Response> {
+    if (signal.aborted) throw abortReason(signal);
+    const fetchPromise = this.fetcher(input, { ...init, signal });
+    return raceWithSignal(fetchPromise, signal, cancelResponseBody);
+  }
+}
+
+function abortReason(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  if (signal.reason !== undefined) return new Error(String(signal.reason));
+  return new Error("dingtalk API request aborted");
+}
+
+function raceWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  onLateResolve?: (value: T) => void,
+): Promise<T> {
+  if (signal.aborted) {
+    promise.then(
+      (value) => onLateResolve?.(value),
+      () => undefined,
+    );
+    return Promise.reject(abortReason(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(abortReason(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        if (settled) {
+          onLateResolve?.(value);
+          return;
+        }
+        settled = true;
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        if (settled) return;
+        settled = true;
+        reject(err);
+      },
+    );
+  });
+}
+
+function cancelResponseBody(response: Response): void {
+  try {
+    if (response.body && !response.body.locked) {
+      void Promise.resolve(response.body.cancel()).catch(() => undefined);
+    }
+  } catch {
+    return;
+  }
+}
+
+function cancelReaderSafely(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  reason?: unknown,
+): void {
+  try {
+    void Promise.resolve(reader.cancel(reason)).catch(() => undefined);
+  } catch {
+    return;
+  }
+}
+
+function releaseReaderLockSafely(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): void {
+  try {
+    reader.releaseLock();
+  } catch {
+    return;
+  }
+}
+
+async function readJsonWithSignal(
+  response: Response,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (signal.aborted) {
+    cancelResponseBody(response);
+    throw abortReason(signal);
+  }
+  if (response.body && typeof response.body.getReader === "function") {
+    let bytes: Uint8Array;
+    try {
+      bytes = await readBodyLimited(
+        response,
+        MAX_JSON_RESPONSE_BYTES,
+        signal,
+        "dingtalk API response exceeds the size limit",
+      );
+    } catch (err) {
+      if (signal.aborted) throw abortReason(signal);
+      throw err;
+    }
+    if (bytes.byteLength === 0) return null;
+    try {
+      return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return await raceWithSignal(response.json(), signal, () => {
+      cancelResponseBody(response);
+    });
+  } catch (err) {
+    cancelResponseBody(response);
+    if (signal.aborted) {
+      throw abortReason(signal);
+    }
+    if (err instanceof SyntaxError) {
+      return null;
+    }
+    throw err;
   }
 }
 
@@ -442,24 +713,45 @@ function numberField(value: unknown, key: string): number | null {
 async function readBodyLimited(
   response: Response,
   maxBytes: number,
+  signal: AbortSignal,
+  oversizeMessage = "dingtalk media exceeds the image size limit",
 ): Promise<Uint8Array> {
+  if (signal.aborted) {
+    cancelResponseBody(response);
+    throw abortReason(signal);
+  }
   if (!response.body) return new Uint8Array();
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let completed = false;
+  const onAbort = () => {
+    cancelReaderSafely(reader, signal.reason);
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
   try {
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
+      const { done, value } = await raceWithSignal(reader.read(), signal);
+      if (done) {
+        completed = true;
+        break;
+      }
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
-        throw new Error("dingtalk media exceeds the image size limit");
+        cancelReaderSafely(reader);
+        throw new Error(oversizeMessage);
       }
       chunks.push(value);
     }
+  } catch (err) {
+    if (!completed) {
+      cancelReaderSafely(reader);
+    }
+    if (signal.aborted) throw abortReason(signal);
+    throw err;
   } finally {
-    reader.releaseLock();
+    signal.removeEventListener("abort", onAbort);
+    releaseReaderLockSafely(reader);
   }
   const output = new Uint8Array(total);
   let offset = 0;
