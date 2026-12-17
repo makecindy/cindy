@@ -651,6 +651,50 @@ describe('cross-device send_to_session sender', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY', message: '账号正在切换，消息没有发出。' });
   });
 
+  it.each(['send', 'create', 'written', 'in-flight'] as const)(
+    'distinguishes account changes at the final handoff guard (%s)', async phase => {
+      let generation = 1;
+      let writes = 0;
+      const send = createRemoteSessionHandoff({
+        captureAccess: () => {
+          const captured = generation;
+          return () => {
+            if (captured !== generation) throw new Error('History owner changed');
+          };
+        },
+        invoke: async (_device, _channel, args, options) => {
+          const wire = args[0] as { action?: string; taskActionReceipt: string };
+          if (wire.action === 'task-action-capability') {
+            return { ok: true, result: { taskActionVersion: 1, ordinaryCreateVersion: 1 } };
+          }
+          issued.push(wire.taskActionReceipt);
+          options?.preSend?.();
+          if (phase === 'written') {
+            writes++;
+            options?.onRequestWritten?.();
+          }
+          generation++;
+          try {
+            options?.preSend?.();
+          } catch (error) {
+            if (phase === 'in-flight') throw Object.assign(new DeviceLinkError('LINK_NOT_OPEN', ''), { inFlight: true });
+            throw error;
+          }
+          writes++;
+          return { ok: true, result: accepted };
+        },
+      });
+      const result = await send({ deviceId: 'mbp', sessionId: 's9' }, {
+        message: 'hi', sender: async () => ({ sessionId: 'me' }),
+        ...(phase === 'create' ? { create: async () => ({ permissionMode: 'ask' as const }) } : {}),
+      });
+      expect(writes).toBe(phase === 'written' ? 1 : 0);
+      expect(result).toMatchObject(phase === 'send' || phase === 'create'
+        ? { ok: false, errorCode: 'HOST_NOT_READY', message: '账号正在切换，消息没有发出。' }
+        : { ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+    },
+  );
+
   it('holds one account record across the sender lookup, the send and the reply', async () => {
     let owner = 1;
     const captureAccess = () => {
