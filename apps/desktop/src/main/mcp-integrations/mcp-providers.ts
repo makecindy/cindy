@@ -922,6 +922,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const { messageId } = await wechatIm.sendText(peerId, text);
           return { ok: true, messageId };
         } catch (error) {
+          if (error instanceof Error && 'code' in error && error.code === 'DELIVERY_UNKNOWN') {
+            return { ok: false, reason: 'SEND_FAIL' };
+          }
           const safe = asWechatIlinkError(error);
           const reason = safe.code === 'SEND_REJECTED'
             ? safe.ret === undefined ? 'SEND_REJECTED' : `SEND_REJECTED:${safe.ret}`
@@ -939,7 +942,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       },
       sendFile: async (peerId, absPath, displayName) => {
         const result = await wechatIm.sendFile(peerId, absPath, displayName);
-        if (!result.ok) {
+        if (!result.ok && result.reason !== 'DELIVERY_UNKNOWN') {
           createLogger('mcp/cindy_wechat').warn(
             'sendFile failed target=...%s reason=%s',
             peerId.slice(-8),
