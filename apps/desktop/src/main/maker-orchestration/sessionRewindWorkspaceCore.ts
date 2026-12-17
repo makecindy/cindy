@@ -4,6 +4,7 @@ import path from 'node:path';
 import { SnapshotAttemptStore } from '../git-snapshot/snapshotAttemptStore';
 import { chunkPathspecArgs, createShadowMarker, createShadowSavepoint, getCurrentBranch, getHead, listShadowSavepoints, listSnapshots, writeWorktreeTreeForPaths, type SnapshotEntry } from '../git-snapshot/gitSnapshotService';
 import { gitExec, withWorktreeGitAdmission } from '../worktree/gitExec';
+import { isManagedWslPath, validatedWslRoot } from '../worktree/wslWorktree.js';
 import { detectCwdForHostRead } from '../worktree/detectCwd';
 import type { DetectCwdResp } from '../worktree/types';
 import {
@@ -85,6 +86,11 @@ function toPlannerSavepoint(snapshot: SnapshotEntry): CodexRewindSavepoint {
 
 async function loadCodexFileRewindRepoContext(makerSession: Workspace, sessionId: string, detectCwd: Probe) {
   if (makerSession.remoteHostId) return { kind: 'remote-session' as const };
+  if (isManagedWslPath(makerSession.workDir)) {
+    const root = await validatedWslRoot(sessionId, makerSession.workDir);
+    if (!root) return { kind: 'non-git-workdir' as const };
+    return enqueueGitRepoWrite(root, () => readLockedRepo(root, sessionId));
+  }
   const cwd = await detectCwd(makerSession.workDir);
   if (!cwd.gitInstalled || !cwd.isGitRepo || !cwd.repoRoot || cwd.isInsideWorktree) return { kind: 'non-git-workdir' as const };
 

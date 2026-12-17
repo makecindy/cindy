@@ -1,3 +1,4 @@
+import { startWslSnapshot } from './wslWorktree.js';
 import { writeProjectDocument } from './projectDocumentCore.js';
 import path from 'node:path';
 import type { CreateSessionOptions } from '@cindy/maker-core';
@@ -55,7 +56,13 @@ export async function prepareProjectCheckout(id: string, opts: CreateSessionOpti
   opts.imProjectQuery = {
     requested: false, invoke: invokeProjectQuery,
     snapshot: {
-      commit, activate,
+      commit,
+      async activate(signal) {
+        await activate(signal);
+        guard();
+        await startWslSnapshot(meta, signal);
+        guard();
+      },
       isOwnerTurn() {
         guard();
         return !isSharedGuestTurnActive(id);

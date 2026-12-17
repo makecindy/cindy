@@ -1,3 +1,4 @@
+import { isManagedWslPath } from './wslPath.js';
 import { currentWorktreeProbeSignal } from './worktreeProbeQueue.js';
 import { startWorktreeProbeMetric } from './worktreeProbeDemand.js';
 import { execFile, spawn, type ChildProcess, type ExecFileOptions } from 'node:child_process';
@@ -277,6 +278,7 @@ function execFileOnce(
   cwd?: string,
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
+  if (cwd && isManagedWslPath(cwd)) args = ['-c', 'core.autocrlf=false', ...args];
   const pending = new Promise<GitExecResult>((resolve, reject) => {
     opts?.signal?.throwIfAborted();
     opts?.assertBeforeSpawn?.();

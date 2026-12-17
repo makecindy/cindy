@@ -121,6 +121,7 @@ import {
   buildReviewReadGrants,
 } from '../shared/review-read-scope.js';
 import { REVIEW_READ_TOOLS, callReviewReadTool, isWindowsReviewLocalPath, reviewReadDenied } from './review-read-tools.js';
+import { createWindowsSnapshotCwd, needsWindowsSnapshotCwd } from './windows-snapshot.js';
 import {
   annotatePermissionRequestForAutoReview,
   composeAutoReviewIntentWithApprovedPlan,
@@ -3801,10 +3802,21 @@ assertRouteCurrent();
       }
     }
     let retriedResume = false;
+    let snapshotCwd: Awaited<ReturnType<typeof createWindowsSnapshotCwd>> | undefined;
+    let handedOff = false;
     try {
+      if (needsWindowsSnapshotCwd(opts)) {
+        try {
+          signal.throwIfAborted();
+          snapshotCwd = await createWindowsSnapshotCwd(opts.workingDir);
+          opts = { ...opts, workingDir: snapshotCwd.cwd };
+        } catch (error) {
+          throw new AgentStartupStoppedError(error);
+        }
+      }
     for (let attempt = 0; ; attempt++) {
       const startup = {
-        signal, threadDispatched: false, retriedResume,
+        signal, threadDispatched: false, retriedResume, snapshotCwd,
         cleanup: undefined as (() => Promise<void>) | undefined,
         cancelMemoryPrep: undefined as (() => Promise<void>) | undefined,
         threadCleanup: undefined as (() => Promise<boolean>) | undefined,
@@ -3813,9 +3825,11 @@ assertRouteCurrent();
       };
       try {
         signal.throwIfAborted();
-        return await this.startSessionInternal(opts, (cleanup) => {
+        const handle = await this.startSessionInternal(opts, (cleanup) => {
           startup.customContext = cleanup ?? undefined;
         }, startup);
+        handedOff = true;
+        return handle;
       } catch (error) {
         await startup.cancelMemoryPrep?.();
         const retryCleanup = async (): Promise<void> => {
@@ -3863,6 +3877,7 @@ assertRouteCurrent();
     }
     } finally {
       releaseThreadArchiveLock?.();
+      if (!handedOff) await snapshotCwd?.release().catch(() => this.deps.logger.warn('Codex snapshot directory cleanup failed'));
     }
   }
 
@@ -3870,6 +3885,7 @@ assertRouteCurrent();
     opts: StartSessionOptions,
     registerFailedCustomContextStartupCleanup: (cleanup: (() => Promise<void>) | null) => void,
     startup: { signal: AbortSignal; threadDispatched: boolean; retriedResume: boolean; cleanup?: () => Promise<void>;
+      snapshotCwd?: Awaited<ReturnType<typeof createWindowsSnapshotCwd>>;
       cancelMemoryPrep?: () => Promise<void>;
       threadCleanup?: () => Promise<boolean>; whenThreadReleased?: () => Promise<void>; customContext?: () => Promise<void> },
   ): Promise<AgentSessionHandle> {
@@ -3892,6 +3908,7 @@ assertRouteCurrent();
     };
     const reviewMode = opts.reviewMode === true;
     const hardReadOnly = reviewMode || opts.readOnlyTools === true;
+    const projectWorkingDir = startup.snapshotCwd?.source ?? opts.workingDir;
     if (opts.readOnlyTools && (opts.remoteHostId || opts.deviceHosted)) {
       throw new AgentStartupStoppedError(new Error('Read-only project access requires a local Codex runtime'));
     }
@@ -3948,7 +3965,7 @@ assertRouteCurrent();
     const makerMemoryEnabled = makerMemoryFlag === true && !!makerMemory;
     const memoryBridgeAvailable = (this.deps.mcpProviders ?? [])
       .some((provider) => provider.name === 'cindy_memory');
-    let memoryScopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
+    let memoryScopeKey = opts.makerMemoryScopeKey ?? projectWorkingDir;
     const memoryPrepAbort = new AbortController();
     const abortMemoryPrep = () => {
       if (!memoryPrepAbort.signal.aborted) memoryPrepAbort.abort();
@@ -3972,10 +3989,10 @@ assertRouteCurrent();
         startup.signal.addEventListener('abort', abortMemoryPrep, { once: true });
       }
       const prepPromise = (async () => {
-        let scopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
+        let scopeKey = opts.makerMemoryScopeKey ?? projectWorkingDir;
         if (!opts.makerMemoryScopeKey) {
           const probe = this.resolveMemoryScopeKeyForStart(
-            opts.workingDir,
+            projectWorkingDir,
             opts.remoteHostId,
             memoryPrepAbort.signal,
           );
@@ -5203,7 +5220,7 @@ assertRouteCurrent();
     const sessionDynamicTools = [
       ...(imQuery ? [IM_WORKTREE_TOOL] : []),
       ...(imQuery?.invoke ? [{ type: 'function' as const, ...(imQuery.snapshot ? SNAPSHOT_QUERY_TOOL : PROJECT_QUERY_TOOL) }] : []),
-      ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
+      ...(hardReadOnly && process.platform === 'win32' && !startup.snapshotCwd ? REVIEW_READ_TOOLS : []),
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
     const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
@@ -10509,7 +10526,7 @@ assertRouteCurrent();
           const text = await runProjectQuery(params.arguments, {
             query: imQuery, deps: this.deps, policy, resolve: dispatchInteraction,
             isCurrent: () => readIsActive() && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
-            context: { agentKind: 'codex', workingDir: opts.workingDir, vendorOptions: vo,
+            context: { agentKind: 'codex', workingDir: projectWorkingDir, vendorOptions: vo,
               sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
             memoryEnabled: makerMemoryEnabled,
           });
@@ -10521,6 +10538,7 @@ assertRouteCurrent();
           imQuery.requested = true;
           return { success: true, contentItems: [{ type: 'inputText', text: 'End this read-only turn now. The host will prepare a worktree and continue the request.' }] };
         }
+        if (startup.snapshotCwd) return reviewReadDenied();
         const response = await callReviewReadTool(params.tool, params.arguments, opts.workingDir, reviewReadGrants);
         return await gateServerRequestTurn(params.turnId, params.threadId) && readIsActive()
           ? response : reviewReadDenied();
@@ -14316,8 +14334,12 @@ assertRouteCurrent();
       },
 
       async close() {
-        await closeSessionHandle();
-        await retireSingleSessionHost();
+        try {
+          await closeSessionHandle();
+          await retireSingleSessionHost();
+        } finally {
+          await startup.snapshotCwd?.release().catch(() => log.warn('Codex snapshot directory cleanup failed'));
+        }
       },
 
       events(): AsyncIterable<AgentEvent> {

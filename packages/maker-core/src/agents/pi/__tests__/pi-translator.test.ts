@@ -2538,6 +2538,23 @@ describe('pi translator', () => {
     expect(usage).not.toHaveProperty('durationMs');
   });
 
+  it('accepts an intentional empty reply only while the host has a pending checkout request', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    let requested = true;
+    ctx.hasPendingCheckout = () => requested;
+    const settle = () => {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      return events.find(event => event.type === 'done')!.data;
+    };
+    const checkout = settle();
+    expect(checkout).toMatchObject({ status: 'completed', result: '' });
+    expect(checkout).not.toHaveProperty('silentStop');
+    requested = false;
+    expect(settle()).toMatchObject({ silentStop: true });
+  });
+
   it('done.result carries the last assistant message text (multi-message turn) and resets per turn', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

@@ -2873,6 +2873,67 @@ describe('CodexAgent permissions', () => {
     await handle.close();
   });
 
+  it.skipIf(process.platform !== 'win32').each([
+    '//wsl.localhost/Ubuntu/home/dev/repo/.cindy-worktrees/task',
+    '\\\\wsl$\\Ubuntu-24.04\\home\\dev\\repo\\.cindy-worktrees\\task',
+  ])('isolates the native cwd for pending WSL snapshots at %s', async workingDir => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, method => {
+      if (method === Method.ConfigRead) return { config: {} };
+      if (method === Method.McpServerStatusList) return { data: [], nextCursor: null };
+      if (method === Method.SkillsList) return { data: [] };
+      if (method === Method.TurnStart) return { turn: { id: 'snapshot-turn' } };
+    }, { userAgent: 'mock-codex/0.178.0' });
+    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
+    const imProjectQuery = { requested: false, snapshot, invoke: vi.fn() };
+    const launch = { sessionId: 'wsl-snapshot', model: 'gpt-5.5', workingDir, readOnlyTools: true as const,
+      extraDirs: [], writableDirs: [], imProjectQuery };
+    const handle = await agent.startSession(launch);
+    const thread = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1] as {
+      cwd: string; dynamicTools: { name: string }[];
+    };
+    try {
+      expect(launch.workingDir).toBe(workingDir);
+      expect(thread).toMatchObject({ permissions: 'cindy-review-readonly', approvalPolicy: 'never' });
+      expect(thread.cwd).toMatch(/^[a-z]:\\/i);
+      expect(await fs.readdir(thread.cwd)).toEqual([]);
+      expect(thread.dynamicTools.map(tool => tool.name).sort()).toEqual(['cindy_project_query', 'cindy_request_worktree']);
+      await handle.send({ type: 'user', content: 'List the pinned revision.' });
+      const call = (tool: string, args: Record<string, unknown>) => host.getThreadHandlers()!.dynamicToolCall!({
+        threadId: 'start-thread-id', turnId: 'snapshot-turn', callId: tool, namespace: null, tool, arguments: args,
+      }, { requestId: tool });
+      await expect(call('review_read_file', { path: workingDir + '/.git' })).resolves.toMatchObject({ success: false });
+      await expect(call('cindy_project_query', { operation: 'snapshot_list', arguments_json: '{}' }))
+        .resolves.toMatchObject({ success: true, contentItems: [{ text: 'pinned' }] });
+      expect(snapshot.read).toHaveBeenCalledOnce();
+      expect(imProjectQuery.requested).toBe(false);
+      await expect(call('cindy_request_worktree', {})).resolves.toMatchObject({ success: true });
+      expect(imProjectQuery.requested).toBe(true);
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally {
+      await handle.close();
+    }
+    await expect(fs.stat(thread.cwd)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.skipIf(process.platform !== 'win32')('removes the WSL snapshot cwd on startup failure', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, method => {
+      if (method === Method.ConfigRead) return { config: {} };
+      if (method === Method.McpServerStatusList) return { data: [], nextCursor: null };
+      if (method === Method.SkillsList) return { data: [] };
+      if (method === Method.ThreadStart) throw new Error('failed snapshot startup');
+    }, { userAgent: 'mock-codex/0.178.0' });
+    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(), activate: vi.fn() };
+    await expect(agent.startSession({
+      sessionId: 'wsl-failed', model: 'gpt-5.5', readOnlyTools: true,
+      workingDir: '//wsl.localhost/Ubuntu/home/dev/repo/.cindy-worktrees/task',
+      imProjectQuery: { requested: false, snapshot, invoke: vi.fn() },
+    })).rejects.toThrow('failed snapshot startup');
+    const thread = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1] as { cwd: string };
+    await expect(fs.stat(thread.cwd)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it.each(['im', 'ordinary'])('requests an isolated worktree only from an active %s project query without widening Codex permissions', async mode => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-im-query-'));
     tempRoots.push(workspace);

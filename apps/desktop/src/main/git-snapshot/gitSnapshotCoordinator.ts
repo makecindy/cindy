@@ -53,6 +53,8 @@ export interface TurnAttemptTrace {
 }
 
 export interface GitSnapshotCoordinatorDeps {
+  deferWslTurn?: (id: string, begin: (signal: AbortSignal) => Promise<void>) => (() => void) | undefined;
+  wslRoot?: (id: string, cwd: string) => Promise<string | null> | undefined;
   recordTurnAttempt?: (
     sessionId: string,
     options?: TurnStartOptions,
@@ -95,6 +97,7 @@ interface TurnStartState {
 }
 
 interface TurnStartRecord extends Partial<TurnStartState> {
+  cancelPendingWsl?: () => void;
   operation?: OperationBudget;
   intentOperation?: OperationBudget;
   aborted?: boolean;
@@ -160,18 +163,35 @@ export class GitSnapshotCoordinator {
       return;
     }
     const autoSnapshotEnabled = this.deps.readAutoSnapshotEnabled();
-    const snapshotTimeoutMs = this.deps.snapshotTimeoutMs ?? TURN_SNAPSHOT_BUDGET_MS;
-    const intentTimeoutMs =
-      this.deps.dispatchIntentTimeoutMs ??
-      this.deps.snapshotTimeoutMs ??
-      TURN_DISPATCH_INTENT_BUDGET_MS;
     const record: TurnStartRecord = {
       autoSnapshotEnabled,
       autoInitProjectGit: this.deps.readAutoInitProjectGit?.() ?? autoSnapshotEnabled,
       promise: Promise.resolve(),
       ownerSessionId: sessionId,
     };
+    if (autoSnapshotEnabled && this.deps.deferWslTurn) {
+      record.cancelPendingWsl = this.deps.deferWslTurn(sessionId, async checkoutSignal => {
+        checkoutSignal.throwIfAborted();
+        if (record.aborted || !this.turnStartQueues.get(sessionId)?.includes(record)) {
+          throw new Error('WSL checkout turn ended');
+        }
+        this.sessionCache.delete(sessionId);
+        record.cancelPendingWsl = undefined;
+        await this.startSnapshotRecord(sessionId, record, checkoutSignal, options);
+      });
+    }
     this.pushTurnStartRecord(sessionId, record);
+    if (!record.cancelPendingWsl) await this.startSnapshotRecord(sessionId, record, signal, options);
+  }
+
+  private async startSnapshotRecord(
+    sessionId: string, record: TurnStartRecord, signal?: AbortSignal, options?: TurnStartOptions,
+  ): Promise<void> {
+    const snapshotTimeoutMs = this.deps.snapshotTimeoutMs ?? TURN_SNAPSHOT_BUDGET_MS;
+    const intentTimeoutMs =
+      this.deps.dispatchIntentTimeoutMs ??
+      this.deps.snapshotTimeoutMs ??
+      TURN_DISPATCH_INTENT_BUDGET_MS;
     let intentRecorded = !this.deps.recordTurnAttempt;
     const trace: TurnAttemptTrace = {};
     const intentStartedAtMs = performance.now();
@@ -306,6 +326,7 @@ export class GitSnapshotCoordinator {
   }
 
   private async captureTurnEnd(sessionId: string, turnStart: TurnStartRecord | undefined): Promise<void> {
+    if (turnStart?.cancelPendingWsl) return;
     try {
       const autoSnapshotEnabled = turnStart?.autoSnapshotEnabled ?? this.deps.readAutoSnapshotEnabled();
       const autoInitProjectGit = turnStart
@@ -351,6 +372,7 @@ export class GitSnapshotCoordinator {
     const queue = this.turnStartQueues.get(sessionId);
     if (queue) {
       for (const record of queue) {
+        record.cancelPendingWsl?.();
         record.aborted = true;
         record.intentOperation?.cancel();
         record.operation?.cancel();
@@ -374,7 +396,9 @@ export class GitSnapshotCoordinator {
     const ctx = await operationWait(this.deps.getSessionContext(sessionId));
     if (!ctx?.workingDir) return null;
 
-    let repoRoot = await operationWait(this.deps.detectRepoRoot(ctx.workingDir));
+    const managed = this.deps.wslRoot?.(sessionId, ctx.workingDir);
+    let repoRoot = await operationWait(managed ?? this.deps.detectRepoRoot(ctx.workingDir));
+    if (managed && !repoRoot) return null;
     if (!repoRoot && autoInitProjectGit && this.deps.initializeProjectGit) {
       const bootstrap = await operationWait(this.deps.initializeProjectGit(sessionId, ctx, {
         autoSnapshotEnabled,
@@ -392,7 +416,7 @@ export class GitSnapshotCoordinator {
       savepointRewind: ctx.agentKind === 'codex' || ctx.agentKind === 'pi' || ctx.savepointRewind === true,
     };
     operationCheckpoint();
-    this.sessionCache.set(sessionId, resolved);
+    if (!managed) this.sessionCache.set(sessionId, resolved);
     return resolved;
   }
 
@@ -659,6 +683,7 @@ export class GitSnapshotCoordinator {
   private shiftTurnStartRecord(sessionId: string): TurnStartRecord | undefined {
     const queue = this.turnStartQueues.get(sessionId);
     const record = queue?.shift();
+    record?.cancelPendingWsl?.();
     if (queue && queue.length === 0) {
       this.turnStartQueues.delete(sessionId);
     }

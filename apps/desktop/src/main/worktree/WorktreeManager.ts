@@ -1,3 +1,4 @@
+import { isManagedWslPath } from './wslPath.js';
 import { checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout } from './checkoutReservationCore.js';
 import { detectCwd } from './detectCwd.js';
 export { detectCwd } from './detectCwd.js';
@@ -1300,6 +1301,7 @@ export function buildWorktreeAddArgs(
     'core.longpaths=true',
     'worktree',
     'add',
+    ...(isManagedWslPath(worktreePath) ? ['--relative-paths'] : []),
     '--no-checkout',
     '--no-track',
     '-b',
