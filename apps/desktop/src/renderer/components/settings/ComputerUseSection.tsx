@@ -20,7 +20,7 @@ import {
 
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import accessibilityPermissionIcon from '@/assets/system-settings/accessibility-icon.png';
+import accessibilityPermissionIcon from '@/assets/system-settings/accessibility-icon.webp';
 import screenRecordingPermissionIcon from '@/assets/system-settings/screen-recording-icon.png';
 import { toast } from '@/lib/toast';
 import { Switch } from '@/components/ui/switch';
@@ -200,15 +200,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     ),
   );
   const { value: computerEnabled, setValue: setComputerEnabled } = computerRead;
-  const availabilityRead = useAutomationSettingsRead(
-    'browser detection',
-    useCallback(() => window.electronAPI.maker.browser.status(), []),
-  );
-  const {
-    value: availability,
-    retry: retryAvailability,
-    refresh: refreshAvailability,
-  } = availabilityRead;
   const [androidStatus, setAndroidStatus] = useState<AndroidStatusSummary | null>(null);
   const [androidConfig, setAndroidConfig] = useState<AndroidAutomationConfigState | null>(null);
   const [androidAdbPathDraft, setAndroidAdbPathDraft] = useState('');
@@ -424,20 +415,25 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   );
   const { value: backendConfig, setValue: setBackendConfig } = backendRead;
   const browserBackendKind = backendConfig?.active ?? null;
+  const [browserBackendPending, setBrowserBackendPending] = useState(false);
+  const standaloneActive = browserBackendKind === 'external' && !browserBackendPending;
+  const availabilityRead = useAutomationSettingsRead(
+    'browser detection',
+    useCallback(
+      async () => (standaloneActive ? window.electronAPI.maker.browser.status() : null),
+      [standaloneActive],
+    ),
+  );
+  const {
+    value: availability,
+    retry: retryAvailability,
+    refresh: refreshAvailability,
+  } = availabilityRead;
   const shouldRefreshAvailabilityOnReturn =
-    browserBackendKind === 'external' &&
-    availability !== null &&
-    (!availability.detected || availability.snapPackaged === true);
-
-  const previousBackendKindRef = useRef(browserBackendKind);
+    standaloneActive && availability !== null && (!availability.detected || availability.snapPackaged === true);
 
   useEffect(() => {
-    const previousBackendKind = previousBackendKindRef.current;
-    previousBackendKindRef.current = browserBackendKind;
     if (!shouldRefreshAvailabilityOnReturn) return;
-    if (previousBackendKind !== null && previousBackendKind !== 'external') {
-      refreshAvailability();
-    }
     const handleReturn = () => {
       if (document.visibilityState === 'hidden') return;
       refreshAvailability();
@@ -448,14 +444,13 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       window.removeEventListener('focus', handleReturn);
       document.removeEventListener('visibilitychange', handleReturn);
     };
-  }, [browserBackendKind, refreshAvailability, shouldRefreshAvailabilityOnReturn]);
+  }, [refreshAvailability, shouldRefreshAvailabilityOnReturn]);
   const setBrowserBackendKind = useCallback(
     (active: 'external' | 'rsb-webview' | 'user-browser' | null) => {
       setBackendConfig((current) => (current && active ? { ...current, active } : current));
     },
     [setBackendConfig],
   );
-  const [browserBackendPending, setBrowserBackendPending] = useState(false);
   const [browserBackendRecovering, setBrowserBackendRecovering] = useState(false);
   const [browserBackendHealth, setBrowserBackendHealth] = useState<BrowserBackendHealth | null>(
     null,
@@ -548,6 +543,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     };
   }, [browserBackendKind, browserBackendHealth?.status, refreshUserBrowserHealth]);
   const [useRealProfilePending, setUseRealProfilePending] = useState(false);
+  const browserSelectionDisabled = browserBackendPending || browserBackendRecovering || useRealProfilePending;
   const confirmDialog = useOptionalConfirmDialog();
 
   useEffect(() => {
@@ -670,52 +666,49 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
 
   const handleSelectBackend = useCallback(
     async (kind: 'external' | 'rsb-webview' | 'user-browser') => {
-      if (browserBackendPending) return;
+      if (browserSelectionDisabled) return;
       if (browserBackendKind === kind) return;
-      const prev = browserBackendKind;
       browserBackendHealthSeqRef.current += 1;
-      setBrowserBackendKind(kind);
       setBrowserBackendPending(true);
       try {
         const res = await window.electronAPI.browserBackend.setKind(kind);
         setBrowserBackendKind(res.active);
       } catch (err) {
         log.error('browserBackend.setKind failed', err);
-        setBrowserBackendKind(prev);
         toast.error(t('settings.computerUse.browserBackend.toggleFailed'));
       } finally {
         setBrowserBackendPending(false);
       }
     },
-    [browserBackendKind, browserBackendPending, setBrowserBackendKind, t],
+    [browserBackendKind, browserSelectionDisabled, setBrowserBackendKind, t],
   );
 
   const handleToggleRealProfile = useCallback(
     async (next: boolean) => {
-      if (useRealProfilePending) return;
-      if (next) {
-        const confirmed = await confirmEnableRealProfile({
-          platform: window.electronAPI.platform,
-          t,
-          confirm: confirmDialog?.confirm,
-          openExternal: window.electronAPI.openExternal,
-          onOpenSettingsFailed: (result) => {
-            log.warn('open Full Disk Access settings failed', result);
-          },
-          canReadSourceProfile: async () => {
-            try {
-              const result = await window.electronAPI.browserBackend.probeSourceRead?.();
-              return result?.readable;
-            } catch (error) {
-              log.warn('browserBackend.probeSourceRead failed', error);
-              return undefined;
-            }
-          },
-        });
-        if (!confirmed) return;
-      }
+      if (useRealProfilePending || !standaloneActive || availability === null) return;
       setUseRealProfilePending(true);
       try {
+        if (next) {
+          const confirmed = await confirmEnableRealProfile({
+            platform: window.electronAPI.platform,
+            t,
+            confirm: confirmDialog?.confirm,
+            openExternal: window.electronAPI.openExternal,
+            onOpenSettingsFailed: (result) => {
+              log.warn('open Full Disk Access settings failed', result);
+            },
+            canReadSourceProfile: async () => {
+              try {
+                const result = await window.electronAPI.browserBackend.probeSourceRead?.();
+                return result?.readable;
+              } catch (error) {
+                log.warn('browserBackend.probeSourceRead failed', error);
+                return undefined;
+              }
+            },
+          });
+          if (!confirmed) return;
+        }
         const res = await window.electronAPI.browserBackend.setUseRealProfile(next);
         setUseRealProfile(res.enabled);
         retryAvailability();
@@ -738,7 +731,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         setUseRealProfilePending(false);
       }
     },
-    [confirmDialog, retryAvailability, setUseRealProfile, t, useRealProfilePending],
+    [availability, confirmDialog, retryAvailability, setUseRealProfile, standaloneActive, t, useRealProfilePending],
   );
 
   const handleRecoverBrowserBackend = useCallback(async () => {
@@ -1522,7 +1515,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           {browserBackendKind !== null ? (
             <BrowserBackendSubsection
               active={browserBackendKind}
-              pending={browserBackendPending || browserBackendRecovering}
+              pending={browserSelectionDisabled}
               recovering={browserBackendRecovering}
               health={browserBackendHealth}
               onSelect={(kind) => void handleSelectBackend(kind)}
@@ -1539,21 +1532,21 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
               onSetUpUserBrowser={() => void handleSetUpUserBrowser()}
             />
           ) : null}
-          {browserBackendKind === 'external' ? (
+          {standaloneActive ? (
             <BrowserRealProfileSubsection
               enabled={useRealProfile}
-              pending={useRealProfilePending}
+              pending={useRealProfilePending || availability === null}
               onToggle={(next) => void handleToggleRealProfile(next)}
             />
           ) : null}
-          {browserBackendKind === 'external' ? (
+          {standaloneActive ? (
             <ConfigurationReadStatus
               label={t('settings.computerUse.configurationRead.browserDetection')}
               status={availabilityRead.status}
               retry={availabilityRead.retry}
             />
           ) : null}
-          {browserBackendKind === 'external' && availability !== null ? (
+          {standaloneActive && availability !== null ? (
             <SettingsBlock className="flex flex-wrap items-center justify-between gap-3">
               <p className={cn('min-w-0', SETTINGS_HINT)}>
                 {availability.detected
@@ -1575,6 +1568,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                   size="sm"
                   className="px-3"
                   type="button"
+                  disabled={useRealProfilePending}
                   onClick={handleOpenForLogin}
                 >
                   <LogIn size={12} className="shrink-0" />
@@ -1588,7 +1582,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                     size="sm"
                     className="px-3"
                     type="button"
-                    disabled={browserBackendPending || browserBackendRecovering}
+                    disabled={browserSelectionDisabled}
                     onClick={() => void handleSelectBackend('rsb-webview')}
                   >
                     {t('settings.computerUse.browser.switchToSidebarBrowser')}
@@ -1621,7 +1615,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           ) : null}
         </SettingsCard>
 
-        {browserBackendKind === 'external' && availability?.detected && !availability.snapPackaged ? (
+        {standaloneActive && availability?.detected && !availability.snapPackaged ? (
           <p className={SETTINGS_HINT}>
             {t('settings.computerUse.browser.openForLoginHint')}
           </p>
@@ -1959,31 +1953,10 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
 
       <SettingsSection>
         <SettingsCard id="automation-android">
-          <SettingsRow
-            lead={
-              <span
-                className={cn(
-                  'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
-                  'bg-[var(--settings-input-bg)]',
-                )}
-              >
-                <Smartphone size={16} className="text-[var(--settings-section-title)]" />
-              </span>
-            }
-            title={
-              <span id={computerUseSettings.androidTitle.targetId}>
-                {t(computerUseSettings.androidTitle.titleKey)}
-              </span>
-            }
-            hint={t(computerUseSettings.androidTitle.descriptionKey)}
-            trailing={
-              <Switch data-setting-id={computerUseSettings.androidTitle.id}
-                checked={androidEnabled ?? false}
-                disabled={androidEnabled === null || androidTogglePending}
-                onCheckedChange={handleToggleAndroid}
-                aria-label={t('settings.computerUse.android.toggleAria')}
-              />
-            }
+          <AndroidAutomationHeader
+            checked={androidEnabled ?? false}
+            disabled={androidEnabled === null || androidTogglePending}
+            onChange={handleToggleAndroid}
           />
           <SettingsRow
             wrap
@@ -2262,6 +2235,51 @@ export function ComputerAutomationHeader({
           disabled={disabled}
           onCheckedChange={onChange}
           aria-label={t('settings.computerUse.directControl.toggleAria')}
+        />,
+        reset,
+      )}
+    />
+  );
+}
+
+export function AndroidAutomationHeader({
+  checked,
+  disabled,
+  onChange,
+  reset,
+  headingStatus,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  onChange: (next: boolean) => void;
+  reset?: DefaultOverrideReset;
+  headingStatus?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsRow
+      lead={
+        <span
+          className={cn(
+            'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+            'bg-[var(--settings-input-bg)]',
+          )}
+        >
+          <Smartphone size={16} className="text-[var(--settings-section-title)]" />
+        </span>
+      }
+      title={
+        <span id={computerUseSettings.androidTitle.targetId}>
+          {t(computerUseSettings.androidTitle.titleKey)}
+        </span>
+      }
+      hint={t(computerUseSettings.androidTitle.descriptionKey)}
+      trailing={headingStatus ?? withDefaultOverride(
+        <Switch data-setting-id={computerUseSettings.androidTitle.id}
+          checked={checked}
+          disabled={disabled}
+          onCheckedChange={onChange}
+          aria-label={t('settings.computerUse.android.toggleAria')}
         />,
         reset,
       )}

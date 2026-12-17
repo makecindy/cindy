@@ -1,3 +1,5 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
+import type { createSessionPreferenceWindow } from './session-model-preference.desktop.js';
 import { checkedTransferStatus } from '../../shared/pluginTransferStatusCore.js';
 import { contributionTransferStatus } from '../plugin-contributions/host.js';
 import { readOwnedPublisherTransfer } from '../plugin-publisher/host.js';
@@ -23,7 +25,7 @@ import { pauseComputerDriverMaintenanceForClientUpgrade } from './computer-maint
 import type { createWindowImTaskDefaults } from '../../shared/imTaskDefaultsCore.js';
 
 export function connectHostPlatformClient(config: HostDelegationConfig, getMainWindow?: () => Electron.BrowserWindow | null,
-  imTaskDefaults?: Pick<ReturnType<typeof createWindowImTaskDefaults>, 'read'>) {
+  imTaskDefaults?: Pick<ReturnType<typeof createWindowImTaskDefaults>, 'read'>, applyPreference?: ReturnType<typeof createSessionPreferenceWindow>) {
   if (!config.instanceId) throw Error('PLATFORM_HOST_IDENTITY_REQUIRED');
   const id = randomUUID();
   let ownerId: string | null = null;
@@ -49,11 +51,12 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
     if (closed || isAppSessionBoundaryPending() || (ownerId && (getAuthState().user?.id !== ownerId || activeOwnerScopeKey() !== ownerScope)))
       throw Error('PLATFORM_OWNER_CHANGED');
   };
-  const guarded = new Set<Electron.WebContents>();
+  const guarded = new Map<Electron.WebContents, () => void>();
   const beforeAttach = (event: Electron.Event) => { if (pause) event.preventDefault(); };
   const guard = (contents: Electron.WebContents) => {
-    guarded.add(contents); contents.on('will-attach-webview', beforeAttach);
-    contents.once('destroyed', () => guarded.delete(contents));
+    if (guarded.has(contents)) return;
+    contents.on('will-attach-webview', beforeAttach);
+    guarded.set(contents, onceWebContentsEvent(contents, 'destroyed', () => guarded.delete(contents)));
   };
   const created = (_event: Electron.Event, contents: Electron.WebContents) => guard(contents);
   app.on('web-contents-created', created);
@@ -106,6 +109,15 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
+        case 'preference.prepareSessionModel':
+        case 'preference.applySessionModel': {
+          if (!applyPreference || op.owner?.dataOwnerId !== ownerId) throw Error('PLATFORM_OWNER_CHANGED');
+          const receipt = await applyPreference(op.method === 'preference.prepareSessionModel'
+            ? { method: op.method, owner: op.owner, pref: op.pref }
+            : { method: op.method, owner: op.owner, ticket: op.ticket }, signal);
+          check();
+          return receipt;
+        }
         case 'plugin.publisherStatus':
         case 'plugin.contributionStatus': {
           if (typeof op.transferId !== 'string' || !op.transferId.trim() || op.transferId.length > 256 ||
@@ -199,7 +211,10 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
     computerSessions.clear();
     resume();
     app.removeListener('web-contents-created', created);
-    for (const contents of guarded) if (!contents.isDestroyed()) contents.removeListener('will-attach-webview', beforeAttach);
+    for (const [contents, dispose] of guarded) {
+      dispose();
+      if (!contents.isDestroyed()) contents.removeListener('will-attach-webview', beforeAttach);
+    }
     guarded.clear();
     const failures = cleanup.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, 'Platform client cleanup failed');

@@ -60,8 +60,8 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   const previewEnabled = cachePreview && !!runtime && !fill && !zoomable;
   const [width, setWidth] = useState(0);
   const canvas = bare ? colors.surface : colors.surfaceChip;
-  const cacheKey = JSON.stringify(['mermaid', source, mode, canvas, colors.textPrimary,
-    colors.textSecondary, colors.textTertiary, width, height]);
+  const cacheKey = JSON.stringify(['mermaid', source, mode, canvas, colors.surfaceElevated,
+    colors.border, colors.permAutoAccent, colors.textPrimary, colors.textSecondary, colors.textTertiary, width, height]);
   const [snapshot, setSnapshot] = useState<{ runtime: typeof runtime; key: string; uri: string;
   } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
@@ -110,7 +110,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     };
   }, [mountWebView, active, source, retryCount, onSnapshot]);
 
-  const webViewReady = mountWebView && mermaidJs !== null;
+  const webViewReady = mountWebView && mermaidJs !== null && !runtimeFailed;
 
   useEffect(() => {
     if (!webViewReady) return undefined;
@@ -200,6 +200,9 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
       if (!webViewReady || mermaidJs === null) return '';
       return buildMermaidWebViewHtml(source, {
         surfaceChip: canvas,
+        surfaceElevated: colors.surfaceElevated,
+        border: colors.border,
+        infoAccent: colors.permAutoAccent,
         textPrimary: colors.textPrimary,
         textSecondary: colors.textSecondary,
         textTertiary: colors.textTertiary,
@@ -210,7 +213,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
         mermaidJs,
       });
     },
-    [webViewReady, mermaidJs, source, canvas, colors.textPrimary, colors.textSecondary, colors.textTertiary, mode, deferSource, zoomable, previewEnabled, failedKey, cacheKey, onSnapshot],
+    [webViewReady, mermaidJs, source, canvas, colors.surfaceElevated, colors.border, colors.permAutoAccent, colors.textPrimary, colors.textSecondary, colors.textTertiary, mode, deferSource, zoomable, previewEnabled, failedKey, cacheKey, onSnapshot],
   );
   return (
     <View
@@ -230,12 +233,16 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
       />
       ) : webViewReady ? (
         <WebView
-        key={cacheKey}
+        key={`${cacheKey}:${retryCount}`}
         automaticallyAdjustContentInsets={false}
         javaScriptEnabled
         nestedScrollEnabled
         onMessage={handleMessage}
         onError={onSnapshot ? () => onSnapshot(source, null) : undefined}
+        onRenderProcessGone={() => {
+          setRuntimeFailed(true);
+          onSnapshot?.(source, null);
+        }}
         originWhitelist={['*']}
         ref={webViewRef}
         scrollEnabled

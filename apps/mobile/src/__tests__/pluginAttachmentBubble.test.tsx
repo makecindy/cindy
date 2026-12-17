@@ -55,6 +55,7 @@ vi.mock('@legendapp/list/react-native', () => ({
     return data.map((item: any, index: number) => createElement('section', { key: item.key }, renderItem({ item, index })));
   },
   useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
+  useViewabilityAmount: () => {},
 }));
 vi.mock('lucide-react-native', () => ({
   CornerDownRight: () => null, Mail: () => null, CalendarDays: () => null, Folder: () => null, ChartColumn: () => null, Info: () => null, Clock: () => null, MapPin: () => null, Coffee: () => null, Image: () => null, Users: () => null, Star: () => null,
@@ -211,6 +212,39 @@ it('keeps dispatch request text separate from a compact, interactive Worker sent
     expansion.mockImplementation(previousExpansion);
     await i18n.changeLanguage(previous);
   }
+});
+
+it('shows only the two model labels for a change within the same plugin on one device', () => {
+  const provider = 'acp-plugin:_root__example:engine';
+  const items = buildMobileMessageRenderItems([
+    msg('switch', 'assistant', '', { agentMeta: { modelChange: {
+      modelOnly: true, fromModel: 'test-model', toModel: 'claude-sonnet-5-5',
+      fromProviderId: provider, toProviderId: provider, fromProviderDeviceId: 'origin', toProviderDeviceId: 'origin',
+    } } }),
+  ]);
+  const html = renderToStaticMarkup(<MessageRenderer items={items} />);
+  expect(html).toContain('test-model → Sonnet 5.5');
+  expect(html).not.toContain(provider);
+});
+
+it.each([
+  ['origin', 'origin', 'provA · shared-luna → provB · shared-luna'],
+  ['other', 'origin', 'prova · shared-luna → provb · shared-luna'],
+  [undefined, 'origin', 'prova · shared-luna → provb · shared-luna'],
+  ['origin', undefined, 'prova · shared-luna → provb · shared-luna'],
+] as const)('renders configured provider names only for their catalog (%s, %s)', (catalog, origin, label) => {
+  const items = buildMobileMessageRenderItems([
+    msg('old', 'assistant', '', { agentMeta: { modelChange: { modelOnly: true, fromModel: 'previous-model', toModel: 'shared-luna' } } }),
+    msg('switch', 'assistant', '', { agentMeta: { modelChange: {
+      modelOnly: true, fromModel: 'shared-luna', toModel: 'shared-luna', fromProviderId: 'prova', toProviderId: 'provb',
+      fromProviderDeviceId: origin, toProviderDeviceId: origin,
+    } } }),
+  ]);
+  const html = renderToStaticMarkup(<MessageRenderer items={items} modelCatalogDeviceId={catalog} modelProviders={[
+    { id: 'provb', name: 'provB' }, { id: 'prova', name: 'provA' },
+  ]} />);
+  expect(html).toContain(label);
+  expect(html).toContain('previous-model → shared-luna');
 });
 
 it.each([false, true])('renders discovered action results once (child already anchored=%s)', anchored => {
@@ -817,6 +851,63 @@ it.each([
     installMessageReadingPositionStorage(undefined);
     setMobileAuthOwner(null);
     clearMessageReadingPositions();
+  }
+});
+
+it.each([false, true])('restores the nearest saved reading row present after reopening (primary present=%s)', async (primaryPresent) => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  const device = 'fallback-bookmark-device';
+  const task = 'fallback-bookmark-task';
+  const account = 'fallback-bookmark-reader';
+  const first = msg('primary', 'user', 'The saved starting row');
+  const neighbor = msg('neighbor', 'assistant', 'Adjacent message');
+  const latest = msg('latest', 'user', 'Most recent message');
+  const allRows = buildMobileMessageRenderItems([first, neighbor, latest]);
+  const visibleRows = primaryPresent ? allRows : allRows.slice(1);
+  let value: string | null = null;
+  installMessageReadingPositionStorage({
+    getItem: async () => value,
+    setItem: async (_key, next) => { value = next; },
+    removeItem: async () => { value = null; },
+    getAllKeys: async () => [],
+  });
+  setMobileAuthOwner(account);
+  clearMessageReadingPositions();
+  messageReadingPosition(device, task).write({
+    anchor: {
+      key: allRows[0].key, viewportOffset: -32,
+      fallbacks: [
+        { key: 'also-absent', viewportOffset: 8 },
+        { key: allRows[1].key, viewportOffset: 24 },
+        { key: allRows[2].key, viewportOffset: 90 },
+      ],
+    },
+    atEnd: false,
+    readingTail: { clientId: latest.clientId },
+  });
+  viewportHarness.scrollToIndex.mockClear();
+  viewportHarness.scrollToEnd.mockClear();
+  try {
+    await flushMessageReadingPositions();
+    setMobileAuthOwner(null);
+    setMobileAuthOwner(account);
+    await hydrateMessageReadingPositions();
+    await act(async () => root.render(<MessageRenderer items={visibleRows}
+      remoteDeviceId={device} scrollResetKey={task}
+      readingTail={{ clientId: latest.clientId }} readingTailFresh />));
+    expect(viewportHarness.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 0, animated: false, viewPosition: 0, viewOffset: primaryPresent ? -32 : 24,
+    });
+    expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+    installMessageReadingPositionStorage(undefined);
+    setMobileAuthOwner(null);
+    clearMessageReadingPositions();
+    viewportHarness.scrollToIndex.mockClear();
+    viewportHarness.scrollToEnd.mockClear();
   }
 });
 

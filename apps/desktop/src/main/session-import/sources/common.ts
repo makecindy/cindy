@@ -264,6 +264,35 @@ export async function withSqliteSnapshot<T>(dbPath: string, fn: (db: Database.Da
   }
 }
 
+export function localFileUriToPath(raw: string, options?: { windows?: boolean }): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !/^file:\/\//i.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'file:' || parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== '' && host !== 'localhost') return null;
+  let filePath: string;
+  try {
+    filePath = fileURLToPath(parsed, options);
+  } catch {
+    return null;
+  }
+  const windows = options?.windows ?? process.platform === 'win32';
+  const pathImpl = windows ? path.win32 : path.posix;
+  if (!filePath || filePath.includes('\0') || filePath.startsWith('\\\\') || filePath.startsWith('//') || !pathImpl.isAbsolute(filePath)) {
+    return null;
+  }
+  if (windows && !/^[A-Za-z]:\\/.test(filePath)) return null;
+  return filePath;
+}
+
 export function fileUriToPath(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;

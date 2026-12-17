@@ -8,6 +8,7 @@ import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { useInViewport } from '@/hooks/useInViewport';
+import { Tip } from '@/components/ui/tooltip';
 import { RunningTokenCount } from '@/features/cc-agent/RunningTokenCount';
 import {
   RunningTokenRatePopover,
@@ -62,6 +63,7 @@ const deps = {
   RunningText: ({ text }: { text: string }) => text,
   resolveRunningIndicatorPhase: () => 'thinking',
   RunningTokenCount,
+  Tip,
   localizeAgentStatus: (status: string) => status,
   cn: (...classes: unknown[]) => classes.filter(Boolean).join(' '),
   Check: Icon,
@@ -98,6 +100,7 @@ const RunningStatusBar = new Function(
   status: string;
   reconnectStatus?: string | null;
   startedAt: number;
+  agentKind?: string | null;
   tokenUsage: number;
   outputTokens: number;
   generationDurationMs: number;
@@ -440,6 +443,46 @@ it('shows streamed token count while tokenSpeed is warming up with rate 0', () =
   );
   expect(trigger()?.textContent).toContain('chat.runningStatus.tokenCount');
   expect(trigger()?.textContent).not.toContain('chat.runningStatus.tokenRate');
+});
+
+it('explains the Claude turn total without applying that scope to other engines', () => {
+  const props = {
+    visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 915800,
+    outputTokens: 100, generationDurationMs: 0, generationReliable: false,
+  };
+  const { container, rerender } = render(<RunningStatusBar {...props} agentKind="cc" />);
+  const badge = () => container.querySelector('[data-running-status-meta] [aria-description]');
+  expect(badge()?.textContent).toContain('915.8k');
+  expect(badge()?.getAttribute('aria-description')).toBe('chat.runningStatus.claudeTokenCountHint');
+  expect(badge()?.getAttribute('tabindex')).toBe('0');
+  for (const agentKind of ['codex', 'pi', 'acp', null]) {
+    rerender(<RunningStatusBar {...props} agentKind={agentKind} />);
+    expect(badge()).toBeNull();
+    expect(container.textContent).toContain('915.8k');
+  }
+});
+
+it('explains a confirmed Claude count in the speed panel but never an output-only estimate or a rate', () => {
+  const props = {
+    visible: true, status: 'Generating...', startedAt: 1, agentKind: 'cc',
+    tokenUsage: 915800, outputTokens: 100, generationDurationMs: 2000,
+    tokenSpeed: { rate: 0, average: 60, tokens: 120, elapsedMs: 2000, streaming: true },
+  };
+  const { container, rerender } = render(<RunningStatusBar {...props} />);
+  const trigger = () => container.querySelector('[data-running-status-meta] button')!;
+  const hint = 'chat.runningStatus.claudeTokenCountHint';
+  expect(trigger().textContent).toContain('915.8k');
+  expect(trigger().getAttribute('aria-description')).toBe(hint);
+  fireEvent.click(trigger());
+  expect(screen.getByRole('dialog').textContent).toContain('chat.runningStatus.tokenCount');
+  expect(screen.getByRole('dialog').textContent).toContain(hint);
+  rerender(<RunningStatusBar {...props} tokenUsage={0} />);
+  expect(trigger().getAttribute('aria-description')).toBeNull();
+  expect(screen.getByRole('dialog').textContent).not.toContain(hint);
+  rerender(<RunningStatusBar {...props} tokenSpeed={{ ...props.tokenSpeed, tokens: 240, rate: 80, elapsedMs: 3000 }} />);
+  expect(trigger().textContent).toContain('chat.runningStatus.tokenRate');
+  expect(trigger().getAttribute('aria-description')).toBeNull();
+  expect(screen.getByRole('dialog').textContent).not.toContain(hint);
 });
 
 it('shows tokens alone until the executing device supplies elapsed time', () => {

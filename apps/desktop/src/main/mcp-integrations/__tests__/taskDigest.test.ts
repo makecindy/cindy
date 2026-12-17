@@ -52,7 +52,7 @@ describe('task digest assembly', () => {
     const remote = deps.remote!;
     remote.readActivity = async () => ({ phase: 'completed' });
     remote.readQueueState = async () => ({ queuedCount: 2 });
-    remote.readQueueBlock = vi.fn(async () => block);
+    remote.readRuntime = vi.fn(async () => ({ phase: 'running', queueBlock: block }));
     for (const sessionId of ['local-1', 'laptop::s-1']) {
       expect(await read({ sessionId })).toMatchObject({ ok: true, digest: {
         phase: 'finished', queue_block: block, queued_count: 2, error: null, suggested_route: null,
@@ -62,7 +62,8 @@ describe('task digest assembly', () => {
     for (const sessionId of ['shared-1', 'laptop::s-1']) {
       expect(await read({ sessionId })).not.toHaveProperty('digest.queue_block');
     }
-    expect(remote.readQueueBlock).toHaveBeenCalledTimes(1);
+    expect(remote.readRuntime).toHaveBeenCalledTimes(1);
+    expect(remote.readRuntime).toHaveBeenCalledWith('laptop', 's-1', undefined);
   });
 
   it('drops the former queue head when delivery finishes during another digest read', async () => {

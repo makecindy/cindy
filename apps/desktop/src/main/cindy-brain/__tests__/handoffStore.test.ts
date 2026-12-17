@@ -281,6 +281,18 @@ describe('GhostHandoffStore', () => {
     expect(s.isBusy('art')).toBe(false);
   });
 
+  it('does not recheck the write lease after committing a deletion', async () => {
+    const { root, store: handoffStore } = store({ value: Date.now() });
+    const [file] = await handoffStore.import('art', [{ name: 'a.csv', bytes: bytes('1') }], () => {});
+    const directory = path.join(root, 'art');
+    const entry = path.join(directory, file!.ref.slice('handoff:'.length));
+    await expect(handoffStore.delete('art', file!.ref, root, () => {
+      if (!fs.existsSync(entry)) throw new Error('write lease expired after commit');
+    })).resolves.toBe(true);
+    expect(fs.existsSync(entry)).toBe(false);
+    expect(fs.readdirSync(path.join(directory, '.tmp'))).toEqual([]);
+  });
+
   it('does not open another instance reference', async () => {
     const { store: s } = store({ value: Date.now() });
     const [file] = await s.import('art', [{ name: 'a.csv', bytes: bytes('x') }], () => {});

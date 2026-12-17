@@ -530,6 +530,39 @@ describe('inline attachment temporary files', () => {
     expect(downloadToFile).not.toHaveBeenCalled();
   });
 
+  it('skips remote OSS downloads during enqueue when deferRemoteOssMaterialization is true', async () => {
+    const ossRef = 'oss://bucket/attachments/fast-ack-image.png';
+    const item = {
+      text: 'fast ack image',
+      files: [
+        {
+          id: 'img-1',
+          name: 'fast-ack-image.png',
+          ext: '.png',
+          category: 'image',
+          path: ossRef,
+          url: ossRef,
+          mimeType: 'image/png',
+        },
+      ],
+      persistedContent: JSON.stringify({
+        text: 'fast ack image',
+        images: [{ url: ossRef, originalName: 'fast-ack-image.png', mimeType: 'image/png' }],
+        files: [],
+      }),
+    };
+
+    const materialized = await materializeQueuedOssAttachmentsDeferred(
+      'deferred-oss-session',
+      item,
+      { deferRemoteOssMaterialization: true },
+    );
+
+    expect(materialized.item).toBe(item);
+    expect(ingestMedia).not.toHaveBeenCalled();
+    expect(downloadToFile).not.toHaveBeenCalled();
+  });
+
   it('writes private bytes and removes them even before Maker owns the session', async () => {
     const sessionId = 'reviewer-session';
     const normalized = await normalizeUserMessage(sessionId, {

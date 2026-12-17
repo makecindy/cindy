@@ -37,7 +37,7 @@ vi.mock('../../../localDb/client/current', () => ({
 }));
 import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
 import { readChannelReplyInput } from '../../shared/replyInput';
-import { hasFeishuOutputAssociation, resolveFeishuReplyInput, resolveFeishuNotificationReply, sendFeishuSessionNotification } from '../notificationOrigin';
+import { hasFeishuOutputAssociation, readFeishuReplyInput, resolveFeishuReplyInput, resolveFeishuNotificationReply, sendFeishuSessionNotification } from '../notificationOrigin';
 
 const sendNotification = vi.fn();
 const im = {
@@ -65,10 +65,13 @@ describe('Feishu notification origins', () => {
   it('rejects unavailable referenced input but permits existing non-topic input', async () => {
     await expect(readChannelReplyInput('original', 'rewound-A')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
     expect(mocks.where).toHaveBeenCalledWith([['inputSession', 'original'], ['inputClient', 'rewound-A'], ['inputRole', 'user'], ['rewindAt', null]]);
-    for (const agentMeta of ['', '{}', JSON.stringify({ imSource: { im: 'telegram' } })]) {
+    for (const agentMeta of ['', '{}', JSON.stringify({ imSource: { im: 'discord' } })]) {
       mocks.input = { agentMeta };
       expect(await readChannelReplyInput('original', 'valid-B')).toBeNull();
     }
+    mocks.input = { agentMeta: JSON.stringify({ imSource: { im: 'telegram' } }) };
+    expect(await readChannelReplyInput('original', 'valid-telegram')).toEqual({ im: 'telegram' });
+    expect(await readFeishuReplyInput('original', 'valid-telegram')).toBeNull();
     mocks.input = { agentMeta: JSON.stringify({ imSource: { im: 'feishu' } }) };
     expect(await readChannelReplyInput('original', 'valid-group')).toEqual({ im: 'feishu' });
   });

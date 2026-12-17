@@ -24,15 +24,25 @@ export function isSkillFilePath(value: string): boolean {
   return parts.every((part, index) => part !== '..' && travels(part, index < parts.length - 1));
 }
 
+const HASH_CACHE_MAX_FILES = 4096;
 const hashes = new Map<string, { size: number; mtimeMs: number; sha256: string }>();
 
 async function fileHash(file: string, size: number, mtimeMs: number): Promise<string> {
   const known = hashes.get(file);
-  if (known?.size === size && known.mtimeMs === mtimeMs) return known.sha256;
+  if (known?.size === size && known.mtimeMs === mtimeMs) {
+    hashes.delete(file);
+    hashes.set(file, known);
+    return known.sha256;
+  }
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
   const sha256 = hash.digest('hex');
+  hashes.delete(file);
   hashes.set(file, { size, mtimeMs, sha256 });
+  if (hashes.size > HASH_CACHE_MAX_FILES) {
+    const oldest = hashes.keys().next();
+    if (!oldest.done) hashes.delete(oldest.value);
+  }
   return sha256;
 }
 

@@ -67,6 +67,10 @@ import type { ChatMessage } from '@/chat/chatServerClient';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+async function waitForPersistedThread(value: unknown) {
+  await vi.waitFor(() => expect([...files.values()]).toContain(JSON.stringify(value)));
+}
+
 describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', () => {
   let root: Root;
 
@@ -111,6 +115,7 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     await act(async () => root.render(createElement(Probe)));
     await vi.waitFor(() => expect(latest.value).toEqual(thread));
     expect(latest.error).toBe(false);
+    await waitForPersistedThread(thread);
 
     act(() => root.unmount());
     setMobileAuthOwner('other');
@@ -155,6 +160,7 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
 
     await act(async () => root.render(createElement(Probe, { refreshKey: 0 })));
     await vi.waitFor(() => expect(latest.value).toEqual({ ok: true, thread: { id: 'thread-2' } }));
+    await waitForPersistedThread(latest.value);
     await act(async () => root.render(createElement(Probe, { refreshKey: 1 })));
     await vi.waitFor(() => expect(latest.error).toBe(true));
 
@@ -237,7 +243,7 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     }
     await act(async () => root.render(createElement(Probe)));
     await vi.waitFor(() => expect(latest.value).toEqual(staleDisk));
-    await vi.waitFor(() => expect(files.size).toBeGreaterThan(0));
+    await waitForPersistedThread(staleDisk);
 
     act(() => root.unmount());
     setMobileAuthOwner('other');

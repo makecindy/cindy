@@ -1133,7 +1133,7 @@ describe('removeWorktreeForSession', () => {
     const tmpRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-bg-abort-'));
     try {
       const base = path.join(tmpRoot, 'repo');
-      fsSync.mkdirSync(base, { recursive: true });
+      fsSync.mkdirSync(path.join(base, '.claude'), { recursive: true });
       const recoveryKey = 'recovery-key-bg-abort-123456';
       let bgCheckoutSignal: AbortSignal | undefined;
       let sawBgCheckout = false;

@@ -16,9 +16,14 @@ const out = option('out') ? path.resolve(option('out')) : await mkdtemp(path.joi
 await mkdir(out, { recursive: true });
 const key = `__viewport_probe_${randomUUID().replaceAll('-', '')}`;
 const fixturePath = `/viewport-${randomUUID()}/`;
-const report = { scope: 'production pool + eager bridge + native capture + native Electron input', cases: [], passed: false };
+const report = {
+  scope: 'production pool + eager bridge + native capture + native Electron input + cross-origin CDP lifecycle',
+  cases: [],
+  lifecycle: [],
+  passed: false,
+};
 const connections = new Set();
-let host, server, stage = 'connect';
+let host, server, childServer, stage = 'connect';
 const check = (value, code) => assert.ok(value, code);
 const json = value => JSON.stringify(value);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -84,6 +89,41 @@ const html = `<!doctype html><meta charset=utf-8><title>Local viewport fixture</
 <output>Local viewport fixture</output><button>Native click target</button>
 <script>window.probe={clicks:0,trusted:false,nonce:crypto.randomUUID()};document.querySelector('button').addEventListener('click',e=>{probe.clicks++;probe.trusted=e.isTrusted;document.querySelector('output').textContent='Native clicks: '+probe.clicks})</script>`;
 
+const crossOriginChildPath = `/child-${randomUUID()}/`;
+const crossOriginChildHtml = `<!doctype html><meta charset=utf-8><style>html,body{margin:0;width:100%;height:100%;background:#1e293b;overflow:hidden;user-select:none}</style><script>
+const state={down:0,dragMove:0,up:0,click:0,pressed:false,frames:0,fps:0};
+let lastFpsAt=performance.now();
+function tick(now){state.frames++;if(now-lastFpsAt>=1000){state.fps=state.frames;state.frames=0;lastFpsAt=now;publish();}requestAnimationFrame(tick);}
+function publish(){window.parent.postMessage({type:'child-state',state:{down:state.down,dragMove:state.dragMove,up:state.up,click:state.click,fps:state.fps}},'*');}
+window.addEventListener('mousedown',()=>{state.pressed=true;state.down++;publish();});
+window.addEventListener('mousemove',()=>{if(state.pressed){state.dragMove++;publish();}});
+window.addEventListener('mouseup',()=>{state.pressed=false;state.up++;publish();});
+window.addEventListener('click',()=>{state.click++;publish();});
+window.addEventListener('message',e=>{if(e.data?.type==='reset'){state.down=0;state.dragMove=0;state.up=0;state.click=0;state.pressed=false;publish();}});
+requestAnimationFrame(tick);
+publish();
+</script>`;
+const makeCrossOriginParentHtml = childUrl => `<!doctype html><meta charset=utf-8><title>Cross-origin drag fixture</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0f172a}iframe{position:fixed;left:40px;top:40px;width:400px;height:300px;border:0}</style>
+<iframe src=${json(childUrl)}></iframe>
+<script>
+window.crossProbe={child:{down:0,dragMove:0,up:0,click:0,fps:0},parentLeak:0,ready:false,marker:crypto.randomUUID()};
+window.addEventListener('mousedown',()=>{window.crossProbe.parentLeak++;},true);
+window.addEventListener('click',()=>{window.crossProbe.parentLeak++;},true);
+window.addEventListener('message',e=>{if(e.data?.type==='child-state'){window.crossProbe.child=e.data.state;window.crossProbe.ready=true;}});
+window.resetTest=()=>{window.crossProbe.parentLeak=0;window.crossProbe.child={down:0,dragMove:0,up:0,click:0,fps:window.crossProbe.child.fps};document.querySelector('iframe').contentWindow.postMessage({type:'reset'},'*');};
+</script>`;
+
+async function dispatchCrossOriginGesture(guestClient) {
+  await guestClient.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: 100, y: 100, button: 'left', clickCount: 1 });
+  for (let step = 1; step <= 10; step += 1) {
+    await guestClient.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 100 + step * 12, y: 100 + step * 6, button: 'left', buttons: 1 });
+  }
+  await guestClient.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 220, y: 160, button: 'left', clickCount: 1 });
+  await guestClient.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: 100, y: 100, button: 'left', clickCount: 1 });
+  await guestClient.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 100, y: 100, button: 'left', clickCount: 1 });
+}
+
 try {
   for (const target of await targets()) {
     if (target.type !== 'page' || !URL.canParse(target.url)) continue;
@@ -116,13 +156,28 @@ try {
     window[${json(key)}] = { pool, bridge, own: [], session: ${json(key)}, route: location.href };
     return true;
   })()`), 'POOL_NOT_EMPTY_REFUSING_INTERFERENCE');
+  childServer = createServer((req, res) => {
+    if (!req.url?.startsWith(crossOriginChildPath)) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(crossOriginChildHtml);
+  });
+  await new Promise(resolve => childServer.listen(0, '127.0.0.1', resolve));
+  const childUrl = `http://127.0.0.1:${childServer.address().port}${crossOriginChildPath}`;
+  const crossOriginParentPath = `/parent-${randomUUID()}/`;
+  const crossOriginParentHtml = makeCrossOriginParentHtml(childUrl);
   server = createServer((req, res) => {
+    if (req.url?.startsWith(crossOriginParentPath)) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(crossOriginParentHtml);
+      return;
+    }
     if (!req.url?.startsWith(fixturePath)) { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(html);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}${fixturePath}`;
+  const crossOriginParentUrl = `http://127.0.0.1:${server.address().port}${crossOriginParentPath}`;
   for (const count of [1, 3]) {
     const row = { pages: count, results: [] };
     report.cases.push(row);
@@ -179,6 +234,65 @@ try {
     row.hostVisibilityAfter = await inHost(`return document.visibilityState;`);
     await inHost(`for (const id of p.own) {p.pool.release(id); await p.bridge.releaseRsbBrowserTab(id);} p.own=[];`);
   }
+
+  stage = 'lifecycle-spawn';
+  const lifecycleId = `${key}_lifecycle`;
+  await inHost(`p.own.push(${json(lifecycleId)}); await p.bridge.eagerSpawnAndReport(p.session, ${json(lifecycleId)}, ${json(crossOriginParentUrl)});`);
+  await poll(() => inGuest(lifecycleId, `Boolean(window.crossProbe && window.crossProbe.ready)`), 'CROSS_ORIGIN_FIXTURE_NOT_READY');
+  const guestTarget = await poll(async () => (await targets()).find(t => t.url === crossOriginParentUrl && t.webSocketDebuggerUrl), 'GUEST_CDP_TARGET_NOT_FOUND');
+  const guestClient = await connect(guestTarget.webSocketDebuggerUrl);
+  const initialIdentity = await inGuest(lifecycleId, `({ marker: window.crossProbe.marker, origin: performance.timeOrigin })`);
+  check(typeof initialIdentity.marker === 'string' && initialIdentity.marker.length > 0, 'LIFECYCLE_MARKER_MISSING');
+
+  const runLifecyclePhase = async (phaseName, setupHost) => {
+    stage = `lifecycle-${phaseName}`;
+    const hostState = await inHost(setupHost);
+    await inGuest(lifecycleId, `window.resetTest();`);
+    await delay(1200);
+    const viewport = await inGuest(lifecycleId, `({ width: visualViewport?.width ?? innerWidth, height: visualViewport?.height ?? innerHeight, marker: window.crossProbe.marker, origin: performance.timeOrigin })`);
+    check(viewport.marker === initialIdentity.marker && viewport.origin === initialIdentity.origin, 'LIFECYCLE_PAGE_RELOADED');
+    check(viewport.width >= 300 && viewport.height >= 250, 'LIFECYCLE_ZERO_VIEWPORT');
+    await dispatchCrossOriginGesture(guestClient);
+    const observed = await poll(() => inGuest(lifecycleId, `(() => {
+      const c = window.crossProbe.child;
+      return c.down === 2 && c.dragMove === 10 && c.up === 2 && c.click === 2 ? { child: c, parentLeak: window.crossProbe.parentLeak } : false;
+    })()`), 'CROSS_ORIGIN_CDP_GESTURE_FAILED');
+    check(observed.parentLeak === 0, 'CROSS_ORIGIN_PARENT_LEAK');
+    report.lifecycle.push({
+      phase: phaseName,
+      hostState,
+      viewport: { width: viewport.width, height: viewport.height },
+      child: observed.child,
+      parentLeak: observed.parentLeak,
+      preservedIdentity: true,
+    });
+  };
+
+  await runLifecyclePhase('parked-initial', `
+    const entry = p.pool.peek(${json(lifecycleId)});
+    return { parentId: entry?.wrapper.parentElement?.id, presentation: entry?.wrapper.dataset.poolPresentation };
+  `);
+
+  await runLifecyclePhase('projected-visible', `
+    const slot = document.createElement('div');
+    slot.id = ${json(`${key}_slot`)};
+    slot.style.cssText = 'position:fixed;left:40px;top:40px;width:640px;height:480px;pointer-events:none;';
+    document.body.appendChild(slot);
+    p.slot = slot;
+    p.pool.projectToSlot(${json(lifecycleId)}, slot, { left: 40, top: 40, width: 640, height: 480 });
+    const entry = p.pool.peek(${json(lifecycleId)});
+    return { parentId: entry?.wrapper.parentElement?.id, presentation: entry?.wrapper.dataset.poolPresentation };
+  `);
+
+  await runLifecyclePhase('parked-after-view', `
+    if (p.slot) p.slot.style.display = 'none';
+    p.pool.park(${json(lifecycleId)}, p.slot);
+    const entry = p.pool.peek(${json(lifecycleId)});
+    return { parentId: entry?.wrapper.parentElement?.id, presentation: entry?.wrapper.dataset.poolPresentation };
+  `);
+
+  guestClient.close();
+  await inHost(`p.slot?.remove(); for (const id of p.own) {p.pool.release(id); await p.bridge.releaseRsbBrowserTab(id);} p.own=[];`);
   report.passed = true;
 } catch (error) {
   report.failure = { stage, code: /^[A-Z_]+$/.test(error.message) ? error.message : 'PROBE_FAILED' };
@@ -186,12 +300,13 @@ try {
 } finally {
   if (host) {
     try {
-      await inHost(`if(p) {for(const id of p.own) {p.pool.release(id); await p.bridge.releaseRsbBrowserTab(id);} delete window[${json(key)}];}`);
+      await inHost(`if(p) {p.slot?.remove(); for(const id of p.own) {p.pool.release(id); await p.bridge.releaseRsbBrowserTab(id);} delete window[${json(key)}];}`);
       report.cleanedUp = true;
     } catch { report.cleanedUp = false; process.exitCode = 1; }
   }
   for (const connection of connections) connection.close();
   if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+  if (childServer) { childServer.closeAllConnections(); await new Promise(resolve => childServer.close(resolve)); }
   await writeFile(path.join(out, 'report.json'), json(report) + '\n');
   console.log(json({ passed: report.passed, failure: report.failure, evidence: out }));
 }

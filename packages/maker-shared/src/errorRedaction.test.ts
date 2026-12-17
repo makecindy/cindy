@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   canOfferCodexHistoryRecovery,
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
+  isClaudeSessionOwnerRefusedError,
   isGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
   isResponsesLiteParallelToolCallsError,
@@ -15,12 +17,18 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   redactSensitiveTextDeep,
+  sanitizeAcpActionRequiredText,
   parseAgentErrorCode,
   requiresAgentErrorConfigurationChange,
   parseGeminiInputRateLimit,
   pluginPoolUnavailableMessage,
   localizeSubscriptionAccountError,
 } from './errorRedaction.js';
+
+it('preserves word boundaries in multiline ACP guidance and removes bidi controls', () => {
+  expect(sanitizeAcpActionRequiredText('  Run dr\u202Eoid.\r\n\tThen\t  retry.  '))
+    .toBe('Run droid. Then retry.');
+});
 
 describe('MCP automatic review cause presentation', () => {
   const prefix = '[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call. No user rejection was received. ';
@@ -86,6 +94,24 @@ describe('guest resume rejection guidance', () => {
     'this conversation cannot be resumed on this computer',
   ])('preserves the existing fallback for other refusals and network errors: %s', message => {
     expect(requiresAgentErrorConfigurationChange(message)).toBe(false);
+  });
+});
+
+describe('Claude session owner refusal', () => {
+  const refusal = "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with.";
+  it.each([
+    [refusal, undefined],
+    [refusal.replace("can't", 'can’t'), undefined],
+    ['any wording', CLAUDE_SESSION_LOGIN_MISMATCH_REASON],
+  ])('recognizes the refusal from its text or its reason', (message, reason) => {
+    expect(isClaudeSessionOwnerRefusedError(message, reason)).toBe(true);
+  });
+  it.each([
+    'Nothing was sent: the request was empty.',
+    `The assistant quoted: ${refusal}`,
+    'Please sign in again.',
+  ])('leaves other errors alone: %s', message => {
+    expect(isClaudeSessionOwnerRefusedError(message)).toBe(false);
   });
 });
 
@@ -364,6 +390,14 @@ describe('redactSensitiveText', () => {
     ).toEqual({ usageLimit: false });
   });
 
+  it('distinguishes the inline media budget from an account budget in the same error', () => {
+    const media = 'mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    expect(extractNonSecretErrorSignals(media)).toEqual({ usageLimit: false });
+    expect(extractNonSecretErrorSignals(media.toUpperCase())).toEqual({ usageLimit: false });
+    expect(extractNonSecretErrorSignals(`${media} | account budget exceeded`)).toEqual({ usageLimit: true });
+    expect(extractNonSecretErrorSignals(`HTTP 429: ${media}`)).toEqual({ errorStatus: 429, usageLimit: false });
+  });
+
   it('extracts parenthesized 404 status without matching token fragments', () => {
     expect(
       extractNonSecretErrorSignals(
@@ -639,6 +673,7 @@ describe('isProviderSafetyRefusalError', () => {
     ['Codex stream safety_violation JSON with status suffix', '{"type":"error","error":{"code":"safety_violation","message":"Output blocked"}} (HTTP 400)', undefined],
     ['Codex flattened output stream block', "OpenAI's safety system blocked the output stream (safety_violation).", undefined],
     ['OpenAI usage policy refusal', 'Invalid prompt: your prompt was flagged as potentially violating our usage policy.', undefined],
+    ['OpenAI cybersecurity Daybreak content refusal', "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you're doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.", undefined],
     ['Anthropic content filtering policy', 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}', undefined],
     ['Anthropic Opus 5.5 safeguards flagged with reasoning_extraction', "API Error: Opus 5.5's safeguards flagged this message. This may be a false positive. Try rephrasing or starting a new session. Details: [reasoning_extraction]", undefined],
     ['Claude model_refusal_no_fallback JSON', JSON.stringify({ type: 'system', subtype: 'model_refusal_no_fallback', api_refusal_category: 'reasoning_extraction' }), undefined],

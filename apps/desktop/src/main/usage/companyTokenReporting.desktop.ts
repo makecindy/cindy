@@ -2,6 +2,7 @@ import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { readCompanyTokenReportingPreference } from '../analytics-settings-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { readByokInferenceBase } from '../model-access/byokCredentials.js';
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
 import { directCompanyTokenRoute } from './companyTokenRoute.js';
 import { createHash } from 'node:crypto';
@@ -303,6 +304,10 @@ export function createCompanyTokenReporting(
     };
   });
   installExecutionReporting({
+    directByokPlugin(id) {
+      const upstream = readByokInferenceBase(id);
+      return !!upstream && directCompanyTokenRoute(id, { upstream, authStrategy: 'api-key-header', wireProtocol: 'anthropic-messages' }, effectiveXdGatewayBaseUrl());
+    },
     direct(id, kind) {
       try {
         if (kind === 'acp') {

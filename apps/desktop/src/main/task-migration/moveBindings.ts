@@ -1,3 +1,4 @@
+import { currentDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { createHash } from 'node:crypto';
 import type { TaskMoveBinding, TaskMoveBindingReason } from '@cindy/device-link';
 import {
@@ -65,7 +66,7 @@ interface Found {
   pause?: () => Promise<unknown>;
 }
 
-async function find(sessionIds: string[]): Promise<Found[]> {
+async function find(sessionIds: string[], assertCurrent?: () => void): Promise<Found[]> {
   const found: Found[] = [];
   for (const schedule of await boundSchedules(sessionIds)) {
     const reason = stayReason(schedule);
@@ -111,7 +112,10 @@ async function find(sessionIds: string[]): Promise<Found[]> {
       found.push({
         binding: { kind: 'im' },
         pause: async () => {
-          const { wasAttached } = await executeDetach(identity, 'desktop-revoke');
+          const { wasAttached } = assertCurrent
+            ? await executeDetach(identity, 'desktop-revoke', assertCurrent)
+            : await executeDetach(identity, 'desktop-revoke');
+          assertCurrent?.();
           const notice = wasAttached ? taskMoveImNotice(sessionId) : null;
           const im = notice ? getImOrchestrator(identity.channel)?.adapter.im : undefined;
           if (notice && im)
@@ -274,6 +278,7 @@ export async function restoreTaskMoveBindings(
   bundle: TaskMoveBindingsBundle,
   members: ReadonlyMap<string, MovedBindingTarget>,
 ): Promise<RestoredBindings> {
+  const check = currentDeviceOperation();
   const restored: RestoredBindings = { schedules: [], goals: [] };
   const self = (() => {
     try {
@@ -289,6 +294,7 @@ export async function restoreTaskMoveBindings(
     try {
       const input = targetInput(moved.input as Record<string, unknown>, targetSessionId, folders, self);
       const digest = createHash('sha256').update(JSON.stringify([targetSessionId, moved.id])).digest('hex');
+      check?.();
       await scheduleHostAccess.restoreMoved(input, {
         id: 'task-move-' + digest,
         paused: moved.paused,
@@ -296,6 +302,7 @@ export async function restoreTaskMoveBindings(
       });
       restored.schedules.push(moved.id);
     } catch (error) {
+      check?.();
       log.warn('moved task could not set up an automation here', {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
@@ -307,6 +314,8 @@ export async function restoreTaskMoveBindings(
     if (!sessionId || !goals) continue;
     try {
       const now = Date.now();
+      const agentKind = await engineKindOf(sessionId);
+      check?.();
       const imported = await goals.importMovedGoal({
         sessionId,
         objective: moved.objective,
@@ -321,7 +330,7 @@ export async function restoreTaskMoveBindings(
         networkFirstFailedAt: null,
         networkOnlineAttempts: 0,
         lastReason: movedGoalPauseReason,
-        agentKind: await engineKindOf(sessionId),
+        agentKind,
         startedAt: moved.startedAt,
         updatedAt: now,
       });
@@ -331,6 +340,7 @@ export async function restoreTaskMoveBindings(
         existing.startedAt === moved.startedAt && existing.objective === moved.objective
       )) restored.goals.push(moved.sessionId);
     } catch (error) {
+      check?.();
       log.warn('moved task could not set up its goal here', {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
@@ -340,15 +350,18 @@ export async function restoreTaskMoveBindings(
 }
 
 export async function resumeMovedGoals(sessionIds: string[]): Promise<void> {
+  const check = currentDeviceOperation();
   const goals = getGoalController();
   if (!goals) return;
   for (const sessionId of sessionIds) {
     try {
       const goal = await goals.getStatus(sessionId);
       if (goal?.status === 'paused' && goal.lastReason === movedGoalPauseReason) {
+        check?.();
         await goals.resumeGoal(sessionId, { auto: true });
       }
     } catch (error) {
+      check?.();
       log.warn('moved task could not resume its goal', {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
@@ -360,6 +373,7 @@ export async function settleTaskMoveBindings(
   sessionIds: string[],
   restored: RestoredBindings | undefined,
 ): Promise<{ moved: TaskMoveBinding[]; paused: TaskMoveBinding[] }> {
+  const check = currentDeviceOperation();
   const moved: TaskMoveBinding[] = [];
   const paused: TaskMoveBinding[] = [];
   const schedulesThere = new Set(restored?.schedules ?? []);
@@ -369,7 +383,8 @@ export async function settleTaskMoveBindings(
       kind,
       error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
     });
-  for (const entry of await find(sessionIds)) {
+  for (const entry of await find(sessionIds, check)) {
+    check?.();
     const { binding } = entry;
     const there =
       binding.moves &&
@@ -379,6 +394,7 @@ export async function settleTaskMoveBindings(
         if (entry.scheduleId) await scheduleHostAccess.delete(entry.scheduleId);
         else await entry.pause?.();
       } catch (error) {
+        check?.();
         warn(binding.kind, error);
         await Promise.resolve(entry.pause?.()).catch(() => undefined);
       }
@@ -391,6 +407,7 @@ export async function settleTaskMoveBindings(
       const { moves: _moves, ...stays } = binding;
       paused.push(binding.moves ? { ...stays, reason: 'failed' } : stays);
     } catch (error) {
+      check?.();
       warn(binding.kind, error);
     }
   }

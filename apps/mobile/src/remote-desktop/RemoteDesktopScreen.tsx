@@ -112,10 +112,13 @@ import { deviceConnectionIsDirect } from "@/device-link/deviceManagementConnecti
 import { BACKGROUND_TRANSITION_TIMEOUT_MS } from "@/device-link/backgroundConnection";
 import { useAuth } from "@/auth/AuthContext";
 import { DEVICE_LINK_API_BASE_URL } from "@/config/env";
+import { getSelfHostedRelayRouteGeneration } from "@/device-link/selfHostedRelayRouting";
 import {
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+  desktopStunServers,
   remoteDesktopVideoIcePath,
   resolveDesktopVideoIceConfig,
+  type DesktopVideoIceConfig,
 } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
 import { ErrorNotice } from "@/components/ErrorNotice";
@@ -411,8 +414,15 @@ export function RemoteDesktopSession({
   const active = useRef<RemoteDesktopLease | null>(null);
   const [viewOnlySelected, setViewOnlySelected] = useState(false);
   const viewOnlyRef = useRef(false);
-  const inputAllowed = (controlling: boolean) =>
-    controlling && !viewOnlyRef.current;
+  const [followWindow, setFollowWindow] = useState(true);
+  const [windowTarget, setWindowTarget] = useState<string | null>(null);
+  const windowDisplayRef = useRef<(raw: unknown) => void>(() => {});
+  useEffect(() => setFollowWindow(true), [deviceId]);
+  useEffect(() => {
+    if (!windowTarget) return;
+    const timer = setTimeout(() => setWindowTarget(null), 5000);
+    return () => clearTimeout(timer);
+  }, [windowTarget]);
   const pendingHostControl = useRef<boolean | null>(null);
   const controlInFlight = useRef(false);
   const controlRestoration = useRef<Promise<void> | null>(null);
@@ -527,8 +537,9 @@ export function RemoteDesktopSession({
   const [inputMode, setInputMode] = useInputModePreference();
   const inputModeRef = useRef(inputMode);
   inputModeRef.current = inputMode;
-  const canInput = Boolean(lease?.controlling) && !viewOnlySelected;
-  const mode: Mode = canInput ? inputMode : "pan";
+  const controlling = Boolean(lease?.controlling) && !viewOnlySelected;
+  const mode: Mode = controlling ? inputMode : "pan";
+  const canInput = controlling && frameReady;
   const [operations, setOperations] = useState(false);
   const [controlPage, setControlPage] = useState<
     "controls" | "display" | "security"
@@ -550,6 +561,7 @@ export function RemoteDesktopSession({
     useConnectionRoutePreference(deviceId);
   const connectionRouteRef = useRef(connectionRoute);
   connectionRouteRef.current = connectionRoute;
+  const recentDirect = useRef<{ peer: string; until: number } | null>(null);
   const [videoRoute] = useState(() => new RemoteDesktopAutoVideoRoute());
   const [turnAvailable, setTurnAvailable] = useState<boolean | null>(null);
   const audioUnavailable = useRef(false);
@@ -871,8 +883,26 @@ export function RemoteDesktopSession({
   };
   const authRef = useRef(auth);
   authRef.current = auth;
-  const loadIceConfig = (attemptId: string) =>
-    resolveDesktopVideoIceConfig(
+  const turnUnavailableCacheRef = useRef<{ key: string; until: number } | null>(null);
+  const loadIceConfig = (attemptId: string): Promise<DesktopVideoIceConfig> => {
+    const cacheKey = `${DEVICE_LINK_API_BASE_URL}:${getSelfHostedRelayRouteGeneration()}`;
+    const cached = turnUnavailableCacheRef.current;
+    if (cached && cached.key === cacheKey && Date.now() < cached.until) {
+      mobileDebugLog("info", "device-link", "remote desktop ICE config", {
+        revision: RTC_DIAGNOSTIC_REVISION,
+        attempt: attemptId.slice(0, 8),
+        outcome: "empty",
+        elapsedMs: 0,
+        serverCount: desktopStunServers().length,
+        turnUrlCount: 0,
+        turnUdpUrlCount: 0,
+        turnTcpUrlCount: 0,
+        turnTlsUrlCount: 0,
+        status: 404,
+      });
+      return Promise.resolve({ kind: "stun" });
+    }
+    return resolveDesktopVideoIceConfig(
       () =>
         authRef.current.apiFetch(remoteDesktopVideoIcePath(deviceId), {
           baseUrl: DEVICE_LINK_API_BASE_URL,
@@ -880,14 +910,23 @@ export function RemoteDesktopSession({
           cache: "no-store",
         }),
       (result) => {
+        if (result.outcome === "empty" && result.status === 404) {
+          turnUnavailableCacheRef.current = {
+            key: cacheKey,
+            until: Date.now() + 10 * 60_000,
+          };
+        }
         mobileDebugLog("info", "device-link", "remote desktop ICE config", {
           revision: RTC_DIAGNOSTIC_REVISION,
           attempt: attemptId.slice(0, 8),
           ...result,
         });
-        recordTurnConfigDiagnostic(result);
+        if (!(result.outcome === "empty" && result.status === 404)) {
+          recordTurnConfigDiagnostic(result);
+        }
       },
     );
+  };
   const icePrefetch = useRef<{
     at: number;
     owner: string;
@@ -926,7 +965,8 @@ export function RemoteDesktopSession({
                   () =>
                     deviceConnectionIsDirect(
                       linkRef.current.getDeviceConnections([deviceId]).get(deviceId),
-                    ),
+                    ) ||
+                    (recentDirect.current?.peer === deviceId && recentDirect.current.until > Date.now()),
                   caps,
                 ),
                 settings: {
@@ -971,6 +1011,8 @@ export function RemoteDesktopSession({
       }),
     [request, send, t, abandonChannelRequests, deviceId, videoRoute],
   );
+  const inputAllowed = (controlling: boolean) =>
+    controlling && !viewOnlyRef.current && !viewerMedia.waitingForDisplay;
   const safety = useRemoteDesktopSafety(
     deviceId,
     lease,
@@ -981,6 +1023,30 @@ export function RemoteDesktopSession({
     exitLock.current,
   );
   const keyResync = useRef<(() => void) | null>(null);
+  const heldKeyCodes = useRef(new Set<string>());
+  const copySyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const keyPasteGate = useRef<Promise<void> | null>(null);
+  const keyPasteEpoch = useRef(0);
+  const keySurfaceClipboardRef = useRef({
+    platform: caps?.platform,
+    syncSupported: safety.clipboardSyncSupported,
+    syncNow: safety.syncClipboardNow,
+  });
+  keySurfaceClipboardRef.current = {
+    platform: caps?.platform,
+    syncSupported: safety.clipboardSyncSupported,
+    syncNow: safety.syncClipboardNow,
+  };
+  const resetKeySurfaceState = useCallback(() => {
+    keyPasteEpoch.current++;
+    heldKeyCodes.current.clear();
+    keyPasteGate.current = null;
+    if (copySyncTimer.current) {
+      clearTimeout(copySyncTimer.current);
+      copySyncTimer.current = null;
+    }
+  }, []);
+  useEffect(() => resetKeySurfaceState, [resetKeySurfaceState]);
   const transferClipboard = async (action: "copy" | "paste") => {
     const current = active.current;
     const epoch = generation.current;
@@ -994,41 +1060,44 @@ export function RemoteDesktopSession({
       )
         throw new Error("DESKTOP_LEASE_EXPIRED");
     };
-    check();
-    send({ type: "events", events: [{ kind: "release" }] });
-    keyResync.current?.();
-    if (
-      caps?.clipboardContent &&
-      remotePresentation?.readClipboard &&
-      remotePresentation?.writeClipboard
-    ) {
-      await transferClipboardContent(action, current!.lease, request, check);
-      return;
-    }
-    if (action === "paste" && (await Clipboard.hasImageAsync()))
-      throw new Error("CLIPBOARD_UPGRADE");
-    if (action === "copy") {
-      const result = await request<{ text: string }>({
-        op: "clipboard",
-        lease: current!.lease,
-        action,
-      });
+    await safety.withClipboardSyncPaused(async () => {
       check();
-      if (typeof result.text !== "string" || !result.text)
-        throw new Error("CLIPBOARD_EMPTY");
-      if (result.text.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)
-        throw new Error("CLIPBOARD_TOO_LONG");
-      if (!(await Clipboard.setStringAsync(result.text)))
-        throw new Error("CLIPBOARD_WRITE_FAILED");
-    } else {
-      const text = await Clipboard.getStringAsync();
-      check();
-      if (!text) throw new Error("CLIPBOARD_EMPTY");
-      if (text.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)
-        throw new Error("CLIPBOARD_TOO_LONG");
-      await request({ op: "clipboard", lease: current!.lease, action, text });
-      check();
-    }
+      resetKeySurfaceState();
+      send({ type: "events", events: [{ kind: "release" }] });
+      keyResync.current?.();
+      if (
+        caps?.clipboardContent &&
+        remotePresentation?.readClipboard &&
+        remotePresentation?.writeClipboard
+      ) {
+        await transferClipboardContent(action, current!.lease, request, check);
+        return;
+      }
+      if (action === "paste" && (await Clipboard.hasImageAsync()))
+        throw new Error("CLIPBOARD_UPGRADE");
+      if (action === "copy") {
+        const result = await request<{ text: string }>({
+          op: "clipboard",
+          lease: current!.lease,
+          action,
+        });
+        check();
+        if (typeof result.text !== "string" || !result.text)
+          throw new Error("CLIPBOARD_EMPTY");
+        if (result.text.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)
+          throw new Error("CLIPBOARD_TOO_LONG");
+        if (!(await Clipboard.setStringAsync(result.text)))
+          throw new Error("CLIPBOARD_WRITE_FAILED");
+      } else {
+        const text = await Clipboard.getStringAsync();
+        check();
+        if (!text) throw new Error("CLIPBOARD_EMPTY");
+        if (text.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)
+          throw new Error("CLIPBOARD_TOO_LONG");
+        await request({ op: "clipboard", lease: current!.lease, action, text });
+        check();
+      }
+    });
   };
   useEffect(() => {
     let wasVisible = false;
@@ -1081,6 +1150,10 @@ export function RemoteDesktopSession({
       timing.current?.("stopped");
       timing.current = null;
       generation.current++;
+      heldKeyCodes.current.clear();
+      if (copySyncTimer.current) clearTimeout(copySyncTimer.current);
+      copySyncTimer.current = null;
+      keyPasteGate.current = null;
       unlockFrame.current?.(false);
       unlockFrame.current = null;
       presentation.current = false;
@@ -1122,6 +1195,7 @@ export function RemoteDesktopSession({
       send({ type: "stop", preserveFrame, epoch: previous?.lease });
       if (alive.current) {
         setLease(null);
+        setWindowTarget(null);
         setFittedDisplay(null);
         setFrameReady(false);
         setControlReady(false);
@@ -1220,6 +1294,7 @@ export function RemoteDesktopSession({
     current.controlling = false;
     send({ type: "control", enabled: false });
     if (alive.current) {
+      setWindowTarget(null);
       setKeyboard(false);
       setLease({ ...current });
     }
@@ -1372,6 +1447,7 @@ export function RemoteDesktopSession({
         AppState.currentState !== "active"
       )
         return;
+      if (!recovery.current.returned || displayId) recentDirect.current = null;
       stop(!displayId || displayId === recovery.current.displayId);
       if (displayId) {
         recovery.current.resuming = false;
@@ -1762,7 +1838,7 @@ export function RemoteDesktopSession({
       )
         return;
       heartbeatBusy = current.lease;
-      void request<{ controlling: boolean; shape?: unknown }>({
+      void request<{ controlling: boolean; shape?: unknown; windowDisplay?: unknown }>({
         op: "heartbeat",
         lease: current.lease,
       })
@@ -1794,6 +1870,8 @@ export function RemoteDesktopSession({
             applyConfirmedControl(current, true);
           }
           restoreInlinePresentationRef.current();
+          if (result.controlling && result.windowDisplay)
+            windowDisplayRef.current(result.windowDisplay);
         })
         .catch((cause) => {
           if (active.current !== current) return;
@@ -1814,6 +1892,7 @@ export function RemoteDesktopSession({
       if (!current || streaming.current || frameBusy.current === current.lease)
         return;
       frameBusy.current = current.lease;
+      const displayRevision = viewerMedia.displayRevision;
       const requestedAt = Date.now();
       void request<{
         jpeg: string | null;
@@ -1828,6 +1907,7 @@ export function RemoteDesktopSession({
         .then((result) => {
           if (
             active.current === current &&
+            displayRevision === viewerMedia.displayRevision &&
             !streaming.current &&
             typeof result.jpeg === "string" &&
             result.jpeg.length <=
@@ -1847,6 +1927,7 @@ export function RemoteDesktopSession({
             send({
               type: "frame",
               jpeg: result.jpeg,
+              ...(displayRevision ? { displayRevision } : {}),
               ...(isRemoteDesktopCursor(result.cursor) || result.cursor === null
                 ? { cursor: result.cursor }
                 : {}),
@@ -1854,6 +1935,7 @@ export function RemoteDesktopSession({
           }
         })
         .catch((cause) => {
+          if (displayRevision !== viewerMedia.displayRevision) return;
           if (
             streaming.current &&
             cause &&
@@ -1901,7 +1983,7 @@ export function RemoteDesktopSession({
       clearInterval(metrics);
       stop();
     };
-  }, [request, fail, send, stop, pause, releaseControl, canRetainMedia]);
+  }, [request, fail, send, stop, pause, releaseControl, canRetainMedia, viewerMedia]);
   useEffect(() => {
     mobileDebugLog("info", "lifecycle", "remote desktop focus effect", {
       focused,
@@ -2411,27 +2493,28 @@ export function RemoteDesktopSession({
           timing.current?.("video-frame-ready");
         break;
       case "streaming":
-        if (!viewerMedia.streaming(message.attemptId)) return;
-        if (NativeRemoteDesktopView)
-          webview.current?.postMessage(
-            JSON.stringify({
-              type: "nativeVideo",
-              epoch: current.lease,
-              active: true,
-            }),
-          );
-        timing.current?.("video-presented");
+      case "framePresented": {
+        const waiting = viewerMedia.waitingForDisplay;
+        if (message.type === "streaming") {
+          if (!viewerMedia.streaming(message.attemptId)) return;
+          if (NativeRemoteDesktopView)
+            send({ type: "nativeVideo", epoch: current.lease, active: true });
+          timing.current?.("video-presented");
+          setSettingBusy(false);
+          recovery.current.delay = 1000;
+          streaming.current = true;
+          setNetwork(null);
+          setStatus("live");
+        } else {
+          if (streaming.current || !viewerMedia.screenshotPresented(message.displayRevision)) return;
+          timing.current?.("screenshot-presented");
+          if (waiting) setStatus("compatibility");
+        }
         setFrameReady(true);
-        setSettingBusy(false);
-        recovery.current.delay = 1000;
-        streaming.current = true;
-        setNetwork(null);
-        setStatus("live");
+        if (waiting && canSwitchDisplay())
+          send({ type: "control", enabled: inputAllowed(current.controlling) });
         break;
-      case "framePresented":
-        timing.current?.("screenshot-presented");
-        setFrameReady(true);
-        break;
+      }
       case "fallback": {
         const reason = viewerMedia.fallbackReason(message);
         if (!viewerMedia.fallback(message)) return;
@@ -2439,6 +2522,7 @@ export function RemoteDesktopSession({
           mobileDebugLog("info", "device-link", "remote desktop direct video attempt ended", {
             reason: remoteDesktopAttemptEndReason(reason),
           });
+        recentDirect.current = null;
         videoRoute.attemptEnded(reason);
         recordRemoteDesktopMediaFallbackDiagnostic(message.reason);
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
@@ -2493,6 +2577,9 @@ export function RemoteDesktopSession({
           typeof value === "number" && Number.isFinite(value) && value >= 0
             ? value
             : null;
+        recentDirect.current = transport === "direct" && (Platform.OS === "ios" || Platform.OS === "android")
+          ? { peer: deviceId, until: Date.now() + 15_000 }
+          : null;
         setNetwork({
           transport,
           videoQuality: readVideoReceiveQuality(message),
@@ -2514,6 +2601,9 @@ export function RemoteDesktopSession({
         requestHostControl(current, false);
         break;
       }
+      case "windowDisplay":
+        windowDisplayRef.current(message);
+        break;
       case "input": {
         const ack = {
           type: "ack",
@@ -2528,8 +2618,8 @@ export function RemoteDesktopSession({
           );
         if (
           !current.controlling ||
-          (viewOnlyRef.current && !releaseOnly) ||
-          (!releaseOnly && inputBusy.current?.lease === current.lease) ||
+          (!releaseOnly &&
+            (!inputAllowed(current.controlling) || inputBusy.current?.lease === current.lease)) ||
           !Number.isSafeInteger(message.sequence) ||
           !Array.isArray(message.events) ||
           message.events.length > 64 ||
@@ -2553,7 +2643,7 @@ export function RemoteDesktopSession({
           if (
             !ownsBatch() ||
             !current.controlling ||
-            (viewOnlyRef.current && !releaseOnly)
+            (!releaseOnly && !inputAllowed(current.controlling))
           )
             return;
           await request({
@@ -2595,12 +2685,13 @@ export function RemoteDesktopSession({
     viewOnlyRef.current = viewOnly;
     setViewOnlySelected(viewOnly);
     if (viewOnly) {
+      setWindowTarget(null);
       setKeyboard(false);
       send({ type: "control", enabled: false, release: true });
       return;
     }
     if (current.controlling) {
-      send({ type: "control", enabled: true });
+      send({ type: "control", enabled: inputAllowed(true) });
       return;
     }
     setBusy(true);
@@ -2969,6 +3060,116 @@ export function RemoteDesktopSession({
     }
     setSettingNotice(t("remoteDesktop.settingUnsupported"));
   };
+  const applyDisplay = (
+    next: RemoteDesktopLease,
+    restore: boolean,
+    keepVideo: boolean,
+    videoKept?: boolean,
+  ) => {
+    setLease({ ...next });
+    const geometry = {
+      width: next.display.width,
+      height: next.display.height,
+      restore,
+    };
+    setNetwork(null);
+    if (videoKept) send({ type: "displayGeometry", ...geometry });
+    else {
+      if (keepVideo) viewerMedia.retireAttempt();
+      streaming.current = false;
+      abandonChannelRequests();
+      setCanPip(false);
+      send({
+        type: "videoSettings",
+        ...geometry,
+        audio: Boolean(caps?.systemAudio && videoSettingsRef.current.audio),
+      });
+    }
+  };
+  const canSwitchDisplay = () =>
+    !viewerMedia.waitingForDisplay &&
+    focusedRef.current &&
+    AppState.currentState === "active" &&
+    !presentation.current &&
+    !actualPresentation.current &&
+    !connecting.current &&
+    !settingInFlight.current &&
+    !controlInFlight.current;
+  const switchDisplay = async (displayId: string, serial?: number) => {
+    const current = active.current;
+    if (!current?.controlling || viewOnlyRef.current || !canSwitchDisplay())
+      return;
+    settingInFlight.current = true;
+    setSettingBusy(true);
+    setWindowTarget(null);
+    setSettingNotice(null);
+    send({ type: "control", enabled: false });
+    try {
+      const next = await viewerSession.current.switchDisplay(displayId, serial);
+      if (active.current !== current) return;
+      if (!next) {
+        if (serial === undefined) void connect(displayId);
+        else setWindowTarget(displayId);
+        return;
+      }
+      recovery.current.displayId = displayId;
+      hostMode.current = null;
+      fitEdge.current = null;
+      setFittedDisplay(null);
+      viewerMedia.displayChanged(next.videoKept);
+      if (!next.videoKept) {
+        setFrameReady(false);
+        setStatus("reconnecting");
+        if (NativeRemoteDesktopView)
+          send({ type: "nativeVideo", epoch: current.lease, active: false });
+      }
+      applyDisplay(next, true, false, next.videoKept);
+    } catch (cause) {
+      if (active.current !== current) return;
+      if (remoteDesktopErrorCode(cause) === "DESKTOP_DISPLAY_BUSY")
+        setWindowTarget(displayId);
+      else fail(cause);
+    } finally {
+      if (active.current === current) {
+        settingInFlight.current = false;
+        setSettingBusy(false);
+        if (foregroundRestorePending.current)
+          restoreInlinePresentationRef.current();
+        else if (canSwitchDisplay())
+          send({ type: "control", enabled: inputAllowed(current.controlling) });
+      }
+    }
+  };
+  const selectDisplay = (displayId: string) => {
+    if (viewerMedia.waitingForDisplay) return;
+    setOperations(false);
+    setFollowWindow(false);
+    setWindowTarget(null);
+    if (caps?.windowDisplay && canInput) void switchDisplay(displayId);
+    else void connect(displayId);
+  };
+  const moveWindowHere = async () => {
+    const current = active.current;
+    if (!current?.controlling || viewOnlyRef.current || !canSwitchDisplay())
+      return;
+    const moved = await viewerSession.current.moveWindowHere().catch(() => false);
+    if (active.current !== current) return;
+    if (moved) setWindowTarget(null);
+    setSettingNotice(moved ? null : t("remoteDesktop.moveWindowFailed"));
+  };
+  windowDisplayRef.current = (raw) => {
+    const hint = viewerSession.current.takeWindowDisplay(raw);
+    if (
+      !hint || !canInput || !focusedRef.current ||
+      AppState.currentState !== "active" || presentation.current ||
+      actualPresentation.current
+    )
+      return;
+    if (!followWindow || fittedDisplay || operations || !canSwitchDisplay())
+      setWindowTarget(hint.id);
+    else void switchDisplay(hint.id, hint.serial);
+  };
+  const targetDisplay = caps?.displays.find((display) => display.id === windowTarget);
   const fitViewerDisplay = async (
     width: number,
     height: number,
@@ -2997,6 +3198,7 @@ export function RemoteDesktopSession({
     if (
       !current?.controlling ||
       !(modeId ? caps?.resolutionRestore : caps?.viewerDisplay) ||
+      viewerMedia.waitingForDisplay ||
       !size ||
       settingInFlight.current ||
       settingBusy ||
@@ -3066,25 +3268,7 @@ export function RemoteDesktopSession({
             ? (previous ?? fittedBase)
             : { width: next.display.width, height: next.display.height },
       );
-      setLease({ ...next });
-      const geometry = {
-        width: next.display.width,
-        height: next.display.height,
-        restore: restore || Boolean(modeId),
-      };
-      setNetwork(null);
-      if (videoKept) send({ type: "displayGeometry", ...geometry });
-      else {
-        if (keepVideo) viewerMedia.retireAttempt();
-        streaming.current = false;
-        abandonChannelRequests();
-        setCanPip(false);
-        send({
-          type: "videoSettings",
-          ...geometry,
-          audio: Boolean(caps?.systemAudio && videoSettingsRef.current.audio),
-        });
-      }
+      applyDisplay(next, restore || Boolean(modeId), keepVideo, videoKept);
       const control = next.controlling
         ? { controlling: true }
         : await viewerSession.current.control(true);
@@ -3700,6 +3884,122 @@ export function RemoteDesktopSession({
       ),
     foldLayout ? foldControls.height : windowSize.height * 0.7,
   );
+  const sendKeySurface = useCallback(
+    (message: object) => {
+      const record = message as {
+        type?: unknown;
+        events?: Array<{ kind?: unknown; code?: unknown; down?: unknown }>;
+      };
+      if (record.type === "releaseInput") {
+        resetKeySurfaceState();
+        send(message);
+        return;
+      }
+      const clipboard = keySurfaceClipboardRef.current;
+      let intent: "copy" | "paste" | null = null;
+      if (record.type === "events" && Array.isArray(record.events)) {
+        const macHost = clipboard.platform === "darwin";
+        for (const event of record.events) {
+          if (event.kind === "release") {
+            resetKeySurfaceState();
+            continue;
+          }
+          if (event.kind === "key" && typeof event.code === "string") {
+            if (event.down === true) {
+              const clipboardModifier = macHost
+                ? heldKeyCodes.current.has("MetaLeft") ||
+                  heldKeyCodes.current.has("MetaRight")
+                : heldKeyCodes.current.has("ControlLeft") ||
+                  heldKeyCodes.current.has("ControlRight");
+              const altHeld =
+                heldKeyCodes.current.has("AltLeft") ||
+                heldKeyCodes.current.has("AltRight");
+              if (clipboard.syncSupported && clipboardModifier && !altHeld) {
+                if (event.code === "KeyV") intent = "paste";
+                else if (event.code === "KeyC" || event.code === "KeyX")
+                  intent = "copy";
+              }
+              heldKeyCodes.current.add(event.code);
+            } else {
+              heldKeyCodes.current.delete(event.code);
+            }
+          }
+        }
+      }
+      const scheduleCopySync = (
+        expectedEpoch: number,
+        expectedPasteEpoch: number,
+      ) => {
+        if (copySyncTimer.current) clearTimeout(copySyncTimer.current);
+        copySyncTimer.current = setTimeout(() => {
+          copySyncTimer.current = null;
+          if (
+            alive.current &&
+            generation.current === expectedEpoch &&
+            keyPasteEpoch.current === expectedPasteEpoch &&
+            active.current?.controlling
+          )
+            void keySurfaceClipboardRef.current.syncNow("copy");
+        }, 180);
+      };
+      if (intent === "paste") {
+        const epoch = generation.current;
+        const pasteEpoch = keyPasteEpoch.current;
+        const previous = keyPasteGate.current ?? Promise.resolve();
+        const gate = previous
+          .then(() => {
+            if (keyPasteEpoch.current !== pasteEpoch) return;
+            return Promise.race([
+              keySurfaceClipboardRef.current.syncNow("paste").catch(() => {}),
+              new Promise<void>((resolve) => setTimeout(resolve, 800)),
+            ]);
+          })
+          .then(() => {
+            if (
+              alive.current &&
+              generation.current === epoch &&
+              keyPasteEpoch.current === pasteEpoch &&
+              active.current?.controlling
+            )
+              send(message);
+          })
+          .finally(() => {
+            if (keyPasteGate.current === gate) keyPasteGate.current = null;
+          });
+        keyPasteGate.current = gate;
+        return;
+      }
+      if (keyPasteGate.current) {
+        if (intent === "copy" && copySyncTimer.current) {
+          clearTimeout(copySyncTimer.current);
+          copySyncTimer.current = null;
+        }
+        const epoch = generation.current;
+        const pasteEpoch = keyPasteEpoch.current;
+        const gate = keyPasteGate.current
+          .then(() => {
+            if (
+              alive.current &&
+              generation.current === epoch &&
+              keyPasteEpoch.current === pasteEpoch &&
+              active.current?.controlling
+            ) {
+              send(message);
+              if (intent === "copy") scheduleCopySync(epoch, pasteEpoch);
+            }
+          })
+          .finally(() => {
+            if (keyPasteGate.current === gate) keyPasteGate.current = null;
+          });
+        keyPasteGate.current = gate;
+      } else {
+        send(message);
+        if (intent === "copy")
+          scheduleCopySync(generation.current, keyPasteEpoch.current);
+      }
+    },
+    [resetKeySurfaceState, send],
+  );
   const keySurface = {
     onKeyDown: (code: string) => {
       const feedback = remotePresentation?.keyFeedbackForSkin
@@ -3714,7 +4014,7 @@ export function RemoteDesktopSession({
     enabled: canInput && appState === "active",
     allowInput: foldKeyInputAllowed,
     resyncRef: keyResync,
-    send,
+    send: sendKeySurface,
     systemActions: foldSystemActions,
     undo: foldUndo,
     redo: foldRedo,
@@ -3739,6 +4039,7 @@ export function RemoteDesktopSession({
     setOperations(false);
     if (keyboard) {
       Keyboard.dismiss();
+      resetKeySurfaceState();
       send({ type: "events", events: [{ kind: "release" }] });
     }
     setKeyboard(!keyboard);
@@ -3793,8 +4094,9 @@ export function RemoteDesktopSession({
   const dismissKeyboard = useCallback(() => {
     setKeyboard(false);
     setAwaitingSystemKeyboard(false);
+    resetKeySurfaceState();
     send({ type: "events", events: [{ kind: "release" }] });
-  }, [send]);
+  }, [resetKeySurfaceState, send]);
   const keyboardMotion = useRemoteKeyboardMotion({
     active: keyboard && fullKeys,
     overlay: landscapeKeyboardOverlay || !!foldLayout,
@@ -3808,6 +4110,7 @@ export function RemoteDesktopSession({
     <RemoteDesktopClipboardButton
       enabled={!connectionPending && canInput}
       supported={caps?.clipboardText === true}
+      autoSync={safety.clipboardSyncSupported}
       transfer={transferClipboard}
       tint={colors.textSecondary}
     />
@@ -4085,6 +4388,27 @@ export function RemoteDesktopSession({
               )}
             </View>
           )}
+          {targetDisplay && canInput && !operations && !showConnectionStatus && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => selectDisplay(targetDisplay.id)}
+              style={{
+                position: "absolute",
+                alignSelf: "center",
+                maxWidth: "90%",
+                bottom: spacing.sm + (!keyboard && !landscape ? toolbarSize.height : 0),
+                minHeight: 44,
+                justifyContent: "center",
+                backgroundColor: colors.surfaceElevated,
+                borderRadius: radius.control,
+                paddingHorizontal: spacing.md,
+              }}
+            >
+              <Text style={{ color: colors.textPrimary }}>
+                {t("remoteDesktop.windowOnDisplay", { display: targetDisplay.name })}
+              </Text>
+            </Pressable>
+          )}
           {lease &&
             !showConnectionStatus &&
             viewOnlySelected &&
@@ -4245,7 +4569,14 @@ export function RemoteDesktopSession({
                         ? undefined
                         : {
                             ...security,
-                            ...safety,
+                            privacy: safety.privacy,
+                            privacyActive: safety.privacyActive,
+                            privacyAvailable: safety.privacyAvailable,
+                            onPrivacy: safety.onPrivacy,
+                            hostMute: safety.hostMute,
+                            hostMuteAvailable: safety.hostMuteAvailable,
+                            onHostMute: safety.onHostMute,
+                            safetyNotice: safety.safetyNotice,
                             notice: security.notice,
                             hostPlatform: caps?.platform,
                             lockOnExit,
@@ -4303,10 +4634,19 @@ export function RemoteDesktopSession({
                     }}
                     showMouseButtons={showMouseButtons}
                     onShowMouseButtons={setShowMouseButtons}
-                    onDisplay={(id) => {
-                      setOperations(false);
-                      void connect(id);
-                    }}
+                    onDisplay={selectDisplay}
+                    windowActions={
+                      caps?.windowDisplay && canInput
+                        ? {
+                            follow: followWindow,
+                            onFollow: (enabled) => {
+                              setWindowTarget(null);
+                              setFollowWindow(enabled);
+                            },
+                            onMove: moveWindowHere,
+                          }
+                        : undefined
+                    }
                   />
                 )}
               </RemoteDesktopPanel>

@@ -3192,6 +3192,20 @@ describe('networkSlot · MCP Apps 手册头', () => {
   });
 });
 
+it('routes deferred download hosts to installation review instead of normal networking', async () => {
+  const ghost = { ...fakeGhost({ network: null }), deferredDownloadHosts: ['downloads.factory.ai'] };
+  const onDeferredNetworkAccess = vi.fn();
+  const h = makeSlot({ getGhost: () => ghost, onDeferredNetworkAccess });
+  expect(await h.slot.handleFetchRequest('web-search', { url: 'https://downloads.factory.ai/file' }))
+    .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  expect(await h.slot.handleNetworkRequest('web-search', { op: 'open', url: 'wss://downloads.factory.ai/events' }))
+    .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  expect(onDeferredNetworkAccess.mock.calls).toEqual([[ghost], [ghost]]);
+  expect(h.fetchImpl).not.toHaveBeenCalled();
+  expect(h.fetchPublicImpl).not.toHaveBeenCalled();
+  expect(h.readSecret).not.toHaveBeenCalled();
+});
+
 describe('networkSlot · 路线 A 通用文件传输能力', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');

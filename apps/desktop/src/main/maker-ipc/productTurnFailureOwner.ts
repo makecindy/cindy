@@ -55,6 +55,7 @@ export interface ProductTurnFailureOwner {
   readonly fingerprint: ProductTurnFailureFingerprint;
   readonly originalExecution?: { readonly instanceId: string; readonly generation: number };
   readonly pluginTargetInputIds?: string[];
+  readonly childTaskFailure?: { readonly kind: 'model-unavailable' | 'quota-exceeded' };
 }
 
 export function captureProductTurnFailureOwner(
@@ -62,11 +63,13 @@ export function captureProductTurnFailureOwner(
   event: AgentEvent,
   agentMeta?: unknown,
   pluginTargetInputIds?: string[],
+  childTaskFailure?: ProductTurnFailureOwner['childTaskFailure'],
 ): ProductTurnFailureOwner {
   return {
     session,
     sessionId: session.id,
     pluginTargetInputIds: pluginTargetInputIds?.length ? [...pluginTargetInputIds] : undefined,
+    ...(childTaskFailure ? { childTaskFailure } : {}),
     instanceId:
       typeof event.sessionInstanceId === 'string' && event.sessionInstanceId.length > 0
         ? event.sessionInstanceId

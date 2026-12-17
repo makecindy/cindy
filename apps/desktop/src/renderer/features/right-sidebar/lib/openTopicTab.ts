@@ -8,6 +8,7 @@ import {
   hydrateGroupThreadListTabState,
   hydrateGroupThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
+import { captureGroupMentionReadingIntent } from '@/features/bots/useGroupMentionPaneFocus';
 import {
   ensureSidebarTabWindowsStateReady,
   findPoppedOutTabIdByTopicKey,
@@ -71,11 +72,13 @@ export async function openGroupThreadTab(opts: {
   rootId: string;
   title?: string;
   focusMessageId?: string;
+  focusPersonalMention?: boolean;
 }): Promise<string> {
   const sessionId = botGroupSidebarSessionId(opts.groupId);
   const topicKey = groupThreadTopicKey(opts.groupId, opts.rootId);
-  const focusPatch = opts.focusMessageId
-    ? { focusMessageId: opts.focusMessageId, focusNonce: nextFocusNonce() }
+  const focusNonce = opts.focusMessageId ? nextFocusNonce() : undefined;
+  const focusPatch = opts.focusMessageId && focusNonce !== undefined
+    ? { focusMessageId: opts.focusMessageId, focusNonce, focusReadingIntent: captureGroupMentionReadingIntent(), ...(opts.focusPersonalMention ? { focusMentionNonce: focusNonce } : {}) }
     : undefined;
 
   await ensureSidebarTabWindowsStateReady();
@@ -287,12 +290,13 @@ export async function toggleGroupThreadListTab(
 
 export async function openDmThreadTab(opts: {
   botId: string;
+  sidebarSessionId?: string;
   rootSessionId: string;
   rootClientId: string;
   threadSessionId?: string | null;
   title?: string;
 }): Promise<string> {
-  const sessionId = opts.rootSessionId;
+  const sessionId = opts.sidebarSessionId ?? opts.rootSessionId;
   const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId);
 
   await ensureSidebarTabWindowsStateReady();
@@ -311,7 +315,7 @@ export async function openDmThreadTab(opts: {
   const existing = bucket.tabs.find((tab) => {
     if (tab.kind !== 'dm-thread') return false;
     const state = hydrateDmThreadTabState(tab.state);
-    return state.rootClientId === opts.rootClientId;
+    return (state.rootSessionId || sessionId) === opts.rootSessionId && state.rootClientId === opts.rootClientId;
   });
 
   if (existing) {

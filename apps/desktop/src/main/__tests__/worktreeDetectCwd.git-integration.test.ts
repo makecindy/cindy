@@ -2,14 +2,17 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AcpAgent, type AcpLineTransport, type Logger } from '@cindy/maker-core';
 
 import { createCheckoutService } from '../worktree/checkout';
 import '../worktree/WorktreeManagerPorts.desktop';
-import { awaitBackgroundCheckout, createWorktree, detectCwd, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
+import { awaitBackgroundCheckout, createWorktree, createWorktreeForHandoff, detectCwd, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
 import { createWorkerWorktree } from '../maker-ipc/orcaWorkerProject';
+import { AgentInputCoordinator } from '../maker-ipc/agent-input-coordinator';
+import { createHandoffProvisioningService, WORKTREE_PROVISIONING_LOCK_ID } from '../worktree/handoffProvisioning';
 import { app } from 'electron';
 import type { WorktreeMeta } from '../worktree/types';
 
@@ -333,7 +336,7 @@ it.each(['fresh', 'offline', 'other-source', 'legacy', 'checkout-fails'] as cons
       try {
         await session.send({ type: 'user', content: 'Read marker.txt' });
         await expect(read.promise).resolves.toEqual({
-          cwd: created.meta.path,
+          cwd: created.meta.path.split(path.sep).join('/'),
           prompt: [{ type: 'text', text: 'Read marker.txt' }],
           marker: 'selected branch only',
         });
@@ -400,6 +403,82 @@ it.each([
   }
 });
 
+it.each([false, true])('batches missing blobs and dispatches once in a complete worktree (offline first: %s)', async offline => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-partial-wt-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const source = path.join(fixture, 'source');
+  const repo = path.join(fixture, 'repo');
+  const git = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd, windowsHide: true })).stdout.trim();
+  await git(fixture, 'init', '-b', 'main', source);
+  await git(source, 'config', 'uploadpack.allowFilter', 'true');
+  await git(source, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const files = ['first', 'second', 'third', 'fourth'];
+  for (const file of files) await fs.writeFile(path.join(source, file), file);
+  await git(source, 'add', '.');
+  await git(source, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+  await git(fixture, 'clone', '--filter=blob:none', '--no-checkout', pathToFileURL(source).href, repo);
+  const missing = await git(repo, 'rev-list', '--objects', '--missing=print', 'HEAD');
+  expect(missing.match(/^[?]/gm)).toHaveLength(files.length);
+  const sessionId = 'partial';
+  const owner = {};
+  const sendToAgent = vi.fn(async () => ({ kind: 'session-dispatch', source: 'test', dispatched: true } as const));
+  const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {}, sendToAgent, steerToAgent: vi.fn(), abortSession: vi.fn(),
+    isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => null,
+    getSdkSessionId: async () => 'sdk-session', createUserMessage: vi.fn().mockResolvedValue(undefined),
+    touchUserSend: async () => {}, emitProjection: vi.fn(),
+  });
+  const userData = path.join(fixture, 'data');
+  const service = createHandoffProvisioningService({
+    getUserDataDir: () => userData, getOwnerScopeKey: () => 'test', captureOwnerToken: () => owner,
+    isOwnerTokenCurrent: token => token === owner, isQueueBusy: async () => false,
+    readSessionLifecycle: async () => ({ state: 'active' }),
+    bindWorktreeToSession: async (_id, meta) => {
+      for (const file of files) expect(await fs.readFile(path.join(meta.path, file), 'utf8')).toBe(file);
+      expect(await git(meta.path, 'status', '--porcelain')).toBe('');
+    },
+    setProvisioningLock: (id, locked) => queue.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, locked),
+    updateQueuedWorkingDir: (id, dir) => queue.updateQueuedWorkingDir(id, dir),
+    discardOrphanWorktree: vi.fn(),
+    createWorktree: async ({ signal }) => {
+      const created = await createWorktreeForHandoff({ sessionId, baseRepo: repo, name: 'partial', sourceBranch: 'main' }, { signal });
+      return created.ok ? { ok: true, sessionId, meta: created.meta } : { ok: false, message: created.error.kind };
+    },
+  });
+  const trace = path.join(fixture, 'trace');
+  if (offline) await git(repo, 'remote', 'set-url', 'origin', pathToFileURL(path.join(fixture, 'offline')).href);
+  else vi.stubEnv('GIT_TRACE2_EVENT', trace);
+  await service.beginProvisioning({ sessionId, baseRepo: repo, workingDir: repo, fastWaitMs: 0 });
+  queue.enqueue(sessionId, {
+    clientId: 'first', text: 'hello', persistedContent: 'hello', model: 'test', effort: 'medium',
+    permissionMode: 'default', workingDir: repo,
+    chatMessage: { clientId: 'first', role: 'user', content: 'hello', isStreaming: false, createdAt: new Date().toISOString() },
+    createOpts: { agentKind: 'codex', workingDir: repo, model: 'test', effort: 'medium', permissionMode: 'default',
+      userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+  });
+  if (offline) {
+    await service.whenIdle();
+    expect(service.getSnapshot(sessionId)?.status).toBe('failed');
+    expect(sendToAgent).not.toHaveBeenCalled();
+    expect(queue.getProjection(sessionId).pendingQueue.map(item => item.clientId)).toEqual(['first']);
+    expect(metadata.has(sessionId)).toBe(false);
+    await git(repo, 'remote', 'set-url', 'origin', pathToFileURL(source).href);
+    vi.stubEnv('GIT_TRACE2_EVENT', trace);
+    expect(await service.retryProvisioning(sessionId)).toMatchObject({ ok: true });
+  }
+  await service.whenIdle();
+  expect(service.getSnapshot(sessionId)).toBeNull();
+  expect(metadata.get(sessionId)?.path).toBeTruthy();
+  await vi.waitFor(() => expect(sendToAgent).toHaveBeenCalledOnce());
+  expect(sendToAgent).toHaveBeenCalledWith(sessionId, expect.anything(),
+    expect.objectContaining({ workingDir: metadata.get(sessionId)?.path }), expect.anything());
+  expect(queue.getProjection(sessionId).pendingQueue).toHaveLength(0);
+  const events = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  expect(events.filter(event => event.event === 'cmd_name' && event.name === 'fetch')).toHaveLength(1);
+  for (const file of files) await expect(fs.access(path.join(repo, file))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async (awaitFullCheckout) => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sparse-wt-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
@@ -447,7 +526,64 @@ it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async
   }
 });
 
-it('defers local ACP full checkout until ensureBackgroundCheckoutReady before session/prompt', async () => {
+it('keeps checkout pending when a post-checkout hook fails on the only excluded directory', async () => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-checkout-hook-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const git = (...args: string[]) => exec('git', args, { cwd: fixture, windowsHide: true });
+  await git('init', '-b', 'main');
+  await fs.mkdir(path.join(fixture, '.claude'));
+  await fs.writeFile(path.join(fixture, '.claude', 'rule'), 'rule');
+  await git('add', '-f', '.claude/rule');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+  const hooks = path.join(fixture, '.git', 'hooks');
+  await fs.mkdir(hooks, { recursive: true });
+  await git('config', 'core.hooksPath', hooks);
+  await fs.writeFile(path.join(hooks, 'post-checkout'), '#!/bin/sh\nprintf ran > hook-ran\nexit 1\n', { mode: 0o755 });
+  const sessionId = 'checkout-hook';
+  const created = await createWorktree(
+    { sessionId, baseRepo: fixture, name: 'scope', sourceBranch: 'main' },
+    { trackBackgroundCheckout: true },
+  );
+  expect(created.ok, JSON.stringify(created)).toBe(true);
+  if (!created.ok) return;
+  expect(await fs.readFile(path.join(created.meta.path, 'hook-ran'), 'utf8')).toBe('ran');
+  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('HEAD -- .claude failed with exit code 1');
+  expect(metadata.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+}, 30_000);
+
+it.each(['.', '.claude'])('keeps a real smudge failure in %s visible at first send', async (directory) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-smudge-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const git = (...args: string[]) => exec('git', args, { cwd: fixture, windowsHide: true, timeout: 10_000 });
+  await git('init', '-b', 'main');
+  const trackedDirectory = path.join(fixture, directory);
+  await fs.mkdir(trackedDirectory, { recursive: true });
+  await fs.writeFile(path.join(trackedDirectory, '.gitattributes'), 'broken.txt filter=fixture-failure\n');
+  await fs.writeFile(path.join(trackedDirectory, 'broken.txt'), 'tracked');
+  await git('add', '.');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture');
+  await git('config', 'filter.fixture-failure.smudge', 'false');
+  await git('config', 'filter.fixture-failure.required', 'true');
+
+  const sessionId = 'smudge-failure';
+  const created = await createWorktree(
+    { sessionId, baseRepo: fixture, name: sessionId, sourceBranch: 'main' },
+    { trackBackgroundCheckout: true },
+  );
+  expect(created.ok, JSON.stringify(created)).toBe(true);
+  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('fixture-failure');
+  await awaitBackgroundCheckout(sessionId);
+  expect(metadata.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('fixture-failure');
+}, 30_000);
+
+it.each([
+  { name: 'empty', files: [] },
+  { name: 'one exclusion', files: ['.sivi/rules'] },
+  { name: 'excluded', files: ['.claude/settings.json', '.sivi/rules'] },
+  { name: 'ordinary', files: ['marker.txt'] },
+  { name: 'mixed', files: ['.claude/settings.json', 'AGENTS.md', 'marker.txt'] },
+])('checks out $name HEAD synchronously and before the first local ACP prompt', async ({ files }) => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-acp-deferred-wt-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
   const repo = path.join(fixture, 'repo');
@@ -457,21 +593,42 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   await git(repo, 'init', '-b', 'main');
   await git(repo, 'config', 'user.name', 'Test');
   await git(repo, 'config', 'user.email', 'test@example.com');
-  await fs.writeFile(path.join(repo, 'AGENTS.md'), '# rules\n');
-  await fs.writeFile(path.join(repo, 'marker.txt'), 'deferred full checkout content');
-  await git(repo, 'add', 'AGENTS.md', 'marker.txt');
-  await git(repo, 'commit', '-m', 'init');
+  for (const file of files) {
+    await fs.mkdir(path.dirname(path.join(repo, file)), { recursive: true });
+    await fs.writeFile(path.join(repo, file), file);
+  }
+  await git(repo, 'add', '.');
+  await git(repo, 'commit', '--allow-empty', '-m', 'init');
 
-  const { createWorktree, ensureBackgroundCheckoutReady } = await import('../worktree/WorktreeManager');
+  const verifyCheckout = async (cwd: string) => {
+    const indexPath = await git(cwd, 'rev-parse', '--git-path', 'index');
+    expect((await fs.stat(path.resolve(cwd, indexPath))).isFile()).toBe(true);
+    expect(await git(cwd, 'ls-files', '-z')).toBe(files.map(file => file + '\0').join(''));
+    await git(cwd, 'diff', '--cached', '--quiet', 'HEAD');
+    for (const file of files) expect(await fs.readFile(path.join(cwd, file), 'utf8')).toBe(file);
+  };
+  const sync = await createWorktree(
+    { sessionId: 'sync', baseRepo: repo, name: 'sync', sourceBranch: 'main' },
+    { awaitFullCheckout: true },
+  );
+  expect(sync.ok, JSON.stringify(sync)).toBe(true);
+  if (!sync.ok) return;
+  await verifyCheckout(sync.meta.path);
+
   const created = await createWorktree(
     { sessionId: 'local-acp-deferred', baseRepo: repo, name: 'local-acp', sourceBranch: 'main' },
     { trackBackgroundCheckout: true },
   );
   expect(created.ok).toBe(true);
   if (!created.ok) return;
-  expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('# rules\n');
+  if (files.includes('AGENTS.md')) {
+    expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('AGENTS.md');
+  }
 
-  const read = Promise.withResolvers<string>();
+  const checked = Promise.withResolvers<void>();
+  const prompt = vi.fn((cwd: string) => {
+    void verifyCheckout(cwd).then(checked.resolve, checked.reject);
+  });
   const logger: Logger = {
     trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger,
   };
@@ -489,10 +646,8 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
         reply({ sessionId: 'deferred-fixture-session' });
       }
       if (method === 'session/prompt') {
-        void fs.readFile(path.join(pluginCwd, 'marker.txt'), 'utf8').then((content) => {
-          read.resolve(content);
-          reply({ stopReason: 'end_turn' });
-        }, read.reject);
+        prompt(pluginCwd);
+        reply({ stopReason: 'end_turn' });
       }
     },
     onLine(listener) {
@@ -517,8 +672,10 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   });
   try {
     await ensureBackgroundCheckoutReady('local-acp-deferred');
-    await session.send({ type: 'user', content: 'Read marker.txt' });
-    await expect(read.promise).resolves.toBe('deferred full checkout content');
+    expect(metadata.get('local-acp-deferred')).toMatchObject({ path: created.meta.path });
+    expect(metadata.get('local-acp-deferred')).not.toHaveProperty('backgroundCheckoutPending');
+    await Promise.all([session.send({ type: 'user', content: 'Check the worktree' }), checked.promise]);
+    expect(prompt).toHaveBeenCalledExactlyOnceWith(created.meta.path.split(path.sep).join('/'));
   } finally {
     await session.close();
   }

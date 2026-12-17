@@ -1628,4 +1628,67 @@ describe('VoiceInputController', () => {
       vi.useRealTimers();
     }
   });
+
+  it('waits until asr.start resolves before emitting asr_stall_warning', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseStart!: () => void;
+      const asr = new FakeAsrProvider();
+      asr.start = async () => {
+        await new Promise<void>((resolve) => {
+          releaseStart = resolve;
+        });
+      };
+      const timeline: VoiceTimelineEvent[] = [];
+      const controller = new VoiceInputController({
+        asr,
+        logger: new VoiceTimelineLogger((event) => timeline.push(event)),
+        stableWaitMs: 0,
+        callbacks: { onDraftChanged: () => {}, onSubmitted: () => undefined },
+      });
+
+      const starting = controller.start();
+      const voicedChunk = new Int16Array(320).fill(1_000).buffer;
+      for (let i = 0; i < 60; i += 1) {
+        controller.appendAudio(voicedChunk, {
+          capturedAt: Date.now(),
+          convertedAt: Date.now(),
+          chunkIndex: i,
+          sampleRate: 16_000,
+          durationMs: 40,
+        });
+      }
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(timeline).not.toContainEqual(expect.objectContaining({ type: 'asr_stall_warning' }));
+
+      releaseStart();
+      await starting;
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(timeline).not.toContainEqual(expect.objectContaining({ type: 'asr_stall_warning' }));
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(timeline).toContainEqual(expect.objectContaining({ type: 'asr_stall_warning' }));
+      await controller.cancel();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deduplicates repeated cancel calls on the same run', async () => {
+    const asr = new FakeAsrProvider();
+    const stopSpy = vi.spyOn(asr, 'stop');
+    const timeline: VoiceTimelineEvent[] = [];
+    const controller = new VoiceInputController({
+      asr,
+      logger: new VoiceTimelineLogger((event) => timeline.push(event)),
+      callbacks: { onDraftChanged: () => {}, onSubmitted: () => undefined },
+    });
+
+    await controller.start();
+    await controller.cancel();
+    await controller.cancel();
+
+    expect(timeline.filter((event) => event.type === 'cancelled')).toHaveLength(1);
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+  });
 });

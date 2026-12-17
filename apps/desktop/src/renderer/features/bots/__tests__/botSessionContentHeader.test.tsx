@@ -1,8 +1,20 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  applyRemoteSessionActivity,
+  clearRemoteSessionActivity,
+} from '@/features/device-link/remoteSessionActivityStore';
+import { setRemoteBotsSnapshot } from '../remoteBotsSnapshot';
+import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
+import {
+  companionPresenceKey,
+  resetSidebarCompanionVisibilityForTest,
+  setSidebarCompanionVisibleForTest,
+} from '../companionSidebarVisibility';
 
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 beforeAll(() => { HTMLElement.prototype.scrollIntoView = vi.fn(); });
@@ -11,21 +23,68 @@ afterAll(() => { HTMLElement.prototype.scrollIntoView = originalScrollIntoView; 
 const navigate = vi.fn();
 const deviceData = vi.hoisted(() => ({
   pathname: '/bots/bot-1/session/sess-1',
+  sessions: [] as import('@/lib/ccAgent.types').Session[],
+  remoteSessions: [] as import('@/lib/ccAgent.types').Session[],
+  attention: new Map<string, 'awaiting'>(),
   local: [] as import('../botStore').BotProfile[],
   remote: [] as import('../remoteBotRoster').RemoteBot[],
+  activity: new Map<string, import('../../../../shared/agentIsland').AgentIslandSessionActivity>(),
+  listeners: new Set<() => void>(),
+  avatarRenders: 0,
 }));
-vi.mock('../botStore', () => ({ useBotProfiles: () => deviceData.local, useBotUnreadCounts: () => ({}) }));
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => deviceData.remote }));
+vi.mock('../botStore', () => ({
+  useBotProfiles: () => deviceData.local,
+  useBotUnreadCounts: () => ({}),
+  canonicalBotSessionId: (bot: { sessions: Array<{ id: string; role?: unknown }> }) =>
+    bot.sessions.find((session) => session.role === 'canonical')?.id,
+}));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => deviceData.remote, useRemoteCindyIds: () => new Set<string>() }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => [] }));
+vi.mock('@/state/agentIslandActivity', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/state/agentIslandActivity')>();
+  return {
+    ...actual,
+    useAgentIslandActivity: (sessionId: string) => deviceData.activity.get(sessionId) ?? null,
+    useAgentIslandActivityMap: useDeviceActivityMap,
+    useAgentIslandActivitySelection: useDeviceActivitySelection,
+  };
+});
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 vi.mock('react-router-dom', () => ({
   useNavigate: () => navigate,
   useLocation: () => ({ pathname: deviceData.pathname, search: '' }),
 }));
-vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span data-testid="bot-avatar" /> }));
+vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: deviceData.sessions }) }));
+vi.mock('@/features/device-link/remoteProjectsStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/device-link/remoteProjectsStore')>(),
+  useRemoteProjectSessions: () => deviceData.remoteSessions,
+}));
+vi.mock('@/lib/sessionAttentionStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/sessionAttentionStore')>(),
+  useSessionAttentionKinds: () => deviceData.attention,
+}));
+vi.mock('../BotAvatar', () => ({
+  BotAvatar: ({ motion, liveState }: {
+    motion?: { ownerKey?: string; activity?: { phase: string; workingPhase?: string; lastActivityAtMs?: number | null } | null };
+    liveState?: string;
+  }) => {
+    deviceData.avatarRenders += 1;
+    return (
+      <span
+        data-testid="bot-avatar"
+        data-state={liveState}
+        data-owner-key={motion?.ownerKey ?? ''}
+        data-activity-phase={motion?.activity?.phase ?? ''}
+        data-activity-working-phase={motion?.activity?.workingPhase ?? ''}
+        data-activity-at={motion?.activity?.lastActivityAtMs ?? ''}
+      />
+    );
+  },
+}));
 vi.mock('../BotGlancePopover', () => ({
   BotGlanceButton: ({ cloudHome }: { cloudHome: boolean }) => (
     <button type="button" data-cloud-home={String(cloudHome)}>bots.glance.open</button>
@@ -33,13 +92,25 @@ vi.mock('../BotGlancePopover', () => ({
 }));
 
 const { BotSessionContentHeader, BotSessionContentHeaderRegistration } = await import('../BotSessionContentHeader');
+const { localCompanionAvatarActivity, remoteCompanionAvatarActivity } = await import('../teammateRosterStatus');
+const { companionAvatarOwnerKey } = await import('../animated-avatar/companionAvatarState');
+const { companionPortraitHubKey } = await import('../animated-avatar/companionPortraitRuntime');
 const { FeatureSidebarSlotProvider, useFeatureContentHeader } = await import('../../feature-context');
 const { resetCompanionCloudStoreForTests } = await import('../companionCloudStore');
 
 const bot = { id: 'bot-1', name: '小可' };
-const localCindy = { id: 'local-cindy', name: 'Cindy', templateId: 'cindy', status: 'active' } as import('../botStore').BotProfile;
+const localCindy = { id: 'local-cindy', name: 'Cindy', templateId: 'cindy', status: 'active', sessions: [] } as unknown as import('../botStore').BotProfile;
 const remoteCindy = { id: 'cindy-default', name: 'Cindy', deviceId: 'cloud', deviceName: 'Cloud',
   avatar: '', avatarColor: '', description: '', preview: '', activityAt: 0, sessionId: 'remote-chat', online: true };
+
+function islandActivity(
+  sessionId: string,
+  phase: 'running' | 'completed' | 'error',
+  extra: Record<string, unknown> = {},
+): import('../../../../shared/agentIsland').AgentIslandSessionActivity {
+  return { sessionId, phase, workingPhase: 'thinking', lastActivityAtMs: 1, ...extra } as unknown as
+    import('../../../../shared/agentIsland').AgentIslandSessionActivity;
+}
 
 function appRegionOf(element: HTMLElement): string {
   return (
@@ -47,13 +118,68 @@ function appRegionOf(element: HTMLElement): string {
   );
 }
 
+function useDeviceActivityMap(): ReadonlyMap<string, import('../../../../shared/agentIsland').AgentIslandSessionActivity> {
+  return useSyncExternalStore(subscribeDeviceActivity, readActivityMap, readActivityMap);
+}
+
+function readActivityMap(): ReadonlyMap<string, import('../../../../shared/agentIsland').AgentIslandSessionActivity> {
+  return deviceData.activity;
+}
+
+function setActivity(
+  sessionId: string,
+  activity: import('../../../../shared/agentIsland').AgentIslandSessionActivity,
+): void {
+  deviceData.activity = new Map(deviceData.activity).set(sessionId, activity);
+}
+
+function useDeviceActivitySelection<T>(
+  select: (activities: ReadonlyMap<string, import('../../../../shared/agentIsland').AgentIslandSessionActivity>) => T,
+  isEqual: (left: T, right: T) => boolean,
+): T {
+  const cache = useRef<{ value: T } | null>(null);
+  const read = useCallback(() => {
+    const next = select(deviceData.activity);
+    if (cache.current && isEqual(cache.current.value, next)) return cache.current.value;
+    cache.current = { value: next };
+    return next;
+  }, [isEqual, select]);
+  return useSyncExternalStore(subscribeDeviceActivity, read, read);
+}
+
+function subscribeDeviceActivity(listener: () => void): () => void {
+  deviceData.listeners.add(listener);
+  return () => {
+    deviceData.listeners.delete(listener);
+  };
+}
+
+function emitActivity(): void {
+  act(() => {
+    for (const listener of deviceData.listeners) listener();
+  });
+}
+
+function setRemote(bots: import('../remoteBotRoster').RemoteBot[]): void {
+  deviceData.remote = bots;
+  setRemoteBotsSnapshot(bots);
+}
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   resetCompanionCloudStoreForTests();
+  clearRemoteSessionActivity();
+  setRemoteBotsSnapshot([]);
   navigate.mockClear();
+  deviceData.sessions = [];
+  deviceData.remoteSessions = [];
+  deviceData.attention = new Map();
   deviceData.local = [];
-  deviceData.remote = [];
+  setRemote([]);
+  deviceData.activity = new Map();
+  deviceData.listeners.clear();
+  deviceData.avatarRenders = 0;
   deviceData.pathname = '/bots/bot-1/session/sess-1';
 });
 
@@ -86,25 +212,37 @@ describe('BotSessionContentHeader', () => {
 
   it('keeps computers out of the header even when Cindy runs on several computers', () => {
     deviceData.local = [localCindy];
-    deviceData.remote = [remoteCindy];
+    setRemote([remoteCindy]);
     render(<BotSessionContentHeader bot={localCindy} />);
     expect(screen.queryByRole('combobox', { name: 'bots.devicePicker.switchDevice' })).toBeNull();
     expect(screen.queryByText('Cloud')).toBeNull();
     expect(screen.getAllByRole('button')).toHaveLength(2);
   });
 
-  it('offers add-to-group only in an active local teammate’s canonical private chat', () => {
+  it('offers add-to-group in canonical private chats for active local and cloud-backed remote teammates', () => {
     deviceData.local = [localCindy];
+    resetCompanionCloudStoreForTests();
     const view = render(<BotSessionContentHeader bot={{ ...localCindy, canonicalChat: true }} />);
     expect(screen.getByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeTruthy();
     view.rerender(<BotSessionContentHeader bot={localCindy} />);
     expect(screen.queryByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeNull();
     view.rerender(<BotSessionContentHeader bot={{ ...localCindy, canonicalChat: true, deviceId: 'cloud', deviceName: 'Cloud' }} />);
     expect(screen.queryByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeNull();
+    act(() => {
+      resetCompanionCloudStoreForTests({
+        enabled: true,
+        selfDeviceId: 'desk-a',
+        humanActorId: 'human-1',
+        actors: [{ id: 'actor-remote', externalId: localCindy.id, name: localCindy.name, avatar: null, homeDeviceId: 'cloud' }],
+        demotedBotIds: [],
+      });
+    });
+    expect(screen.getByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeTruthy();
+    resetCompanionCloudStoreForTests();
   });
 
   it('opens settings and offers 近况 for a remote teammate with a live main task', () => {
-    deviceData.remote = [remoteCindy];
+    setRemote([remoteCindy]);
     deviceData.pathname = '/bots/remote/cloud/cindy-default';
     render(<BotSessionContentHeader bot={remoteCindy} />);
     expect(screen.queryByText('Cloud')).toBeNull();
@@ -161,10 +299,359 @@ describe('BotSessionContentHeader', () => {
       actors: [{ id: 'a-cindy', externalId: 'cindy-default', name: 'Cindy', avatar: null, homeDeviceId: 'cloud',
         homeDevice: { deviceId: 'cloud', name: 'Cloud', online: true, isSelf: false } }] });
     deviceData.local = [localCindy];
-    deviceData.remote = [remoteCindy];
+    setRemote([remoteCindy]);
     render(<BotSessionContentHeader bot={remoteCindy} />);
     expect(screen.getByRole('button', { name: 'bots.glance.open' }).dataset.cloudHome).toBe('true');
     expect(screen.queryByRole('combobox', { name: 'bots.devicePicker.switchDevice' })).toBeNull();
     expect(screen.queryByText('Cloud')).toBeNull();
+  });
+
+  it('feeds the header the same synthesized activity as a local teammate row', () => {
+    const profile = {
+      ...localCindy,
+      sessions: [
+        { id: 'canonical-1', role: 'canonical', status: 'active' },
+        { id: 'delegated-1', role: 'delegation', status: 'active' },
+      ],
+    } as unknown as import('../botStore').BotProfile;
+    deviceData.local = [profile];
+    deviceData.activity.set('delegated-1', islandActivity('delegated-1', 'running'));
+    render(<BotSessionContentHeader bot={{ id: profile.id, name: profile.name, sessionId: 'canonical-1' }} />);
+    const expected = localCompanionAvatarActivity(profile, deviceData.activity);
+    expect(expected?.phase).toBe('running');
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe(expected?.phase);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
+  });
+
+  it('feeds the header the same synthesized activity as a remote teammate row', () => {
+    const remote = { ...remoteCindy, teammateActivity: { phase: 'completed' }, activityAt: 5_000 } as import('../remoteBotRoster').RemoteBot;
+    setRemote([remote]);
+    render(<BotSessionContentHeader bot={{ ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud' }} />);
+    const expected = remoteCompanionAvatarActivity(remote);
+    const avatar = screen.getByTestId('bot-avatar').dataset;
+    expect(expected).toEqual({
+      deviceId: 'cloud',
+      sessionId: 'remote-chat',
+      ownerId: 'cindy-default',
+      stream: 'snapshot',
+      phase: 'completed',
+      lastActivityAtMs: 5_000,
+    });
+    expect(avatar.activityPhase).toBe(expected?.phase);
+    expect(avatar.activityAt).toBe(String(expected?.lastActivityAtMs));
+  });
+
+  it('reacts to a live push without a roster rerender', () => {
+    const remote = { ...remoteCindy, generation: { phase: 'replying' as const, startedAt: 1 }, activityAt: 5_000 } as import('../remoteBotRoster').RemoteBot;
+    setRemote([remote]);
+    render(<BotSessionContentHeader bot={{ ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud' }} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
+    const before = deviceData.avatarRenders;
+    act(() => {
+      applyRemoteSessionActivity('cloud', {
+        sessionId: 'remote-chat',
+        phase: 'completed',
+        completionToken: 'turn-live-1',
+        attention: false,
+        turnInboxPolicy: 'silent',
+      });
+    });
+    expect(deviceData.avatarRenders).toBeGreaterThan(before);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('completed');
+    expect(screen.getByTestId('bot-avatar').dataset.activityWorkingPhase).toBe('');
+  });
+
+  it('does not rerender for live pushes of other sessions', () => {
+    const remote = { ...remoteCindy, generation: { phase: 'replying' as const, startedAt: 1 }, activityAt: 5_000 } as import('../remoteBotRoster').RemoteBot;
+    setRemote([remote]);
+    render(<BotSessionContentHeader bot={{ ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud' }} />);
+    const before = deviceData.avatarRenders;
+    act(() => {
+      applyRemoteSessionActivity('cloud', {
+        sessionId: 'another-session',
+        phase: 'completed',
+        completionToken: 'other-1',
+        attention: true,
+      });
+    });
+    expect(deviceData.avatarRenders).toBe(before);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
+  });
+
+  it('feeds the header the live activity while the session has a live entry', () => {
+    const remote = { ...remoteCindy, generation: { phase: 'replying' as const, startedAt: 1 }, activityAt: 5_000 } as import('../remoteBotRoster').RemoteBot;
+    setRemote([remote]);
+    applyRemoteSessionActivity('cloud', {
+      sessionId: 'remote-chat',
+      phase: 'completed',
+      completionToken: 'turn-silent-1',
+      attention: false,
+      turnInboxPolicy: 'silent',
+    });
+    render(<BotSessionContentHeader bot={{ ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud' }} />);
+    const avatar = screen.getByTestId('bot-avatar').dataset;
+    expect(avatar.activityPhase).toBe('completed');
+    expect(avatar.activityAt).toBe('');
+  });
+
+  it('returns the header avatar to idle when the remote snapshot stops reporting a run', () => {
+    const remote = { ...remoteCindy, generation: { phase: 'replying' as const, startedAt: 1 }, activityAt: 5_000 } as import('../remoteBotRoster').RemoteBot;
+    setRemote([remote]);
+    const identity = { ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud' };
+    const view = render(<BotSessionContentHeader bot={identity} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
+    setRemote([{ ...remote, generation: undefined, teammateActivity: { phase: 'idle' } }]);
+    view.rerender(<BotSessionContentHeader bot={identity} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('');
+  });
+
+  it('keeps a remote companion header idle until its own device reports activity', () => {
+    const identity = { ...remoteCindy, id: 'cindy-default', deviceId: 'cloud', deviceName: 'Cloud', sessionId: 'shared-chat' };
+    setActivity('shared-chat', islandActivity('shared-chat', 'running', { workingPhase: 'reading-file' }));
+    setRemote([]);
+    const view = render(<BotSessionContentHeader bot={identity} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('');
+    const idleRenders = deviceData.avatarRenders;
+
+    setActivity('shared-chat', islandActivity('shared-chat', 'completed', { lastActivityAtMs: 5_000 }));
+    emitActivity();
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('');
+    expect(deviceData.avatarRenders).toBe(idleRenders);
+
+    setRemote([{
+      ...remoteCindy,
+      id: 'cindy-default',
+      deviceId: 'cloud',
+      sessionId: 'shared-chat',
+      generation: { phase: 'thinking', startedAt: 1 },
+    } as import('../remoteBotRoster').RemoteBot]);
+    view.rerender(<BotSessionContentHeader bot={identity} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
+  });
+
+  it('resolves the open session instead of a stale roster session', () => {
+    const identity = { ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud', sessionId: 'open-session' };
+    setRemote([{
+      ...remoteCindy,
+      deviceId: 'cloud',
+      sessionId: 'old-session',
+      teammateActivity: { phase: 'completed' },
+      lastReplyAt: 5_000,
+    } as import('../remoteBotRoster').RemoteBot]);
+    render(<BotSessionContentHeader bot={identity} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('');
+    act(() => {
+      applyRemoteSessionActivity('cloud', {
+        sessionId: 'open-session',
+        phase: 'running',
+        workingPhase: 'replying',
+        attention: false,
+      });
+    });
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
+    act(() => {
+      applyRemoteSessionActivity('cloud', {
+        sessionId: 'open-session',
+        phase: 'completed',
+        completionToken: 'turn-open-1',
+        attention: true,
+      });
+    });
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('completed');
+  });
+
+  it('subscribes to live for its own session without any roster entry', () => {
+    const identity = { ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud', sessionId: 'open-session' };
+    setRemote([]);
+    render(<BotSessionContentHeader bot={identity} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('');
+    act(() => {
+      applyRemoteSessionActivity('cloud', {
+        sessionId: 'open-session',
+        phase: 'running',
+        workingPhase: 'reading-file',
+        attention: false,
+      });
+    });
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
+    act(() => {
+      applyRemoteSessionActivity('cloud', {
+        sessionId: 'open-session',
+        phase: 'completed',
+        completionToken: 'turn-open-2',
+        attention: true,
+      });
+    });
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('completed');
+  });
+
+  it('does not rerender the header avatar for other companions roster updates', () => {
+    const remote = {
+      ...remoteCindy,
+      deviceId: 'cloud',
+      generation: { phase: 'thinking' as const, startedAt: 1 },
+    } as import('../remoteBotRoster').RemoteBot;
+    setRemote([remote]);
+    render(<BotSessionContentHeader bot={{ ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud' }} />);
+    const before = deviceData.avatarRenders;
+    act(() => {
+      setRemoteBotsSnapshot([remote, { ...remote, id: 'other-companion' }]);
+    });
+    expect(deviceData.avatarRenders).toBe(before);
+  });
+
+  it('never treats another device roster entry as this remote companion activity', () => {
+    const identity = { ...remoteCindy, id: 'cindy-default', deviceId: 'office', deviceName: 'Office', sessionId: 'shared-2' };
+    setActivity('shared-2', islandActivity('shared-2', 'running'));
+    setRemote([{ ...remoteCindy, id: 'cindy-default', deviceId: 'home', generation: { phase: 'replying', startedAt: 1 } } as import('../remoteBotRoster').RemoteBot]);
+    render(<BotSessionContentHeader bot={identity} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('');
+  });
+
+  it('stays still while unrelated companion lanes report activity', () => {
+    const profile = {
+      ...localCindy,
+      sessions: [{ id: 'canonical-1', role: 'canonical', status: 'active' }],
+    } as unknown as import('../botStore').BotProfile;
+    deviceData.local = [profile];
+    setActivity('canonical-1', islandActivity('canonical-1', 'running'));
+    render(<BotSessionContentHeader bot={{ id: profile.id, name: profile.name, sessionId: 'canonical-1' }} />);
+    const mountedRenders = deviceData.avatarRenders;
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
+
+    setActivity('another-companion-chat', islandActivity('another-companion-chat', 'running', { workingPhase: 'reading-file' }));
+    emitActivity();
+    expect(deviceData.avatarRenders).toBe(mountedRenders);
+    expect(screen.getByTestId('bot-avatar').dataset.activityWorkingPhase).toBe('thinking');
+  });
+
+  it('follows only the avatar state-machine fields of its own lanes', () => {
+    const profile = {
+      ...localCindy,
+      sessions: [{ id: 'canonical-1', role: 'canonical', status: 'active' }],
+    } as unknown as import('../botStore').BotProfile;
+    deviceData.local = [profile];
+    setActivity('canonical-1', islandActivity('canonical-1', 'running'));
+    render(<BotSessionContentHeader bot={{ id: profile.id, name: profile.name, sessionId: 'canonical-1' }} />);
+    const mountedRenders = deviceData.avatarRenders;
+
+    setActivity('canonical-1', islandActivity('canonical-1', 'running', {
+      currentActionSummary: 'reading the plan',
+      compactDetail: 'reading the plan',
+      attention: true,
+    }));
+    emitActivity();
+    expect(deviceData.avatarRenders).toBe(mountedRenders);
+
+    setActivity('canonical-1', islandActivity('canonical-1', 'running', { workingPhase: 'reading-file' }));
+    emitActivity();
+    expect(deviceData.avatarRenders).toBe(mountedRenders + 1);
+    expect(screen.getByTestId('bot-avatar').dataset.activityWorkingPhase).toBe('reading-file');
+  });
+
+  it('keeps the header avatar on the partner-level hub key instead of a session-scoped one', () => {
+    const profile = {
+      ...localCindy,
+      sessions: [
+        { id: 'canonical-1', role: 'canonical', status: 'active' },
+        { id: 'delegated-1', role: 'delegation', status: 'active' },
+      ],
+    } as unknown as import('../botStore').BotProfile;
+    deviceData.local = [profile];
+    render(<BotSessionContentHeader bot={{ id: profile.id, name: profile.name, sessionId: 'delegated-1' }} />);
+    const ownerKey = screen.getByTestId('bot-avatar').dataset.ownerKey;
+    expect(ownerKey).toBe(companionAvatarOwnerKey({ id: profile.id }));
+    expect(ownerKey).not.toContain('#session:');
+  });
+
+  it('gives a remote header its own session-scoped hub so a diverging roster row cannot overwrite it', () => {
+    const identity = { ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud', sessionId: 'open-session' };
+    setRemote([{
+      ...remoteCindy,
+      deviceId: 'cloud',
+      sessionId: 'roster-session',
+      teammateActivity: { phase: 'running' },
+    } as import('../remoteBotRoster').RemoteBot]);
+    render(<BotSessionContentHeader bot={identity} />);
+    const partnerKey = companionAvatarOwnerKey({ id: identity.id, deviceId: 'cloud' });
+    expect(screen.getByTestId('bot-avatar').dataset.ownerKey)
+      .toBe(companionPortraitHubKey(partnerKey, 'open-session'));
+    expect(screen.getByTestId('bot-avatar').dataset.ownerKey).not.toBe(partnerKey);
+  });
+
+  it('hides the duplicate header live black cat when visible in sidebar and reveals it smoothly when sidebar hides or scrolls past it', () => {
+    const liveCatBot = { ...bot, avatar: LIVE_BLACK_CAT_AVATAR };
+    const key = companionPresenceKey(liveCatBot.id);
+    setSidebarCompanionVisibleForTest(key, true);
+    render(<BotSessionContentHeader bot={liveCatBot} />);
+
+    const slot = screen.getByTestId('header-live-cat-slot');
+    expect(slot.getAttribute('data-visible')).toBe('false');
+    expect(screen.queryByTestId('bot-avatar')).toBeNull();
+
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(slot.getAttribute('data-visible')).toBe('true');
+    expect(screen.getByTestId('bot-avatar')).toBeTruthy();
+
+    resetSidebarCompanionVisibilityForTest();
+  });
+
+  it.each([false, true])('hands an unanswered canonical choice to the header after completion (remote=%s)', remote => {
+    const target = { ...bot, avatar: LIVE_BLACK_CAT_AVATAR, sessionId: 'main', deviceId: remote ? 'desk' : undefined };
+    const project = (hasPendingChoice: boolean) => {
+      if (remote) deviceData.remote = [{ ...remoteCindy, ...target, deviceId: 'desk', hasPendingChoice, teammateActivity: { phase: 'completed' } }];
+      else deviceData.local = [{ ...localCindy, ...target, sessions: [], canonicalSessionId: 'main', lastMessageRole: 'assistant', hasPendingChoice }];
+    };
+    project(true);
+    const key = companionPresenceKey(bot.id, target.deviceId);
+    setSidebarCompanionVisibleForTest(key, true);
+    const view = render(<BotSessionContentHeader bot={target} />);
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('awaiting');
+    project(false);
+    view.rerender(<BotSessionContentHeader bot={target} />);
+    expect(screen.getByTestId('bot-avatar').dataset.state).not.toBe('awaiting');
+  });
+
+  it.each([false, true])('keeps a pending routine visible through header handoff (remote=%s)', remote => {
+    const deviceId = remote ? 'desk' : undefined;
+    const target = { ...bot, deviceId, sessionId: 'main', avatar: LIVE_BLACK_CAT_AVATAR };
+    deviceData.local = [{ ...localCindy, ...bot, templateId: undefined, sessions: [], avatar: target.avatar }];
+    if (remote) deviceData.remote = [{ ...remoteCindy, ...target, deviceId: 'desk' }];
+    const routine = { id: 'routine', title: 'Routine', source: 'bot', status: 'active', deviceLinkDeviceId: deviceId,
+      companion: { id: bot.id, role: 'routine' }, createdAt: new Date().toISOString() } as import('@/lib/ccAgent.types').Session;
+    if (remote) deviceData.remoteSessions = [routine]; else deviceData.sessions = [routine];
+    deviceData.attention = new Map([[routine.id, 'awaiting']]);
+    const key = companionPresenceKey(bot.id, deviceId);
+    setSidebarCompanionVisibleForTest(key, true);
+    const header = <BotSessionContentHeader bot={target} />;
+    const view = render(header);
+    expect(screen.queryByTestId('bot-avatar')).toBeNull();
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('awaiting');
+
+    deviceData.attention = new Map();
+    view.rerender(<BotSessionContentHeader bot={target} />);
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('idle');
+  });
+
+  it('overlays live roster avatar onto stale route identity so header immediately switches to live black cat and hands off cleanly from sidebar', () => {
+    const staleRouteBot = { ...bot, avatar: '🤖' };
+    deviceData.local = [
+      { ...localCindy, id: bot.id, name: '能工智人', avatar: LIVE_BLACK_CAT_AVATAR },
+    ];
+    const key = companionPresenceKey(bot.id);
+    setSidebarCompanionVisibleForTest(key, true);
+    render(<BotSessionContentHeader bot={staleRouteBot} />);
+
+    const slot = screen.getByTestId('header-live-cat-slot');
+    expect(slot.getAttribute('data-visible')).toBe('false');
+    expect(screen.queryByTestId('bot-avatar')).toBeNull();
+
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(slot.getAttribute('data-visible')).toBe('true');
+    expect(screen.getByTestId('bot-avatar')).toBeTruthy();
+
+    resetSidebarCompanionVisibilityForTest();
   });
 });

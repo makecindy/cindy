@@ -43,6 +43,22 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  it('only indexes the official WeCom card for a cloud account with a visible card', () => {
+    for (const mode of ['cloud', 'local', 'signed-out'] as const) {
+      for (const officialWecomVisible of [undefined, false, true]) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, ['im-bot'], {
+          ...searchContext, mode, officialWecomVisible,
+        });
+        const results = searchSettings(documents, '企业微信组织');
+        if (mode === 'cloud' && officialWecomVisible) {
+          expect(results.map(({ entry }) => entry.targetId)).toEqual(['cindy-im-wecom']);
+        } else {
+          expect(results).toEqual([]);
+        }
+        expect(searchSettings(documents, '企业微信').map(({ entry }) => entry.id)).toContain('imBot.wecom');
+      }
+    }
+  });
   it('finds the Google auxiliary compatibility explanation before opening settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
@@ -427,6 +443,117 @@ describe('settings discoverability regressions', () => {
     const result = searchSettings(documents, shortcut).find(({ entry }) => entry.id === 'settings.composer.sendShortcut.label');
     expect(result?.title).toBe(searchI18n.t('settings.composer.sendShortcut.label', { shortcut }));
   });
+
+  it('indexes Wayland portal vs unavailable copy accurately for voice and screenshot shortcuts', () => {
+    const portalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: true },
+    });
+    const noPortalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: false },
+    });
+    const hyprlandPortalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: true, isHyprland: true },
+    });
+    const appIdRequiredDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: false,
+        unavailableReason: 'app-id-required',
+      },
+    });
+    const helperDependencyMissingDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: false,
+        unavailableReason: 'helper-dependency-missing',
+      },
+    });
+
+    for (const lng of ['zh-CN', 'en']) {
+      expect(
+        searchSettings(
+          hyprlandPortalDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalHyprlandAvailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          hyprlandPortalDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalAvailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalAvailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.linuxUnsupported', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(noPortalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(appIdRequiredDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalAppIdRequired', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(appIdRequiredDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          helperDependencyMissingDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          helperDependencyMissingDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.shortcuts.waylandScreenshotUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('shortcuts.region-screenshot');
+      expect(
+        searchSettings(noPortalDocs, searchI18n.t('settings.shortcuts.waylandScreenshotUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('shortcuts.region-screenshot');
+      const screenshotDesc = searchI18n
+        .t('settings.shortcuts.items.region-screenshot.description', { lng })
+        .replace(/\{\{[^}]+\}\}/g, '');
+      expect(
+        searchSettings(portalDocs, screenshotDesc).map(({ entry }) => entry.id),
+      ).not.toContain('shortcuts.region-screenshot');
+    }
+  });
 });
 
 describe('settings search catalog', () => {
@@ -600,6 +727,7 @@ describe('settings search catalog', () => {
         mode: 'cloud',
         membershipKind: 'personal',
         canAccessCloudInstances: true,
+        officialWecomVisible: true,
       });
       for (const query of ['领取', 'claim']) {
         expect(searchSettings(documents, query).some(
@@ -646,24 +774,34 @@ describe('settings search catalog', () => {
     expect(ids()).not.toContain('imBot.cindy');
   });
 
-  it('hides app behavior entries in a managed cloud instance', () => {
+  it.each(['linux', 'win32', 'darwin'])('hides app behavior and away sections on managed %s instances', (platform) => {
     const ids = (managedCloudInstance?: boolean) =>
       buildSettingsSearchDocuments(t, TAB_IDS, {
-        platform: 'linux',
-        region: 'cn',
-        mode: 'cloud',
-        membershipKind: 'personal',
+        ...searchContext,
+        platform,
+        osRelease: '24.0.0',
+        linuxTrayCardAvailable: true,
         managedCloudInstance,
-      }).map(({ entry }) => entry.id);
-    for (const id of [
+      })
+        .filter(({ entry }) => ['settings-window-behavior', 'settings-away-from-computer'].includes(entry.fallbackTargetId ?? entry.targetId))
+        .map(({ entry }) => entry.id);
+    const desktop = ids(false);
+    expect(ids()).toEqual(desktop);
+    expect(desktop).toEqual(expect.arrayContaining([
+      'general.windowBehavior',
+      'general.awayFromComputer',
       'settings.devices.keepAwake',
-      'settings.windowBehavior.closeBehavior.label',
+      'settings.windowBehavior.loginItem.label',
       'settings.windowBehavior.swallowActivationClickLabel',
-    ]) {
-      expect(ids()).toContain(id);
-      expect(ids(false)).toContain(id);
-      expect(ids(true)).not.toContain(id);
-    }
+      ...(platform === 'darwin'
+        ? ['settings.windowBehavior.menubar.label', 'settings.windowBehavior.awayGuard.shortcut.label']
+        : ['settings.windowBehavior.closeBehavior.label']),
+      ...(platform === 'win32'
+        ? ['settings.windowBehavior.trayCard.label']
+        : ['settings.awayFromComputer.mode.system', 'settings.windowBehavior.awayGuard.label', 'settings.windowBehavior.awayGuard.delay.label']),
+      ...(platform === 'linux' ? ['settings.windowBehavior.linuxTrayCard.label'] : []),
+    ]));
+    expect(ids(true)).toEqual([]);
   });
 
   it('indexes linuxTrayCardLabel only when linuxTrayCardAvailable is true on Linux', () => {

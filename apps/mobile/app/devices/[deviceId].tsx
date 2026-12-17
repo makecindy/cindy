@@ -1,6 +1,7 @@
 import { useOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { TaskSnoozeSheet } from '@/session/TaskSnoozeSheet';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { readHomeSessionList } from '@/session/homeDeviceSync';
 import { readTeammateTasks } from '@/session/readTeammateTasks';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { Redirect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
@@ -18,6 +19,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
+import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
 import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
@@ -179,7 +181,7 @@ function DeviceDetailScreenContent() {
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const { width: screenWidth } = useWindowDimensions();
-  const { connectionIssue, getPresenceAvailability, invoke, status, subscribe, unsubscribe } = useDeviceLink();
+  const { connectionIssue, getPresenceAvailability, getSubscriptionIdentity, invoke, status, subscribe, unsubscribe } = useDeviceLink();
   const localNetworkStatus = useLocalNetworkStatus();
   const maker = useMobileMakerTransport(deviceId);
   const scheduleEventSnapshot = useRemoteScheduleEventSnapshot(deviceId);
@@ -228,8 +230,11 @@ function DeviceDetailScreenContent() {
     () => ({ deviceId, filter: requestedListFilter, includeScheduleHistory }),
     [deviceId, requestedListFilter, includeScheduleHistory],
   );
-  const listQueryScopeRef = useRef(listQueryScope);
-  listQueryScopeRef.current = listQueryScope;
+  const listQueryScopeRef = useRef<typeof listQueryScope | null>(listQueryScope);
+  useLayoutEffect(() => {
+    listQueryScopeRef.current = listQueryScope;
+    return () => { listQueryScopeRef.current = null; };
+  }, [listQueryScope]);
   const [syncedListQueryScope, setSyncedListQueryScope] = useState<typeof listQueryScope | null>(null);
   const [searchOpen, setSearchOpen] = useState(() => readRouteString(params.search) === '1');
   const [searchFilterOpen, setSearchFilterOpen] = useState(false);
@@ -301,6 +306,7 @@ function DeviceDetailScreenContent() {
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
     allowMenuFork,
+    allowMenuMarkUnread,
     closeRenameSession,
     confirmRenameSession,
     handleSessionSheetAction,
@@ -336,29 +342,39 @@ function DeviceDetailScreenContent() {
     setError(null);
     try {
       const mutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId);
-      const list = await withTransientRemoteRetry(async () => {
+      const { list, subscription } = await withTransientRemoteRetry(async () => {
         await subscribe(`device:${deviceId}`, deviceId, ['sessions']);
-        const sessions = await invoke<RemoteSession[]>(deviceId, 'local-db:sessions:list', [
-          LIST_LIMIT,
-          requestedListFilter,
-          { includePinned: true, fresh: true },
-        ]);
-        return readTeammateTasks({ invoke, deviceId, deviceName, scope: JSON.stringify([owner, deviceId, listQueryScope]),
-          sessions: Array.isArray(sessions) ? sessions : [], previous: remoteSessionStore.getHomeSessions(),
-          status: requestedListFilter, limit: LIST_LIMIT, current: isCurrentQuery,
+        const subscription = getSubscriptionIdentity?.(deviceId, ['sessions']);
+        const isCurrentList = () => isCurrentQuery() && getSubscriptionIdentity?.(deviceId, ['sessions']) === subscription;
+        const sessions = await readHomeSessionList(requestedListFilter, async status => {
+          if (!isCurrentList()) return [];
+          const rows = await invoke<RemoteSession[]>(deviceId, 'local-db:sessions:list', [
+            LIST_LIMIT,
+            status,
+            { includePinned: true, fresh: true },
+          ]);
+          if (!Array.isArray(rows)) throw new Error('INVALID_HOME_SESSION_LIST');
+          return rows;
+        });
+        if (!isCurrentList()) return { list: [], subscription };
+        const list = await readTeammateTasks({ invoke, deviceId, deviceName, scope: JSON.stringify([owner, deviceId, listQueryScope]),
+          sessions, previous: remoteSessionStore.getHomeSessions(),
+          status: requestedListFilter, limit: LIST_LIMIT, current: isCurrentList,
           publishInitial: rows => {
-            if (isCurrentQuery() && remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
-              remoteSessionStore.setDeviceSessions(deviceId, deviceName, rows);
+            if (isCurrentList() && remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
+              remoteSessionStore.setDeviceSessions(deviceId, deviceName, rows, { status: requestedListFilter, subscription });
             }
           },
         });
+        return { list, subscription };
       });
       if (!isCurrentQuery()) return;
-      if (!remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
+      if (getSubscriptionIdentity?.(deviceId, ['sessions']) !== subscription
+        || !remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
         remoteSessionStore.requestReseed(deviceId);
         return;
       }
-      remoteSessionStore.setDeviceSessions(deviceId, deviceName, Array.isArray(list) ? list : []);
+      remoteSessionStore.setDeviceSessions(deviceId, deviceName, list, { status: requestedListFilter, subscription });
       remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
       invalidateOfflineScheduleIndexFailureFor(deviceId);
       void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
@@ -375,7 +391,7 @@ function DeviceDetailScreenContent() {
     } finally {
       if (isCurrentQuery()) setLoading(false);
     }
-  }, [canLoadScheduleIndex, deviceId, deviceName, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
+  }, [canLoadScheduleIndex, deviceId, deviceName, getSubscriptionIdentity, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
   const loadSessions = useRemoteSyncTask(syncSessions);
 
   useEffect(() => {
@@ -543,6 +559,7 @@ function DeviceDetailScreenContent() {
         snoozeSessionTarget={snoozeSessionTarget} confirmSnooze={confirmSnooze} closeSnooze={closeSnooze} handleSnoozeClosed={handleSnoozeClosed}
         actionSheetSession={actionSheetSession}
         allowFork={allowMenuFork}
+        allowMarkUnread={allowMenuMarkUnread}
         closeRenameSession={closeRenameSession}
         confirmRenameSession={confirmRenameSession}
         handleSessionSheetAction={handleSessionSheetAction}
@@ -590,7 +607,9 @@ function DeviceDetailScreenContent() {
             onSync={() => void loadSessions()}
             status={status}
           />
-        ) : null}
+        ) : (
+          <AgentNetRefusalBanner />
+        )}
         <SectionList
           {...simpleScrollInsetProps}
           sections={runItems.length > 0 ? [{ key: 'automation-runs', title: '', data: runItems }] : []}
@@ -645,7 +664,9 @@ function DeviceDetailScreenContent() {
         onSync={() => void loadSessions()}
         status={status}
       />
-    ) : null;
+    ) : (
+      <AgentNetRefusalBanner />
+    );
     return (
       <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="deviceDetail.screen">
         <SimpleStackHeader
@@ -824,6 +845,7 @@ function DeviceDetailSessionRow({
 
 function SessionListActionOverlays({
   allowFork,
+  allowMarkUnread,
   snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
   actionSheetSession,
   closeRenameSession,
@@ -836,6 +858,7 @@ function SessionListActionOverlays({
   setRenameSessionDraft,
 }: {
   allowFork: boolean;
+  allowMarkUnread: boolean;
   snoozeSessionTarget: RemoteSession | null;
   confirmSnooze(until: string): void;
   closeSnooze(): void;
@@ -856,6 +879,7 @@ function SessionListActionOverlays({
         onClosed={handleSnoozeClosed} onConfirm={confirmSnooze} />
       <SessionOptionsPresenter
         allowFork={allowFork}
+        allowMarkUnread={allowMarkUnread}
         session={actionSheetSession}
         onAction={handleSessionSheetAction}
         onClose={() => setActionSheetSession(null)}

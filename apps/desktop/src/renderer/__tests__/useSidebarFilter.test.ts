@@ -1124,26 +1124,28 @@ describe('Harness filter persistence', () => {
 describe('creator filter selection and owner persistence', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
-  it('defaults to none, migrates legacy all to none, and persists explicit show-all and selections', () => {
-    expect(loadCreators(OWNER_ID)).toBe('none');
+  it('defaults to all, migrates legacy v2 none to all, and persists explicit hide-none and selections', () => {
+    expect(loadCreators(OWNER_ID)).toBe('all');
     expect(nextCreatorsAfterToggle('all', 'a')).toEqual(['a']);
     expect(nextCreatorsAfterToggle(['a'], 'b')).toEqual(['a', 'b']);
     expect(nextCreatorsAfterToggle(['a', 'b'], 'a')).toEqual(['b']);
     expect(nextCreatorsAfterToggle(['b'], 'b')).toBe('all');
     persistCreators(['a', 'b'], OWNER_ID);
     expect(loadCreators(OWNER_ID)).toEqual(['a', 'b']);
-    expect(loadCreators('owner-b')).toBe('none');
+    expect(loadCreators('owner-b')).toBe('all');
     persistCreators('none', OWNER_ID);
     expect(loadCreators(OWNER_ID)).toBe('none');
     expect(nextCreatorsAfterToggle('none', 'a')).toEqual(['a']);
     persistCreators('all', OWNER_ID);
     expect(loadCreators(OWNER_ID)).toBe('all');
-    localStorage.setItem(ownerKey(CREATORS_KEY), JSON.stringify('all'));
-    expect(loadCreators(OWNER_ID)).toBe('none');
+    localStorage.setItem(ownerKey(CREATORS_KEY), JSON.stringify({ version: 2, value: 'none' }));
+    expect(loadCreators(OWNER_ID)).toBe('all');
+    localStorage.setItem(ownerKey(CREATORS_KEY), JSON.stringify('none'));
+    expect(loadCreators(OWNER_ID)).toBe('all');
   });
   it('recovers from an invalid saved choice', () => {
     localStorage.setItem(ownerKey(CREATORS_KEY), '{');
-    expect(loadCreators(OWNER_ID)).toBe('none');
+    expect(loadCreators(OWNER_ID)).toBe('all');
   });
 });
 

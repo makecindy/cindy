@@ -233,12 +233,14 @@ export function collectMobileMessageAttachmentPayloads(
     for (const attachment of message.attachments ?? [])
       payloads.push(
         buildAttachmentPayload(
-          svgAttachmentForDisplay(
-            attachment,
-            workdir,
-            message.key,
-            remoteHostId,
-            sessionId,
+          applySentAttachmentThumbOverlay(
+            svgAttachmentForDisplay(
+              attachment,
+              workdir,
+              message.key,
+              remoteHostId,
+              sessionId,
+            ),
           ),
         ),
       );

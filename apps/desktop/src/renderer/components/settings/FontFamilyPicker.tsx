@@ -132,6 +132,7 @@ export function FontFamilyPicker({
       >
         <div className="flex flex-col gap-2">
           <div
+            data-wallpaper-opaque={highlightedPreviewHtml ? 'true' : undefined}
             className={cn(
               'rounded-xl border px-3 py-2',
               'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',

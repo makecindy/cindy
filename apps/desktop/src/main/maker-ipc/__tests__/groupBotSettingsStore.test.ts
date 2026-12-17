@@ -15,6 +15,7 @@ vi.mock('../botLinkedProjectStoreCore.js', () => ({
 }));
 
 import {
+  createGroupBotSettingsService,
   noteGroupBotOwnerActivity,
   readAllGroupBotSettings,
   readGroupBotSettingsEntry,
@@ -27,6 +28,7 @@ import {
   GROUP_BOT_IDLE_LIMIT_MAX,
   GROUP_BOT_IDLE_LIMIT_MIN,
   GROUP_BOT_SYSTEM_PROMPT_MAX_CHARS,
+  extractGroupBotProfileFallback,
   groupBotGuestPolicyCode,
   groupBotNeedsServerToolsGrant,
   normalizeGroupBotSettings,
@@ -137,5 +139,56 @@ describe('groupBotSettingsStore', () => {
     expect(groupBotNeedsServerToolsGrant('read-only-project')).toBe(true);
     expect(groupBotNeedsServerToolsGrant('auto')).toBe(true);
     expect(groupBotNeedsServerToolsGrant('same-as-owner')).toBe(true);
+  });
+
+  it('prefers the resolved primary modelChain route over stale flat capability fields', () => {
+    expect(extractGroupBotProfileFallback({
+      harness: 'claude',
+      model: 'stale-sonnet',
+      providerId: 'stale-provider',
+      agentDeviceId: 'stale-device',
+      effort: 'low',
+      modelChain: [{ harness: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'high' }],
+    })).toEqual({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: null,
+      effort: 'high',
+    });
+
+    expect(extractGroupBotProfileFallback({
+      harness: 'pi',
+      model: 'fallback-model',
+      providerId: null,
+      agentDeviceId: 'remote-box',
+      effort: 'medium',
+    })).toEqual({
+      agentKind: 'pi',
+      model: 'fallback-model',
+      providerId: null,
+      agentDeviceId: 'remote-box',
+      effort: 'medium',
+    });
+  });
+
+  it('validates projectDir on partial patches while already in project mode', async () => {
+    const validateProjectDir = vi.fn(async (dir: string) => (
+      dir === '/repos/registered' ? { ok: true as const, dir } : { ok: false as const }
+    ));
+    const service = createGroupBotSettingsService({
+      ownerRoot: () => state.ownerRoot,
+      getGroupProjectDir: async () => null,
+      listVisibleProjectPaths: async () => ['/repos/registered'],
+      validateProjectDir,
+    });
+
+    await service.set(GROUP_ID, BOT_ID, { projectMode: 'project', projectDir: '/repos/registered' });
+    await expect(service.set(GROUP_ID, BOT_ID, { projectDir: '/repos/unregistered' })).rejects.toThrow();
+    expect(readGroupBotSettingsEntry(GROUP_ID, BOT_ID).settings).toMatchObject({
+      projectMode: 'project',
+      projectDir: '/repos/registered',
+    });
+    expect(validateProjectDir).toHaveBeenCalledWith('/repos/unregistered');
   });
 });

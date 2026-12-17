@@ -50,6 +50,7 @@ export interface CompanyExecutionChallenge {
 type CompanyAgent = 'claude-code' | 'codex' | 'pi' | 'acp';
 interface ExecutionReporting {
   direct(providerId: string, kind: CompanyAgent): boolean;
+  directByokPlugin?(providerId: string): boolean;
   available(): boolean;
   challenge(nonce: string): CompanyExecutionChallenge | null;
   issue(challenge: CompanyExecutionChallenge): Promise<string | null>;

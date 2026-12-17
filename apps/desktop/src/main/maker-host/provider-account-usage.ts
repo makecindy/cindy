@@ -1,14 +1,16 @@
+import { runPartitionQuotaAction, type PartitionQuotaAdapter } from '../maker-ipc/providerCredentialCommandsCore.js';
 import { COPILOT_USAGE_ENDPOINT, copilotUsageEndpoint, isCopilotUsageProvider, parseCopilotUsage } from '../../shared/copilotUsage.js';
 import { createBailianPersonalAccountUsage, hasBailianPersonalUsageRoute, withBailianQuotaInvalidation, type BailianPersonalUsageAdapter } from './provider-account-usageCore.js';
-import { QIANFAN_PERSONAL_DASHBOARD, isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
+import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID, scryptSync } from 'node:crypto';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
 import {
   PROVIDER_ACCOUNT_USAGE_AGENTS,
+  PROVIDER_QUOTA_REF,
   ZHIPU_CODING_PLAN_ORIGINS,
   getProviderAccountUsageDashboardUrl,
   isZhipuCodingPlanPath,
@@ -39,9 +41,16 @@ import {
   mimoTokenPlanUsageEndpoint,
   parseMimoTokenPlanUsage,
 } from '../../shared/mimoTokenPlanUsage.js';
+import { MINIMAX_PLAN_ORIGINS, isMiniMaxPlanProvider, minimaxPlanUsageEndpoint, parseMiniMaxPlanUsage } from '../../shared/minimaxPlanUsage.js';
 import { isOpenCodeGoProvider, parseOpenCodeGoUsage } from '../../shared/opencodeGoUsage.js';
 import { STEP_FUN_ORIGIN, STEP_FUN_PLAN_USAGE_ENDPOINT, isStepFunPlanProvider, parseStepFunPlanUsage, stepFunPlanUsageEndpoint } from '../../shared/stepFunPlanUsage.js';
 import { ADAPTIVE_QUOTA_TIERS, shouldRefreshAdaptiveQuota } from '../usage/adaptiveQuotaRefresh.js';
+import {
+  canReadPersistedUsageSnapshots,
+  readPersistedUsageSnapshot,
+  usagePersistenceKey,
+  writePersistedUsageSnapshot,
+} from '../usage/usageSnapshotPersistenceCore.js';
 import { createMakerLogger } from './logger-adapter.js';
 
 const log = createMakerLogger('provider-account-usage');
@@ -51,9 +60,11 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const MIN_MANUAL_REFRESH_INTERVAL_MS = 15_000;
 const MAX_RETRY_AFTER_MS = 60 * 60_000;
 const MAX_CACHE_ENTRIES = 256;
+const quotaRefSecret = randomUUID();
 const MAX_ACTIVITY_ENTRIES = 128;
 
 const INTEGRATIONS = {
+  'minimax-plan-quota-v1': { kind: 'minimax-plan-quota', origins: MINIMAX_PLAN_ORIGINS },
   'copilot-quota-v1': { kind: 'copilot-quota', origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
   'kimi-coding-quota-v1': { kind: 'kimi-coding-quota', origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
   'opencode-go-quota-v1': {
@@ -149,14 +160,9 @@ type BailianUsageAdapter = {
   disconnect(owner: string): Promise<ProviderAccountUsageResult>;
 };
 let bailianUsageAdapter: BailianPersonalUsageAdapter | undefined;
-type QianfanUsageAdapter = {
-  read(owner: string, providerId: string, force: boolean): Promise<ProviderAccountUsageResult>;
-  connect(owner: string, providerId: string): Promise<ProviderAccountUsageResult>;
-  disconnect(owner: string, providerId: string): Promise<ProviderAccountUsageResult>;
-};
-let qianfanUsageAdapter: QianfanUsageAdapter | undefined;
+let qianfanUsageAdapter: PartitionQuotaAdapter | undefined;
 
-export function setQianfanPersonalUsageAdapter(adapter: QianfanUsageAdapter | undefined): void {
+export function setQianfanPersonalUsageAdapter(adapter: PartitionQuotaAdapter | undefined): void {
   qianfanUsageAdapter = adapter;
 }
 
@@ -177,11 +183,8 @@ export async function readQianfanPersonalUsage(request: ProviderAccountUsageRequ
   if (!owner.dataOwnerId || !isQianfanPersonalProvider(provider, agent) || !qianfanUsageAdapter) return { status: 'unsupported' };
   const signature = JSON.stringify(provider);
   const adapter = qianfanUsageAdapter;
-  const result = action ? await adapter[action](scope, providerId) : await adapter.read(scope, providerId, request.forceRefresh === true);
-  if (scope !== JSON.stringify(ownerStampReader()) || signature !== JSON.stringify(providerReader(providerId))) {
-    return { status: 'unsupported' };
-  }
-  return { ...result, dashboardUrl: QIANFAN_PERSONAL_DASHBOARD };
+  return runPartitionQuotaAction(adapter, request, action, scope,
+    () => adapter === qianfanUsageAdapter && scope === JSON.stringify(ownerStampReader()) && signature === JSON.stringify(providerReader(providerId)));
 }
 type BailianCodingAdapter = BailianUsageAdapter & { clear(): Promise<boolean> };
 let bailianCodingAdapter: BailianCodingAdapter | undefined;
@@ -381,6 +384,7 @@ interface CacheRecord {
 }
 
 const cache = new Map<string, CacheRecord>();
+let cacheOwnerStampKey = '';
 const usageIdentities = new Map<string, string>();
 const codingBindingIdentities = new Map<string, string>();
 let nextUsageIdentity = 0n;
@@ -398,6 +402,54 @@ function internUsageIdentity(identities: Map<string, string>, value: string): st
     if (oldest !== undefined) identities.delete(oldest);
   }
   return id;
+}
+
+function syncCacheOwner(ownerStamp: ReturnType<OwnerStampReader>): void {
+  const key = `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}`;
+  if (key !== cacheOwnerStampKey) {
+    cacheOwnerStampKey = key;
+    cache.clear();
+  }
+}
+
+const CREDENTIAL_FINGERPRINT_SALT = 'cindy.provider-usage.persisted-key.v1';
+
+function persistedProviderUsageKey(resolution: ProviderAccountUsageResolution): string {
+  const credentialHash = scryptSync(resolution.key, CREDENTIAL_FINGERPRINT_SALT, 16, { N: 1024, r: 8, p: 1 }).toString('hex');
+  return usagePersistenceKey('provider-usage', [resolution.integrationId, resolution.endpoint, credentialHash]);
+}
+
+function extractSnapshotResetTimes(snapshot: ProviderAccountUsageSnapshot, now: number): number[] {
+  const raw = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota' || snapshot.kind === 'minimax-plan-quota'
+    ? snapshot.windows.map(window => window.resetsAt)
+    : snapshot.kind === 'stepfun-plan-quota'
+      ? snapshot.buckets.flatMap(bucket => [bucket.resetsAt, bucket.expiresAt]).filter(time => time === null || time > now)
+    : snapshot.kind === 'copilot-quota' || snapshot.kind === 'mimo-token-plan-quota'
+      ? [snapshot.resetsAt].filter(time => time === null || time > now)
+    : snapshot.kind === 'zhipu-coding-plan-quota'
+      ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]
+      : [];
+  return raw.filter((time): time is number => time != null && Number.isFinite(time) && time > 0);
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isPersistedProviderUsageSnapshot(
+  value: unknown,
+  expectedKind: ProviderAccountUsageSnapshot['kind'],
+): value is ProviderAccountUsageSnapshot {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const snapshot = value as { kind?: unknown; windows?: unknown; buckets?: unknown };
+  if (snapshot.kind !== expectedKind) return false;
+  if (expectedKind === 'kimi-coding-quota' || expectedKind === 'opencode-go-quota' || expectedKind === 'command-code-quota' || expectedKind === 'minimax-plan-quota') {
+    return Array.isArray(snapshot.windows) && snapshot.windows.every(isObjectRecord);
+  }
+  if (expectedKind === 'stepfun-plan-quota') {
+    return Array.isArray(snapshot.buckets) && snapshot.buckets.every(isObjectRecord);
+  }
+  return true;
 }
 
 function setCacheRecord(cacheKey: string, record: CacheRecord): void {
@@ -541,6 +593,7 @@ export function resolveProviderAccountUsage(
   if (!provider || (provider.auth.method !== 'apiKey' && !isKimiCodingProvider(provider, agent))) return null;
   const onlyStepFun = isStepFunPlanProvider(provider, agent);
   const onlyMimo = !onlyStepFun && hasMimoTokenPlanRoute(provider, agent);
+  const onlyMiniMax = !onlyStepFun && !onlyMimo && isMiniMaxPlanProvider(provider, agent);
   const agents = agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
   for (const agent of agents) {
     const upstream = provider.routing[agent]?.upstream;
@@ -558,6 +611,9 @@ export function resolveProviderAccountUsage(
       IntegrationView,
     ][]) {
       if ((onlyStepFun && integrationId !== 'stepfun-plan-quota-v1') || (onlyMimo && integrationId !== 'mimo-token-plan-quota-v1') || !integration.origins.includes(origin)) continue;
+      if (onlyMiniMax && integrationId !== 'minimax-plan-quota-v1') continue;
+      const minimaxEndpoint = integrationId === 'minimax-plan-quota-v1' ? minimaxPlanUsageEndpoint(upstream) : null;
+      if (integrationId === 'minimax-plan-quota-v1' && (!onlyMiniMax || !minimaxEndpoint)) continue;
       if (integrationId === 'stepfun-plan-quota-v1' && !stepFunPlanUsageEndpoint(upstream)) continue;
       if (integrationId === 'kimi-coding-quota-v1' && !kimiCodingUsageEndpoint(upstream)) continue;
       if (integrationId === 'command-code-quota-v1' && !commandCodeUsageEndpoint(upstream)) continue;
@@ -571,10 +627,10 @@ export function resolveProviderAccountUsage(
         continue;
       }
       const key = (provider.auth.method === 'oauth' ? oauthReader : keyReader)(providerId, agent)?.trim();
-      if (!key) continue;
-      const endpoint = integration.endpointFor
+      if (!key || (minimaxEndpoint && key.startsWith('sk-api-'))) continue;
+      const endpoint = minimaxEndpoint ?? (integration.endpointFor
         ? integration.endpointFor(origin)
-        : integration.endpoint!;
+        : integration.endpoint!);
       return { integrationId, endpoint, agent, key };
     }
   }
@@ -603,6 +659,7 @@ function matchesAnyIntegration(upstream: string): boolean {
   return Object.values(INTEGRATIONS).some((integration) => {
     const view = integration as IntegrationView;
     if (!view.origins.includes(url.origin)) return false;
+    if (view.origins.includes(MINIMAX_PLAN_ORIGINS[0])) return minimaxPlanUsageEndpoint(upstream) !== null;
     if (view.origins.includes(STEP_FUN_ORIGIN)) return stepFunPlanUsageEndpoint(upstream) !== null;
     if (view.origins.includes('https://api.kimi.com')) return kimiCodingUsageEndpoint(upstream) !== null;
     if (view.origins.includes(COMMAND_CODE_API_ORIGIN)) return commandCodeUsageEndpoint(upstream) !== null;
@@ -760,6 +817,7 @@ async function fetchAccountJson<T>(
     ) {
       headers.Accept = 'application/json';
     }
+    if (resolution.integrationId === 'minimax-plan-quota-v1') headers['Content-Type'] = 'application/json';
     if (resolution.integrationId === 'zhipu-coding-plan-quota-v1') {
       headers['Content-Type'] = 'application/json';
       headers['Accept-Language'] = 'en-US,en';
@@ -802,6 +860,13 @@ async function fetchAccountJson<T>(
     } catch {
       throw new AccountUsageRequestError('invalid-response');
     }
+    if (resolution.integrationId === 'minimax-plan-quota-v1' && payload && typeof payload === 'object' && 'base_resp' in payload) {
+      const envelope = payload.base_resp;
+      if (envelope && typeof envelope === 'object' && 'status_code' in envelope
+        && (envelope.status_code === 1004 || envelope.status_code === 2049)) {
+        throw new AccountUsageRequestError('auth');
+      }
+    }
     try {
       return parse(payload, accountUsageNow());
     } catch {
@@ -824,6 +889,7 @@ export async function readProviderAccountUsage(
   allowLocalOnly = true,
 ): Promise<ProviderAccountUsageResult> {
   const ownerStamp = ownerStampReader();
+  syncCacheOwner(ownerStamp);
   const provider = providerReader(request.providerId);
   if (isQianfanPersonalProvider(provider, request.agent)) {
     return allowLocalOnly && reason !== 'after-limit' ? readQianfanPersonalUsage(request) : { status: 'unsupported' };
@@ -845,6 +911,7 @@ export async function readProviderAccountUsage(
   const ownerCurrent = () => JSON.stringify(ownerStampReader()) === JSON.stringify(ownerStamp)
     && JSON.stringify(providerReader(request.providerId)) === config;
   if (hasKimiRoute && provider?.auth.method === 'oauth') {
+    if (!allowLocalOnly) return { status: 'unsupported' };
     try { await prepareOAuth(request.providerId); }
     catch {
       kimiIdentities.delete(scope);
@@ -855,11 +922,13 @@ export async function readProviderAccountUsage(
   const resolution = resolveProviderAccountUsage(request.providerId, request.agent);
   if (!resolution) {
     if (hasKimiRoute) kimiIdentities.delete(scope);
+    if (isMiniMaxPlanProvider(provider, request.agent)) return { status: 'unsupported' };
     return providerAccountUsageSupported(request.providerId)
       ? { status: 'unavailable', error: 'no-credentials' }
       : { status: 'unsupported' };
   }
   const { integrationId, endpoint, key } = resolution;
+  if (integrationId === 'minimax-plan-quota-v1' && (!allowLocalOnly || reason === 'after-limit')) return { status: 'unsupported' };
   const kimi = integrationId === 'kimi-coding-quota-v1';
   const afterGoLimit = integrationId === 'opencode-go-quota-v1' && reason === 'after-limit';
   const shareRead = integrationId !== 'deepseek-balance-v1';
@@ -915,7 +984,8 @@ export async function readProviderAccountUsage(
   if (!current()) return { status: 'unavailable', error: 'updating' };
   return {
     ...result,
-    ...(result.status === 'ready' ? { agent: resolution.agent }
+    ...(result.status === 'ready' ? { agent: resolution.agent,
+      ...(accountQuotaKey ? { [PROVIDER_QUOTA_REF]: createHmac('sha256', quotaRefSecret).update(accountQuotaKey).digest('hex') } : {}) }
       : result.status === 'unavailable' ? { usageKind: INTEGRATIONS[integrationId].kind } : {}),
     dashboardUrl: getProviderAccountUsageDashboardUrl(resolution.endpoint),
   };
@@ -947,12 +1017,34 @@ async function readResolvedAccountUsage(
   shareRead: boolean,
 ): Promise<ProviderAccountUsageResult> {
   const now = accountUsageNow();
-  const record = cache.get(cacheKey);
+  let record = cache.get(cacheKey);
+  if (!record && canReadPersistedUsageSnapshots()) {
+    const expectedKind = INTEGRATIONS[resolution.integrationId].kind;
+    const persisted = await readPersistedUsageSnapshot<ProviderAccountUsageSnapshot>(persistedProviderUsageKey(resolution), {
+      now: accountUsageNow,
+      validate: (value) => (isPersistedProviderUsageSnapshot(value, expectedKind) ? value : null),
+    });
+    if (!current()) return { status: 'unavailable', error: 'updating' };
+    record = cache.get(cacheKey);
+    if (!record && persisted) {
+      const hydrated: CacheRecord = {
+        snapshot: persisted.data,
+        fetchedAt: persisted.savedAt,
+        resetsAtMs: extractSnapshotResetTimes(persisted.data, now),
+        refreshedActivitySeq: shareRead ? activitySequence : currentActivitySeq(),
+        lastAttemptAt: persisted.savedAt,
+        retryAt: 0,
+      };
+      setCacheRecord(cacheKey, hydrated);
+      record = hydrated;
+    }
+  }
   const structuredQuota = resolution.integrationId === 'kimi-coding-quota-v1'
     || resolution.integrationId === 'opencode-go-quota-v1'
     || resolution.integrationId === 'command-code-quota-v1'
     || resolution.integrationId === 'stepfun-plan-quota-v1'
     || resolution.integrationId === 'mimo-token-plan-quota-v1'
+    || resolution.integrationId === 'minimax-plan-quota-v1'
     || resolution.integrationId === 'copilot-quota-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
   const deepSeek = resolution.integrationId === 'deepseek-balance-v1';
@@ -980,7 +1072,7 @@ async function readResolvedAccountUsage(
     return { status: 'unavailable', error: 'throttled', retryAt: record.retryAt };
   }
   const activitySeqBefore = shareRead ? activitySequence : currentActivitySeq();
-  if (refreshBlocked && record.snapshot && isCacheRecordFresh(record, now, currentActivitySeq())) {
+  if (refreshBlocked && record?.snapshot && isCacheRecordFresh(record, now, currentActivitySeq())) {
     return { status: 'ready', snapshot: record.snapshot, stale: false, agent: resolution.agent };
   }
   if (
@@ -1008,6 +1100,8 @@ async function readResolvedAccountUsage(
         ? await fetchZhipuCodingPlanQuota(resolution)
         : resolution.integrationId === 'mimo-token-plan-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseMimoTokenPlanUsage)
+        : resolution.integrationId === 'minimax-plan-quota-v1'
+        ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseMiniMaxPlanUsage)
         : await fetchDeepSeekBalance(resolution);
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const fetchedAt = accountUsageNow();
@@ -1017,25 +1111,18 @@ async function readResolvedAccountUsage(
         return readConcurrentCacheOutcome(latest, fetchedAt, currentActivitySeq(), resolution.agent, 'unknown');
       }
     }
-    const resetTimes = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota'
-      ? snapshot.windows.map(window => window.resetsAt)
-      : snapshot.kind === 'stepfun-plan-quota'
-        ? snapshot.buckets.flatMap(bucket => [bucket.resetsAt, bucket.expiresAt]).filter(time => time === null || time > fetchedAt)
-      : snapshot.kind === 'copilot-quota' || snapshot.kind === 'mimo-token-plan-quota'
-        ? [snapshot.resetsAt].filter(time => time === null || time > fetchedAt)
-      : snapshot.kind === 'zhipu-coding-plan-quota'
-        ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]
-        : [];
+    const resetTimes = extractSnapshotResetTimes(snapshot, fetchedAt);
     setCacheRecord(cacheKey, {
       snapshot,
       checkedAfterGoLimit: afterGoLimit,
       ...(deepSeekOrder !== undefined ? { deepSeekOrder } : {}),
       fetchedAt,
-      resetsAtMs: resetTimes.filter((time): time is number => time != null && Number.isFinite(time) && time > 0),
+      resetsAtMs: resetTimes,
       refreshedActivitySeq: activitySeqBefore,
       lastAttemptAt: fetchedAt,
       retryAt: 0,
     });
+    void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), snapshot, { isCurrent: current, now: accountUsageNow });
     return { status: 'ready', snapshot, stale: false, agent: resolution.agent };
   } catch (err) {
     if (!current()) return { status: 'unavailable', error: 'updating' };
@@ -1052,6 +1139,7 @@ async function readResolvedAccountUsage(
         retryAt: newestDeepSeekOutcome ? latest?.retryAt ?? 0 : 0,
         ...(newestDeepSeekOutcome ? { deepSeekOrder } : {}),
       });
+      void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), null, { isCurrent: current, now: accountUsageNow });
       return { status: 'unavailable', error: code };
     }
     log.warn(
@@ -1101,6 +1189,7 @@ async function readResolvedAccountUsage(
 
 export function resetProviderAccountUsageForTest(): void {
   cache.clear();
+  cacheOwnerStampKey = '';
   usageIdentities.clear();
   codingBindingIdentities.clear();
   providerActivitySeq.clear();

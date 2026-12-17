@@ -270,6 +270,7 @@ export function BashCommandDetail({
         )}
 
         <OutputSection
+          hasOutputRecord={Boolean(sessionId && taskId)}
           result={result}
           lines={lines}
           running={running}
@@ -305,6 +306,7 @@ export function BashCommandDetail({
 }
 
 function OutputSection({
+  hasOutputRecord,
   result,
   lines,
   running,
@@ -312,6 +314,7 @@ function OutputSection({
   ageMs,
   outputFile,
 }: {
+  hasOutputRecord: boolean;
   result: BackgroundTaskOutputTailResult | undefined;
   lines: readonly string[];
   running: boolean;
@@ -381,7 +384,9 @@ function OutputSection({
         )}
       </div>
       <div className="relative flex min-h-[120px] flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-chip)]">
-        {result === undefined ? null : result.ok ? (
+        {result === undefined && hasOutputRecord ? (
+          <div role="status" className="px-3 py-3 text-12 text-[var(--text-tertiary)]">{t('ccAgent.common.loading')}</div>
+        ) : result?.ok ? (
           lines.length === 0 ? (
             <div className="px-3 py-3 text-12 text-[var(--text-tertiary)]">{t('chat.agentTask.noOutputYet')}</div>
           ) : (
@@ -415,7 +420,7 @@ function OutputSection({
               {t('rightSidebar.backgroundTasks.outputUnavailableTitle')}
             </div>
             <div className="max-w-[280px] text-12 leading-[1.5] text-[var(--text-secondary)]">
-              {t(outputUnavailableMessageKey(result, { remote, running }))}
+              {t(result ? outputUnavailableMessageKey(result, { remote, running }) : 'rightSidebar.backgroundTasks.outputMissingRecord')}
             </div>
           </div>
         )}

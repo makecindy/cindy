@@ -18,6 +18,7 @@ export type WorktreeStorageLockReason =
   | 'locked'
   | 'keep-sentinel'
   | 'unmanaged'
+  | 'unchecked'
   | 'check-unavailable';
 
 export interface WorktreeStorageInUseItem {
@@ -113,6 +114,7 @@ function resolveLockReason(
   isRunning: boolean,
 ): WorktreeStorageLockReason | null {
   if (isRunning || candidate.protectedReason === 'running-session') return 'running';
+  if (candidate.unchecked) return 'unchecked';
   if (!candidate.managed) return 'unmanaged';
   if (candidate.protectedReason === 'locked') return 'locked';
   if (candidate.protectedReason === 'keep-sentinel' || candidate.hasKeepSentinel) return 'keep-sentinel';
@@ -145,6 +147,7 @@ export function computeWorktreeStorageViewModel(params: {
   activeSessions: readonly Session[];
   runningSessionIds: ReadonlySet<string>;
   suppressCurrentArchive?: boolean;
+  currentSize?: { bytes: number; measuredAt: number } | null;
   nowMs?: number;
 }): WorktreeStorageViewModel {
   const {
@@ -163,13 +166,27 @@ export function computeWorktreeStorageViewModel(params: {
   const inUseItems: WorktreeStorageInUseItem[] = [];
   let hasApproximateSize = false;
 
-  for (const candidate of response.items) {
+  const currentCandidate: WorktreeCleanupCandidate | undefined = currentSessionId && isWorktreeSession && currentWorktreePath
+    && !response.items.some(item => normalizeWorktreePathKey(item.path) === currentKey)
+    ? { path: currentWorktreePath, name: basename(currentWorktreePath), managed: true,
+        category: 'protected', protectedReason: 'active-session', dirtyFiles: 0, unpushedCommits: 0,
+        merged: false, hasKeepSentinel: false, failedRecycle: false, idleDays: 0 }
+    : undefined;
+  for (const item of currentCandidate ? [currentCandidate, ...response.items] : response.items) {
+    const isCurrentCheckout = isWorktreeSession && currentKey === normalizeWorktreePathKey(item.path);
+    const protectedItem = isCurrentCheckout && item.category === 'safe'
+      ? { ...item, category: 'protected' as const, protectedReason: 'active-session' as const }
+      : item;
+    const currentSize = isCurrentCheckout ? params.currentSize : null;
+    const candidate = currentSize && (protectedItem.sizeMeasuredAt ?? -Infinity) < currentSize.measuredAt
+      ? { ...protectedItem, sizeBytes: currentSize.bytes, sizeMeasuredAt: currentSize.measuredAt, sizeApproximate: false }
+      : protectedItem;
     const sizeBytes = candidate.sizeBytes ?? 0;
     const approximate = candidate.sizeApproximate === true;
     if (approximate) hasApproximateSize = true;
     const shortName = basename(candidate.path) || candidate.name;
 
-    if (candidate.category === 'safe') {
+    if (candidate.category === 'safe' && !candidate.unchecked) {
       reclaimableItems.push({
         candidate,
         shortName,
@@ -188,6 +205,7 @@ export function computeWorktreeStorageViewModel(params: {
       (currentSessionId && matchedSession?.id === currentSessionId),
     );
     const isCleanManagedUnpushed = Boolean(
+      !candidate.unchecked &&
       !isCurrent &&
       !matchedSession &&
       candidate.managed &&
@@ -198,6 +216,7 @@ export function computeWorktreeStorageViewModel(params: {
       candidate.protectedReason === undefined,
     );
     const isFailedRecycleResidual = Boolean(
+      !candidate.unchecked &&
       !isCurrent &&
       !matchedSession &&
       candidate.managed &&
@@ -226,12 +245,12 @@ export function computeWorktreeStorageViewModel(params: {
     const canArchive = Boolean(
       matchedSession &&
       !isRunning &&
-      !(isCurrent && suppressCurrentArchive) &&
-      candidate.category === 'protected' &&
-      candidate.protectedReason === 'active-session' &&
-      lockReason === null,
+      (!isCurrent || (matchedSession.id === currentSessionId && !suppressCurrentArchive)) &&
+      ((candidate.category === 'protected' && candidate.protectedReason === 'active-session' && lockReason === null)
+        || (isCurrent && isWorktreeSession)),
     );
     const canForceDelete = Boolean(
+      !candidate.unchecked &&
       !isCurrent &&
       !canArchive &&
       lockReason !== null &&
@@ -297,9 +316,7 @@ export function computeWorktreeStorageViewModel(params: {
   const isDiskCritical = freeRatio !== null && freeRatio < WORKTREE_DISK_CRITICAL_FREE_RATIO;
 
   const shouldShowReclaimHighlight =
-    reclaimableItems.length > 0 &&
-    (reclaimableBytes >= WORKTREE_RECLAIM_HIGHLIGHT_BYTES ||
-      (reclaimableItems.length >= 2 && reclaimableBytes > 0));
+    reclaimableItems.length > 0 && reclaimableBytes >= WORKTREE_RECLAIM_HIGHLIGHT_BYTES;
 
   const hasAnyWorktrees = inUseItems.length + reclaimableItems.length > 0;
   const shouldRenderTrigger = isWorktreeSession

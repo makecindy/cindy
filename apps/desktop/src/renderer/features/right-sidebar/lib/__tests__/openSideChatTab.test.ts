@@ -24,8 +24,11 @@ const mocks = vi.hoisted(() => ({
   remote: new Set<(push: any, stamp?: any) => void>(),
   bucketListeners: new Set<(sessionId: string) => void>(),
   hydrated: true,
+  untrackedCreate: null as ((parentId: string) => Promise<unknown>) | null,
 }));
-vi.mock('@/lib/makerTransport', () => ({ makerApiForSticky: () => ({ createSideChat: mocks.create, listSideChats: mocks.list }) }));
+vi.mock('@/lib/makerTransport', () => ({
+  makerApiForSticky: () => ({ createSideChat: mocks.untrackedCreate ?? mocks.create, listSideChats: mocks.list }),
+}));
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: () => mocks.device }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, applyPatch: mocks.patch, getDeviceName: () => 'Host' } }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: (id: string) => mocks.findSession(id) } }));
@@ -78,7 +81,7 @@ describe('side chat task entry', () => {
     window.localStorage.clear();
     setDataOwnerGeneration('owner', 1);
     mocks.created.clear(); mocks.patched.clear(); mocks.remote.clear();
-    mocks.bucketListeners.clear(); mocks.hydrated = true;
+    mocks.bucketListeners.clear(); mocks.hydrated = true; mocks.untrackedCreate = null;
     mocks.device = null;
     mocks.tabs = [];
     mocks.create.mockResolvedValue({ id: 'child' });
@@ -240,6 +243,38 @@ describe('side chat task entry', () => {
     } else {
       await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith('parent', 'tab-0', { skipBeforeClose: true }));
       expect(mocks.tabs).toEqual([]);
+    }
+  });
+
+  it('observes a fork rejected while the tab is still being saved without raising an unhandled rejection', async () => {
+    let failFork!: (err: Error) => void;
+    let finishAdd!: () => void;
+    const fork = new Promise((_, reject) => { failFork = reject; });
+    mocks.untrackedCreate = () => fork;
+    mocks.add.mockImplementationOnce((_parent, kind, state, opts?: { onOptimisticAdd?: (tabId: string) => void }) => {
+      const tab = { id: 'tab-0', kind, state };
+      mocks.tabs = [tab];
+      opts?.onOptimisticAdd?.(tab.id);
+      return new Promise(resolve => { finishAdd = () => resolve(tab); });
+    });
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const opened = openSideChatTab('parent');
+      await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledOnce());
+      const draftKey = getPendingSideChat('tab-0')!.draftKey;
+      failFork(new Error("Error invoking remote method 'maker:side-chat:v1': Error: [PRECONDITION_FAILED] Could not create a side chat from this history"));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+      finishAdd();
+      expect(await opened).toBe(true);
+      await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith('parent', 'tab-0', { skipBeforeClose: true }));
+      expect(mocks.error).toHaveBeenCalledExactlyOnceWith('chat.sideChat.failed');
+      expect(mocks.clear).toHaveBeenCalledExactlyOnceWith(draftKey);
+      expect(getPendingSideChat('tab-0')).toBeUndefined();
+      expect(mocks.status).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
     }
   });
 

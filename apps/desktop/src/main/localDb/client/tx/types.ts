@@ -12,6 +12,7 @@ export type DbTxName =
   | 'usage.recordPiUsage'
   | 'chatCache.execute'
   | 'usage.recordMediaSpend'
+  | 'usage.writeVideoSettlement'
   | 'authorization.readProjection'
   | 'pluginUsage.execute'
   | 'sessionImport.execute'
@@ -29,6 +30,7 @@ export type DbTxName =
   | 'orca.upsertWorker'
   | 'orca.updateWorkerIdentity'
   | 'orca.markMemberRole'
+  | 'orca.promoteSideChatLead'
   | 'orca.setWorkerFocus'
   | 'orca.removeWorker'
   | 'orca.cancelStaleTeams'
@@ -59,6 +61,7 @@ export type DbTxName =
   | 'bots.updateAttention'
   | 'bots.reconcileCanonicalLink'
   | 'bots.replaceCanonicalSession'
+  | 'bots.restoreRotatedCanonicalSession'
   | 'bots.prepareRuntime'
   | 'bots.finishRuntime'
   | 'bots.pauseLifecycle'
@@ -105,6 +108,8 @@ export type DbTxName =
   | 'session.importShare';
 
 export interface RewindCommitArgs {
+  requireHistoryWriter?: true;
+  requireLatestUser?: boolean;
   sessionId: string;
   targetCreatedAt: number;
   targetMessageId?: string;
@@ -356,6 +361,7 @@ export interface SessionAgentSwitchFallbackArgs {
 }
 
 export interface ContextRebuildArgs {
+  manualAcp?: { sdkSessionId: string | null };
   sessionId: string;
   markerId: string;
   markerClientId: string;
@@ -680,6 +686,78 @@ export interface BotsReplaceCanonicalSessionResult {
   archivedCanonicalSessionId: string | null;
 }
 
+export interface CanonicalScheduleOrigin {
+  scheduleId: string;
+  previousSessionId: string;
+  digest: string;
+  clientId: string | null;
+}
+
+export interface BotsRestoreRotatedCanonicalSessionArgs {
+  scheduleOrigins?: CanonicalScheduleOrigin[];
+  botId: string;
+  currentCanonicalSessionId: string;
+  targetCanonicalSessionId: string;
+  transientSessionIds: string[];
+  handoffMarker?: {
+    id: string;
+    clientId: string;
+    content: string;
+    expectedClearedAt?: number | null;
+  } | null;
+  now: number;
+}
+
+export type BotsRestoreRotatedCanonicalSessionPatch = {
+  title?: string;
+  workingDir?: string | null;
+  projectDir?: string | null;
+  workspaceKind?: 'project' | 'dialogue';
+  model?: string;
+  providerId?: string | null;
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
+  permissionMode?: string;
+  planModeEnabled?: boolean;
+  agentKind?: string;
+  agentDeviceId?: string | null;
+  remoteHostId?: string | null;
+  extraDirs?: string[];
+  writableDirs?: string[];
+  notificationsMuted?: boolean;
+  pinnedAt?: string | null;
+  summary?: string | null;
+  snoozedUntil?: string | null;
+  snoozedAt?: string | null;
+  usedProjectContext?: boolean;
+  inboxHandledAt?: string | null;
+  hiddenAt?: string | null;
+  archivedAt?: string | null;
+  clearedAt?: string | null;
+  userSendAt?: string | null;
+  lastActivityAt?: string | null;
+  lastTurnEndedAt?: number | null;
+  activeTurnStartedAt?: number | null;
+  contextWindow?: number;
+  preview?: string | null;
+};
+
+export interface BotsRestoreRotatedCanonicalSessionResult {
+  restored: boolean;
+  canonicalSessionId: string | null;
+  restoredMessageCount: number;
+  updatedAt?: number;
+  clearedAt?: number | null;
+  restoredPatch?: BotsRestoreRotatedCanonicalSessionPatch;
+  restoredRuntimeInputs?: {
+    scheduledModelBaseline?: string | null;
+    pendingModelChoice?: string | null;
+  };
+  retargetedScheduleIds?: string[];
+  retargetedImBindings?: number;
+  retargetedDelegations?: number;
+}
+
 export interface BotsPrepareRuntimeArgs {
   snapshot: {
     id: string;
@@ -774,6 +852,7 @@ export interface BotGroupsDeleteArgs {
 
 export interface BotGroupsArchiveLanesArgs {
   routeKey: string;
+  routeKeyPrefix?: string | null;
   botIds: string[] | null;
   now: number;
 }
@@ -863,6 +942,9 @@ export interface BotsDeleteProfileArgs {
   keepTaskHistory: boolean;
   at: number;
   projectSessionIds?: string[];
+  preserveProjectSessions?: boolean;
+  oldProjectDir?: string;
+  retainedProjectDir?: string;
 }
 export interface ImRotateSessionArgs {
   previousSessionId: string | null;
@@ -1255,6 +1337,7 @@ export type DbTxArgsByName = {
   'pluginTasks.updatePage': import('../../worker/opHandlers/pluginPageRegistration.js').PluginPageUpdate;
   'mcpApps.viewState.save': { binding: import('../../worker/opHandlers/mcpAppViewState.js').ViewStateBinding; json: string | null; bytes: number };
   'usage.recordMediaSpend': MediaSpendArgs;
+  'usage.writeVideoSettlement': import('../../worker/opHandlers/videoSettlementTx.js').VideoSettlementWriteArgs;
   'usage.recordModelUsage': import('../../worker/opHandlers/modelUsageTx.js').ModelUsageWrite;
   'usage.recordPiUsage': import('../../worker/opHandlers/piUsageTx.js').PiUsageWrite[];
   'authorization.readProjection': { sessionId: string; leadId: string };
@@ -1271,6 +1354,7 @@ export type DbTxArgsByName = {
   'orca.upsertWorker': OrcaUpsertWorkerArgs;
   'orca.updateWorkerIdentity': import('../../worker/opHandlers/orcaMemberTx.js').OrcaIdentityWrite;
   'orca.markMemberRole': { sessionId: string; role: 'lead' | 'worker' };
+  'orca.promoteSideChatLead': { sessionId: string; teamId: string; workerId: string };
   'orca.setWorkerFocus': OrcaSetWorkerFocusArgs;
   'orca.removeWorker': OrcaRemoveWorkerArgs;
   'orca.cancelStaleTeams': OrcaCancelStaleTeamsArgs;
@@ -1305,6 +1389,7 @@ export type DbTxArgsByName = {
   'bots.updateAttention': BotsUpdateAttentionArgs;
   'bots.reconcileCanonicalLink': BotsReconcileCanonicalLinkArgs;
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionArgs;
+  'bots.restoreRotatedCanonicalSession': BotsRestoreRotatedCanonicalSessionArgs;
   'bots.prepareRuntime': BotsPrepareRuntimeArgs;
   'bots.finishRuntime': BotsFinishRuntimeArgs;
   'bots.pauseLifecycle': BotsLifecycleTransitionArgs;
@@ -1364,6 +1449,7 @@ export type BotsDeleteProfileResult = {
 };
 
 export type DbTxResultByName = {
+  'usage.writeVideoSettlement': import('../../worker/opHandlers/videoSettlementTx.js').VideoSettlementWriteResult;
   'pluginTasks.createPage': void;
   'pluginTasks.updatePage': ReturnType<typeof import('../../worker/opHandlers/pluginPageRegistration.js').updatePluginPage>;
   'mcpApps.viewState.save': void;
@@ -1390,6 +1476,7 @@ export type DbTxResultByName = {
   'orca.upsertWorker': undefined;
   'orca.updateWorkerIdentity': ReturnType<typeof import('../../worker/opHandlers/orcaMemberTx.js').updateOrcaIdentity>;
   'orca.markMemberRole': { changed: boolean; lead: string };
+  'orca.promoteSideChatLead': { parentSessionId: string | null } | undefined;
   'orca.setWorkerFocus': undefined;
   'orca.removeWorker': string | null;
   'orca.cancelStaleTeams': undefined;
@@ -1411,7 +1498,7 @@ export type DbTxResultByName = {
   } | null;
   'toolResults.compactSession': CompactSessionToolResultsResult;
   'session.agentSwitchFallback': undefined;
-  'context.rebuild': undefined;
+  'context.rebuild': { updatedAt: number; reused?: true } | undefined;
   'goal.edit': import('../../../goal-host/goalEditCore.js').CommittedGoalEdit;
   'message.insert': { changes: number };
   'message.updateContent': { changes: number };
@@ -1428,6 +1515,7 @@ export type DbTxResultByName = {
   'bots.updateAttention': { changed: boolean };
   'bots.reconcileCanonicalLink': BotsReconcileCanonicalLinkResult;
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionResult;
+  'bots.restoreRotatedCanonicalSession': BotsRestoreRotatedCanonicalSessionResult;
   'bots.prepareRuntime': undefined;
   'bots.finishRuntime': boolean;
   'bots.pauseLifecycle': undefined;

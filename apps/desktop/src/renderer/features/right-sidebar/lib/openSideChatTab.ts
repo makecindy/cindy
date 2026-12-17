@@ -450,6 +450,7 @@ export async function openSideChatTab(
     }
     if (options.quote) appendQuoteToDraft(draftKey, { text: options.quote });
     creationPromise = makerApiForSticky(sessionId).createSideChat(sessionId);
+    void creationPromise.catch(() => undefined);
     const registerForTab = (tabId: string) => {
       registeredTabId = tabId;
       registerPendingSideChat({

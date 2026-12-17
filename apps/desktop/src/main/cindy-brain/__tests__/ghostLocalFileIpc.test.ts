@@ -264,6 +264,7 @@ function harness(
       id: string,
       purpose: 'runtime' | 'install',
       overrides: Parameters<typeof loader.load>[3],
+      brokerSlug?: string,
     ) =>
       authorizeGhostTokenBroker(
         id,
@@ -275,6 +276,7 @@ function harness(
             : { membershipKind: 'personal', orgId: null },
           overrides,
         ),
+        brokerSlug,
       ),
     findInstalledGhostForLocalUpdate,
     findInstalledGhostByInstanceId,

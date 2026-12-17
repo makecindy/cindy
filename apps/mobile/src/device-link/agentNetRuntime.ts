@@ -1,4 +1,5 @@
 import * as Network from 'expo-network';
+import { notifyPeerDeliveryRecovery } from './peerDeliveryRecovery';
 import { subscribeAppForegroundState } from '@/platform/appForegroundState';
 import {
   AgentNetMembership, AgentNetSocket, NativeTransport, isIpv4Literal, isUsableIpv6Candidate,
@@ -24,6 +25,7 @@ import { installMobileAgentNetMedia, type MobileMediaPreparation } from './agent
 import { mobileAgentNetDiscovery } from './agentNetLan';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation } from './agentNetProtocol';
 import { readMobileAgentNetDirectory, writeMobileAgentNetDirectory } from './agentNetDirectoryCache';
+import { AGENT_NET_MEDIA_DIRECTORY_WAIT_MS, DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS } from './networkWaitBudgets';
 import { verifyMobileAgentNetModeProof } from './agentNetMode';
 import { clearMobileAgentNetRefusal, mobileAgentNetIdentityRefused, recordMobileAgentNetRefusal } from './agentNetRefusal';
 import { connectMobileAgentNetSharingSession, mobileAgentNetSharingMediaTarget, mobileAgentNetSharingReachable,
@@ -137,6 +139,9 @@ export function mobileAgentNetPeerRoute(peer: string, mode?: 'passive') {
 export function mobileAgentNetRelayStalled(peer: string): void {
   if (!isScopedPeer(peer)) live()?.relayStalled(peer);
 }
+export function mobileAgentNetDirectStalled(peer: string): void {
+  if (!isScopedPeer(peer)) live()?.directStalled(peer);
+}
 export function mobileAgentNetPeerConnectedAt(peer: string): number | null { return peerConnectedAt.get(peer) ?? null; }
 export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: boolean }): void {
   if (options?.routeChanged) {
@@ -147,7 +152,17 @@ export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: bo
   resetMobileAgentNetMediaRoutes();
   currentMobileAgentNetIdentity()?.api.resetMediaRoutes();
   const socket = live();
-  if (options?.routeChanged) socket?.replaceRelayConnection(); else socket?.networkChanged();
+  if (options?.routeChanged) socket?.replaceRelayConnection();
+  else socket?.networkChanged({ resetWebRtcBackoff: false });
+}
+export function resetMobileAgentNetAfterSuspend(): void {
+  mobileWebRtc?.suspend();
+  rememberedDirect.clear();
+  lastKnownLocalIp = null;
+  peerConnectedAt.clear();
+  resetMobileAgentNetMediaRoutes();
+  currentMobileAgentNetIdentity()?.api.resetMediaRoutes();
+  live()?.resetSessionsAfterSuspend();
 }
 
 let deviceListReader: (() => Promise<readonly string[] | null>) | null = null;
@@ -257,7 +272,7 @@ async function prepareMediaUpload({ deviceId, signal, assertCurrent }: MobileMed
         check = () => { try { if (ready()) resolve(); } catch (error) { reject(error); } };
         mediaWaiters.add(check);
         signal?.addEventListener('abort', check, { once: true });
-        timer = setTimeout(resolve, 3_000);
+        timer = setTimeout(resolve, AGENT_NET_MEDIA_DIRECTORY_WAIT_MS);
         if (!preferencesLoaded) void waitForMobileAgentNetPreferences().then(() => { preferencesLoaded = true; check(); }, reject);
       });
     } finally {
@@ -405,7 +420,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       guard();
       if (!token) return null;
       const list = await apiFetchRaw<{ devices: { deviceId: string }[] }>('/api/device-link/devices', {
-        baseUrl: getOfficialDeviceLinkApiBaseUrl(), token, assertCurrent: guard, timeoutMs: 3_000,
+        baseUrl: getOfficialDeviceLinkApiBaseUrl(), token, assertCurrent: guard, timeoutMs: DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS,
       });
       guard();
       return list.devices.map(device => device.deviceId);
@@ -482,6 +497,19 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
   const connectedDuringOpen = new Map<string, number>();
   let openingDirectory = cachedDirectory.map(view => ({ deviceId: view.certificate.deviceId, online: false }));
   let receivedLiveDirectory = false;
+  type DeliveryPath = 'direct' | 'relay' | null;
+  let deliveryPaths = new Map<string, DeliveryPath>();
+  let relayReconnected = false;
+  const updateDeliveryPath = (peer: string, path: DeliveryPath, wake: boolean) => {
+    if (!deliveryPaths.has(peer) || current?.guard !== guard) return;
+    const socket = live();
+    if (!socket) return;
+    if (path === 'relay' && !socket.relayConnected()) path = null;
+    const previous = deliveryPaths.get(peer);
+    if (previous === path) return;
+    deliveryPaths.set(peer, path);
+    if (wake && path) notifyPeerDeliveryRecovery(peer);
+  };
   let rtc: ReturnType<typeof createMobileAgentNetWebRtc>;
   try {
     const socket = await AgentNetSocket.openWithBindings({
@@ -490,7 +518,18 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       ...(initialCandidates.size > 0 ? { initialCandidates, deferRelay: true } : {}),
       ...(official ? { peerRule: membership.rule() } : {}),
       onDirectory: devices => {
+        if (!scopeCurrent()) return;
+        const wasLive = receivedLiveDirectory;
         receivedLiveDirectory = true;
+        const nextPaths = new Map<string, DeliveryPath>();
+        for (const { certificate, online, remoteControlEnabled } of devices) {
+          const peer = certificate.deviceId;
+          if (!online || !remoteControlEnabled || peer === options.deviceId || isScopedPeer(peer)) continue;
+          const path = deliveryPaths.get(peer) ?? null;
+          nextPaths.set(peer, relayReconnected && path === 'relay' ? null : path);
+        }
+        deliveryPaths = nextPaths;
+        relayReconnected = false;
         void writeMobileAgentNetDirectory(identity, devices).catch(() => undefined);
         updateMobileAgentNetNotificationTrust(identity, devices, guard);
         if (official) {
@@ -499,6 +538,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         }
         if (current?.guard === guard) {
           current.liveDirectory = true;
+          for (const peer of deliveryPaths.keys()) updateDeliveryPath(peer, current.socket.pathTo(peer), wasLive);
           notifyMediaWaiters();
           for (const listener of directoryListeners) listener();
         }
@@ -507,6 +547,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         if (attempt !== openAttempt) return;
         const target = current?.guard === guard ? peerConnectedAt : connectedDuringOpen;
         if (path) target.set(deviceId, performance.now()); else target.delete(deviceId);
+        updateDeliveryPath(deviceId, relayReconnected && path === 'relay' ? null : path, true);
       },
       onDirectAddress: (deviceId, address) => {
         if (attempt !== openAttempt) return;
@@ -519,6 +560,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       },
       onRelayConnected: (connectAttempt) => {
         if (attempt !== openAttempt) return;
+        relayReconnected = receivedLiveDirectory;
         const route = current?.socket.relayRoute?.();
         mobileDebugLog('info', 'device-link', 'agent-net relay connected', {
           attempt: connectAttempt,
@@ -537,6 +579,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       },
       onRelayClosed: (code, _serverReason, localReason) => {
         if (attempt !== openAttempt) return;
+        relayReconnected = true;
         const route = current?.socket.relayRoute?.();
         mobileDebugLog('info', 'device-link', 'agent-net relay closed', {
           code,
@@ -647,7 +690,10 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       membership.noteDirectory(openingDirectory);
     }
     if (preferences.enabled && sessionConfig) socket.useSessions(sessionConfig);
-    if (receivedLiveDirectory) for (const listener of directoryListeners) listener();
+    if (receivedLiveDirectory) {
+      for (const peer of deliveryPaths.keys()) updateDeliveryPath(peer, socket.pathTo(peer), false);
+      for (const listener of directoryListeners) listener();
+    }
     if (socket.whenInitialRelaySettled) trackMediaDirectory(socket.whenInitialRelaySettled());
     let renewal: ReturnType<typeof setTimeout> | undefined, renewing = false;
     const schedule = (retry = false) => {

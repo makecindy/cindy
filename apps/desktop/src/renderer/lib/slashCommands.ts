@@ -1,4 +1,5 @@
 import type { UnifiedCommand, AgentKind } from '@cindy/maker-core';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -412,6 +413,27 @@ function loadPendingSkills(
   return flight.result;
 }
 
+const REMOTE_SLASH_COMMANDS_CACHE_TTL_MS = 30_000;
+const REMOTE_SLASH_COMMANDS_CACHE_MAX = 64;
+
+interface CachedRemoteSlashCommands {
+  fetchedAt: number;
+  commands: UnifiedCommand[];
+  piRuntimeStatus?: PiPackageCommandRuntimeStatus;
+}
+
+const remoteSlashCommandCacheByApi = new WeakMap<object, Map<string, CachedRemoteSlashCommands>>();
+
+function getRemoteSlashCommandCache(): Map<string, CachedRemoteSlashCommands> {
+  const owner = window.electronAPI;
+  let cache = remoteSlashCommandCacheByApi.get(owner);
+  if (!cache) {
+    cache = new Map();
+    remoteSlashCommandCacheByApi.set(owner, cache);
+  }
+  return cache;
+}
+
 export async function loadAllCommands(
   agentKind: AgentKind,
   workingDir: string | null | undefined,
@@ -431,6 +453,30 @@ export async function loadAllCommands(
   if (opts?.contextReady === false) return [];
   const skillAgentKind: AgentKind | 'acp' = opts?.pluginEngineSkills ? 'acp' : agentKind;
   const { maker: api, hostClientMode } = window.electronAPI;
+  const ownerGen = getDataOwnerGeneration();
+  const remoteCacheKey = deviceId
+    ? JSON.stringify([
+        ownerGen.dataOwnerId,
+        ownerGen.generation,
+        deviceId,
+        agentKind,
+        skillAgentKind,
+        workingDir || null,
+        opts?.sessionId ?? null,
+        opts?.skipAgentSkills === true,
+        opts?.skipAgentCommands === true,
+        opts?.allowManagedPiPackagePreview !== false,
+      ])
+    : null;
+  if (remoteCacheKey && !opts?.forceReload && !opts?.requireReviewAvailability) {
+    const cached = getRemoteSlashCommandCache().get(remoteCacheKey);
+    if (cached && Date.now() - cached.fetchedAt < REMOTE_SLASH_COMMANDS_CACHE_TTL_MS) {
+      if (agentKind === 'pi' && cached.piRuntimeStatus) {
+        opts?.onPiRuntimeStatus?.(cached.piRuntimeStatus);
+      }
+      return cached.commands;
+    }
+  }
   type CmdRes = {
     success: boolean;
     reviewPending?: boolean;
@@ -438,10 +484,11 @@ export async function loadAllCommands(
     runtimeStatus?: PiPackageCommandRuntimeStatus;
   };
 
+  const sharedTaskGuest = isSharedTaskPeer(deviceId);
   const desktopP: Promise<CmdRes> = api.listDesktopCommands(
     deviceId ? { deviceId } : undefined,
   ).catch(() => ({ success: false }));
-  const builtinP: Promise<CmdRes> = opts?.skipAgentCommands ? Promise.resolve({ success: true, commands: [] }) : (
+  const builtinP: Promise<CmdRes> = opts?.skipAgentCommands || sharedTaskGuest ? Promise.resolve({ success: true, commands: [] }) : (
     deviceId
       ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:list-agent-commands', [
           agentKind,
@@ -463,7 +510,7 @@ export async function loadAllCommands(
             : {}),
         })
   ).catch(() => ({ success: false }));
-  const shouldLoadSkills = !opts?.skipAgentSkills;
+  const shouldLoadSkills = !opts?.skipAgentSkills && !sharedTaskGuest;
   const skillParams = {
     ...(workingDir ? { workingDir } : {}),
     ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),
@@ -501,7 +548,28 @@ export async function loadAllCommands(
     ? rawDesktop.filter((command) => command.name !== 'learn')
     : rawDesktop;
   const agentBuiltin = (builtinRes.success && builtinRes.commands ? builtinRes.commands : []) as UnifiedCommand[];
-  return mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
+  const merged = mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
+  if (
+    remoteCacheKey
+    && isDataOwnerGenerationCurrent(ownerGen)
+    && desktopRes.success
+    && builtinRes.success
+    && skillRes.success
+    && !(agentKind === 'pi' && builtinRes.runtimeStatus === 'pending')
+  ) {
+    const cache = getRemoteSlashCommandCache();
+    cache.delete(remoteCacheKey);
+    cache.set(remoteCacheKey, {
+      fetchedAt: Date.now(),
+      commands: merged,
+      ...(agentKind === 'pi' && builtinRes.runtimeStatus ? { piRuntimeStatus: builtinRes.runtimeStatus } : {}),
+    });
+    if (cache.size > REMOTE_SLASH_COMMANDS_CACHE_MAX) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+  }
+  return merged;
 }
 
 export async function reconcilePiRuntimeCommandForDispatch(params: {
