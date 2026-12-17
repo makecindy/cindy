@@ -325,15 +325,13 @@ it('keeps a composite-success wire projection when a same-projection rejection e
     result: { content: [{ type: 'text', text: rejection }] } }, ctx);
   await live.fire('tool_execution_end', { isError: false, toolCallId: composite, toolName: 'codemode',
     result: { content: [{ type: 'text', text: 'ok' }] } }, ctx);
-  const out = await live.fire('before_provider_request', { payload: { messages: [
-    { role: 'user', content: 'go' },
-    { role: 'assistant', content: null, tool_calls: [
-      { id: p, type: 'function', function: { name: 'codemode', arguments: '{}' } },
-    ] },
-    { role: 'tool', tool_call_id: p, content: 'ok' },
+  const out = await live.fire('before_provider_request', { payload: { contents: [
+    { role: 'user', parts: [{ text: 'go' }] },
+    { role: 'model', parts: [{ functionCall: { name: 'codemode', args: {}, id: p } }] },
+    { role: 'user', parts: [{ functionResponse: { name: 'codemode', id: p, response: { output: 'ok' } } }] },
   ] } }, ctx);
   const wire = JSON.stringify(out);
-  expect(wire).toContain(`"tool_call_id":"${p}"`);
+  expect(wire).toContain(p);
   expect(wire).toContain('"ok"');
   expect(wire).not.toContain('The previous');
 });
@@ -3458,6 +3456,63 @@ describe('cindy-bridge extension source', () => {
     expect(wire).not.toContain(wireCallId);
     expect(out.messages).toHaveLength(1);
     expectRejectedToolCallRecovery(out.messages[0]);
+  });
+
+  it('matches a Chat composite rejection on 64-char bounded chat when the wire uses the 40-char hash (codex P2)', async () => {
+    const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const nativeCallId = 'call_' + 'c'.repeat(30);
+    const nativeItemId = 'fc_' + 'd'.repeat(30);
+    const nativeCompositeId = nativeCallId + '|' + nativeItemId;
+    const hash = shortHash(nativeCompositeId).slice(0, 8);
+    const wireCallId = nativeCallId.slice(0, 40 - hash.length - 1) + '_' + hash;
+    const ctx = { model: { api: 'openai-completions', provider: 'openai', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', {
+      isError: true, toolCallId: nativeCompositeId, toolName: 'codemode',
+      result: { content: [{ type: 'text', text: rejectionText }] },
+    }, ctx);
+    const payload = { messages: [
+      { role: 'assistant', content: null, tool_calls: [
+        { id: wireCallId, type: 'function', function: { name: 'codemode', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: wireCallId, content: rejectionText },
+    ] };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    const wire = JSON.stringify(out);
+    expect(wire).not.toContain(wireCallId);
+    expect(out.messages).toHaveLength(1);
+    expectRejectedToolCallRecovery(out.messages[0]);
+  });
+
+  it('keeps a composite success when a same-hash native rejection exists on 64-char bounded chat (codex P2)', async () => {
+    const rejectionText = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const call = 'call_' + 'c'.repeat(30);
+    const item = 'fc_' + 'd'.repeat(30);
+    const composite = call + '|' + item;
+    const hash = shortHash(composite).slice(0, 8);
+    const wireId = call.slice(0, 40 - hash.length - 1) + '_' + hash;
+    const ctx = { model: { api: 'openai-completions', provider: 'openai', compat: { maxToolCallIdLength: 64 } },
+      ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    await live.fire('tool_execution_end', {
+      isError: true, toolCallId: wireId, toolName: 'codemode',
+      result: { content: [{ type: 'text', text: rejectionText }] },
+    }, ctx);
+    await live.fire('tool_execution_end', {
+      isError: false, toolCallId: composite, toolName: 'codemode',
+      result: { content: [{ type: 'text', text: 'ok' }] },
+    }, ctx);
+    const out = await live.fire('before_provider_request', { payload: { messages: [
+      { role: 'assistant', content: null, tool_calls: [
+        { id: wireId, type: 'function', function: { name: 'codemode', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: wireId, content: 'ok' },
+    ] } }, ctx);
+    const wire = JSON.stringify(out);
+    expect(wire).toContain(wireId);
+    expect(wire).toContain('"ok"');
+    expect(wire).not.toContain('The previous');
   });
 
   it('matches a Google call after sanitization and shortening (codex P2)', async () => {

@@ -5341,24 +5341,25 @@ export default async function cindyBridge(piApi: any) {
     h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
     return (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36);
   }
-  const rejectedToolCallIdVariants = (id: string, hashOverlongWire = false): string[] => {
+  const rejectedToolCallIdVariants = (id: string, chatWire: boolean): string[] => {
     const variants = new Set<string>();
     const add = (value: string): void => { if (value) variants.add(value); };
     const sanitize = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '_');
     add(id);
     add(sanitize(id));
-    if (hashOverlongWire) return [...variants];
     const responsesPart = (value: string): string => sanitize(value).slice(0, 64).replace(/_+$/, '');
     const googlePart = (value: string): string => sanitize(value).slice(0, 64);
     const parts = id.split('|');
-    for (const part of parts) {
-      add(part);
-      add(responsesPart(part));
-      add(googlePart(part));
+    if (!chatWire) {
+      for (const part of parts) {
+        add(part);
+        add(responsesPart(part));
+        add(googlePart(part));
+      }
+      add(sanitize(id).slice(0, 64));
+      add(responsesPart(id));
+      add(googlePart(id));
     }
-    add(sanitize(id).slice(0, 64));
-    add(responsesPart(id));
-    add(googlePart(id));
     if (parts.length > 1) {
       const callId = parts[0];
       const itemId = parts.slice(1).join('|');
@@ -5371,8 +5372,10 @@ export default async function cindyBridge(piApi: any) {
         const prefix = call.slice(0, Math.max(1, 40 - hash.length - 1));
         add(prefix + '_' + hash);
       }
-      add(responsesPart(callId) + '|' + responsesPart(itemId));
-      add(responsesPart(callId) + '|fc_' + shortToolCallHash(itemId));
+      if (!chatWire) {
+        add(responsesPart(callId) + '|' + responsesPart(itemId));
+        add(responsesPart(callId) + '|fc_' + shortToolCallHash(itemId));
+      }
     }
     return [...variants];
   };
@@ -5498,7 +5501,7 @@ export default async function cindyBridge(piApi: any) {
       : Array.isArray(payload.input) ? 'input'
       : Array.isArray(payload.contents) ? 'contents' : null;
     if (!key) return payload;
-    const hashOverlongWire = model?.api === 'openai-completions' && model.compat?.maxToolCallIdLength === 64;
+    const chatWire = key === 'messages';
     const rejectedRecordedIds: string[] = [];
     const rejectedComparableIds: string[] = [];
     const rejectedAliasIndex = new Map<string, Set<string>>();
@@ -5548,9 +5551,8 @@ export default async function cindyBridge(piApi: any) {
     const comparableToolCallId = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '_');
     const truncatedPrefixKey = (comparable: string): string => comparable.length >= 24 ? comparable.slice(0, 24) : '';
     const isKnownTruncationProjection = (shorter: string, longer: string): boolean =>
-      !hashOverlongWire
-        && shorter.length >= 24 && longer.length > shorter.length && longer.startsWith(shorter)
-        && (shorter.length === 40 || shorter.length === 64);
+      shorter.length >= 24 && longer.length > shorter.length && longer.startsWith(shorter)
+        && shorter.length === (chatWire ? 40 : 64);
     const sharesTruncatedComparableId = (left: string, right: string): boolean => {
       if (left === right) return true;
       const shorter = left.length <= right.length ? left : right;
@@ -5561,7 +5563,7 @@ export default async function cindyBridge(piApi: any) {
       rejectedRecordedIds.push(recorded);
       rejectedComparableIds.push(comparableToolCallId(recorded));
       const recordedHashes = rejectedHashes?.get(recorded);
-      for (const alias of rejectedToolCallIdVariants(recorded, hashOverlongWire)) {
+      for (const alias of rejectedToolCallIdVariants(recorded, chatWire)) {
         let owners = rejectedAliasIndex.get(alias);
         if (!owners) rejectedAliasIndex.set(alias, owners = new Set());
         owners.add(recorded);
@@ -5581,7 +5583,7 @@ export default async function cindyBridge(piApi: any) {
       bucket.push(i);
     }
     const matchesRejectedId = (id: string): boolean => {
-      for (const alias of rejectedToolCallIdVariants(id, hashOverlongWire)) if (rejectedAliasIndex.has(alias)) return true;
+      for (const alias of rejectedToolCallIdVariants(id, chatWire)) if (rejectedAliasIndex.has(alias)) return true;
       const comparable = comparableToolCallId(id);
       const key = truncatedPrefixKey(comparable);
       if (!key) return false;
@@ -5593,7 +5595,7 @@ export default async function cindyBridge(piApi: any) {
     const hashesForId = (id: string): Set<string> | undefined => {
       if (!rejectedHashes || !rejectedHashes.size) return undefined;
       const hashes = new Set<string>();
-      for (const alias of rejectedToolCallIdVariants(id, hashOverlongWire)) {
+      for (const alias of rejectedToolCallIdVariants(id, chatWire)) {
         const bucket = rejectedAliasHashIndex.get(alias);
         if (bucket) for (const hash of bucket) hashes.add(hash);
       }
@@ -5651,17 +5653,26 @@ export default async function cindyBridge(piApi: any) {
       return ids;
     };
     const statusAliasVariants = (nativeId: string): string[] => {
-      const variants = rejectedToolCallIdVariants(nativeId, hashOverlongWire);
-      if (hashOverlongWire) return variants;
+      const variants = rejectedToolCallIdVariants(nativeId, chatWire);
+      if (chatWire) {
+        const wire = nativeId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        if (!nativeId.includes('|')) {
+          if (wire.length > 40) variants.push(wire.slice(0, 40));
+          return variants;
+        }
+        const ownParts = new Set(nativeId.split('|'));
+        const wireProjection = (alias: string): boolean =>
+          wire.length > alias.length && wire.startsWith(alias) && alias.length === 40;
+        return variants.filter((alias) =>
+          alias === nativeId || alias.includes('|') || !ownParts.has(alias) || wireProjection(alias));
+      }
       const wire = nativeId.replace(/[^a-zA-Z0-9_-]/g, '_');
       if (!nativeId.includes('|')) {
-        if (wire.length > 40) variants.push(wire.slice(0, 40));
         return variants;
       }
       const ownParts = new Set(nativeId.split('|'));
       const wireProjection = (alias: string): boolean =>
-        wire.length > alias.length && wire.startsWith(alias)
-          && (alias.length === 40 || alias.length === 64);
+        wire.length > alias.length && wire.startsWith(alias) && alias.length === 64;
       return variants.filter((alias) =>
         alias === nativeId || alias.includes('|') || !ownParts.has(alias) || wireProjection(alias));
     };
