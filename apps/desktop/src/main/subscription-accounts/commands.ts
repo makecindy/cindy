@@ -105,6 +105,7 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       && (value.retryStatus === true || accountIdValid(value.retryStatus))) {
       return { action: 'read', providerId, retryStatus: value.retryStatus };
     }
+    if (!localSettings && value.background === true) return { action: 'read', providerId, background: true };
     return { action: 'read', providerId };
   }
   if (value.action === 'preview' && isSubscriptionProvider(providerId)) return { action: 'preview', providerId };

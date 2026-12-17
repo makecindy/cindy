@@ -41,6 +41,7 @@ import {
   codexAccountRpc,
   readNativeAccount,
   readNativeCodexAccountAndRateLimits,
+  readNativeCodexAccountAndUsage,
   readNativeAccountUsage,
   loginNativeAccount,
   readNativeCodexTokens,
@@ -254,6 +255,30 @@ describe('official Codex profiles', () => {
     } finally {
       await rm(profile, { recursive: true, force: true });
     }
+  });
+
+  it('reads the account and its quota in one process and requests the quota only after the login', async () => {
+    const merged = readNativeCodexAccountAndUsage('/fixture/shared');
+    const sent = () => children[0].stdin.write.mock.calls.map(([line]) => JSON.parse(line).method);
+    expect(await merged.auth).toMatchObject({ authenticated: true, identity: '/fixture/shared@example.test', planType: 'plus' });
+    expect(sent()).toEqual(['initialize', 'initialized', 'account/read']);
+
+    merged.requestUsage();
+    await expect(merged.usage).resolves.toMatchObject({ codexUsage: null, codexCredits: null });
+    expect(sent()).toEqual(['initialize', 'initialized', 'account/read', 'account/rateLimits/read']);
+    expect(children).toHaveLength(1);
+    expect(children[0].kill).toHaveBeenCalledOnce();
+  });
+
+  it('ends the single process without requesting quota when the account is signed out', async () => {
+    h.accountResult = { account: null, requiresOpenaiAuth: false };
+    const merged = readNativeCodexAccountAndUsage('/fixture/shared');
+    expect(await merged.auth).toMatchObject({ authenticated: false, errorReason: 'codex_provider_managed_auth' });
+    merged.skipUsage();
+    expect(await merged.usage).toBeUndefined();
+    expect(children[0].stdin.write.mock.calls.map(([line]) => JSON.parse(line).method))
+      .toEqual(['initialize', 'initialized', 'account/read']);
+    expect(children[0].kill).toHaveBeenCalledOnce();
   });
 
   it('skips plugin catalogs for an identity-only probe of the selected Codex profile', async () => {

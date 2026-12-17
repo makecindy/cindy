@@ -225,15 +225,40 @@ export async function readNativeAccountUsage(
       ...(claudeUsage && probeStartedAt !== undefined ? { probeStartedAt } : {}),
     };
   }
-  const rateLimits = await codexAccountRpc(directory, 'account/rateLimits/read', {}) as {
-    rateLimits?: { planType?: unknown };
-  } | null;
+  const rateLimits = await codexAccountRpc(directory, 'account/rateLimits/read', {});
+  return codexUsageFromRateLimits(rateLimits);
+}
+
+function codexUsageFromRateLimits(rateLimits: unknown): NativeAccountUsageRead {
+  const value = rateLimits as { rateLimits?: { planType?: unknown } } | null | undefined;
   return {
     codexUsage: providerGroupCodexUsageFromReads(null, rateLimits, Date.now()),
     codexCredits: codexCredits(rateLimits),
     codexResetCreditExpiries: codexResetCreditExpiries(rateLimits),
-    codexPlan: typeof rateLimits?.rateLimits?.planType === 'string'
-      ? rateLimits.rateLimits.planType.trim() || undefined : undefined,
+    codexPlan: typeof value?.rateLimits?.planType === 'string'
+      ? value.rateLimits.planType.trim() || undefined : undefined,
+  };
+}
+
+export function readNativeCodexAccountAndUsage(directory: string): {
+  auth: Promise<NativeAccountState>;
+  usage: Promise<NativeAccountUsageRead | undefined>;
+  requestUsage(): void;
+  skipUsage(): void;
+} {
+  const auth = Promise.withResolvers<NativeAccountState>();
+  const usageGate = Promise.withResolvers<void>();
+  const read = runCodexAccountRpc(directory, [
+    { method: 'account/read', params: { refreshToken: false },
+      onResult: (value) => auth.resolve(parseNativeCodexAccount(value)) },
+    { method: 'account/rateLimits/read', params: {}, beforeDispatch: () => usageGate.promise },
+  ], {});
+  void read.catch(auth.reject);
+  return {
+    auth: auth.promise,
+    usage: read.then(([, rateLimits]) => codexUsageFromRateLimits(rateLimits), () => undefined),
+    requestUsage: () => usageGate.resolve(),
+    skipUsage: () => usageGate.reject(new Error('Codex account quota was not needed')),
   };
 }
 
@@ -348,6 +373,14 @@ export function codexAccountRpc(
 
 const CODEX_RPC_RETRY_DELAY_MS = 150;
 
+interface CodexAccountRequest {
+  method: string;
+  params: unknown;
+  checkPrevious?: (result: unknown) => void;
+  onResult?: (result: unknown) => void;
+  beforeDispatch?: () => Promise<void>;
+}
+
 class CodexAccountConnectionClosedError extends Error {
   constructor() {
     super('Codex account connection closed');
@@ -390,7 +423,7 @@ async function accountReadCatalogArgs(): Promise<string[]> {
 async function runCodexAccountRpcOnce(
   binary: string,
   directory: string,
-  requests: ReadonlyArray<{ method: string; params: unknown; checkPrevious?: (result: unknown) => void }>,
+  requests: ReadonlyArray<CodexAccountRequest>,
   { canDispatch, refreshId, checkCredential }: {
     canDispatch?: () => boolean | Promise<boolean>;
     refreshId?: string;
@@ -434,6 +467,7 @@ async function runCodexAccountRpcOnce(
       try {
         const request = requests[results.length];
         request.checkPrevious?.(results.at(-1));
+        await request.beforeDispatch?.();
         if (canDispatch) {
           const allowed = canDispatch();
           if (!(typeof allowed === 'boolean' ? allowed : await allowed))
@@ -493,6 +527,7 @@ async function runCodexAccountRpcOnce(
           void dispatch();
         } else {
           results.push(message.result);
+          requests[results.length - 1]!.onResult?.(message.result);
           if (results.length === requests.length) finish();
           else {
             clearTimeout(timer);
@@ -515,7 +550,7 @@ async function runCodexAccountRpcOnce(
 
 function runCodexAccountRpc(
   directory: string,
-  requests: ReadonlyArray<{ method: string; params: unknown; checkPrevious?: (result: unknown) => void }>,
+  requests: ReadonlyArray<CodexAccountRequest>,
   options: {
     canDispatch?: () => boolean | Promise<boolean>;
     refreshId?: string;

@@ -79,6 +79,15 @@ vi.mock('../nativeCli.js', () => ({
       : {}),
   readNativeCodexTokens: vi.fn(async () => ({ canDispatch: () => false })),
   readNativeAccountUsage: h.usage,
+  readNativeCodexAccountAndUsage: (directory: string) => {
+    const gate = Promise.withResolvers<void>();
+    return {
+      auth: h.read('openai', directory),
+      usage: gate.promise.then(() => h.usage('openai', directory), () => undefined),
+      requestUsage: gate.resolve,
+      skipUsage: gate.reject,
+    };
+  },
   loginNativeAccount: vi.fn(),
   createNativeLongLivedToken: vi.fn(),
   removeNativeLongLivedToken: vi.fn(),

@@ -59,7 +59,15 @@ it('keeps an old resumable task unknown until its original account is known', as
   expect((await read()).boundAccountId).toBe('original');
   expect(h.binding).toHaveBeenLastCalledWith('native:native-a', 'anthropic');
   expect((await read()).accounts).toEqual([{ id: 'original' }]);
-  expect(h.readPool).toHaveBeenLastCalledWith('anthropic', false, 'task-a', 'native-a');
+  expect(h.readPool).toHaveBeenLastCalledWith('anthropic', false, 'task-a', 'native-a', { passive: false });
+});
+
+it('reads a background pool request passively and a settings request in full', async () => {
+  await executeSubscriptionAccountCommand({ action: 'read', providerId: 'anthropic', background: true });
+  expect(h.run).toHaveBeenLastCalledWith({ action: 'read', providerId: 'anthropic', background: true }, undefined, undefined,
+    { passive: true });
+  await executeSubscriptionAccountCommand({ action: 'read', providerId: 'anthropic' });
+  expect(h.run).toHaveBeenLastCalledWith({ action: 'read', providerId: 'anthropic' }, undefined, undefined, { passive: false });
 });
 
 it('previews a new provider without borrowing another provider native session', async () => {

@@ -1527,7 +1527,7 @@ describe('collectMenubarInputs', () => {
       agents: ['codex'], models: { codex: [] }, auth: { method: 'oauth', native: 'codex' } } as never)]));
     expect(result.sources).toEqual([]);
     expect(result.failed.size).toBe(0);
-    expect(calls).toEqual([['maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }]]]);
+    expect(calls).toEqual([['maker:subscription-accounts', [{ action: 'read', providerId: 'openai', background: true }]]]);
   });
 
   it('expands the peer account pool and retains its entries across a temporary read failure', async () => {
