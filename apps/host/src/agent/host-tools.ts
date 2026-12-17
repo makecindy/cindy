@@ -82,7 +82,7 @@ interface Options {
   hostDiagnostics?: HostDiagnosticsToolCallbacks;
   withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
-  countRunningSessions?(): number;
+  listActiveSessionIds?: () => Iterable<string>;
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
   t(key: string): string;
@@ -95,7 +95,7 @@ export function createHostToolService(options: Options) {
   const createBreakerLogger = createLogger('host-tools:create-breaker');
   const sendToSessionCreateBreaker = createSendToSessionCreateBreaker({
     getScopeKey: () => activeOwnerScopeKey(),
-    ...(options.countRunningSessions ? { countRunningSessions: () => options.countRunningSessions!() } : {}),
+    listActiveSessionIds: options.listActiveSessionIds,
     readDelegationDepth: (sessionId, maxHops) => {
       const db = current() ? tryGetDbClient() : null;
       return readSessionDelegationDepth(db, sessionId, maxHops);

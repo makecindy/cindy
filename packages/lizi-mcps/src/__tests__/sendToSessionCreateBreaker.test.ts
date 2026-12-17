@@ -107,7 +107,7 @@ describe('createSendToSessionCreateBreaker', () => {
     const tripped: SendToSessionCreateBreakerTrippedEvent[] = [];
     const breaker = createSendToSessionCreateBreaker({
       now: () => clock,
-      countRunningSessions: () => 5,
+      listActiveSessionIds: () => ['a', 'b', 'c', 'd', 'e'],
       limits: { maxConcurrentRunning: 12 },
       onTripped: (event) => tripped.push(event),
     });
@@ -233,7 +233,7 @@ describe('createSendToSessionCreateBreaker', () => {
   it('gates local creates by live running concurrency without blocking remote-device creates', async () => {
     let running = 10;
     const breaker = createSendToSessionCreateBreaker({
-      countRunningSessions: () => running,
+      listActiveSessionIds: () => Array.from({ length: running }, (_, index) => `running-${index}`),
       limits: { maxConcurrentRunning: 10 },
     });
     let seq = 0;
@@ -305,7 +305,7 @@ describe('createSendToSessionCreateBreaker', () => {
           cause: Object.assign(new Error('database path'), { code: 'SQLITE_BUSY' }),
         });
       },
-      countRunningSessions: () => { throw new Error('private runtime error'); },
+      listActiveSessionIds: () => { throw new Error('private runtime error'); },
       onCheckDegraded,
     });
     const registry = new XdtHelperToolRegistry();
@@ -349,6 +349,46 @@ describe('createSendToSessionCreateBreaker', () => {
     })).toEqual(cancelled);
     expect(execute).not.toHaveBeenCalled();
     expect(onCheckDegraded).not.toHaveBeenCalled();
+  });
+
+  it('counts each live or reserved slot once and charges allocations when delivery fails', async () => {
+    const caller = 'caller';
+    const activeSessions = new Set([caller]);
+    const breaker = createSendToSessionCreateBreaker({
+      listActiveSessionIds: () => activeSessions,
+      limits: { maxConcurrentRunning: 3, callerBurstLimit: 2 },
+    });
+    const registry = new XdtHelperToolRegistry();
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const sendToSession = vi.fn<SendToSessionCallback>(async ({ message, onLocalSessionAllocated }) => {
+      if (message === 'first') {
+        onLocalSessionAllocated?.('first-task');
+        activeSessions.add('first-task');
+        entered.resolve();
+        await finish.promise;
+        activeSessions.delete('first-task');
+        return { ok: false, errorCode: 'AGENT_NOT_READY', message: 'First send failed' };
+      }
+      return createdResult('second-task');
+    });
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: caller, agentKind: 'claude-code', workingDir: '/repo' }),
+      sendToSession,
+      createBreaker: breaker,
+    });
+
+    const first = registry.call('send_to_session', { message: 'first' });
+    await entered.promise;
+    try {
+      expect(parseToolResult(await registry.call('send_to_session', { message: 'second' })).ok).toBe(true);
+    } finally {
+      finish.resolve();
+    }
+    expect(parseToolResult(await first).errorCode).toBe('AGENT_NOT_READY');
+    const blocked = parseToolResult(await registry.call('send_to_session', { message: 'third' }));
+    expect(blocked).toMatchObject({ errorCode: 'RATE_LIMITED', data: { breaker_reason: 'caller_burst_limit', current: 2 } });
+    expect(sendToSession).toHaveBeenCalledTimes(2);
   });
 
   it('does not consume quota on definite validation failures, does consume on uncertain outcomes, and isolates account scopes', async () => {

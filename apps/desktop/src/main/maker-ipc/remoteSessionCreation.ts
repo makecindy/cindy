@@ -135,7 +135,8 @@ export function createRemoteSessionOpener(deps: {
     id: string,
     input: RemoteSessionCreation,
     guard: TaskActionDeliveryGuard,
-    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean; signal?: AbortSignal },
+    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean; signal?: AbortSignal;
+      onLocalSessionAllocated?: (sessionId: string) => void },
   ): Promise<({ ok: true } & RemoteSessionCreated) | Failure> => {
     const signal = options?.signal;
     const cancelledFailure = (): Failure => ({
@@ -282,6 +283,7 @@ export function createRemoteSessionOpener(deps: {
           if (signal?.aborted) throw Object.assign(new Error('Task creation cancelled by caller.'), { code: 'REQUEST_CANCELLED' });
           persistenceStarted = true;
           await deps.openSessionCommit({ ...row, worktreePath }, assertCurrent);
+          options?.onLocalSessionAllocated?.(row.id);
           if (preparedModelGroup) {
             deps.modelGroupStart?.attach(row.id, preparedModelGroup.token);
           }

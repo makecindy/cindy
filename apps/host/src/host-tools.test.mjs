@@ -623,7 +623,7 @@ test('host tool service enforces send_to_session create circuit breaker for conc
     taskActions: {
       input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }),
     },
-    countRunningSessions: () => running,
+    listActiveSessionIds: () => Array.from({ length: running }, (_, index) => `running-${index}`),
     groupTasks: async ({ targetSessionId }) => {
       calls += 1;
       return {

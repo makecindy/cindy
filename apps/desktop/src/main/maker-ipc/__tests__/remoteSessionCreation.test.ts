@@ -103,7 +103,9 @@ describe('createRemoteSessionOpener', () => {
   it('routes baseRef through beginAsyncWorktree and rejects invalid baseRef without default fallback', async () => {
     const mocks = baseDeps();
     const prepareWorktree = vi.fn();
-    const beginAsyncWorktree = vi.fn(async ({ sourceRef }: { sourceRef?: string }) => {
+    const onLocalSessionAllocated = vi.fn();
+    const beginAsyncWorktree = vi.fn(async ({ sessionId, sourceRef }: { sessionId: string; sourceRef?: string }) => {
+      expect(onLocalSessionAllocated).toHaveBeenLastCalledWith(sessionId);
       if (sourceRef === 'origin/missing') {
         return { state: 'failed' as const, message: 'The remote has no such branch.' };
       }
@@ -141,7 +143,7 @@ describe('createRemoteSessionOpener', () => {
         permissionMode: 'bypassPermissions',
       },
       async () => undefined,
-      { signal: controller.signal },
+      { signal: controller.signal, onLocalSessionAllocated },
     );
     expect(ok).toMatchObject({
       ok: true,
@@ -167,6 +169,7 @@ describe('createRemoteSessionOpener', () => {
         permissionMode: 'bypassPermissions',
       },
       async () => undefined,
+      { onLocalSessionAllocated },
     );
     expect(invalid).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
     if (invalid.ok) throw new Error('expected failure');

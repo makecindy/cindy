@@ -4780,6 +4780,7 @@ interface OrcaCollabService {
     silent?: boolean;
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
     signal?: AbortSignal;
+    onLocalSessionAllocated?: (sessionId: string) => void;
   }, fromSessionTool?: true, onLocalChildOpened?: (childId: string) => void) => Promise<SendToSessionResult>;
   setCurrentTurnNotification: (params: {
     sessionId: string;
@@ -7633,9 +7634,9 @@ export function listInTurnSessionIds(maker?: Pick<Maker, 'listActiveSessions'> |
   return collectInTurnSessionIds(sessionTurnActivityTracker, maker?.listActiveSessions() ?? []);
 }
 
-export function countRunningAndProvisioningSessions(): number {
+export function listRunningAndProvisioningSessionIds(): Iterable<string> {
   const running = listInTurnSessionIds(getMakerIfReady());
-  return handoffProvisioningHolder?.countRunningAndProvisioningSessions(running) ?? running.length;
+  return handoffProvisioningHolder?.listRunningAndProvisioningSessionIds(running) ?? running;
 }
 
 let goalClearObserver: ((sessionId: string) => void) | null = null;
@@ -11248,7 +11249,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
 
   async function bootstrapSession(o: CreateOpts, assertAccess?: () => void, nativeHistoryResume = false,
-    reconnect?: SharedReconnectRecovery, inheritDesktopPrompt = false): Promise<{
+    reconnect?: SharedReconnectRecovery, inheritDesktopPrompt = false,
+    onSessionAllocated?: (sessionId: string) => void): Promise<{
     session: Awaited<ReturnType<typeof maker.createSession>>;
     didCreateSessionRow: boolean;
     didInjectOrcaInstructions: boolean;
@@ -11258,7 +11260,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let insertedSession: Session | undefined;
     const creationObserver = {
       assertStartCurrent() { assertAccess?.(); },
-      onMetadataCreated(created: Session) { insertedSession = created; },
+      onMetadataCreated(created: Session) {
+        insertedSession = created;
+        onSessionAllocated?.(created.id);
+      },
     };
     let claimedReconnectToken: string | undefined;
     const assertQuotaReopenOffer = reconnect?.assertQuotaReopenOffer;
@@ -15365,6 +15370,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     resumeWithStoredPermissionMode?: boolean;
     pluginReply?: MessageSourcePluginReply;
     beforeLocalTaskDispatch?: (taskId: string) => Promise<void>;
+    onLocalSessionAllocated?: (sessionId: string) => void;
     silent?: boolean;
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
     signal?: AbortSignal;
@@ -15846,6 +15852,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 ...(createdBySession ? { createdBySession } : {}),
               },
             });
+            params.onLocalSessionAllocated?.(provisionedSessionId);
             if (callerSignal?.aborted) {
               await deleteUnsentSessionRow(provisionedSessionId).catch(() => undefined);
               return cancelledResult();
@@ -16133,7 +16140,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               return fresh;
             },
             providerId: row.providerId, effort: (row.effort || undefined) as CreateOpts['effort'],
-            fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir }, assertCurrent, false, undefined, inheritDesktopPrompt);
+            fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir },
+          assertCurrent, false, undefined, inheritDesktopPrompt, params.onLocalSessionAllocated);
           if (preparedModelGroup && executionOverrides?.effort !== undefined) {
             markModelGroupSessionTaskEffort(created.session.id, executionOverrides.effort);
           }

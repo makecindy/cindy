@@ -88,7 +88,7 @@ export interface SendToSessionCreateBreakerLimits {
 
 export interface SendToSessionCreateBreakerOptions {
   getScopeKey?: () => string | null | undefined;
-  countRunningSessions?: () => number;
+  listActiveSessionIds?: () => Iterable<string>;
   readDelegationDepth?: (sessionId: string, maxHops: number) => Promise<number>;
   now?: () => number;
   limits?: SendToSessionCreateBreakerLimits;
@@ -104,7 +104,7 @@ export interface SendToSessionCreateBreakerRunInput<TResult extends { ok: boolea
   callerSessionId?: string;
   isLocalTarget: boolean;
   signal?: AbortSignal;
-  execute: (signal?: AbortSignal) => Promise<TResult>;
+  execute: (signal?: AbortSignal, onLocalSessionAllocated?: (sessionId: string) => void) => Promise<TResult>;
   cancelledResult: () => TResult;
   rejectedResult: (rejection: SendToSessionCreateBreakerRejection) => TResult;
 }
@@ -143,7 +143,7 @@ interface CallerBucket {
 interface ScopeState {
   hostTimestamps: number[];
   inFlightAll: number;
-  inFlightLocal: number;
+  localReservations: Set<{ sessionId?: string }>;
   callers: Map<string, CallerBucket>;
   lastTouchedAt: number;
 }
@@ -362,7 +362,7 @@ export function createSendToSessionCreateBreaker(
       state = {
         hostTimestamps: [],
         inFlightAll: 0,
-        inFlightLocal: 0,
+        localReservations: new Set(),
         callers: new Map(),
         lastTouchedAt: currentTime,
       };
@@ -519,16 +519,21 @@ export function createSendToSessionCreateBreaker(
       pruneTimestamps(scope.hostTimestamps, currentTime - maxHostWindowMs);
       pruneTimestamps(caller.timestamps, currentTime - maxCallerWindowMs);
 
-      if (input.isLocalTarget && options.countRunningSessions) {
-        let running = 0;
+      if (input.isLocalTarget && options.listActiveSessionIds) {
+        let activeSessions = new Set<string>();
         try {
-          running = Math.max(0, Math.floor(options.countRunningSessions()));
+          activeSessions = new Set(options.listActiveSessionIds());
         } catch (error) {
           if (!input.signal?.aborted) emitCheckDegraded('active_session_count', error);
         }
         if (input.signal?.aborted) return input.cancelledResult();
         const maxConcurrent = resolveMaxConcurrentRunning();
-        const activeCount = running + scope.inFlightLocal;
+        let activeCount = activeSessions.size;
+        for (const reservation of scope.localReservations) {
+          if (reservation.sessionId === undefined || !activeSessions.has(reservation.sessionId)) {
+            activeCount += 1;
+          }
+        }
         if (activeCount >= maxConcurrent) {
           return input.rejectedResult(
             buildRejection(
@@ -622,27 +627,26 @@ export function createSendToSessionCreateBreaker(
       const reservedGeneration = generation;
       caller.inFlight += 1;
       scope.inFlightAll += 1;
-      if (input.isLocalTarget) {
-        scope.inFlightLocal += 1;
-      }
+      const reservation: { sessionId?: string } | undefined = input.isLocalTarget ? {} : undefined;
+      if (reservation) scope.localReservations.add(reservation);
+      let countsTowardQuota = false;
 
       try {
-        const result = await input.execute(input.signal);
-        if (reservedGeneration === generation && isCacheableSendToSessionCreateResult(result)) {
-          const recordedAt = now();
-          caller.timestamps.push(recordedAt);
-          caller.lastTouchedAt = recordedAt;
-          scope.hostTimestamps.push(recordedAt);
-          scope.lastTouchedAt = recordedAt;
-        }
+        const result = await input.execute(input.signal, reservation ? (sessionId) => { reservation.sessionId = sessionId; } : undefined);
+        countsTowardQuota = isCacheableSendToSessionCreateResult(result);
         return result;
       } finally {
         if (reservedGeneration === generation) {
+          if (countsTowardQuota || reservation?.sessionId !== undefined) {
+            const recordedAt = now();
+            caller.timestamps.push(recordedAt);
+            caller.lastTouchedAt = recordedAt;
+            scope.hostTimestamps.push(recordedAt);
+            scope.lastTouchedAt = recordedAt;
+          }
           caller.inFlight = Math.max(0, caller.inFlight - 1);
           scope.inFlightAll = Math.max(0, scope.inFlightAll - 1);
-          if (input.isLocalTarget) {
-            scope.inFlightLocal = Math.max(0, scope.inFlightLocal - 1);
-          }
+          if (reservation) scope.localReservations.delete(reservation);
         }
       }
     },

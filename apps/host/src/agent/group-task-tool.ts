@@ -48,6 +48,7 @@ export function createHostGroupTaskTool(ports: {
     silent,
     idempotencyKey: _idempotencyKey,
     signal,
+    onLocalSessionAllocated,
     filePaths: _filePaths,
     expiresAtMs: _expiresAtMs,
     ...options
@@ -136,6 +137,7 @@ export function createHostGroupTaskTool(ports: {
           messageClientId: senderMessageClientId,
         }) ?? undefined,
         ...(signal ? { signal } : {}),
+        ...(onLocalSessionAllocated ? { onLocalSessionAllocated } : {}),
       });
       if (!result.ok) {
         const errorCode =

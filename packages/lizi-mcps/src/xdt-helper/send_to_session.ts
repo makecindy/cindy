@@ -55,6 +55,7 @@ export type SendToSessionCallback = (params: {
   silent?: boolean;
   idempotencyKey?: string;
   signal?: AbortSignal;
+  onLocalSessionAllocated?: (sessionId: string) => void;
 }) => Promise<
   ControlResult<
     {
@@ -703,7 +704,7 @@ export function registerSendToSessionTool(
           ...replyAccessFields(remote, true),
         });
       }
-      const executeSend = (effectiveSignal?: AbortSignal) => deps.sendToSession({
+      const executeSend = (effectiveSignal?: AbortSignal, onLocalSessionAllocated?: (sessionId: string) => void) => deps.sendToSession({
         targetSessionId: localTargetId,
         ...(file_paths ? { filePaths: file_paths } : {}),
         ...(expires_at !== undefined ? { expiresAtMs: Date.parse(String(expires_at)) } : {}),
@@ -726,6 +727,7 @@ export function registerSendToSessionTool(
         ...(silent === true ? { silent: true } : {}),
         ...(localTargetId === undefined && idempotency_key !== undefined ? { idempotencyKey: idempotency_key } : {}),
         ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+        ...(onLocalSessionAllocated ? { onLocalSessionAllocated } : {}),
       });
       const callerKey = ctx.sessionId
         ? `session:${ctx.sessionId}`
@@ -747,7 +749,7 @@ export function registerSendToSessionTool(
           callerSessionId: ctx.sessionId,
           isLocalTarget,
           signal: effectiveSignal,
-          execute: (breakerSignal) => executeSend(breakerSignal),
+          execute: executeSend,
           cancelledResult: cancelledCreateResult,
           rejectedResult: (breakerRejection) => ({
             ok: false as const,

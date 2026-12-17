@@ -1190,14 +1190,14 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       return toSnapshot(entry, Boolean(attempt), attempt?.progress);
     },
 
-    countRunningAndProvisioningSessions(runningSessionIds: readonly string[]): number {
+    listRunningAndProvisioningSessionIds(runningSessionIds: readonly string[]): Set<string> {
       const activeSessionIds = new Set(runningSessionIds);
       for (const [sessionId, attempt] of activeAttempts) {
         if (attempt.handedOffToBackground && !attempt.cancelled && ports.isOwnerTokenCurrent(attempt.ownerToken)) {
           activeSessionIds.add(sessionId);
         }
       }
-      return activeSessionIds.size;
+      return activeSessionIds;
     },
 
     listSnapshots(): WorktreeProvisioningSnapshot[] {
