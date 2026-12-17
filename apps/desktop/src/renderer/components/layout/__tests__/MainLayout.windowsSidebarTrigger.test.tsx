@@ -585,6 +585,24 @@ describe('MainLayout session notifications across settings routes', () => {
     expect(show).not.toHaveBeenCalled();
   });
 
+  it('leaves notifications to the primary window when an unfocused task window receives events', async () => {
+    const initialUrl = window.location.href;
+    try {
+      window.history.replaceState(null, '', '?secondaryWindow=1&bootSession=other');
+      const { update, advance, show, visit } = openLayout('/cc-agent/other');
+      await update(true);
+      await update(false);
+      await advance(500);
+      await visit('/settings');
+      await update(true, { hasPendingAskUser: true, pendingRequestKeys: ['ask:secondary'] });
+      await update(false, { hasError: true });
+      await advance(500);
+      expect(show).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(null, '', initialUrl);
+    }
+  });
+
   it('delivers pending requests and errors once across sidebar remounts', async () => {
     const { update, show, visit } = openLayout('/settings');
     await update(true, { hasPendingAskUser: true, pendingRequestKeys: ['ask:one'] });

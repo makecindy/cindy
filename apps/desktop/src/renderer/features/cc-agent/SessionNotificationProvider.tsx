@@ -10,6 +10,7 @@ import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { registerActiveViewedSession, useViewedSessionSource } from '@/lib/sessionAttentionStore';
 import {
   BOT_GROUP_LANE_SESSION,
@@ -185,9 +186,11 @@ export function SessionNotificationProvider({ children }: { children: ReactNode 
     {
       viewedSessionSource: scope.viewedSessionSource,
       viewedSessionDeviceId: scope.activeViewedDeviceId,
-      onSessionDone: handleSessionDone,
-      onSessionError: handleSessionError,
-      onSessionNeedsReply: handleSessionNeedsReply,
+      ...(isSecondaryWindow() ? {} : {
+        onSessionDone: handleSessionDone,
+        onSessionError: handleSessionError,
+        onSessionNeedsReply: handleSessionNeedsReply,
+      }),
     },
   );
   return (
