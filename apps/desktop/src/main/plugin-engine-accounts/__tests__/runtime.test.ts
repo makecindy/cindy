@@ -1521,6 +1521,7 @@ describe('plugin engine account pool', () => {
     await expect(preparePluginEngineModelSwitch('switch', row, 'neon', { ...deps, isRunning: () => true })).rejects.toThrow();
     expect(rebuild).not.toHaveBeenCalled();
     expect(await preparePluginEngineModelSwitch('switch', row, 'neon', deps)).toBe(true);
+    expect(listPluginEnginePoolSources(PROVIDER)?.find(account => account.id === B)?.running).toBe(0);
     expect(readPluginEngineBinding(ENGINE, 'task:switch')?.accountId).toBe(B);
     expect(readPluginEngineBinding(ENGINE, 'native:old')?.accountId).toBe('default');
     expect(await preparePluginEngineModelSwitch('switch', row, 'neon', deps)).toBe(false);
@@ -1530,6 +1531,53 @@ describe('plugin engine account pool', () => {
     await expect(preparePluginEngineModelSwitch('switch', row, 'neon', deps)).rejects.toThrow();
     expect(rebuild).toHaveBeenCalledOnce();
     expect(readPluginEngineBinding(ENGINE, 'task:switch')?.accountId).toBe(B);
+  });
+
+  it('checks the live model before dispatch and transfers only the next send to a supporting account', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    const original = { state: 'signed-in' as const, fingerprint: 'synthetic-a' };
+    h.status.set(A, { ...original, models: ['gemini-neon'] });
+    h.status.set(B, { state: 'signed-in', models: ['gemini-neon'] });
+    const { handle, models } = await startQuotaHandle('gemini-neon');
+    try {
+      h.status.set(A, original);
+      await readPluginEnginePoolView(PROVIDER, undefined, true);
+      await expect(handle.send({ type: 'user', content: 'blocked' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      await expect(handle.compactSession!()).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      expect(models()).toEqual([]);
+      await handle.setModel?.('hydrogen');
+      await handle.send({ type: 'user', content: 'declared' });
+      expect(models()).toEqual(['hydrogen']);
+      await handle.setModel?.('gemini-neon');
+      await expect(handle.send({ type: 'user', content: 'blocked again' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    } finally {
+      await handle.close();
+    }
+    const readSession = async () => ({ status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'gemini-neon', sdkSessionId: handle.id });
+    const rebuild = vi.fn(async () => {});
+    expect(await preparePluginEngineAccountForSend('quota-task', { readSession, isRunning: () => false, rebuild })).toBe(true);
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(readPluginEngineBinding(ENGINE, 'task:quota-task')?.accountId).toBe(B);
+    expect(listPluginEnginePoolSources(PROVIDER)?.find(account => account.id === B)?.running).toBe(1);
+  });
+
+  it('refreshes an expired live model report before sending', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', models: ['gemini-neon'] });
+    const { handle } = await startQuotaHandle('gemini-neon');
+    const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 61_000);
+      await handle.send({ type: 'user', content: 'still supported' });
+      expect(probe).toHaveBeenCalledOnce();
+      h.status.delete(A);
+      vi.setSystemTime(Date.now() + 61_000);
+      await expect(handle.send({ type: 'user', content: 'offline' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    } finally {
+      vi.useRealTimers();
+      await handle.close();
+    }
   });
 
   it('never falls back to an unverified default for an account-only Antigravity model', async () => {

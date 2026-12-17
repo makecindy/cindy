@@ -88,7 +88,7 @@ async function handOff(
     if (reason === 'model' && (!task.model || !accountOffersSwitchModel(task.providerId, lease.accountId, task.model)))
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The selected account no longer offers this model');
     await lease.bind([`task:${sessionId}`], task.routeProviderId);
-    lease.reserveForTask(sessionId);
+    if (reason !== 'model') lease.reserveForTask(sessionId);
     deps.log?.('plugin engine account: moved task before send', {
       sessionId, engine: task.engineKey, reason, from: task.accountId, to: lease.accountId,
     });
