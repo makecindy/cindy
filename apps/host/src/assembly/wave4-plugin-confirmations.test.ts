@@ -1,0 +1,897 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs, { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { providerShareGuestPeer } from '@cindy/device-link';
+import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import {
+  HOST_IPC_CALLER_DOCUMENT_HEADER,
+  HOST_IPC_FAMILIES,
+  hostIpcFingerprint,
+} from '@cindy/maker-shared/host-ipc-registry';
+import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
+import type { User } from '../../../desktop/src/shared/authUser.js';
+import { MODEL_CONNECTION_HEADER } from '../../../desktop/src/shared/officialModelPaging.js';
+import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import {
+  getActiveDataOwnerPushStamp,
+  isAppSessionBoundaryPending,
+  ownerScopedUserDataPath,
+} from '../../../desktop/src/main/appSessionState.js';
+import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
+import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation.js';
+import { createHostWindowRoles } from '../../../desktop/src/main/hostWindowRoleCore.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { admitHostProfile } from '../agent/handover-admission.js';
+import { createInteractionBroker } from '../agent/interactions.mjs';
+import { createWave4RuntimeOwners, receiveHostWindowKey } from '../agent/wave4/runtimeOwners.js';
+import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
+import { createEventHub } from '../events.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostGhostManager } from '../plugins-installed.js';
+import { createHostPluginRuntime } from '../plugins/runtime.js';
+import { resolveHostRegion } from '../profile-path.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createHostServer } from '../server.mjs';
+import { createHostService } from '../service.mjs';
+import { createSnapshotProcess } from '../snapshot-process.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostAssemblyContext } from './context.js';
+import { wave4PluginConfirmations } from './wave4-plugin-confirmations.js';
+import { hostAssemblySources } from './wiring/index.js';
+import { batchOneSources } from './wiring/services.js';
+import { createWave4ConfirmationsWiring } from './wiring/wave4-plugin-confirmations.js';
+
+const entries = HOST_IPC_FAMILIES['wave4-plugin-confirmations']!;
+const lifetime = 'internal:document-lifetime';
+
+type StreamEvent = Record<string, unknown>;
+type IpcReply = { status: number; body: { result?: unknown; error?: { code?: string; message?: string } } };
+
+function orgMember(id = 'fixture-owner'): User {
+  return {
+    id,
+    name: id,
+    avatar: null,
+    email: null,
+    defaultModel: 'fixture',
+    defaultEffort: 'medium',
+    membershipKind: 'org',
+    membershipRole: 'member',
+    orgId: 'org-1',
+    orgName: 'Acme',
+    orgSlug: 'acme',
+    orgLogoUrl: null,
+    passportId: 'passport-1',
+  };
+}
+
+function launchPair() {
+  const parent = Object.assign(new EventEmitter(), {
+    connected: true,
+    env: { CINDY_HOST_WINDOW_IPC: '1' },
+    send(packet: object) { parent.emit('packet', packet); },
+  });
+  return parent as unknown as NodeJS.Process;
+}
+
+async function pairedKey(instanceId: string) {
+  const host = launchPair();
+  const desktop = launchPair();
+  desktop.once('packet', packet => host.emit('message', packet));
+  host.once('packet', () => announceHostWindowKey(
+    { instanceId, baseUrl: 'http://127.0.0.1', token: randomUUID() },
+    desktop,
+  ));
+  return receiveHostWindowKey(instanceId, host);
+}
+
+function createEventWaiter<T>(signal: AbortSignal) {
+  const items: T[] = [];
+  const waiters: Array<() => void> = [];
+  return {
+    items,
+    push(item: T) {
+      items.push(item);
+      for (const wake of waiters.splice(0)) wake();
+    },
+    wait<R>(predicate: (list: readonly T[]) => R | undefined | null | false, label: string): Promise<R> {
+      const immediate = predicate(items);
+      if (immediate) return Promise.resolve(immediate);
+      return new Promise<R>((resolve, reject) => {
+        const onAbort = () => reject(new Error(`Aborted while waiting for ${label}`));
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+        const check = () => {
+          const hit = predicate(items);
+          if (hit) {
+            signal.removeEventListener('abort', onAbort);
+            resolve(hit);
+          } else {
+            waiters.push(check);
+          }
+        };
+        waiters.push(check);
+      });
+    },
+  };
+}
+
+async function createFixture(context: TestContext) {
+  const t = lifoCleanup(context);
+  const delayTrace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
+  delayTrace?.first.splice(0);
+
+  let clock = 10_000;
+  const user = orgMember();
+
+  const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'wave4-plugin-confirmations-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const priorAppData = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = root;
+  t.after(() => {
+    if (priorAppData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = priorAppData;
+  });
+
+  const profile = path.join(root, 'CindyHost', resolveHostRegion());
+  const importSource = path.join(root, 'retired');
+  await mkdir(profile, { recursive: true });
+  await mkdir(importSource, { recursive: true });
+
+  const state = { held: false, generation: 0, leaseCurrent: true, authenticated: true };
+  const occupancy = await admitHostProfile(profile, root, {
+    target: profile,
+    importSource,
+    assertCurrent: () => assert.ok(state.leaseCurrent),
+    async verifyRetirement(p) {
+      return { profile: p, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' };
+    },
+  }, () => state.held);
+  assert.ok(occupancy.admission);
+  t.after(occupancy.release);
+
+  configureAppDataDir(root);
+  configureHostOwner({ userDataDir: profile, ownerId: user.id });
+  const layout = hostRuntimeLayout();
+  configureSqliteVecExtPath(layout.sqliteVecPath);
+  const db = await openOwnerDatabase({
+    userDataDir: profile,
+    ownerId: user.id,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const client = createDbClientForHandle(db);
+  setCurrentDbClient(client, user.id);
+  t.after(() => {
+    clearCurrentDbClient(client);
+    db.db.close();
+  });
+  await mkdir(ownerScopedUserDataPath(), { recursive: true });
+
+  const readOwner = getActiveDataOwnerPushStamp;
+  const owner = readOwner();
+  const authority = {
+    readOwnerStamp: readOwner,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    assertWritable: () => {
+      if (state.held) throw new Error('[PRECONDITION_FAILED] Host profile is held for desktop');
+      occupancy.admission!.assertCurrent();
+    },
+    profileHoldGeneration: () => state.generation,
+  };
+  const instanceId = 'host-confirmations-fixture';
+  const eventHub = createEventHub();
+  const publishedEvents = createEventWaiter<StreamEvent>(context.signal);
+  eventHub.subscribe((event: StreamEvent) => {
+    publishedEvents.push(event);
+  });
+  const interactionBroker = createInteractionBroker({ hub: eventHub });
+  t.after(() => interactionBroker.dispose());
+
+  let confirmations!: ReturnType<typeof createWave4ConfirmationsWiring>['confirmations'];
+  const owners = createWave4RuntimeOwners({
+    ...authority,
+    profileDir: profile,
+    instanceId,
+    admission: () => occupancy.admission,
+    heldReason: () => state.held ? 'held' : null,
+    maker: () => null,
+    orca: () => null,
+    captureDocument: (req, lease) => confirmations.captureDocument(req, readOwner, lease),
+  });
+  const registeredBindings = new Map<string, Record<string, unknown>>();
+  const wiredConfirmations = createWave4ConfirmationsWiring({
+    current: () => state.leaseCurrent,
+    bindConfirmations: owners.bindConfirmations,
+    registerSessionWindow: (registration, binding) => {
+      registeredBindings.set(registration.document, binding as unknown as Record<string, unknown>);
+      owners.registerSessionWindow(registration, binding);
+    },
+    groupRooms: {
+      profile,
+      realm: () => resolveHostRegion(),
+      admission: () => occupancy.admission,
+      groupEntry: () => null,
+    },
+    admission: authority,
+    lease: () => occupancy.admission,
+    readOwnerStamp: readOwner,
+    now: () => clock,
+  });
+  t.after(() => wiredConfirmations.close());
+  confirmations = wiredConfirmations.confirmations;
+  const { pluginWindowPrompts } = wiredConfirmations;
+
+  configureGhostSnapshotProcess(createSnapshotProcess);
+  const manager = createHostGhostManager({ userDataDir: profile, ownerId: user.id, trustedSeedRoots: [] });
+  t.after(() => manager.disposeNotificationIndex());
+
+  const richPkg = await writeTestCindyPackage(path.join(root, 'confirm-demo.cindy'), {
+    schemaVersion: 3,
+    minCindyVersion: '0.1.61',
+    id: 'confirm-demo',
+    name: 'Confirm Demo',
+    kind: 'chip',
+    version: '1.0.0',
+    entry: 'main.js',
+    form: true,
+    agent: { tasks: true, observe: true, companions: true, checks: true },
+    tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }],
+    mcpApps: {
+      ui: {
+        resources: [{ uri: 'ui://planner', file: 'ui/planner.html' }],
+        tools: { echo: { resourceUri: 'ui://planner' } },
+      },
+    },
+  }, { 'main.js': 'export default 1;', 'ui/planner.html': '<main>demo</main>' });
+  const installedRich = await manager.install(richPkg, {
+    namespace: 'local',
+    uiCapabilityApproved: false,
+  });
+  assert.ok(!('rejection' in installedRich), JSON.stringify(installedRich));
+  const richId = installedGhostStoragePart(installedRich.ghost);
+
+  const plainPkg = await writeTestCindyPackage(path.join(root, 'plain-demo.cindy'), {
+    schemaVersion: 3,
+    minCindyVersion: '0.1.61',
+    id: 'plain-demo',
+    name: 'Plain Demo',
+    kind: 'chip',
+    version: '1.0.0',
+    entry: 'main.js',
+    tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+  }, { 'main.js': 'export default 1;' });
+  const installedPlain = await manager.install(plainPkg, { namespace: 'local' });
+  assert.ok(!('rejection' in installedPlain), JSON.stringify(installedPlain));
+  const plainId = installedGhostStoragePart(installedPlain.ghost);
+
+  const credentials = await createPreparedLinuxCredentialStore({
+    userDataDir: profile,
+    keyPromise: Promise.resolve(randomBytes(16)),
+  });
+  const runtime = await createHostPluginRuntime({
+    profileDir: profile,
+    ownerId: user.id,
+    manager,
+    credentials,
+    isProfileHeld: () => state.held,
+    assertWritable: authority.assertWritable,
+    getLoginEmail: () => null,
+    getSession: () => undefined,
+    requestFileConfirmation: async () => assert.fail('unexpected file confirmation'),
+    invalidateFileConfirmations() {},
+    publish(event) { eventHub.publish(event); },
+    modelRouteSources: () => ({
+      localViews: async () => [{
+        id: 'prov-1',
+        name: 'Fixture Provider',
+        connected: true,
+        source: 'user',
+        authMethod: 'api_key',
+        agents: ['codex'],
+        routing: { codex: {} },
+        models: {
+          codex: [{ id: 'gpt-confirm-test', name: 'GPT Confirm Test', efforts: [] }],
+        },
+      }] as never,
+      localAgents: () => ['codex'],
+    }),
+    appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
+    pluginWindowPrompts,
+  });
+  t.after(() => runtime.close());
+
+  const services = {
+    plugins: runtime,
+    targetedConfirmations: confirmations,
+    readSessionOwnerStamp: readOwner,
+    pluginWindowPrompts,
+    profileDir: profile,
+    captureWave4: owners.capture,
+    admission: occupancy.admission,
+    taskWriteAdmission: authority,
+    generatedImages: {},
+    hostAutoTitle: {},
+    hostSessionStop: { ipc: {} },
+    hostAuxiliaryModels: { ipc: {} },
+    inputQueue: { profileHoldGeneration: authority.profileHoldGeneration },
+    runtime: { owner: owner.dataOwnerId },
+    layout,
+    account: { realm: 'global', get authenticated() { return state.authenticated; } },
+    currentSessionToken: null,
+    get accountUser() { return state.authenticated ? user : null; },
+    eventHub,
+    hostWriteRefusal: () => state.held ? 'held' : null,
+    profileHolds: {},
+    hostLog: { info() {}, warn: (message: string) => context.diagnostic(message) },
+    ownerBoundary: {},
+    interactionBroker,
+  };
+  const source = { plugins: () => services.plugins, current: () => state.leaseCurrent };
+  const start = await owners.beginStartup();
+  start({
+    ...source,
+    rotate: async () => assert.fail('unexpected rotate'),
+    im: { official: () => null },
+    batch: batchOneSources(services as never, source as never),
+  });
+  t.after(owners.retire);
+
+  const assembly = createHostAssemblyContext(hostAssemblySources(services as never));
+  const bound = wave4PluginConfirmations.bind(assembly);
+  const ipcRoute = createHostIpcRoute({
+    entries,
+    instanceId,
+    readOwnerStamp: readOwner,
+    assertWritable: authority.assertWritable,
+    bindings: bound,
+  });
+
+  const serverToken = randomUUID();
+  const hostService = createHostService({
+    isProfileHeld: () => state.held,
+    interactions: interactionBroker,
+    resolvePluginConfirmation: (caller: string, kind: 'confirm' | 'install', requestId: string, confirmed: boolean) =>
+      confirmations.resolve(caller, kind, requestId, confirmed),
+    readSessionOwnerStamp: readOwner,
+  } as never);
+  const hostServer = createHostServer({
+    token: serverToken,
+    instanceId,
+    ipcRoute,
+    service: hostService,
+    events: eventHub,
+    isOwnerReady: () => true,
+    nativeWindowPublicKey: await pairedKey(instanceId),
+    readSessionOwnerStamp: readOwner,
+    connectController(caller: string, send: (event: unknown) => boolean) {
+      const disconnect = confirmations.connect(caller, send as never);
+      const register = disconnect.registerDocument;
+      return Object.assign(disconnect, {
+        registerDocument: (id: string, deliver: (event: unknown) => boolean) => {
+          const stamp = readOwner();
+          return stamp.dataOwnerId ? register(id, stamp, deliver as never) : null;
+        },
+      });
+    },
+  });
+  await new Promise<void>(resolve => hostServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    hostServer.closeAllConnections();
+    return new Promise<void>(resolve => hostServer.close(() => resolve()));
+  });
+  const baseUrl = `http://127.0.0.1:${(hostServer.address() as AddressInfo).port}`;
+
+  async function openWindow(role: 'main' | 'secondary', registerNow = true) {
+    const winOwner = readOwner();
+    const streamObj = { instance: instanceId, owner: winOwner, id: randomUUID(), signal: new AbortController().signal };
+    const headers = {
+      authorization: `Bearer ${serverToken}`,
+      'x-cindy-host-instance': instanceId,
+      [MODEL_CONNECTION_HEADER]: streamObj.id,
+      'x-cindy-host-owner': winOwner.dataOwnerId!,
+      'x-cindy-host-owner-generation': String(winOwner.ownerGeneration),
+    };
+    const frame = {
+      parent: null,
+      isDestroyed: () => false,
+      send() {},
+      url: `file:///index.html${role === 'secondary' ? '?secondaryWindow=1' : ''}`,
+    };
+    const sender = { mainFrame: frame, isDestroyed: () => false };
+    const win = { webContents: sender, isDestroyed: () => false } as unknown as Electron.BrowserWindow;
+    const roles = createHostWindowRoles({
+      main: () => role === 'main' ? win : null,
+      fromSender: () => win,
+      secondary: () => role === 'secondary',
+      trusted: candidate => candidate === win,
+      shell: address => address === 'file:///index.html',
+    });
+
+    const eventLog = createEventWaiter<StreamEvent>(context.signal);
+    const ready = Promise.withResolvers<void>();
+    const stream = startHostEventStream({
+      confirmations: true,
+      wallpaperProgress: { owner: readOwner, connection: () => streamObj, onReady: port => roles.ready(port) },
+      open: (query, signal) => fetch(`${baseUrl}/events${query}`, { headers, signal }),
+      onError: ready.reject,
+      onEvent(event) { eventLog.push(event); },
+      onState(s) { if (s.status === 'connected') ready.resolve(); },
+    });
+    t.after(() => stream.stop());
+    await ready.promise;
+
+    const born = Date.now();
+    const ts = born.toString(16).padStart(12, '0');
+    const docId = `${ts.slice(0, 8)}-${ts.slice(8)}-7${randomUUID().slice(15)}`;
+    const docAbort = new AbortController();
+    roles.capture({ sender, senderFrame: frame } as unknown as Electron.IpcMainInvokeEvent, { id: docId, abort: docAbort });
+    const proof = roles.open(docId, docAbort.signal, streamObj, { ...winOwner, canEnterApp: true }, born, () => true);
+
+    async function postIpc(channel: string, body: object, overrideDocument = docId): Promise<IpcReply> {
+      const entry = entries.find(item => item.channel === channel);
+      const response = await fetch(`${baseUrl}/api/ipc/${encodeURIComponent(channel)}`, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          [HOST_IPC_CALLER_DOCUMENT_HEADER]: overrideDocument,
+          'content-type': 'application/json',
+          ...(entry ? { 'x-cindy-ipc-contract': hostIpcFingerprint(entry) } : {}),
+        },
+        body: JSON.stringify({ ...body, owner: winOwner }),
+      });
+      return { status: response.status, body: await response.json() as IpcReply['body'] };
+    }
+
+    const opened = await postIpc(lifetime, { operation: 'open', born, windowBinding: proof?.metadata });
+    assert.equal(opened.status, 200, JSON.stringify(opened.body));
+    const ticket = opened.body.result as string;
+
+    if (registerNow) {
+      const boundWindow = await postIpc('ghosts:form:resolve', {
+        args: [{ requestId: `register-${role}`, answer: { outcome: 'cancel' } }],
+        documentTicket: ticket,
+      });
+      assert.equal(boundWindow.status, 200, JSON.stringify(boundWindow.body));
+      assert.deepEqual(boundWindow.body.result, { handled: false });
+    }
+
+    async function resolveInstallConsent(body: Record<string, unknown>, includeDocumentHeaders = true) {
+      const response = await fetch(`${baseUrl}/api/ghosts/install-consent/resolve`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${serverToken}`,
+          'x-cindy-host-instance': instanceId,
+          'content-type': 'application/json',
+          ...(includeDocumentHeaders ? {
+            [HOST_IPC_CALLER_DOCUMENT_HEADER]: docId,
+            [MODEL_CONNECTION_HEADER]: streamObj.id,
+          } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    }
+
+    return {
+      docId,
+      streamId: streamObj.id,
+      events: eventLog.items,
+      call: (channel: string, ...args: unknown[]) => postIpc(channel, { args, documentTicket: ticket }),
+      resolveInstallConsent,
+      retire: () => postIpc(lifetime, { operation: 'retire', ticket }),
+      disconnect: () => stream.stop(),
+      waitPrompt(channel: string, predicate?: (payload: Record<string, unknown>) => boolean) {
+        return eventLog.wait(list => {
+          const hit = list.find(event =>
+            event.type === 'plugin_push'
+            && event.channel === channel
+            && event.payload
+            && typeof event.payload === 'object'
+            && (!predicate || predicate(event.payload as Record<string, unknown>)));
+          return hit ? hit.payload as Record<string, unknown> : undefined;
+        }, `${role} prompt ${channel}`);
+      },
+    };
+  }
+
+  return {
+    t,
+    state,
+    manager,
+    runtime,
+    pluginWindowPrompts,
+    interactionBroker,
+    hostService,
+    registeredBindings,
+    publishedEvents,
+    richId,
+    plainId,
+    delayTrace,
+    advanceClock(ms: number) { clock += ms; },
+    openWindow,
+    uiPromptsFile: () => path.join(ownerScopedUserDataPath(), 'plugin-ui-prompts.json'),
+  };
+}
+
+test('ghosts:request-task-approval enforces original-window ownership, one-shot resolve, async cancel and profile hold', async context => {
+  const f = await createFixture(context);
+  const winA = await f.openWindow('main');
+  const winB = await f.openWindow('secondary');
+
+  const bindingA = f.registeredBindings.get(winA.docId);
+  assert.equal(typeof bindingA?.captureRoom, 'function');
+  assert.equal(typeof bindingA?.send, 'function');
+
+  const pendingApprove = winA.call('ghosts:request-task-approval', f.richId);
+  const prompt = await winA.waitPrompt('ghosts:install-consent:request', p => p.purpose === 'task-capability');
+  const requestId = prompt.requestId as string;
+  assert.equal(prompt.document, winA.docId);
+  assert.equal(prompt.streamId, winA.streamId);
+  assert.equal(
+    winB.events.some(event => event.channel === 'ghosts:install-consent:request'),
+    false,
+  );
+
+  assert.deepEqual((await winB.resolveInstallConsent({ requestId, confirmed: true })).body, { handled: false });
+  assert.deepEqual((await winA.resolveInstallConsent({ requestId, confirmed: true }, false)).body, { handled: false });
+
+  assert.equal((await winA.resolveInstallConsent({ requestId, confirmed: true, alwaysAllowForge: true })).status, 400);
+  assert.equal((await winA.resolveInstallConsent({
+    requestId,
+    confirmed: true,
+    permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  })).status, 400);
+
+  assert.deepEqual((await winA.resolveInstallConsent({ requestId, confirmed: true })).body, { handled: true });
+  assert.deepEqual((await winA.resolveInstallConsent({ requestId, confirmed: true })).body, { handled: false });
+
+  const dismissed = await winA.waitPrompt('ghosts:install-consent:dismissed', p => p.requestId === requestId);
+  assert.equal(dismissed.document, winA.docId);
+  const approveReply = await pendingApprove;
+  assert.equal(approveReply.status, 200, JSON.stringify(approveReply.body));
+  assert.deepEqual(approveReply.body.result, { granted: true });
+  assert.equal(f.manager.listReadOnly().find(item => installedGhostStoragePart(item) === f.richId)?.taskCapabilityApproved, true);
+  assert.ok(f.publishedEvents.items.some(event => event.channel === 'ghosts:changed'));
+
+  const pendingCancel = winA.call('ghosts:request-task-approval', f.richId, 'observe');
+  const cancelPrompt = await winA.waitPrompt(
+    'ghosts:install-consent:request',
+    p => p.purpose === 'task-capability' && p.requestId !== requestId,
+  );
+  const cancelId = cancelPrompt.requestId as string;
+  assert.deepEqual((await winA.resolveInstallConsent({ requestId: cancelId, cancel: true })).body, { handled: true });
+  const cancelReply = await pendingCancel;
+  assert.equal(cancelReply.status, 200, JSON.stringify(cancelReply.body));
+  assert.deepEqual(cancelReply.body.result, { granted: false });
+  assert.equal(f.manager.listReadOnly().find(item => installedGhostStoragePart(item) === f.richId)?.observeCapabilityApproved, undefined);
+
+  const badCap = await winA.call('ghosts:request-task-approval', f.richId, 'invalid-cap');
+  assert.equal(badCap.status, 400);
+
+  f.state.held = true;
+  const heldReply = await winA.call('ghosts:request-task-approval', f.richId, 'observe');
+  assert.notEqual(heldReply.status, 200);
+  f.state.held = false;
+});
+
+test('ghosts:request-ui-approval distinguishes async cancel from explicit decline and persists approval under slow-fs', async context => {
+  const f = await createFixture(context);
+  const winA = await f.openWindow('main');
+  const winB = await f.openWindow('secondary');
+
+  const unavailable = await winA.call('ghosts:request-ui-approval', f.plainId);
+  assert.equal(unavailable.status, 200, JSON.stringify(unavailable.body));
+  assert.deepEqual(unavailable.body.result, { granted: false, state: 'unavailable' });
+
+  const pendingCancel = winA.call('ghosts:request-ui-approval', f.richId);
+  const cancelPrompt = await winA.waitPrompt('ghosts:install-consent:request', p => p.purpose === 'ui-capability');
+  const cancelId = cancelPrompt.requestId as string;
+  assert.deepEqual((await winA.resolveInstallConsent({ requestId: cancelId, cancel: true })).body, { handled: true });
+  const cancelResult = await pendingCancel;
+  assert.equal(cancelResult.status, 200, JSON.stringify(cancelResult.body));
+  assert.deepEqual(cancelResult.body.result, { granted: false, state: 'pending' });
+  assert.equal(fs.existsSync(f.uiPromptsFile()), false);
+
+  const pendingDecline = winA.call('ghosts:request-ui-approval', f.richId);
+  const declinePrompt = await winA.waitPrompt(
+    'ghosts:install-consent:request',
+    p => p.purpose === 'ui-capability' && p.requestId !== cancelId,
+  );
+  const declineId = declinePrompt.requestId as string;
+  assert.deepEqual((await winB.resolveInstallConsent({ requestId: declineId, confirmed: false })).body, { handled: false });
+  assert.deepEqual((await winA.resolveInstallConsent({ requestId: declineId, confirmed: false })).body, { handled: true });
+  const declineResult = await pendingDecline;
+  assert.equal(declineResult.status, 200, JSON.stringify(declineResult.body));
+  assert.deepEqual(declineResult.body.result, { granted: false, state: 'declined' });
+  assert.equal(fs.existsSync(f.uiPromptsFile()), true);
+  assert.ok(f.publishedEvents.items.some(event => event.channel === 'ghosts:ui-prompts-changed'));
+
+  const pendingApprove = winA.call('ghosts:request-ui-approval', f.richId);
+  const approvePrompt = await winA.waitPrompt(
+    'ghosts:install-consent:request',
+    p => p.purpose === 'ui-capability' && p.requestId !== cancelId && p.requestId !== declineId,
+  );
+  const approveId = approvePrompt.requestId as string;
+  assert.deepEqual((await winA.resolveInstallConsent({ requestId: approveId, confirmed: true })).body, { handled: true });
+  const approveResult = await pendingApprove;
+  assert.equal(approveResult.status, 200, JSON.stringify(approveResult.body));
+  assert.deepEqual(approveResult.body.result, { granted: true, state: 'enabled' });
+  assert.equal(f.manager.listReadOnly().find(item => installedGhostStoragePart(item) === f.richId)?.uiCapabilityApproved, true);
+
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    assert.ok(f.delayTrace && f.delayTrace.first.some(ms => ms > 0), 'expected positive slow-fs delay');
+    context.diagnostic(
+      `plugin-confirmations approval/hold slow-fs seed=${process.env.CINDY_TEST_SLOW_FS_SEED ?? 'none'} max ms=${Math.max(...f.delayTrace.first)}`,
+    );
+  }
+});
+
+test('ghosts:form:resolve routes to original window, rejects cross-window/replay and invalidates on plugin retirement or disconnect', async context => {
+  const f = await createFixture(context);
+  const winSecondary = await f.openWindow('secondary');
+  const winMain = await f.openWindow('main');
+
+  const formPayload = {
+    title: 'Configure plugin',
+    fields: [{ key: 'title', label: 'Title', type: 'text', required: true }],
+  };
+
+  const firstForm = f.pluginWindowPrompts.handleFormRequest(f.richId, formPayload);
+  const prompt1 = await winMain.waitPrompt('ghosts:form-request');
+  const id1 = prompt1.requestId as string;
+  assert.equal(prompt1.document, winMain.docId);
+  assert.equal(winSecondary.events.some(event => event.channel === 'ghosts:form-request'), false);
+
+  const wrongWindow = await winSecondary.call('ghosts:form:resolve', {
+    requestId: id1,
+    answer: { outcome: 'submit', values: { title: 'Spoofed' } },
+  });
+  assert.equal(wrongWindow.status, 200, JSON.stringify(wrongWindow.body));
+  assert.deepEqual(wrongWindow.body.result, { handled: false });
+
+  const okSubmit = await winMain.call('ghosts:form:resolve', {
+    requestId: id1,
+    answer: { outcome: 'submit', values: { title: 'Verified' } },
+  });
+  assert.equal(okSubmit.status, 200, JSON.stringify(okSubmit.body));
+  assert.deepEqual(okSubmit.body.result, { handled: true });
+  const replay = await winMain.call('ghosts:form:resolve', {
+    requestId: id1,
+    answer: { outcome: 'submit', values: { title: 'Replay' } },
+  });
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body.result, { handled: false });
+  assert.deepEqual(await firstForm, { ok: true, outcome: 'submit', values: { title: 'Verified' } });
+  await winMain.waitPrompt('ghosts:form-dismissed', p => p.requestId === id1);
+
+  f.advanceClock(2_000);
+  const secondForm = f.pluginWindowPrompts.handleFormRequest(f.richId, formPayload);
+  const prompt2 = await winMain.waitPrompt('ghosts:form-request', p => p.requestId !== id1);
+  const id2 = prompt2.requestId as string;
+  f.pluginWindowPrompts.invalidatePlugin(f.richId);
+  assert.equal((await secondForm).ok, false);
+  await winMain.waitPrompt('ghosts:form-dismissed', p => p.requestId === id2);
+
+  f.advanceClock(2_000);
+  const thirdForm = f.pluginWindowPrompts.handleFormRequest(f.richId, formPayload);
+  await winMain.waitPrompt('ghosts:form-request', p => p.requestId !== id1 && p.requestId !== id2);
+  await winMain.retire();
+  assert.deepEqual(await thirdForm, { ok: true, outcome: 'cancel' });
+});
+
+test('ghosts:model-picker:resolve enforces original window, keeps picker open on unavailable/ACP route, and resolves once', async context => {
+  const f = await createFixture(context);
+  const winSecondary = await f.openWindow('secondary');
+  const winMain = await f.openWindow('main');
+
+  const validRoute = {
+    agentKind: 'codex',
+    providerId: 'prov-1',
+    model: 'gpt-confirm-test',
+    effort: '',
+    fastMode: false,
+  };
+  const missingRoute = {
+    agentKind: 'codex',
+    providerId: 'prov-1',
+    model: 'nonexistent-model',
+    effort: '',
+    fastMode: false,
+  };
+  const acpRoute = {
+    agentKind: 'acp',
+    providerId: 'prov-1',
+    model: 'gpt-confirm-test',
+    effort: '',
+    fastMode: false,
+  };
+
+  const firstPicker = f.pluginWindowPrompts.handleModelPickerRequest(f.richId, {});
+  const prompt1 = await winMain.waitPrompt('ghosts:model-picker:request');
+  const id1 = prompt1.requestId as string;
+  assert.equal(prompt1.document, winMain.docId);
+  assert.equal(winSecondary.events.some(event => event.channel === 'ghosts:model-picker:request'), false);
+
+  const wrongWindow = await winSecondary.call('ghosts:model-picker:resolve', {
+    requestId: id1,
+    route: validRoute,
+  });
+  assert.equal(wrongWindow.status, 200, JSON.stringify(wrongWindow.body));
+  assert.deepEqual(wrongWindow.body.result, { handled: false, accepted: false });
+
+  const badModel = await winMain.call('ghosts:model-picker:resolve', {
+    requestId: id1,
+    route: missingRoute,
+  });
+  assert.equal(badModel.status, 200, JSON.stringify(badModel.body));
+  assert.deepEqual(badModel.body.result, { handled: true, accepted: false });
+
+  const badAcp = await winMain.call('ghosts:model-picker:resolve', {
+    requestId: id1,
+    route: acpRoute,
+  });
+  assert.equal(badAcp.status, 200, JSON.stringify(badAcp.body));
+  assert.deepEqual(badAcp.body.result, { handled: true, accepted: false });
+
+  const accepted = await winMain.call('ghosts:model-picker:resolve', {
+    requestId: id1,
+    route: validRoute,
+  });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  assert.deepEqual(accepted.body.result, { handled: true, accepted: true });
+  const replay = await winMain.call('ghosts:model-picker:resolve', {
+    requestId: id1,
+    route: validRoute,
+  });
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body.result, { handled: false, accepted: false });
+  assert.deepEqual(await firstPicker, { ok: true, route: validRoute });
+  await winMain.waitPrompt('ghosts:model-picker:dismissed', p => p.requestId === id1);
+
+  const secondPicker = f.pluginWindowPrompts.handleModelPickerRequest(f.richId, {});
+  const prompt2 = await winMain.waitPrompt('ghosts:model-picker:request', p => p.requestId !== id1);
+  const id2 = prompt2.requestId as string;
+  const cancelled = await winMain.call('ghosts:model-picker:resolve', { requestId: id2, route: null });
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual(cancelled.body.result, { handled: true, accepted: true });
+  assert.equal((await secondPicker).ok, false);
+  await winMain.waitPrompt('ghosts:model-picker:dismissed', p => p.requestId === id2);
+});
+
+test('createWave4ConfirmationsWiring preserves group-room capabilities and delivers document-scoped plugin-publisher:confirm over SSE', async context => {
+  const f = await createFixture(context);
+  const winA = await f.openWindow('main');
+  const winB = await f.openWindow('secondary');
+
+  const bindingA = f.registeredBindings.get(winA.docId) as {
+    captureRoom?: unknown;
+    send?: (channel: string, payload: unknown) => void;
+  } | undefined;
+  assert.equal(typeof bindingA?.captureRoom, 'function');
+  assert.equal(typeof bindingA?.send, 'function');
+
+  assert.throws(() => bindingA!.send!('ghosts:unexpected-channel', { requestId: 'x' }), /PERMISSION_DENIED/);
+
+  bindingA!.send!('plugin-publisher:confirm', { requestId: 'pub-confirm-1' });
+  const received = await winA.waitPrompt('plugin-publisher:confirm', p => p.requestId === 'pub-confirm-1');
+  assert.equal(received.document, winA.docId);
+  assert.equal(received.streamId, winA.streamId);
+  assert.equal(winB.events.some(event => event.channel === 'plugin-publisher:confirm'), false);
+
+  bindingA!.send!('plugin-publisher:confirm', { dismissed: 'pub-confirm-1' });
+  const dismissed = await winA.waitPrompt('plugin-publisher:confirm', p => p.dismissed === 'pub-confirm-1');
+  assert.equal(dismissed.document, winA.docId);
+
+  await winA.retire();
+  assert.throws(() => bindingA!.send!('plugin-publisher:confirm', { requestId: 'pub-confirm-2' }), /PRECONDITION_FAILED/);
+});
+
+test('Host /api/interactions/respond enforces #21412 always-allow origin guard for untrusted, sharedTask, scopedPeer and non-forge requests', async context => {
+  const f = await createFixture(context);
+  const sessionId = 'session-always-allow';
+  const abort = new AbortController();
+  const forgePending = f.interactionBroker.requestHost(sessionId, {
+    kind: 'permission',
+    requestId: 'forge-install-1',
+    toolName: 'cindy.plugin.install',
+    input: {},
+    metadata: { hostOwnedConfirmation: 'plugin_install' },
+    suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  }, abort.signal, { isCurrent: () => true });
+
+  const ordinaryPending = f.interactionBroker.requestHost(sessionId, {
+    kind: 'permission',
+    requestId: 'ordinary-perm-1',
+    toolName: 'bash',
+    input: {},
+  }, abort.signal, { isCurrent: () => true });
+
+  const decisionWithKind = {
+    kind: 'permission',
+    behavior: 'allow',
+    permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  };
+  const decisionWithoutKind = {
+    behavior: 'allow',
+    permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  };
+
+  await assert.rejects(
+    f.hostService('/api/interactions/respond', { sessionId, requestId: 'forge-install-1', decision: decisionWithKind }, { trustedNativeClient: false }),
+    /PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    f.hostService('/api/interactions/respond', { sessionId, requestId: 'forge-install-1', decision: decisionWithoutKind }, { trustedNativeClient: false }),
+    /PERMISSION_DENIED/,
+  );
+
+  await assert.rejects(
+    runDeviceLinkInvokeContext({
+      channel: 'maker:resolve-interaction',
+      controllerDeviceId: 'guest-device',
+      controllerPlatform: 'desktop',
+      sharedTask: {
+        author: { sharedTaskId: 's1', sessionId, memberId: 'm1', accountId: 'a1', displayName: 'Guest' },
+        isCurrent: () => true,
+        authorize: () => true,
+      },
+    }, () => f.hostService('/api/interactions/respond', {
+      sessionId,
+      requestId: 'forge-install-1',
+      decision: decisionWithKind,
+    }, { trustedNativeClient: false })),
+    /PERMISSION_DENIED/,
+  );
+
+  await assert.rejects(
+    runDeviceLinkInvokeContext({
+      channel: 'maker:resolve-interaction',
+      controllerDeviceId: providerShareGuestPeer('s1', 'm1', 'g1'),
+      controllerPlatform: 'desktop',
+    }, () => f.hostService('/api/interactions/respond', {
+      sessionId,
+      requestId: 'forge-install-1',
+      decision: decisionWithKind,
+    }, { trustedNativeClient: false })),
+    /PERMISSION_DENIED/,
+  );
+
+  await assert.rejects(
+    f.hostService('/api/interactions/respond', {
+      sessionId,
+      requestId: 'ordinary-perm-1',
+      decision: decisionWithKind,
+    }, { trustedNativeClient: true }),
+    /INVALID_PARAMS/,
+  );
+
+  const ok = await f.hostService('/api/interactions/respond', {
+    sessionId,
+    requestId: 'forge-install-1',
+    decision: decisionWithKind,
+  }, { trustedNativeClient: true });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.body, { ok: true, accepted: true });
+  assert.deepEqual(await forgePending, decisionWithKind);
+
+  abort.abort();
+  await ordinaryPending;
+});

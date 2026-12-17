@@ -3,6 +3,8 @@ import { holdError } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
 import { readScopedHostSession } from './session-read-scope.ts';
+import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
+import { assertPluginInstallAlwaysAllowDecisionOrigin } from '../../desktop/src/main/maker-ipc/interactionResolveOrigin.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
@@ -103,7 +105,7 @@ export function createHostService(deps) {
 
     const allowed = held?.reason === 'HOST_OWNER_WRITE_DRAINING' ? READ_DURING_OWNER_DRAIN : ALLOWED_WHILE_HELD;
     if (held && !allowed.has(pathname)) throw holdError(held);
-    if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false)
+    if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false && body?.cancel !== true)
       throw holdError(held);
 
     if (
@@ -381,10 +383,28 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/ghosts/confirm/resolve' || url.pathname === '/api/ghosts/install-consent/resolve') {
         if (!context.caller) return { status: 403, body: { error: 'authenticated_controller_required' } };
-        if (typeof body.requestId !== 'string' || typeof body.confirmed !== 'boolean')
+        if (
+            body?.alwaysAllowForge !== undefined
+            || body?.grantForgeAlwaysAllow !== undefined
+            || body?.permissionUpdates !== undefined
+        ) {
+            return { status: 400, body: { error: 'invalid_confirmation' } };
+        }
+        const kind = url.pathname === '/api/ghosts/confirm/resolve' ? 'confirm' : 'install';
+        if (context.resolveDocumentConfirmation) {
+            if (context.trustedNativeClient !== true) {
+                throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+            }
+            const cancelling = body?.cancel === true && body?.confirmed === undefined;
+            if (typeof body?.requestId !== 'string' || !body.requestId || (!cancelling && typeof body.confirmed !== 'boolean'))
+                return { status: 400, body: { error: 'invalid_confirmation' } };
+            return { status: 200, body: { handled: context.resolveDocumentConfirmation(
+                kind, body.requestId, body.confirmed, cancelling) } };
+        }
+        if (typeof body.requestId !== 'string' || typeof body.confirmed !== 'boolean' || body?.cancel !== undefined)
             return { status: 400, body: { error: 'invalid_confirmation' } };
         return { status: 200, body: { handled: deps.resolvePluginConfirmation(context.caller,
-            url.pathname === '/api/ghosts/confirm/resolve' ? 'confirm' : 'install', body.requestId, body.confirmed) } };
+            kind, body.requestId, body.confirmed) } };
     }
     if (url.pathname === '/api/plugins/list') {
         return { status: 200, body: await deps.listPlugins() };
@@ -528,7 +548,23 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.interactions.pending(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/interactions/respond') {
-        const accepted = deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, String(body.requestId ?? ''), body.decision);
+        const requestId = String(body.requestId ?? '');
+        const rawDecision = body.decision;
+        const normalizedDecision = rawDecision && typeof rawDecision === 'object' && !Array.isArray(rawDecision)
+            && rawDecision.kind === undefined && rawDecision.behavior === 'allow'
+            ? { ...rawDecision, kind: 'permission' }
+            : rawDecision;
+        assertPluginInstallAlwaysAllowDecisionOrigin({
+            decision: normalizedDecision,
+            sharedTask: Boolean(getDeviceLinkInvokeContext()?.sharedTask),
+            assertTrustedLocalRenderer: () => {
+                if (context.trustedNativeClient !== true) {
+                    throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+                }
+            },
+            getPending: () => deps.interactions.getPending?.(requestId),
+        });
+        const accepted = deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, requestId, rawDecision);
         return { status: accepted ? 200 : 404, body: { ok: accepted, accepted } };
     }
     if (url.pathname === '/api/input/projection') {
