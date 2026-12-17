@@ -77,6 +77,7 @@ const h = vi.hoisted(() => ({
   input: vi.fn(),
   viewHeartbeat: vi.fn(),
   controllerState: null as null | { peer: string; controlling: boolean },
+  privacyFailed: vi.fn(async (_terminate: boolean) => {}),
   controllerRequest: vi.fn(async (..._args: any[]): Promise<unknown> => ({})),
   hostInput: vi.fn(),
   startInput: vi.fn(async () => {}),
@@ -276,6 +277,7 @@ vi.mock('../controller', () => ({
       return h.controllerState;
     }
     request = h.controllerRequest;
+    privacyFailed = h.privacyFailed;
     displayId = '1';
     changingDisplay = false;
     displayGeometryMatches = h.geometryMatches;
@@ -519,6 +521,20 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+it.each(['display-added', 'display-removed', 'display-metrics-changed'])(
+  'terminates a protected Windows session without a lock on %s', async (event) => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' });
+    h.privacyFailed.mockClear();
+    vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(true);
+    const extend = vi.spyOn(PrivacyScreen.prototype, 'extend');
+    h.screenHandlers.get(event)({}, { id: 1 }, ['bounds']);
+    expect(h.privacyFailed).toHaveBeenCalledExactlyOnceWith(true);
+    expect(extend).not.toHaveBeenCalled();
+    expect(h.stop).not.toHaveBeenCalled();
+    await flush();
+  },
+);
 
 it('binds the Windows mute helper for dictation without an active remote session', async () => {
   vi.stubGlobal('process', { ...process, platform: 'win32' });
