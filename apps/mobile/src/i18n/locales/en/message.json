@@ -520,6 +520,7 @@
     "agentSwitchLocation": "Agent moved to {{device}}",
     "agentSwitchLocationThisComputer": "Agent moved back to this computer",
     "agentSwitchLocationOtherComputer": "Agent moved to another computer",
+    "agentSwitchSharedConnection": "Shared model connection updated",
     "agentSwitchLocationQuotaRebalance": "its quota should be used first",
     "learnStarted": "Skill learning started",
     "learnStartedBody": "Distillation runs in the background on desktop. When it's done, review the skill draft on desktop.",

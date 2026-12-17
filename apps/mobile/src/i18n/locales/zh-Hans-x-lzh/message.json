@@ -517,6 +517,7 @@
     "agentSwitchLocation": "Agent 移至 {{device}} 行之",
     "agentSwitchLocationThisComputer": "Agent 归此机行之",
     "agentSwitchLocationOtherComputer": "Agent 移至他机行之",
+    "agentSwitchSharedConnection": "共享模型之连线已易",
     "agentSwitchLocationQuotaRebalance": "此名籍之限额宜先用",
     "learnStarted": "技艺修习已启",
     "learnStartedBody": "蒸馏于机上幕后行之，毕则请至机上审阅技艺草案。",

@@ -525,6 +525,7 @@
     "agentSwitchLocation": "Agent 실행 위치가 {{device}}(으)로 변경됨",
     "agentSwitchLocationThisComputer": "Agent 실행 위치가 이 컴퓨터로 돌아옴",
     "agentSwitchLocationOtherComputer": "Agent 실행 위치가 다른 컴퓨터로 변경됨",
+    "agentSwitchSharedConnection": "공유 모델 연결을 변경했습니다",
     "agentSwitchLocationQuotaRebalance": "이 계정의 할당량을 먼저 쓰기 위해",
     "learnStarted": "스킬 학습을 시작했습니다",
     "learnStartedBody": "증류는 데스크톱 백그라운드에서 진행됩니다. 완료되면 데스크톱에서 스킬 초안을 확인하고 검토하세요.",

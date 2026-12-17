@@ -520,6 +520,7 @@
     "agentSwitchLocation": "Agent dipindahkan ke {{device}}",
     "agentSwitchLocationThisComputer": "Agent dijalankan lagi di komputer ini",
     "agentSwitchLocationOtherComputer": "Agent dipindahkan ke komputer lain",
+    "agentSwitchSharedConnection": "Koneksi ke model yang dibagikan diperbarui",
     "agentSwitchLocationQuotaRebalance": "Kuota akun ini sebaiknya dipakai lebih dulu",
     "learnStarted": "Pembelajaran Skill dimulai",
     "learnStartedBody": "Distilasi berjalan di latar belakang di desktop. Setelah selesai, buka desktop untuk memeriksa dan menilai draf Skill.",

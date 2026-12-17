@@ -521,6 +521,7 @@
     "agentSwitchLocation": "El Agent se trasladó a {{device}}",
     "agentSwitchLocationThisComputer": "El Agent volvió a esta computadora",
     "agentSwitchLocationOtherComputer": "El Agent se trasladó a otra computadora",
+    "agentSwitchSharedConnection": "Se cambió la conexión del modelo compartido",
     "agentSwitchLocationQuotaRebalance": "su cuota debe usarse primero",
     "learnStarted": "El aprendizaje de habilidades comenzó",
     "learnStartedBody": "La destilación se ejecuta en segundo plano en el escritorio. Cuando termine, revisa el borrador de la habilidad en el escritorio.",
