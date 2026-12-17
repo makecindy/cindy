@@ -55,6 +55,7 @@ import {
   WorkspaceCleanupEntryRow,
   WorkspaceCleanupPane,
   WorktreeModeCard,
+  type WorktreeModeCardProps,
 } from './BranchWorkspaceSubpanes';
 import type { BranchCleanupFocusScopes } from '@/lib/branchCleanupPrompt';
 import type { ReactNode } from 'react';
@@ -154,6 +155,7 @@ export interface WorktreeChipsRowProps {
   onSelectExistingWorktree?: (wt: SelectedExistingWorktree | null) => void;
   onReturnToMain?: () => void;
   perProjectScope?: boolean;
+  worktreeDefaults?: WorktreeModeCardProps['worktreeDefaults'];
   onDemand?: boolean;
   onIsolationChange?: (onDemand: boolean) => void;
   sourceBranch: string;
@@ -205,6 +207,7 @@ export function WorktreeChipsRow({
   onSelectExistingWorktree,
   onReturnToMain,
   perProjectScope = false,
+  worktreeDefaults,
   onDemand = false,
   onIsolationChange,
   sourceBranch,
@@ -745,6 +748,7 @@ export function WorktreeChipsRow({
           onIsolationChange={onIsolationChange}
           recommendOnDemand={detect.data?.recommendOnDemand}
           perProjectScope={perProjectScope}
+          worktreeDefaults={worktreeDefaults}
           branchSourceSelected={effectiveWorktreeEnabled && !!(effectiveOneOffBranch || sourceBranch)}
           branchInteractive={branchInteractive}
           checkoutBusy={checkout.busy}
@@ -1008,6 +1012,7 @@ export function BranchWorktreeChip({
   existingWorktree = null,
   linkedWorktrees,
   perProjectScope = false,
+  worktreeDefaults,
   recommendOnDemand,
   onDemand = false,
   onIsolationChange,
@@ -1064,6 +1069,7 @@ export function BranchWorktreeChip({
   existingWorktree?: SelectedExistingWorktree | null;
   linkedWorktrees?: LinkedWorktreeInfo[];
   perProjectScope?: boolean;
+  worktreeDefaults?: WorktreeModeCardProps['worktreeDefaults'];
   onDemand?: boolean;
   recommendOnDemand?: boolean;
   onIsolationChange?: (onDemand: boolean) => void;
@@ -1728,6 +1734,7 @@ export function BranchWorktreeChip({
                   onIsolationChange={onIsolationChange}
                   recommendOnDemand={recommendOnDemand}
                   perProjectScope={perProjectScope}
+                  worktreeDefaults={deviceId || readOnlyHead || isOneOff || existingWorktree ? undefined : worktreeDefaults}
                   disabled={checkboxDisabled}
                   returnToMainDisabled={exitDisabled || checkoutBusy}
                   cantUseReason={cantUseReason}

@@ -1056,13 +1056,21 @@ export function setProjectWorktreePreference(repoOrCwd: string, enabled: boolean
     setWorktreePreference(enabled, mode);
     return;
   }
-  const flag = enabled === true;
+  writeProjectWorktreePreference(key, enabled === true, mode);
+}
+
+export function resetProjectWorktreePreference(repoOrCwd: string): void {
+  const key = normalizeWorktreeProjectKey(repoOrCwd);
+  if (key) writeProjectWorktreePreference(key, null);
+}
+
+function writeProjectWorktreePreference(key: string, enabled: boolean | null, mode?: WorktreeMode): void {
   const stored = typeof window !== 'undefined' ? readStoredDraftRecord() : undefined;
-  const storedMap = stored ? sanitizeWorktreeEnabledByProject(stored.worktreeEnabledByProject) : {};
-  const mergedMap: Record<string, boolean> = {
-    ...(stored ? storedMap : (currentDraft.worktreeEnabledByProject ?? {})),
-    [key]: flag,
-  };
+  const mergedMap = stored
+    ? sanitizeWorktreeEnabledByProject(stored.worktreeEnabledByProject)
+    : { ...currentDraft.worktreeEnabledByProject };
+  if (enabled === null) delete mergedMap[key];
+  else mergedMap[key] = enabled;
   const previousModes = sanitizeWorktreeEnabledByProject(stored ? stored.worktreeOnDemandByProject : currentDraft.worktreeOnDemandByProject);
   const keys = Object.keys(mergedMap);
   if (keys.length > MAX_PROJECT_WORKTREE_PREFS) {
@@ -1082,8 +1090,9 @@ export function setProjectWorktreePreference(repoOrCwd: string, enabled: boolean
       preferenceSyncFallback = 'worktree-only';
     }
   }
+  const latest = extractStoredWorktreePreference(stored);
   currentDraft = {
-    ...currentDraft,
+    ...(latest ? mergeStoredWorktreePreference(currentDraft, latest) : currentDraft),
     worktreeEnabledByProject: mergedMap,
     worktreeOnDemandByProject,
   };
