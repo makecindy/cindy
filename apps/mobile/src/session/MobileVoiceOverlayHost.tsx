@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -8,10 +8,13 @@ import {
   StyleSheet,
   View,
   useWindowDimensions,
+  type LayoutChangeEvent,
   type ScrollViewInstance,
   type ViewInstance,
 } from 'react-native';
 import { ArrowUp, Pencil, X } from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Defs, Ellipse, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { Text } from '@/components/AppText';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { playHaptic } from '@/platform/haptics';
@@ -26,8 +29,14 @@ import {
 } from './mobileVoiceOverlayStore';
 
 const COUNTDOWN_SECONDS = 10;
-const LEVEL_WEIGHTS = [0.45, 0.75, 1, 0.75, 0.45];
 const WAVEFORM_BAR_COUNT = 25;
+const FADE_HEIGHT = 120;
+const ZONE_SIZE = 60;
+const ARC_HEIGHT = 78;
+const ROW_MAX_WIDTH = 520;
+const BUBBLE_MAX_WIDTH = 640;
+const BUBBLE_MAX_HEIGHT = 240;
+const PANEL_HEIGHT_ESTIMATE = 184;
 
 function resolveOverlayHint(state: MobileVoiceOverlayState, elapsedSeconds: number): string {
   const total = Math.max(1, Math.round(state.limitSeconds));
@@ -60,10 +69,13 @@ export function MobileVoiceOverlayHost() {
 }
 
 function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }) {
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const reduceMotion = useReduceMotionEnabled();
   const { width: windowWidth } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const fadeGradientId = `mobileVoiceOverlayFade-${useId().replace(/:/g, '')}`;
+  const [panelHeight, setPanelHeight] = useState(PANEL_HEIGHT_ESTIMATE + insets.bottom);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [waveSamples, setWaveSamples] = useState<number[]>(
     () => Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06),
@@ -150,8 +162,17 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
     chooseMobileVoiceOverlayAction(state.sessionId, action);
   }, [interactiveTap, state.sessionId]);
 
-  const domeWidth = Math.max(windowWidth * 1.8, 540);
-  const domeLeft = (windowWidth - domeWidth) / 2;
+  const handlePanelLayout = useCallback((event: LayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.height);
+    if (next > 0) setPanelHeight(next);
+  }, []);
+
+  const showBubble = !transcriptEmpty || state.phase === 'preparing';
+  const arcTotalHeight = ARC_HEIGHT + insets.bottom;
+  const veilOpacity = mode === 'dark' ? 0.6 : 0.5;
+  const listeningHint = transcriptEmpty && state.phase !== 'preparing'
+    ? `${state.strings.listening} ${hint}`
+    : hint;
 
   return (
     <View
@@ -160,186 +181,193 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
       style={styles.root}
       testID="mobileVoiceOverlay.root"
     >
-      <View pointerEvents="none" style={styles.backdrop} />
+      <View pointerEvents="none" style={[styles.veil, { opacity: veilOpacity }]} />
+      <View pointerEvents="none" style={[styles.fade, { bottom: panelHeight }]}>
+        <Svg height={FADE_HEIGHT} width="100%">
+          <Defs>
+            <LinearGradient id={fadeGradientId} x1="0" x2="0" y1="0" y2="1">
+              <Stop offset="0" stopColor={colors.surface} stopOpacity={0} />
+              <Stop offset="0.4" stopColor={colors.surface} stopOpacity={0.35} />
+              <Stop offset="0.75" stopColor={colors.surface} stopOpacity={0.8} />
+              <Stop offset="1" stopColor={colors.surface} stopOpacity={1} />
+            </LinearGradient>
+          </Defs>
+          <Rect fill={`url(#${fadeGradientId})`} height={FADE_HEIGHT} width="100%" x={0} y={0} />
+        </Svg>
+      </View>
+      <View pointerEvents="none" style={[styles.panelBackground, { height: panelHeight }]} />
       <View style={styles.content}>
         <View style={styles.spacer} />
-        <View
-          style={[
-            styles.bubble,
-            transcriptEmpty ? styles.bubbleCompact : styles.bubbleExpanded,
-            cancelling && styles.bubbleCancelling,
-          ]}
-          testID="mobileVoiceOverlay.bubble"
-        >
-          {state.phase === 'preparing' && transcriptEmpty ? (
-            <View style={styles.preparingRow}>
-              <ActivityIndicator color={colors.textSecondary} size="small" />
-              <Text style={styles.preparingText}>{state.strings.preparing}</Text>
-            </View>
-          ) : transcriptEmpty ? (
-            <View style={styles.levelBarsRow}>
-              {LEVEL_WEIGHTS.map((weight, index) => (
-                <View
-                  key={index}
-                  style={[
-                    styles.levelBar,
-                    {
-                      height: 6 + 18 * weight * Math.max(0.08, Math.min(1, state.level)),
-                    },
-                  ]}
-                />
-              ))}
-            </View>
-          ) : (
-            <View style={styles.transcriptWrap}>
-              <ScrollView
-                ref={scrollRef}
-                onContentSizeChange={() => {
-                  scrollRef.current?.scrollToEnd({ animated: false });
-                }}
-                showsVerticalScrollIndicator={false}
-                style={styles.transcriptScroll}
+        {showBubble ? (
+          <View
+            style={[
+              styles.bubble,
+              transcriptEmpty ? styles.bubbleCompact : styles.bubbleExpanded,
+              cancelling && styles.bubbleCancelling,
+            ]}
+            testID="mobileVoiceOverlay.bubble"
+          >
+            {transcriptEmpty ? (
+              <View style={styles.preparingRow}>
+                <ActivityIndicator color={colors.textSecondary} size="small" />
+                <Text style={styles.preparingText}>{state.strings.preparing}</Text>
+              </View>
+            ) : (
+              <View style={[styles.transcriptWrap, cancelling && styles.transcriptCancelling]}>
+                <ScrollView
+                  ref={scrollRef}
+                  onContentSizeChange={() => {
+                    scrollRef.current?.scrollToEnd({ animated: false });
+                  }}
+                  showsVerticalScrollIndicator={false}
+                  style={styles.transcriptScroll}
+                >
+                  <Text style={styles.transcriptText} testID="mobileVoiceOverlay.text">
+                    <Text style={styles.transcriptSettled}>{state.settled}</Text>
+                    <Text style={styles.transcriptPending}>{state.pending}</Text>
+                  </Text>
+                </ScrollView>
+                {state.closing && !cancelling ? (
+                  <View pointerEvents="none" style={styles.closingSpinner}>
+                    <ActivityIndicator color={colors.textSecondary} size="small" />
+                  </View>
+                ) : null}
+              </View>
+            )}
+          </View>
+        ) : null}
+
+        <View onLayout={handlePanelLayout} testID="mobileVoiceOverlay.panel">
+          <View style={styles.zoneRow}>
+            <View ref={cancelRef} collapsable={false} onLayout={measureZones}>
+              <Pressable
+                accessibilityLabel={state.strings.cancel}
+                accessibilityRole="button"
+                disabled={!interactiveTap}
+                onPress={() => handleChoose('cancel')}
+                style={styles.zoneItem}
+                testID="mobileVoiceOverlay.cancel"
               >
-                <Text style={styles.transcriptText} testID="mobileVoiceOverlay.text">
-                  <Text style={styles.transcriptSettled}>{state.settled}</Text>
-                  <Text style={styles.transcriptPending}>{state.pending}</Text>
+                <View
+                  style={[
+                    styles.zoneCircle,
+                    state.zone === 'cancel' && styles.zoneCircleActive,
+                  ]}
+                >
+                  <X
+                    color={state.zone === 'cancel' ? colors.ctaText : colors.textPrimary}
+                    size={iconSize.xl}
+                    strokeWidth={iconStroke.medium}
+                  />
+                </View>
+                <Text
+                  style={[
+                    styles.zoneLabel,
+                    state.zone === 'cancel' && styles.zoneLabelActive,
+                  ]}
+                >
+                  {state.strings.cancel}
                 </Text>
-              </ScrollView>
-              {state.closing && !cancelling ? (
-                <View pointerEvents="none" style={styles.closingSpinner}>
-                  <ActivityIndicator color={colors.textSecondary} size="small" />
+              </Pressable>
+            </View>
+
+            <View style={styles.hintSlot}>
+              <Text
+                accessibilityLabel={listeningHint}
+                numberOfLines={2}
+                style={[styles.hintText, state.zone !== 'send' && styles.hintTextActive]}
+                testID="mobileVoiceOverlay.hint"
+              >
+                {hint}
+              </Text>
+            </View>
+
+            <View ref={editRef} collapsable={false} onLayout={measureZones}>
+              <Pressable
+                accessibilityLabel={state.strings.edit}
+                accessibilityRole="button"
+                disabled={!interactiveTap}
+                onPress={() => handleChoose('edit')}
+                style={styles.zoneItem}
+                testID="mobileVoiceOverlay.edit"
+              >
+                <View
+                  style={[
+                    styles.zoneCircle,
+                    state.zone === 'edit' && styles.zoneCircleActive,
+                  ]}
+                >
+                  <Pencil
+                    color={state.zone === 'edit' ? colors.ctaText : colors.textPrimary}
+                    size={iconSize.xl}
+                    strokeWidth={iconStroke.medium}
+                  />
+                </View>
+                <Text
+                  style={[
+                    styles.zoneLabel,
+                    state.zone === 'edit' && styles.zoneLabelActive,
+                  ]}
+                >
+                  {state.strings.edit}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+
+          <Pressable
+            accessibilityLabel={state.tapMode ? state.strings.send : state.strings.releaseToSend}
+            accessibilityRole="button"
+            disabled={!interactiveTap}
+            onPress={() => handleChoose('send')}
+            style={[styles.sendArcHit, { height: arcTotalHeight }]}
+            testID="mobileVoiceOverlay.send"
+          >
+            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+              <Svg height={arcTotalHeight} width={windowWidth}>
+                <Ellipse
+                  cx={windowWidth / 2}
+                  cy={arcTotalHeight * 1.1}
+                  fill={colors.surfaceElevated}
+                  opacity={state.zone === 'send' ? 1 : 0.6}
+                  rx={windowWidth * 0.9}
+                  ry={arcTotalHeight * 1.1}
+                  stroke={colors.border}
+                  strokeWidth={StyleSheet.hairlineWidth}
+                />
+              </Svg>
+            </View>
+            <View pointerEvents="none" style={styles.sendArcContent}>
+              {(!state.tapMode || !state.held) ? (
+                <View style={styles.waveformRow}>
+                  {waveSamples.map((sample, index) => {
+                    const value = reduceMotion ? state.level : sample;
+                    const ratio = 0.35 + (0.65 * index) / (WAVEFORM_BAR_COUNT - 1);
+                    return (
+                      <View
+                        key={index}
+                        style={[
+                          styles.waveformBar,
+                          {
+                            backgroundColor: state.zone === 'send' ? colors.textPrimary : colors.textTertiary,
+                            opacity: ratio,
+                            height: 4 + 24 * Math.max(0.06, Math.min(1, value)),
+                          },
+                        ]}
+                      />
+                    );
+                  })}
+                </View>
+              ) : null}
+              {state.tapMode ? (
+                <View style={styles.tapSendLabelRow}>
+                  <ArrowUp color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.bold} />
+                  <Text style={styles.tapSendLabel}>{state.strings.send}</Text>
                 </View>
               ) : null}
             </View>
-          )}
+          </Pressable>
         </View>
-
-        <Text style={styles.hintText} testID="mobileVoiceOverlay.hint">
-          {hint}
-        </Text>
-
-        <View style={styles.zoneRow}>
-          <View ref={cancelRef} collapsable={false} onLayout={measureZones}>
-            <Pressable
-              accessibilityLabel={state.strings.cancel}
-              accessibilityRole="button"
-              disabled={!interactiveTap}
-              onPress={() => handleChoose('cancel')}
-              style={styles.zoneItem}
-              testID="mobileVoiceOverlay.cancel"
-            >
-              <View
-                style={[
-                  styles.zoneCircle,
-                  state.zone === 'cancel' && styles.zoneCircleActive,
-                ]}
-              >
-                <X
-                  color={state.zone === 'cancel' ? colors.ctaText : colors.textPrimary}
-                  size={iconSize.xxl}
-                  strokeWidth={iconStroke.medium}
-                />
-              </View>
-              <Text
-                style={[
-                  styles.zoneLabel,
-                  state.zone === 'cancel' && styles.zoneLabelActive,
-                ]}
-              >
-                {state.strings.cancel}
-              </Text>
-            </Pressable>
-          </View>
-
-          <View ref={editRef} collapsable={false} onLayout={measureZones}>
-            <Pressable
-              accessibilityLabel={state.strings.edit}
-              accessibilityRole="button"
-              disabled={!interactiveTap}
-              onPress={() => handleChoose('edit')}
-              style={styles.zoneItem}
-              testID="mobileVoiceOverlay.edit"
-            >
-              <View
-                style={[
-                  styles.zoneCircle,
-                  state.zone === 'edit' && styles.zoneCircleActive,
-                ]}
-              >
-                <Pencil
-                  color={state.zone === 'edit' ? colors.ctaText : colors.textPrimary}
-                  size={iconSize.xxl}
-                  strokeWidth={iconStroke.medium}
-                />
-              </View>
-              <Text
-                style={[
-                  styles.zoneLabel,
-                  state.zone === 'edit' && styles.zoneLabelActive,
-                ]}
-              >
-                {state.strings.edit}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-
-        <Pressable
-          accessibilityLabel={state.tapMode ? state.strings.send : state.strings.releaseToSend}
-          accessibilityRole="button"
-          disabled={!interactiveTap}
-          onPress={() => handleChoose('send')}
-          style={styles.sendArcHit}
-          testID="mobileVoiceOverlay.send"
-        >
-          <View
-            pointerEvents="none"
-            style={[
-              styles.sendArcDome,
-              {
-                width: domeWidth,
-                left: domeLeft,
-                borderRadius: domeWidth / 2,
-              },
-              state.zone !== 'send' && styles.sendArcDomeDimmed,
-            ]}
-          />
-          <View
-            pointerEvents="none"
-            style={[
-              styles.sendArcContent,
-              state.tapMode && !state.held ? styles.sendArcContentTapWave : styles.sendArcContentCentered,
-            ]}
-          >
-            {(!state.tapMode || !state.held) ? (
-              <View style={styles.waveformRow}>
-                {waveSamples.map((sample, index) => {
-                  const value = reduceMotion ? state.level : sample;
-                  const ratio = 0.35 + (0.65 * index) / (WAVEFORM_BAR_COUNT - 1);
-                  return (
-                    <View
-                      key={index}
-                      style={[
-                        styles.waveformBar,
-                        {
-                          backgroundColor: state.zone === 'send' ? colors.textPrimary : colors.textTertiary,
-                          opacity: ratio,
-                          height: 4 + 24 * Math.max(0.06, Math.min(1, value)),
-                        },
-                      ]}
-                    />
-                  );
-                })}
-              </View>
-            ) : null}
-            {state.tapMode ? (
-              <View style={styles.tapSendLabelRow}>
-                <ArrowUp color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.bold} />
-                <Text style={styles.tapSendLabel}>{state.strings.send}</Text>
-              </View>
-            ) : null}
-          </View>
-        </Pressable>
       </View>
     </View>
   );
@@ -352,10 +380,22 @@ function makeStyles(colors: ThemeColors) {
       zIndex: 9999,
       elevation: 100,
     },
-    backdrop: {
+    veil: {
       ...StyleSheet.absoluteFill,
       backgroundColor: colors.surface,
-      opacity: 0.92,
+    },
+    fade: {
+      height: FADE_HEIGHT,
+      left: 0,
+      position: 'absolute',
+      right: 0,
+    },
+    panelBackground: {
+      backgroundColor: colors.surface,
+      bottom: 0,
+      left: 0,
+      position: 'absolute',
+      right: 0,
     },
     content: {
       flex: 1,
@@ -371,7 +411,9 @@ function makeStyles(colors: ThemeColors) {
       borderColor: colors.border,
       borderRadius: radius.container,
       borderWidth: StyleSheet.hairlineWidth,
-      marginHorizontal: 24,
+      marginBottom: 6,
+      marginHorizontal: 16,
+      maxWidth: BUBBLE_MAX_WIDTH,
       overflow: 'hidden',
     },
     bubbleCompact: {
@@ -381,7 +423,6 @@ function makeStyles(colors: ThemeColors) {
       alignSelf: 'stretch',
     },
     bubbleCancelling: {
-      opacity: 0.4,
       transform: [{ scale: 0.97 }],
     },
     preparingRow: {
@@ -396,26 +437,15 @@ function makeStyles(colors: ThemeColors) {
       fontSize: typeScale.bodySmall,
       lineHeight: lineHeight.bodySmall,
     },
-    levelBarsRow: {
-      alignItems: 'center',
-      flexDirection: 'row',
-      gap: 4,
-      height: 62,
-      justifyContent: 'center',
-      paddingHorizontal: 26,
-      paddingVertical: 18,
-    },
-    levelBar: {
-      backgroundColor: colors.textPrimary,
-      borderRadius: radius.pill,
-      width: 4,
-    },
     transcriptWrap: {
-      maxHeight: 260,
+      maxHeight: BUBBLE_MAX_HEIGHT,
       position: 'relative',
     },
+    transcriptCancelling: {
+      opacity: 0.4,
+    },
     transcriptScroll: {
-      maxHeight: 260,
+      maxHeight: BUBBLE_MAX_HEIGHT,
     },
     transcriptText: {
       fontSize: typeScale.subtitle,
@@ -434,24 +464,20 @@ function makeStyles(colors: ThemeColors) {
       position: 'absolute',
       right: 10,
     },
-    hintText: {
-      color: colors.textSecondary,
-      fontSize: typeScale.bodySmall,
-      lineHeight: lineHeight.bodySmall,
-      fontWeight: fontWeight.medium,
-      marginTop: 16,
-      textAlign: 'center',
-    },
     zoneRow: {
+      alignItems: 'flex-start',
+      alignSelf: 'center',
       flexDirection: 'row',
-      justifyContent: 'space-between',
-      paddingBottom: 24,
-      paddingHorizontal: 40,
-      paddingTop: 34,
+      gap: 8,
+      maxWidth: ROW_MAX_WIDTH,
+      paddingBottom: 10,
+      paddingHorizontal: 28,
+      paddingTop: 12,
+      width: '100%',
     },
     zoneItem: {
       alignItems: 'center',
-      gap: 10,
+      gap: 6,
     },
     zoneCircle: {
       alignItems: 'center',
@@ -459,9 +485,9 @@ function makeStyles(colors: ThemeColors) {
       borderColor: colors.border,
       borderRadius: radius.pill,
       borderWidth: StyleSheet.hairlineWidth,
-      height: 72,
+      height: ZONE_SIZE,
       justifyContent: 'center',
-      width: 72,
+      width: ZONE_SIZE,
     },
     zoneCircleActive: {
       backgroundColor: colors.cta,
@@ -477,33 +503,34 @@ function makeStyles(colors: ThemeColors) {
     zoneLabelActive: {
       color: colors.textPrimary,
     },
+    hintSlot: {
+      alignItems: 'center',
+      flex: 1,
+      justifyContent: 'center',
+      minHeight: ZONE_SIZE,
+    },
+    hintText: {
+      color: colors.textSecondary,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+      fontWeight: fontWeight.medium,
+      fontVariant: ['tabular-nums'],
+      textAlign: 'center',
+    },
+    hintTextActive: {
+      color: colors.textPrimary,
+    },
     sendArcHit: {
-      height: 140,
       overflow: 'hidden',
       position: 'relative',
       width: '100%',
     },
-    sendArcDome: {
-      backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderWidth: StyleSheet.hairlineWidth,
-      height: 308,
-      position: 'absolute',
-      top: 0,
-    },
-    sendArcDomeDimmed: {
-      opacity: 0.6,
-    },
     sendArcContent: {
       alignItems: 'center',
-      gap: 10,
+      gap: 8,
+      height: ARC_HEIGHT,
+      justifyContent: 'center',
       width: '100%',
-    },
-    sendArcContentTapWave: {
-      paddingTop: 34,
-    },
-    sendArcContentCentered: {
-      paddingTop: 50,
     },
     waveformRow: {
       alignItems: 'center',
