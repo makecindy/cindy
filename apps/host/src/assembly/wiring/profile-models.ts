@@ -1,3 +1,4 @@
+import { providerAdminFor } from '../../ipc-bindings/provider-custom.js';
 import type { createProviderGroupBindings } from '../../../../desktop/src/main/provider-group/bindings.js';
 import type { createProviderGroupStore } from '../../../../desktop/src/main/provider-group/storeCore.js';
 import type { createHostAuxiliaryModels } from '../../agent/auxiliary-models.js';
@@ -33,6 +34,36 @@ export interface ProfileModelsServices extends Pick<SharedWiringServices,
   readonly refreshByokOwner: () => void;
 }
 
+type Writers = import('../provider-custom.js').HostProviderCustomAssemblyPorts;
+export type WriterSource = Pick<ProfileModelsServices, 'hostProviderSettings' | 'providerConfig' | 'agentGraph'
+  | 'hostProviderGroups' | 'hostProviderBindings' | 'profileWritableListeners' | 'inputQueue'>;
+const writers = new WeakMap<WriterSource, Writers>();
+export function providerWriters(ports: WriterSource) {
+  const existing = writers.get(ports);
+  if (existing) return existing;
+  const source: Writers = {
+    ...ports.hostProviderSettings,
+    providerCustom: {
+      getConfig: () => ports.providerConfig,
+      codexHostChange: () => ports.agentGraph?.codexCustomProviderHostChange ?? null,
+      hasProviderGroup: providerId => ports.hostProviderGroups.readProviderGroup(providerId) !== null,
+      withProviderGroupMutation: (run, options) => withProviderGroupMutation(run, options),
+      pruneProviderGroupBindings: (providerId, assertWritable) =>
+        ports.hostProviderBindings.pruneProviderGroupBindings(providerId, null, undefined, { assertWritable }),
+      onProfileWritable: listener => { ports.profileWritableListeners.add(listener); },
+    },
+    isOwnerCurrent: ingress => {
+      const now = getActiveDataOwnerPushStamp();
+      return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+    },
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => ports.inputQueue.profileHoldGeneration(),
+  };
+  const result = { ...source, admin: providerAdminFor(source, source.providerSettingsQueues) };
+  writers.set(ports, result);
+  return result;
+}
+
 export function wireProfileModels(ports: ProfileModelsServices) {
   return {
     billing: {
@@ -44,24 +75,7 @@ export function wireProfileModels(ports: ProfileModelsServices) {
     },
     ownerLocationResets: () => ({ ...ports.ownerLocations, ...ports.taskWriteAdmission }),
     profile: ports.hostProfile,
-    providerCustom: {
-      ...ports.hostProviderSettings,
-      providerCustom: {
-        getConfig: () => ports.providerConfig,
-        codexHostChange: () => ports.agentGraph?.codexCustomProviderHostChange ?? null,
-        hasProviderGroup: providerId => ports.hostProviderGroups.readProviderGroup(providerId) !== null,
-        withProviderGroupMutation: (run, options) => withProviderGroupMutation(run, options),
-        pruneProviderGroupBindings: (providerId, assertWritable) =>
-          ports.hostProviderBindings.pruneProviderGroupBindings(providerId, null, undefined, { assertWritable }),
-        onProfileWritable: listener => { ports.profileWritableListeners.add(listener); },
-      },
-      isOwnerCurrent: ingress => {
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-      profileHoldGeneration: () => ports.inputQueue.profileHoldGeneration(),
-    },
+    providerCustom: providerWriters(ports),
     auxiliaryModels: ports.hostAuxiliaryModels.ipc,
     chatEmbedding: {
       userDataDir: getUserDataDir,

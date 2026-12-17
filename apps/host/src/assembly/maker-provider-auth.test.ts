@@ -1,0 +1,449 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { realpathSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { PROVIDER_IMPORT_EXAMPLE_JSON } from '../../../desktop/src/shared/providerImportExample.js';
+import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending,
+  onAppSessionInvalidated, ownerScopedUserDataPath,
+} from '../../../desktop/src/main/appSessionState.js';
+import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { createHostWindowRoles, nativeWindowPublicKey } from '../../../desktop/src/main/hostWindowRoleCore.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { admitHostProfile } from '../agent/handover-admission.js';
+import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
+import { createEventHub } from '../events.mjs';
+import { createHostConfirmations } from '../host-confirmations.js';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { resolveHostRegion } from '../profile-path.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createHostServer } from '../server.mjs';
+import { createHostAssemblyContext } from './context.js';
+import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.js';
+import { requiresNativeOwnerEvent } from './native-owner-events.js';
+import type { DocumentRegistration } from './request-document.js';
+import { createSessionControlAdmission } from './wiring/services.js';
+import { installProviderImportWindow } from '../../../desktop/src/main/provider-import/providerImportWindowCore.js';
+import { createCredentialStore } from '../credentials/store.mjs';
+import { createHostProviderConfig } from '../agent/provider-config.js';
+import { createProviderSettingsQueues } from '../ipc-bindings/provider-custom.js';
+import { hostAssemblySources } from './wiring/index.js';
+
+const pick = 'maker:provider:import:file';
+const confirm = 'maker:provider:import:confirm';
+const preview = 'maker:provider:import:preview';
+const cancel = 'maker:provider:import:cancel';
+
+interface FixtureState {
+  held: boolean;
+  generation: number;
+  changes: number;
+  writes: number;
+  picks: number;
+  grants: number;
+  stream?: string;
+  selection?: () => void;
+  decision?: (destination?: string) => boolean | Promise<boolean>;
+  committed?: () => void;
+  intercept?: (input: { args: unknown[] }) => void;
+}
+
+async function fixture(t: TestContext) {
+  const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'provider-access-')));
+  const profile = path.join(root, 'CindyHost', resolveHostRegion());
+  const source = path.join(root, 'source');
+  await fs.mkdir(source);
+  await fs.mkdir(profile, { recursive: true });
+  const previous = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = root;
+  const state: FixtureState = { held: false, generation: 0, changes: 0, writes: 0, picks: 0, grants: 0 };
+  const changeHold = () => { state.held = !state.held; state.generation++; };
+  const lifetime = new AbortController();
+  const occupancy = await admitHostProfile(profile, path.join(root, 'migrations'), {
+    target: profile, importSource: source, assertCurrent: () => lifetime.signal.throwIfAborted(),
+    verifyRetirement: async profilePath => ({
+      profile: profilePath, inventory: 'complete', writerPids: [],
+      telegram: 'unused', discord: 'unused', feishu: 'unused',
+    }),
+  }, () => state.held);
+  const lease = occupancy.admission;
+  assert.ok(lease);
+  configureAppDataDir(root);
+  configureUserDataDir(profile);
+  commitVolatileAppSession('cloud', 'owner', true);
+  await fs.mkdir(ownerScopedUserDataPath(), { recursive: true });
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({
+    userDataDir: profile, ownerId: 'owner', isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const client = createDbClientForHandle(opened);
+  setCurrentDbClient(client, 'owner');
+  const events = createEventHub();
+  const holdGeneration = () => state.generation;
+  const sessionControlAdmission = createSessionControlAdmission(
+    lease, () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(), onAppSessionInvalidated,
+  );
+  assert.ok(sessionControlAdmission);
+  const current = () => getCurrentDbClientSnapshot()?.client === client;
+  const taskWriteAdmission = {
+    readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: holdGeneration, assertWritable: lease.assertCurrent,
+  };
+  const heldReason = () => state.held ? 'held' : null;
+  const deny = (): never => assert.fail('Unexpected unrelated service');
+  const owners = createWave4RuntimeOwners({
+    ...taskWriteAdmission, instanceId: 'host', profileDir: profile, admission: () => lease,
+    heldReason, maker: () => null, orca: deny,
+    captureDocument: (req, check) => controllers.captureDocument(req, getActiveDataOwnerPushStamp, check),
+  });
+
+  const registered: Array<{ reg: DocumentRegistration; role: 'main' | 'secondary' }> = [];
+  const controllers = owners.bindConfirmations(createHostConfirmations({
+    current,
+    onRegistered(reg, proof) {
+      owners.registerSessionWindow(reg, { role: proof.windowRole });
+      registered.push({ reg, role: proof.windowRole });
+    },
+  }));
+
+  const file = path.join(source, 'account.json');
+  const contents = JSON.stringify({ kind: 'builtin', provider: 'gemini', apiKey: 'synthetic-only' });
+  await fs.writeFile(file, contents);
+  const store = await createCredentialStore({ userDataDir: profile, platform: 'linux',
+    keyPromise: Promise.resolve(Buffer.alloc(16, 7)) } as Parameters<typeof createCredentialStore>[0]);
+  const providerConfig = createHostProviderConfig({
+    ownerId: 'owner', profileDir: profile, openExternal: async () => deny(), isProfileHeld: () => state.held,
+    credentials: { ...store, write(key, value, guard) {
+      store.write(key, value, guard);
+      state.writes++;
+      state.committed?.();
+    } },
+  });
+  (await owners.beginStartup())({ current, rotate: deny, im: { official: deny } });
+  const services = {
+    profileDir: profile, admission: lease, providerConfig, taskWriteAdmission, account: { realm: 'global', authenticated: true },
+    hostSessionStop: { ipc: {} }, generatedImages: {}, interactionBroker: {}, ownerBoundary: {},
+    profileHolds: {}, hostAuxiliaryModels: { ipc: {} }, inputQueue: { profileHoldGeneration: holdGeneration },
+    runtime: { owner: 'owner', state: 'ready' }, eventHub: events, sessionControlAdmission,
+    assertHostIpcWritable: lease.assertCurrent, captureWave4: owners.capture,
+    hostProviderSettings: { broadcastProviderChanged() { state.changes++; },
+      providerSettingsQueues: createProviderSettingsQueues(), withAvailabilityPolicyMutation: (_: string, run: () => unknown) => run(),
+      broadcastReferenceModelPricingChanged() {} },
+    hostProviderGroups: { readProviderGroup: () => null }, hostLog: { warn() {} },
+  };
+  const names = ['maker-provider-auth', 'wave4-model-providers'] as const;
+  const families = HOST_FAMILY_ASSEMBLY.filter(f => names.some(name => f.family === name));
+  const ctx = createHostAssemblyContext(hostAssemblySources(services as unknown as Parameters<typeof hostAssemblySources>[0]), families);
+  const bound = assembleHostFamilies(families, ctx);
+  const bindings = { ...bound['wave4-model-providers'], ...bound['maker-provider-auth'] };
+  const entries = names.flatMap(name => HOST_IPC_FAMILIES[name]);
+  const reports: Array<{ outcome?: string }> = [];
+  const route = createHostIpcRoute({
+    instanceId: 'host', entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable: ctx.assertWritable,
+    log: (report: { outcome?: string }) => reports.push(report),
+  });
+  const streams: Array<ReturnType<typeof startHostEventStream>> = [];
+  const token = randomUUID();
+  assert.equal(nativeWindowPublicKey.asymmetricKeyType, 'ed25519');
+  const server = createHostServer({
+    instanceId: 'host', token, nativeWindowPublicKey, ipcRoute: route, events, requiresNativeOwnerEvent,
+    readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: current,
+    connectController(caller: string, send: () => boolean) {
+      const off = controllers.connect(caller, send), attach = off.registerDocument;
+      return Object.assign(off, { registerDocument: (id: string, publish: () => boolean) => attach(id, getActiveDataOwnerPushStamp(), publish) });
+    },
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  t.after(async () => {
+    for (const sse of streams) sse.stop();
+    controllers.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    state.held = false;
+    await owners.retire();
+    providerConfig.close();
+    sessionControlAdmission.dispose();
+    clearCurrentDbClient(client);
+    opened.db.close();
+    occupancy.release();
+    if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = previous;
+    await fs.rm(root, { recursive: true, force: true });
+    assert.deepEqual(reports.filter(r => r.outcome === 'result_mismatch'), []);
+  });
+  async function connect() {
+    interface MockFrame { parent: MockFrame | null; isDestroyed(): boolean; url: string }
+    interface MockWindow { webContents: EventEmitter & { mainFrame: MockFrame; isDestroyed(): boolean }; kind: string; isDestroyed(): boolean }
+    const windows = new Map<unknown, MockWindow>();
+    const roles = createHostWindowRoles({
+      main: () => ([...windows.values()].find(w => w.kind === 'main') ?? null) as unknown as Electron.BrowserWindow | null,
+      fromSender: sender => (windows.get(sender) ?? null) as unknown as Electron.BrowserWindow | null,
+      secondary: w => (w as unknown as MockWindow).kind === 'secondary',
+      trusted: w => windows.get((w as unknown as MockWindow).webContents) === (w as unknown as MockWindow),
+      shell: address => address === 'file:///index.html',
+    });
+    const owner = getActiveDataOwnerPushStamp();
+    const stream = { instance: 'host', owner, id: randomUUID(), signal: lifetime.signal };
+    const headers = {
+      authorization: 'Bearer ' + token, 'x-cindy-host-instance': 'host', 'x-cindy-model-connection': stream.id,
+      'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+    };
+    const ready = Promise.withResolvers<void>();
+    const sse = startHostEventStream({
+      confirmations: true,
+      wallpaperProgress: {
+        owner: getActiveDataOwnerPushStamp, connection: () => stream,
+        onReady(port) { roles.ready(port); ready.resolve(); },
+      },
+      onState: connection => { state.stream = connection.status; },
+      onEvent() {},
+      onError: ready.reject,
+      open: (query, signal) => fetch(url + '/events' + query, { headers, signal }),
+    });
+    streams.push(sse);
+    await ready.promise;
+    assert.equal(state.stream, 'connected');
+    type IpcHandler = (event: { sender: unknown; senderFrame: MockFrame }, ...args: unknown[]) => Promise<unknown>;
+    const handlers = new Map<string, IpcHandler>();
+    const proxy = createHostIpcProxy({
+      windows: roles, baseUrl: url, token, instanceId: 'host',
+      modelConnection: () => stream, isOwnerBoundaryPending: isAppSessionBoundaryPending,
+      readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
+      applyAuthState: () => assert.fail('Unexpected authentication change'),
+      fetch: async (target, init) => {
+        if (String(target).endsWith(encodeURIComponent(confirm)) && typeof init?.body === 'string') {
+          const body = JSON.parse(init.body);
+          state.intercept?.(body);
+          return fetch(target, { ...init, body: JSON.stringify(body) });
+        }
+        return fetch(target, init);
+      },
+    });
+    registerHostIpcProxies({
+      proxy, entries: entries.filter(entry => entry.ipcKind !== 'event'),
+      ipcMain: {
+        handle: (key: string, handler: unknown) => { handlers.set(key, handler as IpcHandler); },
+        removeHandler: (key: string) => { handlers.delete(key); },
+      } as unknown as Parameters<typeof registerHostIpcProxies>[0]['ipcMain'],
+      admit: {
+        'trusted-app-renderer': event => assert.ok(windows.has(event.sender)),
+        'trusted-main-shell-renderer': () => assert.fail('Unexpected main-shell sender'),
+        'trusted-main-window-main-frame': () => assert.fail('Unexpected main-window sender'),
+      },
+    });
+
+    installProviderImportWindow({
+      window: event => windows.get(event.sender) as unknown as Electron.BrowserWindow,
+      owner: () => JSON.stringify(getActiveDataOwnerPushStamp()),
+      dialog: { async showOpenDialog() {
+        state.picks++;
+        state.selection?.();
+        return { canceled: false, filePaths: [file] };
+      } },
+      async approve(_window, { destination }) {
+        state.grants++;
+        return state.decision?.(destination) ?? true;
+      },
+    });
+    function openWindow(kind: string) {
+      let dead = false;
+      const isDestroyed = () => dead;
+      const frame: MockFrame = {
+        parent: null, isDestroyed,
+        url: kind === 'plugin' ? 'file:///plugin.html'
+          : 'file:///index.html' + (kind === 'secondary' || kind === 'pretender' ? '?secondaryWindow=1' : ''),
+      };
+      const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed });
+      windows.set(sender, { webContents: sender, kind: kind === 'plugin' ? 'main' : kind, isDestroyed });
+      return {
+        send: async <T = Record<string, unknown>>(key: string, args: unknown[] = [], senderFrame: MockFrame = frame): Promise<T> =>
+          await handlers.get(key)!({ sender, senderFrame }, ...args) as T,
+        child: { ...frame, parent: frame },
+        navigate: () => sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }),
+        close() { dead = true; sender.emit('destroyed'); windows.delete(sender); },
+      };
+    }
+    return openWindow;
+  }
+  const openWindow = await connect();
+  return { state, file, contents, changeHold, registered, providerConfig, streams, openWindow };
+}
+
+test('signed import uses the original window from selection through preview and once-only receipt', async t => {
+  const f = await fixture(t);
+  const a = f.openWindow('main'), b = f.openWindow('secondary');
+  await assert.rejects(a.send(pick, [{ file: f.file }]));
+  await assert.rejects(a.send(pick, [], a.child));
+  assert.equal(f.state.picks, 0);
+  const id = await a.send<string>(pick);
+  await assert.rejects(b.send(preview, [id]));
+  await assert.rejects(a.send(confirm, [id]));
+  assert.equal((await a.send(preview, [id])).providerId, 'gemini');
+  await assert.rejects(b.send(confirm, [id]));
+  assert.equal(f.state.writes, 0);
+  f.state.committed = f.changeHold;
+  assert.deepEqual(await a.send(confirm, [id]), { ok: true, providerId: 'gemini', authMethod: 'apiKey' });
+  f.changeHold();
+  await assert.rejects(a.send(confirm, [id]));
+  assert.equal(f.state.writes, 1);
+  assert.equal(f.state.changes, 1);
+  assert.equal(f.providerConfig.hasBuiltinApiKey('gemini'), true);
+  assert.deepEqual(f.registered.map(r => r.role), ['main', 'secondary']);
+});
+
+test('file chooser cannot span a hold cycle, navigation, or a non-window sender', async t => {
+  const f = await fixture(t);
+  const a = f.openWindow('main');
+  const unrelated = f.openWindow('plugin');
+  await assert.rejects(unrelated.send(pick));
+  assert.equal(f.state.picks, 0);
+  f.state.selection = () => { f.changeHold(); f.changeHold(); };
+  await assert.rejects(a.send(pick));
+  f.state.selection = a.navigate;
+  await assert.rejects(a.send(pick));
+  assert.equal(f.state.picks, 2);
+  assert.equal(f.state.writes, 0);
+});
+
+test('rejected replacement is retryable, an earlier native answer is not', async t => {
+  const f = await fixture(t), a = f.openWindow('main');
+  const id = await a.send<string>(pick);
+  await a.send(preview, [id]);
+  f.state.decision = () => false;
+  await assert.rejects(a.send(confirm, [id]), { code: 'MUTATION_CANCELLED' });
+  let previous: unknown;
+  f.state.intercept = body => {
+    if (!(body.args[0] as { ticket?: string }).ticket) return;
+    if (!previous) previous = body.args[0];
+    else body.args[0] = previous;
+  };
+  f.state.decision = () => { f.changeHold(); f.changeHold(); return true; };
+  await assert.rejects(a.send(confirm, [id]));
+  assert.ok(previous);
+  f.state.decision = () => true;
+  await assert.rejects(a.send(confirm, [id]));
+  assert.equal(f.state.writes, 0);
+  f.state.intercept = undefined;
+  assert.equal((await a.send(confirm, [id])).ok, true);
+  assert.equal(f.state.grants, 4);
+  assert.equal(f.state.writes, 1);
+});
+
+test('same-length replacement between preview and submit leaves no credentials', async t => {
+  const f = await fixture(t), a = f.openWindow('main');
+  const id = await a.send<string>(pick);
+  await a.send(preview, [id]);
+  await fs.rename(f.file, f.file + '.old');
+  await fs.writeFile(f.file, f.contents.replace('synthetic', 'different'));
+  await assert.rejects(a.send(confirm, [id]));
+  assert.equal(f.state.writes, 0);
+  assert.deepEqual(await a.send(cancel, [id]), { ok: true });
+  await assert.rejects(a.send(preview, [id]));
+});
+
+test('concurrent confirmation commits once and later navigation cannot authorize a write', async t => {
+  const f = await fixture(t), a = f.openWindow('main');
+  const id = await a.send<string>(pick);
+  await a.send(preview, [id]);
+  const results = await Promise.allSettled([a.send(confirm, [id]), a.send(confirm, [id])]);
+  assert.equal(results.filter(r => r.status === 'fulfilled' && r.value.ok === true).length, 1);
+  const second = await a.send<string>(pick);
+  await a.send(preview, [second]);
+  f.state.decision = () => { a.navigate(); return true; };
+  await assert.rejects(a.send(confirm, [second]));
+  assert.equal(f.state.writes, 1);
+});
+
+test('custom import uses the shared settings writer for creation and approved key replacement', async t => {
+  const f = await fixture(t), a = f.openWindow('main');
+  await fs.writeFile(f.file, PROVIDER_IMPORT_EXAMPLE_JSON);
+  const first = await a.send<string>(pick);
+  const { providerId, action } = await a.send(preview, [first]);
+  assert.equal(action, 'create');
+  assert.equal((await a.send(confirm, [first, undefined, undefined])).ok, true);
+  const views = () => f.providerConfig.publicViewsReadOnly().then(rows => rows.filter(row => row.name === 'Example AI'));
+  assert.deepEqual((await views()).map(row => row.id), [providerId]);
+  await fs.writeFile(f.file, PROVIDER_IMPORT_EXAMPLE_JSON.replace('REPLACE_WITH_YOUR_API_KEY', 'changed-fixture'));
+  const next = await a.send<string>(pick);
+  assert.equal((await a.send(preview, [next, providerId])).action, 'update');
+  f.state.decision = () => false;
+  await assert.rejects(a.send(confirm, [next, providerId]), { code: 'MUTATION_CANCELLED' });
+  f.state.decision = () => true;
+  assert.equal((await a.send(confirm, [next, providerId])).ok, true);
+  assert.deepEqual((await views()).map(row => row.id), [providerId]);
+  assert.equal(f.state.changes, 2);
+});
+
+test('returning to the same owner cannot renew an outstanding confirmation', async t => {
+  const f = await fixture(t), a = f.openWindow('main');
+  const id = await a.send<string>(pick);
+  await a.send(preview, [id]);
+  f.state.decision = () => {
+    commitVolatileAppSession('cloud', 'other', true);
+    commitVolatileAppSession('cloud', 'owner', true);
+    return true;
+  };
+  await assert.rejects(a.send(confirm, [id]));
+  assert.equal(f.state.grants, 1);
+  assert.equal(f.state.writes, 0);
+  assert.equal(f.state.changes, 0);
+});
+
+test('a new preview invalidates the answer while the original confirmation is open', async t => {
+  const f = await fixture(t), a = f.openWindow('main');
+  const id = await a.send<string>(pick);
+  await a.send(preview, [id]);
+  f.state.decision = async () => {
+    await a.send(preview, [id]);
+    return true;
+  };
+  await assert.rejects(a.send(confirm, [id]));
+  assert.equal(f.state.writes, 0);
+  f.state.decision = () => true;
+  assert.equal((await a.send(confirm, [id])).ok, true);
+  assert.equal(f.state.writes, 1);
+});
+
+test('a saved local header requires approval of the edited destination in the scanning window', async t => {
+  const f = await fixture(t), a = f.openWindow('secondary');
+  const settings = path.dirname(f.file);
+  const names = ['HOME', 'USERPROFILE', 'APPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'];
+  const original = names.map(name => [name, process.env[name]] as const);
+  for (const name of names) process.env[name] = settings;
+  t.after(() => {
+    for (const [name, value] of original) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  await fs.writeFile(path.join(settings, 'settings.json'), JSON.stringify({
+    env: { ANTHROPIC_CUSTOM_HEADERS: 'x-api-key: synthetic-only', ANTHROPIC_MODEL: 'fixture' },
+  }));
+  const { items } = await a.send<{ items: { source: string; importId: string; endpoints: { protocol: string }[] }[] }>(
+    'maker:provider:import:local-scan');
+  const item = items.find(row => row.source === 'claude-code');
+  assert.ok(item);
+  const baseUrl = 'https://fixture.invalid/v1';
+  await a.send('maker:provider:import:local-edit', [item.importId, {
+    name: 'Imported', endpoints: item.endpoints.map(({ protocol }) => ({ protocol, baseUrl })),
+  }]);
+  await a.send(preview, [item.importId]);
+  const destinations: (string | undefined)[] = [];
+  f.state.decision = destination => { destinations.push(destination); return false; };
+  await assert.rejects(a.send(confirm, [item.importId]), { code: 'MUTATION_CANCELLED' });
+  assert.deepEqual(destinations, [baseUrl]);
+  assert.equal(f.state.writes, 0);
+  assert.equal(f.state.changes, 0);
+});

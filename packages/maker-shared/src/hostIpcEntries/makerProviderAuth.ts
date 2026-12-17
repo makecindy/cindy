@@ -1,4 +1,15 @@
-import type { HostIpcEntry } from '../hostIpcRegistry.js';
+import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
+
+const local = {
+  contractVersion: 1, audience: ['local'], access: 'write', nativeOnly: true, documentScope: 'connection',
+  sender: 'trusted-app-renderer',
+} as const;
+const text = { type: 'string', nonBlank: true, maxLength: 512 } as const;
+const yes = { type: 'boolean', literal: true } as const;
+const choose = (...values: string[]) => ({ type: 'string', enum: values } as const);
+const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties } as const);
+const either = (...variants: HostIpcSchema[]) => ({ type: 'oneOf', variants } as const);
+const ticket = object({ ticket: text });
 
 export const MAKER_PROVIDER_AUTH_IPC: readonly HostIpcEntry[] = [
   {
@@ -9,5 +20,23 @@ export const MAKER_PROVIDER_AUTH_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer',
     params: [],
     result: { type: 'object', properties: { authorized: { type: 'boolean' } } },
+  },
+  {
+    ...local, channel: 'maker:provider:import:confirm',
+    params: [either(ticket, object({ id: text, target: { ...text, optional: true }, interrupt: { ...yes, optional: true } }))],
+    result: either(
+      object({ ticket: text, providerId: text, action: choose('create', 'update', 'replace-key'),
+        destination: { ...text, optional: true, maxLength: 8192 } }),
+      object({ ok: yes, providerId: text, authMethod: choose('apiKey', 'oauth', 'none'), modelsPending: { ...yes, optional: true } }),
+      object({ ok: { type: 'boolean', literal: false }, confirmationRequired: choose('codex-image-generation-reload'),
+        busyCount: { type: 'number', integer: true } }),
+    ),
+  },
+  {
+    ...local, channel: 'maker:provider:import:file',
+    params: [either(object({ start: yes }), object({ ticket: text, selected: object({
+      file: { ...text, maxLength: 32768 }, document: text, dev: text, ino: text, size: text, ctime: text,
+    }) }))],
+    result: either(ticket, object({ ids: { type: 'array', items: text, maxItems: 50 } })),
   },
 ];
