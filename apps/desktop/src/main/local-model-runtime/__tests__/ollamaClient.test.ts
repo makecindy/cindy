@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { classifyOllamaPullError } from '../../../shared/localModelRuntime.js';
@@ -44,7 +45,7 @@ describe('fetchOllamaVersion', () => {
 describe('streamOllamaPull regression contract', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  function mockPull(chunks: string[] | null, statusCode = 200) {
+  function mockPull(chunks: string[] | null, statusCode = 200, stream?: PassThrough) {
     const response = Object.assign(new EventEmitter(), {
       statusCode,
       destroy: vi.fn(),
@@ -55,7 +56,7 @@ describe('streamOllamaPull regression contract', () => {
       destroy: vi.fn(),
       end: () =>
         queueMicrotask(() => {
-          callback(response as unknown as http.IncomingMessage);
+          callback((stream ? Object.assign(stream, { statusCode }) : response) as unknown as http.IncomingMessage);
           if (!chunks) return;
           for (const chunk of chunks) {
             if (response.destroy.mock.calls.length) return;
@@ -147,6 +148,50 @@ describe('streamOllamaPull regression contract', () => {
     expect(onEvent).toHaveBeenLastCalledWith({ status: 'success' });
   });
 
+  it.each(['', '\n{"status":"success"}\n'])('stops at the first excess byte before EOF [%s]', async (suffix) => {
+    const { request, response } = mockPull(null);
+    const onEvent = vi.fn();
+    const result = streamOllamaPull('test', onEvent).catch((error: Error) => error);
+    await Promise.resolve();
+    response.emit('data', 'private:');
+    for (let index = 0; index < 63; index++) response.emit('data', 'x'.repeat(1024));
+    response.emit('data', '界'.repeat(338) + 'xx');
+    expect(response.destroy).not.toHaveBeenCalled();
+    response.emit('data', 'x' + suffix);
+    expect(response.destroy).toHaveBeenCalledOnce();
+    expect(request.destroy).toHaveBeenCalledOnce();
+    response.emit('data', '{"status":"success"}\n');
+    response.emit('end');
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(await result).toMatchObject({ kind: 'invalid', message: 'ollama pull event too large' });
+    mockPull(['{"status":"success"}']);
+    await expect(streamOllamaPull('test', vi.fn())).resolves.toBeUndefined();
+  });
+
+  it.each(['aborted', 'close', 'error'])('rejects %s even after a success line', async (event) => {
+    const { response } = mockPull(null);
+    const result = streamOllamaPull('test', vi.fn());
+    await Promise.resolve();
+    response.emit('data', '{"status":"success"}\n');
+    response.emit(event, new Error('private content'));
+    response.emit('end');
+    await expect(result).rejects.toMatchObject({ message: 'ollama pull interrupted' });
+  });
+
+  it('decodes split UTF-8 at the byte limit and resets the limit for the next line', async () => {
+    const stream = new PassThrough();
+    mockPull(null, 200, stream);
+    const onEvent = vi.fn();
+    const result = streamOllamaPull('test', onEvent);
+    await Promise.resolve();
+    const line = Buffer.from('{"status":"界","total":100000000000}');
+    stream.write(line.subarray(0, 12));
+    stream.write(line.subarray(12));
+    stream.end(' '.repeat(65536 - line.length) + '\n{"status":"success"}');
+    await result;
+    expect(onEvent.mock.calls).toEqual([[{ status: '界', total: 100000000000 }], [{ status: 'success' }]]);
+  });
+
   it('rejects EOF without a success event', async () => {
     mockPull(['{"status":"pulling manifest"}\n']);
     await expect(streamOllamaPull('example:Q6_K', vi.fn())).rejects.toThrow(
@@ -165,11 +210,13 @@ describe('streamOllamaPull regression contract', () => {
   });
 
   it('destroys the request when canceled during streaming', async () => {
-    const { request } = mockPull(['{"status":"pulling manifest"}\n']);
+    const { request } = mockPull(['{"status":"pulling manifest"}\n{"status":"success"}\n']);
     const controller = new AbortController();
+    const onEvent = vi.fn(() => controller.abort());
     await expect(
-      streamOllamaPull('example:Q6_K', () => controller.abort(), controller.signal),
+      streamOllamaPull('example:Q6_K', onEvent, controller.signal),
     ).rejects.toThrow('aborted');
+    expect(onEvent).toHaveBeenCalledOnce();
     expect(request.destroy).toHaveBeenCalledOnce();
   });
 
