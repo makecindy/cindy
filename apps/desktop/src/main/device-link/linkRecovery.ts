@@ -1,4 +1,36 @@
-import { DeviceLinkError, parseFsWatchTopic } from '@cindy/device-link';
+import {
+  DeviceLinkError,
+  isOrcaMemberWrite,
+  ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  parseFsWatchTopic,
+  workerCatalogShareId,
+  type InvokeResultPayload,
+} from '@cindy/device-link';
+
+export const MEMBER_LINK_NOT_OPEN_MESSAGE = 'Member request was not admitted: reopen the control link';
+
+export interface AcceptedRemoteHandshake {
+  memberRecoveryAttempted?: true;
+}
+
+export function isMemberLinkInvoke(channel: string, args: unknown[] | undefined): boolean {
+  return isOrcaMemberWrite(channel) || channel === 'maker:worker:project-context'
+    || (channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL && !!workerCatalogShareId(args?.[0]));
+}
+
+export async function recoverMemberInboundLink(
+  result: InvokeResultPayload,
+  handshake: AcceptedRemoteHandshake | undefined,
+  assertCurrent: () => void,
+  reopen: () => Promise<unknown>,
+): Promise<InvokeResultPayload> {
+  if (result.ok || result.error.code !== 'LINK_NOT_OPEN' || result.error.message !== MEMBER_LINK_NOT_OPEN_MESSAGE
+    || !handshake || handshake.memberRecoveryAttempted) return result;
+  assertCurrent();
+  handshake.memberRecoveryAttempted = true;
+  await reopen();
+  return result;
+}
 
 export async function ensureInvokeLinkReady(
   needsRecovery: () => boolean,

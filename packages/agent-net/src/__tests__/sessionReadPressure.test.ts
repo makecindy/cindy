@@ -1,3 +1,4 @@
+import { DL_SUBSCRIBE_CHANNEL } from '@cindy/device-link';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { SessionHandle, SessionResult } from '../session/peer.js';
 import { AgentNetSessionLinks } from '../session/sessionLinks.js';
@@ -32,6 +33,23 @@ afterEach(() => { vi.useRealTimers(); });
 
 const resources = { channel: 'maker:remote-resources:list', args: [{ collectionId: 'skills', client: { protocolVersion: 1, primitives: [] } }] };
 const catalog = { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] };
+
+it('permits only the same-account sessions subscription after outbound close', async () => {
+  const { links, calls } = setup();
+  try {
+    await links.openLink('peer', {});
+    links.closeLink('peer', 'user', 'outbound');
+    const subscribe = (topics: string[]) => links.invoke('peer', { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics }] });
+    const listing = subscribe(['sessions']);
+    expect(calls.map(call => call.channel)).toEqual([DL_SUBSCRIBE_CHANNEL]);
+    calls[0]!.respond('subscribed');
+    await expect(listing).resolves.toEqual({ ok: true, result: 'subscribed' });
+    await expect(subscribe(['sessions', 'session:detail'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    await expect(subscribe(['session:detail'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    await expect(links.invoke('peer', { channel: 'maker:worker:update', args: [] })).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    expect(calls.map(call => call.channel)).toEqual([DL_SUBSCRIBE_CHANNEL]);
+  } finally { links.stop(); }
+});
 
 it('shares a queued catalog read without shortening a later caller’s admission or wire budget', async () => {
   const { links, calls } = setup();

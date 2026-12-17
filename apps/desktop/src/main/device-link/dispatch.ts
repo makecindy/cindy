@@ -159,7 +159,8 @@ import {
   type PushOwnerStamp,
   type Topic,
 } from '@cindy/device-link';
-import { projectDaemonWorkerCatalog, workerCatalogReferencesShare, workerCatalogShareId } from '@cindy/device-link';
+import { projectDaemonWorkerCatalog, workerCatalogReferencesShare } from '@cindy/device-link';
+import { isMemberLinkInvoke, MEMBER_LINK_NOT_OPEN_MESSAGE } from './linkRecovery';
 import { withoutPluginEngineSwitchIntent } from './pluginEngineSwitchIntentPush.js';
 import {
   DEVICE_LINK_RECONCILIATION_PROBE_MARKER,
@@ -396,6 +397,7 @@ interface QueuedRemoteInvokeResult {
   channel?: string;
   args?: unknown[];
   fingerprint?: string;
+  transientAdmission?: true;
   bytes: number;
   queuedAt: number;
   memberGuard?: MemberReplyGuard;
@@ -4304,7 +4306,7 @@ async function handleInvoke(
   const templatePeer = templatePeerAtIngress(payload?.channel, src, client);
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const catalog = payload?.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL;
-  const member = payload && (isOrcaMemberWrite(payload.channel) || payload.channel === 'maker:worker:project-context' || (catalog && !!workerCatalogShareId(payload.args?.[0])));
+  const member = payload && isMemberLinkInvoke(payload.channel, payload.args);
   const assertMemberOrigin = (member || catalog) && ports.captureMemberAccess?.(src, false);
   const assertMemberWrite = member && isOrcaMemberWrite(payload.channel) && ports.captureMemberAccess?.(src, true);
   const link = (member || catalog) && captureInboundController(src);
@@ -4317,7 +4319,32 @@ async function handleInvoke(
     && !!link
     && link();
   if (member && !isMemberLinkCurrent()) {
-    if (!sendInvokeResultSafe(client, src, requestId, MEMBER_ACCESS_REVOKED_RESULT, payload.channel, payload.args)) {
+    const queued = remoteInvokeResultOutbox.get(cacheKey);
+    const completed = completedRemoteInvokeResults.get(cacheKey);
+    const inFlight = inFlightRemoteInvokeResults.get(cacheKey);
+    if ([queued, completed, inFlight].some(entry => entry && entry.fingerprint !== fingerprint)) {
+      sendRequestIdReuseError(client, src, requestId, payload);
+      return;
+    }
+    const accepted = acceptedLinkControllers.get(src);
+    const isLostDirectSession = () => !isScopedPeer(src) && activeClient === client
+      && accepted?.inboundSession !== undefined && !!accepted.inboundOwner
+      && acceptedLinkControllers.get(src) === accepted
+      && broadcastTap.isDataOwnerBroadcastScopeCurrent(accepted.inboundOwner)
+      && connectionOf(client, src) === accepted.connection
+      && accepted.connection.hasDetachedInboundSession?.(src, accepted.inboundSession) === true;
+    const recoverable = (!queued || queued.result === MEMBER_LINK_NOT_OPEN_RESULT)
+      && !completed && !inFlight && isLostDirectSession();
+    const result = recoverable ? MEMBER_LINK_NOT_OPEN_RESULT : MEMBER_ACCESS_REVOKED_RESULT;
+    const markerGuard: MemberReplyGuard | undefined = recoverable
+      ? { isLinkCurrent: isLostDirectSession, isAuthorized: () => {
+          const settings = readDeviceLinkSettings();
+          return settings.remoteControlEnabled && !settings.revokedControllers?.includes(src)
+            && !isExistingLinkStaleForSettings(src, settings);
+        } }
+      : undefined;
+    if (!sendInvokeResultSafe(client, src, requestId, result, payload.channel, payload.args,
+      fingerprint, false, undefined, markerGuard, true)) {
       throw new DeviceLinkError('BACKPRESSURE', 'member admission failure invoke-result could not be queued');
     }
     return;
@@ -4383,6 +4410,7 @@ async function handleInvoke(
       queued.deviceRevocationVersion,
       queued.remoteTerminalAuth,
       queued.memberGuard,
+      queued.transientAdmission,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'queued invoke-result could not be retried');
     }
@@ -5290,6 +5318,7 @@ async function sendAuthorizedInvokeResultSafe(
   admittedDeviceVersion?: number,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
   memberGuard?: MemberReplyGuard,
+  transientAdmission?: true,
 ): Promise<boolean> {
   if (!hasRemoteBotSessionLookup()) {
     return sendInvokeResultSafe(
@@ -5303,6 +5332,7 @@ async function sendAuthorizedInvokeResultSafe(
       coalescedWaiter,
       remoteTerminalAuthAtCapture,
       memberGuard,
+      transientAdmission,
     );
   }
   if (memberGuard && !memberGuard.isLinkCurrent()) {
@@ -5337,6 +5367,7 @@ async function sendAuthorizedInvokeResultSafe(
     coalescedWaiter,
     remoteTerminalAuthAtCapture,
     memberGuard,
+    transientAdmission,
   );
 }
 
@@ -5351,6 +5382,7 @@ function sendInvokeResultSafe(
   coalescedWaiter = false,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
   memberGuard?: MemberReplyGuard,
+  transientAdmission?: true,
 ): boolean {
   const key = `${src}\u0000${requestId}`;
   const sanitized = sanitizeMessageInvokeResult(
@@ -5412,6 +5444,7 @@ function sendInvokeResultSafe(
   const remoteTerminalOp = extractRemoteTerminalOp(channel, args);
   if (
     fingerprint !== undefined
+    && !transientAdmission
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== SSH_TUNNEL_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
@@ -5446,6 +5479,7 @@ function sendInvokeResultSafe(
     channel,
     args: sanitizeArgsForOutbox(channel, args),
     fingerprint,
+    ...(transientAdmission ? { transientAdmission } : {}),
     bytes: invokeResultOutboxBytes(attempt.result, fingerprint),
     queuedAt: Date.now(),
     memberGuard,
@@ -6661,6 +6695,11 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     releaseBusyLease();
   }
 }
+
+const MEMBER_LINK_NOT_OPEN_RESULT: InvokeResultPayload = {
+  ok: false,
+  error: { code: 'LINK_NOT_OPEN', message: MEMBER_LINK_NOT_OPEN_MESSAGE },
+};
 
 const MEMBER_ACCESS_REVOKED_RESULT: InvokeResultPayload = {
   ok: false,

@@ -670,6 +670,7 @@ interface PeerTransportState {
   inboundSessionToken?: symbol;
   inboundSessionRelayEpoch?: number;
   inboundSessionDirectPath?: DeviceLinkDirectChannel;
+  detachedInboundSession?: symbol;
   linkOpenedOutbound: boolean;
   supportsGithubRead?: boolean;
   supportsViewPackages?: boolean;
@@ -1424,13 +1425,19 @@ export class DeviceLinkClient {
 
   getInboundSessionToken(deviceId: string): symbol | undefined {
     const peer = this.peerTransport.get(deviceId);
-    if (!peer?.linkAcceptedInbound) return undefined;
+    if (this.stopped || !peer?.linkAcceptedInbound) return undefined;
     if (peer.inboundSessionDirectPath) {
-      const pathCurrent = peer.inboundSessionDirectPath === this.directPaths.get(deviceId);
-      const graceCurrent = !this.sameAccountDirectGrace.has(deviceId) || this.hasRetainedDirectPathReadOnly(deviceId);
-      return pathCurrent && graceCurrent ? peer.inboundSessionToken : undefined;
+      if (this.sameAccountDirectGrace.has(deviceId)
+        && (!this.hasSameAccountDirectGrace(deviceId) || !this.isLinkReady(deviceId))) return undefined;
+      return peer.inboundSessionDirectPath === this.directPaths.get(deviceId) ? peer.inboundSessionToken : undefined;
     }
     return peer.inboundSessionRelayEpoch === this.connEpoch ? peer.inboundSessionToken : undefined;
+  }
+
+  hasDetachedInboundSession(deviceId: string, token: symbol): boolean {
+    const peer = this.peerTransport.get(deviceId);
+    return !this.stopped && peer?.linkAcceptedInbound === true
+      && peer.inboundSessionToken === undefined && peer.detachedInboundSession === token;
   }
 
   onPeerRouteStateChanged(
@@ -1621,6 +1628,10 @@ export class DeviceLinkClient {
     if (Date.now() < grace.wallUntil && this.monotonicNow() < grace.monotonicUntil) return true;
     this.expireSameAccountDirectGrace(deviceId);
     return false;
+  }
+
+  private resumeDirectSignaling(deviceId: string): void {
+    if (this.hasSameAccountDirectGrace(deviceId)) this.clearSameAccountDirectGrace(deviceId);
   }
 
   private clearSameAccountDirectGrace(deviceId: string): void {
@@ -1904,6 +1915,7 @@ export class DeviceLinkClient {
       this.closeOutboundOnSharedLink(dst, peer);
       return;
     }
+    if (peer) peer.linkAcceptedInbound = false;
     this.cancelTimeoutCloseNotify(dst);
     this.pendingInboundLinkOffers.delete(dst);
     if (peer && reason !== 'transport-timeout') this.clearStalledPeerRecovery(peer);
@@ -1916,10 +1928,7 @@ export class DeviceLinkClient {
         this.clearProviderShareDirectLease(dst);
         this.detachDirectPath(dst, 'link-closed');
       }
-      if (peer) {
-        this.cancelPendingLinkConfirmation(dst, peer, true);
-        peer.linkAcceptedInbound = false;
-      }
+      if (peer) this.cancelPendingLinkConfirmation(dst, peer, true);
     } else {
       this.recentOutboundLinkOpens.delete(dst);
       const localCloseError = new DeviceLinkError('LINK_NOT_OPEN', `control link closed locally (${reason})`);
@@ -1936,7 +1945,6 @@ export class DeviceLinkClient {
         this.markPeerLinkDown(peer);
         peer.explicitlyClosed = true;
         peer.unlinkedLegacyResponses.clear();
-        peer.linkAcceptedInbound = false;
         peer.linkOpenedOutbound = false;
         peer.outboundExplicitlyClosed = true;
         peer.reliable = false;
@@ -2441,6 +2449,7 @@ export class DeviceLinkClient {
     this.supersededInboundPeers.delete(dst);
     peer.linkAcceptedInbound = true;
     peer.inboundSessionToken = Symbol();
+    peer.detachedInboundSession = undefined;
     peer.inboundSessionRelayEpoch = this.connEpoch;
     peer.inboundSessionDirectPath = undefined;
     peer.duplicateOpenRepair = null;
@@ -3230,6 +3239,7 @@ export class DeviceLinkClient {
       }
       peer.inboundSessionToken = undefined;
       peer.inboundSessionDirectPath = undefined;
+      peer.detachedInboundSession = undefined;
       this.markPeerLinkDown(peer);
       peer.linkOpenedOutbound = false;
       peer.recoveryNeedsAck = true;
@@ -3941,7 +3951,7 @@ export class DeviceLinkClient {
         } else {
           const wasOffline = this.peerOfflineGate.isGated(snap.deviceId)
             || this.recoveryPresence.get(snap.deviceId) === false;
-          this.clearSameAccountDirectGrace(snap.deviceId);
+          this.resumeDirectSignaling(snap.deviceId);
           this.peerOfflineGate.markReachable(snap.deviceId);
           if (isScopedPeer(snap.deviceId) || snap.remoteControlEnabled !== false) {
             this.resendPendingLinkOpensOnPresence(snap.deviceId, wasOffline);
@@ -4183,13 +4193,13 @@ export class DeviceLinkClient {
                 : 'control link closed by peer',
           );
           const peer = this.getPeerTransport(env.src);
+          peer.linkAcceptedInbound = false;
           this.markPeerLinkDown(peer);
           this.clearStalledPeerRecovery(peer);
           peer.explicitlyClosed = true;
           peer.unlinkedLegacyResponses.clear();
           this.cancelTimeoutCloseNotify(env.src);
           this.supersededInboundPeers.delete(env.src);
-          peer.linkAcceptedInbound = false;
           peer.linkOpenedOutbound = false;
           peer.reliable = false;
           peer.remoteStreamId = null;
@@ -5432,11 +5442,12 @@ export class DeviceLinkClient {
   }
 
   private detachDirectPath(deviceId: string, reason: DeviceLinkDirectCloseReason): void {
-    if (reason === 'link-closed' || reason === 'peer-offline' || reason === 'stopped') {
-      this.directNegotiator?.forget(deviceId);
-    }
+    const forgetPeer = reason === 'link-closed' || reason === 'peer-offline' || reason === 'stopped';
     const channel = this.directPaths.get(deviceId);
-    if (!channel) return;
+    if (!channel) {
+      if (forgetPeer) this.directNegotiator?.forget(deviceId);
+      return;
+    }
     if (reason === 'ack-timeout' || reason === 'buffer-timeout' || reason === 'send-failed') {
       this.stallDiagnostics.record('path', { dst: diagnosticRef(deviceId), reason, transport: this.transportDiagnostic(deviceId) });
     }
@@ -5446,9 +5457,11 @@ export class DeviceLinkClient {
     this.clearSameAccountDirectGrace(deviceId);
     const peer = this.peerTransport.get(deviceId);
     if (peer?.inboundSessionDirectPath === channel) {
+      peer.detachedInboundSession = peer.inboundSessionToken;
       peer.inboundSessionToken = undefined;
       peer.inboundSessionDirectPath = undefined;
     }
+    if (forgetPeer) this.directNegotiator?.forget(deviceId);
     this.closeDirectChannel(deviceId, channel, reason);
     let resent = 0;
     if (peer) {
@@ -6794,7 +6807,7 @@ export class DeviceLinkClient {
     source: 'inbound-open' | 'outbound-accept' = 'inbound-open',
   ): void {
     const peer = this.getPeerTransport(dst);
-    this.clearSameAccountDirectGrace(dst);
+    this.resumeDirectSignaling(dst);
     if (source === 'outbound-accept') {
       peer.supportsGithubRead = capabilities?.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1) === true;
       peer.supportsViewPackages = capabilities?.includes('view-package-v1') === true;

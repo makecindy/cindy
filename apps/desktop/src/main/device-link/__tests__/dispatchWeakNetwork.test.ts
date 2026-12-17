@@ -130,6 +130,7 @@ import * as subscriptions from '../subscriptions';
 import { setBroadcastTapListener, tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
 import { guardViewPackageReply } from '../../mcp-apps/viewPackage.js';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority';
+import { MEMBER_LINK_NOT_OPEN_MESSAGE, recoverMemberInboundLink } from '../linkRecovery';
 import { beginAppSessionBoundary } from '../../appSessionState';
 import { remoteDesktop } from '../../remote-desktop';
 
@@ -391,21 +392,23 @@ it.each(['direct close', 'inbound replacement', 'revoked', 'disabled', 'revocati
       const token = host.getInboundSessionToken('desktop');
       expect(typeof token).toBe('symbol');
       const beforeRestart = __testing.captureInboundController('desktop');
-      const epoch = host.getConnectionEpoch();
       const openCount = () => route.mock.calls.filter(([src, , env]) => src === 'desktop' && env.kind === 'link-open').length;
 
-      relay.disconnect('host', 1012, 'service restart');
-      expect(host.hasOfflineDirectPath('desktop')).toBe(true);
-      expect(__testing.captureInboundController('desktop')()).toBe(true);
+      for (let round = 0; round < (transition === 'direct close' ? 3 : 1); round++) {
+        const epoch = host.getConnectionEpoch();
+        relay.disconnect('host', 1012, 'service restart');
+        expect(host.hasOfflineDirectPath('desktop')).toBe(true);
+        expect(__testing.captureInboundController('desktop')()).toBe(true);
 
-      relay.offline.delete('host');
-      host.connectNow('test relay restored', { overrideCongestionCooldown: true });
-      await vi.waitFor(() => expect(host.getStatus()).toBe('online'));
-      expect(host.getConnectionEpoch()).toBeGreaterThan(epoch);
-      relay.publishPresence('host', 'desktop');
-      await vi.waitFor(() => expect(host.hasOfflineDirectPath('desktop')).toBe(false));
-      expect(host.getPeerPath('desktop')).toBe('direct');
-      expect(host.getInboundSessionToken('desktop')).toBe(token);
+        relay.offline.delete('host');
+        host.connectNow('test relay restored', { overrideCongestionCooldown: true });
+        await vi.waitFor(() => expect(host.getStatus()).toBe('online'));
+        expect(host.getConnectionEpoch()).toBeGreaterThan(epoch);
+        relay.publishPresence('host', 'desktop');
+        await vi.waitFor(() => expect(host.hasOfflineDirectPath('desktop')).toBe(false));
+        expect(host.getPeerPath('desktop')).toBe('direct');
+        expect(host.getInboundSessionToken('desktop')).toBe(token);
+      }
       expect(beforeRestart()).toBe(false);
       expect(openCount()).toBe(1);
       const afterRestart = __testing.captureInboundController('desktop');
@@ -433,16 +436,38 @@ it.each(['direct close', 'inbound replacement', 'revoked', 'disabled', 'revocati
       await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('desktop')).toBe(false));
       expect(sendResult.mock.calls.some(([, , result]) => result.ok)).toBe(false);
 
-      if (transition === 'direct close' || transition === 'owner switch') {
+      if (transition === 'revoked' || transition === 'disabled') {
+        hostPath.closed();
+        sendResult.mockClear();
+        await __testing.handleInvoke(host, 'desktop', 'new-project-read',
+          { channel: 'maker:worker:project-context', args: ['lead'] });
+        expect(sendResult).toHaveBeenCalledWith('desktop', 'new-project-read', {
+          ok: false, error: {
+            code: transition === 'revoked' ? 'ACCESS_REVOKED' : 'REMOTE_DISABLED',
+            message: expect.any(String),
+          },
+        });
+        expect(handler).toHaveBeenCalledTimes(2);
+      }
+      if (transition === 'owner switch') {
         expect(afterRestart()).toBe(false);
-        if (transition === 'direct close') expect(host.getInboundSessionToken('desktop')).toBeUndefined();
         await expect(invoke()).resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
         expect(handler).toHaveBeenCalledTimes(2);
-        if (transition === 'direct close') {
-          await controller.openLink('host', open);
-          expect(host.getInboundSessionToken('desktop')).not.toBe(token);
-          await expect(invoke()).resolves.toEqual({ ok: true, result: project });
-        }
+      }
+      if (transition === 'direct close') {
+        expect(afterRestart()).toBe(false);
+        expect(host.getInboundSessionToken('desktop')).toBeUndefined();
+        const memberWrite = vi.fn();
+        invokeRegistry.register('maker:worker:update', memberWrite);
+        const stale = await controller.invoke('host', { channel: 'maker:worker:update', args: ['worker'] });
+        expect(stale).toEqual({ ok: false, error: { code: 'LINK_NOT_OPEN', message: MEMBER_LINK_NOT_OPEN_MESSAGE } });
+        const reopen = vi.fn(() => controller.openLink('host', open));
+        await expect(recoverMemberInboundLink(stale, {}, () => {}, reopen)).resolves.toEqual(stale);
+        expect(reopen).toHaveBeenCalledOnce();
+        expect(openCount()).toBe(2);
+        expect(memberWrite).not.toHaveBeenCalled();
+        expect(host.getInboundSessionToken('desktop')).not.toBe(token);
+        await expect(invoke()).resolves.toEqual({ ok: true, result: project });
       }
     } finally {
       pending.resolve(project);
@@ -456,6 +481,29 @@ it.each(['direct close', 'inbound replacement', 'revoked', 'disabled', 'revocati
     }
   },
 );
+
+it('preserves the request identity of a temporary member rejection under backpressure', async () => {
+  const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw backpressure(); });
+  const client = mkClient({ sendInvokeResult });
+  __testing.setActiveClient(client as never);
+  const request = { channel: 'maker:worker:project-context', args: ['first'] };
+  await __testing.handleInvoke(client as never, 'desktop', 'request', request);
+  const queued = __testing.remoteInvokeResultOutboxSnapshot('desktop', 'request');
+  expect(queued).toMatchObject({ fingerprint: JSON.stringify(request), transientAdmission: true });
+  expect(__testing.completedRemoteInvokeResultSnapshot('desktop', 'request')).toBeUndefined();
+
+  await __testing.handleInvoke(client as never, 'desktop', 'request', { ...request, args: ['other'] });
+  expect(sendInvokeResult).toHaveBeenLastCalledWith('desktop', 'request',
+    { ok: false, error: { code: 'INTERNAL', message: 'request id reused with different payload' } });
+  expect(__testing.remoteInvokeResultOutboxSnapshot('desktop', 'request')).toBe(queued);
+  expect(__testing.completedRemoteInvokeResultSnapshot('desktop', 'request')).toBeUndefined();
+
+  await __testing.handleInvoke(client as never, 'desktop', 'request', request);
+  expect(sendInvokeResult).toHaveBeenLastCalledWith('desktop', 'request',
+    expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'ACCESS_REVOKED' }) }));
+  expect(__testing.remoteInvokeResultOutboxSnapshot('desktop', 'request')).toBeUndefined();
+  expect(__testing.completedRemoteInvokeResultSnapshot('desktop', 'request')).toBeUndefined();
+});
 
 it('keeps Worker project access across a reverse Device Link open but invalidates it on inbound replacement and close', async () => {
   vi.useRealTimers();
