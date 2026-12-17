@@ -1605,6 +1605,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     closeRemoteSettings: (id: string): Promise<void> => ipcRenderer.invoke('device-link:plugin-settings:close', id),
     openRemotePreview: (target: import('../shared/remotePluginPreview').RemotePluginPreviewTarget): Promise<{ ok: true; url: string }> =>
       ipcRenderer.invoke('device-link:plugin-preview:open', target),
+    closeRemotePreview: (url: string): Promise<void> => ipcRenderer.invoke('device-link:plugin-preview:close', url),
     onRemoteSettingsDirectory: fanOutRemoteSettingsDirectory,
     onRemoteSettingsStatus: fanOutRemoteSettingsStatus,
     answerRemoteSettingsDirectory: (answer: import('../shared/remotePluginSettings').RemotePluginSettingsDirectoryAnswer): Promise<void> =>

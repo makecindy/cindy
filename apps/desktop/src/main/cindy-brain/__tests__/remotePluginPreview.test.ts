@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer, request, Server } from 'node:http';
 import type { InstalledGhost } from '../../../shared/ghost.js';
+import { createPluginLogicalIdentity, pluginStoragePart } from '../../../shared/pluginIdentity.js';
 import { MobilePluginPreview, readMobilePreview } from '../mobilePreview.js';
 import {
+  closeRemotePluginPreview,
   closeRemotePluginPreviews,
   openRemotePluginPreview,
   parseRemotePluginPreviewTarget,
@@ -131,6 +133,36 @@ describe('remote plugin preview relay', () => {
     for (const url of ['https://example.com/', 'http://example.com/', 'http://user:pw@127.0.0.1/', 'file:///etc/passwd'])
       expect(() => parseRemotePluginPreviewTarget({ ...target, url })).toThrow('INVALID_PREVIEW_TARGET');
     expect(() => parseRemotePluginPreviewTarget({ ...target, pageId: 'bad id' })).toThrow('INVALID_PREVIEW_TARGET');
+    const pluginId = pluginStoragePart(createPluginLogicalIdentity('a'.repeat(128), 'taptap-play'));
+    expect(parseRemotePluginPreviewTarget({ ...target, pluginId }).pluginId).toBe(pluginId);
+    expect(() => parseRemotePluginPreviewTarget({ ...target, pluginId: 'bad id' })).toThrow('INVALID_PREVIEW_TARGET');
+  });
+
+  it.each([['http', '80'], ['https', '443']])('rewrites only the complete %s preview authority', async (scheme, port) => {
+    const remote = `${scheme}://localhost`;
+    const links = [
+      `${remote}:${port}/app.js`,
+      `${remote}/app.js`,
+      `${remote}:8080/app.js`,
+      `${remote}.example.test/app.js`,
+    ];
+    const url = `${remote}/game`;
+    const { deps } = makeDeps({ [url]: { mime: 'application/json', body: JSON.stringify(links) } });
+    const { origin, cookie } = await openWithCookie(deps, { ...target, url });
+    expect(JSON.parse((await get(`${origin}/game`, { cookie })).body)).toEqual([
+      `${origin}/app.js`, `${origin}/app.js`, ...links.slice(2),
+    ]);
+  });
+
+  it('closes and acknowledges only the relay matching the canceled entry URL', async () => {
+    const { deps, calls } = makeDeps({});
+    const first = await openWithCookie(deps);
+    const second = await openWithCookie(deps, { ...target, pageId: 'page-2', intentId: 'intent-2' });
+    await closeRemotePluginPreview(first.url);
+    await closeRemotePluginPreview(first.url);
+    await expect(get(first.url)).rejects.toThrow();
+    expect((await get(second.url)).status).toBe(302);
+    expect(calls.filter((call) => call.actionId === 'intent:ack').map((call) => call.input.intentId)).toEqual(['intent-1']);
   });
 
   it('redirects to the entry, then serves chunked resources through preview:fetch with the local origin', async () => {

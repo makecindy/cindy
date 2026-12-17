@@ -13,6 +13,7 @@ import {
   type RemotePluginPreviewTarget,
 } from '../../shared/remotePluginPreview.js';
 import { createLogger } from '../logger.js';
+import { isGhostInstanceId } from '../../shared/pluginIdentity.js';
 
 const log = createLogger('remote-plugin-preview');
 
@@ -54,7 +55,7 @@ export interface RemotePluginPreviewDeps {
   wait?(ms: number): Promise<void>;
 }
 
-const previews = new Map<string, () => Promise<void>>();
+const previews = new Map<string, { url: string; close: () => Promise<void> }>();
 let previewLifecycleTail = Promise.resolve();
 const openFailureStages = new Map([
   ['INVALID_PREVIEW_TARGET', 'validate'],
@@ -85,8 +86,8 @@ export function parseRemotePluginPreviewTarget(raw: unknown): RemotePluginPrevie
   if (
     !value ||
     typeof value !== 'object' ||
-    !['deviceId', 'pluginId', 'pageId', 'intentId'].every((key) => typeof value[key as keyof RemotePluginPreviewTarget] === 'string'
-      && ID_RE.test(value[key as keyof RemotePluginPreviewTarget] as string)) ||
+    ![value.deviceId, value.pageId, value.intentId].every((id) => typeof id === 'string' && ID_RE.test(id)) ||
+    !isGhostInstanceId(value.pluginId) ||
     classifyRemotePluginPreviewUrl(value.url) !== 'loopback'
   )
     throw new Error('INVALID_PREVIEW_TARGET');
@@ -236,11 +237,14 @@ async function startRemotePluginPreview(
   };
   assertOwnerAndTarget();
   const key = JSON.stringify([target.deviceId, target.pluginId, target.pageId]);
-  await previews.get(key)?.();
-  while (previews.size >= MAX_PREVIEWS) await previews.values().next().value?.();
+  await previews.get(key)?.close();
+  while (previews.size >= MAX_PREVIEWS) await previews.values().next().value?.close();
   assertOwnerAndTarget();
   const now = deps.now ?? Date.now;
   const remote = new URL(target.url);
+  const escapedOrigin = remote.origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const explicitDefaultPort = remote.port ? '' : remote.protocol === 'https:' ? '(?::443)?' : '(?::80)?';
+  const remoteAuthority = new RegExp(escapedOrigin + explicitDefaultPort + '(?=$|[/?#\\s"\'<>\\x60)])', 'gi');
   const token = randomBytes(24).toString('hex');
   const cookieName = `cindy_plugin_preview_${token.slice(0, 16)}`;
   const limit = createLimiter(MAX_CONCURRENT_READS);
@@ -265,7 +269,7 @@ async function startRemotePluginPreview(
       server.closeAllConnections();
       await stopped;
     }
-    if (previews.get(key) === close) previews.delete(key);
+    if (previews.get(key)?.close === close) previews.delete(key);
     if (acknowledge && deps.owner() === owner)
       void pluginInvoke(deps, target, 'intent:ack', {}).catch(() => undefined);
   };
@@ -331,7 +335,7 @@ async function startRemotePluginPreview(
             const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
             const decodedType = new MIMEType(mime);
             decodedType.params.set('charset', 'utf-8');
-            body = Buffer.from(text.split(remote.origin).join(origin), 'utf8');
+            body = Buffer.from(text.replace(remoteAuthority, origin), 'utf8');
             contentType = decodedType.toString();
           } catch {
           }
@@ -365,20 +369,28 @@ async function startRemotePluginPreview(
     server.unref();
     origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     assertCurrent();
-    previews.set(key, close);
+    const url = `${origin}/${token}/`;
+    previews.set(key, { url, close });
     sweep = setInterval(() => {
       if (!current() || now() - lastUsed > IDLE_CLOSE_MS) void close();
     }, 60_000);
     sweep.unref?.();
-    return { ok: true, url: `${origin}/${token}/` };
+    return { ok: true, url };
   } catch (error) {
     await closePreview(false);
     throw listening ? error : new Error('PREVIEW_LISTEN_FAILED');
   }
 }
 
+export function closeRemotePluginPreview(url: string): Promise<void> {
+  return runPreviewLifecycle(async () => {
+    const preview = [...previews.values()].find((entry) => entry.url === url);
+    await preview?.close();
+  });
+}
+
 export function closeRemotePluginPreviews(): Promise<void> {
   return runPreviewLifecycle(async () => {
-    await Promise.allSettled([...previews.values()].map((close) => close()));
+    await Promise.allSettled([...previews.values()].map((preview) => preview.close()));
   });
 }

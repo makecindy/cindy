@@ -5,8 +5,8 @@ import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
 import { capturePluginOauthPeer } from '../plugin-oauth/runtime.js';
 import { openRemotePluginSettings, closeRemotePluginSettings, answerRemotePluginSettingsDirectory, answerRemotePluginSettingsModelPicker } from '../cindy-brain/remotePluginSettingsController.js';
 import { REMOTE_PLUGIN_SETTINGS_OPEN, REMOTE_PLUGIN_SETTINGS_CLOSE, REMOTE_PLUGIN_SETTINGS_DIRECTORY_ANSWER, REMOTE_PLUGIN_SETTINGS_MODEL_ANSWER } from '../../shared/remotePluginSettings.js';
-import { openRemotePluginPreview } from '../cindy-brain/remotePluginPreview.js';
-import { REMOTE_PLUGIN_PREVIEW_OPEN } from '../../shared/remotePluginPreview.js';
+import { closeRemotePluginPreview, openRemotePluginPreview } from '../cindy-brain/remotePluginPreview.js';
+import { REMOTE_PLUGIN_PREVIEW_CLOSE, REMOTE_PLUGIN_PREVIEW_OPEN } from '../../shared/remotePluginPreview.js';
 import {
   decodeModelSpeedPayload,
   confirmRemoteSessionDeletion,
@@ -2363,6 +2363,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     } catch {
       throwIpcError('PRECONDITION_FAILED', 'Remote plugin preview unavailable');
     }
+  });
+  ipcMain.handle(REMOTE_PLUGIN_PREVIEW_CLOSE, (event, url: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return closeRemotePluginPreview(requireString(url, 'url'));
   });
   ipcMain.handle(REMOTE_PLUGIN_SETTINGS_CLOSE, (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);

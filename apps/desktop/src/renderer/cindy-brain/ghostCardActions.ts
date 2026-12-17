@@ -377,7 +377,10 @@ type PreviewIntent = Extract<PluginNativeIntent, { kind: 'preview' }>;
 
 async function openRemoteCardPreview(lease: Lease, intent: PreviewIntent): Promise<void> {
   const { sessionId } = lease;
-  const ack = () => invokePlugin(lease.deviceId, lease.pluginId, 'intent:ack', { pageId: lease.pageId, intentId: intent.id }).catch(() => undefined);
+  const ack = () => {
+    if (!isDataOwnerGenerationCurrent(lease.owner)) return;
+    void invokePlugin(lease.deviceId, lease.pluginId, 'intent:ack', { pageId: lease.pageId, intentId: intent.id }).catch(() => undefined);
+  };
   if (!isCardInteractionCurrent(lease)) return;
   const destination = classifyRemotePluginPreviewUrl(intent.url);
   let url: string;
@@ -387,28 +390,25 @@ async function openRemoteCardPreview(lease: Lease, intent: PreviewIntent): Promi
         deviceId: lease.deviceId, pluginId: lease.pluginId, pageId: lease.pageId, intentId: intent.id, url: intent.url,
       })).url;
     } catch {
-      if (isCardInteractionCurrent(lease)) {
-        void ack();
-        toast.error(i18n.t('chat.remoteFile.previewFailed'));
-      }
+      ack();
+      if (isCardInteractionCurrent(lease)) toast.error(i18n.t('chat.remoteFile.previewFailed'));
       return;
     }
   } else {
-    void ack();
+    ack();
     if (destination !== 'external') return;
     url = intent.url;
   }
-  if (!isCardInteractionCurrent(lease)) return;
-  const outcome = await openPluginPreviewInSidebar(sessionId, url, {
+  const outcome = isCardInteractionCurrent(lease) ? await openPluginPreviewInSidebar(sessionId, url, {
     instanceId: lease.pluginId,
     ownerStamp: { dataOwnerId: lease.owner.dataOwnerId, ownerGeneration: lease.owner.generation },
-  });
-  if (!isCardInteractionCurrent(lease)) return;
+  }) : 'stale-context';
   if (destination === 'loopback') {
-    if (outcome === 'failed' || outcome === 'stale-context') void ack();
+    if (outcome === 'failed' || outcome === 'stale-context')
+      void window.electronAPI.ghosts.closeRemotePreview(url).catch(() => undefined);
     else lease.previewUntil = Date.now() + PREVIEW_KEEPALIVE_MS;
   }
-  if (outcome !== 'opened') return;
+  if (outcome !== 'opened' || !isCardInteractionCurrent(lease)) return;
   const identity = await readRemoteCardIdentity(lease.deviceId, sessionId, lease.pluginId, currentDocumentLocale()).catch(() => null);
   if (!isCardInteractionCurrent(lease)) return;
   toast.info(i18n.t('chat.ghostPreview.opened'), {

@@ -1,4 +1,5 @@
 export const REMOTE_PLUGIN_PREVIEW_OPEN = 'device-link:plugin-preview:open';
+export const REMOTE_PLUGIN_PREVIEW_CLOSE = 'device-link:plugin-preview:close';
 
 export interface RemotePluginPreviewTarget {
   deviceId: string;

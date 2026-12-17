@@ -7,7 +7,10 @@ import {
 } from '@cindy/device-link';
 
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
-const sidebar = vi.hoisted(() => ({ open: vi.fn(async (): Promise<'opened' | 'failed' | 'routed'> => 'opened') }));
+const sidebar = vi.hoisted(() => ({
+  open: vi.fn<typeof import('@/features/right-sidebar/lib/openInSidebarBrowser').openPluginPreviewInSidebar>()
+    .mockResolvedValue('opened'),
+}));
 vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({ openPluginPreviewInSidebar: sidebar.open }));
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -376,19 +379,50 @@ describe('remote plugin cards', () => {
     expect(getToastSnapshot()).toEqual(expect.arrayContaining([expect.objectContaining({ variant: 'error' })]));
   });
 
-  it.each(['failed', 'routed'] as const)('does not announce success for a %s sidebar open', async (outcome) => {
+  it('releases an undelivered relay when the task leaves during open', async () => {
+    vi.useFakeTimers();
+    sidebar.open.mockClear();
+    const { api } = stubApi();
+    const url = 'http://127.0.0.1:5555/token/';
+    const pending = Promise.withResolvers<{ url: string }>();
+    const openRemotePreview = vi.fn(() => pending.promise);
+    const closeRemotePreview = vi.fn(async () => {});
+    Object.assign(api.ghosts, { openRemotePreview, closeRemotePreview });
+    const invoke = api.deviceLink.invoke.getMockImplementation()!;
+    api.deviceLink.invoke.mockImplementation(async (device, channel, args) => {
+      const request = args[0] as { actionId: string };
+      if (request.actionId === 'poll') return { result: { intents: [
+        { id: 'loopback-1', kind: 'preview', ghostName: 'Preview', url: 'http://localhost:3000/' },
+      ] } };
+      return invoke(device, channel, args);
+    });
+    const release = retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'preview-card');
+    await vi.advanceTimersByTimeAsync(0);
+    await dispatchGhostCardAction('preview-card', 'open');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(openRemotePreview).toHaveBeenCalledOnce();
+    release();
+    pending.resolve({ url });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(closeRemotePreview).toHaveBeenCalledExactlyOnceWith(url);
+    expect(sidebar.open).not.toHaveBeenCalled();
+    expect(getToastSnapshot()).toEqual([]);
+  });
+
+  it.each(['failed', 'routed', 'stale-context'] as const)('does not announce success for a %s sidebar open', async (outcome) => {
     vi.useFakeTimers();
     sidebar.open.mockClear();
     sidebar.open.mockResolvedValueOnce(outcome);
     const { api } = stubApi();
     const intent = { id: 'loopback-1', kind: 'preview', pluginId: 'cindy-github', ghostName: 'Preview', url: 'http://localhost:3000/' };
-    Object.assign(api.ghosts, { openRemotePreview: vi.fn(async () => ({ url: 'http://127.0.0.1:5555/token/' })) });
+    const url = 'http://127.0.0.1:5555/token/';
+    const closeRemotePreview = vi.fn(async () => {});
+    Object.assign(api.ghosts, { openRemotePreview: vi.fn(async () => ({ url })), closeRemotePreview });
     const invoke = api.deviceLink.invoke.getMockImplementation()!;
-    const acks: string[] = [];
     api.deviceLink.invoke.mockImplementation(async (device, channel, args) => {
       const request = args[0] as { actionId: string; input: { intentId?: string } };
       if (request.actionId === 'poll') return { result: { intents: [intent] } };
-      if (request.actionId === 'intent:ack') acks.push(String(request.input.intentId));
       return invoke(device, channel, args);
     });
     retainRemoteCardSession('host', 'session');
@@ -399,7 +433,7 @@ describe('remote plugin cards', () => {
 
     expect(sidebar.open).toHaveBeenCalledTimes(1);
     expect(getToastSnapshot()).toEqual([]);
-    expect(acks).toEqual(outcome === 'failed' ? ['loopback-1'] : []);
+    expect(closeRemotePreview.mock.calls).toEqual(outcome === 'routed' ? [] : [[url]]);
   });
 
   it('displays plugin notifications from remote card polls with resolved identity and deduplication', async () => {
