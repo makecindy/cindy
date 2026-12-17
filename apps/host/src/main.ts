@@ -75,6 +75,7 @@ import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botG
 import { chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
+import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { connectedProvidersForAgent, isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { recoverHostCompanionInvitations, type CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
@@ -226,7 +227,7 @@ import { isSessionSharedTaskActive } from '../../desktop/src/main/device-link/sh
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
 import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEndedDurable, ackSessionTurnEndedDurable,
-  hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
+  hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted, recordSessionTurnInboxPolicy,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/sessionFlagRegistry.ts';
@@ -2920,6 +2921,9 @@ const inputQueue = createInputQueue({
   },
   onPresetSilentTurnNotified: (sessionId: string) => {
     void touchUserSend(sessionId).catch(() => undefined);
+  },
+  recordTurnInboxPolicy: (sessionId: string, policy: unknown) => {
+    void recordSessionTurnInboxPolicy(sessionId, parseTurnInboxPolicy(policy));
   },
   onSilentTurnSettled: (sessionId: string) => {
     deviceLink?.releaseSilentTurnHold(sessionId);

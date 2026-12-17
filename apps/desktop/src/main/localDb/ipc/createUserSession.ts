@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 import { eq, sql } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../client/current.js';
 import { sessions } from '../schema.js';
-import { projectForNewTask } from '../../mcp-integrations/projectManagementCore.js';
+import { projectForNewTask, projectForUserTask } from '../../mcp-integrations/projectManagementCore.js';
 import { openSession } from '../sessionOpening.js';
 import { sessionCreateToRow, sessionToCamel, normalizeRemoteHostId } from '../mapper.js';
 import { ensureDialogueWorkspaceDir } from '../dialogueWorkspace.js';
@@ -183,9 +183,13 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       remoteHostId: createBody?.remoteHostId,
       userData: ports.userDataDir,
     });
-    const membership = requestedKind === 'project' && !createBody?.remoteHostId
-      ? await projectForNewTask(explicitWorkingDir, createBody?.projectDir)
-      : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
+    const localUserProject = createBody?.workspaceKind === 'project' && !createBody.remoteHostId &&
+      createBody.projectDir === undefined && !ports.review && !createBody.source && !isDeviceLinkInvoke();
+    const membership = localUserProject && explicitWorkingDir
+      ? await projectForUserTask(explicitWorkingDir)
+      : requestedKind === 'project' && !createBody?.remoteHostId
+        ? await projectForNewTask(explicitWorkingDir, createBody?.projectDir)
+        : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
     assertOwner();
     const workspaceKind = membership?.workspaceKind ?? requestedKind;
     if (ports.expectedWorkspaceKind && ports.expectedWorkspaceKind !== workspaceKind)

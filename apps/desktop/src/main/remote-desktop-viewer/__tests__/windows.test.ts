@@ -148,6 +148,45 @@ afterEach(() => {
 const event = (win: any) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
 const call = (channel: string, win: any, ...args: unknown[]) =>
   fixture.handlers.get(channel)!(event(win), ...args);
+it('requires the Windows privacy handshake through viewer IPC and keeps safety in sync', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'computer' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  const request = (value: object) => call(REMOTE_VIEWER.REQUEST, win, generation, value);
+  await call(REMOTE_VIEWER.PREFERENCES, win, generation, { privacyScreen: true });
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({
+    ok: true,
+    result: {
+      platform: 'win32', privacyScreen: true, privacyScreenOnStart: true,
+      canControl: true, autoControl: true,
+    },
+  });
+  await request({ op: 'capabilities' });
+  const ordinary = { op: 'start', displayId: 'screen', control: true };
+  await expect(request(ordinary)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  const start = { ...ordinary, privacyScreenOnStart: true };
+  vi.mocked(remoteInvoke).mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_TIMEOUT'));
+  await expect(request(start)).rejects.toThrow('DESKTOP_PRIVACY_TIMEOUT');
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({
+    ok: true, result: { lease: 'lease-a', privacyActive: true, controlling: true },
+  });
+  await expect(request(start)).resolves.toMatchObject({ privacyActive: true });
+  expect(remoteInvoke).toHaveBeenLastCalledWith(
+    'a', expect.any(String), [expect.objectContaining(start)], expect.any(Object),
+  );
+  await expect(call(REMOTE_VIEWER.SAFETY, win, generation, true)).resolves.toMatchObject({
+    privacyActive: true,
+  });
+  await expect(request({ op: 'privacyScreen', lease: 'lease-a', enabled: false }))
+    .rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  expect(fixture.calls).toEqual([]);
+});
+
 it('distinguishes encrypted transport refusal from an unsupported desktop channel', async () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);
