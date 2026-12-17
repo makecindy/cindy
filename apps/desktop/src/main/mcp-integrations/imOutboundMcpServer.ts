@@ -119,6 +119,12 @@ export const IM_CHANNEL_FORMATTING: Record<ImOutboundChannel, ImOutboundChannelF
   },
 };
 
+export function officialChannelFormatting(channel: ImOutboundChannel, supportsUpload = false): ImOutboundChannelFormatting {
+  const formatting = IM_CHANNEL_FORMATTING[channel];
+  if (supportsUpload || (channel !== 'telegram' && channel !== 'feishu' && channel !== 'discord')) return formatting;
+  return { ...formatting, max_file_mb: channel === 'discord' ? 8 : 20 };
+}
+
 const CHANNEL_SET: ReadonlySet<string> = new Set(IM_OUTBOUND_CHANNELS);
 const TRANSPORT_SET: ReadonlySet<string> = new Set(IM_OUTBOUND_TRANSPORTS);
 const KIND_SET: ReadonlySet<string> = new Set(IM_OUTBOUND_TARGET_KINDS);
@@ -830,9 +836,11 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         const channels = res.channels.map((entry) => ({
           ...entry,
           formatting: entry.formatting ?? (
-            entry.channel === 'slack' && entry.transport !== 'official'
-              ? { ...IM_CHANNEL_FORMATTING.slack, max_file_mb: MAX_FILE_BYTES_DEFAULT / (1024 * 1024) }
-              : IM_CHANNEL_FORMATTING[entry.channel]
+            entry.transport === 'official'
+              ? officialChannelFormatting(entry.channel)
+              : entry.channel === 'slack'
+                ? { ...IM_CHANNEL_FORMATTING.slack, max_file_mb: MAX_FILE_BYTES_DEFAULT / (1024 * 1024) }
+                : IM_CHANNEL_FORMATTING[entry.channel]
           ),
         }));
         const peer = deps.peer && (!channel || channel === PEER_OUTBOUND_CHANNEL) && transport !== 'official'

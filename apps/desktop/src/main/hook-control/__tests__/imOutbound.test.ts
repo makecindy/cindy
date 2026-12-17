@@ -207,6 +207,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       HOOK_FEATURE_IM_OUTBOUND, 'attachment-upload-v1',
     ] });
     lane.opts.onStatus('connected', null);
+    expect(manager.getOfficialImAvailability()[provider].serverSupportsAttachmentUpload).toBe(true);
     lane.opts.onMessage(
       makeProviderBindState({
         provider,
@@ -289,6 +290,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       bound: true,
       serverSupportsOutbound: false,
       serverSupportsOutboundV2: false,
+      serverSupportsAttachmentUpload: false,
     });
     const oldRes = await manager.callOfficialImTool('telegram', IM_OUTBOUND_TOOL_LIST_TARGETS);
     expect(oldRes.ok).toBe(false);
@@ -324,6 +326,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       }),
       () => true,
     );
+    expect(manager.getOfficialImAvailability().feishu.serverSupportsAttachmentUpload).toBe(false);
     expect(manager.getOfficialImAvailability().feishu.serverSupportsOutbound).toBe(true);
     expect(manager.getOfficialImAvailability().feishu.serverSupportsOutboundV2).toBe(false);
 
@@ -386,6 +389,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       }),
       () => true,
     );
+    expect(manager.getOfficialImAvailability().discord.serverSupportsAttachmentUpload).toBe(false);
     expect(manager.getOfficialImAvailability().discord.serverSupportsOutboundV2).toBe(true);
     const readP = manager.callOfficialImTool('discord', IM_OUTBOUND_TOOL_READ_MESSAGES, {
       bindingId: 'dc-b1',
