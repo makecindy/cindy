@@ -2750,10 +2750,11 @@ export class AgentInputCoordinator {
     return async (clientId) => {
       const item = state.pendingQueue[0];
       if (this.states.get(sessionId) !== state || state.activeTurn !== turn || item?.clientId !== clientId ||
-          !this.isBurstOwnerInput(item) || this.isControlSteerBlocked(sessionId, state, item, { fromQueue: true, ownSteer: false })) return;
+          item.createOpts.planMode === true || !this.isBurstOwnerInput(item) ||
+          this.isControlSteerBlocked(sessionId, state, item, { fromQueue: true, ownSteer: false })) return;
       const boundaryChanged = new Error('Burst follow-up boundary changed');
       try {
-        await this.steerObserved(sessionId, item, {
+        const outcome = await this.steerObserved(sessionId, item, {
           fallbackToTurn: false,
           removeFromQueue: true,
           controlInput: { fromQueue: true },
@@ -2767,8 +2768,12 @@ export class AgentInputCoordinator {
             }
           },
         });
+        if (outcome.providerAccepted) return;
       } catch (error) {
         if (error !== boundaryChanged) throw error;
+      }
+      if (this.states.get(sessionId) === state && state.pendingQueue[0] === item) {
+        this.scheduleDrain(sessionId, 'burst-follow-up-not-accepted');
       }
     };
   }

@@ -3610,6 +3610,51 @@ describe('burst follow-up delivery', () => {
     expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual(['B']);
   });
 
+  it.each([0, 1])('dispatches the queue head when the original turn ends during screening (provider generation %i)', async (generation) => {
+    const h = createHarness();
+    const { coordinator } = h;
+    const { enqueue } = createInputEnqueueHarness(coordinator, { remote: false });
+    await enqueue({}, sid, ownerInput('A'), { burstFollowUpSeconds: 30 });
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
+    const screening = deferred<{ action: 'allow' }>();
+    h.setScreenUserMessage(() => screening.promise);
+    const followUp = enqueue({}, sid, ownerInput('B'), { burstFollowUpSeconds: 30 });
+    try {
+      await vi.waitFor(() => expect(coordinator.getProjection(sid).steeringQueueClientIds).toEqual(['B']));
+      h.setRunning(false);
+      coordinator.onTurnEvent(sid, 'done');
+      h.setTurnGeneration(generation);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+    } finally {
+      screening.resolve({ action: 'allow' });
+      await followUp;
+    }
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent.mock.calls.map(([, , , opts]) => queuedSendClientIds(opts))).toEqual([['A'], ['B']]);
+    expect(coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
+  it('queues an explicit plan until the ordinary turn ends and dispatches it once in plan mode', async () => {
+    const h = createHarness();
+    const { coordinator } = h;
+    const { enqueue } = createInputEnqueueHarness(coordinator, { remote: false });
+    await enqueue({}, sid, ownerInput('A'), { burstFollowUpSeconds: 30 });
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
+    const plan = ownerInput('B');
+    plan.createOpts = { ...plan.createOpts, planMode: true };
+    await enqueue({}, sid, plan, { burstFollowUpSeconds: 30 });
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual(['B']);
+    h.setRunning(false);
+    coordinator.onTurnEvent(sid, 'done');
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
+    expect(h.sendToAgent.mock.calls.map(([, , , opts]) => queuedSendClientIds(opts))).toEqual([['A'], ['B']]);
+    expect(h.sendToAgent.mock.calls[1]?.[2]).toMatchObject({ planMode: true });
+    expect(coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
   it('leaves the same queue row pending when the provider turn changes during input preparation', async () => {
     const h = createHarness();
     const { coordinator } = h;
