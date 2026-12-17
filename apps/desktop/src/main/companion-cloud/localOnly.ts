@@ -27,8 +27,9 @@ export async function clearCompanionValues(input: {
   onPreferencesRead?: (rows: CompanionRow[]) => void;
   onRevisionConflict?: () => Promise<void>;
   onStoreRevisionsRead?: () => Promise<void>;
+  onValuesMutated?: () => void;
 }): Promise<void> {
-  const { api, state, botId, actorId, assertCurrent, onPreferencesRead, onRevisionConflict, onStoreRevisionsRead } = input;
+  const { api, state, botId, actorId, assertCurrent, onPreferencesRead, onRevisionConflict, onStoreRevisionsRead, onValuesMutated } = input;
   const guardedApi = guardApi(api, assertCurrent);
   const rememberTombstone = (kind: 'prefs' | 'stored', key: string, revision: number) => {
     const entry = state.bot(botId);
@@ -53,6 +54,7 @@ export async function clearCompanionValues(input: {
       try {
         const result = await guardedApi<{ revision?: number }>('/preferences', 'POST',
           { operationId: operation('cclear', actorId, row.key, revision), key: row.key, expectedRevision: revision, value: null }, actorId);
+        onValuesMutated?.();
         revision = typeof result?.revision === 'number' ? result.revision : revision + 1;
         break;
       } catch (error) {
@@ -89,7 +91,11 @@ export async function clearCompanionValues(input: {
   for (const [key, entry] of revisions) {
     assertCurrent?.();
     if (input.keep.has(key)) continue;
-    const revision = entry.hash === TOMBSTONE_HASH ? entry.revision : await store.write(actorId, key, null, entry.revision, 0, guardedApi);
+    let revision = entry.revision;
+    if (entry.hash !== TOMBSTONE_HASH) {
+      revision = await store.write(actorId, key, null, entry.revision, 0, guardedApi);
+      onValuesMutated?.();
+    }
     assertCurrent?.();
     rememberTombstone('stored', key, revision);
   }
@@ -103,8 +109,9 @@ export async function clearCompanionRoom(input: {
   roomId: string;
   budget?: number;
   assertCurrent?: () => void;
+  onPageRead?: () => Promise<void>;
 }): Promise<boolean> {
-  const { api, state, botId, actorId, roomId, assertCurrent } = input;
+  const { api, state, botId, actorId, roomId, assertCurrent, onPageRead } = input;
   const guardedApi = guardApi(api, assertCurrent);
   let budget = input.budget ?? COMPANION_ROOM_CLEAR_BUDGET;
   let before = state.bot(botId)?.cloudClear?.before;
@@ -116,6 +123,10 @@ export async function clearCompanionRoom(input: {
     }
     assertCurrent?.();
     const ordered = [...page].sort((left, right) => (BigInt(right.seq) > BigInt(left.seq) ? 1 : BigInt(right.seq) < BigInt(left.seq) ? -1 : 0));
+    if (budget > 0 && ordered.some(message => !message.deleted)) {
+      await onPageRead?.();
+      assertCurrent?.();
+    }
     for (const message of ordered) {
       assertCurrent?.();
       if (!message.deleted) {

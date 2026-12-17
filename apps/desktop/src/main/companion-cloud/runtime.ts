@@ -1319,8 +1319,10 @@ export function startCompanionCloud(input: {
         let readingFullPreferences = false;
         let invalidPreferencesResponse = false;
         let ownershipRecheckFailed = false;
+        let mutatedValues = false;
         const reverifyClearOwner = async () => {
           verifiedEpoch = null;
+          mutatedValues = false;
           if (installId) {
             const invalidatedEpoch = nextInstallEpoch(botId);
             dropStaleMineInstall(botId, invalidatedEpoch);
@@ -1352,8 +1354,18 @@ export function startCompanionCloud(input: {
             },
             onRevisionConflict: reverifyClearOwner,
             onStoreRevisionsRead: reverifyClearOwner,
+            onValuesMutated: () => {
+              mutatedValues = true;
+            },
           });
           assertClearCurrent();
+          if (mutatedValues) {
+            verifiedEpoch = null;
+            if (installId) {
+              const invalidatedEpoch = nextInstallEpoch(botId);
+              dropStaleMineInstall(botId, invalidatedEpoch);
+            }
+          }
           state.update(botId, actor.id, entry => { entry.cloudClear = { stage: 'room', disablePending: true }; });
         } catch (error) {
           clearError = error;
@@ -1444,7 +1456,7 @@ export function startCompanionCloud(input: {
           input.backgroundMirror?.check();
           const api = input.backgroundMirror?.api ?? input.api;
           const identityApi = input.backgroundMirror?.api ?? backgroundIdentityApi;
-          const verifiedEpoch = await verifyLocalOnlyInstallOwner(actor, identityApi);
+          let verifiedEpoch: number | null = await verifyLocalOnlyInstallOwner(actor, identityApi);
           const assertRoomClearCurrent = () => {
             fence.assertCurrent();
             const currentEntry = state.bot(botId);
@@ -1461,10 +1473,10 @@ export function startCompanionCloud(input: {
             if (currentActor.id !== entry.actorId || currentActor.homeDeviceId !== input.selfDeviceId) {
               throw homeConflict(currentActor.homeDeviceId);
             }
-            if (installId && !currentInstallEpoch(botId, verifiedEpoch)) {
+            if (installId && (verifiedEpoch === null || !currentInstallEpoch(botId, verifiedEpoch))) {
               const settled = settledInstallOwner(botId, entry.actorId);
               if (settled === 'other' || settled === 'handed') throw homeConflict(currentActor.homeDeviceId);
-              dropStaleMineInstall(botId, installEpochs.get(botId) ?? verifiedEpoch + 1);
+              dropStaleMineInstall(botId, installEpochs.get(botId) ?? (verifiedEpoch ?? 0) + 1);
               throw new Error('INSTALL_CHECK_SUPERSEDED');
             }
             if (!currentActor.disabled) throw new Error('ROOM_CLEAR_STOPPED');
@@ -1476,6 +1488,14 @@ export function startCompanionCloud(input: {
             actorId: entry.actorId,
             roomId: entry.roomId,
             assertCurrent: assertRoomClearCurrent,
+            onPageRead: async () => {
+              verifiedEpoch = null;
+              if (installId) {
+                const invalidatedEpoch = nextInstallEpoch(botId);
+                dropStaleMineInstall(botId, invalidatedEpoch);
+              }
+              verifiedEpoch = await verifyLocalOnlyInstallOwner(actor, identityApi);
+            },
           })) continue;
           assertRoomClearCurrent();
         } catch (error) {
