@@ -5489,6 +5489,7 @@
         "manualModel": "Modell-IDs (falls die Erkennung nicht verfügbar ist)",
         "modelTypeAutomatic": "Automatisch erkennen",
         "manualModelTypeHint": "Verwende dieselbe ID, um den Typ zu aktualisieren. Die automatische Erkennung stellt den Katalogtyp wieder her.",
+        "realtimeHttpsRequired": "Diese HTTP-Adresse ist keine Loopback-Adresse und kann daher nicht für Echtzeit-Sprachgespräche verwendet werden. Gib die HTTPS-Adresse deines Anbieters ein.",
         "mediaOnlyTestHint": "Diese Verbindung enthält nur Modelle ohne Chatfunktion. Rufe die Modellliste ab, um den Katalogzugriff zu prüfen; die Modellausführung wird hier nicht getestet.",
         "manualAdd": "Modell manuell hinzufügen",
         "manualId": "Modell-ID",
@@ -17462,6 +17463,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Diesem Fenster erlauben, in diesem Remote-Projekt Ordner zu durchsuchen und zu erstellen?",
+      "allowWindow": "Zugriff erlauben",
       "title": "Remote-Projekt hinzufügen",
       "hint": "Wähle einen verbundenen Remote-Host oder ein steuerbares Gerät und dann den Ordner dieses Projekts.",
       "host": "Remote-Host / Gerät",
