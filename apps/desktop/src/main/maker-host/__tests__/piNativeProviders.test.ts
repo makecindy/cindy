@@ -3788,6 +3788,38 @@ it.each([{ base: { supportsStore: false } }, { perAgent: { codex: { supportsStor
   expect(parsed.overrides.patches).toEqual({});
 });
 
+it('scopes the Luna function tool constraint to the effective OpenAI Chat route and wire ID', () => {
+  const official = 'https://api.openai.com/v1';
+  const other = 'https://api.openai.com.example/v1';
+  const chat = { baseUrl: official, wireProtocol: 'openai-chat' as const };
+  const selectedInterface = { profileId: 'fixture', providerId: 'openai', revision: '1',
+    api: 'openai-completions' as const, wireModelId: 'gpt-6-luna', route: chat,
+    defaults: {}, compatibility: [], preferred: true };
+  const { providers } = buildPiNativeProvidersFromConfigs([{ id: 'custom', name: 'Custom', runtimes: { pi: {
+    ...chat, models: [
+      { id: 'gpt-6-luna' },
+      { id: 'openai/gpt-6-luna[1m]' },
+      { id: 'alias', selectedInterface },
+      { id: 'openai/gpt-6-luna', selectedInterface: { ...selectedInterface, wireModelId: 'other' } },
+      { id: 'gpt-6-luna-pro' },
+      { id: 'vendor/gpt-6-luna' },
+    ],
+  } } }], () => 'fixture-key');
+  expect(providers[0].models.map(model => model.compat?.functionToolReasoningEffort))
+    .toEqual(['none', 'none', 'none', undefined, undefined, undefined]);
+  for (const [baseUrl, route, expected] of [
+    [other, chat, 'none'],
+    [official, { ...chat, baseUrl: other }, undefined],
+    [official, { ...chat, requestPath: '/custom' }, undefined],
+    [official, { ...chat, wireProtocol: 'openai-responses' }, undefined],
+  ] as const) {
+    const result = buildPiNativeProvidersFromConfigs([{ id: 'byom', name: 'BYOM', runtimes: { pi: {
+      ...chat, baseUrl, models: [{ id: 'gpt-6-luna', route }],
+    } } }], () => 'fixture-key');
+    expect(result.providers[0].models[0].compat?.functionToolReasoningEffort).toBe(expected);
+  }
+});
+
 it.each([64, null, undefined] as const)('projects the persisted Chat ID limit %s only to its configured model', maxToolCallIdLength => {
   const cfg = { id: 'id-limit-fixture', name: 'Gateway', runtimes: { pi: {
     baseUrl: 'https://gateway.example/v1', wireProtocol: 'openai-chat' as const,

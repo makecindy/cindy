@@ -1833,6 +1833,54 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
+  it('keeps Luna Chat tools usable on startup and switch without changing the selected effort', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-luna-chat-'));
+    const providerId = 'custom-chat';
+    const luna = 'gpt-6-luna';
+    const other = 'gpt-6-sol';
+    const deps = buildDeps();
+    deps.capabilityAdditions = { availableModels: [luna, other].map(id => ({
+      id, displayName: id, contextWindow: 200_000, efforts: ['low', 'max'], defaultEffort: 'low',
+    })) };
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: providerId, name: 'Custom Chat', baseUrl: endpoint + '/v1',
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_API_KEY',
+        models: [luna, other].map(id => ({
+          id, reasoning: true, thinkingLevelMap: { low: 'low', max: 'max' },
+          ...(id === luna ? { compat: { functionToolReasoningEffort: 'none' } } : {}),
+        })) }],
+      env: {},
+    });
+    let handle: AgentSessionHandle | undefined;
+    const start = seenRequests.length;
+    try {
+      validateRequest = body => body.model === luna && body.reasoning_effort && body.reasoning_effort !== 'none'
+        && body.tools?.some((tool: { type: string }) => tool.type === 'function')
+        ? 'Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions.' : undefined;
+      handle = await new PiAgent(deps).startSession({ sessionId: 'luna-chat', workingDir,
+        providerId, model: luna, effort: 'max' });
+      await sendCompletedTurn(handle, 'Reply briefly.');
+      for (const id of [other, luna, other]) {
+        await handle.setModel!(id, { providerId });
+        await sendCompletedTurn(handle, 'Reply again.');
+      }
+      const requests = seenRequests.slice(start);
+      expect(requests.map(row => row.url)).toEqual(Array(4).fill('/v1/chat/completions'));
+      const bodies = requests.map(row => JSON.parse(row.body));
+      expect(bodies.map(body => [body.model, body.reasoning_effort])).toEqual([
+        [luna, 'none'], [other, 'max'], [luna, 'none'], [other, 'max'],
+      ]);
+      for (const body of bodies) expect(body.tools).toContainEqual(expect.objectContaining({
+        type: 'function', function: expect.objectContaining({ name: 'read' }),
+      }));
+      expect(handle.getEffort!()).toBe('max');
+    } finally {
+      validateRequest = undefined;
+      await handle?.close();
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps Gemini signatures in history but bounds Chat fallback tool IDs', { timeout: 60_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-call-id-'));
     const fixture = path.join(workingDir, 'fixture.txt');

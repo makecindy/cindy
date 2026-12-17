@@ -646,6 +646,9 @@ export function buildPiNativeProvidersFromConfigs(
           if (!explicitRoute?.requestPath && !rt.requestPath &&
             isOfficialOpenAIChatEndpoint(modelBaseUrl ?? rt.baseUrl)) {
             spec.compat = { ...spec.compat, maxToolCallIdLength: 64 };
+            if (authMethod === 'apiKey' && /^(?:openai\/)?gpt-6-luna(?:\[1m\])?$/.test(spec.wireId ?? spec.id)) {
+              spec.compat.functionToolReasoningEffort = 'none';
+            }
           }
           if (resolved?.maxToolCallIdLength !== undefined) {
             spec.compat = { ...spec.compat, maxToolCallIdLength: resolved.maxToolCallIdLength };

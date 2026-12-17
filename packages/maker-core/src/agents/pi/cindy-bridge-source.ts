@@ -4832,6 +4832,14 @@ function reserveLargeCompletionHeadroom(payload, model, ctx) {
   return { ...payload, [field]: ceiling };
 }
 
+function applyChatFunctionToolEffort(payload, model) {
+  if (model?.api !== 'openai-completions' || model.compat?.functionToolReasoningEffort !== 'none'
+      || typeof payload?.reasoning_effort !== 'string' || !payload.reasoning_effort || payload.reasoning_effort === 'none'
+      || (payload.model !== undefined && payload.model !== model.id)
+      || !Array.isArray(payload.tools) || !payload.tools.some(tool => tool?.type === 'function')) return payload;
+  return { ...payload, reasoning_effort: 'none' };
+}
+
 // A completed stream can still leave Pi with an empty tool id/name (#14523).
 // The native transcript remains the source of truth; project only the outgoing
 // Chat history, without guessing names, re-executing tools or changing schemas.
@@ -5574,6 +5582,7 @@ export default async function cindyBridge(piApi: any) {
     }
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
+    next = applyChatFunctionToolEffort(next, model);
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
     const token = process.env.CINDY_PI_TURN_TOOL_POLICY;
