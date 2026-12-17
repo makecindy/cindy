@@ -57,10 +57,10 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
     options: [
       ['--region=cn|global', 'Choose the account region (defaults to this release)'],
       ['--org=<domain-or-id>', 'Sign in through your organization'],
-      ['--method=<id>', 'Choose a sign-in method without being asked'],
+      ['--method=<id>', 'Select a method. Use --method=phone for SMS in an interactive terminal where supported'],
       ['--no-open', 'Print the sign-in link instead of opening a browser'],
     ],
-    examples: ['cindy-host login --region=cn', 'cindy-host login --org=example.com'],
+    examples: ['cindy-host login --region=cn', 'cindy-host login --method=phone', 'cindy-host login --org=example.com'],
   },
   {
     name: 'providers',
