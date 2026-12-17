@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveApprovedUserDataDirectory } from './approvedUserDataRoot.js';
 import { openWindowsMaintenanceDirectory } from './windowsMaintenanceDirectory.js';
 
 export interface MaintenanceDirectory {
@@ -15,16 +16,52 @@ interface DirectoryOptions {
   expectedIdentity?: string;
 }
 
+interface ApprovedMaintenanceTarget {
+  target: string;
+  verify: () => void;
+}
+
+function approvedMaintenanceTarget(directory: string): ApprovedMaintenanceTarget {
+  const approved = resolveApprovedUserDataDirectory(directory);
+  if (approved.status === 'invalidated') throw Error('Directory changed');
+  if (approved.status !== 'approved') return { target: path.resolve(directory), verify: () => undefined };
+  const physicalPath = approved.physicalPath;
+  return {
+    target: physicalPath,
+    verify: () => {
+      const live = resolveApprovedUserDataDirectory(directory);
+      if (live.status !== 'approved' || live.physicalPath !== physicalPath) throw Error('Directory changed');
+    },
+  };
+}
+
+function verifiedMaintenanceDirectory(opened: MaintenanceDirectory, verify: () => void): MaintenanceDirectory {
+  try {
+    verify();
+  } catch (error) {
+    opened.close();
+    throw error;
+  }
+  return opened;
+}
+
 export function openMaintenanceDirectory(directory: string, options: DirectoryOptions = {}): MaintenanceDirectory {
   const { createTail, parent, expectedIdentity } = options;
   if (!path.isAbsolute(directory)) throw Error('Absolute directory required');
-  if (process.platform === 'win32') {
-    return openWindowsMaintenanceDirectory(
-      parent ? directory : path.resolve(directory),
-      createTail ?? 0, createTail !== undefined || expectedIdentity !== undefined, expectedIdentity, parent,
-    );
+  if (parent) {
+    if (process.platform === 'win32') {
+      return openWindowsMaintenanceDirectory(directory, createTail ?? 0, createTail !== undefined || expectedIdentity !== undefined, expectedIdentity, parent);
+    }
+    return openPosixMaintenanceDirectory(path.resolve(directory), createTail, parent);
   }
-  let absolute = path.resolve(directory);
+  const approved = approvedMaintenanceTarget(directory);
+  const opened = process.platform === 'win32'
+    ? openWindowsMaintenanceDirectory(approved.target, createTail ?? 0, createTail !== undefined || expectedIdentity !== undefined, expectedIdentity)
+    : openPosixMaintenanceDirectory(approved.target, createTail);
+  return verifiedMaintenanceDirectory(opened, approved.verify);
+}
+
+function openPosixMaintenanceDirectory(absolute: string, createTail?: number, parent?: MaintenanceDirectory): MaintenanceDirectory {
   if (process.platform === 'darwin' && /^\/(?:var|tmp|etc)(?:\/|$)/.test(absolute)) absolute = '/private' + absolute;
   const volume = path.parse(absolute).root;
   const segments = absolute.slice(volume.length).split(path.sep).filter(Boolean);
