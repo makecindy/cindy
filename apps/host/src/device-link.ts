@@ -3986,6 +3986,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       sharePeerCloseListeners.clear();
       cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
       usageAndPlugins.dispose();
+      releaseSetupWindows();
       deps.companionEntry?.dispose();
       groupEntry?.dispose?.();
       offPluginAccess();
