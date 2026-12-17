@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -23,12 +23,14 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/m
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
-import { libraryExtraDirSlot } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.js';
+import { readSessionExtraDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.js';
+import { directoryGrantsForRuntime, libraryExtraDirSlot, libraryRootForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
+import { drainHostPluginLibraryRevocations, type HostPluginLibraryProductionPorts } from '../agent/wave4/plugin43/libraryProductionCore.js';
 import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
@@ -287,6 +289,7 @@ async function productionLibraryFixture(context: TestContext) {
     nextPick: destA as string | null,
     onConfirm: undefined as (() => void | Promise<void>) | undefined,
     onPickRpc: undefined as (() => void | Promise<void>) | undefined,
+    onUpdate: undefined as (() => void | Promise<void>) | undefined,
   };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile,
@@ -366,6 +369,7 @@ async function productionLibraryFixture(context: TestContext) {
     JSON.parse(db.db.prepare('SELECT extra_dirs FROM sessions WHERE id = ?').pluck().get(id) as string) as string[];
 
   const liveExtraUpdates: Array<string | null> = [];
+  const closedSessions: string[] = [];
   const liveSession = {
     id: 'live-session',
     capabilities: { extraDirs: { supported: true } },
@@ -373,6 +377,7 @@ async function productionLibraryFixture(context: TestContext) {
       options.assertCurrent();
       assert.deepEqual(dirs, libRoot ? [userDir, libRoot] : [userDir]);
       liveExtraUpdates.push(libRoot);
+      await state.onUpdate?.();
     },
   };
   const eventHub = createEventHub();
@@ -401,7 +406,7 @@ async function productionLibraryFixture(context: TestContext) {
       maker: {
         getSession: (id: string) => id === liveSession.id ? liveSession : undefined,
         listActiveSessions: () => [liveSession],
-        closeSessionIfCurrent: async () => {},
+        closeSessionIfCurrent: async (session: { id: string }) => { closedSessions.push(session.id); },
       },
     },
     generatedImages: {},
@@ -540,9 +545,11 @@ async function productionLibraryFixture(context: TestContext) {
   }
 
   return {
-    root, profile, desktopIsolated, destA, destB, paths, instance, state, runtime, db: db.db,
-    openWindow, readExtraDirs, liveExtraUpdates, publishedEvents, promptsReceived, userDir,
+    root, profile, desktopIsolated, destA, destB, paths, instance, state, runtime, db: db.db, client,
+    manager, credentials, authority, layout, services,
+    openWindow, readExtraDirs, liveExtraUpdates, closedSessions, publishedEvents, promptsReceived, userDir,
     setPlatformAttached(v: boolean) { platformAttached = v; },
+    drainPendingRevocations: () => drainHostPluginLibraryRevocations(services as unknown as HostPluginLibraryProductionPorts),
     release: occupancy.release,
   };
 }
@@ -772,4 +779,371 @@ test('concurrent relocate vs delete and cross-process binding contention prevent
   assertVault(f2.paths.defaultRoot(f2.instance), 'initial-vault');
   assert.deepEqual((await f2.runtime.archiveServices.bindingStore.readSnapshot()).bindings, {});
   assert.deepEqual((await readdir(f2.paths.base)).filter(name => name.endsWith('.tmp')), []);
+});
+
+function seedLibraryGrantSessions(
+  f: Awaited<ReturnType<typeof productionLibraryFixture>>,
+  grantedRoot: string,
+  otherPluginRoot: string,
+) {
+  const stored = JSON.stringify([f.userDir, libraryExtraDirSlot(grantedRoot)]);
+  const updated = f.db.prepare("UPDATE sessions SET extra_dirs=? WHERE id IN ('live-session','offline-session')").run(stored);
+  assert.equal(Number(updated.changes), 2);
+  const insert = f.db.prepare(
+    `INSERT INTO sessions (id, title, agent_kind, status, source, extra_dirs, writable_dirs, created_at, updated_at)
+     VALUES (?, ?, 'claude-code', 'active', 'desktop', ?, '[]', ?, ?)`,
+  );
+  const now = Date.now();
+  for (const key of ['aaaa', 'zzzz']) insert.run(key, key, stored, now, now);
+  insert.run('other-plugin', 'Other', JSON.stringify([f.userDir, libraryExtraDirSlot(otherPluginRoot)]), now, now);
+  return ['aaaa', 'live-session', 'offline-session', 'zzzz'] as const;
+}
+
+async function readRestoredGrantSessions(sessionIds: readonly string[], dir: string, userDir: string) {
+  const restored: string[] = [];
+  for (const id of sessionIds) {
+    const dirs = await readSessionExtraDirsFromDb(id);
+    const options = directoryGrantsForRuntime(dirs);
+    if (options.extraDirs.includes(dir)) restored.push(id);
+    assert.ok(options.extraDirs.includes(userDir));
+  }
+  return restored;
+}
+
+for (const interrupted of ['none', 'retire', 'hold'] as const) {
+  test('unbind interrupted during grant refresh blocks old vault immediately and drains on retry: ' + interrupted, async t => {
+    const f = await productionLibraryFixture(t);
+    const original = await f.openWindow();
+    const other = await f.openWindow();
+    assert.equal((await original.pick()).ok, true);
+    const relocated = await original.invoke(libraryChannels.relocate, [f.instance, f.destA]);
+    assert.equal(relocated.status, 200);
+    assert.deepEqual(relocated.body.result, { ok: true });
+    const dir = path.join(f.destA, f.instance);
+    const otherPluginRoot = f.paths.defaultRoot('_ns__local__other');
+    assertVault(dir, 'initial-vault');
+
+    const rows = seedLibraryGrantSessions(f, dir, otherPluginRoot);
+    const stillGranted = () => rows.filter(key => libraryRootForRuntime(f.readExtraDirs(key)) === dir);
+
+    f.state.onUpdate = async () => {
+      f.state.onUpdate = undefined;
+      if (interrupted === 'retire') assert.equal((await original.retire()).status, 200);
+      if (interrupted === 'hold') {
+        f.state.held = true;
+        f.state.generation += 1;
+      }
+    };
+    const res = await original.invoke(libraryChannels.unbind);
+    if (interrupted === 'none') {
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.result, { ok: true });
+      assert.deepEqual(stillGranted(), []);
+      assert.equal(existsSync(f.paths.revocationsFile), false);
+    } else {
+      if (interrupted === 'retire') assert.notEqual(res.status, 200);
+      else assert.equal(res.status, 200);
+      assert.ok(f.closedSessions.includes('live-session'));
+      assert.ok(stillGranted().includes('live-session'), 'must not force-write SQLite after losing authority');
+      assert.equal(existsSync(f.paths.revocationsFile), true);
+      assert.deepEqual(await readRestoredGrantSessions(rows, dir, f.userDir), []);
+      const otherDirs = await readSessionExtraDirsFromDb('other-plugin');
+      assert.deepEqual(otherDirs, [f.userDir, libraryExtraDirSlot(otherPluginRoot)]);
+    }
+
+    f.state.held = false;
+    const overviewBeforeRetry = await other.invoke(overview);
+    assert.equal(overviewBeforeRetry.status, 200);
+    assert.equal(overviewBeforeRetry.body.result.location, 'default');
+    assertVault(dir, 'initial-vault');
+
+    const retry = await other.invoke(libraryChannels.unbind);
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.deepEqual(retry.body.result, { ok: true });
+    assert.deepEqual(stillGranted(), []);
+    assert.equal(existsSync(f.paths.revocationsFile), false);
+    for (const id of rows) assert.deepEqual(f.readExtraDirs(id), [f.userDir]);
+    assert.deepEqual(f.readExtraDirs('other-plugin'), [f.userDir, libraryExtraDirSlot(otherPluginRoot)]);
+    assert.deepEqual(await readRestoredGrantSessions(rows, dir, f.userDir), []);
+  });
+}
+
+for (const command of ['relocate', 'revert', 'delete', 'reattach'] as const) {
+  for (const interrupted of ['retire', 'hold'] as const) {
+    test(`library ${command} interrupted by ${interrupted} blocks stale vault and drains cleanly`, async t => {
+      const f = await productionLibraryFixture(t);
+      const original = await f.openWindow();
+      const other = await f.openWindow();
+      const otherPluginRoot = f.paths.defaultRoot('_ns__local__other');
+      let oldRoot = f.paths.defaultRoot(f.instance);
+
+      if (command === 'revert') {
+        assert.equal((await original.pick()).ok, true);
+        assert.equal((await original.invoke(libraryChannels.relocate, [f.instance, f.destA])).status, 200);
+        oldRoot = path.join(f.destA, f.instance);
+      } else if (command === 'relocate') {
+        assert.equal((await original.pick()).ok, true);
+      } else if (command === 'reattach') {
+        plantVault(f.paths.defaultRoot('sample'), 'sample', 'legacy-vault');
+      }
+
+      const rows = seedLibraryGrantSessions(f, oldRoot, otherPluginRoot);
+      const stillGranted = () => rows.filter(key => libraryRootForRuntime(f.readExtraDirs(key)) === oldRoot);
+
+      f.state.onUpdate = async () => {
+        f.state.onUpdate = undefined;
+        if (interrupted === 'retire') assert.equal((await original.retire()).status, 200);
+        if (interrupted === 'hold') {
+          f.state.held = true;
+          f.state.generation += 1;
+        }
+      };
+
+      const res = command === 'relocate'
+        ? await original.invoke(libraryChannels.relocate, [f.instance, f.destA])
+        : await original.invoke(libraryChannels[command]);
+      if (interrupted === 'retire') assert.notEqual(res.status, 200);
+      else assert.equal(res.status, 200);
+
+      assert.ok(f.closedSessions.includes('live-session'));
+      assert.ok(stillGranted().includes('live-session'), 'must not force-write SQLite after losing authority');
+      assert.equal(existsSync(f.paths.revocationsFile), true);
+      assert.deepEqual(await readRestoredGrantSessions(rows, oldRoot, f.userDir), []);
+      assert.deepEqual(await readSessionExtraDirsFromDb('other-plugin'), [f.userDir, libraryExtraDirSlot(otherPluginRoot)]);
+
+      f.state.held = false;
+      if (command === 'revert') {
+        const retry = await other.invoke(libraryChannels.unbind);
+        assert.equal(retry.status, 200);
+      } else {
+        const drained = await f.drainPendingRevocations();
+        assert.equal(drained.drainedEntries, 1);
+        assert.equal(drained.remainingEntries, 0);
+      }
+
+      assert.deepEqual(stillGranted(), []);
+      assert.equal(existsSync(f.paths.revocationsFile), false);
+      for (const id of rows) assert.deepEqual(f.readExtraDirs(id), [f.userDir]);
+      assert.deepEqual(f.readExtraDirs('other-plugin'), [f.userDir, libraryExtraDirSlot(otherPluginRoot)]);
+      assert.deepEqual(await readRestoredGrantSessions(rows, oldRoot, f.userDir), []);
+    });
+  }
+}
+
+test('Host restart defers revocation drain while profile is held and completes automatically when writable', async t => {
+  const f = await productionLibraryFixture(t);
+  const original = await f.openWindow();
+  assert.equal((await original.pick()).ok, true);
+  assert.equal((await original.invoke(libraryChannels.relocate, [f.instance, f.destA])).status, 200);
+  const dir = path.join(f.destA, f.instance);
+  const otherPluginRoot = f.paths.defaultRoot('_ns__local__other');
+  const rows = seedLibraryGrantSessions(f, dir, otherPluginRoot);
+  const stillGranted = () => rows.filter(key => libraryRootForRuntime(f.readExtraDirs(key)) === dir);
+
+  f.state.onUpdate = () => {
+    f.state.onUpdate = undefined;
+    f.state.held = true;
+    f.state.generation += 1;
+  };
+  assert.equal((await original.invoke(libraryChannels.unbind)).status, 200);
+  assert.ok(stillGranted().length > 0);
+  assert.equal(existsSync(f.paths.revocationsFile), true);
+
+  await f.runtime.close();
+
+  const heldRestart = await createHostPluginRuntime({
+    profileDir: f.profile,
+    ownerId: 'fixture',
+    manager: f.manager,
+    credentials: f.credentials,
+    isProfileHeld: () => true,
+    assertWritable: () => { throw new Error('profile held'); },
+    getLoginEmail: () => null,
+    getSession: () => undefined,
+    requestFileConfirmation: async () => assert.fail(),
+    invalidateFileConfirmations() {},
+    publish() {},
+    modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+    appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
+  });
+  try {
+    assert.ok(stillGranted().length > 0, 'held restart must not force-write SQLite');
+    assert.equal(existsSync(f.paths.revocationsFile), true);
+    assert.deepEqual(await readRestoredGrantSessions(rows, dir, f.userDir), []);
+  } finally {
+    await heldRestart.close();
+  }
+
+  f.state.held = false;
+  const resumedRestart = await createHostPluginRuntime({
+    profileDir: f.profile,
+    ownerId: 'fixture',
+    manager: f.manager,
+    credentials: f.credentials,
+    isProfileHeld: () => false,
+    assertWritable: f.authority.assertWritable,
+    getLoginEmail: () => null,
+    getSession: () => undefined,
+    requestFileConfirmation: async () => assert.fail(),
+    invalidateFileConfirmations() {},
+    publish() {},
+    modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+    appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
+  });
+  try {
+    assert.deepEqual(stillGranted(), []);
+    assert.equal(existsSync(f.paths.revocationsFile), false);
+    for (const id of rows) assert.deepEqual(f.readExtraDirs(id), [f.userDir]);
+    assert.deepEqual(f.readExtraDirs('other-plugin'), [f.userDir, libraryExtraDirSlot(otherPluginRoot)]);
+    assert.deepEqual(await readRestoredGrantSessions(rows, dir, f.userDir), []);
+  } finally {
+    await resumedRestart.close();
+  }
+});
+
+test('account switch isolates pending library revocations between owners and drains original owner on return', async t => {
+  const f = await productionLibraryFixture(t);
+  const original = await f.openWindow();
+  assert.equal((await original.pick()).ok, true);
+  assert.equal((await original.invoke(libraryChannels.relocate, [f.instance, f.destA])).status, 200);
+  const dir = path.join(f.destA, f.instance);
+  const otherPluginRoot = f.paths.defaultRoot('_ns__local__other');
+  const rows = seedLibraryGrantSessions(f, dir, otherPluginRoot);
+
+  f.state.onUpdate = () => {
+    f.state.onUpdate = undefined;
+    f.state.held = true;
+    f.state.generation += 1;
+  };
+  assert.equal((await original.invoke(libraryChannels.unbind)).status, 200);
+  f.state.held = false;
+  assert.equal(existsSync(f.paths.revocationsFile), true);
+
+  commitVolatileAppSession('cloud', 'owner-b', true);
+  const dbB = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: 'owner-b',
+    isPackaged: false,
+    drizzleDir: f.layout.drizzleDir,
+    sqliteVecExtPath: f.layout.sqliteVecPath,
+  });
+  const clientB = createDbClientForHandle(dbB);
+  setCurrentDbClient(clientB, 'owner-b');
+  try {
+    const now = Date.now();
+    dbB.db.prepare(
+      `INSERT INTO sessions (id, title, agent_kind, status, source, extra_dirs, writable_dirs, created_at, updated_at)
+       VALUES ('session-b', 'Owner B', 'claude-code', 'active', 'desktop', ?, '[]', ?, ?)`,
+    ).run(JSON.stringify([f.userDir, libraryExtraDirSlot(dir)]), now, now);
+
+    assert.notEqual((await original.invoke(libraryChannels.unbind)).status, 200);
+    const ownerBDirs = await readSessionExtraDirsFromDb('session-b');
+    assert.deepEqual(ownerBDirs, [f.userDir, libraryExtraDirSlot(dir)]);
+
+    const managerB = createHostGhostManager({ userDataDir: f.profile, ownerId: 'owner-b', trustedSeedRoots: [] });
+    try {
+      const runtimeB = await createHostPluginRuntime({
+        profileDir: f.profile,
+        ownerId: 'owner-b',
+        manager: managerB,
+        credentials: f.credentials,
+        isProfileHeld: () => false,
+        assertWritable: f.authority.assertWritable,
+        getLoginEmail: () => null,
+        getSession: () => undefined,
+        requestFileConfirmation: async () => assert.fail(),
+        invalidateFileConfirmations() {},
+        publish() {},
+        modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+        appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
+      });
+      await runtimeB.close();
+    } finally {
+      managerB.disposeNotificationIndex();
+    }
+    const rawB = JSON.parse(dbB.db.prepare("SELECT extra_dirs FROM sessions WHERE id='session-b'").pluck().get() as string);
+    assert.deepEqual(rawB, [f.userDir, libraryExtraDirSlot(dir)]);
+
+    commitVolatileAppSession('cloud', 'fixture', true);
+    setCurrentDbClient(f.client, 'fixture');
+    assert.deepEqual(await readRestoredGrantSessions(rows, dir, f.userDir), []);
+
+    await f.runtime.close();
+    const restartedA = await createHostPluginRuntime({
+      profileDir: f.profile,
+      ownerId: 'fixture',
+      manager: f.manager,
+      credentials: f.credentials,
+      isProfileHeld: () => false,
+      assertWritable: f.authority.assertWritable,
+      getLoginEmail: () => null,
+      getSession: () => undefined,
+      requestFileConfirmation: async () => assert.fail(),
+      invalidateFileConfirmations() {},
+      publish() {},
+      modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+      appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
+    });
+    await restartedA.close();
+    for (const id of rows) assert.deepEqual(f.readExtraDirs(id), [f.userDir]);
+    assert.deepEqual(f.readExtraDirs('other-plugin'), [f.userDir, libraryExtraDirSlot(otherPluginRoot)]);
+    assert.equal(existsSync(f.paths.revocationsFile), false);
+
+    const rawBAfter = JSON.parse(dbB.db.prepare("SELECT extra_dirs FROM sessions WHERE id='session-b'").pluck().get() as string);
+    assert.deepEqual(rawBAfter, [f.userDir, libraryExtraDirSlot(dir)]);
+  } finally {
+    clearCurrentDbClient(clientB);
+    dbB.db.close();
+    commitVolatileAppSession('cloud', 'fixture', true);
+    setCurrentDbClient(f.client, 'fixture');
+  }
+});
+
+test('same-window concurrent unbind serializes cleanly and aborted pre-publish relocate preserves active grant', async t => {
+  const f = await productionLibraryFixture(t);
+  const w = await f.openWindow();
+  assert.equal((await w.pick()).ok, true);
+  const defaultRoot = f.paths.defaultRoot(f.instance);
+
+  const originalSetBinding = f.runtime.archiveServices.bindingStore.setBinding.bind(f.runtime.archiveServices.bindingStore);
+  const mockSet = t.mock.method(
+    f.runtime.archiveServices.bindingStore,
+    'setBinding',
+    async (...args: Parameters<typeof originalSetBinding>) => {
+      f.state.held = true;
+      f.state.generation += 1;
+      return originalSetBinding(...args);
+    },
+  );
+  const abortedRelocate = await w.invoke(libraryChannels.relocate, [f.instance, f.destA]);
+  assert.notEqual(abortedRelocate.status, 200);
+  mockSet.mock.restore();
+  f.state.held = false;
+  assertVault(defaultRoot, 'initial-vault');
+  assert.deepEqual(
+    await readSessionExtraDirsFromDb('live-session'),
+    [f.userDir, libraryExtraDirSlot(defaultRoot)],
+    'uncommitted revocation intent from an aborted pre-publish relocate must not revoke the active vault',
+  );
+
+  f.state.nextPick = f.destB;
+  assert.equal((await w.pick()).ok, true);
+  assert.equal((await w.invoke(libraryChannels.relocate, [f.instance, f.destB])).status, 200);
+  const customDir = path.join(f.destB, f.instance);
+  const otherPluginRoot = f.paths.defaultRoot('_ns__local__other');
+  const rows = seedLibraryGrantSessions(f, customDir, otherPluginRoot);
+
+  const [firstUnbind, secondUnbind] = await Promise.all([
+    w.invoke(libraryChannels.unbind),
+    w.invoke(libraryChannels.unbind),
+  ]);
+  const succeeded = [firstUnbind, secondUnbind].filter(r => r.status === 200 && r.body.result?.ok === true);
+  const rejected = [firstUnbind, secondUnbind].filter(r => r.status !== 200 || r.body.result?.ok !== true);
+  assert.equal(succeeded.length, 1, JSON.stringify({ firstUnbind, secondUnbind }));
+  assert.equal(rejected.length, 1, JSON.stringify({ firstUnbind, secondUnbind }));
+  for (const id of rows) assert.deepEqual(f.readExtraDirs(id), [f.userDir]);
+  assert.deepEqual(f.readExtraDirs('other-plugin'), [f.userDir, libraryExtraDirSlot(otherPluginRoot)]);
+  assert.deepEqual(await readRestoredGrantSessions(rows, customDir, f.userDir), []);
+  assert.equal(existsSync(f.paths.revocationsFile), false);
+  assert.deepEqual((await readdir(f.paths.base)).filter(name => name.endsWith('.tmp')), []);
 });

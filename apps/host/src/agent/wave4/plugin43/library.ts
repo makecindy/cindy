@@ -211,10 +211,10 @@ export function createPluginLibrary(ports: PluginLibraryPorts) {
             requireLibrary(reply.registration === registration);
             return reply.accepted === true;
           },
-          async grant(root, check, previous) {
+          async grant(root, check, previous, revocationId) {
             check();
-            if (attach && !resumed) return grant(null, check, previous);
-            const result = await grant(root, check, previous);
+            if (attach && !resumed) return grant(null, check, previous, revocationId);
+            const result = await grant(root, check, previous, revocationId);
             if (result !== 'granted') warn(result);
             return result;
           },

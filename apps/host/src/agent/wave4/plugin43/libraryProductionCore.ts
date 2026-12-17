@@ -9,7 +9,9 @@ import type { HostIpcBinding, HostIpcHandlerContext } from '../../../ipc-binding
 import { assemblePluginLibrary, type PluginLibraryWriter } from '../../../assembly/plugin-library.js';
 import type { SharedWiringServices } from '../../../assembly/wiring/services.js';
 import type { WorktreesServices } from '../../../assembly/wiring/worktrees.js';
+import { drainPendingLibraryGrantRevocations } from './libraryGrantRevocationCore.js';
 import { physicalId, requireLibrary } from '../../../plugins/presweep/libraryRecovery.js';
+import { withGhostInstallLock } from '../../../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
 import type { PluginLibraryPorts } from './library.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -99,6 +101,46 @@ export function createHostLibraryPickBridge(): PluginLibraryPorts['pick'] {
       },
     };
   };
+}
+
+export function drainHostPluginLibraryRevocations(ports: HostPluginLibraryProductionPorts) {
+  const runtime = ports.plugins;
+  const lease = ports.sessionControlAdmission?.current() ?? ports.admission;
+  if (!runtime || !lease || ports.hostWriteRefusal?.() || ports.taskWriteAdmission.isOwnerBoundaryPending()) {
+    return Promise.resolve({ drainedEntries: 0, remainingEntries: 0 });
+  }
+  const generation = ports.taskWriteAdmission.profileHoldGeneration();
+  const readOwnerStamp = (): HostIpcOwnerStamp =>
+    ports.readSessionOwnerStamp?.() ?? ports.taskWriteAdmission.readOwnerStamp() ?? { dataOwnerId: null, ownerGeneration: 0 };
+  return drainPendingLibraryGrantRevocations({
+    profileDir: lease.profile,
+    ownerId: runtime.ownerId,
+    lockGhost: (ghostId, work) => withGhostInstallLock(ghostId, () => runtime.manager.runExclusiveMutation(work)),
+    assertWritable() {
+      requireLibrary(
+        ports.plugins === runtime
+        && (ports.sessionControlAdmission?.current() ?? ports.admission) === lease
+        && !ports.hostWriteRefusal?.()
+        && !ports.taskWriteAdmission.isOwnerBoundaryPending()
+        && ports.taskWriteAdmission.profileHoldGeneration() === generation,
+      );
+      runtime.assertCurrent();
+      lease.assertCurrent();
+    },
+    session: id => ports.agentGraph?.maker.getSession(id),
+    active: () => ports.agentGraph?.maker.listActiveSessions() ?? [],
+    terminateIfCurrent: session =>
+      ports.agentGraph?.maker.closeSessionIfCurrent(session as Session, 'runtime-refresh') ?? Promise.resolve(),
+    changed(sessionId) {
+      const ownerStamp = readOwnerStamp();
+      if (ownerStamp) {
+        ports.eventHub.publish({ type: 'session_changed', action: 'update', sessionId, ownerStamp });
+      }
+    },
+    report(event) {
+      ports.hostLog.warn('plugin library grant reconciliation warning', event);
+    },
+  });
 }
 
 export function createHostPluginLibraryBindings(ports: HostPluginLibraryProductionPorts): Record<HostPluginLibraryChannel, HostIpcBinding> {

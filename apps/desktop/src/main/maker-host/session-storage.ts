@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
@@ -6,10 +7,14 @@ import type { AgentDeps } from '@cindy/maker-core';
 import { pruneSessionContextWindowBudget } from './session-context-budget-store.js';
 
 import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { filterPendingRevokedLibrarySlotsForOwner } from '../cindy-brain/libraryGrantRevocationCore.js';
+import { ownerScopedPath } from '../dataOwnerPath.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
+import { isLibraryExtraDirSlot } from '../maker-ipc/extraDirsValidator.js';
 import { captureNativeHistoryBackupCleanup } from '../remote-agent/controller/nativeHistoryBackup.js';
 import { OwnerSessionStorage } from '../localDb/sessionStorageAdapter.js';
 import { sessionImports, sessions } from '../localDb/schema.js';
+import { getUserDataDir } from '../userDataPath.js';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../shared/sessionSource.js';
 
 export class DesktopSessionStorage extends OwnerSessionStorage {
@@ -129,6 +134,23 @@ export async function readSessionWorkingDirRow(
   };
 }
 
+async function filterActiveOwnerPendingRevokedLibrarySlots(dirs: string[]): Promise<string[]> {
+  if (!dirs.some(isLibraryExtraDirSlot)) return dirs;
+  const snapshot = getCurrentDbClientSnapshot();
+  if (!snapshot?.userId) return dirs;
+  let userDataDir: string;
+  try {
+    userDataDir = getUserDataDir();
+  } catch {
+    return dirs;
+  }
+  try {
+    userDataDir = realpathSync.native(userDataDir);
+  } catch {
+  }
+  return filterPendingRevokedLibrarySlotsForOwner(dirs, ownerScopedPath(userDataDir, snapshot.userId), snapshot.userId);
+}
+
 export async function readSessionExtraDirsFromDb(id: string): Promise<string[]> {
   const db = getDbClient().drizzle;
   const rows = await db
@@ -141,7 +163,7 @@ export async function readSessionExtraDirsFromDb(id: string): Promise<string[]> 
   try {
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string')) {
-      return parsed;
+      return await filterActiveOwnerPendingRevokedLibrarySlots(parsed);
     }
   } catch {
   }

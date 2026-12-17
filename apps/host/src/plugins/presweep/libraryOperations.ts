@@ -18,6 +18,11 @@ import { createPluginInstanceRegistryStore, pluginInstanceRegistryPath } from '.
 import type { createHostPluginRuntime } from '../runtime.js';
 import { installedGhostStoragePart, isGhostInstanceId, isPluginInstanceKey } from '../../../../desktop/src/shared/pluginIdentity.js';
 import { isValidGhostId, type GhostLibraryOverview } from '../../../../desktop/src/shared/ghost.js';
+import { readPhysicalDirectoryId } from '../../../../desktop/src/main/cindy-brain/libraryGrantRevocationCore.js';
+import {
+  pruneUncommittedLibraryGrantRevocation,
+  recordPendingLibraryGrantRevocation,
+} from '../../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import {
   attachLegacy, inspectLibrary, legacyOffer, LegacyLibraryMetadataError, libraryPaths, physicalId, pinDirectory, requireLibrary,
   type LegacyOffer, type OriginalLibraryTarget,
@@ -30,7 +35,12 @@ type Lease = DomainAdmissionLease & { assertDeliveryCurrent?: Guard };
 type Runtime = { library: GhostLibrarySlot; archiveServices: { bindingStore: LibraryBindingStore } };
 type View = Awaited<ReturnType<typeof inspectLibrary>>;
 
-export type LibraryRefreshWriter = (root: string | null, check: Guard, previous?: string | null) => ReturnType<LibraryGrantWriter>;
+export type LibraryRefreshWriter = (
+  root: string | null,
+  check: Guard,
+  previous?: string | null,
+  revocationId?: string,
+) => ReturnType<LibraryGrantWriter>;
 
 export interface LibraryOperationPorts {
   profileDir: string;
@@ -157,6 +167,7 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
     let approved = true;
     let selected: Guard;
     let published = false;
+    let pendingRevocationId: string | undefined;
     let staging: [string | null, string | null];
     const captureSelection = async () => {
       snapshot = await inspectLibrary(paths, store);
@@ -208,7 +219,7 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
     };
     return {
       assertCurrent: current,
-      grant: (next, verify) => document.grant(root === null && next === previousGrantRoot ? null : next, verify, previousGrantRoot),
+      grant: (next, verify) => document.grant(root === null && next === previousGrantRoot ? null : next, verify, previousGrantRoot, pendingRevocationId),
       assertDeliveryCurrent: delivery,
       async lock(run) {
         await captureSelection();
@@ -244,6 +255,22 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
         const refreshPublished = async (destination: string | null) => {
           try { check(); await refresh(destination); } catch (error) { ports.warn(error); }
         };
+        const recordPendingRevocation = async (targetRoot: string, beforeRecord: LibraryBindingRecord | null) => {
+          pendingRevocationId = await recordPendingLibraryGrantRevocation({
+            paths,
+            ownerId: owner.id,
+            ghostId: id,
+            root: targetRoot,
+            expectedBefore: {
+              bindingGeneration: beforeRecord?.generation ?? null,
+              bindingRealPath: beforeRecord?.realPathAtGrant ?? null,
+              rootPhysicalId: readPhysicalDirectoryId(targetRoot),
+            },
+            check: checkSource,
+            signal: document.signal,
+          });
+          checkSource();
+        };
         const execute = async () => {
           checkSource();
           try {
@@ -260,12 +287,14 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
               checkSource();
               const source = physicalId(offer.root);
               requireLibrary(source);
+              await recordPendingRevocation(paths.defaultRoot(id), record);
               next = await attachLegacy(paths, store, owner.scope, offer, check, source, physicalId(paths.defaultRoot(id)),
                 staging);
             } else if (remove) {
               const source = root!;
               await assertLibraryMetaOwner(source, id);
               checkSource();
+              await recordPendingRevocation(source, record);
               const trash = directoryChain(paths.trashRoot);
               const deleted = await trashGhostLibrary(id, {
                 resolveLibraryRoot: async () => source, trashRoot: () => paths.trashRoot,
@@ -275,12 +304,18 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
               if (!deleted.ok) return { ok: false, message: deleted.message };
               next = null;
             } else if (parent) {
+              if (relocate || record !== null) {
+                await recordPendingRevocation(root!, record);
+              }
               const moved = await relocateLibrary(paths, profile, store, id, root!, parent, revert, checkSource,
                 unbind, record, verify => { checkResult = verify; }, document.extraManagedRoots);
               if (!moved.ok) return { ok: false, ...('message' in moved && moved.message ? { message: moved.message } : {}) };
               next = path.join(parent, id);
             } else {
               requireLibrary(command === 'ghosts:library-unbind');
+              if (record !== null && previousGrantRoot) {
+                await recordPendingRevocation(previousGrantRoot, record);
+              }
               await unbind(checkSource);
               next = paths.defaultRoot(id);
             }
@@ -292,7 +327,19 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
             else await refreshPublished(next);
             return { ok: true };
           } finally {
-            for (const key of ids) slot.setRelocating(key, false);
+            try {
+              if (!published && pendingRevocationId) {
+                await pruneUncommittedLibraryGrantRevocation({
+                  paths,
+                  ownerId: owner.id,
+                  revocationId: pendingRevocationId,
+                  check: checkSource,
+                  signal: document.signal,
+                });
+              }
+            } finally {
+              for (const key of ids) slot.setRelocating(key, false);
+            }
           }
         };
         checkSource();
