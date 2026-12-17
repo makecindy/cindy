@@ -158,7 +158,7 @@ export class RemoteDesktopService {
             void this.handleMediaChannelRequest(lease, id, request);
           },
           onKeyframeNeeded: (lease) => {
-            this.adapter.requestKeyframe?.(lease);
+            if (this.controller.hasLease(lease)) this.adapter.requestKeyframe?.(lease);
           },
           onStopped: (lease) => {
             const offer = this.mediaOffer;
@@ -201,7 +201,11 @@ export class RemoteDesktopService {
           canControl,
           ...(canControl && await this.adapter.hostMute?.available() ? { hostMute: true } : {}),
           ...(privacy && canControl && displays.length && await privacy.available()
-            ? { privacyScreen: true } : {}),
+            ? {
+                privacyScreen: true,
+                privacyScreenOnStart: Boolean(this.adapter.startInput && this.adapter.injectInput &&
+                  (await this.adapter.canCapture?.() ?? true)),
+              } : {}),
           platform: this.adapter.platform,
           displays,
           automaticReconnect: true,
@@ -302,12 +306,15 @@ export class RemoteDesktopService {
           replacedNativeLease = null;
           requireCurrentMedia();
           if (videoSource.kind === 'external' && this.adapter.startVideoPump) {
+            const current = (target: string) => target === offer.lease &&
+              this.mediaOffer === offer && this.controller.hasLease(target);
             const sink: ExternalVideoSink = {
               pushJpegFrame: (targetLease, jpegBase64, durationMs, cursor) =>
-                this.media.pushJpegFrame(targetLease, jpegBase64, durationMs, cursor),
-              pushH264Frame: (targetLease, data, durationMs, cursor) =>
-                this.media.pushH264Frame(targetLease, data, durationMs, cursor),
-              updateCursor: (targetLease, cursor) => this.media.updateCursor(targetLease, cursor),
+                current(targetLease) && this.media.pushJpegFrame(targetLease, jpegBase64, durationMs, cursor),
+              pushH264Frame: (targetLease, data, durationMs, cursor) => {
+                if (current(targetLease)) this.media.pushH264Frame(targetLease, data, durationMs, cursor);
+              },
+              updateCursor: (targetLease, cursor) => current(targetLease) && this.media.updateCursor(targetLease, cursor),
               canAcceptVideoUpdate: () => this.media.canAcceptVideoUpdate(),
               onVideoDrain: (listener) => this.media.onVideoDrain(listener),
             };
