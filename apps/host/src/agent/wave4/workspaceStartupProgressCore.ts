@@ -8,6 +8,13 @@ import {
 } from '../../../../desktop/src/main/workspace-migration/startupState.js';
 import type { WorkspaceMigrationStartupProgress } from '../../../../desktop/src/shared/workspaceMigration.js';
 
+export interface StartupProgressRoute {
+  readonly path: string;
+  readonly bind: string;
+  readonly header: string;
+  readonly challenge: string;
+}
+
 export interface WorkspaceStartupProgressScope {
   readonly owner: string;
   readonly realm: string | null;
@@ -44,10 +51,18 @@ export function normalizeWorkspaceStartupProgress(
   return { requestId, phase, progress: value, copiedBytes, totalBytes, currentIndex, totalCount, startedAt, updatedAt };
 }
 
-export function createWorkspaceStartupProgress() {
-  let opener: { scope: WorkspaceStartupProgressScope; current: () => boolean } | undefined;
+export function createStartupProgressChannel<
+  TScope extends { readonly owner: string; readonly realm: string | null; readonly generation: number },
+  TProgress,
+>(options: {
+  readonly route: StartupProgressRoute;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly captureReader: (scope: TScope) => () => TProgress | null;
+  readonly normalize?: (value: TProgress | null) => TProgress | null;
+}) {
+  let opener: { scope: TScope; current: () => boolean } | undefined;
   const producer = new AsyncLocalStorage<object>();
-  let read: () => WorkspaceMigrationStartupProgress | null = () => null;
+  let read: () => TProgress | null = () => null;
   let settled = false;
   let seq = 0;
   const waiting = new Set<() => void>();
@@ -60,7 +75,7 @@ export function createWorkspaceStartupProgress() {
   const frame = (done: boolean) => ({
     seq,
     done,
-    progress: done ? null : normalizeWorkspaceStartupProgress(read()),
+    progress: done ? null : (options.normalize ? options.normalize(read()) : read()),
   });
 
   function publish(done: boolean) {
@@ -85,25 +100,25 @@ export function createWorkspaceStartupProgress() {
   return {
     finish,
     matches(pathname: string, headers: IncomingMessage['headers']) {
-      return pathname === route.path || pathname === route.bind || headers[route.header] !== undefined;
+      return pathname === options.route.path || pathname === options.route.bind || headers[options.route.header] !== undefined;
     },
-    async open<T>(scope: WorkspaceStartupProgressScope, current: () => boolean, openDb: () => Promise<T>): Promise<T> {
+    async open<T>(scope: TScope, current: () => boolean, run: () => Promise<T>): Promise<T> {
       finish(false);
       const active = { scope, current };
       opener = active;
       settled = false;
       wake();
-      unsubscribe = subscribeWorkspaceMigrationStartupProgress(() => {
+      unsubscribe = options.subscribe(() => {
         if (producer.getStore() !== active) return;
         if (!current()) {
           finish();
           return;
         }
-        read = captureWorkspaceMigrationStartupReader(scope.ownerRoot);
+        read = options.captureReader(scope);
         publish(false);
       });
       try {
-        return await producer.run(active, openDb);
+        return await producer.run(active, run);
       } finally {
         if (opener === active) finish();
       }
@@ -116,11 +131,11 @@ export function createWorkspaceStartupProgress() {
         res.writeHead(status, { 'cache-control': 'no-store', 'content-type': 'application/json' });
         res.end(body === undefined ? undefined : JSON.stringify(body));
       };
-      const challenge = req.headers[route.challenge];
-      const handle = req.headers[route.header];
+      const challenge = req.headers[options.route.challenge];
+      const handle = req.headers[options.route.header];
       if (typeof challenge !== 'string' || !/^[a-f0-9-]{36}$/.test(challenge)) return reply(403);
       if (opener && !opener.current()) finish();
-      if (pathname === route.bind && req.method === 'POST' && handle === undefined) {
+      if (pathname === options.route.bind && req.method === 'POST' && handle === undefined) {
         if (!opener && !settled && !startupSettled()) {
           if (waiting.size >= 32) return reply(429);
           await new Promise<void>(resolve => {
@@ -151,7 +166,7 @@ export function createWorkspaceStartupProgress() {
         });
       }
       const binding = typeof handle === 'string' ? bindings.get(handle) : undefined;
-      if (!opener || !binding || binding.challenge !== challenge || pathname !== route.path) return reply(403);
+      if (!opener || !binding || binding.challenge !== challenge || pathname !== options.route.path) return reply(403);
       if (req.method === 'POST') return reply(200, frame(false));
       if (req.method !== 'GET' || binding.response) return reply(403);
       binding.response = res;
@@ -160,4 +175,13 @@ export function createWorkspaceStartupProgress() {
       res.once('close', () => bindings.delete(handle as string));
     },
   };
+}
+
+export function createWorkspaceStartupProgress() {
+  return createStartupProgressChannel<WorkspaceStartupProgressScope, WorkspaceMigrationStartupProgress>({
+    route,
+    subscribe: listener => subscribeWorkspaceMigrationStartupProgress(() => listener()),
+    captureReader: scope => captureWorkspaceMigrationStartupReader(scope.ownerRoot),
+    normalize: normalizeWorkspaceStartupProgress,
+  });
 }

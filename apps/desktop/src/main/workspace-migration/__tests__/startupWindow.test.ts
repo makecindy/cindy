@@ -12,12 +12,40 @@ import { delegatedHostAuth, readDelegatedWorkspaceMigrationScope } from '../../d
 import { registerWorkspaceMigrationWindow } from '../startupWindow.js';
 import { beginWorkspaceMigrationStartupProgress } from '../startupState.js';
 
-function startProgressServer(
-  projection: ReturnType<typeof createMigrationProgress>,
-  token: string,
-  instanceId: string,
-) {
-  return createServer((req, res) => {
+function createFakeWebContents() {
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const sent: Array<{ channel: string; payload: unknown }> = [];
+  const mainFrame = { detached: false, send: (channel: string, payload: unknown) => { sent.push({ channel, payload }); } };
+  const webContents = {
+    mainFrame,
+    isDestroyed: () => false,
+    on(event: string, fn: (...args: unknown[]) => void) {
+      let bucket = listeners.get(event);
+      if (!bucket) { bucket = new Set(); listeners.set(event, bucket); }
+      bucket.add(fn);
+    },
+    once(event: string, fn: (...args: unknown[]) => void) {
+      const wrapped = (...args: unknown[]) => { webContents.off(event, wrapped); fn(...args); };
+      webContents.on(event, wrapped);
+    },
+    off(event: string, fn: (...args: unknown[]) => void) { listeners.get(event)?.delete(fn); },
+    emit(event: string, ...args: unknown[]) { for (const fn of [...(listeners.get(event) ?? [])]) fn(...args); },
+  };
+  return { webContents, mainFrame, sent };
+}
+
+function makeAuthState(overrides: Record<string, unknown>) {
+  return {
+    authenticated: true, isAuthenticated: true, user: null, realm: 'global', owner: 'user-win',
+    dataOwnerId: 'user-win', mode: 'cloud', canEnterApp: true, ownerGeneration: 1, isCanary: false,
+    deviceId: 'dev-win', hasAccountDeletionReceipt: false, accountDeletionRestored: false, credentialStoreUnavailable: false,
+    ...overrides,
+  };
+}
+
+async function startFixture(token: string, instanceId: string) {
+  const projection = createMigrationProgress();
+  const server = createServer((req, res) => {
     const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
     if (req.headers.authorization !== `Bearer ${token}` || req.headers['x-cindy-host-instance'] !== instanceId) {
       res.writeHead(403, { 'content-type': 'application/json' });
@@ -26,43 +54,28 @@ function startProgressServer(
     }
     void projection.serve(req, res, pathname, () => false);
   });
-}
-
-function createFakeWebContents() {
-  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
-  const sent: Array<{ channel: string; payload: unknown }> = [];
-  const mainFrame = {
-    detached: false,
-    send(channel: string, payload: unknown) {
-      sent.push({ channel, payload });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const main = createFakeWebContents();
+  let handler!: (event: unknown) => Promise<WorkspaceMigrationStartupProgress | null>;
+  registerWorkspaceMigrationWindow(
+    { handle(channel: string, fn: typeof handler) { if (channel === route.desktopChannel) handler = fn; } } as never,
+    { baseUrl, token, instanceId },
+    () => ({ webContents: main.webContents }) as never,
+    readDelegatedWorkspaceMigrationScope,
+    () => {},
+  );
+  return {
+    projection,
+    main,
+    handler,
+    close() {
+      projection.finish();
+      server.closeAllConnections();
+      server.close();
     },
   };
-  const webContents = {
-    mainFrame,
-    isDestroyed: () => false,
-    on(event: string, fn: (...args: unknown[]) => void) {
-      let bucket = listeners.get(event);
-      if (!bucket) {
-        bucket = new Set();
-        listeners.set(event, bucket);
-      }
-      bucket.add(fn);
-    },
-    once(event: string, fn: (...args: unknown[]) => void) {
-      const wrapped = (...args: unknown[]) => {
-        webContents.off(event, wrapped);
-        fn(...args);
-      };
-      webContents.on(event, wrapped);
-    },
-    off(event: string, fn: (...args: unknown[]) => void) {
-      listeners.get(event)?.delete(fn);
-    },
-    emit(event: string, ...args: unknown[]) {
-      for (const fn of [...(listeners.get(event) ?? [])]) fn(...args);
-    },
-  };
-  return { webContents, mainFrame, sent };
 }
 
 describe('registerWorkspaceMigrationWindow', () => {
@@ -73,15 +86,10 @@ describe('registerWorkspaceMigrationWindow', () => {
   });
 
   it('forwards initial snapshot and live SSE progress updates to the main window main frame only', async () => {
-    const projection = createMigrationProgress();
-    const server = startProgressServer(projection, 'win-token', 'host-win-1');
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-
+    const f = await startFixture('win-token', 'host-win-1');
     const stepGate = Promise.withResolvers<void>();
     const doneGate = Promise.withResolvers<void>();
-    const opening = projection.open(
+    const opening = f.projection.open(
       { owner: 'user-win', realm: 'global', generation: 3, ownerRoot: '/tmp/ws-win-owner' },
       () => true,
       async () => {
@@ -93,85 +101,38 @@ describe('registerWorkspaceMigrationWindow', () => {
         job.finish();
       },
     );
+    delegatedHostAuth.state = makeAuthState({ user: { id: 'user-win' }, ownerGeneration: 3 }) as never;
 
-    delegatedHostAuth.state = {
-      authenticated: true,
-      isAuthenticated: true,
-      user: { id: 'user-win' },
-      realm: 'global',
-      owner: 'user-win',
-      dataOwnerId: 'user-win',
-      mode: 'cloud',
-      canEnterApp: true,
-      ownerGeneration: 3,
-      isCanary: false,
-      deviceId: 'dev-win',
-      hasAccountDeletionReceipt: false,
-      accountDeletionRestored: false,
-      credentialStoreUnavailable: false,
-    } as never;
-
-    const main = createFakeWebContents();
     const secondary = createFakeWebContents();
-    let registeredHandler: ((event: unknown) => Promise<WorkspaceMigrationStartupProgress | null>) | undefined;
-    const ipc = {
-      handle(channel: string, handler: (event: unknown) => Promise<WorkspaceMigrationStartupProgress | null>) {
-        if (channel === route.desktopChannel) registeredHandler = handler;
-      },
-    };
+    expect(f.handler).toBeDefined();
+    await expect(f.handler({ sender: secondary.webContents, senderFrame: secondary.mainFrame })).rejects.toThrow(/main window/);
 
-    registerWorkspaceMigrationWindow(
-      ipc as never,
-      { baseUrl, token: 'win-token', instanceId: 'host-win-1' },
-      () => ({ webContents: main.webContents }) as never,
-      readDelegatedWorkspaceMigrationScope,
-      () => {},
-    );
-
-    expect(registeredHandler).toBeDefined();
-    await expect(
-      registeredHandler!({ sender: secondary.webContents, senderFrame: secondary.mainFrame }),
-    ).rejects.toThrow(/main window/);
-
-    const snapshot = await registeredHandler!({ sender: main.webContents, senderFrame: main.mainFrame });
+    const snapshot = await f.handler({ sender: f.main.webContents, senderFrame: f.main.mainFrame });
     expect(snapshot?.requestId).toBe('req-win-1');
     expect(snapshot?.progress).toBe(25);
-
     await vi.waitFor(() => {
-      expect(main.sent.some(msg => msg.channel === WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL && (msg.payload as WorkspaceMigrationStartupProgress | null)?.progress === 25)).toBe(true);
+      expect(f.main.sent.some(msg => msg.channel === WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL && (msg.payload as WorkspaceMigrationStartupProgress | null)?.progress === 25)).toBe(true);
     });
 
     stepGate.resolve();
     await vi.waitFor(() => {
-      expect(main.sent.some(msg => msg.channel === WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL && (msg.payload as WorkspaceMigrationStartupProgress | null)?.phase === 'verifying')).toBe(true);
+      expect(f.main.sent.some(msg => msg.channel === WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL && (msg.payload as WorkspaceMigrationStartupProgress | null)?.phase === 'verifying')).toBe(true);
     });
 
     doneGate.resolve();
     await opening;
-
     await vi.waitFor(() => {
-      expect(main.sent.at(-1)).toEqual({
-        channel: WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL,
-        payload: null,
-      });
+      expect(f.main.sent.at(-1)).toEqual({ channel: WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, payload: null });
     });
-
-    projection.finish();
-    server.closeAllConnections();
-    server.close();
+    f.close();
   });
 
   it('invalidates active observer on owner switch and stops forwarding on main-frame navigation', async () => {
-    const projection = createMigrationProgress();
-    const server = startProgressServer(projection, 'win-token-2', 'host-win-2');
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-
+    const f = await startFixture('win-token-2', 'host-win-2');
     const navStep = Promise.withResolvers<void>();
     const navApplied = Promise.withResolvers<void>();
     const doneGate = Promise.withResolvers<void>();
-    const opening = projection.open(
+    const opening = f.projection.open(
       { owner: 'local', realm: null, generation: 5, ownerRoot: '/tmp/ws-local-owner' },
       () => true,
       async () => {
@@ -184,82 +145,38 @@ describe('registerWorkspaceMigrationWindow', () => {
         job.finish();
       },
     );
-
-    const localState = {
-      authenticated: false,
-      isAuthenticated: false,
-      user: null,
-      realm: 'cn',
-      owner: 'local',
-      dataOwnerId: 'local',
-      mode: 'local',
-      canEnterApp: true,
-      ownerGeneration: 5,
-      isCanary: false,
-      deviceId: 'dev-local',
-      hasAccountDeletionReceipt: false,
-      accountDeletionRestored: false,
-      credentialStoreUnavailable: false,
-    };
+    const localState = makeAuthState({
+      authenticated: false, isAuthenticated: false, realm: 'cn', owner: 'local', dataOwnerId: 'local', mode: 'local', ownerGeneration: 5,
+    });
     delegatedHostAuth.state = localState as never;
 
-    const main = createFakeWebContents();
-    let registeredHandler: ((event: unknown) => Promise<WorkspaceMigrationStartupProgress | null>) | undefined;
-    const ipc = {
-      handle(channel: string, handler: (event: unknown) => Promise<WorkspaceMigrationStartupProgress | null>) {
-        if (channel === route.desktopChannel) registeredHandler = handler;
-      },
-    };
-
-    registerWorkspaceMigrationWindow(
-      ipc as never,
-      { baseUrl, token: 'win-token-2', instanceId: 'host-win-2' },
-      () => ({ webContents: main.webContents }) as never,
-      readDelegatedWorkspaceMigrationScope,
-      () => {},
-    );
-
-    const snapshot = await registeredHandler!({ sender: main.webContents, senderFrame: main.mainFrame });
+    const snapshot = await f.handler({ sender: f.main.webContents, senderFrame: f.main.mainFrame });
     expect(snapshot?.requestId).toBe('req-local-1');
     await vi.waitFor(() => {
-      expect(main.sent.some(msg => (msg.payload as WorkspaceMigrationStartupProgress | null)?.progress === 40)).toBe(true);
+      expect(f.main.sent.some(msg => (msg.payload as WorkspaceMigrationStartupProgress | null)?.progress === 40)).toBe(true);
     });
 
-    expect(projection.workspaceBindingCount).toBe(2);
-    main.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
-    await vi.waitFor(() => {
-      expect(projection.workspaceBindingCount).toBe(1);
-    });
-    const countAfterNav = main.sent.length;
+    expect(f.projection.workspaceBindingCount).toBe(2);
+    f.main.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    await vi.waitFor(() => { expect(f.projection.workspaceBindingCount).toBe(1); });
+    const countAfterNav = f.main.sent.length;
     navStep.resolve();
     await navApplied.promise;
-    expect(main.sent.length).toBe(countAfterNav);
+    expect(f.main.sent.length).toBe(countAfterNav);
 
-    const secondSnapshot = await registeredHandler!({ sender: main.webContents, senderFrame: main.mainFrame });
+    const secondSnapshot = await f.handler({ sender: f.main.webContents, senderFrame: f.main.mainFrame });
     expect(secondSnapshot?.progress).toBe(90);
     await vi.waitFor(() => {
-      expect(main.sent.some(msg => (msg.payload as WorkspaceMigrationStartupProgress | null)?.progress === 90)).toBe(true);
+      expect(f.main.sent.some(msg => (msg.payload as WorkspaceMigrationStartupProgress | null)?.progress === 90)).toBe(true);
     });
 
-    delegatedHostAuth.state = {
-      ...localState,
-      owner: 'other-user',
-      dataOwnerId: 'other-user',
-      mode: 'cloud',
-      ownerGeneration: 6,
-    } as never;
-
+    delegatedHostAuth.state = { ...localState, owner: 'other-user', dataOwnerId: 'other-user', mode: 'cloud', ownerGeneration: 6 } as never;
     await vi.waitFor(() => {
-      expect(main.sent.at(-1)).toEqual({
-        channel: WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL,
-        payload: null,
-      });
+      expect(f.main.sent.at(-1)).toEqual({ channel: WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, payload: null });
     });
 
     doneGate.resolve();
     await opening;
-    projection.finish();
-    server.closeAllConnections();
-    server.close();
+    f.close();
   });
 });

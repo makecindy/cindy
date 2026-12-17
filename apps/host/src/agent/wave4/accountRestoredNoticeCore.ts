@@ -6,10 +6,10 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import type { RequestDocumentScope } from '../../assembly/request-document.js';
 import { createRestoredNoticeOwner } from './restoredNoticeOwner.js';
 
-type DeliveryLease = AdmissionLease & { assertDeliveryCurrent(): void };
+type DeliveryLease = AdmissionLease & { assertDeliveryCurrent?(): void };
 
 export interface HostAccountRestoredNoticePorts {
-  readonly instanceId: string;
+  readonly instanceId?: string;
   readonly owner: () => {
     readonly id: string | null;
     readonly epoch: number;
@@ -17,7 +17,7 @@ export interface HostAccountRestoredNoticePorts {
     readonly passportId: string | null;
   };
   readonly mode: () => 'local' | 'cloud' | 'signed-out';
-  readonly admission: () => AdmissionLease | null;
+  readonly admission: () => DeliveryLease | null;
   readonly assertWritable: () => void;
   readonly profileHoldGeneration: () => number;
   readonly watch?: (changed: () => void) => () => void;
@@ -28,38 +28,17 @@ function unavailable(): never {
   throwIpcError('PRECONDITION_FAILED', 'Account restored notice context unavailable');
 }
 
-export function createHostAccountRestoredNotice(ports: HostAccountRestoredNoticePorts) {
-  const leaseViews = new WeakMap<AdmissionLease, DeliveryLease>();
-  let disposed = false;
+function assertLeaseDelivery(lease: DeliveryLease) {
+  (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
+}
 
-  function deliveryLease(): DeliveryLease | null {
-    const raw = ports.admission();
-    if (!raw) return null;
-    let view = leaseViews.get(raw);
-    if (!view) {
-      const candidate = raw as AdmissionLease & { assertDeliveryCurrent?: () => void };
-      view = {
-        profile: raw.profile,
-        release() {
-          raw.release();
-        },
-        assertCurrent() {
-          raw.assertCurrent();
-        },
-        assertDeliveryCurrent() {
-          if (typeof candidate.assertDeliveryCurrent === 'function') candidate.assertDeliveryCurrent();
-          else raw.assertCurrent();
-        },
-      };
-      leaseViews.set(raw, view);
-    }
-    return view;
-  }
+export function createHostAccountRestoredNotice(ports: HostAccountRestoredNoticePorts) {
+  let disposed = false;
 
   const notice = createRestoredNoticeOwner({
     owner: () => ports.owner(),
     mode: () => ports.mode(),
-    admission: deliveryLease,
+    admission: () => ports.admission(),
     assertWritable: () => ports.assertWritable(),
     profileHoldGeneration: () => ports.profileHoldGeneration(),
     watch: ports.watch,
@@ -108,13 +87,13 @@ export function createHostAccountRestoredNotice(ports: HostAccountRestoredNotice
         || getDeviceLinkInvokeContext()
         || request.caller !== 'local'
         || !request.nativeHostInstance
-        || request.nativeHostInstance !== ports.instanceId
+        || (ports.instanceId !== undefined && request.nativeHostInstance !== ports.instanceId)
         || !request.registerReplyCheck
       ) {
         unavailable();
       }
       const scope = captureDocument(request) ?? unavailable();
-      const lease = deliveryLease() ?? unavailable();
+      const lease = ports.admission() ?? unavailable();
       const hold = ports.profileHoldGeneration();
       const current = ports.owner();
       if (
@@ -136,7 +115,7 @@ export function createHostAccountRestoredNotice(ports: HostAccountRestoredNotice
         passportId: current.passportId,
       };
       const deliver = () => {
-        if (disposed || getDeviceLinkInvokeContext() || ports.mode() !== 'cloud' || deliveryLease() !== lease) unavailable();
+        if (disposed || getDeviceLinkInvokeContext() || ports.mode() !== 'cloud' || ports.admission() !== lease) unavailable();
         const now = ports.owner();
         if (
           now.id !== account.id
@@ -149,7 +128,7 @@ export function createHostAccountRestoredNotice(ports: HostAccountRestoredNotice
         }
         scope.assertCurrent();
         request.assertCallerAuthorized?.();
-        lease.assertDeliveryCurrent();
+        assertLeaseDelivery(lease);
       };
       request.registerReplyCheck(() => {
         try {

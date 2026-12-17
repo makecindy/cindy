@@ -16,6 +16,30 @@ import {
   type WorkspaceMigrationScopeCheck,
 } from './hostStartupProgressCore.js';
 
+function watchWindowLifetime(
+  sender: Electron.WebContents,
+  onRevoke: () => void,
+  onAuthChange: () => void,
+  onBoundary: () => void,
+) {
+  const unsubscribe = delegatedHostAuth.subscribe(onAuthChange);
+  const offBoundary = onAppSessionInvalidated(onBoundary);
+  const navigate = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
+    if (details.isMainFrame && !details.isSameDocument) onRevoke();
+  };
+  const dispose = subscribeWebContentsEvents(
+    sender,
+    ['destroyed', onRevoke, 'once'],
+    ['render-process-gone', onRevoke, 'once'],
+    ['did-start-navigation', navigate],
+  );
+  return () => {
+    unsubscribe();
+    offBoundary();
+    dispose();
+  };
+}
+
 export function registerWorkspaceMigrationWindow(
   ipc: Pick<IpcMain, 'handle'>,
   config: MigrationConfig,
@@ -40,10 +64,7 @@ export function registerWorkspaceMigrationWindow(
     let openingAttachment: AbortSignal | undefined;
     let bound: [WorkspaceMigrationScope, string] | undefined;
 
-    const clearOpeningTimer = () => {
-      clearTimeout(openingTimer);
-      openingTimer = undefined;
-    };
+    const clearOpeningTimer = () => { clearTimeout(openingTimer); openingTimer = undefined; };
     const stopOpening = () => {
       clearOpeningTimer();
       openingAttachment?.removeEventListener('abort', invalidate);
@@ -60,20 +81,13 @@ export function registerWorkspaceMigrationWindow(
       abort.abort();
       if (original()) frame.send(changed, null);
     };
-    const revoke = () => abort.abort();
-    const navigate = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
-      if (details.isMainFrame && !details.isSameDocument) revoke();
-    };
     const valid: WorkspaceMigrationScopeCheck = (scope, instanceId) => {
       if (abort.signal.aborted) return false;
       bound = [scope, instanceId];
       const status = current(scope, instanceId);
       if (typeof status === 'boolean') {
         stopOpening();
-        if (!status) {
-          invalidate();
-          return false;
-        }
+        if (!status) { invalidate(); return false; }
         if (!original()) return false;
         markOpeningResolved();
         return true;
@@ -87,25 +101,16 @@ export function registerWorkspaceMigrationWindow(
         openingAttachment = status;
         openingAttachment.addEventListener('abort', invalidate, { once: true });
       }
-      if (!openingResolved && !openingTimer) {
-        openingTimer = setTimeout(invalidate, Math.ceil(remaining));
-      }
+      if (!openingResolved && !openingTimer) openingTimer = setTimeout(invalidate, Math.ceil(remaining));
       if (!original()) return false;
       markOpeningResolved();
       return true;
     };
-
-    const unsubscribe = delegatedHostAuth.subscribe(() => {
-      if (!delegatedHostAuth.state || (bound && !valid(...bound))) invalidate();
-    });
-    const offBoundary = onAppSessionInvalidated(() => {
-      if (bound && !valid(...bound)) invalidate();
-    });
-    const dispose = subscribeWebContentsEvents(
+    const stopWatching = watchWindowLifetime(
       sender,
-      ['destroyed', revoke, 'once'],
-      ['render-process-gone', revoke, 'once'],
-      ['did-start-navigation', navigate],
+      () => abort.abort(),
+      () => { if (!delegatedHostAuth.state || (bound && !valid(...bound))) invalidate(); },
+      () => { if (bound && !valid(...bound)) invalidate(); },
     );
 
     void observeHostWorkspaceMigration(config, abort.signal, valid, packet => {
@@ -115,9 +120,7 @@ export function registerWorkspaceMigrationWindow(
       frame.send(changed, packet.done || packet.unavailable ? null : packet.progress);
     }).catch(() => undefined).finally(() => {
       stopOpening();
-      unsubscribe();
-      offBoundary();
-      dispose();
+      stopWatching();
       if (activeObserver === abort) activeObserver = undefined;
     });
   }
@@ -136,9 +139,6 @@ export function registerWorkspaceMigrationWindow(
     const attachment = config.attachmentSignal?.();
     let bound: [WorkspaceMigrationScope, string] | undefined;
     const revoke = () => abort.abort();
-    const navigate = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
-      if (details.isMainFrame && !details.isSameDocument) revoke();
-    };
     const valid: WorkspaceMigrationScopeCheck = (scope, instanceId) => {
       if (abort.signal.aborted) return false;
       bound = [scope, instanceId];
@@ -146,17 +146,11 @@ export function registerWorkspaceMigrationWindow(
       if (typeof status === 'boolean') return status && original();
       return !status.aborted && status === attachment && status === config.attachmentSignal?.() && original();
     };
-    const unsubscribe = delegatedHostAuth.subscribe(() => {
-      if (!delegatedHostAuth.state || (bound && !valid(...bound))) revoke();
-    });
-    const offBoundary = onAppSessionInvalidated(() => {
-      if (bound && !valid(...bound)) revoke();
-    });
-    const dispose = subscribeWebContentsEvents(
+    const stopWatching = watchWindowLifetime(
       sender,
-      ['destroyed', revoke, 'once'],
-      ['render-process-gone', revoke, 'once'],
-      ['did-start-navigation', navigate],
+      revoke,
+      () => { if (!delegatedHostAuth.state || (bound && !valid(...bound))) revoke(); },
+      () => { if (bound && !valid(...bound)) revoke(); },
     );
     try {
       const snapshot = await readHostWorkspaceMigration(config, abort.signal, valid);
@@ -168,9 +162,7 @@ export function registerWorkspaceMigrationWindow(
       if (abort.signal.aborted) throw error;
       return null;
     } finally {
-      unsubscribe();
-      offBoundary();
-      dispose();
+      stopWatching();
     }
   });
 }

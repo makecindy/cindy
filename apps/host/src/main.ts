@@ -40,7 +40,7 @@ import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-i
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
 import { createRosterChanged, listGhostRoster, projectGhostRoster } from './plugins/roster-changed.ts';
-import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionCommitted, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';
@@ -237,7 +237,6 @@ import { createMaintenanceServices, type ReceiverPorts } from './assembly/mainte
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
 import { createWave4GroupRoomWindowCapabilities } from './assembly/wave4-group-rooms-window.js';
-import { createHostAccountRestoredNotice } from './agent/wave4/accountRestoredNoticeCore.js';
 import { createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
 import { startHostProductionOwner } from './assembly/production-owner-startup.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
@@ -3801,32 +3800,8 @@ const releaseMaintenanceOwner = onAppSessionInvalidated(() => {
   deletionFlight?.invalidateDocuments(() => hostConfirmations?.retireDocuments());
 });
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
-const accountRestoredNotice = createHostAccountRestoredNotice({
-  instanceId,
-  owner() {
-    const { dataOwnerId: id, ownerGeneration: epoch } = getActiveDataOwnerPushStamp();
-    const realm = account.realm === 'cn' || account.realm === 'global' ? account.realm : null;
-    return {
-      id: realm ? id : null,
-      epoch,
-      realm: realm ?? hostPackageRegion(),
-      passportId: realm && accountUser?.id === id ? accountUser?.passportId ?? null : null,
-    };
-  },
-  mode: () => getActiveAppSession().mode,
-  admission: () => profileOccupancy.admission,
-  assertWritable: () => assertHostIpcWritable(),
-  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
-  watch: onAppSessionCommitted,
-  onStateChange() {
-    if (!shuttingDown && !isAppSessionBoundaryPending()) {
-      eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
-    }
-  },
-});
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
-  accountRestoredNotice,
   registerWave4OwnerPorts: wave4.registerOwnerPorts,
   registerWave4Window: wave4.registerSessionWindow, bindWave4SignedOutRequest: wave4.bindSignedOutRequest,
   captureOfficialIm, captureWave4: wave4.capture, registerWave4Media: wave4.registerMedia,
@@ -4848,7 +4823,7 @@ function projectAuthState() {
   return projectHostAuthState({ account, accountUser, owner: local ? session.dataOwnerId : runtime.owner,
     ...(local ? { mode: 'local' as const } : {}),
     generation: session.generation, deviceId: currentDeviceId,
-    accountDeletionRestored: accountRestoredNotice.readAuthStateProjection(),
+    accountDeletionRestored: hostAssemblyContext.accountRestoredNotice.readAuthStateProjection(),
     unavailable: runtime.unavailable ?? null });
 }
 
@@ -5157,7 +5132,7 @@ const loginFlow = createHostLoginFlow({
   getEndpoints: (realm) => readAuthEndpoints(realm),
   openBrowser: (url) => openSystemBrowser(url),
   completeLogin: (input) => accountSwitcher.adoptCompletedLogin(input),
-  restoredNotice: accountRestoredNotice.loginHook(),
+  restoredNotice: hostAssemblyContext.accountRestoredNotice.loginHook(),
   log: (level, message, fields) => hostLog[level](message, fields),
 });
 
@@ -6537,7 +6512,7 @@ const stop = () => {
   stopMemoryLog();
   authClosed = true;
   loginFlow.dispose();
-  accountRestoredNotice.dispose();
+  hostAssemblyContext.accountRestoredNotice.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
   void finishHostShutdown(ownerBoundary, server, {
