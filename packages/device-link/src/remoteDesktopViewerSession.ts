@@ -9,17 +9,19 @@ import type {
 
 export const REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS = 60_000;
 const PRIVACY_CONFIRMATION_TIMEOUT_MS = 12_000;
+const PRIVACY_RETIRE_TIMEOUT_MS = 2_000;
 
 async function withPrivacyDeadline<T>(
   pending: Promise<T>,
   retireLate?: (reply: T) => Promise<void>,
+  timeoutMs = PRIVACY_CONFIRMATION_TIMEOUT_MS,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       if (retireLate) void pending.then(retireLate).catch(() => {});
       reject(new Error("DESKTOP_PRIVACY_TIMEOUT"));
-    }, PRIVACY_CONFIRMATION_TIMEOUT_MS);
+    }, timeoutMs);
   });
   try {
     return await Promise.race([pending, deadline]);
@@ -222,7 +224,12 @@ export class RemoteDesktopViewerSession {
     if (cancelled || unprotected) {
       const cleanup = retire(lease);
       if (!protectedStart) await cleanup;
-      else if (cancelled) await withPrivacyDeadline(cleanup).catch(() => {});
+      else
+        await withPrivacyDeadline(
+          cleanup,
+          undefined,
+          cancelled ? PRIVACY_CONFIRMATION_TIMEOUT_MS : PRIVACY_RETIRE_TIMEOUT_MS,
+        ).catch(() => {});
       throw new Error(
         cancelled ? "DESKTOP_VIDEO_STOPPED" : "DESKTOP_PRIVACY_UNAVAILABLE",
       );

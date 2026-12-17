@@ -238,6 +238,29 @@ it("bounds a cancelled protection cleanup and forwards the explicit lock request
   }
 });
 
+it("waits for the host to retire an unconfirmed lease before returning failure", async () => {
+  let retire!: () => void;
+  let called!: () => void;
+  const stopped = new Promise<void>((resolve) => { retire = resolve; });
+  const stopping = new Promise<void>((resolve) => { called = resolve; });
+  const session = new RemoteDesktopViewerSession((async (r) => {
+    if (r.op === "capabilities") return caps;
+    if (r.op === "start") return { ...confirmed, privacyActive: "true" };
+    if (r.op !== "stop") throw new Error("unexpected operation");
+    called();
+    return stopped;
+  }) as DesktopViewerRequest);
+  const failure = vi.fn();
+  const connection = session.connect(options).catch(failure);
+  await stopping;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(session.lease).toBeNull();
+  expect(failure).not.toHaveBeenCalled();
+  retire();
+  await connection;
+  expect(failure).toHaveBeenCalledWith(new Error("DESKTOP_PRIVACY_UNAVAILABLE"));
+});
+
 it("fails closed even when an unconfirmed host never replies to stop", async () => {
   vi.useFakeTimers();
   try {
@@ -249,8 +272,11 @@ it("fails closed even when an unconfirmed host never replies to stop", async () 
     const session = new RemoteDesktopViewerSession(send as DesktopViewerRequest);
     const failure = vi.fn();
     void session.connect(options).catch(failure);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(1_999);
     expect(send.mock.calls.map(([r]) => r.op)).toEqual(["capabilities", "start", "stop"]);
+    expect(session.lease).toBeNull();
+    expect(failure).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(failure).toHaveBeenCalledWith(new Error("DESKTOP_PRIVACY_UNAVAILABLE"));
     expect(session.lease).toBeNull();
     await session.stop();
