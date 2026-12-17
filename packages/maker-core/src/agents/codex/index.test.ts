@@ -39331,6 +39331,10 @@ it.each([
     const before = probes;
     await handle.send({ type: 'user', content: 'read canvas' });
     expect(probes - before).toBe(2);
+    expect(handle.id).toBe(threadId);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params))
+      .toMatchObject(['first', 'read canvas'].map(text => ({ threadId, input: [{ type: 'text', text }] })));
+    expect(host.retire).not.toHaveBeenCalled();
     expect((await catalog())?.tools).toEqual(gateway === 'cindy'
       ? [{ name: 'ghost_info' }, { name: 'ghost_call' }] : [{ name: 'list_tools' }, { name: 'call_tool' }]);
     host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-2', status: 'completed' } });
@@ -39375,6 +39379,60 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
       resumeSessionId: threadId, model: 'gpt-5.4', workingDir: '/repo' });
     return { agent, host, handle };
   }
+  it.each([
+    ['failed', 'failed', 1], ['authenticationRequired', 'needs-auth', 0], ['starting', 'pending', 0], ['disabled', 'disabled', 0],
+  ] as const)('after catalog status %s, rechecks only confirmed failure and leaves a healthy thread intact', async (status, report, probes) => {
+    let state = 'connected';
+    const { agent, host, handle } = await setup(() => state);
+    try {
+      state = status;
+      expect((await handle.readMcpServerTools!(serverName))?.state).toBe(report);
+      state = 'connected';
+      host.request.mockClear();
+      await handle.send({ type: 'user', content: 'continue' });
+      host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'helper-turn', status: 'completed' } });
+      await handle.send({ type: 'user', content: 'next' });
+      expect(host.request.mock.calls.filter(([method, params]) => method === Method.McpServerStatusList
+        && (params as { serverName: string }).serverName === serverName)).toHaveLength(probes);
+      expect(host.request.mock.calls.some(([method]) => method === Method.ThreadResume)).toBe(false);
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
+  it('ignores a late catalog failure from the thread replaced by rollback', async () => {
+    const { agent, host, handle } = await setup('connected');
+    try {
+      const response = deferred<unknown>();
+      host.request.mockImplementationOnce(() => response.promise);
+      const stale = handle.readMcpServerTools!(serverName);
+      await handle.commitRewindFiles!('', '', { tailTurnsToDrop: 1 });
+      expect(handle.id).toBe('rollback-thread-id');
+      response.resolve({ data: [{ name: serverName, runtimeStatus: 'failed' }], nextCursor: null });
+      expect((await stale)?.state).toBe('failed');
+      host.request.mockClear();
+      await handle.send({ type: 'user', content: 'continue after rewind' });
+      expect(host.request.mock.calls.some(([method]) => method === Method.McpServerStatusList)).toBe(false);
+      expect(host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1]).toMatchObject({ threadId: handle.id });
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
+  it.each(['disabled', 'removed'])('ignores catalog failures for a %s gateway even with its peer enabled', async mode => {
+    let state = 'connected';
+    const { agent, host, handle } = await setup(() => state);
+    try {
+      const peer = serverName === 'cindy' ? 'cindy_helper' : 'cindy';
+      host.getSessionMcpConfig.mockReturnValue({
+        [`mcp_servers.${peer}.command`]: 'healthy-peer',
+        ...(mode === 'disabled' ? { [`mcp_servers.${serverName}.command`]: 'fixture', [`mcp_servers.${serverName}.enabled`]: false } : {}),
+      });
+      state = 'failed';
+      expect((await handle.readMcpServerTools!(serverName))?.state).toBe('failed');
+      host.request.mockClear();
+      await handle.send({ type: 'user', content: 'continue' });
+      expect(host.request.mock.calls.some(([method]) => method === Method.McpServerStatusList)).toBe(false);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
   it.each(['connected', 'failed'] as const)('rechecks an inconclusive probe and reports only a confirmed failure (%s)', async state => {
     let checks = 0;
     const { agent, host, handle } = await setup(() => {
