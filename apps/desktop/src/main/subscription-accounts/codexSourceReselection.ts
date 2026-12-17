@@ -91,11 +91,10 @@ export function clearCodexSourceReselection(sessionId: string, choice?: CodexSou
   if (choice === undefined || scoped.get(sessionId) === choice) scoped.delete(sessionId);
 }
 
-export async function restoreCodexSourceReselection(sessionId: string, model: string, nativeSessionId: string | null) {
+export async function restoreCodexSourceReselection(sessionId: string, model: string) {
   const cached = currentChoices().get(sessionId);
   const current = cached && readCodexSourceReselection(sessionId);
   if (current && !current.persisted) return current;
-  if (!cached && !movedAccount(sessionId, nativeSessionId)) return;
   const db = getCurrentDbClientSnapshot();
   const owner = activeOwnerScopeKey();
   if (!db || !ownerCurrent(owner, db)) return;

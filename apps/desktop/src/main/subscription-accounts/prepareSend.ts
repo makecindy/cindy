@@ -24,7 +24,7 @@ async function prepareCodexSourceReselection(
 ): Promise<boolean> {
   if (row.status !== 'active' || row.agentKind !== 'codex' || row.providerId !== 'openai'
     || row.remoteHostId || row.agentDeviceId || !row.model) return false;
-  const choice = await restoreCodexSourceReselection(sessionId, row.model, row.sdkSessionId ?? null);
+  const choice = await restoreCodexSourceReselection(sessionId, row.model);
   if (!choice || choice.model !== row.model) return false;
   if ((row.sdkSessionId && row.sdkSessionId !== choice.nativeSessionId)
     || await readModelGroupRoutedAccount(sessionId, 'openai')) {
