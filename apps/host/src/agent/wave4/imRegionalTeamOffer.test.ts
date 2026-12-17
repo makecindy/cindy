@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, realpathSync } from 'node:fs';
+import fs, { existsSync, realpathSync } from 'node:fs';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -582,3 +582,113 @@ for (const mode of ['document', 'generation'] as const) {
     assert.throws(() => feishuIm!.cardBindingGeneration(true));
   });
 }
+
+for (const kind of ['feishu', 'wecom'] as const) {
+  test('regional ' + kind + ' registration delivers broadcast and success when hold advances at final ledger publication without restoring write authority', { timeout: 30000 }, async t => {
+    const routeId = kind === 'feishu' ? 'cli_hold_pub' : 'w_hold_final';
+    let feishuIm: FeishuIM | undefined;
+    let wecomIm: WecomIM | undefined;
+    let savedFeishu = false;
+    let configuredWecom = false;
+    let bumps = 0;
+    let broadcasts = 0;
+    const origFeishuStatus = FeishuIM.prototype.getStatus;
+    t.mock.method(FeishuIM.prototype, 'getStatus', function (this: FeishuIM) {
+      if (savedFeishu && this === feishuIm) return { kind: 'connected' as const, appId: routeId };
+      return origFeishuStatus.call(this);
+    });
+    t.mock.method(FeishuIM.prototype, 'saveCredentials', async function (this: FeishuIM) {
+      feishuIm = this;
+      savedFeishu = true;
+      return { verdict: 'connected' as const };
+    });
+    const origWecomStatus = WecomIM.prototype.getStatus;
+    t.mock.method(WecomIM.prototype, 'getStatus', function (this: WecomIM) {
+      const status = origWecomStatus.call(this);
+      if (configuredWecom && this === wecomIm && status.kind === 'connected') return { kind: 'connected' as const, appId: routeId };
+      return status;
+    });
+    const origSetConfig = WecomIM.prototype.setConfig;
+    t.mock.method(WecomIM.prototype, 'setConfig', async function (this: WecomIM, ...args: Parameters<WecomIM['setConfig']>) {
+      wecomIm = this;
+      const result = await origSetConfig.apply(this, args);
+      configuredWecom = true;
+      return result;
+    });
+    const f = await fixture(t, {
+      feishuPoll: () => Response.json({ client_id: routeId, client_secret: 'sec_hold_pub', user_info: { open_id: 'ou_hold_pub', tenant_brand: 'feishu' } }),
+      wecomPoll: () => Response.json({ data: { status: 'success', bot_info: { botid: 'w_hold_pub', secret: 'w_sec_hold_pub' } } }),
+      onConnectionsChanged() { broadcasts++; },
+    });
+    const ledger = ownerScopedUserDataPath('bot-im-connections.json');
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      rename(from, to);
+      if (to === ledger && (Object.values(JSON.parse(fs.readFileSync(to, 'utf8')).connections) as Array<{ botContextId?: string }>).some(r => r.botContextId === routeId)) {
+        bumps++;
+        f.state.held = true;
+        f.state.generation++;
+      }
+    });
+
+    const run = await f.b.call(kind + '-registration-begin', start);
+    assert.ok(run.ok);
+    await (kind === 'feishu' ? f.feishuDone.promise : f.wecomDone.promise);
+    assert.equal(bumps, 1);
+    assert.ok(broadcasts >= 1);
+    assert.ok(f.statuses.includes(kind + '-success'));
+    assert.equal(listBotImConnections().length, 1);
+    assert.equal(f.control.captures, 1);
+    assert.throws(() => f.team.runtime.onConnectionsChanged({ connections: [] }));
+    if (kind === 'feishu') {
+      assert.ok(feishuIm);
+      assert.throws(() => feishuIm!.cardBindingGeneration(true));
+    } else {
+      assert.ok(wecomIm);
+      assert.throws(() => wecomIm!.presetOwnerUserId('u-held-after-commit'));
+    }
+  });
+}
+
+test('regional registration refuses broadcast and success when owner switches at final ledger publication', { timeout: 30000 }, async t => {
+  const routeId = 'cli_owner_pub';
+  let feishuIm: FeishuIM | undefined;
+  let savedFeishu = false;
+  let bumps = 0;
+  let broadcasts = 0;
+  const origFeishuStatus = FeishuIM.prototype.getStatus;
+  t.mock.method(FeishuIM.prototype, 'getStatus', function (this: FeishuIM) {
+    if (savedFeishu && this === feishuIm) return { kind: 'connected' as const, appId: routeId };
+    return origFeishuStatus.call(this);
+  });
+  t.mock.method(FeishuIM.prototype, 'saveCredentials', async function (this: FeishuIM) {
+    feishuIm = this;
+    savedFeishu = true;
+    return { verdict: 'connected' as const };
+  });
+  const f = await fixture(t, {
+    feishuPoll: () => Response.json({ client_id: routeId, client_secret: 'sec_owner_pub', user_info: { open_id: 'ou_owner_pub', tenant_brand: 'feishu' } }),
+    onConnectionsChanged() { broadcasts++; },
+  });
+  const bumped = Promise.withResolvers<void>();
+  const ledger = ownerScopedUserDataPath('bot-im-connections.json');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    rename(from, to);
+    if (to === ledger && (Object.values(JSON.parse(fs.readFileSync(to, 'utf8')).connections) as Array<{ botContextId?: string }>).some(r => r.botContextId === routeId)) {
+      bumps++;
+      commitVolatileAppSession('cloud', 'other', true);
+      bumped.resolve();
+    }
+  });
+
+  await f.b.call('feishu-registration-begin', start);
+  await bumped.promise;
+  await serializeTeammateChange(async () => {});
+  assert.equal(bumps, 1);
+  assert.equal(broadcasts, 0);
+  assert.equal(f.statuses.includes('feishu-success'), false);
+  assert.equal(f.control.captures, 1);
+  assert.ok(feishuIm);
+  assert.throws(() => feishuIm!.cardBindingGeneration(true));
+});

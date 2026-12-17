@@ -64,6 +64,11 @@ export function createImRegionalTeamOffer(ports: ImRegionalTeamPorts): Team {
       next.signal.addEventListener('abort', () => { current = round(); }, { once: true });
       captured = ports.captureRegionalResources(check);
       check();
+      return {
+        onConnectionsChanged(value) { delivery(); ports.onConnectionsChanged(value); },
+        feishuStatus(status) { delivery(); ports.feishuStatus(status); },
+        wecomStatus(owner, status) { delivery(); ports.wecomStatus(owner, status); },
+      };
     });
 
     function adoption(write: () => void, deliver: () => void, switching?: keyof BotImPersonalAdoptionDeps['personal']) {

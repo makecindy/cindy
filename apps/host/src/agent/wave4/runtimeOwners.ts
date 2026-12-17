@@ -831,6 +831,12 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (status.status !== 'pending' && status.status !== 'scanned') registrations.delete(kind);
     send();
   }
+  function deliveryTeam() {
+    verify();
+    const instance = teammate;
+    if (!instance) retired();
+    return instance;
+  }
   function createIm() {
     const original = ports.readOwnerStamp().dataOwnerId ?? retired();
     const delivery = () => { verify(); active().assertCurrent(); };
@@ -859,15 +865,21 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         return checkRollback;
       },
       live: id => ensureTeam().live(id),
+      liveCommitted: id => deliveryTeam().liveCommitted(id),
       instantiate: (...args) => ensureTeam().instantiate(...args),
       release: (...args) => ensureTeam().release(...args),
       readSecret: key => ensureTeam().readSecret(key),
       removeSecret: (key, guard) => { (guard ?? write)(); ensureTeam().removeSecret(key); },
       broadcast: () => ensureTeam().broadcast(),
+      broadcastCommitted: payload => deliveryTeam().broadcastCommitted(payload),
       postForm: (...args) => ensureTeam().postForm(...args),
       getJson: (...args) => ensureTeam().getJson(...args),
-      feishuStatus: status => registrationStatus('feishu', status, () => ensureTeam().feishuStatus(status)),
-      wecomStatus: (owner, status) => registrationStatus('wecom', status, () => ensureTeam().wecomStatus(owner, status)),
+      feishuStatus: status => registrationStatus('feishu', status, () => (
+        status.status === 'success' ? deliveryTeam().deliverFeishuStatus(status) : ensureTeam().feishuStatus(status)
+      )),
+      wecomStatus: (owner, status) => registrationStatus('wecom', status, () => (
+        status.status === 'success' ? deliveryTeam().deliverWecomStatus(owner, status) : ensureTeam().wecomStatus(owner, status)
+      )),
     });
   }
   let im: ReturnType<typeof createIm> | undefined;

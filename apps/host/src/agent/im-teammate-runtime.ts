@@ -1,5 +1,5 @@
 import type { requestFeishuAppRegistration, requestWecomAppRegistration } from '@cindy/im';
-import type { BotImFeishuRegistrationStatus, BotImWecomRegistrationStatus } from '../../../desktop/src/shared/botImConnection.js';
+import type { BotImConnectionListPayload, BotImFeishuRegistrationStatus, BotImWecomRegistrationStatus } from '../../../desktop/src/shared/botImConnection.js';
 import {
   SECRET_KEYS_BY_CHANNEL, createTeammateImRuntime, type BotImRuntimePorts, type TeammateTransportPorts,
 } from '../../../desktop/src/main/im/shared/botImConnectionRuntimeCore.js';
@@ -20,6 +20,11 @@ interface RegistrationPorts {
 
 type Bridge = ReturnType<typeof createImTeammateTransportBridge>;
 type Transports = Omit<TeammateTransportPorts, 'personalFeishuIm'> & Partial<Pick<Bridge, 'regionalTerm' | 'personalFeishuIm'>>;
+export interface RegionalTeamDelivery {
+  onConnectionsChanged(payload: BotImConnectionListPayload): void;
+  feishuStatus(status: BotImFeishuRegistrationStatus): void;
+  wecomStatus(owner: string, status: BotImWecomRegistrationStatus): void;
+}
 export interface RegionalTeamBinding {
   signal: AbortSignal;
   assertCurrent(): void;
@@ -27,9 +32,9 @@ export interface RegionalTeamBinding {
   adoption(write: () => void, deliver: () => void): PersonalAdoptionPorts;
 }
 
-const bindings = new WeakMap<RegistrationPorts, (term: RegionalTeamBinding) => void>();
+const bindings = new WeakMap<RegistrationPorts, (term: RegionalTeamBinding) => RegionalTeamDelivery | void>();
 
-export function bindRegionalTeam(registration: RegistrationPorts, bind: (term: RegionalTeamBinding) => void) {
+export function bindRegionalTeam(registration: RegistrationPorts, bind: (term: RegionalTeamBinding) => RegionalTeamDelivery | void) {
   if (bindings.has(registration)) throw new Error('IM_ALREADY_BOUND');
   bindings.set(registration, bind);
 }
@@ -49,6 +54,12 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
   check();
   const { regionalTerm, personalFeishuIm, ...bots } = transports;
   const current = () => { check(); regionalTerm?.assertCurrent(); };
+  const checkDelivery = () => {
+    if (retiring || ports.isAppSessionBoundaryPending() || ports.activeOwnerScopeKey() !== owner) throw new Error('IM_RETIRED');
+    if (regionalTerm) regionalTerm.assertDeliveryCurrent();
+    else check();
+  };
+  let delivered: RegionalTeamDelivery | undefined;
   const runtime = createTeammateImRuntime({ ...ports, captureWriter: () => checkOwner }, bots);
   let changes: Promise<void> = Promise.resolve();
   function runChange<T>(operation: (assertCurrent: () => void) => Promise<T>) {
@@ -60,17 +71,28 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
   const team = {
     assertCurrent: current,
     live(id: string) { check(); return runtime.live(id); },
+    liveCommitted(id: string) { checkDelivery(); return runtime.live(id); },
     instantiate: runtime.instantiate,
     release: runtime.releaseInstance,
     readSecret(key: string) { check(); return ports.credentials.read(key); },
     removeSecret(key: string) { check(); ports.credentials.remove(key); },
     broadcast() { check(); runtime.broadcast(); },
+    broadcastCommitted(payload?: BotImConnectionListPayload) {
+      checkDelivery();
+      if (delivered && payload) delivered.onConnectionsChanged(payload);
+      else runtime.broadcast();
+    },
     postForm: (...args: Parameters<RegistrationPorts['postForm']>) => { check(); return registration.postForm(...args); },
     getJson: (...args: Parameters<RegistrationPorts['getJson']>) => { check(); return registration.getJson(...args); },
     feishuStatus(status: BotImFeishuRegistrationStatus) { check(); registration.feishuStatus(status); },
+    deliverFeishuStatus(status: BotImFeishuRegistrationStatus) { checkDelivery(); (delivered ?? registration).feishuStatus(status); },
     wecomStatus(scope: string, status: BotImWecomRegistrationStatus) {
       check();
       if (scope.split('\u0000')[0] === owner) registration.wecomStatus(scope, status);
+    },
+    deliverWecomStatus(scope: string, status: BotImWecomRegistrationStatus) {
+      checkDelivery();
+      if (scope.split('\u0000')[0] === owner) (delivered ?? registration).wecomStatus(scope, status);
     },
     runChange,
     setWechatCompanionBinding: (...args: Parameters<typeof runtime.setWechatCompanionBinding>) =>
@@ -89,7 +111,7 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
       if (retiring) throw new Error('IM_RETIRED');
       regionalTerm.assertDeliveryCurrent();
     };
-    bind({
+    delivered = bind({
       signal: regionalTerm.signal, assertCurrent: current, assertDeliveryCurrent: delivery,
       adoption(write, deliver) {
         const guard = () => { current(); write(); };
@@ -128,7 +150,7 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
           clearPersonalChannelChoice(channel) { guard(); return clearPersonalChannelChoice(channel); },
         };
       },
-    });
+    }) || undefined;
   }
   return team;
 }

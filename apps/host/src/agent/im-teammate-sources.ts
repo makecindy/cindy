@@ -22,7 +22,7 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { WecomRegistrationPorts } from '../../../desktop/src/main/im/shared/botImWecomRegistrationCore.js';
 import type { HostTeammateConnections } from '../assembly/im-personal.js';
-import type { BotImChannel } from '../../../desktop/src/shared/botImConnection.js';
+import type { BotImChannel, BotImConnectionListPayload } from '../../../desktop/src/shared/botImConnection.js';
 import { captureImOwnerDatabase } from './im-personal-sources.js';
 
 export function createTeammateAddLedger(assertWritable: () => void, assertOriginalWriter: () => void):
@@ -47,11 +47,13 @@ export interface TeammateRuntime {
   captureCurrent?(): () => void;
   captureRollback?(): () => void;
   live: BotImConnectionAddPorts['live'];
+  liveCommitted?: BotImConnectionAddPorts['live'];
   instantiate(record: Parameters<BotImConnectionAddPorts['instantiate']>[0], assertWrite: () => void): ReturnType<BotImConnectionAddPorts['instantiate']>;
   release(id: string, transport: NonNullable<ReturnType<BotImConnectionAddPorts['live']>>): Promise<void>;
   readSecret(key: string): string | null;
   removeSecret(key: string, assertWritable?: () => void): void;
   broadcast(): void;
+  broadcastCommitted?(payload: BotImConnectionListPayload): void;
   postForm: Parameters<typeof requestFeishuAppRegistration>[0];
   getJson: Parameters<typeof requestWecomAppRegistration>[0];
   feishuStatus: HostTeammateConnections['feishuRegistration']['onStatus'];
@@ -145,10 +147,28 @@ export function createTeammateSources(runtime: TeammateRuntime, assertWrite: () 
         const rollback = runtime.captureRollback?.();
         const postCommit = live ? () => { account.assertOwner(); live(); } : write;
         const rollbackGuard = rollback && live ? () => { rollback(); postCommit(); } : assertWriter;
+        const committedListPayload = () => {
+          check();
+          const reply = personalFeishuReply();
+          const lookup = runtime.liveCommitted ?? runtime.live;
+          return {
+            connections: listBotImConnections().map(record => connectionViewOf(record, lookup(record.id))),
+            ...(reply ? { personalFeishuReply: reply } : {}),
+          };
+        };
         const add = createBotImConnectionAdd({
           ...connections,
+          listPayload: () => (committed ? committedListPayload() : listPayload()),
           removeRecord: id => removeBotImConnectionRecord(id, rollbackGuard),
-          broadcast: () => { if (valid(committed ? postCommit : rollbackGuard)) runtime.broadcast(); },
+          broadcast: () => {
+            if (committed) {
+              if (!valid(check)) return;
+              if (runtime.broadcastCommitted) runtime.broadcastCommitted(committedListPayload());
+              else runtime.broadcast();
+              return;
+            }
+            if (valid(rollbackGuard)) runtime.broadcast();
+          },
           purgeSecrets(record) {
             for (const key of keys[record.channel]) {
               rollbackGuard();
