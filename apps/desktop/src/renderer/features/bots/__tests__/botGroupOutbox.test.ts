@@ -34,6 +34,7 @@ import {
   getBotGroupOutboxClaims,
   noteBotGroupTimeline,
   registerBotGroupComposer,
+  registerBotGroupTimelineViewer,
   resetBotGroupOutboxForTests,
   getBotGroupOutboxPreviews,
   mergeBotGroupLocalAttachments,
@@ -1829,6 +1830,85 @@ it('resumes a 429-then-AUTH_REQUIRED FIFO queue on auth recovery while honoring 
     expect(sentOrder).toEqual(['g1:c1', 'g1:c2', 'g2:g2-c1']);
   } finally {
     stop();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('defers background receipt reconciliation while a timeline viewer is mounted and resumes after unmount', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  let deliver: ((event: BotGroupOutboxChanged) => void) | undefined;
+  mocks.onOutboxChanged = callback => { deliver = callback; return () => { deliver = undefined; }; };
+  const bridge = coordinatedBridge(undefined, event => deliver?.(event));
+  await bridge.snapshot();
+  mocks.send.mockResolvedValue({ ok: true, messageId: 'server-m1' });
+  mocks.getBotGroup.mockResolvedValue({
+    ok: true,
+    group: { messages: [msg({ id: 'server-m1', sequence: 1, content: 'hello', isSelf: true })], hasMoreBefore: false },
+  });
+
+  const stopOutbox = startBotGroupOutbox();
+  const stopViewer = registerBotGroupTimelineViewer('g1');
+  try {
+    await enqueueBotGroupSend(draft({ clientId: 'c-view', text: 'hello' }));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(mocks.getBotGroup).not.toHaveBeenCalled();
+    expect(visible('g1', [])).toEqual(['c-view:sent']);
+
+    stopViewer();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mocks.getBotGroup).toHaveBeenCalledWith('g1');
+    expect(getBotGroupOutbox('g1')).toEqual([]);
+    expect((await bridge.snapshot()).entries).toEqual([]);
+  } finally {
+    stopViewer();
+    stopOutbox();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('retains a sent entry for an open timeline viewer until rendered even if another window removes it from the coordinator', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  let deliver: ((event: BotGroupOutboxChanged) => void) | undefined;
+  mocks.onOutboxChanged = callback => { deliver = callback; return () => { deliver = undefined; }; };
+  const bridge = coordinatedBridge(undefined, event => deliver?.(event));
+  await bridge.snapshot();
+  mocks.send.mockResolvedValue({ ok: true, messageId: 'server-cross-win' });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+
+  const stopOutbox = startBotGroupOutbox();
+  const stopViewer = registerBotGroupTimelineViewer('g1');
+  try {
+    await enqueueBotGroupSend(draft({ clientId: 'c-win', text: '跨窗不闪烁' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible('g1', [])).toEqual(['c-win:sent']);
+
+    const saved = (await bridge.snapshot()).entries[0]!;
+    const otherWindow = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as unknown as WebContents;
+    await bridge.main.command(otherWindow, {
+      action: 'remove',
+      owner: bridge.owner(),
+      groupId: 'g1',
+      clientId: 'c-win',
+      entryRevision: saved.entryRevision!,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(visible('g1', [])).toEqual(['c-win:sent']);
+
+    const echo = msg({ id: 'server-cross-win', sequence: 5, content: '跨窗不闪烁', isSelf: true });
+    expect(project('g1', [echo])).toMatchObject({ pending: [], replacements: new Map([['server-cross-win', 'c-win']]) });
+    noteBotGroupTimeline('g1', [echo], beginBotGroupTimelineRead());
+    expect(getBotGroupOutbox('g1')).toEqual([]);
+  } finally {
+    stopViewer();
+    stopOutbox();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }

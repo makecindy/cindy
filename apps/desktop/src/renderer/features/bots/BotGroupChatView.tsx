@@ -172,7 +172,7 @@ import { locateGroupMessage } from './groupMessageLocate';
 import {
   enqueueBotGroupSend, botGroupSendSignature, beginBotGroupTimelineRead, discardBotGroupOutbox, getBotGroupOutboxClaims,
   getBotGroupOutboxPreviews, interleaveBotGroupOutbox, mergeBotGroupLocalAttachments,
-  noteBotGroupTimeline, projectBotGroupOutbox, useBotGroupOutbox,
+  noteBotGroupTimeline, projectBotGroupOutbox, registerBotGroupTimelineViewer, useBotGroupOutbox,
 } from './botGroupOutbox';
 
 type GroupViewState =
@@ -1013,6 +1013,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [realMessages]);
   const outboxGroupId = group?.id ?? groupId;
   const outbox = useBotGroupOutbox(outboxGroupId);
+  useLayoutEffect(() => (outboxGroupId ? registerBotGroupTimelineViewer(outboxGroupId) : undefined), [outboxGroupId]);
   useLayoutEffect(() => {
     if (state.kind === 'ready') noteBotGroupTimeline(outboxGroupId, mergeBotGroupMessages(state.older, state.group.messages), state.readToken);
   }, [outboxGroupId, state, outbox]);

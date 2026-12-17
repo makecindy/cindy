@@ -21,7 +21,7 @@ import { FeatureSidebarSlotProvider, useFeatureContentHeader } from '../../featu
 import { markBotRead, getBotLastReadAt, botGroupReadKey, resetBotReadStateForTests } from '../botReadState';
 import { botGroupAttachmentScope, botGroupDraftDoc, botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests } from '../botGroupStore';
-import { botGroupSendSignature, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests } from '../botGroupOutbox';
+import { botGroupSendSignature, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests, startBotGroupOutbox } from '../botGroupOutbox';
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
@@ -9965,5 +9965,172 @@ describe('sidebar topic reply navigation', () => {
       for (const listener of listeners) listener();
     });
     await waitFor(() => expect(card1().getAttribute('data-thread-active')).toBeNull());
+  });
+});
+
+describe('sent message visibility across refresh and outbox reconciliation', () => {
+  it('never drops a sent message when background outbox reconciliation finishes before the open group view refreshes', async () => {
+    let stored: BotGroupOutboxStoredEntry[] = [];
+    let revision = 0;
+    const outboxListeners = new Set<(event: { owner: typeof mocks.ownerGeneration; instanceId: string; revision: number }) => void>();
+    const emitOutbox = () => {
+      for (const listener of outboxListeners) {
+        listener({ owner: { ...mocks.ownerGeneration }, instanceId: 'main-test', revision });
+      }
+    };
+    window.electronAPI.maker.botGroupOutbox = async () => stored;
+    window.electronAPI.maker.onBotGroupOutboxChanged = (listener) => {
+      outboxListeners.add(listener);
+      return () => { outboxListeners.delete(listener); };
+    };
+    window.electronAPI.maker.botGroupOutboxCommand = async (request) => {
+      if (request.action === 'enqueue') {
+        const row: BotGroupOutboxStoredEntry = {
+          ...request.entry,
+          coordinated: true,
+          entryRevision: 1,
+          queueOrdinal: ++revision,
+          status: 'sending',
+        };
+        stored = [...stored, row];
+        revision += 1;
+        emitOutbox();
+        return { ok: true, owner: request.owner, instanceId: 'main-test', revision, entries: stored, entry: row, accepted: true };
+      }
+      if (request.action === 'claim') {
+        const row = stored.find((item) => item.input.clientId === request.clientId)!;
+        return {
+          ok: true,
+          owner: request.owner,
+          instanceId: 'main-test',
+          revision,
+          entries: stored,
+          entry: row,
+          execution: {
+            owner: request.owner,
+            instanceId: 'main-test',
+            groupId: request.groupId,
+            clientId: request.clientId,
+            entryRevision: row.entryRevision!,
+            claimToken: 'claim-1',
+          },
+        };
+      }
+      if (request.action === 'prepared') {
+        return { ok: true, owner: request.owner, instanceId: 'main-test', revision, entries: stored, execution: request.execution };
+      }
+      if (request.action === 'remove') {
+        stored = stored.filter((item) => !(item.input.groupId === request.groupId && item.input.clientId === request.clientId));
+        revision += 1;
+        emitOutbox();
+        return { ok: true, owner: request.owner, instanceId: 'main-test', revision, entries: stored };
+      }
+      return { ok: true, owner: request.owner, instanceId: 'main-test', revision, entries: stored };
+    };
+
+    const existing = msg({ id: 'm1', sequence: 1, content: '历史消息' });
+    const sentServerMsg = msg({
+      id: 'm-sent',
+      sequence: 2,
+      authorKind: 'user',
+      authorBotId: null,
+      isSelf: true,
+      content: '不要闪烁消失的消息',
+    });
+    let resolveViewRefresh: ((value: { ok: true; group: BotGroupDetail }) => void) | null = null;
+    let initialDone = false;
+    mocks.getBotGroup.mockImplementation((_groupId: string, options?: { sourceMessageIds?: string[] }) => {
+      if (!initialDone) {
+        initialDone = true;
+        return Promise.resolve({ ok: true, group: detail({ serverBacked: true, historyRevision: 'rev-1', messages: [existing] }) });
+      }
+      if (options?.sourceMessageIds?.length) {
+        return new Promise<{ ok: true; group: BotGroupDetail }>((resolve) => {
+          resolveViewRefresh = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, group: detail({ serverBacked: true, historyRevision: 'rev-1', messages: [existing, sentServerMsg] }) });
+    });
+    mocks.sendBotGroupMessage.mockImplementation(async (input: { clientId: string }) => {
+      stored = stored.map((row) =>
+        row.input.clientId === input.clientId ? { ...row, status: 'sent' as const, messageId: 'm-sent' } : row,
+      );
+      revision += 1;
+      emitOutbox();
+      return { ok: true, messageId: 'm-sent' };
+    });
+
+    const stopOutbox = startBotGroupOutbox();
+    try {
+      renderView();
+      await screen.findByText('历史消息');
+
+      const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: '不要闪烁消失的消息' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      const pendingNode = await screen.findByText('不要闪烁消失的消息');
+      const pendingRow = pendingNode.closest('[data-render-item-key]');
+      expect(pendingRow).not.toBeNull();
+      await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(resolveViewRefresh).not.toBeNull());
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText('不要闪烁消失的消息')).toBe(pendingNode);
+
+      await act(async () => {
+        resolveViewRefresh!({ ok: true, group: detail({ serverBacked: true, historyRevision: 'rev-1', messages: [existing, sentServerMsg] }) });
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(getBotGroupOutbox('g1')).toEqual([]));
+      const settledNode = screen.getByText('不要闪烁消失的消息');
+      expect(settledNode.closest('[data-render-item-key]')).toBe(pendingRow);
+    } finally {
+      stopOutbox();
+    }
+  });
+
+  it('keeps a delta-pushed sent message visible when a stale latest-page refresh of the same historyRevision resolves', async () => {
+    const existing = msg({ id: 'm1', sequence: 1, content: '初始消息' });
+    const pushed = msg({
+      id: 'm2',
+      sequence: 2,
+      authorKind: 'user',
+      authorBotId: null,
+      isSelf: true,
+      content: '推送后不应被旧分页冲掉',
+    });
+    let resolveStaleRefresh!: (value: { ok: true; group: BotGroupDetail }) => void;
+    let calls = 0;
+    mocks.getBotGroup.mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve({ ok: true, group: detail({ serverBacked: true, historyRevision: 'rev-1', messages: [existing] }) });
+      }
+      return new Promise<{ ok: true; group: BotGroupDetail }>((resolve) => {
+        resolveStaleRefresh = resolve;
+      });
+    });
+
+    renderView();
+    await screen.findByText('初始消息');
+
+    await act(async () => {
+      for (const push of mocks.pushes) {
+        push({ groupId: 'g1', change: 'messages', historyRevision: 'rev-1', messages: [pushed] });
+      }
+    });
+    await screen.findByText('推送后不应被旧分页冲掉');
+    await waitFor(() => expect(calls).toBeGreaterThanOrEqual(2));
+
+    await act(async () => {
+      resolveStaleRefresh({ ok: true, group: detail({ serverBacked: true, historyRevision: 'rev-1', messages: [existing] }) });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText('推送后不应被旧分页冲掉')).toBeTruthy();
   });
 });

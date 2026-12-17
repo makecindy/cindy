@@ -570,4 +570,31 @@ describe('group list mirror', () => {
     stop();
     expect(authChanged).toBeUndefined();
   });
+
+  it('preserves newer delta-pushed messages in detail cache when an older read of the same historyRevision commits', () => {
+    const owner = { dataOwnerId: 'owner', generation: 1 };
+    const m1 = {
+      id: 'm1', sequence: 1, kind: 'message' as const, authorKind: 'user' as const, isSelf: true,
+      authorBotId: null, authorName: 'Me', content: 'old', mentions: { all: false, botIds: [] },
+      noticeCode: null, planId: null, files: [], attachments: [], createdAt: 1,
+    };
+    const m2 = { ...m1, id: 'm2', sequence: 2, content: 'just sent', createdAt: 2 };
+    const baseDetail: BotGroupDetail = {
+      ...summary('Group'),
+      historyRevision: 'rev-1',
+      messages: [m1],
+      hasMoreBefore: false,
+      round: { status: 'idle', speakers: [], canContinue: false },
+      plans: [],
+    };
+    beginBotGroupDetailRead(owner, 'g1', false)(baseDetail);
+    push({ groupId: 'g1', change: 'messages', historyRevision: 'rev-1', messages: [m2] });
+    expect(cachedBotGroupDetail('g1', false)?.messages.map(message => message.id)).toEqual(['m1', 'm2']);
+
+    beginBotGroupDetailRead(owner, 'g1', false)(baseDetail);
+    expect(cachedBotGroupDetail('g1', false)?.messages.map(message => message.id)).toEqual(['m1', 'm2']);
+
+    beginBotGroupDetailRead(owner, 'g1', false)({ ...baseDetail, historyRevision: 'rev-2' });
+    expect(cachedBotGroupDetail('g1', false)?.messages.map(message => message.id)).toEqual(['m1']);
+  });
 });

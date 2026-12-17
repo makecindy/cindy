@@ -111,6 +111,50 @@ describe('push refresh merge', () => {
     const items = page(1, 2);
     expect(stabilizeById(items, items.map((item) => ({ ...item })))).toBe(items);
   });
+
+  it('keeps already-displayed newer tail messages when a stale latest page of the same historyRevision arrives', () => {
+    const initial: BotGroupLoadedTimeline = {
+      group: { ...detail(page(1, 3), false), historyRevision: 'rev-1' },
+      older: [],
+      olderPlans: [],
+      olderHasMore: false,
+    };
+    const deltaMessage = msg({ id: 'm4', sequence: 4, authorKind: 'user', authorBotId: null, isSelf: true, content: '刚发的消息' });
+    const afterDelta: BotGroupLoadedTimeline = {
+      ...initial,
+      latestPageCeiling: 3,
+      group: { ...initial.group, messages: [...initial.group.messages, deltaMessage] },
+    };
+    const staleRefresh = { ...detail(page(1, 3), false), historyRevision: 'rev-1' };
+    const merged = mergeBotGroupLatestPage(afterDelta, staleRefresh);
+    expect(merged.group.messages.map((message) => message.id)).toEqual(['m1', 'm2', 'm3', 'm4']);
+    expect(merged.group.messages[3]).toBe(deltaMessage);
+    expect(merged.latestPageCeiling).toBe(3);
+
+    const hiddenTailRefresh = { ...detail(page(1, 3), false), historyRevision: 'rev-1', pageNewestSequence: 4 };
+    const afterHiddenTail = mergeBotGroupLatestPage(afterDelta, hiddenTailRefresh);
+    expect(afterHiddenTail.group.messages.map((message) => message.id)).toEqual(['m1', 'm2', 'm3']);
+
+    const resetRefresh = { ...detail(page(1, 3), false), historyRevision: 'rev-2' };
+    const afterReset = mergeBotGroupLatestPage(afterDelta, resetRefresh);
+    expect(afterReset.group.messages.map((message) => message.id)).toEqual(['m1', 'm2', 'm3']);
+  });
+
+  it('preserves delta gap detection across a stale refresh so a later non-contiguous page still resets older history', () => {
+    const first: BotGroupLoadedTimeline = {
+      group: { ...detail([...page(10, 12), msg({ id: 'm16', sequence: 16, content: 'delta' })], true), historyRevision: 'rev-1' },
+      older: page(1, 3),
+      olderPlans: [],
+      olderHasMore: true,
+      latestPageCeiling: 12,
+    };
+    const afterStale = mergeBotGroupLatestPage(first, { ...detail(page(10, 12), true), historyRevision: 'rev-1' });
+    expect(afterStale.group.messages.map((message) => message.id)).toEqual(['m10', 'm11', 'm12', 'm16']);
+    expect(afterStale.latestPageCeiling).toBe(12);
+    const afterGap = mergeBotGroupLatestPage(afterStale, { ...detail(page(14, 16), true), historyRevision: 'rev-1' });
+    expect(afterGap.older).toEqual([]);
+    expect(afterGap.group.messages.map((message) => message.id)).toEqual(['m14', 'm15', 'm16']);
+  });
 });
 
 describe('optimistic sends', () => {

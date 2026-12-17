@@ -191,9 +191,34 @@ export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: str
       }
     }
     if (group.id === groupId) {
-      entry.group = group;
+      let cached = group;
+      if (entry.group && entry.group.id === groupId
+        && (!group.historyRevision || group.historyRevision === entry.group.historyRevision)) {
+        const nextCeiling = group.pageNewestSequence
+          ?? group.messages.reduce((max, message) => Math.max(max, message.sequence), Number.NEGATIVE_INFINITY);
+        const updates = group.messageUpdates?.length
+          ? new Map(group.messageUpdates.map(message => [message.id, message]))
+          : null;
+        const newerTail = entry.group.messages
+          .filter(message => message.sequence > nextCeiling)
+          .map(message => updates?.get(message.id) ?? message);
+        if (newerTail.length > 0) {
+          const merged = mergeBotGroupMessages(group.messages, newerTail);
+          const page = merged.slice(-100);
+          cached = {
+            ...group,
+            messages: page,
+            hasMoreBefore: group.hasMoreBefore || merged.length > page.length,
+            pageOldestSequence: merged.length > page.length ? page[0]?.sequence : group.pageOldestSequence,
+            pageNewestSequence: group.pageNewestSequence !== undefined
+              ? Math.max(group.pageNewestSequence, page.at(-1)?.sequence ?? group.pageNewestSequence)
+              : undefined,
+          };
+        }
+      }
+      entry.group = cached;
       entry.cacheMissAt = undefined;
-      notifyDetail(key, group);
+      notifyDetail(key, cached);
     }
   };
 }
