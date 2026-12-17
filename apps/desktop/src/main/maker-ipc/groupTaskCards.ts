@@ -313,7 +313,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
                 }));
                 return;
               }
-              warn('Group task mentions could not be resolved')(resolveError);
+              deps.log?.warn('Group task mentions could not be resolved', { phase: 'task mentions', ...chatErrorDiagnostic(resolveError) });
             }
             const freshCard = deps.store().read()[key];
             if (!deps.current() || freshCard?.outbox?.[0]?.op !== item.op) return;
@@ -344,7 +344,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         } catch (postError) {
           if (!deps.refusal(postError).mentionsRefused
             || !mentions.some(target => !fallbackMentions.includes(target))) throw postError;
-          warn('Group task message mentions refused')(postError);
+          deps.log?.warn('Group task message mentions refused', { phase: 'task mentions', ...chatErrorDiagnostic(postError) });
           if (!deps.current() || deps.store().read()[key]?.outbox?.[0]?.op !== item.op) return;
           mentions = fallbackMentions;
           freezeMentions(mentions);

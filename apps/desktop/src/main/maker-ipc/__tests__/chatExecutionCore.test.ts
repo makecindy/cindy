@@ -606,8 +606,8 @@ describe('group task card refresh', () => {
       ...task, roomId: 'room', botId: 'bot-a', openerTaskId: 'opener', embedded: true, allowsTaskReturn: true,
       threadRootId: 'topic-1', requesterId: 'human-1', revision: 1, createdAt: Date.now(),
     } };
-    const permanentError = new Error('forbidden');
-    const transientError = new Error('temporary roster outage');
+    const permanentError = new Error('forbidden /private/secret');
+    const transientError = new Error('temporary roster outage /private/secret');
     const resolveTeammateMentions = vi.fn(async () => {
       throw mode === 'permanent' ? permanentError : transientError;
     });
@@ -654,7 +654,8 @@ describe('group task card refresh', () => {
       threadRootId: 'topic-1',
       content: [{ type: 'text', text: '@Beta fixed' }],
     }));
-    expect(warn).toHaveBeenCalledWith('Group task mentions could not be resolved', { error: mode === 'permanent' ? 'forbidden' : 'temporary roster outage' });
+    expect(warn).toHaveBeenCalledWith('Group task mentions could not be resolved', { phase: 'task mentions', code: 'UNKNOWN' });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('/private/secret');
   });
 
   it('drops teammate mentions and retries with requester mentions when post refuses mentions, keeping fallback frozen on receipt loss', async () => {
@@ -714,6 +715,7 @@ describe('group task card refresh', () => {
       expect.objectContaining({ mentions: ['bot-b'] }),
       expect.objectContaining({ operationId: postBodies[3]!.operationId, mentions: [] }),
     ]);
+    expect(warn).toHaveBeenCalledWith('Group task message mentions refused', { phase: 'task mentions', code: 'INVALID_INPUT' });
   });
 
   it('keeps overlapping group tool authorities isolated by clientId without clobbering active runs', () => {
