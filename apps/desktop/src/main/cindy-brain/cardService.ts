@@ -181,8 +181,8 @@ export class GhostCardService {
     return true;
   }
 
-  updatedInBackgroundRecently(callId: string): boolean {
-    const last = this.backgroundStamps.get(callId);
+  updatedInBackgroundRecently(senderGhostId: string, callId: string): boolean {
+    const last = this.backgroundStamps.get(`${senderGhostId}\u0000${callId}`);
     return last !== undefined && this.now() - last < GHOST_CARD_MIN_INTERVAL_MS;
   }
 
@@ -394,7 +394,7 @@ export class GhostCardService {
     if (!background && this.isPastGrace(entry, now)) {
       return reject('too-late', { callId: p.callId });
     }
-    if (background ? this.updatedInBackgroundRecently(p.callId) : (
+    if (background ? this.updatedInBackgroundRecently(senderGhostId, p.callId) : (
       entry.lastAcceptedAt !== null &&
       now - entry.lastAcceptedAt < GHOST_CARD_MIN_INTERVAL_MS && !hostMail
     )) {
@@ -412,7 +412,7 @@ export class GhostCardService {
     entry.hasCard = true;
     entry.turnEnd = isTurnEndGhostCardHtml(sanitized.html);
     entry.lastAcceptedAt = now;
-    if (background) this.stampBackgroundUpdate(p.callId, now);
+    if (background) this.stampBackgroundUpdate(`${senderGhostId}\u0000${p.callId}`, now);
     if (activityState === 'working') {
       if (entry.workingSince === null) entry.workingSince = now;
     } else if (activityState === 'done') {
@@ -480,9 +480,9 @@ export class GhostCardService {
     };
   }
 
-  private stampBackgroundUpdate(callId: string, now: number): void {
-    this.backgroundStamps.delete(callId);
-    this.backgroundStamps.set(callId, now);
+  private stampBackgroundUpdate(key: string, now: number): void {
+    this.backgroundStamps.delete(key);
+    this.backgroundStamps.set(key, now);
     if (this.backgroundStamps.size > BACKGROUND_STAMP_MAX) {
       this.backgroundStamps.delete(this.backgroundStamps.keys().next().value!);
     }

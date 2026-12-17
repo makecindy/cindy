@@ -279,6 +279,60 @@ describe('handleCardUpdateRequest background refresh of long-running monitor car
     expect(budgetWarns).toHaveLength(1);
   });
 
+  it('rejects an over-long call id as bad-call-id before eligibility or lookup and never logs the raw value', async () => {
+    const h = harness();
+    h.ghosts.set(PLUGIN, plugin({ routineEvents: false }));
+    const ids = ['a', 'b', 'c'].map((c) => c.repeat(129));
+
+    for (const callId of ids) {
+      expect(await h.send(PLUGIN, check(callId))).toEqual({ ok: true, accepted: false, reason: 'bad-call-id' });
+    }
+
+    expect(h.reads.card).toBe(0);
+    expect(h.rejectedWarns()).toHaveLength(1);
+    expect(JSON.stringify(h.warn.mock.calls)).not.toMatch(/a{129}|b{129}|c{129}/);
+  });
+
+  it('rejects an over-long call id or source call id on the sourceCallId path without logging it', async () => {
+    const h = harness();
+    h.cards.registerCall('tool-now', { ghostId: PLUGIN, toolUseId: 'tool-2', sessionId: SESSION });
+    const long = 'z'.repeat(129);
+
+    expect(await h.send(PLUGIN, check(long, { sourceCallId: 'tool-now' }))).toMatchObject({ accepted: false, reason: 'bad-call-id' });
+    expect(await h.send(PLUGIN, check(CARD, { sourceCallId: long }))).toMatchObject({ accepted: false, reason: 'bad-call-id' });
+    expect(h.reads.card).toBe(0);
+    expect(JSON.stringify(h.warn.mock.calls)).not.toContain(long);
+  });
+
+  it('keeps raw call ids out of budget rejections on both buckets', async () => {
+    const h = harness();
+    h.cards.registerCall('tool-now', { ghostId: PLUGIN, toolUseId: 'tool-2', sessionId: SESSION });
+    for (let i = 0; i < 60; i += 1) {
+      await h.send(PLUGIN, check(`missing-${i}`));
+      await h.send(PLUGIN, check(`missing-${i}`, { sourceCallId: 'tool-now' }));
+    }
+
+    expect(await h.send(PLUGIN, check('marker-background'))).toMatchObject({ reason: 'background-budget' });
+    expect(await h.send(PLUGIN, check('marker-source', { sourceCallId: 'tool-now' }))).toMatchObject({ reason: 'source-budget' });
+    expect(JSON.stringify(h.warn.mock.calls)).not.toMatch(/marker-/);
+  });
+
+  it('still processes a call id at the 128-character limit', async () => {
+    const h = harness();
+    const callId = 'x'.repeat(128);
+    await h.showCard(callId);
+
+    expect(await h.send(PLUGIN, check(callId))).toEqual({ ok: true, accepted: true });
+  });
+
+  it('does not reveal another plugin’s recent background refresh through rate limiting', async () => {
+    const h = harness();
+    await h.showCard();
+    expect((await h.send(PLUGIN, check())).accepted).toBe(true);
+
+    expect(await h.send('other', check())).toEqual({ ok: true, accepted: false, reason: 'unknown-call' });
+  });
+
   it('quantifies one hour of five-minute checks on two cards: rejected WARNs vs accepted refreshes', async () => {
     const run = async (eligible: boolean) => {
       const h = harness();

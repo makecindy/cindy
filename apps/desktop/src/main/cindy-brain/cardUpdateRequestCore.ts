@@ -49,6 +49,10 @@ function captureLive(ports: CardUpdateRequestPorts): () => boolean {
   };
 }
 
+function isValidCallId(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 1 && value.length <= 128;
+}
+
 function lookupFailureCode(error: unknown): string {
   if (!(error instanceof Error)) return typeof error;
   const code = (error as { code?: unknown }).code;
@@ -77,13 +81,12 @@ async function reopenFromSourceCall(
   const { cards } = ports;
   const mismatch = { accepted: false, reason: 'source-call-mismatch' };
   const { callId, sourceCallId } = fields;
-  if (typeof sourceCallId !== 'string' || typeof callId !== 'string' || !cards.isSessionCallOf(id, sourceCallId)) {
-    return mismatch;
-  }
+  if (!isValidCallId(callId) || !isValidCallId(sourceCallId)) return cards.refuse(id, 'bad-call-id');
+  if (!cards.isSessionCallOf(id, sourceCallId)) return mismatch;
   const live = captureLive(ports);
   let target: { ghostId: string; sessionId: string | null } | null = cards.callInfoOf(callId);
   if (!target) {
-    if (!cards.takeLookupBudget(id, 'source')) return cards.refuse(id, 'source-budget', { callId });
+    if (!cards.takeLookupBudget(id, 'source')) return cards.refuse(id, 'source-budget');
     target = await ports.readCard(callId);
   }
   if (!target || !live() || !cards.reopenForTool(id, callId, sourceCallId, {
@@ -101,14 +104,13 @@ async function refreshInBackground(
   ports: CardUpdateRequestPorts,
 ): Promise<GhostCardUpdateResult> {
   const { cards } = ports;
-  if (!cards.takeLookupBudget(id, 'background')) return cards.refuse(id, 'background-budget', { callId });
+  if (!cards.takeLookupBudget(id, 'background')) return cards.refuse(id, 'background-budget');
+  if (!isValidCallId(callId)) return cards.refuse(id, 'bad-call-id');
   if (!canRefreshGhostCardInBackground(ports.getGhost())) return cards.refuse(id, 'unknown-call', { callId });
-  if (callId.length === 0 || callId.length > 128 || typeof fields.html !== 'string') {
-    return cards.handleCardUpdate(id, payload);
-  }
+  if (typeof fields.html !== 'string') return cards.handleCardUpdate(id, payload);
   if (fields.state === 'working') return cards.refuse(id, 'background-working', { callId });
   if (fields.supersededBy !== undefined) return cards.refuse(id, 'bad-superseded-by', { callId });
-  if (cards.updatedInBackgroundRecently(callId)) return cards.refuse(id, 'rate-limited', { callId });
+  if (cards.updatedInBackgroundRecently(id, callId)) return cards.refuse(id, 'rate-limited', { callId });
 
   const bound = captureLive(ports);
   const live = () => bound() && canRefreshGhostCardInBackground(ports.getGhost());
