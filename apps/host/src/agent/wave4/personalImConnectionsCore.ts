@@ -45,6 +45,7 @@ import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { hostOutbound } from '../../outbound.mjs';
 import type { createHostTelegramRuntime } from '../../telegram-runtime.js';
 import { captureImOwnerDatabase, createHostPersonalChannelSource } from '../im-personal-sources.js';
+import { serializeTeammateChange } from '../im-teammate-sources.js';
 import { createImTeammateTransportBridge } from './imTeammateTransportBridge.js';
 
 export const PERSONAL_IM_CONNECTION_CHANNELS = [
@@ -88,13 +89,14 @@ export interface PersonalImConnectionsPorts {
   readonly credentials: (authorize: Check) => Codec | null;
   readonly publish: (event: Record<string, unknown>) => unknown;
   readonly captureScope: (request: HostIpcHandlerContext) => PersonalImDocumentScope | null;
+  readonly delegateRegional?: (request: HostIpcHandlerContext, channel: PersonalImConnectionChannel) => ((payload?: unknown) => Promise<unknown>) | null;
   readonly subscribeHold?: (listener: () => void) => () => void;
   readonly subscribeOwnerStop?: (listener: () => void) => () => void;
   readonly log: { info(message: string): void; warn(message: string): void; error(message: string): void };
 }
 
 export interface PersonalImConnectionsOverrides {
-  readonly createTransport?: (record: BotImConnectionRecord, check: Check) => BotImTransportInstance;
+  readonly createTransport?: (record: BotImConnectionRecord, check: Check, resources: RegionalResources) => BotImTransportInstance;
   readonly postForm?: PostForm;
   readonly settleMs?: number;
   readonly pluginEngineName?: (providerId: string) => string | null;
@@ -108,10 +110,12 @@ interface InstanceGuard {
 }
 
 interface LiveConnection {
+  readonly session: OwnerSession;
   record: BotImConnectionRecord;
   transport: BotImTransportInstance;
   offStatus: () => void;
   guard: InstanceGuard;
+  retired: boolean;
 }
 
 interface OwnerSession {
@@ -122,21 +126,27 @@ interface OwnerSession {
   readonly lease: LeaseWithDelivery;
   readonly db: ReturnType<typeof captureImOwnerDatabase>;
   readonly telegram: TelegramRuntime;
+  readonly hold: number;
   readonly leaseToken: object;
   readonly transportLife: AbortController;
   readonly instances: Map<string, LiveConnection>;
-  readonly unconfirmedCloses: Set<LiveConnection>;
+  recovered: boolean;
+  recovering?: Promise<void>;
   writesRetired: boolean;
   ownerClosed: boolean;
   queue: Promise<unknown>;
   draining?: Promise<void>;
+  sessionResources?: RegionalResources;
+  bridge?: ReturnType<typeof createImTeammateTransportBridge>;
   assertOwnerDelivery(): void;
-  assertSessionWrite(expectedHold: number): void;
-  createBridge(resources: RegionalResources): ReturnType<typeof createImTeammateTransportBridge>;
+  assertSessionWrite(expectedHold?: number): void;
+  getSessionResources(): RegionalResources;
+  getBridge(): ReturnType<typeof createImTeammateTransportBridge>;
   secrets(guard: Check): ReturnType<typeof createOwnerScopedImSecretStore>['secrets'];
 }
 
 const REGIONAL_CHANNELS = new Set<string>(['wecom', 'dingtalk', 'wechat']);
+const RECOVERABLE_CHANNELS = new Set<string>(['telegram', 'discord', 'feishu']);
 
 function unavailable(message: string): never { throwIpcError('PRECONDITION_FAILED', message); }
 function unsupported(message: string): never { throwIpcError('UNSUPPORTED_CAPABILITY', message); }
@@ -181,24 +191,39 @@ function defaultPostForm(assertCurrent: Check, signal: AbortSignal): PostForm {
 
 export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsPorts, overrides: PersonalImConnectionsOverrides = {}) {
   let activeSession: OwnerSession | null = null;
+  let runtimeClosed = false;
+  let transitionGate: Promise<unknown> = Promise.resolve();
+  let delegatedOwner: { ownerKey: string; lease: LeaseWithDelivery; telegram: TelegramRuntime } | null = null;
   const drainingSessions = new Set<Promise<void>>();
+  const unconfirmedCloses = new Set<LiveConnection>();
   let subscribed = false;
   let offOwner: (() => void) | undefined;
   let offHold: (() => void) | undefined;
   let offOwnerStop: (() => void) | undefined;
 
-  async function releaseLiveConnection(session: OwnerSession, live: LiveConnection): Promise<void> {
+  function runTransition<T>(run: () => Promise<T>): Promise<T> {
+    const next = transitionGate.then(run);
+    transitionGate = next.catch(() => undefined);
+    return next;
+  }
+
+  async function closeLiveConnection(session: OwnerSession, live: LiveConnection): Promise<boolean> {
+    live.retired = true;
     live.offStatus();
+    let closed = false;
     try {
       await live.transport.im.dispose();
-      session.unconfirmedCloses.delete(live);
+      unconfirmedCloses.delete(live);
+      closed = true;
     } catch (error) {
-      session.unconfirmedCloses.add(live);
+      unconfirmedCloses.add(live);
       ports.log.warn(`bot im connection ${live.record.id}: dispose failed: ${String(error)}`);
     }
+    if (!closed) return false;
     try { live.transport.orchestrator.unregister(); }
     catch (error) { ports.log.warn(`bot im connection ${live.record.id}: unregister failed: ${String(error)}`); }
     if (session.instances.get(live.record.id) === live) session.instances.delete(live.record.id);
+    return true;
   }
 
   function drainSession(session: OwnerSession, closeOwner: boolean): Promise<void> {
@@ -209,10 +234,11 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
     if (session.draining) return session.draining;
     const draining = (async () => {
       await session.queue.catch(() => undefined);
-      for (const live of new Set([...session.instances.values(), ...session.unconfirmedCloses])) {
-        await releaseLiveConnection(session, live);
-      }
+      for (const live of [...session.instances.values()]) await closeLiveConnection(session, live);
       await session.queue.catch(() => undefined);
+      for (const live of [...session.instances.values()]) {
+        if (!unconfirmedCloses.has(live)) await closeLiveConnection(session, live);
+      }
       if (activeSession === session) activeSession = null;
     })().finally(() => { drainingSessions.delete(draining); });
     drainingSessions.add(draining);
@@ -220,92 +246,189 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
     return draining;
   }
 
+  async function confirmAllDrained(): Promise<void> {
+    while (drainingSessions.size > 0) {
+      await Promise.allSettled([...drainingSessions]);
+    }
+    for (const live of [...unconfirmedCloses]) {
+      const closed = await closeLiveConnection(live.session, live);
+      if (!closed) unavailable('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+    }
+    if (unconfirmedCloses.size > 0) unavailable('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  }
+
   function installSubscriptions(): void {
     if (subscribed) return;
     subscribed = true;
-    offOwner = onAppSessionInvalidated(() => { if (activeSession) void drainSession(activeSession, true).catch(() => undefined); });
+    offOwner = onAppSessionInvalidated(() => {
+      delegatedOwner = null;
+      if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
+    });
     if (typeof ports.subscribeHold === 'function') {
       offHold = ports.subscribeHold(() => { if (activeSession) void drainSession(activeSession, false).catch(() => undefined); });
     }
     if (typeof ports.subscribeOwnerStop === 'function') {
-      offOwnerStop = ports.subscribeOwnerStop(() => { if (activeSession) void drainSession(activeSession, true).catch(() => undefined); });
+      offOwnerStop = ports.subscribeOwnerStop(() => {
+        delegatedOwner = null;
+        if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
+      });
     }
   }
 
-  function createSession(): OwnerSession {
+  function openSecrets(storageKey: string, guard: Check) {
+    const codec = ports.credentials(guard);
+    if (!codec) unavailable('Owner credentials unavailable');
+    return createOwnerScopedImSecretStore({
+      userDataDir: () => ports.profileDir, ownerStorageKey: () => { guard(); return storageKey; },
+      isAvailable: () => { guard(); return true; }, readOnlyRecovery: true,
+      encrypt: value => { guard(); return codec.encrypt(value); },
+      decrypt: value => { guard(); return codec.decrypt(value); },
+    }).secrets;
+  }
+
+  function captureOwnerContext() {
+    if (runtimeClosed) unavailable('Personal IM runtime closed');
     const lease = ports.admission(), stamp = ports.readOwnerStamp(), telegram = ports.telegram();
     if (!lease || !stamp?.dataOwnerId || !telegram || ports.isOwnerBoundaryPending()) unavailable('Personal IM runtime is unavailable');
     if (lease.profile !== realpathSync.native(ports.profileDir)) unavailable('Host profile admission mismatch');
     const db = captureImOwnerDatabase();
     const frozenStamp = Object.freeze({ dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration });
     const ownerKey = activeOwnerScopeKey(), storageKey = dataOwnerStorageKey(stamp.dataOwnerId), root = ownerScopedUserDataPath();
+    const assertOwner = () => {
+      const current = ports.readOwnerStamp();
+      if (runtimeClosed || ports.isOwnerBoundaryPending() || !current?.dataOwnerId
+        || current.dataOwnerId !== frozenStamp.dataOwnerId || current.ownerGeneration !== frozenStamp.ownerGeneration
+        || ports.admission() !== lease || ports.telegram() !== telegram || activeOwnerScopeKey() !== ownerKey
+        || ownerScopedUserDataPath() !== root) unavailable('Personal IM owner changed');
+      db.assertOwner();
+      assertDelivery(lease);
+    };
+    return { lease, stamp: frozenStamp, ownerKey, storageKey, root, db, telegram, assertOwner };
+  }
+
+  function createSession(expectedHold: number): OwnerSession {
+    const { lease, stamp: frozenStamp, ownerKey, storageKey, root, db, telegram, assertOwner } = captureOwnerContext();
     const leaseToken = {}, transportLife = new AbortController();
-    const instances = new Map<string, LiveConnection>(), unconfirmedCloses = new Set<LiveConnection>();
+    const instances = new Map<string, LiveConnection>();
     const session: OwnerSession = {
-      stamp: frozenStamp, ownerKey, storageKey, root, lease, db, telegram, leaseToken, transportLife, instances, unconfirmedCloses,
-      writesRetired: false, ownerClosed: false, queue: Promise.resolve(),
+      stamp: frozenStamp, ownerKey, storageKey, root, lease, db, telegram, hold: expectedHold, leaseToken, transportLife, instances,
+      recovered: false, writesRetired: false, ownerClosed: false, queue: Promise.resolve(),
       assertOwnerDelivery() {
-        const current = ports.readOwnerStamp();
-        if (session.ownerClosed || ports.isOwnerBoundaryPending() || !current?.dataOwnerId
-          || current.dataOwnerId !== frozenStamp.dataOwnerId || current.ownerGeneration !== frozenStamp.ownerGeneration
-          || ports.admission() !== lease || ports.telegram() !== telegram || activeOwnerScopeKey() !== ownerKey
-          || ownerScopedUserDataPath() !== root) unavailable('Personal IM owner changed');
-        db.assertOwner();
-        assertDelivery(lease);
+        if (session.ownerClosed) unavailable('Personal IM owner changed');
+        assertOwner();
       },
-      assertSessionWrite(expectedHold: number) {
+      assertSessionWrite(holdToCheck = expectedHold) {
         session.assertOwnerDelivery();
         if (session.writesRetired || transportLife.signal.aborted) unavailable('Personal IM writer retired');
-        if (ports.holdGeneration() !== expectedHold) unavailable('IM writer changed');
+        if (ports.holdGeneration() !== holdToCheck) unavailable('IM writer changed');
         lease.assertCurrent();
         ports.assertWritable();
       },
-      secrets(guard: Check) {
-        const codec = ports.credentials(guard);
-        if (!codec) unavailable('Owner credentials unavailable');
-        return createOwnerScopedImSecretStore({
-          userDataDir: () => ports.profileDir, ownerStorageKey: () => { guard(); return storageKey; },
-          isAvailable: () => { guard(); return true; }, readOnlyRecovery: true,
-          encrypt: value => { guard(); return codec.encrypt(value); },
-          decrypt: value => { guard(); return codec.decrypt(value); },
-        }).secrets;
+      getSessionResources() {
+        session.assertSessionWrite(expectedHold);
+        session.sessionResources ??= telegram.captureRegionalResources(() => session.assertSessionWrite(expectedHold));
+        return session.sessionResources;
       },
-      createBridge(resources: RegionalResources) {
-        const codec = ports.credentials(() => session.assertOwnerDelivery());
+      secrets: guard => openSecrets(storageKey, guard),
+      getBridge() {
+        const resources = session.getSessionResources();
+        if (session.bridge) return session.bridge;
+        const codec = ports.credentials(() => session.assertSessionWrite(expectedHold));
         if (!codec) unavailable('Owner credentials unavailable');
-        return createImTeammateTransportBridge({
+        session.bridge = createImTeammateTransportBridge({
           profileDir: ports.profileDir, lease, profileHoldGeneration: ports.holdGeneration, signal: transportLife.signal,
           credentials: codec, media: resources.media, files: resources.files,
           reportDeliveryFailure: resources.reportDeliveryFailure, personalFeishuIm: () => null,
           wechat: () => unsupported('WeChat companion binding is managed by regional IM'),
         });
+        return session.bridge;
       },
     };
     session.assertOwnerDelivery();
     return session;
   }
 
-  function ensureSession(): OwnerSession {
-    installSubscriptions();
-    const stamp = ports.readOwnerStamp(), lease = ports.admission(), telegram = ports.telegram();
-    if (activeSession && !activeSession.ownerClosed && !activeSession.writesRetired
-      && activeSession.stamp.dataOwnerId === stamp?.dataOwnerId && activeSession.stamp.ownerGeneration === stamp?.ownerGeneration
-      && activeSession.lease === lease && activeSession.telegram === telegram && activeSession.ownerKey === activeOwnerScopeKey()) {
-      try { activeSession.assertOwnerDelivery(); return activeSession; }
-      catch { void drainSession(activeSession, true).catch(() => undefined); }
-    } else if (activeSession) {
-      const sameOwner = activeSession.stamp.dataOwnerId === stamp?.dataOwnerId
-        && activeSession.stamp.ownerGeneration === stamp?.ownerGeneration && activeSession.lease === lease;
-      void drainSession(activeSession, !sameOwner).catch(() => undefined);
-    }
-    activeSession = createSession();
-    return activeSession;
-  }
-
   function enqueue<T>(session: OwnerSession, run: () => Promise<T>): Promise<T> {
-    const next = session.queue.then(run);
+    const next = session.queue.then(() => serializeTeammateChange(run));
     session.queue = next.catch(() => undefined);
     return next;
+  }
+
+  function recoverSessionConnections(session: OwnerSession): Promise<void> {
+    if (session.recovered) return Promise.resolve();
+    if (session.recovering) return session.recovering;
+    const recovery = enqueue(session, async () => {
+      if (session.recovered) return;
+      session.assertSessionWrite(session.hold);
+      for (const record of listBotImConnections()) {
+        session.assertSessionWrite(session.hold);
+        if (!RECOVERABLE_CHANNELS.has(record.channel)) continue;
+        if (session.instances.has(record.id)) continue;
+        const preCommit = () => session.assertSessionWrite(session.hold);
+        const live = instantiateConnection(session, record, preCommit);
+        try {
+          await live.transport.im.init();
+          session.assertSessionWrite(session.hold);
+          if (session.instances.get(record.id) !== live || live.retired) unavailable('IM_RETIRED');
+          live.guard.commit(session.hold);
+        } catch (error) {
+          await closeLiveConnection(session, live);
+          throw error;
+        }
+      }
+      session.assertSessionWrite(session.hold);
+      session.recovered = true;
+    }).catch(error => {
+      if (session.recovering === recovery) session.recovering = undefined;
+      throw error;
+    });
+    session.recovering = recovery;
+    return recovery;
+  }
+
+  async function acquireSession(options: {
+    deliveryCheck: Check;
+    writeCheck: Check;
+    hold: number;
+    recover: boolean;
+  }): Promise<OwnerSession> {
+    installSubscriptions();
+    const { session, recovery } = await runTransition(async () => {
+      if (runtimeClosed) unavailable('Personal IM runtime closed');
+      options.deliveryCheck();
+      options.writeCheck();
+      const stamp = ports.readOwnerStamp(), lease = ports.admission(), telegram = ports.telegram(), ownerKey = activeOwnerScopeKey();
+      const matchesCurrent = (candidate: OwnerSession) => !candidate.ownerClosed && !candidate.writesRetired
+        && candidate.stamp.dataOwnerId === stamp?.dataOwnerId && candidate.stamp.ownerGeneration === stamp?.ownerGeneration
+        && candidate.lease === lease && candidate.telegram === telegram && candidate.ownerKey === ownerKey
+        && candidate.hold === options.hold;
+      if (activeSession && !matchesCurrent(activeSession)) {
+        const sameOwner = activeSession.stamp.dataOwnerId === stamp?.dataOwnerId
+          && activeSession.stamp.ownerGeneration === stamp?.ownerGeneration && activeSession.lease === lease;
+        void drainSession(activeSession, !sameOwner).catch(() => undefined);
+      }
+      await confirmAllDrained();
+      if (runtimeClosed) unavailable('Personal IM runtime closed');
+      options.deliveryCheck();
+      options.writeCheck();
+      let current = activeSession;
+      if (!current || !matchesCurrent(current)) {
+        current = createSession(options.hold);
+        activeSession = current;
+      } else {
+        current.assertSessionWrite(options.hold);
+      }
+      const pendingRecovery = options.recover ? recoverSessionConnections(current) : Promise.resolve();
+      return { session: current, recovery: pendingRecovery };
+    });
+    await recovery;
+    options.deliveryCheck();
+    return session;
+  }
+
+  function isDelegatedToRegional(ownerKey: string, lease: LeaseWithDelivery, telegram: TelegramRuntime): boolean {
+    return delegatedOwner !== null && delegatedOwner.ownerKey === ownerKey
+      && delegatedOwner.lease === lease && delegatedOwner.telegram === telegram;
   }
 
   function publishEvent(session: OwnerSession, channel: (typeof PERSONAL_IM_PUSH_CHANNELS)[number], payload: unknown, guard: Check): void {
@@ -313,11 +436,11 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
     ports.publish({ type: 'plugin_push', channel, payload, ownerStamp: { ...session.stamp } });
   }
 
-  function buildListPayload(session: OwnerSession, deliveryCheck: Check): BotImConnectionListPayload {
+  function buildListPayload(session: OwnerSession | null, deliveryCheck: Check): BotImConnectionListPayload {
     deliveryCheck();
     const reply = personalFeishuReply();
     return {
-      connections: listBotImConnections().map(record => connectionViewOf(record, session.instances.get(record.id)?.transport)),
+      connections: listBotImConnections().map(record => connectionViewOf(record, session?.instances.get(record.id)?.transport)),
       ...(reply ? { personalFeishuReply: reply } : {}),
     };
   }
@@ -327,38 +450,39 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
     publishEvent(session, BOT_IM_CONNECTION_CHANGED_EVENT, buildListPayload(session, deliveryCheck), deliveryCheck);
   }
 
-  function instantiateConnection(session: OwnerSession, record: BotImConnectionRecord, preCommitWrite: Check, resources: RegionalResources): LiveConnection {
+  function instantiateConnection(session: OwnerSession, record: BotImConnectionRecord, preCommitWrite: Check): LiveConnection {
     preCommitWrite();
     let committed = false, committedHold = -1, liveRef: LiveConnection | undefined;
     const guard: InstanceGuard = {
       check() {
         if (committed) {
           session.assertSessionWrite(committedHold);
-          if (!liveRef || session.instances.get(record.id) !== liveRef) unavailable('IM_RETIRED');
+          if (!liveRef || liveRef.retired || session.instances.get(record.id) !== liveRef) unavailable('IM_RETIRED');
           return;
         }
         preCommitWrite();
-        if (liveRef && session.instances.get(record.id) !== liveRef) unavailable('IM_RETIRED');
+        if (liveRef && (liveRef.retired || session.instances.get(record.id) !== liveRef)) unavailable('IM_RETIRED');
       },
       bind(live) { liveRef = live; },
       commit(hold) { committedHold = hold; committed = true; },
       isCommitted: () => committed,
     };
+    const sessionResources = session.getSessionResources();
     const transport = overrides.createTransport
-      ? overrides.createTransport(record, guard.check)
-      : session.createBridge(resources).create(record, guard.check);
+      ? overrides.createTransport(record, guard.check, sessionResources)
+      : session.getBridge().create(record, guard.check);
     const offStatus = transport.im.onStatusChange(status => {
       const current = liveRef;
-      if (!guard.isCommitted() || !current || session.writesRetired || session.ownerClosed || session.instances.get(record.id) !== current) return;
+      if (!guard.isCommitted() || !current || current.retired || session.writesRetired || session.ownerClosed || session.instances.get(record.id) !== current) return;
       if (!isValid(guard.check)) return;
       const routingIdentity = routingIdentityOf(transport, status);
       if (routingIdentity && current.record.botContextId !== routingIdentity) {
         void enqueue(session, async () => {
-          if (session.writesRetired || session.ownerClosed || session.instances.get(record.id) !== current) return;
+          if (current.retired || session.writesRetired || session.ownerClosed || session.instances.get(record.id) !== current) return;
           guard.check();
           const next = await updateBotImConnectionRecord(record.id, { botContextId: routingIdentity }, () => {
             guard.check();
-            if (session.instances.get(record.id) !== current) unavailable('IM_RETIRED');
+            if (current.retired || session.instances.get(record.id) !== current) unavailable('IM_RETIRED');
           });
           if (next && session.instances.get(record.id) === current) current.record = next;
         }).catch(error => {
@@ -367,10 +491,10 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
       }
       broadcastConnections(session, () => {
         session.assertOwnerDelivery();
-        if (session.instances.get(record.id) !== current) unavailable('IM_RETIRED');
+        if (current.retired || session.instances.get(record.id) !== current) unavailable('IM_RETIRED');
       });
     });
-    const live: LiveConnection = { record, transport, offStatus, guard };
+    const live: LiveConnection = { session, record, transport, offStatus, guard, retired: false };
     guard.bind(live);
     session.instances.set(record.id, live);
     return live;
@@ -378,7 +502,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
 
   function createConnectionAddCore(
     session: OwnerSession, write: Check, delivery: Check, canRollback: () => boolean,
-    getResources: () => RegionalResources, onInstantiated: (live: LiveConnection) => void, getCreated: () => LiveConnection | undefined,
+    onInstantiated: (live: LiveConnection) => void, getCreated: () => LiveConnection | undefined,
   ) {
     const rollbackCheck = () => { if (!canRollback()) unavailable('IM writer changed'); };
     const portsForAdd: BotImConnectionAddPorts = {
@@ -401,13 +525,16 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
       readRecord: id => { delivery(); return readBotImConnection(id); },
       live: id => { delivery(); return session.instances.get(id)?.transport; },
       instantiate(record) {
-        const live = instantiateConnection(session, record, write, getResources());
+        const live = instantiateConnection(session, record, write);
         onInstantiated(live);
         return live.transport;
       },
       async release(id) {
         const created = getCreated();
-        if (created && session.instances.get(id) === created) await releaseLiveConnection(session, created);
+        if (created && session.instances.get(id) === created) {
+          const closed = await closeLiveConnection(session, created);
+          if (!closed) unavailable('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+        }
       },
       purgeSecrets(record) {
         const secrets = session.secrets(rollbackCheck), prefix = secretKeyPrefixFor(record.id);
@@ -439,7 +566,10 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
           transport: current.transport,
           async release() {
             delivery();
-            if (session.instances.get(id) === current) await releaseLiveConnection(session, current);
+            if (session.instances.get(id) === current) {
+              const closed = await closeLiveConnection(session, current);
+              if (!closed) unavailable('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+            }
           },
         };
       },
@@ -469,10 +599,10 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
 
   async function executeAdd(
     session: OwnerSession, input: BotImConnectionAddInput, options: BotImConnectionAddOptions,
-    write: Check, delivery: Check, canRollback: () => boolean, getResources: () => RegionalResources, committedHold: number,
+    write: Check, delivery: Check, canRollback: () => boolean, committedHold: number,
   ) {
     let created: LiveConnection | undefined;
-    const core = createConnectionAddCore(session, write, delivery, canRollback, getResources, live => { created = live; }, () => created);
+    const core = createConnectionAddCore(session, write, delivery, canRollback, live => { created = live; }, () => created);
     const result = await core.add(input, {
       ...options, assertCurrent: write, canRollback,
       assertCommittedOwner() { delivery(); created?.guard.commit(committedHold); },
@@ -482,99 +612,179 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
     return result;
   }
 
-  function personalChannelDeps(session: OwnerSession, write: Check, delivery: Check, getResources?: () => RegionalResources) {
+  function personalChannelDeps(session: OwnerSession | null, ownerContext: {
+    stamp: Readonly<HostIpcOwnerStamp>;
+    ownerKey: string;
+    storageKey: string;
+    telegram: TelegramRuntime;
+  }, write: Check, delivery: Check, getResources?: () => RegionalResources) {
+    const readSecrets = (guard: Check) => session ? session.secrets(guard) : openSecrets(ownerContext.storageKey, guard);
     return createHostPersonalChannelSource(write, delivery, {
       switchReplyTarget: (channel, commit, options) => {
-        const resources = (getResources ?? (() => session.telegram.captureRegionalResources(write)))();
+        const resources = (getResources ?? (() => ownerContext.telegram.captureRegionalResources(write)))();
         const switchReplyTarget = createPersonalReplyTarget({
-          secrets: session.secrets(write),
+          secrets: readSecrets(write),
           assertWritable(targetChannel) { write(); assertHostOwnedChannel(targetChannel); },
-          activeOwnerScopeKey: () => session.ownerKey,
+          activeOwnerScopeKey: () => ownerContext.ownerKey,
           isAppSessionBoundaryPending: () => !isValid(write),
           findBotImConnectionByIdentity(targetChannel, value) {
             write();
-            const key = IDENTITY_SECRET_KEY[targetChannel], store = session.secrets(write);
+            const key = IDENTITY_SECRET_KEY[targetChannel], store = readSecrets(write);
             return listBotImConnections().find(row => row.channel === targetChannel && store.read(`${secretKeyPrefixFor(row.id)}${key}`) === value) ?? null;
           },
         }, () => ({ isReady: () => isValid(write), personal: resources.personal }));
         return switchReplyTarget(channel, commit, { ...options, assertCurrent: write, assertCommittedOwner: delivery });
       },
-      emitChanged: (state: PersonalChannelState) => publishEvent(session, 'imPersonalChannel:changed', state, delivery),
+      emitChanged: (state: PersonalChannelState) => {
+        if (!isValid(delivery)) return;
+        ports.publish({ type: 'plugin_push', channel: 'imPersonalChannel:changed', payload: state, ownerStamp: { ...ownerContext.stamp } });
+      },
     });
   }
 
   function admitRequest(request: HostIpcHandlerContext) {
+    installSubscriptions();
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native application document required');
     const scope = ports.captureScope(request);
     if (!scope || !request.registerReplyCheck) throwIpcError('PERMISSION_DENIED', 'Native IM document required');
     scope.assertCurrent();
-    const session = ensureSession(), hold = ports.holdGeneration();
-    const delivery = () => { scope.assertCurrent(); session.assertOwnerDelivery(); };
-    const write = () => { scope.assertBeforeCommit(); session.assertSessionWrite(hold); };
-    const rollbackGuard = () => isValid(() => {
-      session.assertOwnerDelivery();
-      if (session.writesRetired) unavailable('Personal IM writer retired');
-      session.lease.assertCurrent();
+    const { lease, stamp, ownerKey, storageKey, root, db, telegram, assertOwner } = captureOwnerContext();
+    const hold = ports.holdGeneration();
+    const requestDelivery = () => { scope.assertCurrent(); assertOwner(); };
+    const requestWrite = () => {
+      scope.assertBeforeCommit();
+      requestDelivery();
+      if (ports.holdGeneration() !== hold) unavailable('IM writer changed');
+      lease.assertCurrent();
       ports.assertWritable();
-    });
-    delivery();
-    request.registerReplyCheck(() => isValid(delivery));
-    return { scope, session, hold, delivery, write, rollbackGuard };
+    };
+    requestDelivery();
+    request.registerReplyCheck(() => isValid(requestDelivery));
+    return { scope, lease, stamp, ownerKey, storageKey, root, db, telegram, hold, requestDelivery, requestWrite };
+  }
+
+  function sessionMatching(admitted: ReturnType<typeof admitRequest>): OwnerSession | null {
+    if (!activeSession || activeSession.ownerClosed) return null;
+    if (activeSession.stamp.dataOwnerId !== admitted.stamp.dataOwnerId
+      || activeSession.stamp.ownerGeneration !== admitted.stamp.ownerGeneration
+      || activeSession.lease !== admitted.lease || activeSession.telegram !== admitted.telegram
+      || activeSession.ownerKey !== admitted.ownerKey) return null;
+    return activeSession;
   }
 
   function invoke(request: HostIpcHandlerContext, channel: PersonalImConnectionChannel): (args: readonly unknown[]) => Promise<unknown> {
     const admitted = admitRequest(request);
     return async (args: readonly unknown[]) => {
-      const { scope, session, hold, delivery, write, rollbackGuard } = admitted;
+      const { scope, lease, stamp, ownerKey, storageKey, telegram, hold, requestDelivery, requestWrite } = admitted;
       const payload = args[0];
 
+      const regionalOp = ports.delegateRegional?.(request, channel) ?? null;
+      if (regionalOp) {
+        delegatedOwner = { ownerKey, lease, telegram };
+        await runTransition(async () => {
+          if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
+          await confirmAllDrained();
+        });
+        requestDelivery();
+        return regionalOp(args.length <= 1 ? args[0] : args);
+      }
+
       if (channel === 'discordBot:check-session-auth' || channel === 'telegramBot:check-session-auth') {
-        delivery();
-        const resources = session.telegram.captureRegionalResources(delivery);
+        requestDelivery();
+        const resources = telegram.captureRegionalResources(requestDelivery);
         const imChannel = channel === 'telegramBot:check-session-auth' ? 'telegram' : 'discord';
         const config = imChannel === 'telegram' ? TELEGRAM_ORCHESTRATOR_CONFIG : DISCORD_ORCHESTRATOR_CONFIG;
         const pluginEngineName = overrides.pluginEngineName
           ?? ((providerId: string) => readImRuntimePorts().listPluginEngineViews().find(engine => engine.providerId === providerId)?.name ?? null);
         const result = await checkImSessionAuth(imChannel, config, {
           resolveDefaults: resolveImSessionDefaults, checkAuth: checkImRouteAuth,
-          authDeps: resources.authDeps, pluginEngineName, assertCurrent: delivery,
+          authDeps: resources.authDeps, pluginEngineName, assertCurrent: requestDelivery,
         });
-        delivery();
+        requestDelivery();
         return result;
       }
 
       if (channel === 'imPersonalChannel:get') {
-        delivery();
-        const result = await createPersonalChannelCore(personalChannelDeps(session, delivery, delivery)).readState(requirePersonalChannel(payload));
-        delivery();
+        requestDelivery();
+        const result = await createPersonalChannelCore(personalChannelDeps(sessionMatching(admitted), {
+          stamp, ownerKey, storageKey, telegram,
+        }, requestDelivery, requestDelivery)).readState(requirePersonalChannel(payload));
+        requestDelivery();
         return result;
       }
 
-      if (channel === 'botImConnection:list') return buildListPayload(session, delivery);
+      const resolveReadableSession = async (): Promise<OwnerSession | null> => {
+        if (isDelegatedToRegional(ownerKey, lease, telegram)
+          || !isValid(() => { requestDelivery(); lease.assertCurrent(); ports.assertWritable(); })) {
+          return sessionMatching(admitted);
+        }
+        const currentHold = ports.holdGeneration();
+        const readWriteCheck = () => {
+          requestDelivery();
+          if (ports.holdGeneration() !== currentHold) unavailable('IM writer changed');
+          lease.assertCurrent();
+          ports.assertWritable();
+        };
+        return acquireSession({ deliveryCheck: requestDelivery, writeCheck: readWriteCheck, hold: currentHold, recover: true });
+      };
+
+      if (channel === 'botImConnection:list') {
+        const session = await resolveReadableSession();
+        return buildListPayload(session, session ? () => { requestDelivery(); session.assertOwnerDelivery(); } : requestDelivery);
+      }
 
       if (channel === 'botImConnection:list-discord-channels') {
-        delivery();
+        requestDelivery();
         const id = requireConnectionId(payload);
-        const result = discordChannelsViewOf(id, readBotImConnection(id), session.instances.get(id)?.transport);
+        const session = await resolveReadableSession();
+        const delivery = session ? () => { requestDelivery(); session.assertOwnerDelivery(); } : requestDelivery;
+        delivery();
+        const result = discordChannelsViewOf(id, readBotImConnection(id), session?.instances.get(id)?.transport);
         delivery();
         return result;
       }
 
       if (channel === 'botImConnection:list-groups') {
+        requestDelivery();
+        const id = requireConnectionId(payload);
+        const session = await resolveReadableSession();
+        const delivery = session ? () => { requestDelivery(); session.assertOwnerDelivery(); } : requestDelivery;
         delivery();
-        const core = createConnectionAddCore(session, delivery, delivery, rollbackGuard,
-          () => session.telegram.captureRegionalResources(delivery), () => undefined, () => undefined);
-        const result = await core.listGroups(requireConnectionId(payload), delivery);
+        const record = readBotImConnection(id);
+        if (!record) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+        if (session) {
+          const core = createConnectionAddCore(session, delivery, delivery, () => false, () => undefined, () => undefined);
+          const result = await core.listGroups(id, delivery);
+          delivery();
+          return result;
+        }
+        const groups = record.channel === 'telegram' && record.botContextId ? await listTelegramKnownGroups(record.botContextId) : [];
         delivery();
-        return result;
+        return {
+          connectionId: id,
+          groups: groups.map(group => ({ chatId: group.chatId, chatName: group.chatName, activation: record.groupActivation?.[group.chatId] || 'mention' })),
+        };
       }
 
       if (channel === 'botImConnection:feishu-registration-cancel') {
-        write();
-        const result = cancelFeishuRegistration(payload, { owner: session.ownerKey, lease: session.leaseToken });
-        delivery();
+        requestWrite();
+        const current = sessionMatching(admitted);
+        const result = cancelFeishuRegistration(payload, { owner: ownerKey, lease: current?.leaseToken ?? {} });
+        requestDelivery();
         return result;
       }
+
+      requestWrite();
+      const needsLiveRecovery = channel !== 'imPersonalChannel:set-project' && channel !== 'imPersonalChannel:set-companion';
+      const session = await acquireSession({ deliveryCheck: requestDelivery, writeCheck: requestWrite, hold, recover: needsLiveRecovery });
+      const delivery = () => { requestDelivery(); session.assertOwnerDelivery(); };
+      const write = () => { requestWrite(); session.assertSessionWrite(hold); };
+      const rollbackGuard = () => isValid(() => {
+        session.assertOwnerDelivery();
+        if (session.writesRetired) unavailable('Personal IM writer retired');
+        session.lease.assertCurrent();
+        ports.assertWritable();
+      });
 
       return enqueue(session, async () => {
         write();
@@ -584,8 +794,9 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
         if (channel === 'imPersonalChannel:set-project') {
           const target = requirePersonalChannel(payload);
           assertHostOwnedChannel(target);
-          const result = await createPersonalChannelCore(personalChannelDeps(session, write, delivery))
-            .setProject(target, (payload as { projectDir?: unknown } | null)?.projectDir ?? null);
+          const result = await createPersonalChannelCore(personalChannelDeps(session, {
+            stamp: session.stamp, ownerKey: session.ownerKey, storageKey: session.storageKey, telegram: session.telegram,
+          }, write, delivery)).setProject(target, (payload as { projectDir?: unknown } | null)?.projectDir ?? null);
           delivery();
           return result;
         }
@@ -594,8 +805,9 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
           const target = requirePersonalChannel(payload);
           if (target === 'wechat') throwIpcError('INVALID_PARAMS', 'wechat uses wechatBot:set-companion');
           assertHostOwnedChannel(target);
-          const result = await createPersonalChannelCore(personalChannelDeps(session, write, delivery, getResources))
-            .setCompanion(target, (payload as { companionBotId?: unknown } | null)?.companionBotId ?? null);
+          const result = await createPersonalChannelCore(personalChannelDeps(session, {
+            stamp: session.stamp, ownerKey: session.ownerKey, storageKey: session.storageKey, telegram: session.telegram,
+          }, write, delivery, getResources)).setCompanion(target, (payload as { companionBotId?: unknown } | null)?.companionBotId ?? null);
           delivery();
           return result;
         }
@@ -604,7 +816,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
           if ((payload as { channel?: unknown } | null)?.channel === 'plugin') unsupported('IM_PLUGIN_BINDING_UNAVAILABLE');
           const input = parseBotImConnectionAddInput(payload);
           assertHostOwnedChannel(input.channel);
-          return executeAdd(session, input, {}, write, delivery, rollbackGuard, getResources, hold);
+          return executeAdd(session, input, {}, write, delivery, rollbackGuard, hold);
         }
 
         if (channel === 'botImConnection:remove') {
@@ -622,7 +834,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
           const snapshot = structuredClone(discordChannelsViewOf(id, original, live.transport));
           const beforeCommit = () => {
             write();
-            if (session.instances.get(id) !== live || !isDeepStrictEqual(readBotImConnection(id), original)) {
+            if (live.retired || session.instances.get(id) !== live || !isDeepStrictEqual(readBotImConnection(id), original)) {
               unavailable('Discord connection changed');
             }
           };
@@ -638,7 +850,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
         }
 
         if (channel === 'botImConnection:update-imessage-config') {
-          const core = createConnectionAddCore(session, write, delivery, rollbackGuard, getResources, () => undefined, () => undefined);
+          const core = createConnectionAddCore(session, write, delivery, rollbackGuard, () => undefined, () => undefined);
           const result = await core.updateIMessageConfig(
             requireConnectionId(payload), (payload as { config?: unknown } | null)?.config, write, delivery,
           );
@@ -673,7 +885,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
                 throwIpcError('PRECONDITION_FAILED', 'TOKEN_IN_USE');
               }
             },
-            addBotImConnection: (input, options) => executeAdd(session, input, options, write, delivery, rollbackGuard, () => resources, hold),
+            addBotImConnection: (input, options) => executeAdd(session, input, options, write, delivery, rollbackGuard, hold),
             removeBotImConnection: id => removeConnection(createRemovalDeps(session, write, delivery), id),
             clearPersonalChannelChoice: targetChannel => { write(); return clearPersonalChannelChoice(targetChannel, session.root); },
           });
@@ -684,7 +896,9 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
             telegramGroupActivation: () => readTelegramBehavior().groupActivation,
             onPersonalChannelCleared: async clearedChannel => {
               if (!isValid(delivery)) return;
-              await createPersonalChannelCore(personalChannelDeps(session, delivery, delivery)).broadcastState(clearedChannel);
+              await createPersonalChannelCore(personalChannelDeps(session, {
+                stamp: session.stamp, ownerKey: session.ownerKey, storageKey: session.storageKey, telegram: session.telegram,
+              }, delivery, delivery)).broadcastState(clearedChannel);
             },
           };
           adoption.configureBotImPersonalAdoption(adoptionDeps);
@@ -701,8 +915,6 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
           session.lease.assertCurrent();
           ports.assertWritable();
         });
-        let backgroundCachedResources: RegionalResources | undefined;
-        const getBackgroundResources = () => backgroundCachedResources ??= session.telegram.captureRegionalResources(backgroundWrite);
         const postForm = overrides.postForm ?? defaultPostForm(backgroundWrite, AbortSignal.any([scope.document.signal, session.transportLife.signal]));
         const registrationDeps: FeishuRegistrationDeps = {
           log: ports.log, readBotStatus: session.db.readBotStatus, activeOwnerKey: () => session.ownerKey,
@@ -710,7 +922,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
           request: service => { backgroundWrite(); return requestFeishuAppRegistration(postForm, service); },
           poll: (brand, code, interval) => { backgroundWrite(); return pollFeishuAppRegistration(postForm, brand, code, interval); },
           addConnection: (input, options) => enqueue(session, () => executeAdd(
-            session, input, options, backgroundWrite, backgroundDelivery, backgroundRollback, getBackgroundResources, hold,
+            session, input, options, backgroundWrite, backgroundDelivery, backgroundRollback, hold,
           )),
           removeConnection: id => enqueue(session, () => removeConnection(
             createRemovalDeps(session, () => { if (!backgroundRollback()) unavailable('IM writer changed'); }, backgroundDelivery), id,
@@ -730,14 +942,18 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
     invoke,
     live: (id: string): BotImTransportInstance | undefined => activeSession?.instances.get(id)?.transport,
     async retire(): Promise<void> {
-      const pending = [...drainingSessions, ...(activeSession ? [drainSession(activeSession, true)] : [])];
-      await Promise.allSettled(pending);
+      delegatedOwner = null;
+      if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
+      await confirmAllDrained();
     },
     async dispose(): Promise<void> {
+      runtimeClosed = true;
+      delegatedOwner = null;
       offOwner?.(); offHold?.(); offOwnerStop?.();
       offOwner = undefined; offHold = undefined; offOwnerStop = undefined; subscribed = false;
-      const pending = [...drainingSessions, ...(activeSession ? [drainSession(activeSession, true)] : [])];
-      await Promise.allSettled(pending);
+      if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
+      while (drainingSessions.size > 0) await Promise.allSettled([...drainingSessions]);
+      for (const live of [...unconfirmedCloses]) await closeLiveConnection(live.session, live);
     },
   };
 }

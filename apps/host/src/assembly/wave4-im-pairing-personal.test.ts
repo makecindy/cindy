@@ -65,6 +65,7 @@ async function until(check: () => boolean) {
 interface SimulatedTransportHandle {
   readonly record: BotImConnectionRecord;
   readonly check: () => void;
+  readonly resources: ReturnType<Awaited<ReturnType<typeof createHostTelegramRuntime>>['captureRegionalResources']>;
   disposed: number;
   unregistered: number;
   disconnected: number;
@@ -76,6 +77,8 @@ interface SimulatedTransportHandle {
 interface TransportDriver {
   failConfigure?: string;
   failIMessageUpdate?: boolean;
+  failDispose?: (handle: SimulatedTransportHandle) => boolean;
+  onInit?: (handle: SimulatedTransportHandle) => Promise<void> | void;
   onSaveCredentials?: () => Promise<void> | void;
   onSetConfig?: () => Promise<void> | void;
   onPostForm?: (url: string, form: URLSearchParams) => Promise<{ status: number; body: unknown }>;
@@ -85,6 +88,7 @@ interface TransportDriver {
 function makeSimulatedTransport(
   record: BotImConnectionRecord,
   check: () => void,
+  resources: SimulatedTransportHandle['resources'],
   secrets: ReturnType<typeof createOwnerScopedImSecretStore>['secrets'],
   driver: TransportDriver,
   onCreated: (handle: SimulatedTransportHandle) => void,
@@ -98,7 +102,7 @@ function makeSimulatedTransport(
     for (const listener of [...listeners]) listener(next);
   };
   const handle: SimulatedTransportHandle = {
-    record, check, disposed: 0, unregistered: 0, disconnected: 0, cleared: 0, inited: 0, emitStatus: emit,
+    record, check, resources, disposed: 0, unregistered: 0, disconnected: 0, cleared: 0, inited: 0, emitStatus: emit,
   };
   const orchestrator = {
     turnRunner: { hasActiveWork: () => false, disposeOneSession: async () => undefined },
@@ -111,8 +115,31 @@ function makeSimulatedTransport(
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    init: async () => { handle.inited += 1; },
-    dispose: async () => { handle.disposed += 1; status = { kind: 'idle' }; },
+    init: async () => {
+      check();
+      await driver.onInit?.(handle);
+      check();
+      handle.inited += 1;
+      if (record.channel === 'telegram') {
+        ownerUserId = secrets.read(`${prefix}telegram-owner-user-id`) ?? ownerUserId;
+        botUsername = 'fixture_tg_bot';
+        botContextId = botContextId || '123456';
+        emit({ kind: 'connected', appId: botContextId });
+      } else if (record.channel === 'discord') {
+        ownerUserId = secrets.read(`${prefix}discord-owner-user-id`) ?? ownerUserId;
+        botContextId = botContextId || '900000000000000001';
+        emit({ kind: 'connected', appId: 'discord_bot_user' });
+      } else if (record.channel === 'feishu') {
+        ownerUserId = secrets.read(`${prefix}feishu_bot_owner_open_id`) ?? ownerUserId;
+        const appId = secrets.read(`${prefix}feishu_bot_app_id`) ?? botContextId ?? FEISHU_APP_ID;
+        emit({ kind: 'connected', appId });
+      }
+    },
+    dispose: async () => {
+      if (driver.failDispose?.(handle)) throw new Error('simulated dispose failure');
+      handle.disposed += 1;
+      status = { kind: 'idle' };
+    },
     getOwnerUserId: () => ownerUserId,
     getOwnerOpenId: () => ownerUserId || null,
     getConfigState: () => ({ botUsername, ownerUserId: ownerUserId || null, status }),
@@ -206,7 +233,13 @@ function makeSimulatedTransport(
 
 async function createFixture(
   context: TestContext,
-  options: { useProductionWiring?: boolean; driver?: TransportDriver; gatewayKey?: string | null; providerAuthenticated?: boolean } = {},
+  options: {
+    useProductionWiring?: boolean;
+    driver?: TransportDriver;
+    gatewayKey?: string | null;
+    providerAuthenticated?: boolean;
+    delegateRegional?: (request: unknown, channel: string) => ((payload?: unknown) => Promise<unknown>) | null;
+  } = {},
 ) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'wave4-d8-personal-')));
@@ -392,19 +425,25 @@ async function createFixture(
   const sources = hostAssemblySources(services as unknown as Parameters<typeof hostAssemblySources>[0]);
   if (!options.useProductionWiring) {
     const overrides: PersonalImConnectionsOverrides = {
-      createTransport: (record, check) => makeSimulatedTransport(record, check, secretStore.secrets, driver, h => { transports.push(h); }).transport,
+      createTransport: (record, check, resources) => makeSimulatedTransport(record, check, resources, secretStore.secrets, driver, h => { transports.push(h); }).transport,
       postForm: (url, form) => driver.onPostForm ? driver.onPostForm(url, form) : Promise.resolve({ status: 200, body: {} }),
       settleMs: 50,
     };
-    customRuntime = createPersonalImConnectionsRuntime({
-      profileDir: profile, admission: () => admission, readOwnerStamp: getActiveDataOwnerPushStamp,
-      isOwnerBoundaryPending: isAppSessionBoundaryPending, assertWritable: writable.assertWritable, holdGeneration: () => state.generation,
-      telegram: () => telegram, credentials: authorize => liveRuntime.ports.captureOwnerCredentials('codec', authorize),
-      publish: event => eventHub.publish(event), captureScope: request => owners.capture(request)?.scope ?? null,
-      subscribeHold: listener => profileHolds.subscribe(listener), log: { info() {}, warn() {}, error() {} },
-    }, overrides);
-    t.after(() => customRuntime!.dispose());
-    (sources as unknown as { capturePersonalImConnection: typeof customRuntime.invoke }).capturePersonalImConnection = customRuntime.invoke;
+    const buildRuntime = () => {
+      const rt = createPersonalImConnectionsRuntime({
+        profileDir: profile, admission: () => admission, readOwnerStamp: getActiveDataOwnerPushStamp,
+        isOwnerBoundaryPending: isAppSessionBoundaryPending, assertWritable: writable.assertWritable, holdGeneration: () => state.generation,
+        telegram: () => telegram, credentials: authorize => liveRuntime.ports.captureOwnerCredentials('codec', authorize),
+        publish: event => eventHub.publish(event), captureScope: request => owners.capture(request)?.scope ?? null,
+        delegateRegional: options.delegateRegional,
+        subscribeHold: listener => profileHolds.subscribe(listener), log: { info() {}, warn() {}, error() {} },
+      }, overrides);
+      t.after(() => rt.dispose());
+      return rt;
+    };
+    customRuntime = buildRuntime();
+    (sources as unknown as { capturePersonalImConnection: typeof customRuntime.invoke }).capturePersonalImConnection = (request, channel) => customRuntime!.invoke(request, channel);
+    Object.assign(state, { replaceRuntime: () => { customRuntime = buildRuntime(); return customRuntime; } });
   }
 
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY.filter(item => item.family === family), createHostAssemblyContext(sources))[family]!;
@@ -523,6 +562,11 @@ test('concurrent writes serialize cleanly and hold-drain retires live transports
   ]);
   assert.notEqual(r1.connection.id, r2.connection.id);
   assert.equal((await win.ok<{ connections: Array<{ id: string }> }>('botImConnection:list')).connections.length, 2);
+  const updateDiscord = (allowMembers: boolean) => win.ok<{ access: { channels: Array<{ allowMembers?: true }> } }>(
+    'botImConnection:set-discord-channel-access',
+    [{ id: r2.connection.id, access: { channels: [{ guildId: '100000000000000001', channelId: '200000000000000001', allowMembers }] } }],
+  );
+  assert.equal((await updateDiscord(true)).access.channels[0]?.allowMembers, true);
 
   const oldTg = f.transports[0]!, oldDc = f.transports[1]!;
   f.hold(true);
@@ -534,6 +578,7 @@ test('concurrent writes serialize cleanly and hold-drain retires live transports
   f.state.generation += 1;
   assert.equal((await win.ok<{ connections: Array<{ id: string }> }>('botImConnection:list')).connections.length, 2);
   assert.throws(() => oldTg.check(), /Personal IM writer retired|IM writer changed/);
+  assert.deepEqual((await updateDiscord(false)).access.channels, [{ guildId: '100000000000000001', channelId: '200000000000000001' }]);
   if (process.env.CINDY_TEST_SLOW_FS === '1') {
     assert.ok(slow);
     const bizSamples = slow.first.slice(slowBefore).filter(ms => ms > 0);
@@ -884,3 +929,162 @@ for (const mode of ['release', 'cutover', 'retire', 'abort', 'switch', 'return']
     assert.equal(reached, true, mode);
   });
 }
+
+test('cold recovery deduplicates across two same-account windows, preserves Discord readback, and blocks takeover on dispose failure', async t => {
+  const driver: TransportDriver = {};
+  const f = await createFixture(t, { driver });
+  t.after(() => { driver.failDispose = undefined; });
+  const winA = await f.openWindow(), winB = await f.openWindow();
+
+  const [r1, r2] = await Promise.all([
+    winA.ok<{ connection: { id: string } }>('botImConnection:add', [{ botId: BOT_ID, channel: 'telegram', token: TELEGRAM_TOKEN, ownerUserId: '42' }]),
+    winA.ok<{ connection: { id: string } }>('botImConnection:add', [{ botId: BOT_ID, channel: 'discord', token: DISCORD_TOKEN, ownerUserId: '888' }]),
+  ]);
+  const oldTg = f.transports[0]!, oldDc = f.transports[1]!;
+
+  driver.failDispose = handle => handle.record.id === r2.connection.id;
+  f.hold(true);
+  await until(() => oldTg.disposed === 1);
+  assert.equal(oldDc.disposed, 0);
+  assert.throws(() => oldTg.check(), /Personal IM writer retired|IM writer changed|Held/);
+  assert.throws(() => oldDc.check(), /Personal IM writer retired|IM writer changed|Held/);
+
+  f.state.held = false;
+  f.state.generation += 1;
+  const blockedAccess = await winA.fail('botImConnection:set-discord-channel-access', [{
+    id: r2.connection.id,
+    access: { channels: [{ guildId: '100000000000000001', channelId: '200000000000000001', allowMembers: true }] },
+  }]);
+  assert.match(blockedAccess.data.error.message, /IM_TRANSPORT_CLOSE_UNCONFIRMED/);
+  assert.equal(f.transports.length, 2);
+  assert.throws(() => oldDc.check(), /Personal IM writer retired|IM writer changed/);
+
+  driver.failDispose = undefined;
+  const [setRes, channelsRes, listRes] = await Promise.all([
+    winA.ok<{ access: { channels: Array<{ guildId: string; channelId: string; allowMembers?: true }> } }>(
+      'botImConnection:set-discord-channel-access',
+      [{ id: r2.connection.id, access: { channels: [{ guildId: '100000000000000001', channelId: '200000000000000001', allowMembers: true }] } }],
+    ),
+    winB.ok<{ connectionId: string; online: boolean; guilds: Array<{ id: string }> }>('botImConnection:list-discord-channels', [{ id: r2.connection.id }]),
+    winB.ok<{ connections: Array<{ id: string }> }>('botImConnection:list'),
+  ]);
+  assert.equal(oldDc.disposed, 1);
+  assert.equal(oldDc.unregistered, 1);
+  assert.equal(f.transports.length, 4);
+  assert.equal(f.transports[2]!.inited, 1);
+  assert.equal(f.transports[3]!.inited, 1);
+  assert.equal(setRes.access.channels[0]?.allowMembers, true);
+  assert.equal(channelsRes.online, true);
+  assert.equal(listRes.connections.length, 2);
+  assert.throws(() => oldTg.check(), /Personal IM writer retired|IM writer changed/);
+  assert.throws(() => oldDc.check(), /Personal IM writer retired|IM writer changed/);
+
+  const readback = await winB.ok<{ online: boolean; access: { channels: Array<{ allowMembers?: true }> } }>(
+    'botImConnection:list-discord-channels', [{ id: r2.connection.id }],
+  );
+  assert.equal(readback.online, true);
+  assert.equal(readback.access.channels[0]?.allowMembers, true);
+  assert.equal(f.transports.length, 4);
+
+  await f.customRuntime!.retire();
+  (f.state as unknown as { replaceRuntime(): unknown }).replaceRuntime();
+  const [coldA, coldB] = await Promise.all([
+    winA.ok<{ online: boolean; access: { channels: Array<{ allowMembers?: true }> } }>('botImConnection:list-discord-channels', [{ id: r2.connection.id }]),
+    winB.ok<{ connections: Array<{ id: string }> }>('botImConnection:list'),
+  ]);
+  assert.equal(coldA.online, true);
+  assert.equal(coldA.access.channels[0]?.allowMembers, true);
+  assert.equal(coldB.connections.length, 2);
+  assert.equal(f.transports.length, 6);
+  assert.equal(f.transports[4]!.inited, 1);
+  assert.equal(f.transports[5]!.inited, 1);
+});
+
+for (const interruption of ['owner-switch', 'runtime-close'] as const) {
+  test('concurrent recovery aborts cleanly during ' + interruption + ' without leaking transports', async t => {
+    const driver: TransportDriver = {};
+    const f = await createFixture(t, { driver });
+    const winA = await f.openWindow(), winB = await f.openWindow();
+    const added = await winA.ok<{ connection: { id: string } }>(
+      'botImConnection:add', [{ botId: BOT_ID, channel: 'discord', token: DISCORD_TOKEN, ownerUserId: '888' }],
+    );
+    f.hold(true);
+    await until(() => f.transports[0]!.disposed === 1);
+    f.state.held = false;
+    f.state.generation += 1;
+
+    const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    driver.onInit = async () => { entered.resolve(); await resume.promise; };
+    const reqA = winA.fail('botImConnection:set-discord-channel-access', [{
+      id: added.connection.id,
+      access: { channels: [{ guildId: '100000000000000001', channelId: '200000000000000001', allowMembers: true }] },
+    }]);
+    const reqB = winB.fail('botImConnection:list-discord-channels', [{ id: added.connection.id }]);
+    await entered.promise;
+    const recoveringHandle = f.transports[1]!;
+
+    let closing: Promise<void> | undefined;
+    if (interruption === 'owner-switch') f.switchOwner('owner-b');
+    else closing = f.customRuntime!.dispose();
+    resume.resolve();
+    const [resA, resB] = await Promise.all([reqA, reqB]);
+    await closing;
+    assert.ok(resA.status >= 400);
+    assert.ok(resB.status >= 400);
+    await until(() => recoveringHandle.disposed === 1);
+    assert.throws(() => recoveringHandle.check(), /Personal IM owner changed|Personal IM writer retired|IM_RETIRED/);
+    assert.equal(f.transports.length, 2);
+  });
+}
+
+for (const revoke of ['hold', 'switch'] as const) {
+  test('committed captureRegionalResources media and files use account generation after window close and fail on ' + revoke, async t => {
+    const f = await createFixture(t);
+    const winA = await f.openWindow();
+    await winA.ok('botImConnection:add', [{ botId: BOT_ID, channel: 'telegram', token: TELEGRAM_TOKEN, ownerUserId: '42' }]);
+    const handle = f.transports[0]!;
+
+    await winA.retire();
+    await setImmediate();
+    const media = handle.resources.media(handle.check);
+    assert.equal(await media.getCachedImage('telegram', 'missing-after-close'), null);
+    const files = handle.resources.files(handle.check);
+    const staged = await files.stage({ integration: 'telegram', buffer: Buffer.from('ok'), fileName: 'after-close.txt' });
+    assert.ok(fs.existsSync(staged.absPath));
+    await staged.discard();
+
+    if (revoke === 'hold') f.hold(true);
+    else f.switchOwner('owner-b');
+    await until(() => handle.disposed === 1);
+    const revokedRe = /Account changed|Regional IM runtime retired|Personal IM writer retired|IM writer changed|Held|Personal IM owner changed/;
+    await assert.rejects(() => media.getCachedImage('telegram', 'after-revoke'), revokedRe);
+    await assert.rejects(
+      () => files.stage({ integration: 'telegram', buffer: Buffer.from('no'), fileName: 'after-revoke.txt' }),
+      revokedRe,
+    );
+    assert.throws(() => handle.resources.media(handle.check), revokedRe);
+    assert.throws(() => handle.resources.files(handle.check), revokedRe);
+  });
+}
+
+test('regional teammate delegation drains local transports and avoids parallel listeners', async t => {
+  let regionalActive = false;
+  const delegatedCalls: string[] = [];
+  const f = await createFixture(t, {
+    delegateRegional: (_request, channel) => regionalActive
+      ? async () => { delegatedCalls.push(channel); return { connections: [] }; }
+      : null,
+  });
+  const win = await f.openWindow();
+  await win.ok('botImConnection:add', [{ botId: BOT_ID, channel: 'telegram', token: TELEGRAM_TOKEN, ownerUserId: '42' }]);
+  const localTg = f.transports[0]!;
+  assert.equal(f.transports.length, 1);
+
+  regionalActive = true;
+  const list = await win.ok<{ connections: unknown[] }>('botImConnection:list');
+  assert.deepEqual(list, { connections: [] });
+  assert.deepEqual(delegatedCalls, ['botImConnection:list']);
+  assert.equal(localTg.disposed, 1);
+  assert.throws(() => localTg.check(), /Personal IM owner changed|Personal IM writer retired|IM_RETIRED/);
+  assert.equal(f.transports.length, 1);
+});

@@ -33,6 +33,14 @@ export function wireWave4ImPairing(ports: Wave4ImPairingServices) {
     credentials: authorize => ports.captureOwnerCredentials('codec', authorize),
     publish: event => ports.eventHub.publish(event),
     captureScope: request => ports.captureWave4(request)?.scope ?? null,
+    delegateRegional(request, channel) {
+      const captured = ports.captureWave4(request);
+      if (!captured) return null;
+      let mounted = false;
+      try { mounted = captured.teammate() !== null; } catch { mounted = false; }
+      if (!mounted) return null;
+      return captured.operation('im', channel) ?? null;
+    },
     subscribeHold: listener => typeof ports.profileHolds?.subscribe === 'function'
       ? ports.profileHolds.subscribe(listener)
       : () => undefined,
