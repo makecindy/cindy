@@ -111,7 +111,10 @@ const dsh = (extra: Partial<PluginHarness> = {}): PluginHarness => ({
 let disposers: Array<() => void> = [];
 let caseIndex = 0;
 
-function register(harnesses: PluginHarness[] = [dsh()]) {
+function register(
+  harnesses: PluginHarness[] = [dsh()],
+  accountProviders?: Parameters<typeof registerPluginEnginesIpc>[0]['accountProviders'],
+) {
   host.owner = `account-${caseIndex += 1}`;
   host.harnesses = harnesses;
   const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
@@ -122,6 +125,7 @@ function register(harnesses: PluginHarness[] = [dsh()]) {
     handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
     assertTrusted: () => {},
     broadcast: (_channel, payload) => { pushes.push(payload as PluginEngineView[]); },
+    accountProviders,
     notifyRemoteChanged: remoteChanged,
     isDeviceLinkInvoke: () => deviceLink,
     remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
@@ -601,6 +605,33 @@ describe('plugin engines with accounts', () => {
     expect(await usage({}, KEY, { sessionId: 's1', hosted: true, hostedForDeviceId: 'share:other' })).toBeNull();
     expect(await usage({}, KEY)).toBeNull();
     expect(readTaskUsage).toHaveBeenCalledTimes(4);
+  });
+
+  it('supplements Antigravity models only from confirmed accounts in the selected pool', async () => {
+    const key = '_root__cindy-antigravity-acp:agy';
+    const hydrogen = 'gemini-4-hydrogen';
+    const neon = 'gemini-4-neon';
+    const sources = [
+      { admissible: true, supportedModelIds: new Set([hydrogen]) },
+      { admissible: true, supportedModelIds: new Set([hydrogen, neon]) },
+      { admissible: false, supportedModelIds: new Set(['blocked']) },
+    ];
+    const { list, set } = register([dsh({
+      key, ghostId: '_root__cindy-antigravity-acp', harnessId: 'agy',
+      models: [{ id: hydrogen, name: 'Hydrogen' }],
+      accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
+    })], {
+      list: () => [{ suffix: 'ab12cd34' }],
+      sources: id => id === 'acp-plugin:' + key ? sources : sources.slice(0, 1),
+      onChange: () => () => {},
+    });
+    const models = () => list().map(view => view.models.map(model => model.id));
+    expect(models()).toEqual([[hydrogen, neon], [hydrogen]]);
+    sources[1]!.admissible = false;
+    expect(models()).toEqual([[hydrogen], [hydrogen]]);
+    sources[1]!.admissible = true;
+    await set({ key, models: { ids: [neon], disabled: true } });
+    expect(models()).toEqual([[hydrogen], [hydrogen]]);
   });
 
   it('presents the Antigravity plugin engine as Google Gemini with the Gemini icon on provider views and extracted providers', async () => {

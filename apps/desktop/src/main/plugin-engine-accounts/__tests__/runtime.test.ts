@@ -2165,6 +2165,34 @@ describe('plugin engine account pool', () => {
     await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:t2'])).rejects.toThrow('SUBSCRIPTION_ACCOUNTS_FULL');
   });
 
+  it('never falls back to an unverified default for an account-only Antigravity model', async () => {
+    const engine = 'antigravity:agy';
+    const providerId = 'acp-plugin:' + engine;
+    const neon = 'gemini-4-neon';
+    const hydrogen = 'gemini-4-hydrogen';
+    h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: 'antigravity', harnessId: 'agy',
+      models: [{ id: hydrogen, name: 'Hydrogen' }] }];
+    await updatePluginEnginePool(engine, pool => ({
+      ...pool, accounts: [...pool.accounts, { id: A, paused: false, limit: 4, weight: 1 }],
+    }));
+    h.status.set('default', { state: 'signed-in', models: [hydrogen] });
+    h.status.set(A, { state: 'signed-in', models: [hydrogen, neon] });
+    await readPluginEnginePoolView(providerId, undefined, true);
+    h.status.clear();
+    await readPluginEnginePoolView(providerId, undefined, true);
+    await expect(acquirePluginEngineAccount(providerId, neon, ['task:stale'])).rejects.toMatchObject({
+      code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE',
+    });
+    const original = await acquirePluginEngineAccount(providerId, hydrogen, ['task:original']);
+    expect(original?.accountId).toBe('default');
+    original?.release();
+    h.status.set(A, { state: 'signed-in', models: [neon] });
+    await readPluginEnginePoolView(providerId, undefined, true);
+    const recovered = await acquirePluginEngineAccount(providerId, neon, ['task:retry']);
+    expect(recovered?.accountId).toBe(A);
+    recovered?.release();
+  });
+
   it('starts the engine default model on accounts that list their own models, and matches named models', async () => {
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['deepseek-chat'] });
     h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['deepseek-reasoner'] });
