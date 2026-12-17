@@ -334,7 +334,25 @@ export async function bootContributionHostFixture(opts: ContributionBootOptions)
     assert.fail(`Submission ${id} did not complete in time`);
   }
 
-  return { ownerRoot, owners, lease, releaseLease, closeDb, pluginAuthor, transferEvents, openWindow, waitComplete };
+  const auth = {
+    refreshSameAccount() {
+      services.eventHub.publish({ type: 'auth_changed' });
+    },
+    switchAccount(nextOwnerId: string) {
+      services.account.authenticated = true;
+      services.accountUser = makeContributionUser(nextOwnerId);
+      services.currentSessionToken = makeContributionToken(backendOrigin, nextOwnerId);
+      services.eventHub.publish({ type: 'auth_changed' });
+    },
+    signOut() {
+      services.account.authenticated = false;
+      services.accountUser = null as never;
+      services.currentSessionToken = '';
+      services.eventHub.publish({ type: 'auth_changed' });
+    },
+  };
+
+  return { ownerRoot, owners, lease, releaseLease, closeDb, pluginAuthor, transferEvents, openWindow, waitComplete, auth };
 }
 
 function slowFsInfo() {

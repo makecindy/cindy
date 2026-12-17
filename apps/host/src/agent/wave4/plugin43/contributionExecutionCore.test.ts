@@ -152,7 +152,7 @@ async function createHarness(context: TestContext, options: { withExecution?: bo
   return {
     root, tempDir, profile, importSource, ownerRoot: boot.ownerRoot, ownerId, instanceId, physicalRelId, installedDir,
     backend, state, owners: boot.owners, lease: boot.lease, releaseLease: boot.releaseLease, closeDb: boot.closeDb,
-    pluginAuthor: boot.pluginAuthor, transferEvents: boot.transferEvents,
+    pluginAuthor: boot.pluginAuthor, transferEvents: boot.transferEvents, auth: boot.auth,
     openWindow: boot.openWindow, journalFile, waitComplete: boot.waitComplete, waitTempEmpty,
     commits: () => backend.hits.filter(hit => hit.path.endsWith('/commit')).length,
     prepares: () => backend.hits.filter(hit => hit.path.endsWith('/prepare')).length,
@@ -815,4 +815,247 @@ test('post-dispatch network failure and unconfirmed partial commit keep anti-dup
   assert.equal(f.prepares(), 1);
   assert.equal(f.backend.uploads.length, 1);
   assert.equal(f.commits(), 1);
+});
+
+test('same-account auth refresh during submission admission succeeds while foreign switch, ABA switch, and sign-out abort before dispatch', async t => {
+  const f = await createHarness(t);
+  const a = await f.openWindow();
+  const seedId = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  assert.equal((await a.exec('plugin-contributions:submit', seedId)).status, 200);
+  assert.equal((await f.waitComplete(a, seedId)).operation?.status, 'succeeded');
+  assert.equal(f.prepares(), 1);
+  await f.waitTempEmpty();
+
+  const origOpendir = fs.promises.opendir.bind(fs.promises);
+  let gate: { dir: string; entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void>; armed: boolean } | null = null;
+  t.after(() => gate?.release.resolve());
+  t.mock.method(fs.promises, 'opendir', async (...args: Parameters<typeof origOpendir>) => {
+    const target = String(args[0]);
+    if (gate && gate.armed && (target === gate.dir || /^\/(?:\.vol|dev\/fd|proc\/self\/fd)\//.test(target))
+      && (new Error().stack ?? '').includes('admitContributionSubmit')) {
+      gate.armed = false;
+      gate.entered.resolve();
+      await gate.release.promise;
+    }
+    return origOpendir(...args);
+  });
+
+  const awaitAdmissionGate = async (pending: Promise<unknown>, active: NonNullable<typeof gate>) => {
+    const winner = await Promise.race([
+      active.entered.promise.then(() => 'entered' as const),
+      pending.then(() => 'settled' as const, () => 'settled' as const),
+    ]);
+    assert.equal(winner, 'entered', 'Expected submit to reach admitContributionSubmit assertPreparedContent');
+  };
+
+  const sameId = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  gate = { dir: f.installedDir, entered: Promise.withResolvers(), release: Promise.withResolvers(), armed: true };
+  const sameSubmit = a.exec('plugin-contributions:submit', sameId);
+  await awaitAdmissionGate(sameSubmit, gate);
+  try {
+    f.auth.refreshSameAccount();
+  } finally {
+    gate.release.resolve();
+  }
+  const sameRes = await sameSubmit;
+  assert.equal(sameRes.status, 200, JSON.stringify(sameRes.body));
+  assert.equal((await f.waitComplete(a, sameId)).operation?.status, 'succeeded');
+  assert.equal(f.prepares(), 2);
+  assert.equal(f.backend.uploads.length, 2);
+  assert.equal(f.commits(), 2);
+  await f.waitTempEmpty();
+
+  const abaId = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  gate = { dir: f.installedDir, entered: Promise.withResolvers(), release: Promise.withResolvers(), armed: true };
+  const abaSubmit = a.exec('plugin-contributions:submit', abaId);
+  await awaitAdmissionGate(abaSubmit, gate);
+  try {
+    f.auth.switchAccount('other-user');
+    f.auth.switchAccount(f.ownerId);
+  } finally {
+    gate.release.resolve();
+  }
+  const abaRes = await abaSubmit;
+  assert.notEqual(abaRes.status, 200, JSON.stringify(abaRes.body));
+  assert.equal(abaRes.body.error?.code, 'MUTATION_CANCELLED', JSON.stringify(abaRes.body));
+  assert.equal(f.prepares(), 2);
+  await f.waitTempEmpty();
+
+  const foreignId = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  gate = { dir: f.installedDir, entered: Promise.withResolvers(), release: Promise.withResolvers(), armed: true };
+  const foreignSubmit = a.exec('plugin-contributions:submit', foreignId);
+  await awaitAdmissionGate(foreignSubmit, gate);
+  try {
+    f.auth.switchAccount('foreign-user');
+  } finally {
+    gate.release.resolve();
+  }
+  const foreignRes = await foreignSubmit;
+  assert.notEqual(foreignRes.status, 200, JSON.stringify(foreignRes.body));
+  assert.equal(f.prepares(), 2);
+  f.auth.switchAccount(f.ownerId);
+  await f.waitTempEmpty();
+
+  const signoutId = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  gate = { dir: f.installedDir, entered: Promise.withResolvers(), release: Promise.withResolvers(), armed: true };
+  const signoutSubmit = a.exec('plugin-contributions:submit', signoutId);
+  await awaitAdmissionGate(signoutSubmit, gate);
+  try {
+    f.auth.signOut();
+  } finally {
+    gate.release.resolve();
+  }
+  const signoutRes = await signoutSubmit;
+  assert.notEqual(signoutRes.status, 200, JSON.stringify(signoutRes.body));
+  assert.equal(f.prepares(), 2);
+  f.auth.switchAccount(f.ownerId);
+  await f.waitTempEmpty();
+
+  const retryId = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  assert.equal((await a.exec('plugin-contributions:submit', retryId)).status, 200);
+  assert.equal((await f.waitComplete(a, retryId)).operation?.status, 'succeeded');
+  assert.equal(f.prepares(), 3);
+  await f.waitTempEmpty();
+});
+
+test('cancel and pre-dispatch tamper during submission admission stop before prepare without poisoning claims', async t => {
+  const f = await createHarness(t);
+  const a = await f.openWindow();
+  const b = await f.openWindow();
+
+  const origOpendir = fs.promises.opendir.bind(fs.promises);
+  let gate: { dir: string; entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void>; armed: boolean } | null = null;
+  t.after(() => gate?.release.resolve());
+  t.mock.method(fs.promises, 'opendir', async (...args: Parameters<typeof origOpendir>) => {
+    const target = String(args[0]);
+    if (gate && gate.armed && (target === gate.dir || /^\/(?:\.vol|dev\/fd|proc\/self\/fd)\//.test(target))
+      && (new Error().stack ?? '').includes('admitContributionSubmit')) {
+      gate.armed = false;
+      gate.entered.resolve();
+      await gate.release.promise;
+    }
+    return origOpendir(...args);
+  });
+
+  const awaitAdmissionGate = async (pending: Promise<unknown>, active: NonNullable<typeof gate>) => {
+    const winner = await Promise.race([
+      active.entered.promise.then(() => 'entered' as const),
+      pending.then(() => 'settled' as const, () => 'settled' as const),
+    ]);
+    assert.equal(winner, 'entered', 'Expected submit to reach admitContributionSubmit assertPreparedContent');
+  };
+
+  const cancelId = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  gate = { dir: f.installedDir, entered: Promise.withResolvers(), release: Promise.withResolvers(), armed: true };
+  const cancelSubmit = a.exec('plugin-contributions:submit', cancelId);
+  await awaitAdmissionGate(cancelSubmit, gate);
+  try {
+    const cancelled = await a.exec('plugin-contributions:cancel', cancelId);
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+  } finally {
+    gate.release.resolve();
+  }
+  const cancelRes = await cancelSubmit;
+  assert.notEqual(cancelRes.status, 200, JSON.stringify(cancelRes.body));
+  assert.equal(cancelRes.body.error?.code, 'MUTATION_CANCELLED', JSON.stringify(cancelRes.body));
+  assert.equal(f.prepares(), 0);
+  assert.equal(f.backend.uploads.length, 0);
+  assert.equal(f.commits(), 0);
+  await f.waitTempEmpty();
+
+  const tamperId = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  const mainFile = path.join(f.installedDir, 'main.js');
+  const origSource = fs.readFileSync(mainFile, 'utf8');
+  gate = { dir: f.installedDir, entered: Promise.withResolvers(), release: Promise.withResolvers(), armed: true };
+  const tamperSubmit = a.exec('plugin-contributions:submit', tamperId);
+  await awaitAdmissionGate(tamperSubmit, gate);
+  try {
+    fs.writeFileSync(mainFile, 'export default 2;\n', 'utf8');
+  } finally {
+    gate.release.resolve();
+  }
+  const tamperRes = await tamperSubmit;
+  assert.notEqual(tamperRes.status, 200, JSON.stringify(tamperRes.body));
+  assert.equal(f.prepares(), 0);
+  await f.waitTempEmpty();
+
+  fs.writeFileSync(mainFile, origSource, 'utf8');
+  const retryId = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  assert.equal((await b.exec('plugin-contributions:submit', retryId)).status, 200);
+  assert.equal((await f.waitComplete(b, retryId)).operation?.status, 'succeeded');
+  assert.equal(f.prepares(), 1);
+  assert.equal(f.backend.uploads.length, 1);
+  assert.equal(f.commits(), 1);
+  await f.waitTempEmpty();
+});
+
+test('dead-window unconfirmed commit reconciles from same-account replacement window without re-upload while living window and transient hold stay safe', async t => {
+  const f = await createHarness(t);
+  const a = await f.openWindow();
+  const b = await f.openWindow();
+  const id1 = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  const id2 = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+
+  const commitHit = Promise.withResolvers<void>();
+  const commitHold = Promise.withResolvers<unknown>();
+  f.backend.hooks.set(`POST /api/plugin-contributions/operations/${OPERATION}/commit`, () => commitHit.resolve());
+  f.backend.replies.set(`POST /api/plugin-contributions/operations/${OPERATION}/commit`, commitHold.promise);
+
+  assert.equal((await a.exec('plugin-contributions:submit', id1)).status, 200);
+  await commitHit.promise;
+  assert.equal((await a.exec('plugin-contributions:cancel', id1)).status, 200);
+  commitHold.resolve({ subject: { authority: f.backend.origin, membershipId: f.ownerId }, operationId: OPERATION, status: 'validating' });
+  const view1 = await f.waitComplete(a, id1);
+  assert.equal(view1.errorCode, 'MUTATION_CANCELLED');
+  assert.equal(f.prepares(), 1);
+  assert.equal(f.backend.uploads.length, 1);
+  assert.equal(f.commits(), 1);
+
+  assert.notEqual((await b.exec('plugin-contributions:submit', id2)).status, 200);
+  assert.equal((await b.exec('plugin-contributions:discard', id2)).status, 200);
+  assert.equal((await a.retire()).status, 200);
+
+  const origOpendir = fs.promises.opendir.bind(fs.promises);
+  let gate: { dir: string; entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void>; armed: boolean } | null = null;
+  t.after(() => gate?.release.resolve());
+  t.mock.method(fs.promises, 'opendir', async (...args: Parameters<typeof origOpendir>) => {
+    const target = String(args[0]);
+    if (gate && gate.armed && (target === gate.dir || /^\/(?:\.vol|dev\/fd|proc\/self\/fd)\//.test(target))
+      && (new Error().stack ?? '').includes('admitContributionSubmit')) {
+      gate.armed = false;
+      gate.entered.resolve();
+      await gate.release.promise;
+    }
+    return origOpendir(...args);
+  });
+
+  f.backend.replies.delete(`POST /api/plugin-contributions/operations/${OPERATION}/commit`);
+  const idHeld = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  gate = { dir: f.installedDir, entered: Promise.withResolvers(), release: Promise.withResolvers(), armed: true };
+  const heldRecover = b.exec('plugin-contributions:submit', idHeld);
+  const winner = await Promise.race([
+    gate.entered.promise.then(() => 'entered' as const),
+    heldRecover.then(() => 'settled' as const, () => 'settled' as const),
+  ]);
+  assert.equal(winner, 'entered', 'Expected dead-window recovery to pass recoveryCheck and reach admitContributionSubmit');
+  try {
+    f.hold();
+  } finally {
+    gate.release.resolve();
+  }
+  assert.notEqual((await heldRecover).status, 200);
+  assert.equal(f.prepares(), 1);
+  assert.equal(f.backend.uploads.length, 1);
+  assert.equal(f.commits(), 1);
+  await f.waitTempEmpty();
+
+  f.state.held = false;
+  const idRecover = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  const recovered = await b.exec('plugin-contributions:submit', idRecover);
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
+  assert.equal((await f.waitComplete(b, idRecover)).operation?.status, 'succeeded');
+  assert.equal(f.prepares(), 1);
+  assert.equal(f.backend.uploads.length, 1);
+  assert.equal(f.commits(), 1);
+  await f.waitTempEmpty();
 });

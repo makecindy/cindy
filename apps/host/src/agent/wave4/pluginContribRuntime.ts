@@ -10,7 +10,7 @@ import type { ActiveAppSession } from '../../../../desktop/src/main/appSessionSt
 import type { GhostManager } from '../../../../desktop/src/main/cindy-brain/GhostManager.js';
 import type { ConnectionTokenProvider } from '../../../../desktop/src/main/cindy-brain/connectionTokenProvider.js';
 import type { PluginMarketApi } from '../../../../desktop/src/main/plugin-market/api.js';
-import { createServerApiClient, ServerApiError, type ApiFetchOptions } from '../../../../desktop/src/main/serverApiClient.js';
+import { createServerApiClient, RequestNotSentError, ServerApiError, type ApiFetchOptions } from '../../../../desktop/src/main/serverApiClient.js';
 import { PluginAuthorApi } from '../../../../desktop/src/main/plugin-author/api.js';
 import { ContributionApiCore, type ContributionApiPorts } from '../../../../desktop/src/main/plugin-contributions/apiCore.js';
 import type { ContributionRequestScope } from '../../../../desktop/src/main/plugin-contributions/contributionPrepareCore.js';
@@ -174,11 +174,12 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
   const reviewing = new AsyncLocalStorage<AuthorReviewContext>();
   const held = new AsyncLocalStorage<HeldRequest>();
   const submissionSignals = new AsyncLocalStorage<AbortSignal>();
+  const submissionDispatchHooks = new AsyncLocalStorage<() => void>();
   const flights = new Map<string, AuthorReviewFlight>();
   const reviewFlights = new Map<string, { request: HeldRequest; task: Promise<PluginReviewUpdate[]> }>();
   const pending = new Set<Promise<unknown>>();
   const activeSubmissions = new Map<string, PromiseWithResolvers<void>>();
-  const submissionControllers = new Map<string, AbortController>();
+  const submissionControllers = new Map<string, { controller: AbortController; owner: string }>();
   const pendingReleases = new Set<Promise<void>>();
   let closed = false;
   const withSubmissionSignal = (signal?: AbortSignal | null) => {
@@ -191,6 +192,18 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
       reviewing.getStore()?.write();
       dispatch(held.getStore(), init?.method);
       const signal = withSubmissionSignal(init?.signal);
+      if (signal?.aborted) {
+        return Promise.reject(new RequestNotSentError(abortError(signal)));
+      }
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'POST') {
+        const urlStr = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+        try {
+          if (new URL(urlStr).pathname.endsWith('/api/plugin-contributions/prepare')) {
+            submissionDispatchHooks.getStore()?.();
+          }
+        } catch {}
+      }
       return ports.fetch(input, signal ? { ...init, signal } : init);
     },
     locale: ports.locale,
@@ -265,6 +278,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     issuerFetch(url, init) {
       dispatch(held.getStore());
       const signal = withSubmissionSignal(init.signal);
+      if (signal?.aborted) return Promise.reject(abortError(signal));
       return ports.fetch(url, signal ? { ...init, signal } : init);
     },
     async serverFetch<T>(route: string, options: ApiFetchOptions): Promise<T> {
@@ -575,13 +589,13 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     watch({ authChanged, quit }) {
       ports.auth.onChange(() => {
         authChanged();
-        for (const [id, controller] of submissionControllers) {
-          try { contributions.contributionTransferStatus(id); }
+        for (const { controller, owner } of submissionControllers.values()) {
+          try { prepared.assertContributionOwner(owner); }
           catch { controller.abort(); }
         }
       });
       quitHandlers.push(() => {
-        for (const controller of submissionControllers.values()) controller.abort();
+        for (const { controller } of submissionControllers.values()) controller.abort();
         quit();
       });
     },
@@ -591,40 +605,63 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     preparedId: string,
     assertCaller?: () => Promise<void>,
     scope?: ContributionRuntimeScope,
+    hooks?: { onAdmitted?: () => void; onPreAdmissionReject?: () => void; onPrepareDispatch?: () => void },
   ) {
     if (closed) throwIpcError('PRECONDITION_FAILED', 'Contribution runtime disposed');
     if (activeSubmissions.has(preparedId)) {
       return contributions.submitContribution(preparedId, assertCaller, scope);
     }
+    const owner = prepared.getPreparedContribution(preparedId).owner;
     const waiter = Promise.withResolvers<void>();
     const controller = new AbortController();
     activeSubmissions.set(preparedId, waiter);
-    submissionControllers.set(preparedId, controller);
+    submissionControllers.set(preparedId, { controller, owner });
+    const guardedCaller = async () => {
+      prepared.assertContributionOwner(owner);
+      if (controller.signal.aborted) throwIpcError('MUTATION_CANCELLED', 'Submission stopped');
+      await assertCaller?.();
+      prepared.assertContributionOwner(owner);
+      if (controller.signal.aborted) throwIpcError('MUTATION_CANCELLED', 'Submission stopped');
+    };
+    const onPrepareDispatch = hooks?.onPrepareDispatch ?? (() => {});
     try {
       const view = await submissionSignals.run(controller.signal, () =>
-        contributions.submitContribution(preparedId, assertCaller, scope));
+        submissionDispatchHooks.run(onPrepareDispatch, () =>
+          contributions.submitContribution(preparedId, guardedCaller, scope)));
       if (view.localId !== preparedId) settleSubmission(preparedId);
+      else hooks?.onAdmitted?.();
       return view;
     } catch (error) {
+      hooks?.onPreAdmissionReject?.();
       settleSubmission(preparedId);
       throw error;
     }
   }
 
   function cancelContribution(id: string): void {
-    contributions.cancelContribution(id);
-    submissionControllers.get(id)?.abort();
+    const active = submissionControllers.get(id);
+    let cancelledActive = false;
+    if (active) {
+      prepared.assertContributionOwner(active.owner);
+      active.controller.abort();
+      cancelledActive = true;
+    }
+    try {
+      contributions.cancelContribution(id);
+    } catch (error) {
+      if (!cancelledActive) throw error;
+    }
   }
 
   function abortAllSubmissions(): void {
-    for (const controller of submissionControllers.values()) controller.abort();
+    for (const { controller } of submissionControllers.values()) controller.abort();
     contributions.abortAllSubmissions();
   }
 
   function abortForeignSubmissions(): void {
     contributions.abortForeignSubmissions();
-    for (const [id, controller] of submissionControllers) {
-      try { contributions.contributionTransferStatus(id); }
+    for (const { controller, owner } of submissionControllers.values()) {
+      try { prepared.assertContributionOwner(owner); }
       catch { controller.abort(); }
     }
   }
@@ -725,7 +762,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
 
   async function dispose(): Promise<void> {
     closed = true;
-    for (const controller of submissionControllers.values()) controller.abort();
+    for (const { controller } of submissionControllers.values()) controller.abort();
     for (const handler of quitHandlers.splice(0)) handler();
     await drainContributions();
     const [drained] = await Promise.allSettled([prepared.dispose(), ...pending]);

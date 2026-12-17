@@ -5,7 +5,7 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { createContributionJournal } from '../../../../../desktop/src/main/plugin-contributions/contributionSubmitCore.js';
 import { getDeviceLinkInvokeContext } from '../../../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
-import { isIpcErrorCode } from '../../../../../desktop/src/shared/ipc-errors.js';
+import { isIpcError, isIpcErrorCode } from '../../../../../desktop/src/shared/ipc-errors.js';
 import { checkedTransferStatus } from '../../../../../desktop/src/shared/pluginTransferStatusCore.js';
 import type { DocumentRegistration } from '../../../assembly/request-document.js';
 import { getHostDocumentLifetime } from '../../../ipc/document-lifetime.js';
@@ -44,7 +44,15 @@ interface Precheck {
   cancel(): void;
 }
 
-interface Claim { id: string; connection: symbol; writer: Writer }
+interface Claim {
+  id: string;
+  connection: symbol;
+  registrationSignal: AbortSignal;
+  owner: string;
+  writer: Writer;
+  admitted: boolean;
+  prepareDispatched: boolean;
+}
 const submissions = new WeakMap<HostPluginContribRuntime, Map<string, Claim>>();
 const startingGhosts = new WeakMap<HostPluginContribRuntime, Set<string>>();
 
@@ -59,9 +67,14 @@ function recoveryCheck(previous: Claim | undefined, connection: symbol, writer: 
   if (previous.writer !== writer) unavailable();
   const { contributions, prepared } = writer.runtime;
   const prior = contributions.contributionTransferStatus(previous.id);
-  if (prior.stage !== 'complete' || !prior.operation) unavailable();
+  if (prior.stage !== 'complete') unavailable();
+  if (!prior.operation) {
+    if (previous.admitted && !previous.prepareDispatched) return;
+    unavailable();
+  }
   if (terminal(prior.operation.status)) return;
-  if (previous.connection !== connection) unavailable();
+  if (previous.owner !== entry.owner) unavailable();
+  if (previous.connection !== connection && !previous.registrationSignal.aborted) unavailable();
   const { operationId } = prior.operation;
   const account = createHash('sha256').update(prepared.contributionAccountKey()).digest('hex');
   const file = path.join(writer.ownerDataDir(), 'plugin-contributions', 'pending-' + account + '.v1.json');
@@ -220,7 +233,7 @@ export function createContributionOwnerCore(ports: {
         submissions.set(runtime, claims);
         if (draft.starting) throwIpcError('PRECONDITION_FAILED', 'This submission is already starting');
         if (!draft.started) {
-          const { connection } = origin.scope.registration;
+          const { connection, signal: registrationSignal } = origin.scope.registration;
           const pendingGhosts = startingGhosts.get(runtime) ?? new Set<string>();
           startingGhosts.set(runtime, pendingGhosts);
           writer.assertInstallationReadable(draft.ghostId);
@@ -252,6 +265,7 @@ export function createContributionOwnerCore(ports: {
           prechecks.set(id, precheck);
 
           let reconcile: (() => Promise<void>) | undefined;
+          let previousClaim: Claim | undefined;
           let crossedDispatch = false;
           let cancelled = false;
           let stop = () => {};
@@ -265,9 +279,18 @@ export function createContributionOwnerCore(ports: {
             const verified = runtime.prepared.getPreparedContribution(id);
             if (verified !== entry || verified.pinned || verified.summary.ghostId !== draft.ghostId) unavailable();
             runtime.prepared.assertPreparedInstallation(verified);
-            reconcile = recoveryCheck(claims.get(draft.ghostId), connection, writer, verified, grant);
+            previousClaim = claims.get(draft.ghostId);
+            reconcile = recoveryCheck(previousClaim, connection, writer, verified, grant);
 
-            const claim = { id, connection, writer };
+            const claim: Claim = {
+              id,
+              connection,
+              registrationSignal,
+              owner: verified.owner,
+              writer,
+              admitted: false,
+              prepareDispatched: Boolean(reconcile),
+            };
             stop = () => {
               if (cancelled) return;
               cancelled = true;
@@ -278,12 +301,21 @@ export function createContributionOwnerCore(ports: {
               status() {
                 const view = api.contributionTransferStatus(id);
                 if (view.stage === 'complete') active.delete(id);
-                if (claims.get(draft.ghostId) === claim && view.stage === 'complete' && view.operation &&
-                    terminal(view.operation.status)) claims.delete(draft.ghostId);
+                if (claims.get(draft.ghostId) === claim && view.stage === 'complete' &&
+                    ((view.operation && terminal(view.operation.status)) ||
+                      (!view.operation && claim.admitted && !claim.prepareDispatched))) {
+                  claims.delete(draft.ghostId);
+                }
                 return view;
               },
               cancel() {
-                if (cancelled || api.contributionTransferStatus(id).stage === 'complete') unavailable();
+                if (cancelled) unavailable();
+                let completed = false;
+                try { completed = api.contributionTransferStatus(id).stage === 'complete'; }
+                catch (error) {
+                  if (!isIpcError(error) || error.code !== 'NOT_FOUND') throw error;
+                }
+                if (completed) unavailable();
                 stop();
               },
             });
@@ -316,11 +348,26 @@ export function createContributionOwnerCore(ports: {
           function live() {
             if (retired || cancelled) throwIpcError('MUTATION_CANCELLED', 'Submission stopped');
           }
-          const started = await api.submitContribution(id, reconcile, {
-            assertCurrent() { live(); grant.assertCurrent(); writer.assertInstallationReadable(draft.ghostId); },
-            assertDeliveryCurrent() { live(); grant.assertDeliveryCurrent(); },
-          });
-          if (started.localId !== id) unavailable();
+          const claim = claims.get(draft.ghostId)!;
+          let preAdmissionRejected = false;
+          try {
+            const started = await api.submitContribution(id, reconcile, {
+              assertCurrent() { live(); grant.assertCurrent(); writer.assertInstallationReadable(draft.ghostId); },
+              assertDeliveryCurrent() { live(); grant.assertDeliveryCurrent(); },
+            }, {
+              onAdmitted() { claim.admitted = true; },
+              onPreAdmissionReject() { preAdmissionRejected = true; },
+              onPrepareDispatch() { claim.prepareDispatched = true; },
+            });
+            if (started.localId !== id) unavailable();
+          } catch (error) {
+            if (preAdmissionRejected && claims.get(draft.ghostId) === claim) {
+              if (reconcile && previousClaim) claims.set(draft.ghostId, previousClaim);
+              else if (!claim.prepareDispatched) claims.delete(draft.ghostId);
+              active.delete(id);
+            }
+            throw error;
+          }
         }
         grant.assertDeliveryCurrent();
         const status = api.contributionTransferStatus(id);
