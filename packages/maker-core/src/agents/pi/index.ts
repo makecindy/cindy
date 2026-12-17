@@ -8163,12 +8163,9 @@ export class PiAgent extends BaseAgent {
         return previewPiModelSwitch(model, target);
       },
 
-      requiresModelSwitchRebuild(model, target) {
-        const provider = target?.providerId !== undefined ? target.providerId : mutableProviderId;
-        const contextSource = (id: string | null | undefined) =>
-          id == null || id === 'xd' || id === PI_PROVIDER_ID ? PI_PROVIDER_ID : id;
-        if (model !== mutableModel || contextSource(provider) !== contextSource(mutableProviderId)) return false;
-        return effectiveWorkingContextWindow(provider, model) !== ctx.workingContextWindow;
+      async requiresModelSwitchRebuild(model, target) {
+        const preview = await previewPiModelSwitch(model, target);
+        return preview.action === 'rebuild';
       },
 
       async setModel(

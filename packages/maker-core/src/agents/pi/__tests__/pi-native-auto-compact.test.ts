@@ -325,7 +325,7 @@ describe("PiAgent native auto-compaction ownership", () => {
         expect(await handle.requiresModelSwitchRebuild?.('m', { providerId: target })).toBe(true);
       }
       expect(await handle.requiresModelSwitchRebuild?.('m', { providerId: 'other-source' })).toBe(false);
-      expect(await handle.requiresModelSwitchRebuild?.('n', { providerId: 'xd' })).toBe(false);
+      expect(await handle.requiresModelSwitchRebuild?.('n', { providerId: 'xd' })).toBe(true);
     } finally {
       await handle.close();
     }
@@ -824,6 +824,8 @@ describe("PiAgent native auto-compaction ownership", () => {
       'cindy-runtime-router/selected-task': { reserveTokens: 50_000 },
     });
     expect(await handle.previewModelSwitch!("n")).toMatchObject({ action: "rebuild" });
+    expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(true);
+    expect(await handle.requiresModelSwitchRebuild?.("p")).toBe(false);
     await expect(handle.setModel!("n")).rejects.toThrow(/load the changed native compaction/);
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
     expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(50_000);
@@ -889,6 +891,7 @@ describe("PiAgent native auto-compaction ownership", () => {
     const handle = await startWithBudget(50_000);
     try {
       expect(await handle.previewModelSwitch?.("n")).toMatchObject({ action: "rebuild" });
+      expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(true);
       await expect(handle.setModel!("n")).rejects.toThrow(/load the changed native compaction/);
       expect(handle.getUsageSnapshot().contextWindow).toBe(50_000);
       expect(readLatestPiSettings().compaction?.reserveTokens).toBe(budgetReserve(200_000, 50_000));
