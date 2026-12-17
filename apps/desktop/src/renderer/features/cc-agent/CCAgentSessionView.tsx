@@ -1939,6 +1939,7 @@ function CCAgentSessionContent({
     unsentInputs,
     steeringQueueClientIds,
     steerUnsupported,
+    queueHoldPerMessage,
     queuePaused,
     queueEditLocks,
     queueInteractionLocks,
@@ -6586,7 +6587,7 @@ function CCAgentSessionContent({
     })),
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
-  const queueStopIndex = findStopIndex(visiblePendingQueue);
+  const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
   const pendingAskUserRequestIds = useMemo(() => {
     if (!pendingAskUserQueue || pendingAskUserQueue.length === 0) return undefined;
@@ -6629,7 +6630,8 @@ function CCAgentSessionContent({
         if (sessionId) void makerChatStore.mergeQueueItems(sessionId, ids)
           .catch(() => toast.error(t('newChat.pendingQueue.mergeUnavailable')));
       }}
-      stopIndex={queueStopIndex} onHold={setQueueHold} onReleaseHold={() => setQueueHold(null)}
+      stopIndex={queueStopIndex} holdPerMessage={queueHoldPerMessage} onHold={setQueueHold}
+      onReleaseHold={(clientId) => setQueueHold(null, queueHoldPerMessage ? clientId : undefined)}
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
@@ -7605,6 +7607,7 @@ function CCAgentSessionContent({
                   onStop={handleStopSession}
                   pendingQueue={pendingQueue}
                   queuePaused={queuePaused}
+                  queueHoldPerMessage={queueHoldPerMessage}
                   sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
                   disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}
                   settingsLocked={

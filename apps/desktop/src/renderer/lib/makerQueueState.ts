@@ -124,7 +124,9 @@ export function getDrainableQueueHead(state: SessionChatState): QueuedMessage | 
   if (state.queuePaused) return null;
   if (state.queueAbortPending) return null;
   if (state.queueInteractionLocks.length > 0) return null;
-  const head = state.pendingQueue[0];
+  const head = state.queueHoldPerMessage
+    ? state.pendingQueue.find((item) => item.held !== true)
+    : state.pendingQueue[0];
   if (!head) return null;
   if (head.held === true) return null;
   if (state.queueEditLocks.includes(head.clientId)) return null;

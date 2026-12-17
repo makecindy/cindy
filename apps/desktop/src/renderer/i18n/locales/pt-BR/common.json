@@ -18145,7 +18145,9 @@
       "holdAction": "Pausar envio",
       "releaseHoldAction": "Retomar envio",
       "heldRowLabel": "Pausado a partir desta mensagem",
-      "heldHint": "Esta mensagem e as seguintes não são enviadas por enquanto; a tarefa atual termina normalmente."
+      "heldHint": "Esta mensagem e as seguintes não são enviadas por enquanto; a tarefa atual termina normalmente.",
+      "heldStatus": "Pausada",
+      "heldMessageHint": "Só esta mensagem fica retida; as outras são enviadas em ordem."
     },
     "newChatView": {
       "missing": {

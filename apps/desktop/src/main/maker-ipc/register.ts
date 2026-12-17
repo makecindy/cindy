@@ -2079,7 +2079,7 @@ import {
   validateAskUserQuestionAttachments,
 } from './askUserQuestionAttachments.js';
 import { createRemoteWorkingDirGuard } from '../device-link/remote-workdir-guard.js';
-import { readQueueMerge, requireQueueMoveAnchor, requireQueueMoveIndex } from './inputQueueEditCore.js';
+import { readQueueMerge, requireQueueHoldReleaseClientId, requireQueueMoveAnchor, requireQueueMoveIndex } from './inputQueueEditCore.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import { createBusinessSessionId } from '../sessionIds.js';
@@ -4951,6 +4951,7 @@ interface OrcaCollabService {
   }) => Promise<HoldWorkerQueuedMessageResult>;
   releaseOwnQueueHold: (params: {
     callerLeadSessionId: string;
+    queuedMessageId?: string;
   }) => Promise<{ ok: true } | { ok: false; errorCode: string; message: string }>;
   updateWorkerQueuedMessage: (params: {
     callerLeadSessionId: string;
@@ -20629,15 +20630,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           .pendingQueue.some((item) => item.held === true),
       };
     },
-    getWorkerQueueHeld: (sessionId: string) =>
-      inputCoordinator.getProjection(sessionId).pendingQueue.some((item) => item.held === true),
     holdQueuedMessage: async (sessionId: string, clientId: string, gate?: SessionQueueHoldGate) => {
       await gate?.assertAuthorized?.();
       inputCoordinator.hold(sessionId, clientId);
     },
-    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate) => {
+    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate, clientId?: string) => {
       await gate?.assertAuthorized?.();
-      inputCoordinator.releaseHold(sessionId);
+      inputCoordinator.releaseHold(sessionId, clientId);
     },
     ensureWorkerQueueRestored: async (sessionId: string) => {
       await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
@@ -22850,9 +22849,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await gate?.assertAuthorized?.();
       inputCoordinator.hold(sessionId, clientId);
     },
-    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate) => {
+    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate, clientId?: string) => {
       await gate?.assertAuthorized?.();
-      inputCoordinator.releaseHold(sessionId);
+      inputCoordinator.releaseHold(sessionId, clientId);
     },
     createId,
   });
@@ -27736,11 +27735,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_SET_HOLD,
     async (_e, sessionId: unknown, clientId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
+      const releaseClientId = clientId === null ? requireQueueHoldReleaseClientId(opts) : undefined;
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
       return applyQueueHold(
         inputCoordinator,
         sid,
         clientId === null ? null : requireClientId(clientId),
+        releaseClientId,
       );
     },
   );

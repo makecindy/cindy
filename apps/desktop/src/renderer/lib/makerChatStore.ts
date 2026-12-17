@@ -2399,6 +2399,7 @@ export interface SessionChatState {
   unsentInputs?: AgentInputProjection['unsentInputs'];
   steeringQueueClientIds: string[];
   steerUnsupported: boolean;
+  queueHoldPerMessage: boolean;
   queuePaused: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];
@@ -2473,6 +2474,7 @@ export type SessionChatLightState = Pick<
   | 'unsentInputs'
   | 'steeringQueueClientIds'
   | 'steerUnsupported'
+  | 'queueHoldPerMessage'
   | 'queuePaused'
   | 'queueEditLocks'
   | 'queueInteractionLocks'
@@ -2606,6 +2608,7 @@ function createInitialState(): SessionChatState {
     pendingQueue: [],
     steeringQueueClientIds: [],
     steerUnsupported: false,
+    queueHoldPerMessage: false,
     queuePaused: false,
     queueInteractionLocks: [],
     queueEditLocks: [],
@@ -2697,6 +2700,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   pendingQueue: [],
   steeringQueueClientIds: [],
   steerUnsupported: false,
+  queueHoldPerMessage: false,
   queuePaused: false,
   queueInteractionLocks: [],
   queueEditLocks: [],
@@ -2889,6 +2893,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.unsentInputs !== next.unsentInputs ||
     prev.steeringQueueClientIds !== next.steeringQueueClientIds ||
     prev.steerUnsupported !== next.steerUnsupported ||
+    prev.queueHoldPerMessage !== next.queueHoldPerMessage ||
     prev.queuePaused !== next.queuePaused ||
     prev.queueEditLocks !== next.queueEditLocks ||
     prev.queueInteractionLocks !== next.queueInteractionLocks ||
@@ -5140,6 +5145,7 @@ function applyInputProjection(
       unsentInputs: projection.unsentInputs,
       steeringQueueClientIds: projection.steeringQueueClientIds,
       steerUnsupported: projection.steerUnsupported === true,
+      queueHoldPerMessage: projection.queueHoldPerMessage === true,
       queuePaused: projection.queuePaused,
       queueExpanded: projection.queueExpanded,
       queueInteractionLocks: projection.queueInteractionLocks,
@@ -10237,6 +10243,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     unsentInputs: state.unsentInputs,
     steeringQueueClientIds: state.steeringQueueClientIds,
     steerUnsupported: state.steerUnsupported,
+    queueHoldPerMessage: state.queueHoldPerMessage,
     queuePaused: state.queuePaused,
     queueEditLocks: state.queueEditLocks,
     queueInteractionLocks: state.queueInteractionLocks,
@@ -10306,6 +10313,7 @@ function lightStateEqualsExceptAgentStatus(
     a.pendingQueue === b.pendingQueue &&
     a.steeringQueueClientIds === b.steeringQueueClientIds &&
     a.steerUnsupported === b.steerUnsupported &&
+    a.queueHoldPerMessage === b.queueHoldPerMessage &&
     a.queuePaused === b.queuePaused &&
     a.queueEditLocks === b.queueEditLocks &&
     a.queueInteractionLocks === b.queueInteractionLocks &&
@@ -14533,12 +14541,13 @@ function mergeQueueItems(sessionId: string, clientIds: string[]): Promise<void> 
   });
 }
 
-function setQueueHold(sessionId: string, clientId: string | null): void {
+function setQueueHold(sessionId: string, clientId: string | null, releaseClientId?: string): void {
   if (!sessionId) return;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  const opts = clientId === null && releaseClientId ? { ...boundaryOpts, releaseClientId } : boundaryOpts;
   runInputProjectionOperation(sessionId, (input) =>
-    boundaryOpts
-      ? input.setHold(sessionId, clientId, boundaryOpts)
+    opts
+      ? input.setHold(sessionId, clientId, opts)
       : input.setHold(sessionId, clientId),
   ).catch((err) => log.warn('setQueueHold failed:', err));
 }

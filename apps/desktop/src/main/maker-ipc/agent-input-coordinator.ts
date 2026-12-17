@@ -3723,23 +3723,23 @@ export class AgentInputCoordinator {
     if (!target || target.held === true || !this.acceptsQueueHold(state, clientId)) {
       return this.getProjection(sessionId);
     }
-    for (const item of state.pendingQueue) {
-      if (item.clientId === clientId) {
-        item.held = true;
-        this.pauseBypassInputs.delete(item);
-      } else if (item.held === true) delete item.held;
-    }
+    target.held = true;
+    this.pauseBypassInputs.delete(target);
     this.emit(sessionId);
-    this.scheduleDrain(sessionId, 'hold-moved');
-    this.scheduleExternalTurnRetryIfNeeded(sessionId, state, 'hold-moved');
+    this.scheduleDrain(sessionId, 'hold-set');
+    this.scheduleExternalTurnRetryIfNeeded(sessionId, state, 'hold-set');
     return this.getProjection(sessionId);
   }
 
-  releaseHold(sessionId: string): AgentInputProjection {
-    assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw');
+  releaseHold(sessionId: string, clientId?: string): AgentInputProjection {
     const state = this.getState(sessionId);
+    const target = clientId === undefined
+      ? undefined
+      : state.pendingQueue.find((item) => item.clientId === clientId);
+    assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw', target);
+    if (clientId !== undefined && target?.held !== true) return this.getProjection(sessionId);
     let cleared = false;
-    for (const item of state.pendingQueue) {
+    for (const item of target ? [target] : state.pendingQueue) {
       if (item.held !== true) continue;
       delete item.held;
       cleared = true;
@@ -3751,12 +3751,18 @@ export class AgentInputCoordinator {
     return this.getProjection(sessionId);
   }
 
-  private nextHoldableQueueIndex(state: SessionInputState, from: number): number {
-    for (let index = Math.max(0, from); index < state.pendingQueue.length; index += 1) {
-      const item = state.pendingQueue[index];
-      if (item && this.acceptsQueueHold(state, item.clientId)) return index;
-    }
-    return -1;
+  private queueDispatchHeadIndex(state: SessionInputState): number {
+    return state.pendingQueue.findIndex((item) => item.held !== true);
+  }
+
+  private queueDispatchHead(state: SessionInputState): AgentInputQueuedMessage | undefined {
+    return state.pendingQueue[this.queueDispatchHeadIndex(state)];
+  }
+
+  private isCompactRunnable(state: SessionInputState, compact: PendingCompactRequest): boolean {
+    if (compact.waitForClientIds.length === 0) return true;
+    const heldIds = new Set(state.pendingQueue.filter((item) => item.held === true).map((item) => item.clientId));
+    return compact.waitForClientIds.every((id) => heldIds.has(id));
   }
 
   private isHeldQueueRow(state: SessionInputState, clientId: string): boolean {
@@ -4496,14 +4502,8 @@ export class AgentInputCoordinator {
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw', state.pendingQueue.find((item) => item.clientId === clientId));
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     const before = state.pendingQueue.length;
-    const removedIndex = state.pendingQueue.findIndex((q) => q.clientId === clientId);
-    const removed = removedIndex >= 0 ? state.pendingQueue[removedIndex] : undefined;
+    const removed = state.pendingQueue.find((q) => q.clientId === clientId);
     state.pendingQueue = state.pendingQueue.filter((q) => q.clientId !== clientId);
-    if (removed?.held === true) {
-      const nextIndex = this.nextHoldableQueueIndex(state, removedIndex);
-      const next = nextIndex >= 0 ? state.pendingQueue[nextIndex] : undefined;
-      if (next) next.held = true;
-    }
     if (removed) {
       if (admissionFailed) this.discardQueuedMessage(sessionId, removed, { admissionFailed: true });
       else if (expired) this.discardQueuedMessage(sessionId, removed, { expired: true });
@@ -4803,22 +4803,6 @@ export class AgentInputCoordinator {
         throwIpcError('PRECONDITION_FAILED', `${QUEUE_MOVE_ANCHOR_STALE}: ${anchorId} is no longer queued`);
       }
       targetIndex = before ? anchorIndex : anchorIndex + 1;
-    }
-    const stopIndex = state.pendingQueue.findIndex((q) => q.held === true);
-    if (stopIndex >= 0) {
-      const crossesHold = fromIndex < stopIndex
-        ? targetIndex > stopIndex
-        : fromIndex > stopIndex && targetIndex <= stopIndex;
-      if (anchor && crossesHold) {
-        throwIpcError('PRECONDITION_FAILED', `${QUEUE_MOVE_ANCHOR_STALE}: a held input now sits between`);
-      }
-      if (fromIndex < stopIndex) {
-        targetIndex = Math.min(targetIndex, stopIndex);
-      } else if (fromIndex > stopIndex) {
-        let probe = Math.max(0, Math.min(targetIndex, state.pendingQueue.length));
-        if (fromIndex < probe) probe -= 1;
-        if (probe <= stopIndex) return this.getProjection(sessionId);
-      }
     }
     const next = [...state.pendingQueue];
     const [entry] = next.splice(fromIndex, 1);
@@ -5961,6 +5945,7 @@ export class AgentInputCoordinator {
       ...(this.deps.supportsSameTurnSteer?.(sessionId) === false ? { steerUnsupported: true } : {}),
       steeringQueueClientIds: [...state.steeringQueueClientIds],
       queuePaused: state.queuePaused,
+      ...(state.pendingQueue.length > 0 ? { queueHoldPerMessage: true as const } : {}),
       queueExpanded: state.queueExpanded,
       queueInteractionLocks: [...state.queueInteractionLocks],
       queueEditLocks: [...new Set([...state.queueEditLocks.keys(), ...state.pendingEdits.keys()])],
@@ -6381,24 +6366,23 @@ export class AgentInputCoordinator {
     if (this.queueRestorePromises.has(sessionId)) return 'queue-restore-in-progress';
     if (this.restoreAttempted.has(sessionId) && !this.restoredQueueSessions.has(sessionId))
       return 'queue-restore-failed';
-    if (state.pendingQueue.length === 0) return 'queue-empty';
-    if (state.pendingQueue[0].origin?.kind === 'orca' && requiresOrcaReportPersistence(state.pendingQueue[0]) && state.orcaReportsStopped) return 'orca-report-stopped';
+    const head = this.queueDispatchHead(state) ?? state.pendingQueue[0];
+    if (!head) return 'queue-empty';
+    if (head.origin?.kind === 'orca' && requiresOrcaReportPersistence(head) && state.orcaReportsStopped) return 'orca-report-stopped';
     if (
       state.queuePaused &&
-      !this.pauseBypassInputs.has(state.pendingQueue[0]) &&
-      !(state.queuePausedByRestore && (this.restorePauseBypassItems.has(state.pendingQueue[0])
-        || this.restoredOrcaReports.has(state.pendingQueue[0])))
+      !this.pauseBypassInputs.has(head) &&
+      !(state.queuePausedByRestore && (this.restorePauseBypassItems.has(head)
+        || this.restoredOrcaReports.has(head)))
     )
       return state.queuePausedByRestore ? 'queue-paused-by-restore' : 'queue-paused';
-    if (state.pendingQueue[0]?.held === true) return 'queue-head-held';
+    if (head.held === true) return 'queue-head-held';
     if (state.queueAbortPending) return 'abort-pending';
     if (state.queueInteractionLocks.length > 0) return 'interaction-lock';
     if (state.steeringQueueClientIds.length > 0) return 'steering-in-flight';
     if (state.recovery && state.recovery !== releasing) return 'recovery-pending';
     if (this.deps.hasPendingCredentialSwitch?.(sessionId)) return 'credential-switch-gate';
     if (this.isDispatchBoundaryBusy(sessionId, state)) return 'dispatch-boundary-busy';
-    const head = state.pendingQueue[0];
-    if (!head) return 'queue-empty';
     if (this.getDrainableCompact(sessionId, state)) return 'compact-first';
     if (this.botRouteIdleWaits.get(head)?.() === false) return 'bot-route-busy';
     if (this.botCapabilityRefreshWaits.get(head)?.waiting) return 'bot-capability-refresh';
@@ -6410,8 +6394,9 @@ export class AgentInputCoordinator {
     const targets = [head];
     const compact = state.pendingCompacts[0];
     const replay = this.replayBatches.get(head);
+    const followerStart = state.pendingQueue.indexOf(head) + 1;
     if (replay) {
-      for (const [index, item] of state.pendingQueue.slice(1, 1 + replay.followers.length).entries()) {
+      for (const [index, item] of state.pendingQueue.slice(followerStart, followerStart + replay.followers.length).entries()) {
         if (item !== replay.followers[index] || item.held || this.isQueueItemEditLocked(state, item.clientId)
           || this.isPendingSessionInputExpired(item)) break;
         if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
@@ -6426,8 +6411,9 @@ export class AgentInputCoordinator {
       || this.botRouteIdleWaits.has(item) || this.botCapabilityRefreshWaits.has(item)
       || this.remoteAccountFallbackUsed.has(item) || this.priorityInputs.has(item);
     if (!source || individuallyDispatched(head)) return targets;
-    for (const item of state.pendingQueue.slice(1)) {
-      if (targets.length >= QUEUE_BATCH_MAX_ITEMS || item.held || this.isQueueItemEditLocked(state, item.clientId)
+    for (const item of state.pendingQueue.slice(followerStart)) {
+      if (item.held === true) continue;
+      if (targets.length >= QUEUE_BATCH_MAX_ITEMS || this.isQueueItemEditLocked(state, item.clientId)
         || this.isPendingSessionInputExpired(item)) break;
       if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
       if (individuallyDispatched(item)) break;
@@ -6527,7 +6513,7 @@ export class AgentInputCoordinator {
     state: SessionInputState,
   ): AgentInputQueuedMessage | null {
     if (this.explainDrainBlockGate(sessionId, state) !== null) return null;
-    return state.pendingQueue[0] ?? null;
+    return this.queueDispatchHead(state) ?? null;
   }
 
   private getDrainableCompact(
@@ -6539,9 +6525,8 @@ export class AgentInputCoordinator {
       return null;
     const first = state.pendingCompacts[0];
     if (!first) return null;
-    if (first.waitForClientIds.length > 0) return null;
+    if (!this.isCompactRunnable(state, first)) return null;
     if (state.queuePaused) return null;
-    if (state.pendingQueue[0]?.held === true) return null;
     if (state.queueAbortPending) return null;
     if (state.queueInteractionLocks.length > 0) return null;
     if (state.steeringQueueClientIds.length > 0) return null;
@@ -6608,8 +6593,8 @@ export class AgentInputCoordinator {
     const drainHead = this.getDrainableHead(sessionId, state);
     if (!drainHead) {
       const hasRunnableWork =
-        state.pendingQueue.length > 0 ||
-        state.pendingCompacts.some((item) => item.waitForClientIds.length === 0);
+        this.queueDispatchHead(state) !== undefined ||
+        state.pendingCompacts.some((item) => this.isCompactRunnable(state, item));
       if (
         hasRunnableWork &&
         this.isDispatchBoundaryBusy(sessionId, state) &&
@@ -6657,7 +6642,8 @@ export class AgentInputCoordinator {
       this.persistedBatchFollowers.delete(item);
     }
     state.staleLiveIdleSinceMs = null;
-    state.pendingQueue = state.pendingQueue.slice(items.length);
+    const dispatchedItems = new Set(items);
+    state.pendingQueue = state.pendingQueue.filter((item) => !dispatchedItems.has(item));
     if (state.pendingQueue.length === 0 && state.pendingCompacts.length === 0) {
       state.queuePaused = false;
       state.queuePausedByRestore = false;
@@ -8010,7 +7996,7 @@ export class AgentInputCoordinator {
       const timer = setTimeout(() => {
         wait.timer = null;
         wait.waiting = false;
-        const currentHead = state.pendingQueue[0];
+        const currentHead = this.queueDispatchHead(state);
         if (this.states.get(sessionId) === state && currentHead && this.botCapabilityRefreshWaits.get(currentHead) === wait) {
           this.scheduleDrain(sessionId, 'bot-capability-refresh-retry');
         }
@@ -8047,7 +8033,8 @@ export class AgentInputCoordinator {
   }
 
   onBotRouteIdleBoundary(sessionId: string): void {
-    const head = this.states.get(sessionId)?.pendingQueue[0];
+    const state = this.states.get(sessionId);
+    const head = state ? this.queueDispatchHead(state) : undefined;
     if (head && this.botRouteIdleWaits.get(head)?.()) this.scheduleDrain(sessionId, 'bot-route-idle');
   }
 
@@ -8392,10 +8379,10 @@ export class AgentInputCoordinator {
     delayMs: number;
   } {
     const compact = state.pendingCompacts[0];
-    if (compact && compact.waitForClientIds.length === 0) {
+    if (compact && this.isCompactRunnable(state, compact)) {
       return { ownerKey: 'compact', delayMs: SESSION_RUNNING_RETRY_DELAY_MS };
     }
-    const head = state.pendingQueue[0];
+    const head = this.queueDispatchHead(state);
     return {
       ownerKey: head ? `queue:${head.clientId}` : null,
       delayMs: head?.autoResume
@@ -8486,8 +8473,8 @@ export class AgentInputCoordinator {
     reason: string,
   ): void {
     const compact = state.pendingCompacts[0];
-    const head = state.pendingQueue[0];
-    const hasRunnableCompact = Boolean(compact && compact.waitForClientIds.length === 0);
+    const head = this.queueDispatchHead(state);
+    const hasRunnableCompact = Boolean(compact && this.isCompactRunnable(state, compact));
     const hasRunnableQueueHead = Boolean(head && !this.isQueueItemEditLocked(state, head.clientId));
     if (!hasRunnableCompact && !hasRunnableQueueHead) return;
     if (state.activeTurn !== null) {

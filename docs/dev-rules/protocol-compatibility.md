@@ -300,8 +300,15 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 ## 队列改序锚点
 
-- `maker:input:move` 沿用原通道与参数顺序，第四个参数 `opts` 追加可选 `beforeClientId` 或 `afterClientId`（二选一，非空且不含空白/控制字符，长度沿用 `sanitizeSourceMessageClientId` 上限），由 `@cindy/maker-shared/queue` 的 `QueueMoveAnchor` 声明，`queueMoveAnchor()` 按客户端当时的队列取被越过的相邻行（若相邻行 `clientId` 不满足上述格式则省略锚点，回退为按序号移动）。Desktop 主进程（`maker-ipc/register.ts`，供远控 Device Link 与主进程入口调用）与 Node Host HTTP 入口 `/api/input/move` 共用 `inputQueueEditCore.ts` 与 `AgentInputCoordinator.move`，按当前队列解析锚点并忽略 `targetIndex`；锚点已不在队列，或目标位置被新设的暂停点隔开时，返回 `PRECONDITION_FAILED`（消息含 `QUEUE_MOVE_ANCHOR_STALE`）且不改序（不带锚点的旧请求仍按原规则贴着暂停点放置），两个字段同时出现或类型/格式不符返回 `INVALID_PARAMS`。因 Desktop 渲染层暂不发送锚点，Desktop `preload` / `ElectronAPI` 类型与本机 `MAKER_INPUT_EDIT_IPC` `v1` 合约路由（`moveLocal`）仍保持仅按序号移动且合约指纹不变，避免跨版本 Desktop 与本机 Node Host 的普通序号改序因指纹不匹配被拒绝（后续 Desktop 渲染层接入锚点时再协商扩展本机合约）。
+- `maker:input:move` 沿用原通道与参数顺序，第四个参数 `opts` 追加可选 `beforeClientId` 或 `afterClientId`（二选一，非空且不含空白/控制字符，长度沿用 `sanitizeSourceMessageClientId` 上限），由 `@cindy/maker-shared/queue` 的 `QueueMoveAnchor` 声明，`queueMoveAnchor()` 按客户端当时的队列取被越过的相邻行（若相邻行 `clientId` 不满足上述格式则省略锚点，回退为按序号移动）。Desktop 主进程（`maker-ipc/register.ts`，供远控 Device Link 与主进程入口调用）与 Node Host HTTP 入口 `/api/input/move` 共用 `inputQueueEditCore.ts` 与 `AgentInputCoordinator.move`，按当前队列解析锚点并忽略 `targetIndex`；锚点已不在队列时，返回 `PRECONDITION_FAILED`（消息含 `QUEUE_MOVE_ANCHOR_STALE`）且不改序，两个字段同时出现或类型/格式不符返回 `INVALID_PARAMS`。因 Desktop 渲染层暂不发送锚点，Desktop `preload` / `ElectronAPI` 类型与本机 `MAKER_INPUT_EDIT_IPC` `v1` 合约路由（`moveLocal`）仍保持仅按序号移动且合约指纹不变，避免跨版本 Desktop 与本机 Node Host 的普通序号改序因指纹不匹配被拒绝（后续 Desktop 渲染层接入锚点时再协商扩展本机合约）。
 - 新客户端仍发送当时正确的 `targetIndex`，旧宿主忽略锚点按序号移动；旧客户端不带锚点，新宿主照旧按序号移动。手机端上下移动以被越过的可见行为锚点，被拒时多一次投影读取刷新队列而不报错；Desktop 渲染层暂不发送。Node Host 收到 `opts` 后同时按 `expectedClearBoundaryMs` 校验，与 Desktop 一致。无新通道、relay 帧或数据库迁移。
+
+## 排队消息单条暂停
+
+- `maker:input:set-hold`（Node Host `/api/input/set-hold`）沿用原通道与参数顺序。新宿主上暂停只作用于该条：被暂停的消息留在原位不发送，其余消息照常按顺序派发（合并连发跳过被暂停行，`/compact` 不再等待被暂停行）；可同时暂停多条；删除被暂停行不再把暂停转给下一条；改序不再受暂停行限制。插话与合并仍拒绝被暂停行。
+- 新宿主在队列非空时于输入投影追加可选 `queueHoldPerMessage: true`。`clientId` 为 `null` 时，第三个参数 `opts` 追加可选 `releaseClientId`（格式沿用 `sanitizeSourceMessageClientId`，由 `@cindy/maker-shared/queue` 的 `readQueueHoldReleaseTarget` 解析，不合规返回 `INVALID_PARAMS`）只恢复该条；缺省时恢复全部。
+- 新客户端（Desktop 渲染层、手机）只在投影带 `queueHoldPerMessage` 时按单条展示并发送 `releaseClientId`；连到旧宿主时 Desktop 保持“从这条开始暂停”的展示并按整队恢复，手机不提供暂停入口，只把旧宿主的暂停行显示为已暂停。旧宿主忽略 `releaseClientId` 时退化为恢复全部，与其单停点语义一致。旧客户端连新宿主：旧 Desktop 仍按停点展示、按整队恢复；旧手机不读暂停字段。
+- AI 工具 `release_queue_hold` / `release_session_queue_hold` 追加可选 `queued_message_id`，缺省恢复全部；`hold_queued_message` / `hold_session_queued_message` 改为单条暂停语义。`send_to_worker` 回执不再返回 `queue_held`（新消息不受其它暂停行阻挡），`get_worker_queue_status` 的 `queue_held` 仍表示队列里有暂停行。无新通道、relay 帧或数据库迁移。
 
 ## 同账号远控批量读取任务 PR 关联
 

@@ -433,6 +433,10 @@
     "moveUp": "Mover antes",
     "moveDown": "Mover después",
     "cancelSend": "Cancelar envío",
+    "hold": "Pausar envío",
+    "releaseHold": "Reanudar envío",
+    "held": "En pausa",
+    "heldCount": "{{n}} en pausa · toca «En pausa» debajo del mensaje para reanudar",
     "collapseQueued": "Contraer mensajes en cola",
     "expandRemainingQueued": "Expandir {{n}} más mensajes en cola",
     "collapse": "Contraer",
@@ -568,7 +572,8 @@
       "syntheticHint": "Esta instrucción fue generada por el sistema. Puedes cancelarla, pero no editarla ni enviarla como interjección.",
       "steeringHint": "La interjección se envía al turno actual, por lo que aún no se puede editar ni mover.",
       "editHint": "Este mensaje se está editando y el envío automático desde el escritorio está en pausa.",
-      "interactionHint": "Otra operación está reordenando o utilizando la cola, por lo que este mensaje aún no se puede editar."
+      "interactionHint": "Otra operación está reordenando o utilizando la cola, por lo que este mensaje aún no se puede editar.",
+      "heldSteerDisabled": "Este mensaje está en pausa. Reanúdalo antes de incorporarlo."
     }
   },
   "payloadPresentation": {

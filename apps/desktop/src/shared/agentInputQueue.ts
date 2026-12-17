@@ -382,6 +382,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
   queuePaused: boolean;
+  queueHoldPerMessage?: true;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];

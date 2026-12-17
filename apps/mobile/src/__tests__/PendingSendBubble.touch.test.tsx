@@ -68,7 +68,8 @@ vi.mock('@react-native-menu/menu', async () => {
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
 vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
-  ListEnd: () => null, Paperclip: () => null, Pencil: () => null, RotateCcw: () => null, Trash2: () => null,
+  ListEnd: () => null, Paperclip: () => null, Pause: () => null, Pencil: () => null, Play: () => null,
+  RotateCcw: () => null, Trash2: () => null,
   Bot: () => null, Ghost: () => null, Send: () => null, Timer: () => null,
   Monitor: () => null, Smartphone: () => null, Clock: () => null, ChevronDown: () => null }));
 vi.mock('@/session/SentInlineAtomBody', async () => {
@@ -107,6 +108,7 @@ const remove = vi.fn();
 const edit = vi.fn();
 const steer = vi.fn();
 const move = vi.fn();
+const setHold = vi.fn();
 const item: MobilePendingSendItem = {
   type: 'pending_send', key: 'message-a', clientId: 'a', phase: 'queued', text: 'hello',
   queueIndex: 1, sentInlineTokens: [], thumbs: [], fileCount: 0, attachmentCount: 0, uploadedCount: 0,
@@ -137,7 +139,8 @@ function show(
 ) {
   handlers.clear();
   const actions: PendingSendBubbleActions = { selectedClientId, onSelect: select, onRemove: remove,
-    onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox, busy, onSaveMaintenanceDraft };
+    onBeginEdit: edit, onSteer: steer, onMove: move, onSetHold: setHold, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox,
+    busy, onSaveMaintenanceDraft };
   act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId}
     onOpenImage={openImage}
     renderImage={() => null} renderFile={() => null}
@@ -695,6 +698,42 @@ it.each([
   }
   expect(move.mock.calls).toEqual(expected.map((id) => ['a', id === 'moveUp' ? 'up' : 'down']));
 });
+it('offers pause or resume for one message and labels the paused message', () => {
+  const projection = { ...EMPTY_INPUT_PROJECTION, queueHoldPerMessage: true };
+  const pausable = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello' }, originalIndex: 0, queueLength: 2, projection,
+  });
+  show({ actions: pausable.actions, holdAction: pausable.holdAction! });
+  let menu = handlers.get('pendingSend.queueMenu.a')!;
+  expect((menu.actions as MenuAction[]).map(({ id }) => id)).toEqual(['steer', 'edit', 'moveDown', 'hold', 'remove']);
+  let choose = menu.onPressAction as (event: { nativeEvent: { event: string } }) => void;
+  act(() => choose({ nativeEvent: { event: 'hold' } }));
+  expect(setHold.mock.calls).toEqual([['a', true]]);
+
+  const paused = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello', held: true }, originalIndex: 0, queueLength: 2, projection,
+  });
+  show({ actions: paused.actions, holdAction: paused.holdAction!, held: true });
+  expect(host.textContent).toContain('message.queue.held');
+  expect(host.textContent).not.toContain('message.queue.queued');
+  menu = handlers.get('pendingSend.queueMenu.a')!;
+  expect((menu.actions as MenuAction[]).map(({ id }) => id)).toEqual(['edit', 'moveDown', 'release', 'remove']);
+  choose = menu.onPressAction as (event: { nativeEvent: { event: string } }) => void;
+  act(() => choose({ nativeEvent: { event: 'release' } }));
+  expect(setHold.mock.calls).toEqual([['a', true], ['a', false]]);
+});
+
+it('does not offer pause when the computer only supports the older queue-wide pause', () => {
+  const legacy = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello' }, originalIndex: 0, queueLength: 1, projection: EMPTY_INPUT_PROJECTION,
+  });
+  expect(legacy.holdAction).toBeNull();
+  show({ actions: legacy.actions });
+  const ids = (handlers.get('pendingSend.queueMenu.a')!.actions as MenuAction[]).map(({ id }) => id);
+  expect(ids).not.toContain('hold');
+  expect(ids).not.toContain('release');
+});
+
 it('hides unavailable choices and removes the menu while busy or dispatched', () => {
   const unsupported = buildQueueRowPresentation({
     item: { clientId: 'a', text: 'hello' },
