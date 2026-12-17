@@ -930,3 +930,121 @@ describe('cached Home display order', () => {
     expect(restored[0]?.sessions[0]?.title).toBe('Flushed');
   });
 });
+
+describe('scoped Home cache deletion persistence', () => {
+  beforeEach(() => {
+    store.clear();
+    setActiveSelfHostedRelay(null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    setActiveSelfHostedRelay(null);
+  });
+
+  it('retains an empty scoped snapshot after deleting the last device from a legacy snapshot', async () => {
+    const {
+      __testing,
+      cacheHomeListSnapshot,
+      getCachedHomeListSnapshot,
+      getHomeDeviceDeletions,
+      getHomeDeviceDirectoryScopeKey,
+      reconcileHomeDeviceDeletions,
+      removeDeletedHomeDevice,
+    } = await import('@/session/mobileHomeListCache');
+    const accountId = 'legacy-delete-last-device';
+    const scopeKey = getHomeDeviceDirectoryScopeKey('global:legacy-delete-last-device');
+    const legacyKey = `xdt.mobileHomeListCache.v2.${accountId}`;
+    const scopedKey = __testing.storageKeyForUser(accountId, scopeKey);
+    store.set(legacyKey, JSON.stringify({
+      version: 1,
+      updatedAt: Date.now(),
+      devices: [{ deviceId: 'shared-device', deviceName: '电脑 shared-device', sessions: [makeSession('legacy-task', 'shared-device')] }],
+    }));
+
+    await removeDeletedHomeDevice(accountId, 'shared-device', scopeKey);
+
+    expect(JSON.parse(store.get(scopedKey)!)).toMatchObject({ devices: [], scopeOwner: expect.any(String) });
+    expect(store.has(legacyKey)).toBe(true);
+    const deletionSnapshot = getHomeDeviceDeletions(scopeKey);
+    reconcileHomeDeviceDeletions(scopeKey, [{ deviceId: 'shared-device' }], deletionSnapshot);
+    expect(await getCachedHomeListSnapshot(accountId, scopeKey)).toEqual([]);
+    await cacheHomeListSnapshot(accountId, [], scopeKey);
+    expect(JSON.parse(store.get(scopedKey)!)).toMatchObject({ devices: [], scopeOwner: expect.any(String) });
+  });
+
+  it('persists a confirmed removal across route changes and keeps the same device in the relay scope', async () => {
+    const { __testing, cacheHomeListSnapshot, getHomeDeviceDirectoryScopeKey, getCachedHomeListSnapshot, removeDeletedHomeDevice } =
+      await import('@/session/mobileHomeListCache');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const accountId = 'route-change-delete-device';
+    const accountKey = 'global:route-change-delete-device';
+    const officialScope = getHomeDeviceDirectoryScopeKey(accountKey);
+    const removed = makeSession('official-task', 'shared-device');
+    const offline = makeSession('official-offline-task', 'offline-device');
+    await cacheHomeListSnapshot(accountId, [removed, offline], officialScope);
+
+    const writeStarted = Promise.withResolvers<void>();
+    const finishWrite = Promise.withResolvers<void>();
+    vi.spyOn(storage, 'setItem').mockImplementationOnce(async (key, value) => {
+      writeStarted.resolve();
+      await finishWrite.promise;
+      store.set(key, value);
+    });
+    const earlierWrite = cacheHomeListSnapshot(accountId, [
+      makeSession('official-task', 'shared-device', { title: 'Delayed snapshot' }), offline,
+    ], officialScope);
+    await writeStarted.promise;
+
+    const removal = removeDeletedHomeDevice(accountId, 'shared-device', officialScope);
+    const relay = {
+      relayId: 'route-change-relay',
+      name: 'Route change relay',
+      baseUrl: 'https://route-change-relay.example.invalid',
+      credential: null,
+      signing: null,
+    };
+    setActiveSelfHostedRelay(relay);
+    const relayScope = getHomeDeviceDirectoryScopeKey(accountKey);
+    const relayWrite = cacheHomeListSnapshot(accountId, [
+      makeSession('relay-task', 'shared-device'),
+      makeSession('relay-offline-task', 'relay-offline-device'),
+    ], relayScope);
+    finishWrite.resolve();
+    await Promise.all([earlierWrite, removal, relayWrite]);
+
+    const officialKey = __testing.storageKeyForUser(accountId, officialScope);
+    const officialSnapshot = JSON.parse(store.get(officialKey)!);
+    expect(officialSnapshot.devices.map(({ deviceId }: { deviceId: string }) => deviceId)).toEqual(['offline-device']);
+    expect((await getCachedHomeListSnapshot(accountId, relayScope)).map(({ deviceId }) => deviceId))
+      .toEqual(['shared-device', 'relay-offline-device']);
+  });
+
+  it('keeps an explicit cache clear effective when a confirmed removal is queued', async () => {
+    const { cacheHomeListSnapshot, clearCachedHomeListSnapshot, getHomeDeviceDirectoryScopeKey, removeDeletedHomeDevice } =
+      await import('@/session/mobileHomeListCache');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const accountId = 'clear-queued-device-removal';
+    const scopeKey = getHomeDeviceDirectoryScopeKey('global:clear-queued-device-removal');
+    await cacheHomeListSnapshot(accountId, [makeSession('task', 'shared-device')], scopeKey);
+
+    const writeStarted = Promise.withResolvers<void>();
+    const finishWrite = Promise.withResolvers<void>();
+    vi.spyOn(storage, 'setItem').mockImplementationOnce(async (key, value) => {
+      writeStarted.resolve();
+      await finishWrite.promise;
+      store.set(key, value);
+    });
+    const earlierWrite = cacheHomeListSnapshot(accountId, [
+      makeSession('task', 'shared-device', { title: 'Delayed snapshot' }),
+    ], scopeKey);
+    await writeStarted.promise;
+    const removal = removeDeletedHomeDevice(accountId, 'shared-device', scopeKey);
+    const clear = clearCachedHomeListSnapshot();
+    finishWrite.resolve();
+    await Promise.all([earlierWrite, removal, clear]);
+
+    expect([...store.keys()].filter(key => key.startsWith('xdt.mobileHomeListCache.v2.'))).toEqual([]);
+  });
+});
