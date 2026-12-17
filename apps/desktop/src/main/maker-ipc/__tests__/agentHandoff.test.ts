@@ -1441,6 +1441,37 @@ describe('composeForkOriginHandoff', () => {
 });
 
 describe('prependHandoffToUserMessage', () => {
+  it('keeps a condensed Pi to Codex handoff valid when an excerpt splits an emoji', () => {
+    const { handoff, handoffCoverage } = buildHandoff([
+      msg('assistant', '🔊'.repeat(18_000)),
+    ], {
+      fromLabel: 'Pi', fromAgentKind: 'pi', toLabel: 'Codex', toAgentKind: 'codex', targetContextWindow: 200_000,
+    });
+    expect(handoffCoverage).toBe('condensed');
+    const { wire } = attachHandoffToUserMessage('continue', handoff, 'codex');
+    expect(wire).toBeTypeOf('string');
+    expect(String(wire).isWellFormed()).toBe(true);
+    expect(wire).toContain('🔊');
+    expect(wire).toMatch(/\n\ncontinue$/);
+  });
+
+  it('repairs only lone surrogates in the final handoff attached to a retry', () => {
+    const saved = '🔊\ud83d\n…(middle omitted)…\n\udd0a\\ud83d';
+    const message = { type: 'user' as const, content: [{ type: 'text', text: 'retry 🔊' }] };
+    const { wire } = attachHandoffToUserMessage(message, saved, 'codex');
+    expect(wire).toEqual({
+      type: 'user',
+      content: [{ type: 'text', text: '🔊\ufffd\n…(middle omitted)…\n\ufffd\\ud83d' }, ...message.content],
+    });
+  });
+
+  it('repairs an appended handoff without moving the leading slash command', () => {
+    expect(attachHandoffToUserMessage('/review', 'context\ud83d', 'pi')).toEqual({
+      wire: '/review\n\ncontext\ufffd',
+      attached: true,
+    });
+  });
+
   it('string 形态直接前拼', () => {
     expect(prependHandoffToUserMessage('新消息', 'HANDOFF')).toBe('HANDOFF\n\n新消息');
   });
