@@ -16,7 +16,12 @@ import type { BotProjectRepositoryStatus } from '../../shared/botProjectMode.js'
 import type { BotSkillDetail, BotSkillListItem, BotSkillSaveInput } from '../../shared/botSkill.js';
 import type { BotMemoryDeleteInput, BotMemoryDetail, BotMemorySummary, BotMemoryUpdateInput } from '../../shared/botMemory.js';
 import type { BotImChannel, BotImConnectionGroupsPayload, BotImConnectionLanesPayload, BotImConnectionListPayload, BotImDiscordChannelsPayload, BotImAdoptablePersonalBotsPayload, BotImConnectionAddResult } from '../../shared/botImConnection.js';
-import type { CompanionCloudActionResult, CompanionCloudSnapshot, CompanionLocalOnly } from '../../shared/companionCloud.js';
+import {
+  companionCopyIsReadOnly,
+  type CompanionCloudActionResult,
+  type CompanionCloudSnapshot,
+  type CompanionLocalOnly,
+} from '../../shared/companionCloud.js';
 import type { CompanionWallpaperMap, CompanionWallpaperPatch, CompanionWallpaperSettings } from '../../shared/companionWallpapers.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
@@ -278,13 +283,116 @@ export function createTeammateManagementCore(ports: TeammateManagementCorePorts)
     }
   }
 
-  async function requireLocalProfile(botId: string, assertCurrent: () => Promise<void>): Promise<TeammateProfileRecord> {
-    const profile = await ports.readProfile(botId);
+  function resolveCloudActorTarget(
+    snapshot: CompanionCloudSnapshot,
+    teammateId: string,
+  ): {
+    actor: CompanionCloudSnapshot['actors'][number] | null;
+    botId: string | null;
+    matchedBy: 'externalId' | 'id' | null;
+    ambiguousExternalId: boolean;
+    conflictingMatch: boolean;
+  } {
+    if (!snapshot.enabled) {
+      return { actor: null, botId: null, matchedBy: null, ambiguousExternalId: false, conflictingMatch: false };
+    }
+    const externalMatches = snapshot.actors.filter(
+      (actor) => typeof actor.externalId === 'string' && actor.externalId.trim().length > 0 && actor.externalId === teammateId,
+    );
+    const idMatches = snapshot.actors.filter((actor) => actor.id === teammateId);
+    const distinctMatches = new Set([...externalMatches, ...idMatches].map((actor) => actor.id));
+    const conflictingMatch = distinctMatches.size > 1;
+    if (externalMatches.length > 0) {
+      const byExternalId = externalMatches[0];
+      const count = snapshot.actors.filter(
+        (actor) => actor.externalId === byExternalId.externalId || actor.id === byExternalId.externalId,
+      ).length;
+      return {
+        actor: byExternalId,
+        botId: byExternalId.externalId,
+        matchedBy: 'externalId',
+        ambiguousExternalId: count > 1,
+        conflictingMatch,
+      };
+    }
+    if (idMatches.length === 0) {
+      return { actor: null, botId: null, matchedBy: null, ambiguousExternalId: false, conflictingMatch: false };
+    }
+    const byId = idMatches[0];
+    const externalId = typeof byId.externalId === 'string' && byId.externalId.trim().length > 0 ? byId.externalId : null;
+    const count = externalId === null
+      ? 0
+      : snapshot.actors.filter((actor) => actor.externalId === externalId || actor.id === externalId).length;
+    return {
+      actor: byId,
+      botId: externalId,
+      matchedBy: 'id',
+      ambiguousExternalId: count > 1,
+      conflictingMatch,
+    };
+  }
+
+  function isSameTeammate(
+    callerBotId: string | null,
+    teammateId: string,
+    snapshot: CompanionCloudSnapshot,
+  ): boolean {
+    if (!callerBotId) return false;
+    if (callerBotId === teammateId) return true;
+    const resolvedCaller = resolveCloudActorTarget(snapshot, callerBotId).botId ?? callerBotId;
+    const resolvedTarget = resolveCloudActorTarget(snapshot, teammateId).botId ?? teammateId;
+    return resolvedCaller === resolvedTarget;
+  }
+
+  function isCloudShadowed(botId: string, snapshot: CompanionCloudSnapshot = ports.cloud.snapshot()): boolean {
+    return ports.cloud.isShadowed(botId) || companionCopyIsReadOnly(snapshot, botId);
+  }
+
+  function assertResolvedAliasCurrent(
+    rawId: string,
+    botId: string,
+    snapshot: CompanionCloudSnapshot,
+  ): void {
+    if (botId === rawId) return;
+    const rechecked = resolveCloudActorTarget(snapshot, rawId);
+    if (
+      !snapshot.enabled ||
+      rechecked.botId !== botId ||
+      rechecked.ambiguousExternalId ||
+      rechecked.conflictingMatch
+    ) {
+      throw new TeammateControlError('PRECONDITION_FAILED', '伙伴云端标识已变化，请重试。');
+    }
+  }
+
+  async function requireLocalProfile(rawId: string, assertCurrent: () => Promise<void>): Promise<TeammateProfileRecord> {
+    let botId = rawId;
+    let profile = await ports.readProfile(botId);
     await assertCurrent();
+    if (!profile) {
+      const resolved = resolveCloudActorTarget(ports.cloud.snapshot(), rawId);
+      if (resolved.botId && resolved.botId !== rawId && !resolved.ambiguousExternalId && !resolved.conflictingMatch) {
+        botId = resolved.botId;
+        profile = await ports.readProfile(botId);
+        await assertCurrent();
+        if (profile) {
+          const latestSnapshot = ports.cloud.snapshot();
+          const rechecked = resolveCloudActorTarget(latestSnapshot, rawId);
+          if (
+            !latestSnapshot.enabled ||
+            rechecked.botId !== botId ||
+            rechecked.ambiguousExternalId ||
+            rechecked.conflictingMatch
+          ) {
+            profile = null;
+          }
+        }
+      }
+    }
     if (!profile || profile.status === 'deleting') {
       throw new TeammateControlError('NOT_FOUND', '本机未找到该伙伴（可能已被删除或主力电脑在另一台设备）。');
     }
-    if (ports.cloud.isShadowed(botId)) {
+    if (isCloudShadowed(botId)) {
       throw new TeammateControlError('HOME_CONFLICT', '该伙伴当前主力电脑在另一台设备，请先切换主力电脑或在其主力电脑上修改。');
     }
     return profile;
@@ -302,13 +410,11 @@ export function createTeammateManagementCore(ports: TeammateManagementCorePorts)
   return {
     deleteTeammate: (params) =>
       runGuarded(params, true, 'DELETE_TEAMMATE_FAILED', '删除伙伴失败。', async ({ callerBotId, assertCurrent }) => {
-        if (callerBotId && callerBotId === params.teammateId) {
-          throw new TeammateControlError('CANNOT_DELETE_SELF', '不能删除当前调用任务自身绑定的伙伴。');
-        }
-        const localProfile = await ports.readProfile(params.teammateId);
-        await assertCurrent();
-        const shadowed = ports.cloud.isShadowed(params.teammateId);
-        if (localProfile && !shadowed) {
+        const deleteLocalProfile = async (
+          botId: string,
+          localProfile: TeammateProfileRecord,
+          resolvedViaAlias: boolean,
+        ) => {
           if (localProfile.status === 'deleting') {
             throw new TeammateControlError('PRECONDITION_FAILED', '该伙伴已在永久删除流程中。');
           }
@@ -318,41 +424,133 @@ export function createTeammateManagementCore(ports: TeammateManagementCorePorts)
               `confirm_name 与当前伙伴名称「${localProfile.name}」不一致，请核对后重试。`,
             );
           }
+          const beforeDelete = async () => {
+            await assertCurrent();
+            const lockedSnapshot = ports.cloud.snapshot();
+            if (callerBotId === botId || isSameTeammate(callerBotId, params.teammateId, lockedSnapshot)) {
+              throw new TeammateControlError('CANNOT_DELETE_SELF', '不能删除当前调用任务自身绑定的伙伴。');
+            }
+            if (isCloudShadowed(botId, lockedSnapshot)) {
+              throw new TeammateControlError('HOME_CONFLICT', '该伙伴当前主力电脑在另一台设备，请先切换主力电脑或在其主力电脑上修改。');
+            }
+            if (resolvedViaAlias) {
+              assertResolvedAliasCurrent(params.teammateId, botId, lockedSnapshot);
+            }
+          };
           const result = await ports.runLifecycle(
             {
-              botId: params.teammateId,
+              botId,
               action: 'delete',
               confirmName: localProfile.name,
               keepLocalProject: params.keepLocalProject,
               keepTaskHistory: params.keepLocalProject,
               worktreeDisposition: params.keepLocalProject ? 'retain' : 'recycle',
             },
-            assertCurrent,
+            beforeDelete,
           );
           return {
             action: 'deleted',
             scope: 'local',
-            teammate_id: params.teammateId,
+            teammate_id: botId,
             name: localProfile.name,
             keep_local_project: params.keepLocalProject,
             lifecycle: result,
           };
+        };
+
+        const initialSnapshot = ports.cloud.snapshot();
+        if (isSameTeammate(callerBotId, params.teammateId, initialSnapshot)) {
+          throw new TeammateControlError('CANNOT_DELETE_SELF', '不能删除当前调用任务自身绑定的伙伴。');
+        }
+        const initialCloud = resolveCloudActorTarget(initialSnapshot, params.teammateId);
+        let targetBotId = params.teammateId;
+        let localProfile = await ports.readProfile(targetBotId);
+        await assertCurrent();
+        if (
+          !localProfile &&
+          initialCloud.botId &&
+          initialCloud.botId !== params.teammateId &&
+          !initialCloud.ambiguousExternalId &&
+          !initialCloud.conflictingMatch
+        ) {
+          targetBotId = initialCloud.botId;
+          localProfile = await ports.readProfile(targetBotId);
+          await assertCurrent();
+        }
+        const latestLocalSnapshot = ports.cloud.snapshot();
+        if (targetBotId !== params.teammateId) {
+          if (isSameTeammate(callerBotId, params.teammateId, latestLocalSnapshot)) {
+            throw new TeammateControlError('CANNOT_DELETE_SELF', '不能删除当前调用任务自身绑定的伙伴。');
+          }
+          const rechecked = resolveCloudActorTarget(latestLocalSnapshot, params.teammateId);
+          if (!latestLocalSnapshot.enabled || !rechecked.actor) {
+            throw new TeammateControlError('NOT_FOUND', '未找到该伙伴。');
+          }
+          if (
+            rechecked.botId !== targetBotId ||
+            rechecked.ambiguousExternalId ||
+            rechecked.conflictingMatch
+          ) {
+            throw new TeammateControlError('PRECONDITION_FAILED', '伙伴云端标识已变化，请重试。');
+          }
+          if (localProfile && !isCloudShadowed(targetBotId, latestLocalSnapshot)) {
+            return deleteLocalProfile(targetBotId, localProfile, true);
+          }
+        } else if (localProfile && !isCloudShadowed(targetBotId, latestLocalSnapshot)) {
+          return deleteLocalProfile(targetBotId, localProfile, false);
         }
 
-        const snapshot = ports.cloud.snapshot();
-        const cloudActor = snapshot.actors.find(
-          (actor) => actor.externalId === params.teammateId || actor.id === params.teammateId,
-        );
-        if (!snapshot.enabled || !cloudActor) {
+        let snapshot = ports.cloud.snapshot();
+        let cloudMatch = resolveCloudActorTarget(snapshot, params.teammateId);
+        if (!snapshot.enabled || !cloudMatch.actor) {
           throw new TeammateControlError('NOT_FOUND', '未找到该伙伴。');
         }
+        if (isSameTeammate(callerBotId, params.teammateId, snapshot)) {
+          throw new TeammateControlError('CANNOT_DELETE_SELF', '不能删除当前调用任务自身绑定的伙伴。');
+        }
+        if (cloudMatch.conflictingMatch) {
+          throw new TeammateControlError('PRECONDITION_FAILED', '云端存在冲突或重复的伙伴标识，请使用唯一伙伴 ID 重试。');
+        }
+        if (
+          !localProfile &&
+          cloudMatch.botId &&
+          cloudMatch.botId !== targetBotId &&
+          !cloudMatch.ambiguousExternalId
+        ) {
+          const lateBotId = cloudMatch.botId;
+          const lateLocalProfile = await ports.readProfile(lateBotId);
+          await assertCurrent();
+          snapshot = ports.cloud.snapshot();
+          cloudMatch = resolveCloudActorTarget(snapshot, params.teammateId);
+          if (!snapshot.enabled || !cloudMatch.actor) {
+            throw new TeammateControlError('NOT_FOUND', '未找到该伙伴。');
+          }
+          if (isSameTeammate(callerBotId, params.teammateId, snapshot)) {
+            throw new TeammateControlError('CANNOT_DELETE_SELF', '不能删除当前调用任务自身绑定的伙伴。');
+          }
+          if (
+            cloudMatch.botId !== lateBotId ||
+            cloudMatch.ambiguousExternalId ||
+            cloudMatch.conflictingMatch
+          ) {
+            throw new TeammateControlError('PRECONDITION_FAILED', '伙伴云端标识已变化，请重试。');
+          }
+          if (lateLocalProfile && !isCloudShadowed(lateBotId, snapshot)) {
+            return deleteLocalProfile(lateBotId, lateLocalProfile, lateBotId !== params.teammateId);
+          }
+        }
+        const cloudActor = cloudMatch.actor;
         if (normalizeNameForConfirm(params.confirmName) !== normalizeNameForConfirm(cloudActor.name)) {
           throw new TeammateControlError(
             'CONFIRM_NAME_MISMATCH',
             `confirm_name 与云端伙伴名称「${cloudActor.name}」不一致，请核对后重试。`,
           );
         }
-        const cloudResult = await ports.cloud.deleteCompanion(params.teammateId, {
+        const deleteTargetId =
+          cloudMatch.matchedBy === 'id'
+            ? cloudActor.id
+            : (cloudMatch.botId ?? cloudActor.id);
+        const cloudResult = await ports.cloud.deleteCompanion(deleteTargetId, {
           keepLocalProject: params.keepLocalProject,
         });
         if (!cloudResult.ok) {
@@ -361,7 +559,7 @@ export function createTeammateManagementCore(ports: TeammateManagementCorePorts)
         return {
           action: 'deleted',
           scope: 'cloud',
-          teammate_id: params.teammateId,
+          teammate_id: cloudMatch.botId ?? cloudActor.id,
           name: cloudActor.name,
           keep_local_project: params.keepLocalProject,
         };
@@ -372,43 +570,71 @@ export function createTeammateManagementCore(ports: TeammateManagementCorePorts)
       return runGuarded(params, isWrite, 'CONTROL_TEAMMATE_FAILED', '执行伙伴控制操作失败。', async ({ callerBotId, assertCurrent, assertSync }) => {
         const op = params.operation;
         if (op.action === 'pause' || op.action === 'restart') {
-          if (callerBotId && callerBotId === params.teammateId) {
+          if (isSameTeammate(callerBotId, params.teammateId, ports.cloud.snapshot())) {
             throw new TeammateControlError(
               'CANNOT_CONTROL_SELF',
               op.action === 'pause' ? '不能暂停当前调用任务自身绑定的伙伴。' : '不能重启当前调用任务自身绑定的伙伴。',
             );
           }
-          await requireLocalProfile(params.teammateId, assertCurrent);
-          const result = await ports.runLifecycle({ botId: params.teammateId, action: op.action }, assertCurrent);
-          return { action: op.action, teammate_id: params.teammateId, lifecycle: result };
+          const profile = await requireLocalProfile(params.teammateId, assertCurrent);
+          if (callerBotId && callerBotId === profile.id) {
+            throw new TeammateControlError(
+              'CANNOT_CONTROL_SELF',
+              op.action === 'pause' ? '不能暂停当前调用任务自身绑定的伙伴。' : '不能重启当前调用任务自身绑定的伙伴。',
+            );
+          }
+          const beforeControl = async () => {
+            await assertCurrent();
+            const lockedSnapshot = ports.cloud.snapshot();
+            if (callerBotId === profile.id || isSameTeammate(callerBotId, params.teammateId, lockedSnapshot)) {
+              throw new TeammateControlError(
+                'CANNOT_CONTROL_SELF',
+                op.action === 'pause' ? '不能暂停当前调用任务自身绑定的伙伴。' : '不能重启当前调用任务自身绑定的伙伴。',
+              );
+            }
+            if (isCloudShadowed(profile.id, lockedSnapshot)) {
+              throw new TeammateControlError('HOME_CONFLICT', '该伙伴当前主力电脑在另一台设备，请先切换主力电脑或在其主力电脑上修改。');
+            }
+            assertResolvedAliasCurrent(params.teammateId, profile.id, lockedSnapshot);
+          };
+          const result = await ports.runLifecycle({ botId: profile.id, action: op.action }, beforeControl);
+          return { action: op.action, teammate_id: profile.id, lifecycle: result };
         }
         if (op.action === 'resume') {
-          await requireLocalProfile(params.teammateId, assertCurrent);
-          const result = await ports.runLifecycle({ botId: params.teammateId, action: 'resume' }, assertCurrent);
-          return { action: 'resume', teammate_id: params.teammateId, lifecycle: result };
+          const profile = await requireLocalProfile(params.teammateId, assertCurrent);
+          const beforeResume = async () => {
+            await assertCurrent();
+            const lockedSnapshot = ports.cloud.snapshot();
+            if (isCloudShadowed(profile.id, lockedSnapshot)) {
+              throw new TeammateControlError('HOME_CONFLICT', '该伙伴当前主力电脑在另一台设备，请先切换主力电脑或在其主力电脑上修改。');
+            }
+            assertResolvedAliasCurrent(params.teammateId, profile.id, lockedSnapshot);
+          };
+          const result = await ports.runLifecycle({ botId: profile.id, action: 'resume' }, beforeResume);
+          return { action: 'resume', teammate_id: profile.id, lifecycle: result };
         }
         if (op.action === 'retry_invitation') {
-          await requireLocalProfile(params.teammateId, assertCurrent);
-          await ports.retryInvitation(params.teammateId);
-          return { action: 'retry_invitation', teammate_id: params.teammateId };
+          const profile = await requireLocalProfile(params.teammateId, assertCurrent);
+          await ports.retryInvitation(profile.id);
+          return { action: 'retry_invitation', teammate_id: profile.id };
         }
         if (op.action === 'set_cloud_sync') {
-          await requireLocalProfile(params.teammateId, assertCurrent);
+          const profile = await requireLocalProfile(params.teammateId, assertCurrent);
           const clearCloud = !op.enabled && op.clear_cloud === true;
-          const result = await ports.cloud.setCloudSync(params.teammateId, op.enabled, clearCloud ? { clearCloud: true } : {});
+          const result = await ports.cloud.setCloudSync(profile.id, op.enabled, clearCloud ? { clearCloud: true } : {});
           if (!result.ok) {
             throw new TeammateControlError(result.code, `修改伙伴云同步状态失败（${result.code}）。`);
           }
           return {
             action: 'set_cloud_sync',
-            teammate_id: params.teammateId,
+            teammate_id: profile.id,
             enabled: op.enabled,
             clear_cloud: clearCloud,
           };
         }
-        await requireLocalProfile(params.teammateId, assertCurrent);
-        const repository = await ports.projectRepository(params.teammateId, op.retry === true, assertSync);
-        return { action: 'project_repository', teammate_id: params.teammateId, repository };
+        const profile = await requireLocalProfile(params.teammateId, assertCurrent);
+        const repository = await ports.projectRepository(profile.id, op.retry === true, assertSync);
+        return { action: 'project_repository', teammate_id: profile.id, repository };
       });
     },
 
@@ -421,7 +647,7 @@ export function createTeammateManagementCore(ports: TeammateManagementCorePorts)
           const effective = await ports.readEffectiveModelChain(profile.capabilities);
           await assertCurrent();
           const cloudSnapshot = ports.cloud.snapshot();
-          const actor = cloudSnapshot.actors.find((item) => item.externalId === profile.id);
+          const actor = cloudSnapshot.enabled ? cloudSnapshot.actors.find((item) => item.externalId === profile.id) : undefined;
           const localOnly = ports.cloud.localOnly(profile.id);
           const wallpaper = ports.wallpaper.read(profile.id);
           return {

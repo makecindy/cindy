@@ -1840,6 +1840,50 @@ describe('retire', () => {
     await t.runtime.retire('bot_mia');
     expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
   });
+
+  it('conditionally retires an unassigned cloud actor and aborts if another computer claims it first', async () => {
+    const unassigned = setup({ home: null });
+    await unassigned.runtime.retire('bot_mia');
+    expect(unassigned.calls.filter(call => call.method === 'PATCH')).toEqual([
+      expect.objectContaining({
+        route: '/actors/actor-1',
+        method: 'PATCH',
+        data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: null },
+      }),
+    ]);
+    expect(unassigned.actors[0]!.disabled).toBe(true);
+
+    const raced = setup({
+      home: null,
+      handler: (_route, method) => {
+        if (method === 'PATCH') throw rejection(409, 'HOME_DEVICE_CONFLICT', { homeDeviceId: 'laptop' });
+        return [];
+      },
+    });
+    await raced.runtime.retire('bot_mia');
+    expect(raced.actors[0]!.disabled).toBeFalsy();
+    expect(raced.actors[0]!.homeDeviceId).toBe('laptop');
+    expect(raced.refresh).toHaveBeenCalled();
+
+    const colliding = setup({ home: null });
+    colliding.actors.unshift({
+      id: 'bot_mia',
+      kind: 'bot',
+      externalId: 'bot_other',
+      name: 'Other',
+      homeDeviceId: null,
+    });
+    await colliding.runtime.retire('bot_mia');
+    expect(colliding.calls.filter(call => call.method === 'PATCH')).toEqual([
+      expect.objectContaining({
+        route: '/actors/actor-1',
+        method: 'PATCH',
+        data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: null },
+      }),
+    ]);
+    expect(colliding.actors[0]!.disabled).toBeFalsy();
+    expect(colliding.actors[1]!.disabled).toBe(true);
+  });
 });
 
 describe('review fixes', () => {

@@ -902,12 +902,13 @@ export function startCompanionCloud(input: {
     mode: 'foreground' | 'background',
     demoteLocal: boolean,
     disposition: CompanionDeletionDisposition | null,
+    expectedHomeDeviceId: string | null | undefined = input.selfDeviceId,
   ) {
     const api = mode === 'background' ? backgroundIdentityApi : input.api;
     if (disposition !== null) await writeCompanionDeletionMarker(api, actor.id, disposition);
     fence.assertCurrent();
     try {
-      await patchDisableActor(api, actor.id, disposition, input.selfDeviceId);
+      await patchDisableActor(api, actor.id, disposition, expectedHomeDeviceId);
     } catch (error) {
       const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
       if (!conflict) throw error;
@@ -1662,8 +1663,8 @@ export function startCompanionCloud(input: {
       const current = cloudActor(botId);
       if (current && clearFor(current)) return;
       const disposition: CompanionDeletionDisposition = options.keepLocalProject ? 'keep_project' : 'purge';
-      const actor = actorOf(botId);
-      if (!actor) {
+      const matchingActors = (input.actors?.() ?? []).filter(a => a.kind === 'bot' && !a.disabled && a.externalId === botId);
+      if (matchingActors.length === 0) {
         const entry = state.bot(botId);
         if (entry) state.update(botId, entry.actorId, next => {
           next.retirePending = true;
@@ -1671,7 +1672,16 @@ export function startCompanionCloud(input: {
         });
         return;
       }
-      if (actor.homeDeviceId !== self) return;
+      const actor = matchingActors.length === 1
+        ? matchingActors[0]
+        : matchingActors.find(a => a.homeDeviceId === self);
+      if (!actor) return;
+      const home = actor.homeDeviceId ?? null;
+      if (home !== self && home !== null) return;
+      if (home === null) {
+        await retireActor(actor, 'foreground', false, disposition, null);
+        return;
+      }
       state.update(botId, actor.id, entry => {
         entry.retirePending = true;
         entry.retireDisposition = disposition;
