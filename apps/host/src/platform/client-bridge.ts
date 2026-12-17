@@ -9,7 +9,7 @@ import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { createPlatformClientHandoff } from './client-handoff.mjs';
 
-type PlatformIdentity = { id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
+type PlatformIdentity = { mediaChannel?: string; id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
 
 export function createPlatformClientBridge(options: {
   assertCurrent(): void;
@@ -39,12 +39,26 @@ export function createPlatformClientBridge(options: {
     }
   }
 
+  let sequence = 0;
   let attaching = false;
   const gate = createPlatformClientHandoff({ assertCurrent: options.assertCurrent,
     isRetired: options.isRetired ?? (async (identity: DesktopIdentity) => isRetiredDesktop(identity)),
   });
   return {
     call: gate.call,
+    captureMediaClient() {
+      const selected = current;
+      const channel = selected?.mediaChannel;
+      if (!selected || typeof channel !== 'string' || !/^[a-f0-9-]{36}$/.test(channel)) throw Error('MEDIA_CLIENT_REQUIRED');
+      const check = () => {
+        options.assertCurrent();
+        const status = gate.status();
+        if (current !== selected || selected.socket.readyState !== WebSocket.OPEN || !status.attached || status.paused)
+          throw Error('PLATFORM_CLIENT_CHANGED');
+      };
+      check();
+      return { channel, sequence: ++sequence, check };
+    },
     callReviewWindow(peer: string, request: Record<string, unknown>, signal: AbortSignal) {
       const status = gate.status();
       if (!current || current.id !== peer || current.socket.readyState !== WebSocket.OPEN || !status.attached || status.paused)

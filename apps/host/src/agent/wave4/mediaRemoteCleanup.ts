@@ -77,7 +77,7 @@ export function createMediaRemoteCleanup(ports: Ports) {
     try {
       assertSameMediaDirectory(root, pin.stat);
       const lock = createMediaPublicationLock(() => pin.path);
-      const perform = (assertDrained: Check) => withMaintenanceAnchor(pin.path, profile, () => lock.withRootLock(async () => {
+      const perform = (assertDrained: Check, confirm: () => Promise<void>) => withMaintenanceAnchor(pin.path, profile, () => lock.withRootLock(async () => {
         const check = () => { assertDrained(); ledger(); };
         check();
         const remote = params.scope === 'remote-media';
@@ -96,6 +96,8 @@ export function createMediaRemoteCleanup(ports: Ports) {
             const saved = await base.protection(urls);
             check();
             const snapshot = await ports.captureProtection(profile, owner);
+            check();
+            await confirm();
             check();
             const complete = saved.complete === true && snapshot.complete === true &&
               typeof saved.assertCurrent === 'function' && typeof snapshot.assertCurrent === 'function';
@@ -147,6 +149,7 @@ export function createMediaRemoteCleanup(ports: Ports) {
             },
             deleteFile: (hash, ext, guard) => store.deleteBlobFile(hash, ext, 'blobs', guard),
           }, hashes, live, mode, () => verify());
+        let finishBeforeRemoval: Check = changed;
         const maintenance = createStorageMaintenance({
           protection, database: () => database, blobStore: store, legacyDeadDirs,
           legacyRoot: () => legacyDeadDirs.legacyMediaRoot(profile), log: base.log,
@@ -156,15 +159,27 @@ export function createMediaRemoteCleanup(ports: Ports) {
             check();
             const finish = base.beginRemoteMediaCacheCleanup();
             if (typeof finish !== 'function') changed();
-            return Object.assign(() => {
+            let settled = false;
+            finishBeforeRemoval = () => {
+              if (settled) return;
+              settled = true;
               try { finish(); }
-              finally { cacheCurrent(); base.clearRemoteMediaMemory(); }
-            }, { drain: finish.drain?.bind(finish), assertDrained: finish.assertDrained?.bind(finish) });
+              finally { cacheCurrent(); base.clearRemoteMediaMemory()?.(); }
+            };
+            return Object.assign(finishBeforeRemoval, {
+              drain: finish.drain?.bind(finish), assertDrained: finish.assertDrained?.bind(finish),
+            });
           },
           recycler: {
             scanCache, scanZeroRef, TMP_FILE_MAX_AGE_MS: 86400000,
             deleteZeroRefBlobs: p => remove(p.hashes, p.live, { cutoff: Date.now() - 72 * 3600000 }),
-            evictCacheBlobs: p => remove(p.hashes, p.live, { integration: p.integration }),
+            evictCacheBlobs: p => {
+              if (remote) {
+                finishBeforeRemoval();
+                check();
+              }
+              return remove(p.hashes, p.live, { integration: p.integration });
+            },
           },
         });
         const receipt = await maintenance.cleanup(params);
@@ -175,7 +190,7 @@ export function createMediaRemoteCleanup(ports: Ports) {
         }
         return receipt;
       }));
-      const result = await withMediaCleanupHandoff(ports.participants, document, authorized, perform);
+      const result = await withMediaCleanupHandoff(ports.participants, document, ctx, authorized, perform);
       deliver();
       return result;
     } finally { pin.close(); }

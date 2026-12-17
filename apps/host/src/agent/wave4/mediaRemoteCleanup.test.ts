@@ -2,7 +2,13 @@ import type { DocumentRegistration } from '../../assembly/request-document.js';
 import { ownerDatabasePath } from '../../../../desktop/src/main/localDb/modelDefaultsProfile.js';
 import { remoteMediaTraffic } from '../../../../desktop/src/main/device-link/remoteMediaDrainCore.js';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { WebSocket } from 'ws';
+import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
+import { drainReceiptBytes, type DrainRequest } from '../../../../desktop/src/main/device-link/mediaWindowDrainCore.js';
+import { createPlatformClientBridge } from '../../platform/client-bridge.js';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -22,9 +28,12 @@ import { createHostConfirmations } from '../../host-confirmations.js';
 import { createHostIpcRoute } from '../../ipc-route.mjs';
 import { createHostServer } from '../../server.mjs';
 import { resolveHostRegion } from '../../profile-path.mjs';
+import { HistoryWriteIsolation } from '../history-write-isolation.js';
 import { admitHostProfile } from '../handover-admission.js';
 import { createBlobStore } from '../../../../desktop/src/main/cindy-media/blobStore.js';
 import { createDraftProtection } from '../../../../desktop/src/main/cindy-media/storageMaintenanceCore.js';
+import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { createMediaProtectionInventory } from './mediaProtectionInventory.js';
 import { captureSenderOutbox } from './mediaDraftProtector.js';
 import { createMediaRemoteCleanup } from './mediaRemoteCleanup.js';
 
@@ -33,7 +42,7 @@ const entry: HostIpcEntry = {
   channel: 'media-test:cleanup', audience: ['local'], nativeOnly: true, documentScope: 'connection',
   access: 'write', contractVersion: 1, sender: 'trusted-app-renderer', params: [{ type: 'json' }], result: { type: 'json' },
 };
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, separate = false) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'remote-cleanup-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   const cleanup: Array<() => unknown> = [];
@@ -72,10 +81,11 @@ async function fixture(t: TestContext) {
   const openedLedger = fs.lstatSync(db.name, { bigint: true });
   cleanup.push(() => db.close());
   db.exec(migration);
+  db.exec('ALTER TABLE media_refs ADD COLUMN label text');
   const lock = path.join(profile, '.outbox-media.lock');
   db.function('observe_delete', () => {
     events.push(fs.existsSync(lock) ? 'delete' : 'unlocked');
-    if (state.paused) state.pausedWrites++;
+    try { remoteMediaTraffic.capture()(); } catch { state.pausedWrites++; }
     return 1;
   });
   db.exec('CREATE TRIGGER observe_delete BEFORE DELETE ON media_blobs BEGIN SELECT observe_delete(); END');
@@ -126,12 +136,21 @@ async function fixture(t: TestContext) {
   const item = await seed('remote', remote);
   const params = { scope: remote, evictCacheHashes: [item.hash], zeroRefHashes: [] as string[], draftUrls: [] as string[],
     cleanTmpFiles: false, deadDirNames: [] as string[] };
-  const queue = path.join(profile, 'desktop-remote-outbox.json');
+  const queue = ownerScopedPath(profile, 'A', 'desktop-remote-outbox.json');
+  fs.mkdirSync(path.dirname(queue), { recursive: true });
   fs.writeFileSync(queue, JSON.stringify({ version: 1, nextSeq: 1, records: [] }));
   const saved = createDraftProtection(), windows = createDraftProtection();
   const draft = saved.enroll(1, 'A', {});
   draft.report(1, []);
   const memory = new Set([item.hash]);
+  const roster = () => Array.from(participants, doc => ({
+    identity: doc, documentId: doc.document, generation: 1, owner: doc.owner,
+    signal: doc.signal, assertCurrent: () => doc.signal.throwIfAborted(),
+  }));
+  const inventory = createMediaProtectionInventory({
+    profile, authority, admission: () => lease, captureDocument: ctx => roster().find(d => d.documentId === ctx.callerDocument) ?? null,
+    activeDocuments: () => ({ revision: witnesses.revision, documents: roster() }),
+  });
   const run = createMediaRemoteCleanup({ authority, admission: () => lease, captureDocument: controllers.captureDocument,
     participants: {
       captureProfiles() {
@@ -142,6 +161,7 @@ async function fixture(t: TestContext) {
         if (witnesses.invalid === 'ledger') source.ledger = queue;
         return {
           complete: witnesses.invalid !== 'unknown',
+          assertExclusive() { if (witnesses.invalid === 'unfenced') throw Error('writer not excluded'); },
           profiles: witnesses.invalid === 'extra' ? [source, { ...source, root: importSource }] : [source],
           assertCurrent() { if (witnesses.invalid === 'expired') throw Error('profile retired'); },
         };
@@ -164,7 +184,7 @@ async function fixture(t: TestContext) {
             }
             signal.throwIfAborted();
             return {
-              operation: second && witnesses.invalid === 'replay' ? Symbol() : operation,
+              operation: second && witnesses.invalid === 'replay' ? randomUUID() : operation,
               document: second && witnesses.invalid === 'other' ? [...participants][0] : document,
               writers: Number(second && witnesses.invalid === 'writer'),
               localEntries: Number(second && witnesses.invalid === 'memory'),
@@ -174,7 +194,10 @@ async function fixture(t: TestContext) {
             if (witnesses.refused) throw Error('revoked');
             signal.throwIfAborted();
           },
-          release() { witnesses.released++; },
+          release() {
+            witnesses.released++;
+            if (second && witnesses.invalid === 'release') throw Error('release');
+          },
         };
       },
     },
@@ -212,7 +235,7 @@ async function fixture(t: TestContext) {
       assert.deepEqual(owner, state.owner);
       assert.ok(fs.existsSync(lock));
       const current = windows.snapshot();
-      const disk = captureSenderOutbox(state.inventory ? [queue] : []);
+      const disk = state.inventory ? inventory.captureOutbox(root, owner) : captureSenderOutbox([]);
       const urls = [...current.urls, ...disk.urls];
       const hashes = new Set(urls.map(url => store.parseBlobUrl(url)!.hash));
       if (witnesses.invalid === 'hash') hashes.add('unknown');
@@ -231,7 +254,10 @@ async function fixture(t: TestContext) {
   const instanceId = randomUUID(), token = randomUUID();
   const route = createHostIpcRoute({ instanceId, entries: [entry], readOwnerStamp, assertWritable: authority.assertWritable,
     bindings: { [entry.channel]: async ([input], ctx) => {
-      if (input === 'enroll') return true;
+      if (input === 'enroll') {
+        inventory.reportDraftUrls(roster().find(doc => doc.documentId === ctx.callerDocument)!, []);
+        return true;
+      }
       state.request = ctx.signal;
       const result = await run(input as Parameters<typeof run>[0], ctx).finally(state.settled);
       await state.beforeReply();
@@ -239,15 +265,35 @@ async function fixture(t: TestContext) {
     } },
   });
   type Connect = Parameters<typeof controllers.connect>;
+  const keys = generateKeyPairSync('ed25519');
+  const bridge = createPlatformClientBridge({ ownerId: 'A', assertCurrent: () => assert.equal(state.boundary, false) });
+  const peer = separate ? fork(new URL('../../test-support/media-drain-peer.ts', import.meta.url), [profile, db.name], {
+    execArgv: ['--import', './src/loaders/test-slow-fs.ts', '--import', 'tsx', '--import', './src/loaders/register-raw.mjs'],
+  }) : undefined;
+  async function send<T = unknown>(command: string, args = {}) {
+    assert.ok(peer);
+    const timeout = new AbortController();
+    // real-wait: Bound the response from a separate Desktop process using its own clock.
+    const timer = setTimeout(() => timeout.abort(), 30_000);
+    const next = once(peer, 'message', { signal: timeout.signal }).finally(() => clearTimeout(timer));
+    peer.send({ command, ...args });
+    return (await next)[0] as T;
+  }
+  if (peer) cleanup.push(async () => {
+    if (peer.exitCode !== null) return assert.fail('premature desktop exit');
+    const closed = once(peer, 'exit');
+    peer.send({ command: 'quit' });
+    assert.equal((await closed)[0], 0);
+  });
+  const nativeWindowPublicKey = peer ? createPublicKey(await send<string>('key')) : keys.publicKey;
   const server = createHostServer({ instanceId, token, ipcRoute: route, events: createEventHub(),
+    nativeWindowPublicKey, platformClient: () => bridge,
     readSessionOwnerStamp: readOwnerStamp, isOwnerReady: () => !state.boundary,
     connectController(caller: Connect[0], send: Connect[1]) {
       const connection = controllers.connect(caller, send);
       const owner = readOwnerStamp();
       return Object.assign(() => connection(), {
-        registerDocument: (id: string, deliver: Connect[1]) => connection.registerDocument(id, owner, Object.assign(deliver, {
-          bindWindow: () => ({ windowRole: 'main' as const, connectionGeneration: witnesses.revision + 1 }),
-        })),
+        registerDocument: (id: string, deliver: Connect[1]) => connection.registerDocument(id, owner, deliver),
       });
     },
   });
@@ -257,15 +303,39 @@ async function fixture(t: TestContext) {
     server.closeAllConnections();
   }));
   const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const endpoint = url.replace('http:', 'ws:') + '/control/platform/socket';
+  const transport = { endpoint, instanceId, token };
+  if (peer) await send('connect', transport);
+  else {
+    const socket = new WebSocket(endpoint, { headers: { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId } });
+    const rpc = createHostPlatformRpc(socket, {
+      assertCurrent() {},
+      async execute(value: unknown) {
+        const op = value as DrainRequest;
+        if (op.method === 'media.drain') return sign(null, drainReceiptBytes(op), keys.privateKey).toString('base64url');
+        return { id: 'desktop', protocol: 1, pid: process.pid, mediaChannel: randomUUID() };
+      },
+    });
+    cleanup.push(() => rpc.close());
+  }
+  cleanup.push(() => bridge.close());
+  await bridge.call({ method: 'ready' }, { signal: AbortSignal.timeout(5000) });
   let next = 0;
   async function open() {
-    const owner = readOwnerStamp(), document = randomUUID(), stream = randomUUID();
+    const owner = readOwnerStamp(), stream = randomUUID();
+    const time = Date.now().toString(16).padStart(12, '0');
+    const document = time.slice(0, 8) + '-' + time.slice(8) + '-7' + randomUUID().slice(15);
     const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': stream,
       'x-cindy-host-owner': owner.dataOwnerId, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
     const ready = Promise.withResolvers<void>();
+    let challenge: string | null = null;
     const events = startHostEventStream({
       confirmations: true,
-      open: (query, signal) => fetch(url + '/events' + query, { headers, signal }),
+      async open(query, signal) {
+        const response = await fetch(url + '/events' + query, { headers, signal });
+        challenge = response.headers.get('x-cindy-window-challenge');
+        return response;
+      },
       onState(status) { if (status.status === 'connected') ready.resolve(); },
       onError: ready.reject,
       onEvent: event => t.diagnostic('event ' + event.type),
@@ -278,7 +348,16 @@ async function fixture(t: TestContext) {
           'x-cindy-ipc-contract': hostIpcFingerprint(entry) }, signal, body: JSON.stringify({ owner, ...body }) });
       return { status: response.status, body: await response.json() };
     }
-    const opened = await post(DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+    assert.ok(challenge);
+    const born = Date.now(), role = next ? 'secondary' : 'main';
+    const window = { instanceId, streamId: stream, connectionGeneration: 1, documentId: document, owner };
+    const message = ['cindy-window-open', 1, 2, instanceId, stream, challenge, 1, document, born,
+      owner.dataOwnerId, owner.ownerGeneration, role];
+    const proof = peer ? await send('enroll', { window, message }) :
+      sign(null, Buffer.from(JSON.stringify(message)), keys.privateKey).toString('base64url');
+    const opened = await post(DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born, windowBinding: {
+      version: 1, streamId: stream, connectionGeneration: 1, documentId: document, ownerStamp: owner, windowRole: role, proof,
+    } });
     assert.equal(opened.status, 200);
     const ticket = opened.body.result;
     assert.equal((await post(entry.channel, { args: ['enroll'], documentTicket: ticket })).status, 200);
@@ -321,10 +400,10 @@ async function fixture(t: TestContext) {
       assert.equal(fs.existsSync(tmp), expected);
     } };
   }
-  return { profile, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
+  return { send, profile, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
 }
 
-const cycle = ['begin', 'clear', 'delete', 'finish', 'clear'];
+const cycle = ['begin', 'clear', 'finish', 'clear', 'delete'];
 const withheld = ['begin', 'clear', 'finish', 'clear'];
 
 test('remote scope isolates integrations, zero references, dead directories and temporary files', async t => {
@@ -428,8 +507,8 @@ for (const fail of ['begin', 'missing', 'clear', 'finish']) {
     f.state.fail = fail;
     assert.notEqual((await f.a.call()).status, 200);
     assert.equal(f.state.paused, false);
-    assert.deepEqual(f.events, fail === 'finish' ? cycle : fail === 'clear' ? withheld : ['begin']);
-    f.item.exists(fail !== 'finish');
+    assert.deepEqual(f.events, fail === 'finish' || fail === 'clear' ? withheld : ['begin']);
+    f.item.exists(true);
   });
 }
 
@@ -482,11 +561,11 @@ for (const reason of ['hold', 'db', 'release', 'swap', 'owner', 'navigation', 'l
     const f = await fixture(t);
     if (reason === 'navigation') f.state.beforeReply = f.a.retire;
     else if (reason === 'late-db') f.state.beforeReply = () => f.change('db');
-    else f.state.afterFinish = () => f.change(reason);
+    else f.state.beforeReply = () => f.change(reason);
     const reply = await f.a.call();
     assert.equal(reply.status === 200, reason === 'hold');
     if (reason === 'hold') assert.equal(reply.body.result.cacheEvicted.deleted, 1);
-    assert.deepEqual(f.events, ['hold', 'navigation', 'late-db'].includes(reason) ? cycle : cycle.slice(0, 4));
+    assert.deepEqual(f.events, cycle);
     f.item.exists(false);
   });
 }
@@ -505,8 +584,8 @@ test('full cleanup stops all physical removal after a saved revision changes und
 
 test('every participant must acknowledge this operation and release its own pause', async t => {
   const f = await fixture(t);
-  for (const failure of ['unknown', 'extra', 'path', 'foreign', 'ledger', 'inode', 'incomplete', 'duplicate', 'omit',
-    'partial', 'replay', 'other', 'writer', 'memory']) {
+  for (const failure of ['unknown', 'unfenced', 'extra', 'path', 'foreign', 'ledger', 'inode', 'incomplete', 'duplicate', 'omit',
+    'partial', 'release', 'replay', 'other', 'writer', 'memory']) {
     f.witnesses.invalid = failure;
     f.witnesses.released = f.witnesses.pauses = 0;
     assert.notEqual((await f.a.call()).status, 200, failure);
@@ -593,4 +672,78 @@ test('unknown inventory references never count as evidence of absence', async t 
     assert.equal(body.result.cacheEvicted.skipped, 1);
     f.item.exists(true);
   }
+});
+
+test('history isolation must be an idle, unchanged history database, not a disguised member ledger', async t => {
+  const f = await fixture(t);
+  const file = path.join(f.profile, 'history-write-isolation.db');
+  const isolation = new HistoryWriteIsolation(file);
+  try {
+    const target = { resources: ['project'], executor: 'worker', baseline: 'version' };
+    isolation.claim('first', target);
+    assert.notEqual((await f.a.call()).status, 200);
+    f.item.exists(true);
+  } finally { isolation.close(); }
+  const db = new Database(file);
+  try {
+    db.exec('DELETE FROM history_write; CREATE TABLE unknown (payload TEXT)');
+    assert.notEqual((await f.a.call()).status, 200);
+    f.item.exists(true);
+    db.exec('DROP TABLE unknown');
+    f.state.afterSnapshot = () => db.exec('CREATE TABLE messages (body TEXT)');
+    assert.notEqual((await f.a.call()).status, 200);
+    f.item.exists(true);
+    f.state.afterSnapshot = () => {};
+    db.exec('DROP TABLE messages');
+    assert.equal((await f.a.call()).status, 200);
+    f.item.exists(false);
+  } finally { db.close(); }
+});
+
+test('Desktop process drains both windows and the persistent cache before a fresh signed retry', async t => {
+  const f = await fixture(t, true);
+  const sample = await f.send<{ hash: string; pid: number; seed?: string; writeMs: number }>('write');
+  const { hash } = sample;
+  assert.notEqual(sample.pid, process.pid);
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    assert.equal(sample.seed, process.env.CINDY_TEST_SLOW_FS_SEED);
+    assert.ok(sample.writeMs > 0);
+    t.diagnostic(JSON.stringify(sample));
+  }
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  const row = () => f.db.prepare('SELECT hash FROM media_refs WHERE origin_id=? AND hash=?').pluck().get(remote, hash);
+  assert.equal(row(), hash);
+  const pending = f.a.call();
+  assert.equal(await f.send('entered'), 2);
+  f.item.exists(true);
+  assert.deepEqual(f.events, []);
+  assert.match(await f.send<string>('finish'), /REMOTE_MEDIA_CACHE_CLEARED/);
+  assert.notEqual((await pending).status, 200);
+  for (const mode of ['missing', 'epoch', 'opened', 'lost', 'replay']) {
+    await f.send('mode', { mode });
+    assert.notEqual((await f.a.call()).status, 200, mode);
+    f.item.exists(true);
+    assert.equal(row(), hash);
+  }
+  await f.send('mode', { mode: 'late' });
+  const interrupt = new AbortController();
+  const late = f.a.call(f.params, f.a.ticket, interrupt.signal);
+  await Promise.race([f.send('waiting'), late.then(() => assert.fail('unfinished drain'))]);
+  interrupt.abort();
+  await assert.rejects(late, { name: 'AbortError' });
+  assert.equal(await f.send('resume'), true);
+  f.item.exists(true);
+  assert.equal(await f.send('mode', { mode: '' }), 0);
+  for (const change of ['new-window', 'refill', 'read']) {
+    f.state.afterSnapshot = () => f.send(change);
+    const reply = await f.a.call();
+    assert.equal(reply.body.result.protectionComplete, false, change);
+    assert.equal(reply.body.result.cacheEvicted.deleted, 0, change);
+    f.item.exists(true);
+  }
+  f.state.afterSnapshot = () => {};
+  assert.equal((await f.a.call()).body.result.cacheEvicted.deleted, 1);
+  f.item.exists(false);
+  assert.equal(row(), hash);
+  assert.equal(await f.send('read'), true);
 });

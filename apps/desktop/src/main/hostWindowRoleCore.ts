@@ -1,3 +1,4 @@
+import { createMediaWindows } from './device-link/mediaWindowDrainCore.js';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent, WebContents, WebFrameMain } from 'electron';
 import type { HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
@@ -9,6 +10,7 @@ import type { HostIpcOwnerView } from './host-ipc-proxy.js';
 import { isRegionalRequest, regionalConnectionId, regionalDesktopId, regionalSigningBytes, type RegionalCommand } from './im/regionalControlProtocolCore.js';
 
 const identity = generateKeyPairSync('ed25519');
+export const mediaWindows = createMediaWindows(identity.privateKey);
 export const nativeWindowPublicKey = identity.publicKey;
 
 type Role = 'main' | 'secondary';
@@ -109,6 +111,8 @@ export function createHostWindowRoles(source: WindowSource) {
       if (active.aborted || ready !== progress || !current()) expired();
       target.check();
     };
+    mediaWindows.enroll({ frame: target.frame, documentId, instanceId, streamId, connectionGeneration,
+      owner: ownerStamp, signal: active, check });
     return {
       metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,
         documentId, ownerStamp, proof },

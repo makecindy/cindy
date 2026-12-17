@@ -18,12 +18,14 @@ type Stream = {
   signal: AbortSignal;
   current?(stamp: HostIpcOwnerStamp): boolean;
   readonly windowSignal?: AbortSignal;
+  readonly windowKey?: KeyObject;
   takeWindowBinding?(stamp: HostIpcOwnerStamp): WindowBinding | undefined;
 };
 type Scope = { stream?: Stream; document: string; instance: string; owner: HostIpcOwnerStamp };
 const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
 const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown, instance: string, stamp: HostIpcOwnerStamp) => string>();
 const contexts = new WeakMap<object, {
+  scope: Scope;
   binding?: WindowBinding;
   signal: AbortSignal;
   check(): void;
@@ -37,6 +39,15 @@ export function requireHostWindowBinding(context: object) {
   const life = contexts.get(context) ?? deny();
   life.check();
   return life.binding ?? deny();
+}
+
+export function captureMediaWindow(context: object) {
+  const { scope, check } = contexts.get(context) ?? deny();
+  const { connectionGeneration } = requireHostWindowBinding(context);
+  const stream = scope.stream;
+  if (!stream?.windowKey || !stream.windowSignal || stream.windowSignal.aborted) return deny();
+  return { instanceId: scope.instance, documentId: scope.document, streamId: stream.id,
+    connectionGeneration, key: stream.windowKey, signal: stream.windowSignal, check };
 }
 
 export function getHostDocumentLifetime(context: object) {
@@ -334,7 +345,7 @@ export function createHostDocumentRegistry(now = Date.now) {
         }
       }
       let captured = false;
-      contexts.set(context, { binding: life.windowBinding, signal: life.abort.signal, check, capture(sessionId, retained) {
+      contexts.set(context, { scope, binding: life.windowBinding, signal: life.abort.signal, check, capture(sessionId, retained) {
         check();
         if (captured || !writable || session !== sessionId || !Array.isArray(dirs)) return deny();
         const time = now();

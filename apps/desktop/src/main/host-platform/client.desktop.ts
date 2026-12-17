@@ -8,7 +8,10 @@ import { isSshWindowConfirmation } from '@cindy/maker-shared/host-ssh-window';
 import { registeredDesktopClientId } from '../devStartupStatus.js';
 import { runSshWindowRequest } from './ssh-window.desktop.js';
 import { checkForwardedProjectWrite } from './project-writes.desktop.js';
-import { app, webContents } from 'electron';
+import { mediaWindows } from '../hostWindowRoleCore.js';
+import { clearLocalEntries } from '../device-link/remoteMediaMemoryCore.js';
+import type { DrainRequest } from '../device-link/mediaWindowDrainCore.js';
+import { app, webContents, BrowserWindow } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { COMPUTER_TOOL_NAMES } from '@cindy/mcps/computer';
@@ -58,7 +61,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
     contents.on('will-attach-webview', beforeAttach);
     guarded.set(contents, onceWebContentsEvent(contents, 'destroyed', () => guarded.delete(contents)));
   };
-  const created = (_event: Electron.Event, contents: Electron.WebContents) => guard(contents);
+  const created = (_event: Electron.Event, contents: Electron.WebContents) => { mediaWindows.invalidate(); guard(contents); };
   app.on('web-contents-created', created);
   webContents.getAllWebContents().forEach(guard);
   const resume = () => {
@@ -68,7 +71,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
     maintenancePause = null;
     return true;
   };
-  const execute = async (value: unknown, signal: AbortSignal): Promise<unknown> => {
+  const execute = async (value: unknown, signal: AbortSignal, media: ReturnType<typeof mediaWindows.connect>): Promise<unknown> => {
       if (!value || typeof value !== 'object') throw Error('PLATFORM_OPERATION_INVALID');
       const op = value as Record<string, any>;
       if (op.method === 'identity') {
@@ -77,12 +80,13 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
         ownerId = op.ownerId; ownerScope = activeOwnerScopeKey();
         retryMs = 250;
         const registrationId = registeredDesktopClientId();
-        return { protocol: 1, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults), pluginTransferStatus: true,
+        return { protocol: 1, mediaChannel: media.channel, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults), pluginTransferStatus: true,
           ...(registrationId && { sshWindowRegistrationId: registrationId }),
         };
       }
       if (!ownerId) throw Error('PLATFORM_IDENTITY_REQUIRED');
       check(); signal.throwIfAborted();
+      if (op.method === 'media.drain') return media.drain(op as DrainRequest, signal);
       if (op.method === 'resume') return resume();
       if (op.method === 'freeze') {
         if (pause) return true;
@@ -190,7 +194,17 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
       headers: { authorization: `Bearer ${config.token}`, 'x-cindy-host-instance': config.instanceId! },
       followRedirects: false, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false,
     });
-    const peer = rpc = createHostPlatformRpc(socket, { assertCurrent: check, execute });
+    const original = socket;
+    const media = mediaWindows.connect({
+      instanceId: config.instanceId!, owner: getAuthState, clear: clearLocalEntries,
+      frames: () => BrowserWindow.getAllWindows().map(window => window.webContents.mainFrame),
+      check() {
+        check();
+        if (pause || socket !== original || original.readyState !== WebSocket.OPEN ||
+            getAuthState().ownerBoundaryPending || !getAuthState().canEnterApp) throw Error('PLATFORM_OWNER_CHANGED');
+      },
+    });
+    const peer = rpc = createHostPlatformRpc(socket, { assertCurrent: check, execute: (op, signal) => execute(op, signal, media) });
     socket.on('error', () => { });
     socket.once('close', () => {
       void peer.whenDrained().then(() => {

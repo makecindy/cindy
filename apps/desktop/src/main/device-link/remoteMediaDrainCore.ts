@@ -6,6 +6,7 @@ function unavailable(): never {
 
 export function createRemoteMediaDrain() {
   let generation = 0;
+  let activity = 0;
   const pauses = new Set<object>();
   const pending = new Set<Promise<boolean>>();
 
@@ -20,6 +21,7 @@ export function createRemoteMediaDrain() {
     check();
     if (pauses.size) unavailable();
     const settled = Promise.withResolvers<boolean>();
+    activity++;
     pending.add(settled.promise);
     let success = false;
     try {
@@ -54,7 +56,7 @@ export function createRemoteMediaDrain() {
     return Object.assign(release, { drain, assertDrained });
   }
 
-  return { generation: () => generation, invalidate: () => { generation++; }, capture, track, pause };
+  return { activity: () => activity, generation: () => generation, invalidate: () => { generation++; }, capture, track, pause };
 }
 
 export const remoteMediaTraffic = createRemoteMediaDrain();
