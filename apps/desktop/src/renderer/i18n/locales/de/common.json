@@ -18143,8 +18143,6 @@
     },
     "planReview": {
       "title": "Plan des Agents prüfen",
-      "hintSelect": "Wähle Text aus, um dem Agent einen Kommentar zu hinterlassen",
-      "hintEditMode": "Nutze den @-Kommentarmodus für Inline-Kommentare",
       "restoreAria": "Planansicht wiederherstellen",
       "toolbar": {
         "edit": "Plan bearbeiten",

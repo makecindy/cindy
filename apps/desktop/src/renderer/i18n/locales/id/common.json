@@ -18125,8 +18125,6 @@
     },
     "planReview": {
       "title": "Tinjau rencana Agent",
-      "hintSelect": "Pilih teks untuk meninggalkan komentar bagi Agent",
-      "hintEditMode": "Pakai mode @ Komentar untuk menambahkan komentar sebaris",
       "restoreAria": "Pulihkan tampilan rencana",
       "toolbar": {
         "edit": "Ubah rencana",
