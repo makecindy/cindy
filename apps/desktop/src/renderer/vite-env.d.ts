@@ -1681,7 +1681,10 @@ interface ElectronAPI {
     ) => Promise<{ disabled: string[] }>;
     peekPendingInstall: () => Promise<import('../shared/cindyFile').PendingCindyFileInstall | null>;
     onChanged: (
-      callback: (payload: { ghosts: import('../shared/ghost').InstalledGhost[] }) => void,
+      callback: (payload: {
+        ghosts: import('../shared/ghost').InstalledGhost[];
+        rosterChanged?: boolean;
+      }) => void,
     ) => () => void;
     /** Host 校验 setup action 后请求打开固定的本地配置入口。 */
     onSetupNavigate: (
@@ -5167,6 +5170,7 @@ interface ElectronAPI {
     statRemotePath: (
       id: string,
       path: string,
+      intent?: 'select-project',
     ) => Promise<{ kind: 'dir' | 'file' | 'missing'; resolvedPath: string }>;
     mkdirPRemote: (id: string, path: string) => Promise<{ resolvedPath: string }>;
     setAutoConnect: (
@@ -5314,14 +5318,14 @@ interface ElectronAPI {
         hasSnapshot: boolean;
         /** 发消息时的自动重建失败过；旧被控端没有此字段（按旧行为提示）。 */
         autoRestoreFailed?: boolean;
-        autoRestoreFailureReason?: 'git-error' | 'references-unverified';
+        autoRestoreFailureReason?: 'git-error' | 'references-unverified' | 'in-use' | 'state-changed';
       }
     | { state: 'gone'; worktreePath: string }
   >;
   worktreeRestoreForSession: (sessionId: string) => Promise<{
     ok: boolean;
     snapshotApplied?: boolean;
-    reason?: 'gone' | 'no-worktree' | 'git-error' | 'references-unverified';
+    reason?: 'gone' | 'no-worktree' | 'git-error' | 'references-unverified' | 'in-use' | 'state-changed';
     detail?: string;
   }>;
   /** worktree 回收完成后，按实际受影响的 sessionId 增量更新本机缓存。 */

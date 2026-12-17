@@ -5844,10 +5844,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     statRemotePath: (
       id: string,
       path: string,
+      intent?: 'select-project',
     ): Promise<{
       kind: 'dir' | 'file' | 'missing';
       resolvedPath: string;
-    }> => ipcRenderer.invoke('maker:remote-ssh:stat-remote-path', { id, path }),
+    }> => ipcRenderer.invoke('maker:remote-ssh:stat-remote-path',
+      intent === 'select-project' && process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) ? { id, path, intent } : { id, path }),
 
     mkdirPRemote: (
       id: string,
@@ -7790,7 +7792,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         : ipcRenderer.invoke('maker:review:start', input),
     listAgentCommands: (
       agentKind: 'claude-code' | 'codex' | 'pi',
-      params: { sessionId?: string; allowManagedPiPackagePreview?: boolean } = {},
+      params: {
+        sessionId?: string;
+        allowManagedPiPackagePreview?: boolean;
+        forceReload?: boolean;
+      } = {},
     ): Promise<{
       success: boolean;
       error?: string;

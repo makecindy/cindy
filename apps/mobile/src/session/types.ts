@@ -60,6 +60,7 @@ export interface RemoteSession {
   activeTurnStartedAt?: number | null;
   interruptedTurnStartedAt?: number | null;
   lastTurnEndedAt?: number | null;
+  lastTurnInboxPolicy?: 'silent' | 'notify' | null;
   status: RemoteSessionStatus;
   agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   agentDeviceId?: string | null;

@@ -205,6 +205,19 @@ it('closes the task context menu on Escape and restores the row instead of the p
   });
 });
 
+it('restores the task row when Escape dismisses the move submenu and its context menu', async () => {
+  render(<Harness contextMenu />);
+  const row = screen.getByRole('button', { name: 'Task row' });
+  await act(async () => { fireEvent.contextMenu(row, { button: 2 }); });
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'moveToProject' }), { key: 'ArrowRight' });
+  const submenu = await screen.findByRole('menu', { name: 'moveToProject' });
+  fireEvent.keyDown(submenu, { key: 'Escape' });
+  await waitFor(() => {
+    expect(screen.queryAllByRole('menu')).toHaveLength(0);
+    expect(document.activeElement).toBe(row);
+  });
+});
+
 it('dismisses on an outside click without restoring the task row', async () => {
   const user = userEvent.setup();
   render(<><button>Outside control</button><Harness contextMenu /></>);

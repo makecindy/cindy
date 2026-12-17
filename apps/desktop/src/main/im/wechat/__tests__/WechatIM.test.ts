@@ -271,7 +271,9 @@ describe('WechatIM host boundary', () => {
       };
     }) as DbClient['tx']);
     const dispatchAgentTurn = vi.fn(async (_input: {
-      turnPermissionPolicy?: { confirmationSurface: string }; requesterIsOwner?: boolean;
+      turnPermissionPolicy?: { confirmationSurface: string; autoReviewContext?: { requesterAuthority: string; source: string } };
+      requesterIsOwner?: boolean;
+      messageOrigin?: { chat?: { kind: string }; sender?: { id: string; isOwner: boolean } };
       inheritCompanionOwnerPermissions?: boolean;
       groupHistoryAccess?: { access: string; lane: { chatId: string; threadId: string } };
       channelToolScope?: {
@@ -298,8 +300,15 @@ describe('WechatIM host boundary', () => {
       await vi.waitFor(() => expect(dispatchAgentTurn).toHaveBeenCalledOnce());
       const input = dispatchAgentTurn.mock.calls[0]![0];
       expect(input.inheritCompanionOwnerPermissions).toBe(true);
-      expect(input.requesterIsOwner).toBe(companion ? peer === 'owner' : undefined);
+      expect(input.requesterIsOwner).toBe(peer === 'owner');
+      expect(input.messageOrigin).toEqual(
+        companion ? { chat: { kind: 'direct' }, sender: { id: peer, isOwner: peer === 'owner' } } : undefined,
+      );
       expect(input.turnPermissionPolicy?.confirmationSurface).toBe('channel');
+      expect(input.turnPermissionPolicy?.autoReviewContext).toEqual({
+        requesterAuthority: peer === 'owner' ? 'owner' : 'guest',
+        source: 'direct',
+      });
       expect(input.groupHistoryAccess).toMatchObject({ access: 'lane', lane: { chatId: peer, threadId: '' } });
       if (peer.trim()) {
         expect(input.channelToolScope).toEqual({

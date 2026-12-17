@@ -330,13 +330,17 @@ export function restoreWorkerDraft(
   };
 }
 
+export function resolveCompanionWorkerRole(companion?: { name: string } | null): string {
+  return companion?.name.trim().slice(0, 32) || 'teammate';
+}
+
 export function resolveWorkerDraftRole(
   { selectedRole, customRole }: WorkerDraftValues,
   companion: { name: string } | null,
   builtinRoleName: (role: string) => string,
 ): string {
   return companion
-    ? (companion.name.trim().slice(0, 32) || 'teammate')
+    ? resolveCompanionWorkerRole(companion)
     : (selectedRole ?? resolveCustomWorkerRole(customRole, builtinRoleName));
 }
 
