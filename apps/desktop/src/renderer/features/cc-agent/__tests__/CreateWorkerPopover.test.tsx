@@ -9201,6 +9201,62 @@ describe('controlled Lead Worker project selection', () => {
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('worktree');
   });
+  it('allows the remote default while loading without synthesizing project fields', async () => {
+    const pending = Promise.withResolvers<WorkerProjectContext>();
+    projectContext.mockReturnValue(pending.promise);
+    const { result } = renderHook(() => useWorkerProjectSelection(true, 'lead-1', true, { deviceId: 'host-b' }));
+    expect(result.current.ready).toBe(true);
+    expect(result.current.fields).toEqual({});
+    await act(async () => pending.resolve({ ...context, selected: { ...context.selected, exists: false } }));
+    expect(result.current.ready).toBe(false);
+  });
+
+  it('keeps an explicit remote directory blocked while loading and after failure', async () => {
+    const pending = Promise.withResolvers<WorkerProjectContext['selected']>();
+    const { result } = renderHook(() => useWorkerProjectSelection(true, 'lead-1', true, { deviceId: 'host-b' }));
+    await waitFor(() => expect(result.current.context).toBeTruthy());
+    projectContext.mockReturnValueOnce(pending.promise);
+    act(() => result.current.select('/other'));
+    expect(result.current.ready).toBe(false);
+    await act(async () => pending.reject(new Error('offline')));
+    expect(result.current.failed).toBe(true);
+    expect(result.current.ready).toBe(false);
+    expect(result.current.fields).toEqual({});
+  });
+
+  it('shares a failed Lead project read across single and team modes until an explicit retry', async () => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    projectContext.mockRejectedValueOnce(new Error('offline'));
+    render(<CreateWorkerPopover {...props} onCreate={vi.fn()}
+      appendTeam={{ id: 'retry-project', existingMembers: [] }}
+      appendTeamLimits={{ activeCount: 0, hardLimit: 5 }}
+      teamEnable={{ leadName: 'Lead', onSubmit: vi.fn() }} />);
+    await screen.findByText('orca.workerProject.fallbackDefault');
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const canvas = within(await screen.findByTestId('worker-team-canvas'));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
+    const editor = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    await editor.findByText('orca.workerProject.fallbackDefault');
+    expect(projectContext.mock.calls).toEqual([['lead-1']]);
+
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    await editor.findByText('orca.workerProject.fallbackDefault');
+
+    const pending = Promise.withResolvers<WorkerProjectContext>();
+    projectContext.mockReturnValueOnce(pending.promise);
+    fireEvent.click(editor.getByRole('button', { name: 'commonUi.retry' }));
+    await waitFor(() => expect(projectContext).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    fireEvent.click(await editor.findByRole('button', { name: 'commonUi.retry' }));
+    await act(async () => pending.resolve(context));
+    await editor.findByRole('button', { name: 'orca.workerProject.label' });
+    expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1']]);
+  });
+
   it('allows default creation when the initial remote context read fails', async () => {
     projectContext.mockRejectedValue(new Error('offline'));
     const onCreate = vi.fn();

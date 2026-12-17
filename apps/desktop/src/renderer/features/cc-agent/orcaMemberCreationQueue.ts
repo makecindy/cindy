@@ -14,7 +14,8 @@ import {
   type OrcaActiveTeamRoster,
   type OrcaCreationRosterWorker,
 } from './orcaMemberCreationState';
-import { createWorkerLabel } from './workerLabel';
+import type { OrcaWorkerLabelSuggestions } from '../../../shared/orcaWorkerLabelSuggestion';
+import { createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel } from './workerLabel';
 
 export type { OrcaActiveTeamCreationState } from './orcaMemberCreationState';
 
@@ -94,6 +95,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
   } | null = null;
   let teamId: string | null = input.expectedTeamId ?? null;
   let stopReason: StopReason | null = null;
+  let labelSuggestions: OrcaWorkerLabelSuggestions | undefined;
 
   function publish(patch: Partial<OrcaMemberCreationQueueSnapshot>) {
     snapshot = { ...snapshot, ...patch };
@@ -164,7 +166,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       if (member.progress.status !== 'pending') continue;
       const label = member.label && !occupied.some(used => used.toLowerCase() === member.label)
         ? member.label
-        : createWorkerLabel(members[i].form.role, occupied);
+        : createWorkerLabel(workerRoleForLabel(members[i].form.role, labelSuggestions), occupied);
       if (occupied.some(used => used.toLowerCase() === label)) {
         skipPending('state-unavailable');
         return false;
@@ -320,6 +322,13 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     if (leadSessionId === null) {
       skipPending('state-unavailable');
       return;
+    }
+    if (labelSuggestions === undefined) {
+      const request = requestWorkerLabelSuggestions(members.map(({ form }) => form.role));
+      if (request) {
+        labelSuggestions = await request;
+        if (!canSend()) return;
+      }
     }
     let state = await readState(leadSessionId);
     if (!canSend()) return;

@@ -40,9 +40,10 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-16
-verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
+verified: 2026-12-17
+verifiedRevision: ab1e34e6c46692c9de048db11803c9aa4e8edba0
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -55,6 +56,8 @@ verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
 
 - **按需创建** 适合先查代码。Cindy 会记住任务开始时所选分支的提交，只读查询这次提交。让 Cindy 编辑、编译或测试时，它会把同一版代码检出到独立工作区，在原任务里继续。主目录里的未提交修改不会带进来。
 - **立即创建** 适合一开始就要开发，或要在输入框中用 `@` 挑选副本里的文件。选择稀疏检出配置后，创建副本时仍会使用这份配置。
+
+本机 Claude Code 从只读快照创建隔离副本前，会先请你确认。如果快照限制了外部仓库查询，切换到自动模式仍会保留快照。你可以在原任务里说“请申请创建隔离副本，继续刚才的查询”。确认创建后，Cindy 会检出同一提交并继续。命令和联网请求仍按当前权限处理。拒绝创建会保留只读状态。如果 GitHub 查询不可用，请检查 cindy-github 插件是否已安装、启用并获得授权。
 
 桌面和手机会在当前客户端记住项目选择。远程操作时，不同电脑上的同名项目分别保存。没有设置过的远程项目沿用执行电脑的默认值。仓库以往准备较慢时，菜单会推荐按需创建。按需查询支持执行电脑上的 Claude Code、Codex 和 Pi。使用其他引擎或执行端不支持时，开启隔离的任务会先准备副本。准备失败时，检查磁盘空间和项目目录后重新发送消息。
 

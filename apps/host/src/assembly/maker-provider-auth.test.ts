@@ -493,7 +493,7 @@ const login = 'maker:provider:oauth:login';
 const stop = 'maker:provider:oauth:cancel';
 const logout = 'maker:provider:oauth:logout';
 
-async function imported(t: TestContext) {
+async function imported(t: TestContext, failFirstRequest = false) {
   const f = await fixture(t);
   const a = f.openWindow('main'), b = f.openWindow('secondary');
   const sample = JSON.parse(PROVIDER_IMPORT_EXAMPLE_JSON);
@@ -514,6 +514,7 @@ async function imported(t: TestContext) {
     async fetchImpl(url) {
       if (url === sample.auth.deviceAuthorizationUrl) {
         attempts++;
+        if (failFirstRequest && attempts === 1) throw new Error('private fixture detail');
         return Response.json({ device_code: 'fixture-only', user_code: 'FAKE', verification_uri: 'https://example.invalid/',
           expires_in: 300, interval: 1 });
       }
@@ -534,6 +535,20 @@ async function imported(t: TestContext) {
   return { ...f, a, b, providerId, args, run, exchange, attempts: () => attempts,
     connected: () => f.providerConfig.oauth.hasGenericOAuthLogin(providerId) };
 }
+
+test('generic OAuth reports a safe failure before device progress and allows retry', async t => {
+  const f = await imported(t, true);
+  assert.deepEqual(await f.a.send(login, f.args), { ok: false, reason: 'login_failed' });
+  assert.deepEqual(f.a.progress, []);
+  assert.equal(f.connected(), false);
+  assert.equal(f.state.writes, 0);
+  const { done } = await f.run();
+  f.exchange.resolve();
+  assert.deepEqual(await done, { ok: true });
+  assert.equal(f.attempts(), 2);
+  assert.equal(f.a.progress.length, 1);
+  assert.equal(f.state.writes, 1);
+});
 
 test('OAuth import scopes progress and commits credentials once in the importing window', async t => {
   const f = await imported(t);

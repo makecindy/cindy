@@ -3781,6 +3781,24 @@ describe('AcpAgent (the acp engine)', () => {
     expect(stopped).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { method: 'session/resume', caps: { sessionCapabilities: { resume: {} } }, configOptions: [] },
+    { method: 'session/load', caps: { loadSession: true }, configOptions: [
+      { id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: '', options: [] },
+    ] },
+  ])('reports an unavailable model catalog for a companion restored via $method', async ({ method, caps, configOptions }) => {
+    const fake = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => ({ configOptions }) } });
+    const policy = { mode: 'allowlist' as const, configured: [], catalog: [] };
+    const failure = await createAcpAgent(() => fake.transport).startSession({
+      workingDir: '/w', model: 'chosen', providerId: 'acp-plugin:sample:engine', resumeSessionId: 'old-1',
+      botRuntimeProfile: { botId: 'research', profileVersion: 1, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as AgentStartupStoppedError).cause).toBeInstanceOf(AcpModelCatalogUnavailableError);
+    expect(fake.prompts).toHaveLength(0);
+    expect(fake.closedByClient).toBe(true);
+  });
+
   it.each(['missing', 'refused', 'kept-previous'] as const)('never sends a companion message on a different model: %s', async condition => {
     const offered = { id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'first',
       options: [{ value: 'first', name: 'First' }, ...(condition === 'missing' ? [] : [{ value: 'chosen', name: 'Chosen' }])] };
