@@ -104,7 +104,7 @@ export interface SendToSessionCreateBreakerRunInput<TResult extends { ok: boolea
   callerSessionId?: string;
   isLocalTarget: boolean;
   signal?: AbortSignal;
-  execute: (signal?: AbortSignal, onLocalSessionAllocated?: (sessionId: string) => void) => Promise<TResult>;
+  execute: (signal?: AbortSignal, onLocalSessionAllocationChanged?: (sessionId: string | null) => void) => Promise<TResult>;
   cancelledResult: () => TResult;
   rejectedResult: (rejection: SendToSessionCreateBreakerRejection) => TResult;
 }
@@ -143,7 +143,7 @@ interface CallerBucket {
 interface ScopeState {
   hostTimestamps: number[];
   inFlightAll: number;
-  localReservations: Set<{ sessionId?: string }>;
+  localReservations: Set<{ sessionId?: string | null }>;
   callers: Map<string, CallerBucket>;
   lastTouchedAt: number;
 }
@@ -530,7 +530,7 @@ export function createSendToSessionCreateBreaker(
         const maxConcurrent = resolveMaxConcurrentRunning();
         let activeCount = activeSessions.size;
         for (const reservation of scope.localReservations) {
-          if (reservation.sessionId === undefined || !activeSessions.has(reservation.sessionId)) {
+          if (!reservation.sessionId || !activeSessions.has(reservation.sessionId)) {
             activeCount += 1;
           }
         }
@@ -627,7 +627,7 @@ export function createSendToSessionCreateBreaker(
       const reservedGeneration = generation;
       caller.inFlight += 1;
       scope.inFlightAll += 1;
-      const reservation: { sessionId?: string } | undefined = input.isLocalTarget ? {} : undefined;
+      const reservation: { sessionId?: string | null } | undefined = input.isLocalTarget ? {} : undefined;
       if (reservation) scope.localReservations.add(reservation);
       let countsTowardQuota = false;
 
@@ -637,7 +637,7 @@ export function createSendToSessionCreateBreaker(
         return result;
       } finally {
         if (reservedGeneration === generation) {
-          if (countsTowardQuota || reservation?.sessionId !== undefined) {
+          if (reservation?.sessionId !== null && (countsTowardQuota || reservation?.sessionId !== undefined)) {
             const recordedAt = now();
             caller.timestamps.push(recordedAt);
             caller.lastTouchedAt = recordedAt;

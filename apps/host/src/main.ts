@@ -1799,7 +1799,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       readSource: async id => sessionStorage?.get(id),
     }),
     listActiveSessionIds: () => {
-      const running = listHostInTurnSessionIds();
+      const running = [...listHostInTurnSessionIds(), ...inputQueue.listSessionsPreparingHandoffFirstInput()];
       return hostWorktreeProvisioning?.listRunningAndProvisioningSessionIds(running) ?? running;
     },
     hibernateTaskWorktree: createHibernateTaskWorktreeService(hibernation),

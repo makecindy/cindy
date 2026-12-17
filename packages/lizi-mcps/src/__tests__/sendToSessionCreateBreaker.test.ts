@@ -361,9 +361,9 @@ describe('createSendToSessionCreateBreaker', () => {
     const registry = new XdtHelperToolRegistry();
     const entered = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
-    const sendToSession = vi.fn<SendToSessionCallback>(async ({ message, onLocalSessionAllocated }) => {
+    const sendToSession = vi.fn<SendToSessionCallback>(async ({ message, onLocalSessionAllocationChanged }) => {
       if (message === 'first') {
-        onLocalSessionAllocated?.('first-task');
+        onLocalSessionAllocationChanged?.('first-task');
         activeSessions.add('first-task');
         entered.resolve();
         await finish.promise;
@@ -389,6 +389,29 @@ describe('createSendToSessionCreateBreaker', () => {
     const blocked = parseToolResult(await registry.call('send_to_session', { message: 'third' }));
     expect(blocked).toMatchObject({ errorCode: 'RATE_LIMITED', data: { breaker_reason: 'caller_burst_limit', current: 2 } });
     expect(sendToSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases creation quota only when a provisional allocation was confirmed rolled back', async () => {
+    const breaker = createSendToSessionCreateBreaker({
+      limits: { callerBurstLimit: 1, hostBurstLimit: 1 },
+    });
+    const registry = new XdtHelperToolRegistry();
+    const sendToSession = vi.fn<SendToSessionCallback>(async ({ message, onLocalSessionAllocationChanged }) => {
+      onLocalSessionAllocationChanged?.(message);
+      if (message === 'rolled-back') onLocalSessionAllocationChanged?.(null);
+      return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: 'Worktree failed' };
+    });
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'caller', agentKind: 'claude-code', workingDir: '/repo' }),
+      sendToSession,
+      createBreaker: breaker,
+    });
+
+    for (const message of ['rolled-back', 'rolled-back', 'retained']) {
+      expect(parseToolResult(await registry.call('send_to_session', { message })).errorCode).toBe('WORKTREE_UNAVAILABLE');
+    }
+    expect(parseToolResult(await registry.call('send_to_session', { message: 'blocked' })).errorCode).toBe('RATE_LIMITED');
+    expect(sendToSession).toHaveBeenCalledTimes(3);
   });
 
   it('does not consume quota on definite validation failures, does consume on uncertain outcomes, and isolates account scopes', async () => {

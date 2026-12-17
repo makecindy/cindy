@@ -173,7 +173,7 @@ import {
   getHandoffProvisioningService,
   captureRemotePluginTaskOpener,
   isSessionInTurn,
-  listRunningAndProvisioningSessionIds,
+  listActiveHandoffSessionIds,
   getTaskActionInputState,
   getSessionInputProvenance,
   isActiveInputAccountScoped,
@@ -281,7 +281,7 @@ function getDesktopSendToSessionCreateBreaker() {
     const breakerLogger = createLogger('mcp/cindy_helper:create-breaker');
     desktopSendToSessionCreateBreaker = createSendToSessionCreateBreaker({
       getScopeKey: () => activeOwnerScopeKey(),
-      listActiveSessionIds: () => listRunningAndProvisioningSessionIds(),
+      listActiveSessionIds: () => listActiveHandoffSessionIds(),
       readDelegationDepth: (sessionId, maxHops) => {
         const db = isAppSessionBoundaryPending() ? null : tryGetDbClient();
         return readSessionDelegationDepth(db, sessionId, maxHops);
@@ -2134,7 +2134,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         agentDeviceId,
         silent,
         signal,
-        onLocalSessionAllocated,
+        onLocalSessionAllocationChanged,
       }) => {
         if (signal?.aborted) {
           return { ok: false, errorCode: 'REQUEST_CANCELLED', message: 'Task creation cancelled by caller.' };
@@ -2291,7 +2291,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             ...(modelGroup !== undefined ? { modelGroup } : {}),
             ...(silent === true ? { silent: true } : {}),
             ...(signal ? { signal } : {}),
-            ...(onLocalSessionAllocated ? { onLocalSessionAllocated } : {}),
+            ...(onLocalSessionAllocationChanged ? { onLocalSessionAllocationChanged } : {}),
           }, true, recordCreation ? (childId) => {
             finishCreation = beginTeammateTaskCreation(childId);
           } : undefined);

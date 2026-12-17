@@ -55,7 +55,7 @@ export type SendToSessionCallback = (params: {
   silent?: boolean;
   idempotencyKey?: string;
   signal?: AbortSignal;
-  onLocalSessionAllocated?: (sessionId: string) => void;
+  onLocalSessionAllocationChanged?: (sessionId: string | null) => void;
 }) => Promise<
   ControlResult<
     {
@@ -704,7 +704,7 @@ export function registerSendToSessionTool(
           ...replyAccessFields(remote, true),
         });
       }
-      const executeSend = (effectiveSignal?: AbortSignal, onLocalSessionAllocated?: (sessionId: string) => void) => deps.sendToSession({
+      const executeSend = (effectiveSignal?: AbortSignal, onLocalSessionAllocationChanged?: (sessionId: string | null) => void) => deps.sendToSession({
         targetSessionId: localTargetId,
         ...(file_paths ? { filePaths: file_paths } : {}),
         ...(expires_at !== undefined ? { expiresAtMs: Date.parse(String(expires_at)) } : {}),
@@ -727,7 +727,7 @@ export function registerSendToSessionTool(
         ...(silent === true ? { silent: true } : {}),
         ...(localTargetId === undefined && idempotency_key !== undefined ? { idempotencyKey: idempotency_key } : {}),
         ...(effectiveSignal ? { signal: effectiveSignal } : {}),
-        ...(onLocalSessionAllocated ? { onLocalSessionAllocated } : {}),
+        ...(onLocalSessionAllocationChanged ? { onLocalSessionAllocationChanged } : {}),
       });
       const callerKey = ctx.sessionId
         ? `session:${ctx.sessionId}`
