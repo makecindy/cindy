@@ -644,10 +644,14 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
 
 function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recovery'): string {
   const serializeInput = mode === 'input';
+  const fallbackText = (text: string): string => {
+    const stripped = withoutImageData(text);
+    return mode === 'acp-recovery' ? withoutAudioData(stripped) : stripped;
+  };
   let value = content;
   if (typeof content === 'string' && !serializeInput) {
-    if (!/^[{\[]/.test(content.trimStart())) return withoutImageData(content);
-    try { value = JSON.parse(content); } catch { return withoutImageData(content); }
+    if (!/^[{\[]/.test(content.trimStart())) return fallbackText(content);
+    try { value = JSON.parse(content); } catch { return fallbackText(content); }
   }
   let omittedMedia = false;
   try {
@@ -680,6 +684,15 @@ function withoutImageData(text: string): string {
     { headerPattern: /^image\/[\w.+-]+$/, payloadMode: 'loose' },
     () => '[image omitted]',
   );
+}
+
+function withoutAudioData(text: string): string {
+  const redact = (block: string): string => /"mimeType"\s*:\s*"audio\/[\w.+-]+"/.test(block)
+    ? block.replace(/("data"\s*:\s*")[^"\r\n]*(?:"|(?=[\r\n]|$))/, '$1[audio omitted]"')
+    : block;
+  return text
+    .replace(/\{[^{}]*"type"\s*:\s*"audio"[^{}]*\}/g, redact)
+    .replace(/\{[^{}]*"type"\s*:\s*"audio"[^{}]*$/, redact);
 }
 
 function imContextForHandoff(message: HandoffSourceMessage): string[] {

@@ -18057,8 +18057,6 @@
     },
     "planReview": {
       "title": "審 Agent 之謀",
-      "hintSelect": "選文即可予 Agent 留評",
-      "hintEditMode": "用 @ 評論模式以增行內評論",
       "restoreAria": "復謀之檢視",
       "toolbar": {
         "edit": "修謀",
