@@ -10,13 +10,15 @@ import test, { type TestContext } from 'node:test';
 
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
-  DeviceLinkClient,
+  DeviceLinkClient, DeviceLinkError, type WsWireGuard,
   PROTOCOL_VERSION,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   PROVIDER_SHARE_RELAY_CAPABILITY,
-  parseProviderSharePeer,
+  parseProviderSharePeer, parseTransportPayload,
   providerShareHostPeer,
   type Envelope,
+  type LinkOpenPayload,
+  PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
   type InvokePayload,
   type InvokeResultPayload,
 } from '@cindy/device-link';
@@ -45,7 +47,7 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { providerDirectoryFamily } from './provider-directory.js';
 
-import { attachReceivedCatalogTransport, wireProviderDirectory, type ProviderDirectoryServices } from './wiring/provider-directory.js';
+import { wireProviderDirectory, type ProviderDirectoryServices } from './wiring/provider-directory.js';
 import { createHostServerApi } from '../server-api.js';
 import { hostOutbound } from '../outbound.mjs';
 import { parityRow, PARITY_ENDPOINT } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
@@ -84,6 +86,7 @@ function scopedFrame(src: string, frame: Envelope): Envelope {
 
 async function startRelay(t: TestContext) {
   const sockets = new Map<string, WebSocket>();
+  const retries: Array<{ seq: number; data: string }> = [];
 
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   wss.on('connection', (socket, request) => {
@@ -111,6 +114,12 @@ async function startRelay(t: TestContext) {
       } else if (frame.kind === 'ping') {
         socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
       } else if (frame.dst) {
+        if (frame.kind === 'invoke-result' && frame.id === 'drop-first' && id === 'host') {
+          const transport = parseTransportPayload(frame.payload);
+          assert.ok(transport);
+          retries.push({ seq: transport.meta.seq, data: transport.data });
+          if (retries.length === 1) return;
+        }
         const scope = frame.providerShare as { shareId: string } | undefined;
         const scoped = parseProviderSharePeer(id);
         if (scope) {
@@ -131,6 +140,8 @@ async function startRelay(t: TestContext) {
     await new Promise((resolve) => wss.close(resolve));
   });
   return {
+    retries,
+    socketFor: (id: string) => sockets.get(id),
     url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
   };
 }
@@ -138,6 +149,7 @@ async function startRelay(t: TestContext) {
 async function startSharePeer(t: TestContext, url: string, name: string) {
   const invoked: InvokePayload[] = [];
   const held: Envelope[] = [];
+  const opened: LinkOpenPayload[] = [];
   const state: {
     accept: boolean;
     hold: boolean;
@@ -167,6 +179,12 @@ async function startSharePeer(t: TestContext, url: string, name: string) {
   });
   peer.onFrame((frame) => {
     if (frame.kind === 'link-open' && state.accept) {
+      const open = frame.payload as LinkOpenPayload;
+      opened.push(open);
+      if (!open.capabilities?.includes(PROVIDER_SHARE_RELAY_CAPABILITY)) {
+        peer.closeLink('host', 'revoked', 'inbound');
+        return;
+      }
       peer.sendLinkAccept('host', frame.id!, {
         appVersion: 'fixture',
         allowlistHash: 'fixture',
@@ -185,7 +203,7 @@ async function startSharePeer(t: TestContext, url: string, name: string) {
   return {
     state,
     invoked,
-    held,
+    held, opened,
     finish(reply: InvokeResultPayload = state.reply) {
       const frame = held.shift()!;
       peer.sendInvokeResult('host', frame.id!, reply);
@@ -207,7 +225,7 @@ async function startController(t: TestContext, url: string, name: string) {
   return controller;
 }
 
-test('received directory binds native and Device Link calls to the same checked region pair', { timeout: 30_000 }, async (context) => {
+async function fixture(context: TestContext, alias = false) {
   const t = lifoCleanup(context);
   const prior = process.env.CINDY_HOST_APP_DATA_DIR;
   t.after(() => {
@@ -268,6 +286,7 @@ test('received directory binds native and Device Link calls to the same checked 
     fault = false,
     revoked = false,
     missing = false;
+  let extra = false;
   let localMember = 'member-1';
   let calls = 0;
   const upstream = createHostServerApi({
@@ -280,7 +299,7 @@ test('received directory binds native and Device Link calls to the same checked 
     check();
     calls++;
     const end = new URL(url).pathname.split('/').at(-1);
-    if (end === 'received') return Response.json(missing ? {} : { shares: home ? [parityRow('share-a', localMember)] : [] });
+    if (end === 'received') return Response.json(missing ? {} : { shares: home ? [parityRow('share-a', localMember), ...(extra ? [parityRow('share-b', 'member-2')] : [])] : [] });
     if (end === 'identity-card') return Response.json({ card: 'synthetic' });
     assert.ok(['session', 'directory'].includes(end ?? ''));
     if (fault) return Response.json({});
@@ -316,11 +335,20 @@ test('received directory binds native and Device Link calls to the same checked 
     }),
   });
   t.after(confirmations.close);
+  const requested = alias ? path.join(tmp, 'alias') : profile;
+  if (alias) fs.symlinkSync(profile, requested, 'junction');
+  let region: 'cn' | 'global' = 'global';
+  let blocked = '';
+  const backlog: Array<{ id: string; guard: WsWireGuard; allowed: boolean; detail: boolean }> = [];
+  let scrubbed = 0;
+  let onQueue: (() => unknown) | undefined;
+  let changed: unknown;
+  const captured: typeof backlog = [];
   const services: ProviderDirectoryServices = {
-    profileDir: profile,
+    profileDir: requested,
     sessionControlAdmission: { profile, current: () => lease },
     taskWriteAdmission: { profileHoldGeneration: () => holdGen },
-    account: { authenticated: true, realm: 'global' },
+    account: { authenticated: true, get realm() { return region; } },
     accountUser: { id: OWNER, passportId: 'guest-passport' },
     currentDeviceId: 'host',
     serverApi: upstream,
@@ -332,16 +360,33 @@ test('received directory binds native and Device Link calls to the same checked 
     profileDir: profile,
     worktree: createHostWorktreeLifecycle(profile),
     version: 'fixture',
-    ...attachReceivedCatalogTransport(
-      services,
-      () => hostRef.current,
-      'global',
-      'fixture',
-      (_, headers) => new WebSocket(peer.url, { headers }),
-    ),
+    providerDirectory: {
+      services, link: () => hostRef.current, realm: 'global',
+      peerSocket: (_, headers) => new WebSocket(peer.url, { headers }),
+    },
     profileHoldGeneration: () => holdGen,
     getWsUrl: () => relay.url,
     getToken: async () => 'synthetic-host',
+    createWebSocket(target, headers) {
+      const socket = new WebSocket(target, { headers });
+      return Object.assign(socket, {
+        sendGuarded(data: string, guard: WsWireGuard) {
+          const frame = JSON.parse(data) as Envelope;
+          if (frame.kind === 'invoke-result' && frame.id === blocked) {
+            backlog.push({ id: blocked, guard, allowed: guard.isAuthorized?.() === true, detail: data.includes('anthropic') });
+            captured.push(backlog[0]);
+            changed = onQueue?.();
+          } else socket.send(data);
+        },
+        scrubUnauthorizedPending() {
+          for (const entry of backlog.splice(0)) {
+            if (entry.guard.isAuthorized?.() || !entry.guard.replacement) continue;
+            scrubbed++;
+            socket.send(entry.guard.replacement);
+          }
+        },
+      });
+    },
     canRegister: () => true,
     invoke: async () => ({ status: 404, body: {} }),
     subscribe: () => () => {},
@@ -384,26 +429,6 @@ test('received directory binds native and Device Link calls to the same checked 
   assert.equal(typeof host.adaptReceivedPeerCatalog, 'function');
 
   const controller = await startController(t, relay.url, 'desk');
-
-  const positive = await controller.invoke('host', {
-    channel: PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
-    args: [{ includeCatalog: true }],
-  });
-  assert.equal(positive.ok, true, JSON.stringify(positive));
-
-  const payload = positive.result as {
-    ready: boolean;
-    shares: Array<{ shareId: string; catalog: { providers: Array<Record<string, unknown>> } }>;
-  };
-  assert.equal(payload.ready, true);
-  assert.equal(payload.shares.length, 2);
-  assert.equal(payload.shares[1].catalog.providers[0].id, 'openai');
-  assert.equal(peer.invoked.length, 1);
-  assert.equal(payload.shares[0]!.shareId, 'share-a');
-  assert.equal(payload.shares[0]!.catalog.providers[0]!.id, 'anthropic');
-  assert.equal('subscriptionAccount' in payload.shares[0]!.catalog.providers[0]!, false);
-  assert.equal(sharePeer.invoked.length, 1);
-  assert.equal(sharePeer.invoked[0]!.channel, RECEIVED_CATALOG_SHARE_CHANNEL);
 
   const instance = 'fixture',
     token = randomUUID();
@@ -508,11 +533,181 @@ test('received directory binds native and Device Link calls to the same checked 
       retire: () => post(lifetime, { operation: 'retire', ticket }),
     };
   }
+  function raw(id: string, includeCatalog = true) {
+    return new Promise<InvokeResultPayload>(resolve => {
+      const off = controller.onFrame(env => {
+        if (env.kind === 'invoke-result' && env.id === id) {
+          off();
+          resolve(env.payload as InvokeResultPayload);
+        }
+      });
+      relay.socketFor('host')!.send(JSON.stringify({
+        v: PROTOCOL_VERSION, kind: 'invoke', id, src: 'desk', dst: 'host',
+        payload: { channel: PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, args: [{ includeCatalog }] },
+      }));
+    });
+  }
+  return { controller, raw, retries: relay.retries, backlog, captured,
+    set onQueue(cb: () => unknown) { onQueue = cb; },
+    get changed() { return changed; },
+    get scrubbed() { return scrubbed; },
+    set blocked(id: string) { blocked = id; },
+    set realm(v: typeof region) { region = v; },
+    desktopSettings, sharePeer, host, peer, window, prefs, saved, requested, tmp,
+    get calls() { return calls; }, set away(v: boolean) { away = v; }, set home(v: boolean) { home = v; },
+    set extra(v: boolean) { extra = v; }, set fault(v: boolean) { fault = v; }, set missing(v: boolean) { missing = v; },
+    set revoked(v: boolean) { revoked = v; }, set localMember(v: string) { localMember = v; },
+    hold() { holdGen++; }, detach() { hostRef.current = null; }, resume() { hostRef.current = host; },
+  };
+}
+
+test('the share host admits only anonymous provider relay link opens', async t => {
+  const { raw, sharePeer } = await fixture(t);
+  const result = await raw('share-open');
+  assert.ok(result.ok);
+  assert.equal(sharePeer.invoked.length, 1, JSON.stringify(sharePeer.opened.map(frame => frame.capabilities)));
+  assert.equal(sharePeer.opened[0]?.controllerName, PROVIDER_SHARE_NEUTRAL_DEVICE_NAME);
+  assert.equal(sharePeer.opened[0]?.capabilities?.includes('orca-catalog-invalidations-v1'), false);
+  assert.match(JSON.stringify(result.result), /"id":"anthropic"/);
+});
+
+test('reusing a controller request id cannot replay removed shares', async t => {
+  const f = await fixture(t);
+  const id = 'req-catalog-replay-1';
+  const first = await f.raw(id);
+  assert.ok(first.ok);
+  assert.match(JSON.stringify(first.result), /"id":"anthropic"/);
+  assert.match(JSON.stringify(first.result), /share-a/);
+  f.home = false;
+  for (const request of ['fresh', id]) {
+    const reply = await f.raw(request);
+    assert.ok(reply.ok);
+    assert.doesNotMatch(JSON.stringify(reply.result), /share-a|"id":"anthropic"/);
+  }
+});
+
+test('a lost reliable frame gets a denial on the same sequence, then new reads progress', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  const result = await f.raw('drop-first');
+  assert.equal(result.ok, false);
+  assert.ok(f.retries.length > 1);
+  assert.match(f.retries[0].data, /share-a/);
+  for (const frame of f.retries.slice(1)) {
+    assert.equal(frame.seq, f.retries[0].seq);
+    assert.match(frame.data, /PERMISSION_DENIED/);
+    assert.doesNotMatch(frame.data, /share-a|anthropic/);
+  }
+  assert.match(JSON.stringify(await f.raw('new-frame')), /"id":"anthropic"/);
+});
+
+test('a pressured outbox never retries the previous catalog body after hold', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  const send = DeviceLinkClient.prototype.sendInvokeResult;
+  const attempts: boolean[] = [];
+  t.mock.method(DeviceLinkClient.prototype, 'sendInvokeResult', function (this: DeviceLinkClient, ...args: Parameters<typeof send>) {
+    if (args[1] === 'pressure') {
+      attempts.push(args[2].ok);
+      if (attempts.length === 1) {
+        f.hold();
+        throw new DeviceLinkError('BACKPRESSURE', 'fixture');
+      }
+    }
+    return send.apply(this, args);
+  });
+  const denied = await f.raw('pressure');
+  assert.equal(denied.ok, false);
+  assert.doesNotMatch(JSON.stringify(denied), /share-a|"id":"anthropic"/);
+  assert.deepEqual(attempts, [true, false]);
+  assert.match(JSON.stringify(await f.raw('new-request')), /"id":"anthropic"/);
+});
+
+test('queued wire data expires before retry and same-id requests recheck each source independently', { timeout: 60000 }, async t => {
+  const f = await fixture(t);
+  const relay = ownerScopedUserDataPath('device-link-relay');
+  fs.mkdirSync(relay, { recursive: true });
+  const config = path.join(relay, 'config.json');
+  const changes: Array<[string, () => unknown, () => unknown]> = [
+    ['removed', () => f.home = false, () => f.home = true],
+    ['disabled', () => f.desktopSettings.setDeviceControlEnabled('share:share-a', false),
+      () => f.desktopSettings.setDeviceControlEnabled('share:share-a', true)],
+    ['region', () => f.realm = 'cn', () => f.realm = 'global'],
+    ['hold', () => f.hold(), () => undefined],
+    ['private', () => fs.writeFileSync(config, '{}'), () => fs.unlinkSync(config)],
+    ['connection', () => f.detach(), () => f.resume()],
+  ];
+  for (const [id, change, restore] of changes) {
+    const before = f.scrubbed;
+    f.blocked = id;
+    f.onQueue = change;
+    const expired = await f.raw(id);
+    await f.changed;
+    const item = f.captured.pop();
+    assert.ok(item?.allowed && item.detail, id);
+    assert.equal(expired.ok, false, id);
+    assert.equal(item.guard.isAuthorized?.(), false);
+    assert.equal(f.scrubbed, before + 1);
+    assert.equal(f.backlog.length, 0);
+    f.blocked = '';
+    if (id !== 'hold') assert.doesNotMatch(JSON.stringify(await f.raw(id)), /share-a|"id":"anthropic"/, id);
+    await restore();
+    assert.match(JSON.stringify(await f.raw(id)), /"id":"anthropic"/, id);
+    assert.equal(item.guard.isAuthorized?.(), false);
+  }
+});
+
+test('profile aliases bind the admitted physical root, including during replacement', async t => {
+  const f = await fixture(t, true);
+  assert.ok((await f.raw('alias', false)).ok);
+  f.sharePeer.state.hold = true;
+  const late = f.raw('alias-in-flight');
+  await until(() => f.sharePeer.held.length === 1);
+  fs.unlinkSync(f.requested);
+  fs.mkdirSync(f.requested);
+  f.sharePeer.finish();
+  assert.equal((await late).ok, false);
+  assert.equal((await f.raw('changed', false)).ok, false);
+});
+
+test('disabled peers do not disclose metadata or suppress another region or share', async t => {
+  const f = await fixture(t);
+  f.extra = true;
+  await f.desktopSettings.setDeviceControlEnabled('share:share-b', false);
+  await f.desktopSettings.setDeviceControlEnabled('owner-mac-away', false);
+  const result = await f.raw('mixed', false);
+  assert.ok(result.ok);
+  assert.match(JSON.stringify(result.result), /share-a/);
+  assert.doesNotMatch(JSON.stringify(result.result), /share-b|away/);
+  assert.equal(f.sharePeer.invoked.length + f.peer.invoked.length, 0);
+});
+
+test('received directory binds native and Device Link calls to the same checked region pair', { timeout: 30_000 }, async (context) => {
+  const f = await fixture(context);
+  const { controller, desktopSettings, sharePeer, host, peer, window, prefs, saved } = f;
+  const positive = await controller.invoke('host', {
+    channel: PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
+    args: [{ includeCatalog: true }],
+  });
+  assert.equal(positive.ok, true, JSON.stringify(positive));
+
+  const payload = positive.result as {
+    ready: boolean;
+    shares: Array<{ shareId: string; catalog: { providers: Array<Record<string, unknown>> } }>;
+  };
+  assert.equal(payload.ready, true);
+  assert.equal(payload.shares.length, 2);
+  assert.equal(payload.shares[1].catalog.providers[0].id, 'openai');
+  assert.equal(peer.invoked.length, 1);
+  assert.equal(payload.shares[0]!.shareId, 'share-a');
+  assert.equal(payload.shares[0]!.catalog.providers[0]!.id, 'anthropic');
+  assert.equal('subscriptionAccount' in payload.shares[0]!.catalog.providers[0]!, false);
+  assert.equal(sharePeer.invoked.length, 1);
+  assert.equal(sharePeer.invoked[0]!.channel, RECEIVED_CATALOG_SHARE_CHANNEL);
+
   const a = await window('main'),
     b = await window('secondary');
   const unsigned = await window('tool');
   assert.equal((await unsigned.read({})).status, 403);
-  const requests = calls;
+  const requests = f.calls;
   const privateDirectory = ownerScopedUserDataPath('device-link-relay');
   fs.mkdirSync(privateDirectory, { recursive: true });
   const config = path.join(privateDirectory, 'config.json');
@@ -522,7 +717,7 @@ test('received directory binds native and Device Link calls to the same checked 
   await desktopSettings.writeDeviceLinkSetting('agentNetOnlyEncrypted', true);
   assert.equal((await b.read({})).status, 403);
   await desktopSettings.writeDeviceLinkSetting('agentNetOnlyEncrypted', false);
-  assert.equal(calls, requests);
+  assert.equal(f.calls, requests);
   const brief = await a.read({ includeCatalog: false });
   assert.equal(brief.status, 200, JSON.stringify(brief.body));
   const preview = brief.body.result as typeof payload;
@@ -544,19 +739,19 @@ test('received directory binds native and Device Link calls to the same checked 
     assert.ok(response.ok);
     return response.result as typeof payload;
   };
-  away = false;
+  f.away = false;
   assert.equal((await get()).shares.length, 1);
-  home = false;
+  f.home = false;
   assert.deepEqual(await get(), { ready: true, shares: [] });
-  fault = true;
+  f.fault = true;
   assert.deepEqual(await get(), { ready: false, shares: [] });
-  fault = false;
-  missing = true;
+  f.fault = false;
+  f.missing = true;
   assert.deepEqual(await get(), { ready: false, shares: [] });
-  missing = false;
-  away = true;
+  f.missing = false;
+  f.away = true;
   assert.equal((await get()).shares[0]?.shareId, 'away');
-  home = true;
+  f.home = true;
   sharePeer.state.hold = true;
   const closing = a.read({});
   await until(() => sharePeer.held.length === 1);
@@ -566,21 +761,21 @@ test('received directory binds native and Device Link calls to the same checked 
   assert.notEqual((await closing).status, 200);
   const duringHold = b.read({});
   await until(() => sharePeer.held.length === 1);
-  holdGen++;
+  f.hold();
   sharePeer.finish();
   assert.notEqual((await duringHold).status, 200);
   const pending = controller.invoke('host', { channel: PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, args: [] });
   await until(() => sharePeer.held.length === 1);
-  revoked = true;
+  f.revoked = true;
   sharePeer.finish();
   assert.equal((await pending).ok, false);
-  revoked = false;
+  f.revoked = false;
   const swapped = b.read({});
   await until(() => sharePeer.held.length === 1);
-  localMember = 'member-2';
+  f.localMember = 'member-2';
   sharePeer.finish();
   assert.notEqual((await swapped).status, 200);
-  localMember = 'member-1';
+  f.localMember = 'member-1';
   const lost = controller.invoke('host', { channel: PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, args: [] });
   await until(() => sharePeer.held.length === 1);
   await desktopSettings.setDeviceControlEnabled('share:share-a', false);

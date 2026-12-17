@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import WebSocket from 'ws';
 import {
-  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DeviceLinkClient, PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
+  DeviceLinkClient, PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
   PROVIDER_SHARE_RELAY_CAPABILITY, providerShareHostPeer, providerShareParsers,
   type DeviceLinkClientOptions, type ProviderShareReceived,
 } from '@cindy/device-link';
 import {
-  captureCrossRegionCatalog, parseProviderShareAgentDeviceId, type PeerCatalog,
+  captureCrossRegionCatalog, parseProviderShareAgentDeviceId, providerCatalogLinkOpen, type PeerCatalog,
 } from '../../../../desktop/src/main/device-link/providerShareGuestCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { createHostWebSocketAgent } from '../../outbound.mjs';
@@ -26,6 +26,7 @@ export interface RegionRequest {
   readonly serverApi: ReturnType<typeof createHostServerApi>;
   readonly createWebSocket?: DeviceLinkClientOptions['createWebSocket'];
   check(): void;
+  enabled(row: ProviderShareReceived): boolean;
   checkRow(row: ProviderShareReceived): void;
 }
 
@@ -57,13 +58,13 @@ export async function openPeerDirectory(ports: RegionRequest) {
     },
   });
   check();
-  const shares = providerShareParsers.receivedList(session);
+  const all = providerShareParsers.receivedList(session);
+  if (new Set(all.map(row => row.shareId)).size !== all.length || all.some(row => row.owner.region !== ports.region)) refuse();
+  const shares = all.filter(ports.enabled);
   const members = new Map(shares.map(row => [row.shareId, row]));
-  if (shares.length !== members.size || shares.some(row => row.owner.region !== ports.region)) refuse();
-  shares.forEach(ports.checkRow);
-  const credential = shares.length ? providerShareParsers.secret(session.credential) : null;
+  const credential = all.length ? providerShareParsers.secret(session.credential) : null;
   const deadline = credential ? Date.parse(providerShareParsers.timestamp(session.expiresAt)) : Infinity;
-  if (credential && (deadline <= Date.now() || session.directoryReadSupported !== true)) refuse();
+  if (credential && (!(deadline > Date.now()) || session.directoryReadSupported !== true)) refuse();
   const epochs = new Map(shares.map(row => [row, ++nextEpoch]));
   const generations = new Map<string, number>();
   let connection: number | undefined;
@@ -78,7 +79,7 @@ export async function openPeerDirectory(ports: RegionRequest) {
   signal.addEventListener('abort', close, { once: true });
   function current() {
     check();
-    if (closed || deadline <= Date.now()) refuse();
+    if (closed || !(deadline > Date.now())) refuse();
     if (connection !== undefined && (!client || client.getStatus() !== 'online' || client.getConnectionEpoch() !== connection)) refuse();
     for (const [target, generation] of generations) {
       if (!client || client.getPeerLinkGeneration(target) !== generation || !client.isLinkReady(target)) refuse();
@@ -121,10 +122,7 @@ export async function openPeerDirectory(ports: RegionRequest) {
     await link.waitUntilOnline(6000);
     preSend();
     connection ??= link.getConnectionEpoch();
-    if (!link.isLinkReady(target)) await link.openLink(target, {
-      controllerName: deviceName, appVersion, protocolVersion: 1,
-      capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
-    }, undefined, { preSend });
+    if (!link.isLinkReady(target)) await link.openLink(target, providerCatalogLinkOpen(appVersion), undefined, { preSend });
     generations.set(target, link.getPeerLinkGeneration(target));
     preSend();
     const result = await link.invoke(target, { channel, args }, 6000, { preSend });
@@ -148,7 +146,7 @@ export async function openPeerDirectory(ports: RegionRequest) {
       });
       current();
       const observed = providerShareParsers.receivedList(result);
-      if (!isDeepStrictEqual(observed, shares)) refuse();
+      if (!isDeepStrictEqual(observed, all)) refuse();
     },
   };
 }

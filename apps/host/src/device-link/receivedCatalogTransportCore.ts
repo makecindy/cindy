@@ -1,3 +1,4 @@
+import { sealCatalogReply } from './receivedCatalogDeliveryCore.js';
 import { addAbortListener } from 'node:events';
 import {
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
@@ -48,6 +49,7 @@ export type TimeoutScheduler = (callback: () => void, ms: number) => () => void;
 
 export interface ReceivedCatalogInboundPorts {
   readonly invoke: ReceivedCatalogInboundCallback;
+  scrubPending?(): void;
   remoteResourceContext(): { readonly controllerDeviceId: string };
   captureResourceAccess(peer: string): () => void;
   isOffline(peer: string): boolean;
@@ -67,6 +69,7 @@ export interface ReceivedCatalogOutboundOptions {
   readonly signal?: AbortSignal;
   readonly assertAuthorized?: () => void;
   readonly accessEpoch?: (shareId: string) => number;
+  readonly registerDelivery?: (check: () => void) => void;
   readonly timeoutMs?: number;
 }
 
@@ -364,11 +367,13 @@ export function createReceivedCatalogInboundHandler(
         'Received catalog authorization expired',
       );
       assertAuthorized();
+      sealCatalogReply(result, controllerDeviceId, abort, assertAuthorized, ports.scrubPending);
       return result;
     } catch (error) {
       if (abort.signal.aborted) {
         throw toAbortError(abort.signal.reason, 'Received catalog authorization expired');
       }
+      abort.abort();
       throw error;
     } finally {
       for (const cleanup of cleanups) {
@@ -526,6 +531,16 @@ export function createReceivedCatalogOutboundInvoker(
         'Shared provider catalog read aborted',
       );
       requireLink();
+      options?.registerDelivery?.(() => {
+        options.signal?.throwIfAborted();
+        options.assertAuthorized?.();
+        revocation.assertCurrent();
+        if (!ports.current() || !ports.canRegister() || !pinnedLink || !ports.isLinkReady(wirePeer) ||
+            !sameConnectionIdentity(pinnedLink, ports.connectionIdentity(wirePeer)) ||
+            ports.readRegionScope() !== initialRegionScope || ports.receivedShareHost(shareId) !== hostDeviceId ||
+            ports.profileHoldGeneration() !== initialHold || options.accessEpoch?.(shareId) !== initialShareEpoch)
+          throwIpcError('PERMISSION_DENIED', 'Received share delivery changed');
+      });
       if (!isValidReceivedCatalogReply(result)) {
         throwIpcError('INTERNAL', 'Unexpected received share catalog reply');
       }

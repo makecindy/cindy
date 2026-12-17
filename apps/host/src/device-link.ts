@@ -91,8 +91,10 @@ import {
   type ReceivedCatalogInboundCallback,
   type ReceivedCatalogOutboundOptions,
 } from './device-link/receivedCatalogTransportCore.ts';
+import { catalogSendGuard } from './device-link/receivedCatalogDeliveryCore.js';
+import { attachReceivedCatalogTransport, type ProviderDirectoryServices } from './assembly/wiring/provider-directory.js';
 import type { CatalogInvoke } from '../../desktop/src/main/device-link/providerShareCommandsCore.js';
-import type { PeerCatalog } from '../../desktop/src/main/device-link/providerShareGuestCore.js';
+import { providerCatalogLinkOpen, type PeerCatalog } from '../../desktop/src/main/device-link/providerShareGuestCore.js';
 import {
   DeviceLinkRevocationError, deviceLinkRevocationKey, recordAuthenticatedSharePeerClose, shareHostRevocationTarget,
   type DeviceLinkCloseEpochs, type DeviceLinkRevocationEvidence,
@@ -250,6 +252,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   invalidatePluginOauth: 'read',
   captureMessageDeleteAccess: 'service-gate',
   dispatchLocalInvoke: 'service-gate',
+  receivedCatalogGuard: 'service-gate',
   hasLocalChannel: 'read',
   assertRemoteBotInvocationAllowed: 'read',
   projectRemoteSessionResult: 'read',
@@ -298,6 +301,12 @@ import { normalizeDeviceLinkSetModelWireArgs } from '../../desktop/src/main/make
 type ServiceResult = { status: number; body: any };
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
+  providerDirectory?: {
+    services: ProviderDirectoryServices;
+    link: Parameters<typeof attachReceivedCatalogTransport>[1];
+    peerSocket?: DeviceLinkClientOptions['createWebSocket'];
+    realm: 'cn' | 'global';
+  };
   dispatchHistoryQuery?: DispatchHistoryQuery;
   settingsAuthority?: HostDeviceLinkSettingsAuthority;
   revocationEvidence?(): DeviceLinkRevocationEvidence | undefined;
@@ -585,11 +594,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   const receivedCatalogStops = new Set<() => void>();
   const sharePeerCloseListeners = new Set<(wirePeer: string) => void>();
-  const readReceivedCatalogRegionScope = () => `${deps.authRealm?.() ?? ''}\0${deps.getWsUrl()}`;
-  const invokeReceivedCatalogs = deps.invokeReceivedCatalogs;
+  const readReceivedCatalogRegionScope = () => `${catalog.authRealm?.() ?? ''}\0${deps.getWsUrl()}`;
+  const directory = deps.providerDirectory;
+  const catalog = directory
+    ? attachReceivedCatalogTransport(directory.services, directory.link, directory.realm, deps.version, directory.peerSocket)
+    : deps;
+  const invokeReceivedCatalogs = catalog.invokeReceivedCatalogs;
   if (invokeReceivedCatalogs) {
     registry.register(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, createReceivedCatalogInboundHandler({
       invoke: invokeReceivedCatalogs,
+      scrubPending: () => client.scrubUnauthorizedPending(),
       remoteResourceContext: () => remoteResourceContext(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL),
       captureResourceAccess: peer => captureResourceAccess(peer, false),
       isOffline: peer => offlineControllers.has(peer),
@@ -1039,7 +1053,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     linkGeneration: client.getPeerLinkGeneration(peer),
   }));
   async function openBackgroundLink(peer: string, preSend?: () => void): Promise<void> {
-    const accepted = await client.openLink(peer, {
+    const share = parseProviderSharePeer(peer);
+    if (share && (share.role !== 'host' || !preSend || catalog.receivedShareHost?.(share.shareId) !== share.deviceId))
+      throwIpcError('PERMISSION_DENIED', 'Approved provider share required');
+    const accepted = await client.openLink(peer, share ? providerCatalogLinkOpen(deps.version) : {
       controllerName: deviceName(),
       protocolVersion: 1,
       appVersion: deps.version,
@@ -1099,7 +1116,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   function noteSharePeerClose(src: string, reason: unknown): void {
     const peer = parseProviderSharePeer(src);
-    if (peer?.role !== 'host' || !acceptedLinks.has(src) || deps.receivedShareHost?.(peer.shareId) !== peer.deviceId) return;
+    if (peer?.role !== 'host' || !acceptedLinks.has(src)) return;
     if (reason === 'transport-timeout') return;
     acceptedLinks.forget(src);
     sharePeerCloseEpochs = recordAuthenticatedSharePeerClose(sharePeerCloseEpochs,
@@ -1933,6 +1950,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       check();
       return check;
     },
+    receivedCatalogGuard: catalogSendGuard,
     dispatchLocalInvoke: invoke,
     hasLocalChannel: (channel, args) => {
       if (!current()) return undefined;
@@ -3040,10 +3058,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         canRegister: () => deps.canRegister(),
         ownerScopeKey: activeOwnerScopeKey,
         ownerLifetime: getDataOwnerLifetime,
-        authRealm: () => deps.authRealm?.(),
+        authRealm: () => catalog.authRealm?.(),
         readRegionScope: readReceivedCatalogRegionScope,
         profileHoldGeneration: () => deps.profileHoldGeneration?.(),
-        receivedShareHost: shareId => deps.receivedShareHost?.(shareId) ?? null,
+        receivedShareHost: shareId => catalog.receivedShareHost?.(shareId) ?? null,
         isLinkReady: wirePeer => client.isLinkReady(wirePeer),
         isOutboundExplicitlyClosed: wirePeer => client.isOutboundExplicitlyClosed(wirePeer),
         connectionIdentity: wirePeer => {
@@ -3080,7 +3098,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         canRegister: () => deps.canRegister(),
         ownerScopeKey: activeOwnerScopeKey,
         ownerLifetime: getDataOwnerLifetime,
-        authRealm: () => deps.authRealm?.(),
+        authRealm: () => catalog.authRealm?.(),
         readRegionScope: readReceivedCatalogRegionScope,
         profileHoldGeneration: () => deps.profileHoldGeneration?.(),
         registerStop: abort => {

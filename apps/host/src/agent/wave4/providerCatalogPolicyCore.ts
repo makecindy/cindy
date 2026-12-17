@@ -57,10 +57,11 @@ export function captureCatalogPolicy(profile: string) {
     assertOfficialProfile();
   }
   check();
+  const enabled = (row: ProviderShareReceived) => !disabled.has(row.hostDeviceId) && !disabled.has('share:' + row.shareId);
   return {
-    check, encryptedOnly,
+    check, encryptedOnly, enabled,
     checkRow(row: ProviderShareReceived) {
-      if (disabled.has(row.hostDeviceId) || disabled.has('share:' + row.shareId)) denied();
+      if (!enabled(row)) denied();
     },
   };
 }

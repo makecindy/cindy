@@ -1,6 +1,7 @@
 import type { CatalogInvoke } from './providerShareCommandsCore.js';
 import {
   PROVIDER_METADATA_TRUST_MS,
+  PROVIDER_SHARE_NEUTRAL_DEVICE_NAME, PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   PROVIDER_SHARE_AUTHORITY_GRACE_MS,
   isProviderAccessDeniedError,
   providerShareHostPeer,
@@ -32,6 +33,15 @@ const CONSENT_DIAGNOSTIC_INTERVAL_MS = 30_000;
 const MAX_CONSENT_DIAGNOSTICS = 128;
 const SHARE_DEVICE_PREFIX = 'share:';
 const SHARE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
+
+export function providerCatalogLinkOpen(appVersion: string) {
+  return {
+    controllerName: PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
+    protocolVersion: 1,
+    appVersion,
+    capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+  };
+}
 
 type Region = 'cn' | 'global';
 
@@ -136,8 +146,6 @@ export interface ProviderShareGuestSession {
 }
 
 interface Runtime {
-  realm: Region;
-  catalogGeneration: number;
   ownerLifetime: number;
   continuity: ProviderShareListContinuity;
   stopAuthority?: () => void;
@@ -327,13 +335,13 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     if (rt.removalReceipts.size) for (const share of cross.received()) rt.removalReceipts.delete(share.shareId);
     for (const share of received) rt.leftShareIds.delete(share.shareId);
     const permissionFingerprint = JSON.stringify(received.map(share => [share.shareId, share.memberId,
-      share.providerId, share.hostDeviceId, share.status, share.owner.region]));
+      share.providerId, share.hostDeviceId, share.status]));
     if (permissionFingerprint !== metadataPermissionFingerprint) {
       metadataPermissionFingerprint = permissionFingerprint;
       const previousShares = new Map(metadataPermissionShares.map(share => [share.shareId, share]));
       const receivedById = new Map(received.map(share => [share.shareId, share]));
       const current = new Map(received.map(share => [share.shareId,
-        JSON.stringify([share.memberId, share.providerId, share.hostDeviceId, share.status, share.owner.region])]));
+        JSON.stringify([share.memberId, share.providerId, share.hostDeviceId, share.status])]));
       const targets = new Set<string>();
       for (const id of new Set([...accessEpochs.keys(), ...current.keys()])) {
         const fingerprint = current.get(id) ?? null, previous = accessEpochs.get(id);
@@ -539,7 +547,6 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
               for (const id of rt.shareAuthorities.keys()) if (!present.has(id)) rt.shareAuthorities.delete(id);
             }
             rt.unavailable = unavailable;
-            if (rt.authorityIncomplete || rt.unavailable.size) rt.catalogGeneration++;
             rt.listConfirmed = !rt.authorityIncomplete;
             rt.listUnavailable = false;
             rt.fetchedAt = Date.now();
@@ -569,7 +576,6 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
             if (ports.ownerScopeKey() !== requestedGeneration) continue;
             if (current(rt) && rt.received !== before) continue;
             if (current(rt)) {
-              rt.catalogGeneration++;
               const wasConfirmed = rt.listConfirmed;
               rt.listConfirmed = false;
               rt.retryAfterMs = Math.min(60_000, (rt.retryAfterMs ?? 2_500) * 2);
@@ -860,8 +866,6 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       stopProviderShareGuest();
       const scope = ports.shareOwnerKey();
       const rt: Runtime = {
-        realm: ports.authRealm(),
-        catalogGeneration: 0,
         ownerLifetime: ports.ownerLifetime(),
         continuity: new ProviderShareListContinuity(() => { if (current(rt)) void emitChanged(rt); }, () => providerListTime(true)),
         retained: new Set(),
@@ -930,7 +934,6 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
           if (event.incomplete || unavailable.size) {
             const changed = !rt.authorityIncomplete || [...unavailable].some(id => !rt.unavailable.has(id));
             rt.authorityIncomplete = true;
-            rt.catalogGeneration++;
             rt.listConfirmed = false;
             rt.unavailable = new Set([...rt.unavailable, ...unavailable]);
             for (const id of unavailable) rt.blockedShareIds.add(id);
@@ -970,49 +973,6 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (options?.retainUnavailable) return received;
       const unavailable = unavailableShareIds(rt);
       return received.filter(share => !unavailable.has(share.shareId));
-    },
-
-    captureReceivedCatalog(peer: PeerCatalog | null, local: CatalogInvoke | null) {
-      const rt = runtime;
-      if (!rt || !peer || peer.region !== (rt.realm === 'cn' ? 'global' : 'cn')) return null;
-      const key = ports.ownerScopeKey();
-      const generation = rt.catalogGeneration;
-      const sequence = accessSequence;
-      const fingerprint = metadataPermissionFingerprint;
-      const confirmed = () => current(rt) && key === ports.ownerScopeKey() && rt.realm === ports.authRealm()
-        && peer.ownerKey === key && peer.ownerLifetime === rt.ownerLifetime && generation === rt.catalogGeneration
-        && rt.listConfirmed && !rt.authorityIncomplete && !rt.listUnavailable && !rt.unavailable.size
-        && sequence === accessSequence && fingerprint === metadataPermissionFingerprint;
-      if (!confirmed()) return null;
-      const shares = [...rt.received, ...peer.shares];
-      const byId = new Map(shares.map(row => [row.shareId, row]));
-      const peerEpoch = (id: string) => peer.accessEpoch?.(id) ?? 0;
-      const remote = new Map(peer.shares.map(row => [row.shareId, peerEpoch(row.shareId)]));
-      if ([...remote.values()].some(epoch => !Number.isSafeInteger(epoch) || epoch <= 0)) return null;
-      const epoch = (id: string) => remote.has(id) ? peerEpoch(id) : providerShareAccessEpoch(id);
-      if (byId.size !== shares.length || shares.some(row => !SHARE_ID.test(row.shareId) || !row.memberId || !row.hostDeviceId)
-        || rt.received.some(row => !findReceivedShare(row.shareId))) return null;
-      const assertCurrent = () => {
-        if (!confirmed()) throwIpcError('PERMISSION_DENIED', 'Provider share changed');
-        peer.assertCurrent();
-      };
-      assertCurrent();
-      const invoke: CatalogInvoke = (target, channel, args, options) => {
-        const id = parseProviderShareAgentDeviceId(target);
-        if (!id || channel !== 'maker:provider:list' || byId.get(id)?.status !== 'active')
-          throwIpcError('PERMISSION_DENIED', 'Invalid catalog target');
-        const send = remote.has(id) ? peer.invoke : local;
-        const preSend = () => {
-          assertCurrent();
-          if (remote.has(id) && remote.get(id) !== epoch(id)) throwIpcError('PERMISSION_DENIED', 'Share membership changed');
-          options?.preSend?.();
-        };
-        preSend();
-        if (!send) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share is offline');
-        return send(target, channel, args, { preSend });
-      };
-      return { shares, invoke, assertCurrent, epoch,
-        find: (id: string) => remote.has(id) ? byId.get(id) : findReceivedShare(id) };
     },
 
     isReceivedSharesReady(): boolean {

@@ -122,6 +122,7 @@ import {
   remoteTerminalErrorCode,
   type RemoteTerminalCloseReason,
   type RemoteTerminalPushPayload,
+  PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   type OutboundSendGuard,
   type WsWireEpochCheck,
   DL_TELEGRAM_STATUS_CHANNEL,
@@ -488,6 +489,7 @@ export interface InboundDispatchPorts {
   syncRemoteControlAccessGeneration: typeof syncRemoteControlAccessGeneration;
   requestPluginOauth?: typeof requestPluginOauth;
   invalidatePluginOauth?: typeof invalidatePluginOauth;
+  receivedCatalogGuard?(controller: string, result: unknown): OutboundSendGuard & { revokedPayload: InvokeResultPayload };
   hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
   captureMessageDeleteAccess?(peer: string): () => void;
   dispatchLocalInvoke: typeof dispatchLocalInvoke;
@@ -5448,6 +5450,7 @@ function sendInvokeResultSafe(
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== SSH_TUNNEL_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
+    && channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
     && !isMcpAppPackageInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
     && !(
@@ -5555,6 +5558,12 @@ function trySendInvokeResult(
       sendGuard = { isAuthorized: () => memberGuard.isLinkCurrent() && memberGuard.isAuthorized() };
     }
   }
+  const catalogGuard = candidate.ok && channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
+    ? ports.receivedCatalogGuard?.(src, candidate.result) : undefined;
+  if (catalogGuard) {
+    if (!catalogGuard.isAuthorized()) candidate = catalogGuard.revokedPayload;
+    else sendGuard = catalogGuard;
+  }
   if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
     const packageGuard = viewPackageReplyGuard(candidate.result);
     const blockSignal = viewPackageBlocks.signalFor(src, requestId);
@@ -5582,6 +5591,7 @@ function trySendInvokeResult(
     if (logFailure) {
       log.warn(`invoke-result send failed for ${channel ?? '?'} from ${shortId(src)}: ${message}`);
     }
+    if (catalogGuard) return { sent: false, result: catalogGuard.revokedPayload };
     if (code === 'PAYLOAD_TOO_LARGE') {
       if (memberGuard && !memberGuard.isLinkCurrent()) {
         return { sent: false, dropped: true, result: candidate };

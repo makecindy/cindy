@@ -25,7 +25,6 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/device-link/agentNetMediaRouting.ts#installAgentNetMediaBackend': { status: 'not-applicable', reason: 'Host downloads remote draft attachments through the relay media transfer API and does not install Desktop AgentNet media routing.' },
   'apps/desktop/src/main/device-link/controllerPlatform.ts#setControllerPlatform': { status: 'bound', where: 'apps/host/src/device-link.ts' },
   'apps/desktop/src/main/device-link/deviceName.ts#configureIsolatedDevDeviceName': { status: 'not-applicable', reason: 'Only the desktop startup with an isolated development profile sets the Dev name suffix; the Host uses the unconfigured device name.' },
-  'apps/desktop/src/main/device-link/directoryThrottle.ts#setDirectoryThrottleOwnerSource': { status: 'not-applicable', reason: 'The Host passes directoryThrottleMembershipOf the owner scope explicitly in provider-share-received.ts.' },
   'apps/desktop/src/main/device-link/historyViewPush.ts#setHistoryWorkPageReader': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/device-link/remoteBotSessionBoundary.ts#setRemoteBotSessionLookup': { status: 'bound', where: 'apps/host/src/device-link.ts' },
   'apps/desktop/src/main/device-link/sharedTaskDispatch.ts#setSharedTaskDispatchHost': { status: 'pending', reason: 'Shared tasks are M3 (release table row 22: sharedTask M3); unbound, share peers get no session (sharedTaskDispatch.ts)' },

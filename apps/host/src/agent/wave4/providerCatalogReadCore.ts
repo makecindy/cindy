@@ -1,3 +1,4 @@
+import { registerCatalogCheck } from '../../device-link/receivedCatalogDeliveryCore.js';
 import { isScopedPeer, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, type ProviderShareReceivedCatalog } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -25,7 +26,7 @@ export function catalogOptions(args: readonly unknown[]) {
   const { includeCatalog, capabilities } = input;
   if (includeCatalog !== undefined && typeof includeCatalog !== 'boolean') denied();
   if (capabilities !== undefined && (!Array.isArray(capabilities) || capabilities.length > 64 ||
-      capabilities.some(value => typeof value !== 'string' || !value.length || value.length > 128))) denied();
+      capabilities.some(value => typeof value !== 'string' || !value.trim().length || value.length > 128))) denied();
   if (includeCatalog === false) return [{ includeCatalog: false }];
   return [{ capabilities: capabilities ? [...capabilities] : [] }];
 }
@@ -44,7 +45,9 @@ export function controlledCatalogReader(read: CatalogReader) {
     };
     checkController();
     const input = catalogOptions(args);
-    const result = await read(input, { signal, assertCurrent: checkController });
+    const result = await read(input, { signal, assertCurrent: checkController,
+      registerReplyCheck: check => registerCatalogCheck(signal, check),
+    });
     checkController();
     return result;
   };
