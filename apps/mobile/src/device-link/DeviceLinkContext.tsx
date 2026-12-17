@@ -1860,6 +1860,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         ) : () => {};
     meterDeviceLinkInvokes(client);
     const offOwnerChange = subscribeMobileAuthOwner(() => {
+      if (!isMobileAuthOwnerCurrent(clientOwner)) lowPriorityReadGates.get(client)?.dispose();
       if (clientOwner.accountKey !== '' && !getMobileAuthOwner().accountKey) {
         client.stop();
       }
@@ -2743,6 +2744,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       offCrossAccountIssue();
       offIssue();
       offOwnerChange();
+      lowPriorityReadGates.get(client)?.dispose();
       client.stop();
       offSessionUpgradeProgress();
       offSessionUpgradeAccepted();

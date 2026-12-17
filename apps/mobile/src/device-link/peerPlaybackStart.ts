@@ -1,25 +1,35 @@
 type Progress = (start: number, end: number, size: number, prefix: number) => void;
 const observers = new Map<string, Progress>();
 
-export function watchPeerPlaybackStart(url: string, duration: () => number, ready: () => void) {
+export function watchPeerPlaybackStart(url: string, duration: () => number, ready: () => boolean) {
   let contiguous = 0;
   let began: number | undefined;
+  let total = 0;
+  let initial = 0;
   const stop = () => { if (observers.get(url) === update) observers.delete(url); };
+  function check() {
+    if (observers.get(url) !== update || began === undefined || contiguous <= initial) return;
+    const seconds = duration();
+    if (!Number.isFinite(seconds) || seconds <= 0) return;
+    const average = total / seconds;
+    if (contiguous < average * 2 || (contiguous - initial) * 1000 < average * 1.25 * (performance.now() - began)) return;
+    if (ready()) stop();
+  }
   const update: Progress = (start, end, size, prefix) => {
-    if (start > contiguous || end + 1 === size) return stop();
+    if (start > contiguous || end + 1 >= size) return stop();
     if (end < contiguous) return;
     contiguous = end + 1;
     if (contiguous < prefix) return;
-    if (began === undefined) { began = performance.now(); return; }
-    const seconds = duration();
-    if (!Number.isFinite(seconds) || seconds <= 0) return;
-    const average = size / seconds;
-    if (contiguous < average * 2 || (contiguous - prefix) * 1000 < average * 1.25 * (performance.now() - began)) return;
-    stop();
-    ready();
+    if (began === undefined) {
+      began = performance.now();
+      total = size;
+      initial = prefix;
+      return;
+    }
+    check();
   };
   observers.set(url, update);
-  return stop;
+  return { check, stop };
 }
 
 export function reportPeerPlaybackRange(url: string, start: number, end: number, size: number, prefix: number) {

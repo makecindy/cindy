@@ -21,6 +21,10 @@ export function recoveryTopicOrder<T extends string>(deviceId: string, topics: T
   return focused?.deviceId === deviceId ? firstIfPresent(topics, 'session:' + focused.sessionId) : topics;
 }
 
+export function isFocusedRecoverySession(sessionId: string): boolean {
+  return focused?.sessionId === sessionId;
+}
+
 export function isRecoveringTaskScreen(): boolean {
   return !!focused?.deviceId && !!focused.sessionId;
 }

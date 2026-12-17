@@ -15,6 +15,7 @@ import {
   recordSyncFailureDiagnostic,
   recordTurnConfigDiagnostic,
   resetSyncDiagnosticThrottle,
+  resetMobileHealthThrottle,
   setStructuredDiagnosticSink,
   SYNC_DIAGNOSTIC_THROTTLE_MS,
 } from './structuredDiagnosticEvents';
@@ -227,4 +228,17 @@ it('only sends bounded mobile health measurements through the existing structure
   expect(events[0]?.meta).toMatchObject({ durationMs: 2061, stallCount: 3, foregroundElapsedMs: 9000 });
   expect(events[1]?.meta).toMatchObject({ heapMiBTotal: 1750, messageCacheMiBTotal: 17, evictedCount: 3 });
   expect(JSON.stringify(events)).not.toContain('private');
+});
+
+it('does not suppress the first accepted signal after an unavailable queue or account switch', () => {
+  const sink = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  const signal = { code: 'MOBILE_LINK_TIMEOUT' as const, durationMs: 12000 };
+  setStructuredDiagnosticSink(sink);
+  recordMobileHealth(signal, 1);
+  recordMobileHealth(signal, 2);
+  recordMobileHealth(signal, 3);
+  expect(sink).toHaveBeenCalledTimes(2);
+  resetMobileHealthThrottle();
+  recordMobileHealth(signal, 4);
+  expect(sink).toHaveBeenCalledTimes(3);
 });

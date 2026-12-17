@@ -138,7 +138,12 @@ export function settleDeviceSend(
   breaker.settle(deviceId, slot, effective);
   if (effective === 'timeout') {
     const issued = slotLifecycle.get(slot);
-    if (issued) recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: Math.max(0, Date.now() - issued.startedAt) });
+    if (issued) {
+      const durationMs = Math.max(0, Date.now() - issued.startedAt);
+      if (durationMs >= 10_000 || unresponsiveDevicesStore.has(deviceId)) {
+        recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs });
+      }
+    }
   }
 }
 

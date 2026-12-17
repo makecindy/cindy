@@ -71,9 +71,30 @@ it('counts a foreground timeout storm once and ignores interrupted sends', () =>
     noteAppLifecycleState('active');
     settleDeviceSend(DEVICE, old, 'timeout');
     expect(sink).not.toHaveBeenCalled();
-    timeOut(3);
+    timeOut(2);
+    expect(sink).not.toHaveBeenCalled();
+    timeOut(1);
     expect(sink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'MOBILE_LINK_TIMEOUT' }));
   } finally {
+    setStructuredDiagnosticSink(null);
+  }
+});
+
+it('reports one long uninterrupted timeout without waiting for the device to stop responding', () => {
+  resetDeviceResponsivenessTracking();
+  noteAppLifecycleState('active');
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  vi.useFakeTimers();
+  try {
+    const slot = acquireDeviceSendSlot(DEVICE);
+    vi.advanceTimersByTime(12500);
+    settleDeviceSend(DEVICE, slot, 'timeout');
+    expect(sink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      code: 'MOBILE_LINK_TIMEOUT', meta: expect.objectContaining({ durationMs: 12500 }),
+    }));
+  } finally {
+    vi.useRealTimers();
     setStructuredDiagnosticSink(null);
   }
 });

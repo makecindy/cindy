@@ -25,7 +25,7 @@ import {
   type AutoDiagnosticsPreferenceStorage,
   type MobileAutoDiagnosticsChannel,
 } from './autoDiagnosticsSettingsStore';
-import { buildJsStallDiagnostic } from './structuredDiagnosticEvents';
+import { buildJsStallDiagnostic, resetMobileHealthThrottle } from './structuredDiagnosticEvents';
 
 export const STRUCTURED_DIAGNOSTIC_FETCH_TIMEOUT_MS = 20_000;
 const MAX_REMEMBERED_UPLOAD_CODES = 8;
@@ -366,6 +366,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     if (!ready || disposed) return;
     const enabled = effectiveEnabled();
     const current = ensureReporter();
+    if (!enabled) resetMobileHealthThrottle();
     if (current && !enabled) abortInFlight();
     current?.setEnabled(enabled);
     syncStallMonitor(enabled && current !== null);
@@ -507,6 +508,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       const previous = authScope;
       authScope = next;
       if (previous === next) return;
+      resetMobileHealthThrottle();
       if (previous !== undefined && stopStallMonitor) {
         syncStallMonitor(false);
         syncStallMonitor(effectiveEnabled());

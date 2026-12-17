@@ -2,6 +2,7 @@ import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
 import { cacheConfirmedHomeSessionStatus } from './mobileHomeListCache';
+import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
 import { isMobileOverloadError } from './chatErrorExplain';
@@ -1794,7 +1795,7 @@ function enforceRegularMessageBudget(pressure?: { messageCacheMiBTotal: number; 
     const stats = messageListBudgetStats(list);
     totalCount += stats.count;
     totalBytes += stats.bytes;
-    if (!sessionStoreProtected(sessionId, true, !!pressure)) {
+    if (!isFocusedRecoverySession(sessionId) && !sessionStoreProtected(sessionId, true, !!pressure)) {
       candidates.push({
         sessionId,
         tier: hasComposerDraft(sessionId) ? 1 : 0,

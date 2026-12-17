@@ -184,6 +184,37 @@ describe('NativeVideoPlayer', () => {
     else expect(h.health).not.toHaveBeenCalled();
   });
 
+  it('starts exactly once when the contiguous data arrives before the first frame', () => {
+    const url = 'http://127.0.0.1:5678/' + 'w'.repeat(43);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    act(() => vi.advanceTimersByTime(500));
+    reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+    expect(player.play).not.toHaveBeenCalled();
+    h.frame();
+    h.frame();
+    expect(player.play).toHaveBeenCalledOnce();
+    act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
+  it('resumes the video startup measurement without counting time in the background', () => {
+    const url = 'http://127.0.0.1:5678/' + 'r'.repeat(43);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    act(() => vi.advanceTimersByTime(6000));
+    h.lifecycle.forEach(listener => listener('background'));
+    act(() => vi.advanceTimersByTime(60000));
+    h.lifecycle.forEach(listener => listener('active'));
+    expect(h.health).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(4000));
+    expect(h.health).toHaveBeenCalledExactlyOnceWith({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000 });
+  });
+
   it('distinguishes first frame from readiness, late frames, and duplicate callbacks', () => {
     const timing = startMessageMediaOpen('video', true);
     timing.request();

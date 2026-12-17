@@ -165,3 +165,21 @@ it('leaves headroom on task resume and restores concurrency even when the first 
     vi.useRealTimers();
   }
 });
+
+it('drops queued and not yet dispatched reads when the old client is disposed', async () => {
+  vi.useFakeTimers();
+  try {
+    const gate = createLowPriorityReadGate();
+    gate.beginTaskRecovery();
+    const start = vi.fn(async () => 'old');
+    const results = Promise.allSettled([gate.run(null, start), gate.run('a', start), gate.run('a', start)]);
+    gate.dispose();
+    gate.dispose();
+    expect((await results).map(r => r.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    await expect(gate.run(null, start)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});

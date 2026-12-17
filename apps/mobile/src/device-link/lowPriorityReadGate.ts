@@ -37,6 +37,7 @@ interface QueuedRead {
 
 export interface LowPriorityReadGate {
   beginTaskRecovery(): void;
+  dispose(): void;
   run<T>(key: string | null, task: () => Promise<T>): Promise<T>;
 }
 
@@ -48,6 +49,8 @@ export function createLowPriorityReadGate(
   const queue: QueuedRead[] = [];
   const queuedByKey = new Map<string, QueuedRead>();
   let active = 0;
+  let disposed = false;
+  const closedError = () => new DeviceLinkError('NOT_CONNECTED', 'read owner changed');
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
 
   const expiredError = () => new DeviceLinkError('BACKPRESSURE', 'low-priority read waited too long for a slot');
@@ -72,7 +75,10 @@ export function createLowPriorityReadGate(
       }
       active += 1;
       void Promise.resolve()
-        .then(read.task)
+        .then(() => {
+          if (disposed) throw closedError();
+          return read.task();
+        })
         .then(
           (value) => { for (const waiter of read.waiters) waiter.resolve(value); },
           (error: unknown) => { for (const waiter of read.waiters) waiter.reject(error); },
@@ -85,14 +91,24 @@ export function createLowPriorityReadGate(
   };
 
   return {
+    dispose() {
+      disposed = true;
+      clearTimeout(recoveryTimer);
+      recoveryTimer = undefined;
+      for (const read of queue.splice(0)) {
+        leaveQueue(read);
+        for (const waiter of read.waiters) waiter.reject(closedError());
+      }
+    },
     beginTaskRecovery() {
-      if (recoveryTimer !== undefined || maxActive <= 1) return;
+      if (disposed || recoveryTimer !== undefined || maxActive <= 1) return;
       recoveryTimer = setTimeout(() => {
         recoveryTimer = undefined;
         drain();
       }, 2_000);
     },
     run<T>(key: string | null, task: () => Promise<T>): Promise<T> {
+      if (disposed) return Promise.reject(closedError());
       return new Promise<T>((resolve, reject) => {
         const waiter = { resolve: resolve as (value: unknown) => void, reject };
         const joined = key === null ? undefined : queuedByKey.get(key);

@@ -108,9 +108,7 @@ export function startMobileStructuredDiagnostics(): () => void {
   const diagnostics = getController();
   activeStarts += 1;
   let stopped = false;
-  setStructuredDiagnosticSink((input) => {
-    diagnostics.record(input);
-  });
+  setStructuredDiagnosticSink(input => diagnostics.record(input));
   void prepareChannel()
     .then(() => (stopped ? undefined : diagnostics.start()))
     .then(() => {
