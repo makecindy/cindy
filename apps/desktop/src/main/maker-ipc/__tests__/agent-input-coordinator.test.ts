@@ -3101,6 +3101,7 @@ it.each(['success', 'stop', 'clear'] as const)('ordinary permission admission pr
 });
 
 function createHarness(opts?: {
+  hasPendingRuntimeSelection?: (sessionId: string) => boolean;
   now?: () => number;
   onAutoResumeDispatchFailed?: AgentInputCoordinatorDeps['onAutoResumeDispatchFailed'];
   onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
@@ -3355,6 +3356,7 @@ function createHarness(opts?: {
     resolveSessionReferences,
     refreshAgentReferencesBeforeDispatch,
     hasPendingCredentialSwitch: () => hasPendingCredentialSwitch?.() === true,
+    hasPendingRuntimeSelection: opts?.hasPendingRuntimeSelection,
     screenUserMessage: (sessionId, agentFacingText, item) =>
       screenUserMessage
         ? screenUserMessage(sessionId, agentFacingText, item)
@@ -3716,6 +3718,47 @@ describe('burst follow-up delivery', () => {
     expect(h.steerToAgent).not.toHaveBeenCalled();
     expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId))
       .toEqual(boundary === 'clear' ? [] : ['C', 'B']);
+  });
+
+  it.each(['before enqueue', 'during screening'] as const)('queues a burst when a runtime selection is staged %s', async (stage) => {
+    let pending = false;
+    const h = createHarness({ hasPendingRuntimeSelection: (id) => id === sid && pending });
+    const { coordinator } = h;
+    const { enqueue } = createInputEnqueueHarness(coordinator, { remote: false });
+    const send = (id: string) => enqueue({}, sid, ownerInput(id), { burstFollowUpSeconds: 30 });
+    await send('A');
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
+    const screening = deferred<{ action: 'allow' }>();
+    if (stage === 'before enqueue') pending = true;
+    else h.setScreenUserMessage(() => screening.promise);
+    const followUp = send('B');
+    try {
+      if (stage === 'during screening') {
+        await vi.waitFor(() => expect(coordinator.getProjection(sid).steeringQueueClientIds).toEqual(['B']));
+        pending = true;
+      }
+    } finally {
+      screening.resolve({ action: 'allow' });
+      await followUp;
+    }
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual(['B']);
+    h.setRunning(false);
+    coordinator.onTurnEvent(sid, 'done');
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
+    expect(h.sendToAgent.mock.calls.map(([, , , opts]) => queuedSendClientIds(opts))).toEqual([['A'], ['B']]);
+    expect(coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
+  it('keeps explicit steering available with a pending runtime selection', async () => {
+    const h = createHarness({ hasPendingRuntimeSelection: () => true });
+    const { coordinator } = h;
+    const { enqueue } = createInputEnqueueHarness(coordinator, { remote: false });
+    await enqueue({}, sid, ownerInput('A'));
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
+    await expect(coordinator.steer(sid, ownerInput('B'))).resolves.toBe(true);
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    expect(coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
   it('queues an explicit plan until the ordinary turn ends and dispatches it once in plan mode', async () => {

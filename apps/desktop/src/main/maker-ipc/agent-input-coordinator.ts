@@ -624,6 +624,7 @@ export interface AgentInputCoordinatorDeps {
   previewQueuedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   onAutomaticEnqueue?: (sessionId: string, item?: AgentInputQueuedMessage, preserveLiveQuota?: boolean) => void;
   onQueueEmptied?: (sessionId: string) => void;
+  hasPendingRuntimeSelection?: (sessionId: string) => boolean;
   hasPendingCredentialSwitch?: (sessionId: string) => boolean;
   persistQueueSnapshot?: (
     sessionId: string,
@@ -2751,6 +2752,7 @@ export class AgentInputCoordinator {
       const item = state.pendingQueue[0];
       if (this.states.get(sessionId) !== state || state.activeTurn !== turn || item?.clientId !== clientId ||
           item.createOpts.planMode === true || !this.isBurstOwnerInput(item) ||
+          this.deps.hasPendingRuntimeSelection?.(sessionId) ||
           this.isControlSteerBlocked(sessionId, state, item, { fromQueue: true, ownSteer: false })) return;
       const inputGeneration = state.generation;
       const inputBoundary = this.getInputAbortSignal(sessionId, inputGeneration);
@@ -2765,6 +2767,7 @@ export class AgentInputCoordinator {
           expectedTurnGeneration: generation,
           beforeMutation: async () => {
             if (this.states.get(sessionId) !== state || state.activeTurn !== turn || state.pendingQueue[0] !== item ||
+                this.deps.hasPendingRuntimeSelection?.(sessionId) ||
                 state.pendingCompacts.length > 0 || this.isControlSteerBlocked(sessionId, state, item, { fromQueue: true, ownSteer: true })) {
               throw boundaryChanged;
             }
