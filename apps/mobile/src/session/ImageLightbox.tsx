@@ -1126,6 +1126,10 @@ const LightboxPage = memo(function LightboxPage({
   const insets = useSafeAreaInsets();
   const [previewSize, setPreviewSize] = useState<{ uri: string; width: number; height: number;
   } | null>(null);
+  const staticLongImageUri = useRef<string | null>(null);
+  const readingViewport = useRef<{
+    uri: string; sourceWidth: number; sourceHeight: number; fitHeight: number;
+  } | null>(null);
   const layoutSize = naturalSize ?? (previewSize && previewSize.uri === previewUri ? previewSize : null);
   const media = image.payload.media;
   const retryable = !media.previewable &&
@@ -1232,6 +1236,11 @@ const LightboxPage = memo(function LightboxPage({
       layoutSize?.width ?? 0,
       layoutSize?.height ?? 0,
     );
+    const previousViewport = readingViewport.current;
+    const currentViewport = Platform.OS === 'android' && layoutSize && uri && width > 0 && height > 0 ? {
+      uri, sourceWidth: layoutSize.width, sourceHeight: layoutSize.height, fitHeight: size.height,
+    } : null;
+    readingViewport.current = currentViewport;
     displayedW.value = size.width;
     displayedH.value = size.height;
     if (pinchBusy.value) return;
@@ -1262,12 +1271,23 @@ const LightboxPage = memo(function LightboxPage({
       springToTransform({ scale: savedScale.value, x: next.x, y: next.y });
       return;
     }
+    const currentScale = scale.value;
+    let y = translateY.value;
+    if (Platform.OS === 'android' && staticLongImageUri.current === uri && loadedUri === uri
+      && currentViewport && previousViewport && active && !annotating && !panBusy.value
+      && isLightboxZoomed(currentScale) && previousViewport.fitHeight > 0
+      && previousViewport.uri === currentViewport.uri
+      && previousViewport.sourceWidth === currentViewport.sourceWidth
+      && previousViewport.sourceHeight === currentViewport.sourceHeight
+      && currentViewport.fitHeight !== previousViewport.fitHeight) {
+      y *= size.height / previousViewport.fitHeight;
+    }
     const next = reclampLightboxPan(
       translateX.value,
-      translateY.value,
+      y,
       width,
       height,
-      scale.value,
+      currentScale,
       size.width,
       size.height,
     );
@@ -1735,9 +1755,23 @@ const LightboxPage = memo(function LightboxPage({
                 if (onImageError && retryable) onImageError(image);
               }}
               onLoad={(event) => {
+                const source = event.source;
+                if (Platform.OS === 'android' && uri && source && source.width > 0
+                  && source.height > 3 * source.width && !source.isAnimated) {
+                  staticLongImageUri.current = uri;
+                  const previous = readingViewport.current;
+                  if (width > 0 && height > 0 && (previous?.uri !== uri
+                    || previous.sourceWidth !== source.width || previous.sourceHeight !== source.height)) {
+                    readingViewport.current = {
+                      uri, sourceWidth: source.width, sourceHeight: source.height,
+                      fitHeight: lightboxContainedSize(width, height, source.width, source.height).height,
+                    };
+                  }
+                } else {
+                  staticLongImageUri.current = null;
+                }
                 setLoadedUri(uri);
                 onImageLoaded(image, resolveState?.status === 'ready' ? resolveState.media : undefined);
-                const source = event.source;
                 if (source && source.width > 0 && source.height > 0) {
                   onNaturalSize(image.key, { width: source.width, height: source.height });
                 }
