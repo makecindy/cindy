@@ -623,6 +623,34 @@ describe('cross-device send_to_session sender', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it.each(['send', 'create'] as const)('reports no dispatch for %s when the account changes during the capability check', async action => {
+    let owner = 1;
+    const invoke = vi.fn(async (): Promise<InvokeResultPayload> => {
+      owner += 1;
+      return { ok: true, result: { taskActionVersion: 1, ordinaryCreateVersion: 1 } };
+    });
+    const send = createRemoteSessionHandoff({
+      invoke,
+      captureAccess: () => {
+        const captured = owner;
+        return () => {
+          if (captured !== owner) throw new Error('History owner changed');
+        };
+      },
+    });
+    const result = await send({ deviceId: 'mbp', sessionId: 's9' }, {
+      message: 'hi',
+      sender: async () => ({ sessionId: 'me' }),
+      ...(action === 'create' ? { create: async () => ({ permissionMode: 'ask' as const }) } : {}),
+    });
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledWith(
+      'mbp', DL_SESSION_HANDOFF_CHANNEL, [{ action: 'task-action-capability', sessionId: 's9' }],
+      { preSend: expect.any(Function) },
+    );
+    expect(result).toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY', message: '账号正在切换，消息没有发出。' });
+  });
+
   it('holds one account record across the sender lookup, the send and the reply', async () => {
     let owner = 1;
     const captureAccess = () => {
