@@ -2144,10 +2144,10 @@ function cancelRemoteOptimisticSendsForRemoteClear(
   const recordClientIds = new Set<string>();
   const currentClearGeneration = rendererClearGenerationBySession.get(sessionId) ?? 0;
   const isRecordSupersededByClear = (record: RemoteOptimisticSendRecord): boolean => {
-    if (opts.historicalHydration) {
-      return true;
-    }
     if (record.clearGeneration < currentClearGeneration) return true;
+    if (opts.historicalHydration) {
+      return !record.needsDeliveryProof || record.expectedClearBoundaryMs !== clearBoundaryMs;
+    }
     if (record.expectedClearBoundaryMs === undefined) return false;
     if (record.expectedClearBoundaryMs === null) return true;
     return (

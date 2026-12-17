@@ -7074,7 +7074,7 @@ describe('makerChatStore text delta batching', () => {
     expect(deviceLinkInvoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue')).toBe(false);
   });
 
-  it('persists the remote dispatch boundary before enqueue and verifies a miss after restart', async () => {
+  it.each([0, 1])('restores remote delivery proof after restart with clear boundary offset %i', async offset => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     const clearBoundaryMs = Date.now();
     let cleared = false;
@@ -7103,8 +7103,16 @@ describe('makerChatStore text delta batching', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(saved).toMatchObject({ state: 'confirming', needsDeliveryProof: true, expectedClearBoundaryMs: clearBoundaryMs });
     makerChatStore.purgeSession(SESSION_ID);
+    makerChatStore.__teardownGlobalListeners();
+    makerChatStore.initGlobalListeners();
     makerChatStore.rehydratePersistedRemoteOptimisticSend(saved!);
-    onInputProjection?.(projection(SESSION_ID, { clearBoundaryMs }));
+    onInputProjection?.(projection(SESSION_ID, { clearBoundaryMs: clearBoundaryMs + offset }));
+    if (offset > 0) {
+      expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toHaveLength(0);
+      expect(sent).toEqual([saved!.clientId]);
+      return;
+    }
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.remoteDelivery?.state).toBe('unconfirmed');
     await makerChatStore.retryRemotePendingMessage(SESSION_ID, saved!.clientId);
     expect(sent).toEqual([saved!.clientId]);
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.remoteDelivery?.state).toBe('failed');
