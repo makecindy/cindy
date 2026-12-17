@@ -109,7 +109,7 @@ If Claude Code says the current sign-in can’t resume the session, switch back 
 2. Choose **Edit session settings**. Select **Change permission mode**, **Change agent and model**, or both. Leave the second option unchecked to keep each task’s agent and model.
 3. Choose **Preview changes** and check which tasks will gain permissions. Choose **Apply changes**. Granting full access requires a second confirmation.
 
-Check the result for each task. For running tasks, wait until they finish and select them again. If the model changed but the permission update was not confirmed, check the task’s current permissions before retrying.
+Check the result for each task. For running tasks, wait until they finish and select them again. If an agent switch is **Pending**, the batch leaves permissions unchanged. Change permissions separately after the switch takes effect on the next message. If the model changed but the permission update was not confirmed, check the task’s current permissions before retrying.
 
 ## Restore an archived task’s worktree
 

@@ -1,4 +1,4 @@
-import { mountPage, AppFrame } from '../../ui-page/harness';
+import { mountPage, AppFrame, ctx } from '../../ui-page/harness';
 import { CCAgentSidebarUpper } from '../../../src/renderer/features/cc-agent/CCAgentSidebarUpper';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
@@ -21,8 +21,9 @@ const base = {
 const rows = [
   { ...base, id: 'docs', title: '整理产品文档', agentKind: 'pi' },
   { ...base, id: 'review', title: '审查本周改动', agentKind: 'cc' },
-  { ...base, id: 'spec', title: '梳理测试用例', agentKind: 'codex', permissionMode: 'ask' },
+  { ...base, id: 'spec', title: '梳理测试用例', agentKind: 'codex', permissionMode: ctx.case === 'combined' ? 'auto' : 'ask' },
 ];
+if (ctx.case === 'combined') rows.unshift(...rows.splice(1, 1));
 const noop = () => {};
 const sub = () => noop;
 const empty = async () => [];
@@ -49,15 +50,16 @@ void mountPage({ route: '/cc-agent', host: () => {
       getCapabilities: async (agent: string) => ({
         availableModels: agent === 'codex' ? [{ ...model, displayName: model.name }] : [],
         hasFastMode: false, effortLevels: [],
-        permissionModes: ['ask', 'auto', 'bypassPermissions'].map(id => ({ id, displayName: id, description: id })),
+        permissionModes: ['ask', 'auto', 'bypassPermissions', ...(agent === 'claude-code' ? ['acceptEdits'] : [])]
+          .map(id => ({ id, displayName: id, description: id })),
       }),
       getSessionAgentSwitchIntent: async () => null,
       switchSessionAgent: async (id: string, agent: string, modelId: string, providerId: string) => {
         const row = read(id);
         if (!row || agent !== 'codex' || modelId !== model.id) throw new Error('unavailable');
-        const switched = row.agentKind !== agent;
-        Object.assign(row, { agentKind: agent, model: modelId, providerId });
-        return { switched };
+        if (row.agentKind !== agent) return { switched: false, deferred: true };
+        Object.assign(row, { model: modelId, providerId });
+        return { switched: false };
       },
       setPermissionMode: async (id: string, mode: string) => {
         const row = read(id);

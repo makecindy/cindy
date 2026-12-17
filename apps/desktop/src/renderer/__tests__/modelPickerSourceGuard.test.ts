@@ -8,6 +8,7 @@ const LOCAL_ONLY_ENTRIES: Record<string, string[]> = {
   'cindy-brain/OneshotModelPinPicker.tsx': ['one-shot-local-request'],
   'cindy-brain/PluginTaskPrefs.tsx': ['one-shot-local-request'],
   'components/settings/SubagentModelSection.tsx': ['subagent-in-parent-task'],
+  'features/cc-agent/sidebar/BulkSettingsDialog.tsx': ['local-session-batch'],
 };
 
 function sourceFiles(dir: string): string[] {
@@ -28,7 +29,7 @@ describe('模型选择器的来源声明', () => {
     const found: Record<string, string[]> = {};
     for (const { file, text } of sources) {
       if (file === 'components/new-chat/ModelSelector.tsx') continue;
-      const reasons = [...text.matchAll(/['"](subagent-in-parent-task|one-shot-local-request)['"]/g)]
+      const reasons = [...text.matchAll(/['"](subagent-in-parent-task|one-shot-local-request|local-session-batch)['"]/g)]
         .map((match) => match[1]);
       if (/localOnlyReason/.test(text)) found[file] = [...new Set(reasons)];
     }
@@ -57,6 +58,7 @@ const ENTRY_PURPOSES: Record<string, string[]> = {
   'features/bots/ChatGroupBotControls.tsx': ['im-config'],
   'features/bots/BotModelChainEditor.tsx': ['task-config'],
   'features/cc-agent/WorkerFormFields.tsx': ['task-config'],
+  'features/cc-agent/sidebar/BulkSettingsDialog.tsx': ['task-config'],
   'features/cloud-settings/CloudImSettings.tsx': ['im-config'],
   'features/scheduler/components/ScheduleChips.tsx': ['task-config'],
 };

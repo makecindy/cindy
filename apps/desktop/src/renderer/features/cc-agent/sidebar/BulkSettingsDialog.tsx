@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { TriangleAlert } from 'lucide-react';
+import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { FullAccessConfirmContent } from '@/components/new-chat/FullAccessConfirmContent';
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
@@ -20,7 +21,7 @@ interface Props {
 
 function modelLabel(target: ModelTarget | Session) {
   const name = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi' }[target.agentKind];
-  return [name, target.model, target.providerId].filter(Boolean).join(' · ');
+  return [name, target.model, target.providerId, target.effort].filter(Boolean).join(' · ');
 }
 
 export default function BulkSettingsDialog({ sessions: initialSessions, running, refresh, onClose }: Props) {
@@ -28,7 +29,7 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
   const [sessions, setSessions] = useState(initialSessions);
   const [editMode, setEditMode] = useState(false);
   const [editModel, setEditModel] = useState(false);
-  const [permission, setPermission] = useState('ask');
+  const [requestedPermission, setPermission] = useState('ask');
   const [target, setTarget] = useState<ModelTarget>();
   const [plans, setPlans] = useState<SettingsPlan[]>();
   const [showWarning, setShowWarning] = useState(false);
@@ -47,12 +48,13 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
   };
   const modeLabel = (mode: string, agent: Session['agentKind']) =>
     getPermissionModeLabel(t, mode, capabilities[agent]?.permissionModes ?? [], runtimeAgent(agent));
+  const modes = {
+    cc: capabilities.cc?.permissionModes.map(option => option.id) ?? [],
+    codex: capabilities.codex?.permissionModes.map(option => option.id) ?? [],
+    pi: capabilities.pi?.permissionModes.map(option => option.id) ?? [],
+  };
+  const permission = resolvePermissionModeForOptions(requestedPermission, modes[vendor] ?? []);
   const preview = () => {
-    const modes = {
-      cc: capabilities.cc?.permissionModes.map(option => option.id) ?? [],
-      codex: capabilities.codex?.permissionModes.map(option => option.id) ?? [],
-      pi: capabilities.pi?.permissionModes.map(option => option.id) ?? [],
-    };
     setPlans(sessions.map(session => planSettings(session, {
       permission: editMode ? permission : undefined,
       target: editModel ? target : undefined,
@@ -61,6 +63,7 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
   const eligible = plans?.filter(plan => !plan.reason) ?? [];
   const elevated = eligible.filter(plan => plan.elevated).length;
   const success = outcomes ? [...outcomes.values()].filter(value => value === 'success').length : 0;
+  const pending = outcomes ? [...outcomes.values()].filter(value => value === 'pending').length : 0;
   const apply = async () => {
     if (locked.current || !eligible.length) return;
     if (!showWarning && eligible.some(plan => plan.fullAccess)) {
@@ -93,7 +96,7 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
         outcomes ? t('ccAgent.sidebar.bulkSettings.results') :
         plans ? t('ccAgent.sidebar.bulkSettings.preview') : t('ccAgent.sidebar.bulkSettings.edit')}
       description={outcomes ? t('ccAgent.sidebar.bulkSettings.summary', {
-        success, failed: eligible.length - success, skipped: (plans?.length ?? 0) - eligible.length,
+        success, pending, failed: eligible.length - success - pending, skipped: (plans?.length ?? 0) - eligible.length,
       }) : showWarning ? t('newChat.chatInput.fullAccessConfirmation.description') : selection}
       confirmText={action}
       confirmIcon={showWarning ? <TriangleAlert size={14} /> : undefined}
@@ -147,7 +150,8 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
             </label>
             {editModel && (
               <ModelSelector
-                purpose="im-config"
+                purpose="task-config"
+                localOnlyReason="local-session-batch"
                 triggerVariant="field"
                 unifiedAgents={agents}
                 vendorKey={vendor}
@@ -185,6 +189,9 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
                     <span className="min-w-0 flex-1 font-medium">{session.title || session.id}</span>
                     {raised && !status && <TriangleAlert size={14} className="shrink-0 text-[var(--warning-fg)]" />}
                   </div>
+                  {((!status && changeModel && changeModel.agentKind !== session.agentKind) || (status === 'pending' && changeMode)) && (
+                    <div className="text-xs text-[var(--warning-fg)]">{t('ccAgent.sidebar.bulkSettings.deferredHint')}</div>
+                  )}
                   {status && (
                     <div className={reason ? 'text-xs text-[var(--text-secondary)]' :
                       status === 'success' ? 'text-xs' : 'text-xs text-[var(--warning-fg)]'}>

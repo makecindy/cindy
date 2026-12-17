@@ -13,7 +13,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({ getSessionDeviceI
 vi.mock('../sessionBindingAction', () => ({ readBindingActionState: async () => 'unbound' }));
 
 const modes = ['ask', 'auto', 'bypassPermissions'];
-const catalog = { cc: ['default', 'auto', 'bypassPermissions'], pi: modes, codex: modes };
+const catalog = { cc: ['default', 'acceptEdits', 'auto', 'bypassPermissions'], pi: modes, codex: modes };
 const idle = () => new Set<string>();
 const session = { id: 'one', status: 'active', agentKind: 'codex', permissionMode: 'ask', model: 'before' } as Session;
 const target = { agentKind: 'pi', model: 'after', providerId: 'local' } as const;
@@ -47,6 +47,25 @@ describe('sidebar session settings', () => {
     api.switchSessionAgent.mockResolvedValue({ switched: false });
     api.get.mockResolvedValueOnce(session).mockResolvedValueOnce({ ...session, ...next });
     expect(await applySettings(planSettings(session, { target: next }, catalog, idle()), idle)).toBe('success');
+    expect(api.setPermissionMode).not.toHaveBeenCalled();
+  });
+  it('compares the direction of permission changes', () => {
+    const current = { ...session, agentKind: 'cc' } as const;
+    expect(planSettings({ ...current, permissionMode: 'auto' }, { permission: 'acceptEdits' }, catalog, idle()).elevated).toBe(false);
+    expect(planSettings(current, { permission: 'acceptEdits' }, catalog, idle()).elevated).toBe(true);
+  });
+  it('applies an explicit effort change on the same model and checks the persisted level', async () => {
+    const current = { ...session, effort: 'medium' };
+    const same = { agentKind: current.agentKind, model: 'before', providerId: null };
+    expect(planSettings(current, { target: same }, catalog, idle()).reason).toBe('unchanged');
+    const plan = planSettings(current, { target: { ...same, effort: 'high' } }, catalog, idle());
+    api.get.mockResolvedValueOnce(current).mockResolvedValueOnce({ ...current, effort: 'high' });
+    expect(await applySettings(plan, idle)).toBe('success');
+    expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'codex', 'before', null, 'high');
+    api.get.mockResolvedValueOnce(current).mockResolvedValueOnce(current);
+    expect(await applySettings(plan, idle)).toBe('failed');
+    api.get.mockResolvedValueOnce({ ...current, effort: 'low' });
+    expect(await applySettings(plan, idle)).toBe('changed');
     expect(api.setPermissionMode).not.toHaveBeenCalled();
   });
   it('never escalates a running, changed or deferred session', async () => {

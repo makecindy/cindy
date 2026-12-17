@@ -31,20 +31,23 @@ function blocked(session: Session, running: ReadonlySet<string>) {
   return undefined;
 }
 
+const permissionRank: Readonly<Record<string, number>> = {
+  plan: 0, ask: 1, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4,
+};
+
 export function planSettings(session: Session, settings: BulkSettings, modes: ModeCatalog, running: ReadonlySet<string>) {
   const { target, permission } = settings;
   const agent = target?.agentKind ?? session.agentKind;
   const supported = modes[agent] ?? [];
   const next = matchSupportedPermissionMode(permission ?? session.permissionMode, supported);
-  const changeModel = target && (target.agentKind !== session.agentKind || target.model !== session.model ||
-    target.providerId !== (session.providerId ?? null)) ? target : undefined;
+  const changeModel = target && !matchesModel(session, target) ? target : undefined;
   const changeMode = permission && next && !matchSupportedPermissionMode(session.permissionMode, [next]) ? next : undefined;
   const reason = blocked(session, running) ??
     (changeModel && (session.modelGroupBinding || session.modelGroupCurrentBinding) ? 'unavailable' :
       !next ? 'incompatible' : !changeMode && !changeModel ? 'unchanged' : undefined);
   const fullAccess = requiresFullAccessConfirmation(session.permissionMode, changeMode);
-  const elevated = fullAccess || (!!changeMode && session.permissionMode !== 'bypassPermissions' &&
-    (changeMode === 'auto' || changeMode === 'acceptEdits' || session.permissionMode === 'plan'));
+  const elevated = fullAccess || (!!changeMode &&
+    (permissionRank[changeMode] ?? 0) > (permissionRank[session.permissionMode] ?? 0));
   return { session, changeModel, changeMode, reason, fullAccess, elevated };
 }
 
@@ -53,7 +56,8 @@ export type SettingsOutcome = 'success' | 'changed' | 'unavailable' | 'partial' 
 
 function matchesModel(session: Session, target: ModelTarget | Session) {
   return session.agentKind === target.agentKind && session.model === target.model &&
-    (session.providerId ?? null) === (target.providerId ?? null);
+    (session.providerId ?? null) === (target.providerId ?? null) &&
+    (target.effort === undefined || session.effort === target.effort);
 }
 
 export async function applySettings(

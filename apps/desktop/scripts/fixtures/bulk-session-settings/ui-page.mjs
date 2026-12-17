@@ -10,7 +10,7 @@ export default {
   cases: {
     default: { about: 'Three sessions with different outcomes' },
     model: { about: 'Change models without changing permissions' },
-    combined: { about: 'Switch agent and permissions with partial success' },
+    combined: { about: 'Normalize permissions after changing agent and separate deferred switches' },
   },
   async check(page, ui) {
     const button = name => page.getByRole('button', { name, exact: true });
@@ -20,22 +20,23 @@ export default {
     await button('批量修改配置').click();
     if (ui.case !== 'model') await page.getByLabel('修改权限模式', { exact: true }).check();
     if (ui.case === 'combined' || ui.case === 'model') {
+      if (ui.case === 'combined') {
+        await page.getByText('默认权限', { exact: true }).click();
+        await page.locator('[data-permission-mode="acceptEdits"]').click();
+      }
       await page.getByLabel('修改 Agent 和模型', { exact: true }).check();
       await page.locator('button[aria-haspopup="listbox"]').last().click();
       await ui.capture('picker');
       await page.getByText('Demo Codex', { exact: true }).filter({ visible: true }).click();
+      if (ui.case === 'combined') await page.getByText('默认权限', { exact: true }).waitFor();
       await button('预览变更').click();
       await page.getByText(/Pi .* → Codex .*fixture-codex/).waitFor();
       await ui.capture('combined');
       await button('应用变更').click();
-      if (ui.case === 'model') {
-        await page.getByText('成功 3 · 未完成 0 · 跳过 0').waitFor();
-        await ui.capture('model-results');
-        return;
-      }
-      await page.getByText('成功 2 · 未完成 1 · 跳过 0').waitFor();
-      await page.getByText('模型已切换，权限未确认').waitFor();
-      await ui.capture('partial');
+      await page.getByText('成功 1 · 待生效 2 · 未完成 0 · 跳过 0').waitFor();
+      await page.getByText('切换待生效，请核对任务').first().waitFor();
+      if (ui.case === 'combined') await page.getByText(/本次不修改权限/).first().waitFor();
+      await ui.capture('pending');
       return;
     }
     await ui.capture('configure');
@@ -54,7 +55,7 @@ export default {
     await page.getByText('无需修改', { exact: true }).waitFor();
     await ui.capture('preview');
     await button('应用变更').click();
-    await page.getByText('成功 1 · 未完成 1 · 跳过 1').waitFor();
+    await page.getByText('成功 1 · 待生效 0 · 未完成 1 · 跳过 1').waitFor();
     await ui.capture('results');
     await button('重新预览失败项').click();
     await button('返回').click();
