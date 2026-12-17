@@ -142,14 +142,14 @@ export const wave4ModelProvidersFamily = {
       return ctx.providerDocument(caller).diagnostics.detect(caller, input);
     },
     'maker:provider:import:cancel': ([id], caller) => {
-      ctx.providerDocument(caller).imports.cancel(caller, id as string);
+      ctx.providerDocument(caller).imports().cancel(caller, id as string);
       return { ok: true };
     },
     'maker:provider:import:local-edit': ([id, input], caller) =>
-      ctx.providerDocument(caller).imports.edit(caller, id as string, input),
-    'maker:provider:import:local-scan': (_, caller) => ctx.providerDocument(caller).imports.scan(caller),
+      ctx.providerDocument(caller).imports().edit(caller, id as string, input),
+    'maker:provider:import:local-scan': (_, caller) => ctx.providerDocument(caller).imports().scan(caller),
     'maker:provider:import:preview': ([id, target], caller) =>
-      ctx.providerDocument(caller).imports.preview(caller, id as string, target ?? undefined),
+      ctx.providerDocument(caller).imports().preview(caller, id as string, target ?? undefined),
     'maker:provider:models-auto-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-auto-refresh', args),
     'maker:provider:models-fetch': ([raw], caller) => {
       const input = raw as Catalog;

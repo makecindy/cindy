@@ -3334,6 +3334,20 @@ test('compose home filters and keep pinned tasks and teammate-owned work in thei
   assert.deepEqual(sections.flatMap(section => section.rows.map(row => row.id)), ['one', 'waiting', 'running']);
 });
 
+test('keep a silently completed home task out of Pending from its persisted policy without live activity', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#silent-policy');
+  const now = Date.UTC(2026, 11, 17);
+  const row = (id, lastTurnInboxPolicy) => homeTask({ id, title: id, status: 'active', workingDir: '/repo',
+    updatedAt: new Date(now - 60_000).toISOString(), ...(lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy } : {}) });
+  const rows = [row('silent', 'silent'), row('ordinary', null), row('older-host'), row('corrupt', 'loud')];
+  assert.equal(rows[0].lastTurnInboxPolicy, 'silent');
+  assert.equal('lastTurnInboxPolicy' in rows[3], false);
+  const pending = inboxGroups(rows, now).find(section => section.key === 'inbox-inbox').rows.map(item => item.id);
+  assert.deepEqual(pending.sort(), ['corrupt', 'older-host', 'ordinary']);
+});
+
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
