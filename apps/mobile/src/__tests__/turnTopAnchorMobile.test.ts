@@ -20,6 +20,7 @@ import {
 } from '@/session/expandedBlockMemory';
 import type { MobileMessageItem, MobileMessageRenderItem } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
+import { spacing } from '@/theme/tokens';
 
 function makeMessageItem(
   key: string,
@@ -697,6 +698,7 @@ function productionHarness(options: {
   bottomOverlayHeight?: number;
   viewportHeight?: number;
   positionAtIndex?: (index: number) => number | undefined;
+  resolveAnchorOffset?: (anchor: any) => number | null;
 } = {}) {
   const ref = <T>(current: T) => ({ current });
   const viewportHeight = options.viewportHeight ?? 800;
@@ -759,7 +761,7 @@ function productionHarness(options: {
   const historyAnchorVerifyFrameRef = ref<number | null>(null);
   const queuedLoadEarlierRef = ref(false);
   const acknowledgeCompanionReadRef = ref(vi.fn());
-  const reopeningAnchorRef = ref(null);
+  const reopeningAnchorRef = ref<any>(null);
   const itemsForStructureRef = ref<unknown[]>([]);
   const entryBookmarkRef = ref(null);
   const readingTailRef = ref<{ clientId: string } | undefined>(undefined);
@@ -794,9 +796,21 @@ function productionHarness(options: {
   const setIsAwayFromBottom = vi.fn();
   const setHasNewMessages = vi.fn();
   const checkTurnTopAnchorRef = ref<any>(null);
+  const scheduledFrames: Array<() => void> = [];
+  const scheduleFrame = (cb: FrameRequestCallback) => {
+    scheduledFrames.push(() => cb(0));
+    return scheduledFrames.length;
+  };
+  const flushFrames = () => {
+    while (scheduledFrames.length > 0) scheduledFrames.shift()!();
+  };
 
   const environment: Record<string, any> = {
     ...scrollModel,
+    Platform: { OS: 'android' },
+    spacing,
+    requestAnimationFrame: scheduleFrame,
+    cancelAnimationFrame: vi.fn(),
     listData: listDataRef.current,
     listDataRef,
     topOverlayHeight,
@@ -843,6 +857,7 @@ function productionHarness(options: {
     queuedLoadEarlierRef,
     acknowledgeCompanionReadRef,
     reopeningAnchorRef,
+    reopeningFrameRef: ref<number | null>(null),
     itemsForStructureRef,
     readingPositionActiveRef,
     remoteDeviceId: 'remote-device',
@@ -850,7 +865,9 @@ function productionHarness(options: {
     reopeningPosition: undefined,
     captureCurrentHistoryAnchor: vi.fn(() => null),
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
-    resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),
+    resolveMobileMessageHistoryAnchorOffset: vi.fn((anchor: any) =>
+      options.resolveAnchorOffset ? options.resolveAnchorOffset(anchor) : 600,
+    ),
     initialAnchorDoneRef,
     initialRevealAnimationRef: ref(null),
     initialRevealProgress: { setValue: vi.fn() },
@@ -928,6 +945,7 @@ function productionHarness(options: {
     nearBottomRef,
     anchoredTurnTopKeyRef,
     anchoredTurnTopTargetIndexRef,
+    reopeningAnchorRef,
     focusedItemKeyRef,
     readingOlderRef,
     renderFocus,
@@ -946,6 +964,7 @@ function productionHarness(options: {
     setHasNewMessages,
     checkTurnTopAnchorRef,
     scrollEvent,
+    flushFrames,
   };
 }
 
@@ -999,6 +1018,7 @@ function productionHarness(options: {
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.nearBottomRef.current).toBe(false);
 
+      h.reopeningAnchorRef.current = null;
       h.callbacks.clearProgrammaticScroll();
       h.callbacks.handleScroll(h.scrollEvent(700, 1500));
 
@@ -1939,7 +1959,7 @@ function productionHarness(options: {
       h.callbacks.releaseTurnTopAnchor(true, 'a');
       h.callbacks.handleContentSize(400, 700);
       const getState = h.mockListRef.current.getState;
-      h.mockListRef.current.getState = () => ({ ...getState(), contentLength: 700 });
+      h.mockListRef.current.getState = () => ({ ...getState(), contentLength: 700 + spacing.lg });
       if (staleBeforeShrink) h.callbacks.handleScroll(h.scrollEvent(0, 460));
       h.callbacks.handleScroll({ nativeEvent: {
         contentSize: { height: 460 }, contentOffset: { y: 0 }, layoutMeasurement: { height: 450 },
@@ -1985,7 +2005,7 @@ function productionHarness(options: {
       h.callbacks.releaseTurnTopAnchor(true, 'a');
       h.callbacks.handleContentSize(400, 700);
       const getState = h.mockListRef.current.getState;
-      let contentLength = 720;
+      let contentLength = 720 + spacing.lg;
       h.mockListRef.current.getState = () => ({ ...getState(), contentLength });
       if (delivery === 'touch') h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 100 } });
       if (delivery === 'scroll') h.callbacks.handleScroll({ nativeEvent: {
@@ -2421,6 +2441,80 @@ function productionHarness(options: {
       expect(h.anchoredTurnTopKeyRef.current).toBeNull();
       expect(h.anchoredTurnTopTargetIndexRef.current).toBeNull();
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+    });
+
+    it('installs a turn-top reopening anchor and ignores stray non-user bottom scroll events until settled', () => {
+      let resolvedOffset = 320;
+      const h = productionHarness({
+        topOverlayHeight: 96,
+        bottomOverlayHeight: 132,
+        viewportHeight: 800,
+        resolveAnchorOffset: () => resolvedOffset,
+      });
+      const longBody = Array.from({ length: 30 }, (_, i) => `Completed paragraph ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u0', 'user', 'Earlier question'),
+        makeMessageItem('a0', 'assistant', 'Earlier answer'),
+        makeMessageItem('u1', 'user', 'Latest question'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 2000;
+      h.scrollMetricsRef.current.offsetY = 1150;
+
+      h.callbacks.handleContentSize(400, 2100);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.reopeningAnchorRef.current).toEqual(expect.objectContaining({
+        source: 'turn-top',
+        anchor: expect.objectContaining({ key: 'u1', viewportOffset: 112 }),
+      }));
+      expect(h.nearBottomRef.current).toBe(false);
+
+      h.callbacks.clearProgrammaticScroll();
+      h.callbacks.handleScroll(h.scrollEvent(1300, 2100));
+      expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.nearBottomRef.current).toBe(false);
+
+      resolvedOffset = 488;
+      h.flushFrames();
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledWith({
+        offset: 488,
+        animated: false,
+      });
+
+      h.callbacks.handleScroll(h.scrollEvent(488, 2100));
+      expect(h.reopeningAnchorRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+    });
+
+    it('clears turn-top reopening anchor immediately when user jumps to bottom or expands disclosure', () => {
+      const longBody = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}`).join('\n');
+
+      const h1 = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      h1.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Question'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h1.scrollMetricsRef.current.contentHeight = 900;
+      h1.scrollMetricsRef.current.offsetY = 100;
+      h1.callbacks.handleContentSize(400, 1600);
+      expect(h1.reopeningAnchorRef.current?.source).toBe('turn-top');
+      h1.callbacks.releaseTurnTopAnchor();
+      expect(h1.reopeningAnchorRef.current).toBeNull();
+
+      const h2 = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      h2.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Question'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h2.scrollMetricsRef.current.contentHeight = 900;
+      h2.scrollMetricsRef.current.offsetY = 100;
+      h2.callbacks.handleContentSize(400, 1600);
+      expect(h2.reopeningAnchorRef.current?.source).toBe('turn-top');
+      h2.callbacks.handleJumpToBottom();
+      expect(h2.reopeningAnchorRef.current).toBeNull();
+      expect(h2.explicitBottomOverrideKeyRef.current).toBe('a1');
     });
   });
 });

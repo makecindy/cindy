@@ -1058,15 +1058,26 @@ describe('asynchronous sandbox delivery', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it.each(['false', 'reject', 'throw'] as const)('settles immediately when delivery reports %s', async mode => {
+  it.each(['false', 'reject', 'throw', 'abort'] as const)('settles immediately when delivery reports %s', async mode => {
     const h = makeHarness();
+    const failure = Object.assign(new Error('fake-private-tool-input', {
+      cause: Object.assign(new Error('fake-private-response'), { code: 'ECONNRESET' }),
+    }), { code: 'PRIVATE_DELIVERY_CODE' });
     h.deps.sendToGhost.mockImplementation(() => {
-      if (mode === 'throw') throw new Error('closed');
-      return mode === 'reject' ? Promise.reject(new Error('closed')) : Promise.resolve(false);
+      if (mode === 'throw') throw failure;
+      if (mode === 'reject') return Promise.reject(failure);
+      if (mode === 'abort') return Promise.reject(new DOMException('fake-private-abort', 'AbortError'));
+      return Promise.resolve(false);
     });
-    expect(await h.dispatcher.callGhostTool(CALL)).toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
+    expect(await h.dispatcher.callGhostTool(CALL)).toEqual({ ok: false, errorCode: 'GHOST_CRASHED', message: '电子脑离线,派发失败' });
     expect(h.dispatcher.pendingCount()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+    if (mode === 'reject' || mode === 'throw') {
+      expect(h.deps.log.warn.mock.calls).toEqual([['ghost tool call delivery failed', { code: 'ECONNRESET' }]]);
+      expect(h.deps.log.info).not.toHaveBeenCalled();
+    } else {
+      expect(h.deps.log.warn).not.toHaveBeenCalled();
+    }
   });
 
   it('rejects an owner switch before the acknowledgement without accepting usage', async () => {

@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
 import { bindRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
 import { isSteerDeliveryUncertainError } from './steerDeliveryCore.js';
@@ -10,6 +11,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import { dispatchReplyTargetOf } from './dispatchReceipt.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
@@ -71,7 +73,7 @@ import {
   requiresAgentErrorConfigurationChange,
 } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
-import { isImageInputUnsupportedError } from '../../shared/inputError.js';
+import { isClaudeInvalidImageError, isImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import type { UsageLimitRecoverySnapshot } from './usageLimitRecoveryStore.js';
@@ -325,6 +327,7 @@ export interface AgentInputSendOpts {
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  userInitiatedRecovery?: boolean;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: string;
@@ -438,6 +441,7 @@ export interface AgentInputCoordinatorDeps {
     errorStatus?: number;
     toolLoop?: AgentInputToolLoopDetails;
     outputLimit?: OutputLimitDetails;
+    actionRequired?: AcpActionRequiredDetails;
   } | undefined;
   getTurnSessionIdentity?: (sessionId: string) => object | null;
   closeSessionForRebuild: (sessionId: string) => Promise<void>;
@@ -571,7 +575,7 @@ export interface AgentInputCoordinatorDeps {
     error: string,
     location: UndispatchedInputFailureLocation,
   ) => void;
-  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) =>
+  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number, actionRequired?: AcpActionRequiredDetails) =>
     string | { persistId: string; errorInstanceId: string } | void;
   onPersistedSendRejected?: (
     sessionId: string, message: string, item?: AgentInputQueuedMessage, recovering?: boolean,
@@ -756,6 +760,7 @@ interface SessionInputState {
   errorCanContinue: boolean;
   toolLoop: AgentInputToolLoopDetails | null;
   outputLimit: OutputLimitDetails | null;
+  actionRequired?: AcpActionRequiredDetails;
   stickyError: string | null;
   autoResumePending: AutoResumeInfo | null;
   autoResumeAttemptToken: number | null;
@@ -835,6 +840,7 @@ interface PendingAutoResumeRecovery {
   errorPersistBinding: SessionInputState['errorPersistBinding'];
   toolLoop: AgentInputToolLoopDetails | null;
   outputLimit: OutputLimitDetails | null;
+  actionRequired?: AcpActionRequiredDetails;
   stickyError: string | null;
   autoResumeInfo: AutoResumeInfo | null;
   attemptToken: number | null;
@@ -1106,9 +1112,10 @@ function requiresTailRecoveryChange(error: string): boolean {
 }
 
 function clearErrorProjectionSignals(
-  state: Pick<SessionInputState, 'errorReason' | 'errorInstanceId' | 'errorPersistBinding' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
+  state: Pick<SessionInputState, 'errorReason' | 'errorInstanceId' | 'errorPersistBinding' | 'toolLoop' | 'outputLimit' | 'actionRequired' | 'errorCanContinue'>,
 ): void {
   state.errorReason = null;
+  delete state.actionRequired;
   state.errorInstanceId = undefined;
   state.errorPersistBinding = null;
   state.toolLoop = null;
@@ -1117,12 +1124,13 @@ function clearErrorProjectionSignals(
 }
 
 function setErrorProjectionSignals(
-  state: Pick<SessionInputState, 'errorReason' | 'errorInstanceId' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
+  state: Pick<SessionInputState, 'errorReason' | 'errorInstanceId' | 'toolLoop' | 'outputLimit' | 'actionRequired' | 'errorCanContinue'>,
   signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
 ): void {
   state.errorInstanceId = signals?.errorInstanceId;
   state.errorReason =
     typeof signals?.reason === 'string' && signals.reason.length > 0 ? signals.reason : null;
+  state.actionRequired = state.errorReason === ACP_ACTION_REQUIRED_REASON ? signals?.actionRequired : undefined;
   state.toolLoop = parseAgentInputToolLoopDetails(signals?.toolLoop) ?? null;
   state.outputLimit = parseOutputLimitDetails(signals?.outputLimit) ?? null;
   state.errorCanContinue = false;
@@ -1204,7 +1212,7 @@ function isSendDispatched(
 }
 
 function sendFailureMessage(result: AgentInputSendFailure): string {
-  if (result.kind === 'host-send') return `${result.code}: ${result.message}`;
+  if (result.kind === 'host-send') return result.actionRequired ? result.message : `${result.code}: ${result.message}`;
   return `${result.reason}: ${result.message}`;
 }
 
@@ -1219,7 +1227,7 @@ function sendFailureLogFields(result: AgentInputSendFailure): Record<string, unk
     return {
       kind: result.kind,
       code: result.code,
-      message: result.message,
+      ...(result.actionRequired ? { reason: ACP_ACTION_REQUIRED_REASON } : { message: result.message }),
     };
   }
   return {
@@ -1459,7 +1467,7 @@ export class AgentInputCoordinator {
   }
 
   getAcceptedInputProvenance(sessionId: string): {
-    clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; originKind?: string; orcaSenderSessionId?: string; delegatedRequest?: ForwardedRequestSource;
+    clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; originKind?: string; orcaSenderSessionId?: string; dispatcherSessionId?: string; delegatedRequest?: ForwardedRequestSource;
   } | null {
     const active = this.states.get(sessionId)?.activeTurn;
     const item = active?.item;
@@ -1469,6 +1477,7 @@ export class AgentInputCoordinator {
       delegatedRequest: typeof item.autoReviewUserText === 'object' ? item.autoReviewUserText.request : undefined,
       originKind: item.origin?.kind,
       orcaSenderSessionId: item.origin?.kind === 'orca' ? item.origin.senderSessionId : undefined,
+      dispatcherSessionId: dispatchReplyTargetOf(item),
       retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId };
   }
 
@@ -1695,8 +1704,12 @@ export class AgentInputCoordinator {
       return { code: 'NOT_FOUND', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
         message: 'Check the target queue and history for this message ID. Retry only if the session is available, the same ID is still the failed head, and delivery is confirmed absent.' };
     }
-    if (state.error && !this.isQueueHeadWaitingRecovery(state)
-      && /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED|SEND_FAILED): /.test(state.error)) {
+    if (!state.error || this.isQueueHeadWaitingRecovery(state)) return;
+    if (state.error.startsWith('[MODEL_SELECTION_UNAVAILABLE]') && this.undispatchedQueueHeadRecoveries.has(state.recovery)) {
+      return { code: 'STARTUP_FAILED', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
+        message: 'Model selection failed before dispatch. Select an available model, verify the same message is still first in the queue, then retry. Resume alone will not retry it.' };
+    }
+    if (/^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED|SEND_FAILED): /.test(state.error)) {
       return { code: 'STARTUP_FAILED', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
         message: 'Check the session route and queue head, then retry or withdraw the blocked message.' };
     }
@@ -3412,6 +3425,7 @@ export class AgentInputCoordinator {
     const priorErrorPersistBinding = accepted.errorPersistBinding;
     const priorToolLoop = accepted.toolLoop;
     const priorOutputLimit = accepted.outputLimit;
+    const priorActionRequired = accepted.actionRequired;
     const priorStickyError = accepted.stickyError;
     const priorRecovery = accepted.recovery;
     accepted.error = null;
@@ -3510,6 +3524,7 @@ export class AgentInputCoordinator {
         latest.errorPersistBinding = priorErrorPersistBinding;
         latest.toolLoop = priorToolLoop;
         latest.outputLimit = priorOutputLimit;
+        latest.actionRequired = priorActionRequired;
         latest.stickyError = priorStickyError;
         latest.recovery = priorRecovery;
       }
@@ -3877,6 +3892,12 @@ export class AgentInputCoordinator {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
     const automatic = Boolean(opts?.auto || usageWait || networkWait);
+    const claudeInvalidImage = recovery.kind === 'active-turn' && !recovery.item.createOpts.remoteHostId
+      && this.deps.getAgentKind(sessionId) === 'claude-code'
+      && isClaudeInvalidImageError({ message: state.error });
+    if (automatic && claudeInvalidImage) {
+      return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
     if (!automatic) state.orcaReportsStopped = false;
     if (
       opts?.auto &&
@@ -3905,7 +3926,7 @@ export class AgentInputCoordinator {
     const freshFirstBeatCatalog =
       recoveryReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON &&
       this.acpTransientRebuildRecoveries.get(recovery)?.freshFirstBeatCatalog === true;
-    const continuationOnly = opts?.forceContinuationOnly || directGroupOnly || providerRestart || remoteRunEnded || reconnectNote !== undefined ||
+    const continuationOnly = claudeInvalidImage || opts?.forceContinuationOnly || directGroupOnly || providerRestart || remoteRunEnded || reconnectNote !== undefined ||
       (!freshFirstBeatCatalog && isContinuationOnlyAutoResumeReason(recoveryReason));
     const groupRecovery = recovery.kind === 'active-turn'
       && isBotGroupClientId(recovery.item.retrySourceClientId ?? recovery.item.clientId);
@@ -4026,7 +4047,7 @@ export class AgentInputCoordinator {
           mentions: undefined,
           retrySourceClientId: recovery.item.retrySourceClientId ?? recovery.item.supersedesUserClientId ?? recovery.item.clientId,
           supersedesUserClientId: undefined,
-          createOpts: automatic || reconnectNote !== undefined
+          createOpts: automatic || reconnectNote !== undefined || (claudeInvalidImage && !hasProgress)
             ? { ...recovery.item.createOpts }
             : { ...recovery.item.createOpts, planMode: false },
           chatMessage: {
@@ -4058,6 +4079,7 @@ export class AgentInputCoordinator {
     const previousErrorPersistBinding = state.errorPersistBinding;
     const previousToolLoop = state.toolLoop;
     const previousOutputLimit = state.outputLimit;
+    const previousActionRequired = state.actionRequired;
     const previousStickyError = state.stickyError;
     const quotaOrigin = (usageWait || networkWait) ? this.scheduledQuotaOrigin(sessionId) : undefined;
     let retryItem = recovery.kind === 'active-turn' ? recovery.item : null;
@@ -4247,6 +4269,7 @@ export class AgentInputCoordinator {
           errorPersistBinding: previousErrorPersistBinding,
           toolLoop: previousToolLoop,
           outputLimit: previousOutputLimit,
+          actionRequired: previousActionRequired,
           stickyError: previousStickyError,
           autoResumeInfo: previousAutoResumeInfo,
           attemptToken,
@@ -5519,6 +5542,7 @@ export class AgentInputCoordinator {
                 : {}),
               ...(observed.toolLoop ? { toolLoop: observed.toolLoop } : {}),
               ...(observed.outputLimit ? { outputLimit: observed.outputLimit } : {}),
+              ...(observed.actionRequired ? { actionRequired: observed.actionRequired } : {}),
             };
             this.onTurnEvent(
               sessionId,
@@ -5950,6 +5974,7 @@ export class AgentInputCoordinator {
       ...(reconnectHandoff && reconnectHandoff !== 'accepted' ? { reconnectHandoff } : {}),
       ...(turnError && state.errorReason ? { errorReason: state.errorReason } : {}),
       ...(turnError && state.toolLoop ? { toolLoop: state.toolLoop } : {}),
+      ...(turnError && state.errorReason === ACP_ACTION_REQUIRED_REASON && state.actionRequired ? { actionRequired: state.actionRequired } : {}),
       ...(turnError && state.outputLimit ? { outputLimit: state.outputLimit } : {}),
       recovery,
       ...(autoResumePending ? { autoResumePending } : {}),
@@ -5996,12 +6021,13 @@ export class AgentInputCoordinator {
       && known.error === error ? known.id : crypto.randomUUID();
     if (id !== known?.id) this.tailRecoveryIds.set(state, { epoch, queueHead, detached, error, id });
     if (!turnError) return { id, action: 'dismiss' };
+    const requiresChange = state.errorReason !== ACP_ACTION_REQUIRED_REASON && requiresTailRecoveryChange(turnError);
     if (recovery && projectionRetryText(state.pendingQueue, recovery) !== null) {
-      return requiresTailRecoveryChange(turnError)
+      return requiresChange
         ? { id, action: 'dismiss' }
         : { id, action: 'retry', targetClientId: recovery.kind === 'active-turn' ? recovery.item.clientId : recovery.clientId };
     }
-    if (requiresTailRecoveryChange(turnError)) return { id, action: 'dismiss' };
+    if (requiresChange) return { id, action: 'dismiss' };
     const canContinue = canContinueFailedTurn({
       error: turnError,
       retryText: null,
@@ -6193,6 +6219,7 @@ export class AgentInputCoordinator {
       ...(typeof observed.errorStatus === 'number' ? { errorStatus: observed.errorStatus } : {}),
       ...(observed.toolLoop ? { toolLoop: observed.toolLoop } : {}),
       ...(observed.outputLimit ? { outputLimit: observed.outputLimit } : {}),
+      ...(observed.actionRequired ? { actionRequired: observed.actionRequired } : {}),
     };
     return {
       message: redactSensitiveText(observed.message ?? 'Turn ended with an error'),
@@ -7027,6 +7054,7 @@ export class AgentInputCoordinator {
           }
         } } : {}),
         ...(head.supersedesUserClientId ? { retryUserClientId: head.supersedesUserClientId } : {}),
+        ...(this.manualUiInputs.has(head) && !head.autoResume ? { userInitiatedRecovery: true } : {}),
         ...(safetyRebuildMeta ? { cleanSafetyRebuild: safetyRebuildMeta } : {}),
         [TELEGRAM_QUESTION_ORIGIN]: telegramQuestionAnswerOrigin(head),
         [HOST_WAKE_ROUTE]: items.length === 1 ? hostWakeRouteOf(head) : undefined,
@@ -7557,6 +7585,9 @@ export class AgentInputCoordinator {
       return;
     }
     const message = sendFailureMessage(result);
+    const startupActionRequired = result.kind === 'host-send' && result.actionRequired
+      ? { reason: ACP_ACTION_REQUIRED_REASON, actionRequired: result.actionRequired }
+      : undefined;
     const logFields = sendFailureLogFields(result);
     const noAutomaticReplay = result.kind === 'host-send' && result.startupAdmission === 'no-automatic-replay';
 
@@ -7593,6 +7624,7 @@ export class AgentInputCoordinator {
       this.clearCredentialSwitchWait(latest);
       latest.error = message;
       clearErrorProjectionSignals(latest);
+      if (startupActionRequired) setErrorProjectionSignals(latest, startupActionRequired);
       latest.stickyError = null;
       latest.recovery = {
         kind: 'queue-head',
@@ -7774,6 +7806,7 @@ export class AgentInputCoordinator {
     latest.activeTurn = null;
     latest.error = rewoundScheduler || cancelledScheduledRun ? null : message;
     clearErrorProjectionSignals(latest);
+    if (latest.error && startupActionRequired) setErrorProjectionSignals(latest, startupActionRequired);
     latest.stickyError = null;
     const cancelledByUserBoundary = (latest.queueAbortPending || schedulerRunCancelled) && cancelledBeforeDispatch;
     const schedulerOrigin = this.setActiveTurnRecovery(latest, item, {
@@ -7781,6 +7814,7 @@ export class AgentInputCoordinator {
       undispatched: true,
     }) === 'dropped-scheduler';
     const recovering = !rewoundScheduler && !cancelledByUserBoundary
+      && !startupActionRequired
       && this.recoverPersistedSchedulerPreparation(sessionId, latest, active, item, message, result);
     if (!cancelledByUserBoundary) this.notifyRejectedUserTurn(sessionId, item);
     this.notifyUndispatchedUserTurn(
@@ -7814,6 +7848,7 @@ export class AgentInputCoordinator {
       !cancelledByUserBoundary &&
       !rewoundScheduler &&
       !recovering &&
+      !startupActionRequired &&
       !latest.queueAbortPending &&
       !latest.autoResumePending &&
       !isUsageLimitCandidateCurrent(latest) &&
@@ -8730,6 +8765,7 @@ export class AgentInputCoordinator {
     state.errorPersistBinding = pending.errorPersistBinding;
     state.toolLoop = pending.toolLoop;
     state.outputLimit = pending.outputLimit;
+    state.actionRequired = pending.actionRequired;
     state.stickyError = pending.stickyError;
     state.recovery = pending.recovery;
     state.autoResumePending = pending.autoResumeInfo;
@@ -10730,7 +10766,9 @@ export class AgentInputCoordinator {
     try {
       const state = this.states.get(sessionId);
       const receipt =
-        attemptToken === undefined
+        state?.errorReason === ACP_ACTION_REQUIRED_REASON
+          ? this.deps.persistTerminalSendError?.(sessionId, message, attemptToken, state.actionRequired ?? {})
+          : attemptToken === undefined
           ? this.deps.persistTerminalSendError?.(sessionId, message)
           : this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);
       if (typeof receipt === 'string') {

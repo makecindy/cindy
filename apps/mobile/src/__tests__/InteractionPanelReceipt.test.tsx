@@ -9,6 +9,8 @@ import {
   classifyAskUserCard,
 } from '@cindy/maker-shared/interaction';
 import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
+import { OwnedSharedTasksContext } from '@/session/ownedSharedTasks';
+import { indexOwnedSharedHomeSessions } from '@/session/sharedHomeGroup';
 import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
@@ -835,6 +837,84 @@ it('keeps multiple selections and the free answer when moving back, remounting, 
   expect(resolveInteraction.mock.calls[1]).toEqual(resolveInteraction.mock.calls[0]);
   expect(resolveInteraction.mock.calls[1][1]).toMatchObject({ answers: { 'Colors?': '["Red","Blue"]', 'Note?': 'Keep both' } });
   expect(readAskUserDraft(requestId)).toBeNull();
+});
+
+it.each(['option-first', 'supplement-first'])('submits an async single-select option with a supplement (%s)', async (order) => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, delivery: 'async',
+    questions: [{ id: 'color', question: 'Color?', options: [{ label: 'Blue' }] }],
+  } }]);
+  resolveInteraction.mockResolvedValueOnce({ accepted: true });
+  await act(async () => root.render(<Harness />));
+
+  if (order === 'option-first') await click('interaction.ask.option.1');
+  await click('interaction.ask.showCustomButton');
+  await type('interaction.ask.customInput', 'A lighter shade');
+  if (order === 'supplement-first') await click('interaction.ask.option.1');
+
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).not.toBeNull();
+  expect(host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.customInput"]')?.value).toBe('A lighter shade');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    kind: 'ask_user_question', answers: { color: '["Blue","A lighter shade"]' },
+  });
+});
+
+it('restores an async single-select draft after changing questions and lets the user deselect before submitting', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, delivery: 'async', questions: [
+      { id: 'color', question: 'Color?', options: [{ label: 'Blue' }] },
+      { id: 'shape', question: 'Shape?' },
+    ],
+  } }]);
+  resolveInteraction.mockResolvedValueOnce({ accepted: true });
+  await act(async () => root.render(<Harness companion />));
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.showCustomButton');
+  await type('interaction.ask.customInput', 'A lighter shade');
+  await click('interaction.ask.step.1');
+  expect(readAskUserDraft(requestId)?.answers.color).toBe('["Blue","A lighter shade"]');
+  await type('interaction.ask.textInput', 'Circle');
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Harness companion />));
+  await click('interaction.ask.previousButton');
+
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).not.toBeNull();
+  expect(host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.customInput"]')?.value).toBe('A lighter shade');
+  await click('interaction.ask.option.1');
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).toBeNull();
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    kind: 'ask_user_question', answers: { color: 'A lighter shade', shape: 'Circle' },
+  });
+});
+
+it.each(['blocking', 'constrained-async'])('keeps single-select options and custom text mutually exclusive (%s)', async (mode) => {
+  const constrained = mode === 'constrained-async';
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, ...(constrained ? { delivery: 'async' } : {}),
+    questions: [{
+      id: 'color', question: 'Color?', options: [{ label: 'Blue' }],
+      ...(constrained ? { answerConstraints: { required: true } } : {}),
+    }],
+  } }]);
+  resolveInteraction.mockResolvedValueOnce({ accepted: true });
+  await act(async () => root.render(<Harness />));
+  await click('interaction.ask.option.1');
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).not.toBeNull();
+  await click('interaction.ask.showCustomButton');
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).toBeNull();
+  await type('interaction.ask.customInput', 'A lighter shade');
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.option.1');
+  expect(host.querySelector('[data-testid="interaction.ask.customInput"]')).toBeNull();
+  expect(host.querySelector('[data-testid="interaction.ask.radio.checked"]')).not.toBeNull();
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    kind: 'ask_user_question', answers: { color: 'Blue' },
+  });
 });
 
 it('reads recommended options without markers and keeps original labels through touch, voice and submission', async () => {
@@ -1833,6 +1913,44 @@ it('renders compact step badges for unlabeled questions and inlines follow-up to
   );
   const firstItem = host.querySelector('[data-testid="message.askUserCard.item.0"]');
   expect(firstItem?.querySelector('[data-testid="message.askUserCard.followUpToggle"]')).not.toBeNull();
+});
+
+it('shows the saved answer without a host badge in a personal session', async () => {
+  const classification = classifyAskUserCard({
+    status: 'answered', questions: [{ id: 'q', question: 'Continue?' }],
+    answers: { q: 'Yes' }, answeredBy: { kind: 'owner' },
+  });
+  await act(async () => root.render(<AskUserHistoryCard sessionId="s1" deviceId="desktop" classification={classification} />));
+  expect(host.textContent).toContain('Yes');
+  expect(host.querySelector('[data-testid="message.askUserCard.collaboratorBadge"]')).toBeNull();
+});
+
+it('tracks the specific shared task on the host and guest while retaining collaborator names', async () => {
+  const task = { sessionId: 's1', hostDeviceId: 'desktop', ownerAccountId: 'me',
+    sharedTaskId: 'share', title: 'Hosted', revision: 1 };
+  const renderCard = async (deviceId: string, tasks: typeof task[], member = false) => {
+    await act(async () => root.render(
+      <OwnedSharedTasksContext.Provider value={{ tasks, sessions: indexOwnedSharedHomeSessions(tasks) }}>
+        <AskUserHistoryCard
+          sessionId="s1"
+          deviceId={deviceId}
+          classification={classifyAskUserCard({
+            status: 'answered', questions: [{ id: 'q', question: 'Continue?' }], answers: { q: 'Yes' },
+            answeredBy: member ? { kind: 'shared_member', displayName: 'Fico' } : { kind: 'owner' },
+          })}
+        />
+      </OwnedSharedTasksContext.Provider>,
+    ));
+    expect(host.textContent).toContain('Yes');
+    return host.querySelector('[data-testid="message.askUserCard.collaboratorBadge"]')?.textContent;
+  };
+  expect(await renderCard('desktop', [])).toBeUndefined();
+  expect(await renderCard('desktop', [task])).toBe('interaction.panel.answeredByOwner');
+  expect(await renderCard('other', [task])).toBeUndefined();
+  expect(await renderCard('desktop', [{ ...task, sessionId: 'other' }])).toBeUndefined();
+  expect(await renderCard(sharedTaskHostPeer('share', 'desktop'), [])).toBe('interaction.panel.answeredByOwner');
+  expect(await renderCard('desktop', [])).toBeUndefined();
+  expect(await renderCard('desktop', [], true)).toContain('interaction.panel.answeredByCollaboratorNamed');
 });
 
 it('requires two taps to trust a shared provider on mobile and hides the trust box for shared-task guests', async () => {

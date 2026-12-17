@@ -13,6 +13,7 @@ import { defaultHomeViewPreferences } from '@/session/homeViewPreferenceStore';
 import {
   hasActiveMobileLiveActivityFilters,
   projectAgentActivity,
+  projectTaskBadgeCounts,
   resolveMobileLiveActivityFilterScope,
 } from '@/widgets/agentActivity';
 import { createAgentActivitySync, type AgentActivityRetention } from '@/widgets/agentActivitySync';
@@ -448,6 +449,27 @@ describe('mobile Home live activity', () => {
       read, labels, url, 'Outdated',
       { scope: inboxScope, nowMs, inboxCompletePreviewIds: new Set([normalDone.id, normalErr.id]) },
     )?.state).toMatchObject({ status: 'running', title: 'Nightly run', count: 1 });
+
+    expect(projectTaskBadgeCounts(
+      [autoTask, imTask, childTask, botTask, pinnedAuto, normalDone, normalErr, orcaWorker],
+      read,
+      { scope: hideScope, nowMs },
+    )).toEqual({
+      waitingCount: 0,
+      unreadCount: 2,
+      runningCount: 1,
+      badgeCount: 2,
+    });
+    expect(projectTaskBadgeCounts(
+      [autoTask, imTask, snoozed, botTask, normalDone, normalErr],
+      read,
+      { scope: inboxScope, nowMs, inboxCompletePreviewIds: new Set([normalDone.id, normalErr.id]) },
+    )).toEqual({
+      waitingCount: 0,
+      unreadCount: 0,
+      runningCount: 1,
+      badgeCount: 0,
+    });
   });
 
   it('keeps awaiting and errored task-created sessions in live activity when hideTaskCreated is enabled', () => {

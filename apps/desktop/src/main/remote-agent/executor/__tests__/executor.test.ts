@@ -6,6 +6,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as logger from '../../../logger.js';
 import { execServerActions } from '../../controller/execServerRelay';
 import { handleExecMcpRequest } from '../ccMcp';
 import { credentialGrantFor, forgetCredentialGrants } from '../credentialGrants';
@@ -13,7 +14,7 @@ import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions }
 import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction } from '../gate';
 import type { PdfTextExtractor } from '../files';
 import type { GitCredentialHistory } from '../gitCredentials';
-import { findWindowsGitBash, runOnce, truncateOutput } from '../shell';
+import { findWindowsGitBash, runOnce, ShellSession, truncateOutput } from '../shell';
 import type { GuardedFetch } from '../webFetch';
 import { ExecutorWorkspace } from '../workspace';
 
@@ -334,6 +335,37 @@ describe('permission ceiling', () => {
     }, project);
     const defaultGate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
     expect(defaultGate.authorize(cmdArgvActions[0]).ok).toBe(false);
+
+    const msysCmdArgvActions = execServerActions('process/start', {
+      argv: ['cmd.exe', '//d', '//s', '//c', 'cd && rd /s /q Users'],
+      cwd: fsRoot,
+    }, project);
+    expect(defaultGate.authorize(msysCmdArgvActions[0]).ok).toBe(false);
+
+    const cmdRArgvActions = execServerActions('process/start', {
+      argv: ['cmd.exe', '/r', 'rd /s /q Users'],
+      cwd: fsRoot,
+    }, project);
+    expect(defaultGate.authorize(cmdRArgvActions[0]).ok).toBe(false);
+
+    const virtualParent = '/Users/agent/Library/Application Support/Cindy/remote-agent/workspaces/0123456789abcdef/run/fs/workspace/p';
+    const virtualProject = virtualParent + '/p';
+    const parentDir = path.dirname(project);
+    const mappedWorkspace = new ExecutorWorkspace({
+      workingDir: project,
+      aliases: [{ from: virtualProject, to: project }, { from: virtualParent, to: parentDir }],
+    });
+    const mappedGate = new ExecutorGate(mappedWorkspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
+    const mappedExecutor = new RemoteExecutor({ workspace: mappedWorkspace, gate: mappedGate, rgPath: 'unused' });
+    try {
+      const blockedPs = await mappedExecutor.callTool('Bash', {
+        command: `powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${virtualParent}"'`,
+      });
+      expect(blockedPs.isError).toBe(true);
+      expect(text(blockedPs)).toContain(parentDir.replace(/\\/g, '/'));
+    } finally {
+      await mappedExecutor.close();
+    }
 
     const safeCmdArgvActions = execServerActions('process/start', {
       argv: ['cmd.exe', '/c', 'cd && rd /s /q Desktop'],
@@ -908,6 +940,83 @@ describe.runIf(posix)('Claude Code style Bash', () => {
 });
 
 describe('raw operations for Pi', () => {
+  it.each([
+    ['EACCES', 'EACCES'],
+    ['ENOSPC', 'ENOSPC'],
+    ['EMFILE', 'EMFILE'],
+    ['private/path\nuntrusted', 'UNKNOWN'],
+  ])('logs only the safe output-open diagnostic %s and removes the command script', async (code, expected) => {
+    const tempDir = path.join(root, 'tmp');
+    const session = new ShellSession({ workingDir: project, tempDir, isAllowedCwd: cwd => cwd === project });
+    const warn = vi.fn();
+    const original = logger.createLogger;
+    const diagnostic = vi.spyOn(logger, 'createLogger').mockImplementation(scope => ({
+      ...original(scope), warn,
+    }));
+    const open = fs.openSync;
+    const probe = vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      if (typeof file === 'string' && path.dirname(file) === tempDir && file.endsWith('.output')) {
+        throw Object.assign(new Error(`private output ${file}`), { code, path: file });
+      }
+      return open(file, flags, mode);
+    });
+    try {
+      const result = await session.startBackground('echo private-command', project);
+      expect(result).toEqual({ text: 'Failed to open background command output.', isError: true });
+      expect(warn.mock.calls).toEqual([[
+        'Background command start failed', { stage: 'open-output', code: expected },
+      ]]);
+      expect(fs.readdirSync(tempDir)).toEqual([]);
+    } finally {
+      probe.mockRestore();
+      diagnostic.mockRestore();
+      await session.close();
+    }
+  });
+
+  it.runIf(process.platform === 'win32' && !!findWindowsGitBash())('keeps existing output and removes the script when a background job name collides', async () => {
+    const tempDir = path.join(root, 'tmp');
+    const session = new ShellSession({ workingDir: project, tempDir, isAllowedCwd: cwd => cwd === project });
+    const open = fs.openSync;
+    let existing = '';
+    const probe = vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      if (!existing && typeof file === 'string' && path.dirname(file) === tempDir && file.endsWith('.output')) {
+        existing = file;
+        fs.writeFileSync(file, 'prior job');
+      }
+      return open(file, flags, mode);
+    });
+    try {
+      const result = await session.startBackground('echo new-job', project);
+      expect(result.isError).toBe(true);
+      expect(fs.readFileSync(existing, 'utf8')).toBe('prior job');
+      expect(fs.readdirSync(tempDir)).toEqual([path.basename(existing)]);
+    } finally {
+      probe.mockRestore();
+      await session.close();
+    }
+  });
+
+  it.runIf(process.platform === 'win32' && !!findWindowsGitBash())('captures both output streams from background Git Bash on Windows', async () => {
+    const { executor } = makeExecutor();
+    try {
+      const started = await executor.callTool('Bash', { command: 'echo from-stdout; echo from-stderr >&2', run_in_background: true });
+      const id = /ID: (bash_[0-9a-f]+)/.exec(text(started))?.[1];
+      expect(id).toBeTruthy();
+      let output = '';
+      await vi.waitFor(async () => {
+        const result = text(await executor.callTool('BashOutput', { bash_id: id }));
+        output += result;
+        expect(result).toContain('<status>completed</status>');
+      }, { timeout: 10_000 });
+      expect(output).toContain('<exit_code>0</exit_code>');
+      expect(output).toContain('from-stdout');
+      expect(output).toContain('from-stderr');
+    } finally {
+      await executor.close();
+    }
+  });
+
   it.runIf(process.platform === 'win32')('runs cmd wrappers when current-directory executable search is disabled', async () => {
     const exists = fs.existsSync.bind(fs);
     const probe = vi.spyOn(fs, 'existsSync').mockImplementation((file) =>

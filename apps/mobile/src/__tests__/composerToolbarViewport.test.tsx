@@ -30,9 +30,9 @@ vi.mock('react-native', async () => {
   const React = await import('react');
   const flatten = (style: unknown): Record<string, unknown> => Array.isArray(style)
     ? Object.assign({}, ...style.map(flatten)) : style && typeof style === 'object' ? style as Record<string, unknown> : {};
-  const View = ({ children, testID, style, onLayout, renderToHardwareTextureAndroid, collapsable }: { children?: ReactNode; testID?: string;
-    style?: unknown; onLayout?: (event: unknown) => void; renderToHardwareTextureAndroid?: boolean; collapsable?: boolean }) =>
-    React.createElement('div', { 'data-testid': testID, style: flatten(style),
+  const View = ({ children, testID, style, onLayout, renderToHardwareTextureAndroid, collapsable, pointerEvents }: { children?: ReactNode; testID?: string;
+    style?: unknown; onLayout?: (event: unknown) => void; renderToHardwareTextureAndroid?: boolean; collapsable?: boolean; pointerEvents?: string }) =>
+    React.createElement('div', { 'data-testid': testID, 'data-pointer-events': pointerEvents, style: flatten(style),
       'data-hw-layer': renderToHardwareTextureAndroid === undefined ? undefined : String(renderToHardwareTextureAndroid),
       'data-collapsable': collapsable === undefined ? undefined : String(collapsable), ref: (node: HTMLDivElement | null) => {
       if (node && onLayout) nativeLayout.set(node, height => onLayout({ nativeEvent: { layout: { height } } }));
@@ -58,7 +58,7 @@ vi.mock('react-native', async () => {
     },
   };
   return { View, ScrollView, Pressable, Keyboard, Platform: { get OS() { return platform.OS; } },
-    StyleSheet: { hairlineWidth: 1, absoluteFill: {}, flatten }, Animated: {}, Easing: {} };
+    StyleSheet: { hairlineWidth: 1, absoluteFill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }, flatten }, Animated: {}, Easing: {} };
 });
 const textInputProps = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 vi.mock('@/components/AppText', async () => {
@@ -78,9 +78,11 @@ vi.mock('@/components/AppText', async () => {
       }, [ref]);
       return React.createElement('i', { 'data-native-input': '' });
     }),
-    Text: ({ children, testID, numberOfLines, style }: { children?: ReactNode; testID?: string; numberOfLines?: number; style?: unknown }) =>
-      React.createElement('span', { 'data-testid': testID, 'data-lines': numberOfLines,
-        'data-bg': (Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) as { backgroundColor?: string }).backgroundColor ?? 'none' }, children),
+    Text: ({ children, testID, numberOfLines, style }: { children?: ReactNode; testID?: string; numberOfLines?: number; style?: unknown }) => {
+      const flat = Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) as Record<string, unknown>;
+      return React.createElement('span', { 'data-testid': testID, 'data-lines': numberOfLines,
+        'data-bg': (flat.backgroundColor as string | undefined) ?? 'none', style: flat }, children);
+    },
   };
 });
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: { children: ReactNode }) => children }));
@@ -452,5 +454,53 @@ it.each([false, true])('routes hardware Return using the latest send state witho
     act(() => root.unmount());
     keyboardScope.available = false;
     keyboardScope.submit = null;
+  }
+});
+
+it.each(['ios', 'android'] as const)('centers the collapsed empty placeholder overlay vertically without stretching the single-line Text box (%s)', (os) => {
+  platform.OS = os;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const hint = '今天做点什么，或按住说话';
+  const render = (props: { cardActive?: boolean; value?: string; inputElement?: ReactNode }) =>
+    act(() => root.render(<MobileComposerInputRow
+      accessibilityLabel="输入首条消息" inputTestID="newSession.firstMessageInput" placeholder={hint}
+      placeholderTextColor={darkColors.textPlaceholder} value={props.value ?? ''} onChangeText={() => {}}
+      cardActive={props.cardActive ?? false} inputFrameHeight={34} inputElement={props.inputElement} testID="newSession.actions"
+    />));
+  const findHintSpan = () => [...container.querySelectorAll('span')].find(node => node.textContent === hint) ?? null;
+  try {
+    render({});
+    expect(textInputProps.current.placeholder).toBe('');
+    expect(textInputProps.current.accessibilityHint).toBe(hint);
+    const span = findHintSpan()!;
+    expect(span).not.toBeNull();
+    expect(span.getAttribute('data-lines')).toBe('1');
+    expect(span.style.position).not.toBe('absolute');
+    expect(span.style.top).toBe('');
+    expect(span.style.bottom).toBe('');
+    expect(span.style.minHeight).toBe('28px');
+    expect(span.style.paddingTop).toBe('3px');
+    expect(span.style.paddingBottom).toBe('3px');
+    expect(span.style.minWidth).toBe('0px');
+    const overlay = span.parentElement as HTMLElement;
+    expect(overlay.getAttribute('data-pointer-events')).toBe('none');
+    expect(overlay.style.position).toBe('absolute');
+    expect([overlay.style.top, overlay.style.right, overlay.style.bottom, overlay.style.left]).toEqual(['0px', '0px', '0px', '0px']);
+    expect(overlay.style.flexDirection).toBe('row');
+    expect(overlay.style.alignItems).toBe('center');
+
+    render({ cardActive: true });
+    expect(findHintSpan()).toBeNull();
+    expect(textInputProps.current.placeholder).toBe(hint);
+
+    render({ value: 'draft' });
+    expect(findHintSpan()).toBeNull();
+
+    render({ inputElement: <textarea /> });
+    expect(findHintSpan()).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    platform.OS = 'ios';
   }
 });

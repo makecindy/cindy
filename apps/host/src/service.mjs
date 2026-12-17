@@ -430,7 +430,8 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.modelGroups.get(body) };
     }
     if (url.pathname === '/api/model-groups/set') {
-        return { status: 200, body: await deps.modelGroups.set(body.config ?? body) };
+        const saved = await deps.modelGroups.set(body.config ?? body);
+        return { status: 200, body: saved };
     }
     if (url.pathname === '/api/model-groups/settings-read') {
         return { status: 200, body: await deps.modelGroups.readForSettings() };

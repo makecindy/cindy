@@ -7204,6 +7204,28 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(unregisterCodexMcpThreadContext).toHaveBeenCalledWith('grandchild-thread-id');
   });
 
+  it('probes the Cindy gateway for the registered descendant thread and instance', async () => {
+    const registerCodexDescendantMcpProbe = vi.fn();
+    const agent = new CodexAgent(createDeps({ systemPrompt: 'HOST PRODUCT PROMPT' }, {
+      registerCodexMcpThreadContext: vi.fn(), registerCodexDescendantMcpProbe,
+    }));
+    const host = installFakeHost(agent, undefined, { codexProxyActive: true });
+    const handle = await agent.startSession({
+      sessionId: 'probe-session', sessionInstanceId: 'probe-instance', model: 'gpt-5.4', workingDir: '/repo',
+    });
+    host.getThreadHandlers()?.descendantThreadStarted?.({ thread: { id: 'future-child', parentThreadId: 'start-thread-id' } });
+    expect(registerCodexDescendantMcpProbe).toHaveBeenCalledOnce();
+    const input = registerCodexDescendantMcpProbe.mock.calls[0]![0] as { threadId: string; sessionInstanceId: string; probe: () => Promise<boolean> };
+    expect(input).toMatchObject({ threadId: 'future-child', sessionInstanceId: 'probe-instance' });
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { ghost_call: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(true);
+    expect(host.request).toHaveBeenLastCalledWith(Method.McpServerStatusList,
+      expect.objectContaining({ threadId: 'future-child', serverName: 'cindy', detail: 'toolsAndAuthOnly' }), expect.anything());
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { ghost_info: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(false);
+    await handle.close();
+  });
+
   it('keeps thread/start developerInstructions on the websocket provider and registers child route context', async () => {
     const registerCodexSystemPromptForThread = vi.fn();
     const agent = new CodexAgent(createDeps(
@@ -21834,6 +21856,11 @@ describe('CodexAgent MCP thread context hooks', () => {
       });
       expectSample(100, 1_000, true);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(120 - cachedInputTokens);
+      const routeGeneration = handle.readCurrentContext?.()?.routeGeneration;
+      expect(routeGeneration).toEqual(expect.any(String));
+      expect(handle.readCurrentContext?.()).toEqual({
+        routeGeneration, sample: { usedTokens: 10, sampledAt: 10_000, contextWindow: undefined },
+      });
       handlers.tokenUsageUpdated!({
         threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
           total: { totalTokens: 530, inputTokens: 30, outputTokens: 500, cachedInputTokens },
@@ -21844,12 +21871,16 @@ describe('CodexAgent MCP thread context hooks', () => {
       now = 11_000;
       handlers.tokenUsageUpdated!({
         threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
+          modelContextWindow: 8192,
           total: { totalTokens: 540, inputTokens: 40, outputTokens: 500, cachedInputTokens },
           last: { inputTokens: 10, outputTokens: 0, cachedInputTokens: 0 },
         },
       });
       expectSample(500, 5_000, false);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(540 - cachedInputTokens);
+      expect(handle.readCurrentContext?.()).toEqual({
+        routeGeneration, sample: { usedTokens: 10, sampledAt: 11_000, contextWindow: 8192 },
+      });
       handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
       await waitForExpectation(() => expect(events.some((event) => event.type === 'done')).toBe(true));
       expect(events.find((event) => event.type === 'done')?.data.usage.durationMs).toBe(5_000);
@@ -21858,6 +21889,7 @@ describe('CodexAgent MCP thread context hooks', () => {
         tokenSpeed: { tokens: 500, elapsedMs: 5_000, average: 100, streaming: false },
       });
       await handle.send({ type: 'user', content: 'next turn' });
+      expect(handle.readCurrentContext?.()).toEqual({ routeGeneration });
       expect(handle.getUsageSnapshot().outputTokens).toBe(0);
       expect(handle.getUsageSnapshot()).not.toHaveProperty('generationDurationMs');
     } finally {
@@ -36623,7 +36655,12 @@ describe('CodexAgent context window reporting', () => {
     expect(handle.getUsageSnapshot().contextWindow).toBe(372_000);
 
     if (!handle.setModel) throw new Error('expected setModel support');
+    const previous = handle.readCurrentContext?.();
+    expect(previous?.sample?.usedTokens).toBe(100);
+    expect(previous?.sample?.contextWindow).toBeUndefined();
     await handle.setModel('gpt-5.6-sol', { providerId: 'other' } as never);
+    expect(handle.readCurrentContext?.()?.routeGeneration).not.toBe(previous?.routeGeneration);
+    expect(handle.readCurrentContext?.()?.sample).toBeUndefined();
 
     await handle.send({ type: 'user', content: 'again' });
     handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } } as never);

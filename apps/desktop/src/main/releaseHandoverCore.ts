@@ -156,6 +156,11 @@ export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Lau
     const source = readReleaseFile(io, pathApi.join(canonicalResources, 'cindy-source.json'));
     requireRelease(JSON.parse(source.toString('utf8')).sourceCommit === pin.commit);
     const checkHost = await verifyHostRelease(io, pathApi.join(canonicalResources, 'cindy-host'), launch, pin);
-    return () => { files.check(); checkHost(); };
+    const release = Object.freeze({
+      version: launch.version,
+      commit: pin.commit,
+      region: launch.region as 'global' | 'cn',
+    });
+    return Object.assign(() => { files.check(); checkHost(); }, { release });
   };
 }
