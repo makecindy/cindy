@@ -16,10 +16,17 @@ import { mobileDebugLog } from "@/debug/mobileDebugLog";
 
 const EXPIRY_SAFETY_WINDOW_MS = 60 * 1000;
 
-export function mediaLoadFailureKey(error: unknown): 'message.lightbox.sourceMissing' | 'message.lightbox.deviceOffline' | 'message.lightbox.loadFailed' {
+export function mediaLoadFailureKey(
+  error: unknown,
+  surface: 'thumbnail' | 'lightbox' = 'lightbox',
+): 'message.lightbox.sourceMissing' | 'message.lightbox.deviceOffline' | 'message.lightbox.agentNetUnavailable'
+  | 'message.lightbox.checkAgentNet' | 'message.lightbox.loadFailed' {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   const message = error instanceof Error ? error.message : String(error ?? '');
   if (code === 'MEDIA_SOURCE_MISSING' || message.includes('[MEDIA_SOURCE_MISSING]')) return 'message.lightbox.sourceMissing';
+  if (code === 'AGENT_NET_MEDIA_PEER_UNAVAILABLE' || /\bAGENT_NET_MEDIA_PEER_UNAVAILABLE\b/.test(message)) {
+    return surface === 'thumbnail' ? 'message.lightbox.checkAgentNet' : 'message.lightbox.agentNetUnavailable';
+  }
   const offlineCodes = ['NOT_CONNECTED', 'DEVICE_LINK_NOT_CONNECTED', 'DEVICE_OFFLINE', 'PEER_OFFLINE'];
   if ((typeof code === 'string' && offlineCodes.includes(code))
     || /\b(?:NOT_CONNECTED|DEVICE_LINK_NOT_CONNECTED|DEVICE_OFFLINE|PEER_OFFLINE)\b/.test(message)) return 'message.lightbox.deviceOffline';

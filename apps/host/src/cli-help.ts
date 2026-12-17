@@ -65,17 +65,21 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
   {
     name: 'providers',
     group: 'models',
-    summary: 'List model providers and their models',
+    summary: 'List model providers and turn remote calls on or off',
     usage: [
       ['providers list [--all] [--json]', 'List the providers you can use'],
       ['providers show <provider-id> [--json]', 'Show one provider and its models'],
+      ['providers remote <provider-id> on|off [--json]', 'Let your other computers run tasks with this provider, or stop them'],
     ],
     options: [
       ['--all', 'Also list providers that are not connected'],
       ['--json', 'Print the result as JSON'],
     ],
-    notes: ['Needs a running, signed-in Host that uses the same data directory.'],
-    examples: ['cindy-host providers list', 'cindy-host providers show anthropic --json'],
+    notes: [
+      'Needs a running, signed-in Host that uses the same data directory.',
+      "Remote calls are off by default. Other computers also need remote access to this one ('cindy-host remote status').",
+    ],
+    examples: ['cindy-host providers list', 'cindy-host providers show anthropic --json', 'cindy-host providers remote anthropic on'],
   },
   {
     name: 'pi',

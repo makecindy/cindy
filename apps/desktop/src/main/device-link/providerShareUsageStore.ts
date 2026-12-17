@@ -140,11 +140,16 @@ export function providerUsageLocalDay(at: number): string {
 
 const localDay = providerUsageLocalDay;
 
+export function providerShareUsageWindowStart(days: number, now = Date.now()): string {
+  const date = new Date(now);
+  return localDay(new Date(date.getFullYear(), date.getMonth(), date.getDate() - (days - 1)).getTime());
+}
+
 export function providerShareUsageRangeStart(range: ProviderShareUsageRange, now = Date.now()): string | null {
   if (range === 'all') return null;
   const date = new Date(now);
   if (range === 'month') return localDay(new Date(date.getFullYear(), date.getMonth(), 1).getTime());
-  return localDay(new Date(date.getFullYear(), date.getMonth(), date.getDate() - 6).getTime());
+  return providerShareUsageWindowStart(7, now);
 }
 
 const isCount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -1127,8 +1132,8 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     preload(): Promise<void> {
       return loadAsync().then(() => undefined);
     },
-    memberTokenSnapshot(shareIds: ReadonlySet<string>, providerId: string, memberId: string, at = now()) {
-      const start = providerShareUsageRangeStart('7d', at)!;
+    memberTokenSnapshot(shareIds: ReadonlySet<string>, providerId: string, memberId: string, at = now(), days: 7 | 30 = 7) {
+      const start = providerShareUsageWindowStart(days, at);
       const end = localDay(at);
       const date = new Date(at);
       const totals = new Map<string, number>();

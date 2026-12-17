@@ -7,7 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { safeStorage } from 'electron';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { classifyAgentNetSharingError, createAgentNetSharingDiagnostics } from './agentNetSharingDiagnostics.js';
-import { DeviceLinkClient, parseSharedTaskPeer, parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi } from '@cindy/device-link';
+import { DeviceLinkClient, parseSharedTaskPeer, parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, sharedTaskHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport, buildAgentNetSharingInvitation,
   parseAgentNetSharingInvitation,
   syncAgentNetSharingOrigins,
@@ -142,6 +142,7 @@ interface Session {
   transportControls: Map<string, TransportBackoffControl>;
   hostOnline: Map<string, boolean>;
   guestStatus: Map<string, string>;
+  listedGuestTasks: Map<string, unknown>;
   guard(): void;
 }
 let session: Session | null = null;
@@ -224,7 +225,7 @@ function retire(state: Session): void {
   state.clients.clear(); state.leases.clear(); state.connections.clear(); state.sockets.clear();
   state.originBackoff = undefined; state.executorNotFoundBackoff.clear(); state.verifiedNativeAccountLists.clear();
   state.membershipReader = undefined; state.membershipChecks.clear();
-  state.transportControls.clear(); state.hostOnline.clear(); state.guestStatus.clear();
+  state.transportControls.clear(); state.hostOnline.clear(); state.guestStatus.clear(); state.listedGuestTasks.clear();
 }
 function providerAuthorityOwnerKey(): string {
   return JSON.stringify([getDataOwnerLifetime(), getCurrentUserId(), getActiveAuthRealm(),
@@ -249,7 +250,7 @@ function owner(forgettingRelayId?: string): Session {
     unavailableProviderOrigins: new Set(), providerListReads: new Set(),
     originSyncGeneration: 0, membershipChecks: new Map(),
     executorNotFoundBackoff: new Map(), verifiedNativeAccountLists: new Map(),
-    transportControls: new Map(), hostOnline: new Map(), guestStatus: new Map() };
+    transportControls: new Map(), hostOnline: new Map(), guestStatus: new Map(), listedGuestTasks: new Map() };
   return session;
 }
 const desktopVaultCodec = {
@@ -411,6 +412,7 @@ function remember(state: Session, route: AgentNetSharingRoute, newAdmission = fa
       save(state, { ...state.vault, routes: state.vault.routes.map(r => r === old ? next : r) }, route.v);
       if (old.memberId !== next.memberId || old.seed !== next.seed || old.retired !== next.retired) {
         if (route.kind === 'provider-share') clearExecutorNotFoundForShare(state, route.resourceId);
+        if (route.kind === 'shared-task') state.listedGuestTasks.delete(route.resourceId);
         dropConnection(state, key);
       }
     }
@@ -1903,20 +1905,30 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
   if (values.every(value => value.status === 'rejected')) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
   const items = new Map<string, unknown>(), unavailable = new Set(agentNetAllowsLegacy() ? [] : oldIds);
   const privateRows = new Map<string, { route: AgentNetSharingRoute; subject: unknown; device: unknown; owned: boolean }>();
+  const retainedRows = new Map<string, unknown>();
+  const pendingGuestPeers = new Set<string>();
+  let incomplete = values.some(value => value.status === 'rejected');
   for (let i = 0; i < values.length; i++) {
     const value = values[i], source = sources[i];
     if (value.status === 'rejected') { for (const id of source.ids) unavailable.add(id); continue; }
-    const rows = (value.value as { sharedTasks?: unknown })?.sharedTasks;
+    const page = value.value as { sharedTasks?: unknown; unavailableSharedTaskIds?: unknown; authorityIncomplete?: unknown } | null;
+    const rows = page?.sharedTasks;
     if (!Array.isArray(rows) || rows.length > 10_000) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');
+    const pageUnavailable = page?.unavailableSharedTaskIds;
+    if (pageUnavailable !== undefined && (!Array.isArray(pageUnavailable) || pageUnavailable.length > 10_000
+      || pageUnavailable.some(id => typeof id !== 'string'))) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');
+    for (const id of pageUnavailable ?? []) unavailable.add(id);
+    const pageIncomplete = page?.authorityIncomplete === true;
+    incomplete ||= pageIncomplete;
     const origin = source.route;
     const member = origin?.v === 3 ? hostClient(origin) : null;
     const subject = origin?.v === 3 ? member?.certificate.subject ?? privateSubject(state, origin)
       : origin ? agentNetSharingSubject(getCurrentUserId()!, getActiveAuthRealm(), origin.region) : getCurrentUserId();
-    const originIds = new Set<string>();
+    const originRows = new Map<string, unknown>();
     for (const item of rows) {
       const row = item as { sharedTaskId?: unknown; hostDeviceId?: unknown; ownerAccountId?: unknown };
       if (typeof row?.sharedTaskId !== 'string') throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-      originIds.add(row.sharedTaskId);
+      originRows.set(row.sharedTaskId, item);
       const owned = !!member && row.ownerAccountId === member.certificate.subject;
       if (items.has(row.sharedTaskId)) {
         const previous = privateRows.get(row.sharedTaskId);
@@ -1937,16 +1949,30 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
             '/api/device-link/shared-tasks/' + encodeURIComponent(row.sharedTaskId), { method: 'GET', signal: AbortSignal.timeout(3000) });
           const subject = route.v === 3 ? privateSubject(state, route) : agentNetSharingSubject(getCurrentUserId()!, getActiveAuthRealm(), route.region);
           const member = detail.status === 'active' && detail.guests?.find(g => g.accountId === subject);
-          if (member && typeof member.memberId === 'string') rememberAgentNetSharingGuest(route, member.memberId);
+          if (member && typeof member.memberId === 'string') {
+            rememberAgentNetSharingGuest(route, member.memberId);
+            state.listedGuestTasks.set(row.sharedTaskId, item);
+          }
         } catch { unavailable.add(row.sharedTaskId); }
       }
     }
     if (origin) {
+      const current = new Set(state.vault.routes);
       for (const route of known) {
-        if (!route.memberId || route.retired || listIdentityKey(route) !== listIdentityKey(origin)) continue;
-        if (!originIds.has(route.resourceId)) {
+        if (route.retired || !current.has(route) || listIdentityKey(route) !== listIdentityKey(origin)) continue;
+        const listed = originRows.get(route.resourceId);
+        if (listed === undefined && pageIncomplete) {
+          unavailable.add(route.resourceId);
+          const retained = route.memberId ? state.listedGuestTasks.get(route.resourceId) : undefined;
+          if (retained !== undefined) retainedRows.set(route.resourceId, retained);
+          else if (route.memberId) pendingGuestPeers.add(sharedTaskHostPeer(route.resourceId, route.hostDeviceId));
+          continue;
+        }
+        if (!route.memberId) continue;
+        if (listed === undefined) {
           retireAgentNetSharingGuest('shared-task', route.resourceId);
         } else {
+          state.listedGuestTasks.set(route.resourceId, listed);
           const taskKey = keyOf('shared-task', route.resourceId);
           if (state.transportControls.get(taskKey)?.parked) {
             wakeTransportControl(state, taskKey, true);
@@ -1955,8 +1981,10 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
       }
     }
   }
+  for (const [id, row] of retainedRows) if (!items.has(id)) items.set(id, row);
   return { sharedTasks: [...items.values()], unavailableSharedTaskIds: [...unavailable],
-    ...(values.some(value => value.status === 'rejected') ? { authorityIncomplete: true } : {}) };
+    ...(pendingGuestPeers.size ? { pendingGuestPeers } : {}),
+    ...(incomplete ? { authorityIncomplete: true } : {}) };
 }
 function installRoute(state: Session, route: AgentNetSharingRoute): void {
   const target = binding;

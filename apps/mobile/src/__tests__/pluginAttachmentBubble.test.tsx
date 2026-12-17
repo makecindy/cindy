@@ -854,6 +854,63 @@ it.each([
   }
 });
 
+it.each([false, true])('restores the nearest saved reading row present after reopening (primary present=%s)', async (primaryPresent) => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  const device = 'fallback-bookmark-device';
+  const task = 'fallback-bookmark-task';
+  const account = 'fallback-bookmark-reader';
+  const first = msg('primary', 'user', 'The saved starting row');
+  const neighbor = msg('neighbor', 'assistant', 'Adjacent message');
+  const latest = msg('latest', 'user', 'Most recent message');
+  const allRows = buildMobileMessageRenderItems([first, neighbor, latest]);
+  const visibleRows = primaryPresent ? allRows : allRows.slice(1);
+  let value: string | null = null;
+  installMessageReadingPositionStorage({
+    getItem: async () => value,
+    setItem: async (_key, next) => { value = next; },
+    removeItem: async () => { value = null; },
+    getAllKeys: async () => [],
+  });
+  setMobileAuthOwner(account);
+  clearMessageReadingPositions();
+  messageReadingPosition(device, task).write({
+    anchor: {
+      key: allRows[0].key, viewportOffset: -32,
+      fallbacks: [
+        { key: 'also-absent', viewportOffset: 8 },
+        { key: allRows[1].key, viewportOffset: 24 },
+        { key: allRows[2].key, viewportOffset: 90 },
+      ],
+    },
+    atEnd: false,
+    readingTail: { clientId: latest.clientId },
+  });
+  viewportHarness.scrollToIndex.mockClear();
+  viewportHarness.scrollToEnd.mockClear();
+  try {
+    await flushMessageReadingPositions();
+    setMobileAuthOwner(null);
+    setMobileAuthOwner(account);
+    await hydrateMessageReadingPositions();
+    await act(async () => root.render(<MessageRenderer items={visibleRows}
+      remoteDeviceId={device} scrollResetKey={task}
+      readingTail={{ clientId: latest.clientId }} readingTailFresh />));
+    expect(viewportHarness.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 0, animated: false, viewPosition: 0, viewOffset: primaryPresent ? -32 : 24,
+    });
+    expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+    installMessageReadingPositionStorage(undefined);
+    setMobileAuthOwner(null);
+    clearMessageReadingPositions();
+    viewportHarness.scrollToIndex.mockClear();
+    viewportHarness.scrollToEnd.mockClear();
+  }
+});
+
 it.each([
   'newer', 'unchanged', 'focused', 'before leaving', 'switch task', 'switch device', 'cached entry', 'user took over',
   'native scroll', 'layout scroll', 'initial seek', 'raw refocus',

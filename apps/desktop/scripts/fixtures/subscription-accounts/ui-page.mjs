@@ -33,6 +33,7 @@ export default {
     narrow: { about: '320-pixel content width without clipped account controls' },
     'narrow-weight': { about: '320-pixel content width with task limit, weight, assignment and account menu controls' },
     codex: { about: 'Codex accounts and weight strategy' },
+    'codex-login-unconfirmed': { about: 'Codex could not confirm the ChatGPT account after signing in' },
     'codex-no-usage': { about: 'A signed-in second Codex account retains reset controls without usage data' },
     'codex-no-usage-narrow': { about: 'Second-account reset controls without usage data at 320-pixel content width' },
     error: { about: 'Unavailable status read and inline retry on focus' },
@@ -168,6 +169,14 @@ export default {
       await page.getByRole('button', { name: await ui.t('subscriptionAccounts.add'), exact: true }).click();
       await page.getByText(await ui.t('subscriptionAccounts.providerManagedAuth'), { exact: true }).waitFor();
       await ui.capture('provider-auth');
+      return;
+    }
+    if (ui.case === 'codex-login-unconfirmed') {
+      await page.getByRole('button', {
+        name: await ui.t('subscriptionAccounts.loginAccountAria', { name: 'long.work.account@research.example.com' }), exact: true,
+      }).click();
+      await page.getByText(await ui.t('subscriptionAccounts.codexLoginUnconfirmed'), { exact: true }).waitFor();
+      await ui.capture('codex-login-unconfirmed');
       return;
     }
     if (ui.case === 'error') {

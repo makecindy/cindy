@@ -148,6 +148,9 @@ void mountPage({
       };
     }
     if (ctx.case.startsWith('codex-no-usage')) view.accounts[1].usage = undefined;
+    if (ctx.case === 'codex-login-unconfirmed') {
+      view.accounts = [{ ...view.accounts[1], status: 'signed-out', usage: undefined }];
+    }
     if (ctx.case.startsWith('plugin-engine'))
       view = {
         providerId: PLUGIN_PROVIDER,
@@ -268,6 +271,8 @@ void mountPage({
             throw new Error(
               '[SUBSCRIPTION_CODEX_PROVIDER_AUTH] The active Codex provider does not expose a ChatGPT account',
             );
+          if (ctx.case === 'codex-login-unconfirmed' && command.action === 'login')
+            throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_unconfirmed');
           if (ctx.case === 'identity-unknown' && command.action === 'login')
             throw new Error('[SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN] Account identity is unknown');
           if (command.action === 'configure')

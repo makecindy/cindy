@@ -152,7 +152,7 @@ export function SessionListDrawer(props: ComponentProps<typeof SessionListDrawer
 }
 
 export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, currentBotId, currentGroupId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
-  onClose, onClosed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight, onColumnReady, retainPresentation = false, immediateExit = false,
+  onClose, onClosed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight: requestedRetainedHeight, onColumnReady, retainPresentation = false, immediateExit = false,
 }: {
   currentSessionId: string;
   currentDeviceId?: string;
@@ -201,6 +201,8 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const panelWidth = Math.max(1, shownWidth + insets.left);
   const dismissingRef = useRef(false);
   const [mounted, setMounted] = useState(open);
+  const retainedHeight = requestedRetainedHeight
+    ?? (persistent && sharedList ? Math.max(1, window.height - (topInset ?? insets.top)) : undefined);
   const retainHome = !!NativeHistoryHost && !!NativeHistorySlot
     && retainedHeight !== undefined && retainedHeight > 0;
   const [prepared, setPrepared] = useState(false);

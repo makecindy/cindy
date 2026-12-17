@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} crédits restants"
     },
+    "minimax": {
+      "title": "Quota du forfait MiniMax",
+      "currentWindow": "Fenêtre actuelle",
+      "thirdPartyTitle": "Quotas des forfaits tiers"
+    },
     "mimo": {
       "usage": "Voir la consommation MiMo Token Plan",
       "period": "Cycle en cours",
@@ -565,6 +570,37 @@
       "pausedOnSave": "Enregistrer avec les limites activées mettra en pause les nouvelles requêtes pour ce modèle.",
       "enforcement": "S'applique aux messages suivants. La consommation déjà en cours peut dépasser la limite.",
       "modelUnavailable": "Modèle indisponible"
+    },
+    "memberTokenLimit": {
+      "menuItem": "Limite d’utilisation",
+      "title": "Limite d’utilisation",
+      "description": "Définissez le plafond de tokens pour {{name}} sur les 30 derniers jours calendaires. Illimité par défaut. Compte uniquement les tokens d’entrée et de sortie (hors cache), n’affecte pas votre propre usage et s’applique aussi aux appels repartagés par cette personne.",
+      "currentUsedLabel": "Utilisé sur 30 jours (hors cache)",
+      "window": "Période : {{start}} — {{end}}",
+      "empty": "Aucune utilisation enregistrée",
+      "unavailable": "Données d’utilisation indisponibles",
+      "loading": "Chargement de la limite…",
+      "enable": "Limiter l’utilisation de tokens sur 30 jours",
+      "maxTokens": "Maximum sur 30 jours",
+      "placeholder": "ex. 100",
+      "unitLabel": "Unité",
+      "unitB": "B",
+      "unitM": "M",
+      "unitK": "K",
+      "unitToken": "Token",
+      "pausedOnSave": "Les relevés actuels atteignent déjà cette limite. L’enregistrement mettra en pause les nouvelles requêtes de ce membre.",
+      "enforcement": "S’applique aux messages suivants. Les réponses en cours ne sont pas interrompues et l’accès reprend automatiquement lorsque l’utilisation passe sous la limite ou que celle-ci augmente.",
+      "invalid": "Saisissez une limite positive valide.",
+      "loadFailed": "Impossible de charger la limite d’utilisation. Rouvrez ce réglage.",
+      "saveFailed": "Impossible d’enregistrer la limite d’utilisation. Réessayez.",
+      "needsUpdate": "Mettez à jour Cindy sur l’ordinateur hébergeant ce fournisseur avant de modifier les limites d’utilisation.",
+      "statusBlocked": "Limite atteinte",
+      "rowSummary": "Limite 30 j {{used}} / {{limit}}",
+      "rowSummaryUnavailable": "Limite 30 j {{limit}} · indisponible",
+      "yourLimit": "Ma limite d’utilisation sur 30 jours",
+      "progress": "30 derniers jours : {{used}} / {{limit}} (hors cache)",
+      "progressUnavailable": "Limite {{limit}} · données indisponibles",
+      "paused": "Ce fournisseur partagé a atteint la limite d’utilisation sur 30 jours fixée par la personne qui partage. Passez à un autre fournisseur ou demandez-lui d’ajuster la limite."
     },
     "modelAccess": {
       "title": "Modèles autorisés pour l'utilisation à distance",
@@ -1360,6 +1396,7 @@
     "live": "En direct",
     "controlling": "Contrôle actif",
     "viewOnly": "Lecture seule",
+    "encryptionRequired": "Impossible d’établir une connexion chiffrée. Vérifiez que vous êtes connecté à Cindy et en ligne sur les deux appareils, puis réessayez.",
     "upgrade": "Mettez à jour Cindy sur l'ordinateur pour utiliser le bureau à distance.",
     "disabled": "Sur l'ordinateur, activez le bureau à distance dans Paramètres → Contrôle à distance.",
     "busy": "Un autre appareil ou un Agent utilise l'ordinateur. Arrêtez le contrôle depuis l'autre appareil ou attendez que l'Agent ait terminé.",
@@ -1475,6 +1512,10 @@
     "privacyScreen": "Écran de confidentialité pendant la connexion",
     "privacyScreenHint": "Masque l'écran de cet ordinateur pendant la prise en main à distance. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
     "privacyActive": "L'écran de confidentialité est activé. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
+    "privacyStarting": "Activation de l’écran de confidentialité",
+    "privacyStartFailed": "La protection de tous les écrans n’a pas pu être confirmée. Connexion interrompue. Vérifiez la version et les autorisations de l’ordinateur distant.",
+    "privacyStartTimeout": "Le délai de confirmation de l’écran de confidentialité a expiré. Connexion interrompue.",
+    "connectWithoutPrivacy": "Désactiver l’écran de confidentialité et se connecter",
     "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
     "privacyPermissionRequired": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible. Si l’ordinateur distant est un Mac, vérifiez sur celui-ci l’autorisation de contrôle de la copie de Cindy en cours d’exécution.",
     "hostMute": "Couper le son de l'ordinateur contrôlé",
@@ -1586,7 +1627,7 @@
     "SSH_CONFIG_RELOAD_REQUIRED": "La configuration SSH a été enregistrée, mais Cindy n'a pas pu l'actualiser. Rechargez la configuration SSH.",
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy ne peut pas gérer cette configuration SSH en toute sécurité. Rechargez-la, puis vérifiez le marqueur de propriété Cindy et l'unicité de l'alias d'hôte.",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy ne peut pas reproduire en toute sécurité certaines règles de configuration SSH pour cet hôte. SSH peut encore fonctionner dans le terminal ; vérifiez les paramètres Match, Include conditionnel, IdentityAgent, IdentitiesOnly et de clé publique.",
-    "SSH_AGENT_UNAVAILABLE": "L’agent local de clés SSH (ssh-agent) est indisponible. Vérifiez qu’il fonctionne et que ssh-add -l affiche la clé requise. Consultez la gestion des clés pour le dépannage.",
+    "SSH_AGENT_UNAVAILABLE": "L’agent local de clés SSH (ssh-agent) est indisponible. Vérifiez qu’il fonctionne et que ssh-add -l affiche la clé requise. Consultez la gestion des clés pour le dépannage. Pour un IdentityFile non chiffré, vous pouvez aussi activer explicitement l’authentification directe par clé dans le fichier de configuration SSH qui déclare cet alias en premier (~/.ssh/config ou un fichier Include tel que ~/.ssh/cindy.conf), puis cliquer sur Recharger ~/.ssh/config.",
     "SSH_HOST_PREFS_WRITE_FAILED": "L'hôte est toujours enregistré, mais son nom d'affichage ou ses paramètres Agent Proxy n'ont pas pu être enregistrés. Vérifiez les autorisations du stockage local et réessayez.",
     "RIGHT_SIDEBAR_TOO_MANY_TABS": "Cette tâche a atteint sa limite d'onglets. Fermez d'abord quelques onglets",
     "RIGHT_SIDEBAR_STATE_TOO_LARGE": "Le contenu de l'onglet est trop volumineux pour être ajouté",
@@ -2294,7 +2335,8 @@
       "agentError": {
         "environmentUnset": "La variable d’environnement référencée par IdentityAgent n’est pas définie pour Cindy. Définissez-la ou corrigez IdentityAgent dans votre configuration SSH.",
         "endpointEmpty": "IdentityAgent donne un point de connexion vide. Corrigez IdentityAgent dans votre configuration SSH.",
-        "endpointUnavailable": "Le point de connexion de l’agent de clés SSH configuré par IdentityAgent est indisponible. Vérifiez ce point de connexion et son agent ; le ssh-agent par défaut peut en utiliser un autre."
+        "endpointUnavailable": "Le point de connexion de l’agent de clés SSH configuré par IdentityAgent est indisponible. Vérifiez ce point de connexion et son agent ; le ssh-agent par défaut peut en utiliser un autre.",
+        "defaultUnavailable": "L’agent local de clés SSH (ssh-agent) est indisponible. Vérifiez qu’il fonctionne et que ssh-add -l affiche la clé requise. Consultez la gestion des clés pour le dépannage. Si vous acceptez que Cindy charge une clé privée non chiffrée en mémoire pour la signature, modifiez le fichier de configuration SSH réel qui déclare cet alias en premier (~/.ssh/config ou un fichier Include tel que ~/.ssh/cindy.conf ; n’ajoutez pas de bloc Host en double après Include) : remplacez tout marqueur d’authentification existant (comme {{agentMarker}}) par {{marker}} — ou ajoutez {{marker}} sur sa propre ligne s’il n’y en a aucun — dans cette première déclaration (en conservant son IdentityFile), puis cliquez sur Recharger ~/.ssh/config. Le mode clé directe ne prend en charge que les clés privées non chiffrées."
       },
       "configWarning": "Cindy ne peut pas évaluer certaines règles de configuration SSH. La liste des hôtes ou les détails de connexion peuvent différer de SSH dans le terminal.",
       "configDiagnostic": {
@@ -2529,6 +2571,9 @@
         "addFailed": "Impossible d'ajouter la machine",
         "addConflict": "La configuration SSH a été modifiée pendant l'ajout de cette machine. Rechargez-la, vérifiez l'entrée de l'hôte et réessayez.",
         "connectFailed": "Échec de la connexion",
+        "connectTimeout": "Connexion TCP vers {{target}} impossible. Vérifiez l’hôte et le port, les règles de pare-feu ou de groupe de sécurité, et si l’adresse de cet ordinateur est bloquée par le serveur.",
+        "handshakeTimeout": "Le TCP vers {{target}} est ouvert, mais la poignée de main SSH ne s’est pas terminée. Vérifiez que le service SSH sur ce port est en cours d'exécution et n’est pas surchargé.",
+        "authTimeout": "Le TCP et la poignée de main SSH ont abouti, mais l’authentification auprès de {{target}} ne s’est pas terminée à temps. Vérifiez si l’agent SSH local attend une confirmation ou n’a pas la clé, et si l’authentification côté serveur (par exemple LDAP ou 2FA) répond lentement.",
         "disconnectFailed": "Échec de la déconnexion",
         "removeFailed": "Échec du retrait",
         "autoConnectFailed": "Impossible d'enregistrer le paramètre de connexion automatique",
@@ -5552,6 +5597,7 @@
         "manualModel": "ID de modèles (si la détection n'est pas disponible)",
         "modelTypeAutomatic": "Détecter automatiquement",
         "manualModelTypeHint": "Utilisez le même ID pour mettre à jour son type. La détection automatique restaure le type du catalogue.",
+        "realtimeHttpsRequired": "Cette adresse HTTP n’est pas une adresse de bouclage et ne peut donc pas servir à la voix en temps réel. Saisissez l’URL HTTPS de votre fournisseur.",
         "mediaOnlyTestHint": "Cette connexion ne contient que des modèles autres que de conversation. Récupérez la liste des modèles pour vérifier l'accès au catalogue ; l'exécution des modèles n'est pas testée ici.",
         "manualAdd": "Ajouter un modèle manuellement",
         "manualId": "ID du modèle",
@@ -8966,12 +9012,14 @@
         "fullAccessConfirm": {
           "title": "Utiliser l’accès complet dans {{name}} ?",
           "description": "Les nouvelles tâches de ce groupe s’exécuteront sans confirmation à chaque étape, quel que soit l’auteur de la mention du bot. Les messages du groupe sont contrôlés par ses membres : ne le faites que si vous faites confiance à tous.",
+          "dmDescription": "Les nouvelles tâches créées dans toute conversation privée avec ce bot utiliseront l’accès complet et s’exécuteront sans confirmation à chaque étape.",
           "confirm": "Utiliser l’accès complet",
           "cancel": "Annuler"
         },
         "widerConfirm": {
           "title": "Élargir les autorisations de {{name}} ?",
           "description": "Les nouvelles tâches de ce groupe passeront de « {{current}} » à « {{next}} », quel que soit l’auteur de la mention du bot. Les messages du groupe sont contrôlés par ses membres : ne le faites que si vous faites confiance à tous.",
+          "dmDescription": "Pour les nouvelles tâches créées dans toute conversation privée avec ce bot, les autorisations passeront de « {{current}} » à « {{next}} ».",
           "confirm": "Modifier quand même",
           "cancel": "Annuler"
         },
@@ -14365,6 +14413,8 @@
         "stop": "Arrêter",
         "stopping": "Arrêt en cours…",
         "queued": "En attente de démarrage…",
+        "replyTo": "Réponse à {{person}}",
+        "replyingTo": "Répond à {{person}}",
         "stopMine": "Arrêter les miennes",
         "stopAll": "Tout arrêter",
         "stopAllHint": "Inclut les demandes des autres participants"
@@ -14748,7 +14798,6 @@
         "modelFallback": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc {{model}}.",
         "modelFallbackUnnamed": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc un modèle disponible ici.",
         "earlierOmitted": "(Messages plus anciens omis)",
-        "actingFor": "{{name}} · pour {{person}}",
         "checkout": {
           "preparing": "(Cindy) Le projet {{repo}} de ce groupe est en cours de téléchargement dans ce dossier sur cet ordinateur et devrait être prêt d'ici quelques minutes. D'ici là, le dossier peut être vide : réponds tout de suite s'il s'agit seulement de discuter ; pour un travail qui a besoin du code, attends que les fichiers du projet soient là.",
           "gitMissing": "(Cindy) Le projet {{repo}} du groupe n'est pas encore sur cet ordinateur : git n'est pas installé ici. {{guide}} Une fois installé, mentionnez à nouveau @Cindy et Cindy téléchargera le projet pour y travailler.",
@@ -17606,6 +17655,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Autoriser cette fenêtre à parcourir et à créer des dossiers dans ce projet distant ?",
+      "allowWindow": "Autoriser l’accès",
       "title": "Ajouter un projet distant",
       "hint": "Choisissez un hôte distant connecté ou un appareil contrôlable, puis sélectionnez le dossier de ce projet.",
       "host": "Hôte distant / appareil",
@@ -17993,7 +18044,6 @@
     "branchChip": {
       "label": "Branche",
       "loading": "Chargement des branches…",
-      "empty": "Aucune branche disponible. Cliquez pour actualiser",
       "loadFailed": "Échec du chargement des branches : cliquez pour réessayer",
       "empty": "Aucune branche disponible. Cliquez pour actualiser",
       "currentTooltip": "Branche actuelle",
@@ -18039,6 +18089,11 @@
       "cancel": "Annuler"
     },
     "pendingQueue": {
+      "steerWaiting": "En attente de confirmation…",
+      "steerDelivered": "Message ajouté au tour en cours",
+      "steerTurn": "Message envoyé dans un nouveau tour",
+      "steerQueued": "Toujours en attente. Inutile de renvoyer le message.",
+      "steerUnconfirmed": "Envoi non confirmé. Vérifiez le statut du message.",
       "waitingForDevice": "Non envoyé · Envoi à la reconnexion de l’autre ordinateur",
       "stopping": "Arrêt en cours",
       "queued": "En file d'attente",
@@ -19105,7 +19160,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Dernier intervalle de génération. Hors outils et attentes.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Entrées non mises en cache, plus toutes les sorties de ce tour. Les lectures et écritures du cache sont exclues."
     },
     "shareImage": {
       "entry": "Partager en image",
@@ -19148,6 +19204,7 @@
       "acpModelNotOffered": "Au démarrage, le moteur du plugin ne proposait pas le modèle sélectionné.",
       "turnPolicyUnsupported": "Ce moteur ne peut pas confirmer les autorisations pour chaque message de ce chat. Choisissez un autre moteur, comme Codex, puis renvoyez le message dans le chat d’origine.",
       "chooseAnotherModel": "Choisir un autre modèle",
+      "imageOmitted": "L’image « {{name}} » a été ignorée car elle est endommagée. Votre texte a été conservé. Envoyez une autre image si nécessaire.",
       "replyFailed": "Impossible de terminer la réponse",
       "queuedSendRecovery": "Ton message n’a pas été envoyé. Sélectionne « Réessayer » pour le renvoyer tel quel. Si tu envoies un nouveau message, il remplacera le précédent.",
       "retryTitle": "Renvoyer le dernier message",
@@ -19178,6 +19235,8 @@
       "accountBoundaryPending": "Cindy est encore en train de changer l'état du compte : cette tâche ne peut donc pas encore démarrer. Patientez un instant, puis cliquez sur Réessayer. Si le problème persiste, redémarrez Cindy.",
       "codexThreadStale": "Le mode d'authentification Codex a changé : cette tâche ne peut pas continuer. Démarrez une nouvelle tâche pour l'appliquer.",
       "codexStartupAuthBlocked": "Codex n’a pas pu démarrer car la source du modèle nécessite une autorisation. Votre message n’a pas été envoyé. Rétablissez l’accès sur l’ordinateur ou le service qui fournit le modèle de cette tâche, puis réessayez.",
+      "codexFallbackMetadataStale": "Impossible de démarrer cette tâche : la version de Codex ne correspond pas à celle attendue par cette version de {{appName}}.",
+      "codexFallbackMetadataStaleRecovery": "Mets à jour {{appName}} et Codex vers la dernière version, puis sélectionne « Réessayer ». Si l’échec persiste, signale cette erreur à l’équipe {{appName}}.",
       "codexTaskLoginDisconnected": "La connexion Codex utilisée par cette tâche a été interrompue. Reconnectez-vous à ChatGPT, puis réessayez.",
       "codexSharedAuthLinkUnavailable": "Codex est connecté sur cet ordinateur, mais cette tâche ne peut pas l’utiliser : le lien vers ce compte ne peut pas être créé (avec un profil Windows standard, c’est généralement impossible). Vérifiez que {{appName}} a le droit de créer ce lien sur cet ordinateur (sous Windows, exécutez-le une fois en tant qu’administrateur ou activez le mode développeur), puis cliquez sur « Réessayer ». Vous pouvez aussi cliquer sur « Se reconnecter à ChatGPT » pour que Cindy utilise sa propre connexion pour cette tâche.",
       "codexResumeNotReady": "Codex ne peut pas reprendre cette tâche pour le moment. Réessayez dans un instant.",
@@ -19381,6 +19440,8 @@
         "gone": "La branche de restauration n'existe plus : la restauration est donc impossible dans l'application",
         "noWorktree": "Cette tâche n'a aucun worktree restaurable",
         "referencesUnverified": "Impossible de vérifier si une autre tâche utilise encore ce worktree",
+        "inUse": "Une autre tâche utilise encore ce worktree",
+        "stateChanged": "Le worktree a changé depuis son enregistrement ; il a été laissé tel quel pour ne rien écraser",
         "gitError": "Git n'a pas pu recréer ce worktree",
         "unknown": "Erreur inconnue"
       },
@@ -19932,6 +19993,7 @@
       "prAlreadyInHeader": "Déjà dans l’en-tête",
       "prAddedToHeader": "Ajouté à l’en-tête — le statut accompagne cette tâche.",
       "prAssociatedNotInHeader": "Liée, absente de l’en-tête",
+      "prSaved": "Lien enregistré.",
       "prSavedNotInHeader": "Lien enregistré. Les trois places de l’en-tête sont prises ; épinglez cette PR dans la gestion des PR de l’en-tête de la tâche.",
       "linkCopied": "Lien copié",
       "viewSourceFile": "Voir la source",
@@ -21881,7 +21943,7 @@
           "pin": "Épingler dans l’en-tête",
           "unpin": "Désépingler la PR",
           "pinLimit": "Épingler jusqu’à 3 PR",
-          "reorderHint": "Utilisez Alt+↑/↓ pour réorganiser les PR au sein du groupe épinglé ou non épinglé.",
+          "reorderHint": "Faites glisser les PR pour les réorganiser au sein du groupe épinglé ou non épinglé.",
           "dragHandle": "Faire glisser pour réorganiser {{repo}} {{numberLabel}}",
           "remove": "Supprimer la PR",
           "errors": {
@@ -22467,6 +22529,7 @@
         "menu": "Convertir en automatisation de projet",
         "noWorkingDir": "Impossible de convertir une planification sans répertoire de travail",
         "pluginEngine": "Les moteurs de plugin ne fonctionnent que sur cet ordinateur : impossible de convertir cette planification en automatisation de projet",
+        "script": "Les automatisations de projet ne prennent pas en charge le mode « Script uniquement »",
         "success": "Convertie en automatisation de projet"
       },
       "editProject": {
@@ -28019,6 +28082,7 @@
     "loginSignedInElsewhere": "La ligne de commande est toujours connectée à un autre compte : se reconnecter ne le changera pas. Déconnectez-vous d’abord dans la ligne de commande, puis choisissez Se reconnecter. Pour un compte ajouté séparément, retirez-le puis ajoutez-le à nouveau.",
     "unassigned": "Compte non attribué",
     "boundUnavailable": "Compte indisponible",
+    "codexLoginUnconfirmed": "Impossible de confirmer la connexion à ChatGPT dans Codex. Vérifiez que vous utilisez un compte ChatGPT pour vous connecter à Codex, puis réessayez.",
     "providerManagedAuth": "Le fournisseur actuel de Codex ne permet pas de consulter le compte ChatGPT. Lors de l’ajout du fournisseur, choisissez « $t(subscriptionAccounts.signIn.anotherAccount) » pour utiliser un dossier séparé.",
     "signIn": {
       "checking": "Vérification du compte local…",
@@ -28149,7 +28213,9 @@
       "cancel": "Annuler",
       "undo": "Retirer l’alignement",
       "close": "Fermer",
-      "moveList": "Tâches à déplacer",
+      "ratioMoves": "Déplacements pour ajuster la répartition · {{count}}",
+      "disabledMoves": "Déplacements depuis les sources désactivées · {{count}}",
+      "rangeSources": "Sources de la période sélectionnée",
       "pendingList": "Tâches en attente de changement",
       "waiting": "En attente du prochain message",
       "taskCount_many": "{{count}} tâches",
