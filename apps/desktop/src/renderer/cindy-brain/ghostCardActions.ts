@@ -65,12 +65,13 @@ interface Lease {
   pluginId: string;
   pageId: string;
   usedAt: number;
+  lastRemoteTouchAt: number;
   previewUntil?: number;
   openedPreviews: Set<string>;
   owner: ReturnType<typeof getDataOwnerGeneration>;
 }
 
-const leaseIdle = (lease: Lease) => Date.now() - lease.usedAt >= LEASE_IDLE_MS && (lease.previewUntil ?? 0) <= Date.now();
+const leaseIdle = (lease: Lease) => Date.now() - lease.lastRemoteTouchAt >= LEASE_IDLE_MS;
 
 const leases = new Map<string, Promise<Lease>>();
 const leaseKey = (deviceId: string, pluginId: string) => `${deviceId}\n${pluginId}`;
@@ -102,9 +103,13 @@ async function acquireLease(deviceId: string, pluginId: string): Promise<Lease> 
     if (leases.get(key) === existing) dropLease(key, lease ?? undefined);
   }
   const owner = getDataOwnerGeneration();
+  const requestedAt = Date.now();
   const opening = invokePlugin<{ pageId?: unknown }>(deviceId, pluginId, 'open-interaction').then((result) => {
     if (typeof result?.pageId !== 'string') throw new Error('PLUGIN_PAGE_UNAVAILABLE');
-    return { deviceId, pluginId, pageId: result.pageId, usedAt: Date.now(), openedPreviews: new Set<string>(), owner };
+    return {
+      deviceId, pluginId, pageId: result.pageId, usedAt: Date.now(), lastRemoteTouchAt: requestedAt,
+      openedPreviews: new Set<string>(), owner,
+    };
   });
   leases.set(key, opening);
   opening.catch(() => { if (leases.get(key) === opening) leases.delete(key); });
@@ -123,8 +128,9 @@ async function dispatchRemote(
   const key = leaseKey(remote.deviceId, pluginId);
   const lease = await acquireLease(remote.deviceId, pluginId);
   const formKey = input.formValues && !input.formChange ? readGhostCardFormChange(html) : null;
+  const requestedAt = Date.now();
   try {
-    lease.usedAt = Date.now();
+    lease.usedAt = requestedAt;
     await window.electronAPI.deviceLink.invoke(remote.deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [{
       client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['plugin-card-actions', 'plugin-card-forms'] },
       collectionId: 'plugin-results',
@@ -146,6 +152,7 @@ async function dispatchRemote(
     refreshRemoteCard(callId);
     return { ok: false };
   }
+  lease.lastRemoteTouchAt = Math.max(lease.lastRemoteTouchAt, requestedAt);
   lease.usedAt = Date.now();
   startPolling(key, lease, callId, remote.sessionId);
   return { ok: true };
@@ -285,10 +292,12 @@ function startPolling(key: string, lease: Lease, callId: string, sessionId: stri
     if (!current() || Date.now() > deadline()) return stopPolling(key);
     if (!visible()) return schedule();
     const sourceSessionId = poller.sessionId;
+    const requestedAt = Date.now();
     inFlight = true;
     let result: PluginPagePoll | undefined;
     try {
       result = await invokePlugin<PluginPagePoll>(lease.deviceId, lease.pluginId, 'poll', { pageId: lease.pageId, after: 0 });
+      if (result) lease.lastRemoteTouchAt = Math.max(lease.lastRemoteTouchAt, requestedAt);
     } catch {
       if (active()) dropLease(key, lease);
       return;

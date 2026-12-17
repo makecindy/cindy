@@ -256,6 +256,56 @@ describe('remote plugin cards', () => {
     expect(sidebar.open).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['hidden', 'unmounted'] as const)('uses a fresh interaction on the first card action after being %s past expiry', async (inactive) => {
+    vi.useFakeTimers();
+    sidebar.open.mockClear();
+    setDataOwnerGeneration('preview-owner', 3);
+    const { api, setWindowHidden } = stubApi();
+    const pages = new Map<string, number>();
+    const cardActionPages: string[] = [];
+    let pageNumber = 0;
+    const intent = { id: 'intent-1', kind: 'preview', url: 'http://127.0.0.1:4310/fixture.html' };
+    const openRemotePreview = vi.fn(async () => ({ url: 'http://127.0.0.1:5555/token/' }));
+    Object.assign(api.ghosts, { openRemotePreview });
+    api.deviceLink.invoke.mockImplementation(async (_device, channel, [raw]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) return { display: { title: 'TapTap Play' } };
+      const { actionId, input } = raw as { actionId: string; input: { pageId: string } };
+      if (actionId === 'open-interaction') {
+        const pageId = `page-${++pageNumber}`;
+        pages.set(pageId, Date.now());
+        return { result: { pageId } };
+      }
+      if (actionId === 'close') {
+        pages.delete(input.pageId);
+        return { effects: [] };
+      }
+      if (actionId === 'open' || actionId === 'refresh_status') cardActionPages.push(input.pageId);
+      if (Date.now() - (pages.get(input.pageId) ?? -Infinity) > 120_000)
+        throw new Error('Expired interaction page');
+      pages.set(input.pageId, Date.now());
+      return actionId === 'poll'
+        ? { result: { intents: input.pageId === 'page-1' ? [intent] : [] } }
+        : { effects: [] };
+    });
+
+    const release = retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'preview-card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('preview-card', 'open')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(openRemotePreview).toHaveBeenCalledTimes(1);
+
+    if (inactive === 'unmounted') release();
+    else setWindowHidden(true);
+    await vi.advanceTimersByTimeAsync(130_000);
+    if (inactive === 'unmounted') retainRemoteCardSession('host', 'session');
+    else setWindowHidden(false);
+    expect(await dispatchGhostCardAction('preview-card', 'refresh_status')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(cardActionPages).toEqual(['page-1', 'page-2']);
+    expect(openRemotePreview).toHaveBeenCalledTimes(1);
+  });
+
   it('acknowledges a public HTTPS preview and surfaces a failed HTTPS loopback relay without opening it locally', async () => {
     vi.useFakeTimers();
     sidebar.open.mockClear();

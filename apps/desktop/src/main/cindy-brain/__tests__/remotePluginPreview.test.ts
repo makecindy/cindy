@@ -22,7 +22,7 @@ const target = {
 
 type Call = { actionId: string; input: Record<string, unknown> };
 
-function makeDeps(files: Record<string, { mime: string; body: string; status?: number }>, overrides: Partial<RemotePluginPreviewDeps> = {}) {
+function makeDeps(files: Record<string, { mime: string; body: string | Buffer; status?: number }>, overrides: Partial<RemotePluginPreviewDeps> = {}) {
   const calls: Call[] = [];
   let owner: string | null = 'owner-1';
   const deps: RemotePluginPreviewDeps = {
@@ -36,7 +36,7 @@ function makeDeps(files: Record<string, { mime: string; body: string; status?: n
       if (call.actionId !== 'preview:fetch') return { ok: true as const, result: { effects: [] } };
       const file = files[String(call.input.url)];
       if (!file) return { ok: false as const, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Plugin page is no longer available' } };
-      const bytes = Buffer.from(file.body);
+      const bytes = typeof file.body === 'string' ? Buffer.from(file.body) : file.body;
       const offset = Number(call.input.offset);
       const end = Math.min(offset + 4, bytes.length);
       return {
@@ -59,11 +59,14 @@ function makeDeps(files: Record<string, { mime: string; body: string; status?: n
 }
 
 function get(url: string, headers: Record<string, string> = {}) {
-  return new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }>((resolve, reject) => {
+  return new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string; bytes: Buffer }>((resolve, reject) => {
     const req = request(url, { headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+      res.on('end', () => {
+        const bytes = Buffer.concat(chunks);
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: bytes.toString('utf8'), bytes });
+      });
     });
     req.on('error', reject);
     req.end();
@@ -94,7 +97,7 @@ describe('remote plugin preview relay', () => {
 
   it('redirects to the entry, then serves chunked resources through preview:fetch with the local origin', async () => {
     const { deps, calls } = makeDeps({
-      [`${REMOTE}/_mv/wall.html?ui=en`]: { mime: 'text/html', body: `<iframe src="${REMOTE}/_m/index.html"></iframe>` },
+      [`${REMOTE}/_mv/wall.html?ui=en`]: { mime: 'text/html', body: `<p>游戏预览</p><iframe src="${REMOTE}/_m/index.html"></iframe>` },
       [`${REMOTE}/_m/app.js`]: { mime: 'text/javascript', body: 'console.log(1)' },
     });
     const { origin, first, cookie } = await openWithCookie(deps);
@@ -102,7 +105,8 @@ describe('remote plugin preview relay', () => {
     expect(first.headers.location).toBe(`${origin}/_mv/wall.html?ui=en`);
     const entry = await get(`${origin}/_mv/wall.html?ui=en`, { cookie, 'sec-fetch-dest': 'document' });
     expect(entry.status).toBe(200);
-    expect(entry.body).toBe(`<iframe src="${origin}/_m/index.html"></iframe>`);
+    expect(entry.body).toBe(`<p>游戏预览</p><iframe src="${origin}/_m/index.html"></iframe>`);
+    expect(entry.headers['content-type']).toBe('text/html;charset=utf-8');
     expect(entry.headers['content-security-policy']).toBe(REMOTE_PLUGIN_PREVIEW_CSP);
     expect(REMOTE_PLUGIN_PREVIEW_CSP).toContain("connect-src 'self'");
     expect(REMOTE_PLUGIN_PREVIEW_CSP).toContain("frame-src 'self'");
@@ -112,6 +116,15 @@ describe('remote plugin preview relay', () => {
     expect(fetches.map((call) => call.input.offset)).toEqual([0, 4, 8, 12]);
     expect(fetches.slice(1).every((call) => call.input.revision === 'rev-1')).toBe(true);
     expect(fetches.every((call) => call.input.pageId === 'page-1' && call.input.intentId === 'intent-1')).toBe(true);
+  });
+
+  it('leaves bytes and content type intact when text cannot be decoded as UTF-8', async () => {
+    const body = Buffer.from([0x63, 0x61, 0x66, 0xe9]);
+    const { deps } = makeDeps({ [target.url]: { mime: 'text/html', body } });
+    const { origin, cookie } = await openWithCookie(deps);
+    const entry = await get(`${origin}/_mv/wall.html?ui=en`, { cookie, 'sec-fetch-dest': 'document' });
+    expect(entry.headers['content-type']).toBe('text/html');
+    expect(entry.bytes).toEqual(body);
   });
 
   it('keeps a hash route in browser navigation and fetches the entry by path and query', async () => {

@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
+import { MIMEType } from 'node:util';
 import {
   PLUGIN_COLLECTION,
   PLUGIN_PAGE_PRIMITIVE,
@@ -308,14 +309,18 @@ async function startRemotePluginPreview(
       .then(({ status, mime, bytes }) => {
         if (res.destroyed) return;
         let body = bytes;
+        let contentType = mime || 'application/octet-stream';
         if (TEXT_MIME.test(mime)) {
           try {
             const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+            const decodedType = new MIMEType(mime);
+            decodedType.params.set('charset', 'utf-8');
             body = Buffer.from(text.split(remote.origin).join(origin), 'utf8');
+            contentType = decodedType.toString();
           } catch {
           }
         }
-        res.writeHead(status, { 'Content-Type': mime || 'application/octet-stream', 'Content-Length': body.length });
+        res.writeHead(status, { 'Content-Type': contentType, 'Content-Length': body.length });
         res.end(req.method === 'HEAD' ? undefined : body);
       })
       .catch((error: unknown) => {
