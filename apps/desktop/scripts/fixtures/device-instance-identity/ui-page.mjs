@@ -22,6 +22,7 @@ export default {
     'src/renderer/hooks/useActiveMainView': {
       partial: 'export const useActiveMainView = () => ({ navigateToView() {} });',
     },
+    'src/renderer/components/sidebar/MobileDownloadDialog': 'export const MobileDownloadDialog = () => null;',
     'src/renderer/hooks/useDeviceLinkSettings': {
       partial: `const noop = async () => undefined; let settings;
 export const useDeviceLinkSettings = () => settings ??= {
@@ -52,8 +53,8 @@ export const useMachineSwitcher = () => ({
       about: 'Same-name production and development devices with distinct versions and remote-control states',
       data: {
         directory: [local, release, development],
-        switcher: [release, development].map(({ deviceId, name }) => ({
-          deviceId, name, status: 'connected', online: true,
+        switcher: [development, release].map(({ deviceId, name }, index) => ({
+          deviceId, name: `${name} (${index + 1})`, status: 'connected', online: true,
         })),
       },
     },
@@ -71,7 +72,7 @@ export const useMachineSwitcher = () => ({
       await row(scope, development).getByText(await ui.t('remoteDevice.statusModal.card.remoteControlOff')).waitFor();
     };
     await ui.capture('device-list');
-    if (ui.role === 'after') await checkNames(page.locator('main'));
+    if (ui.role === 'after') await checkNames(page.getByTestId('device-list'));
     await page.getByRole('button', { name: new RegExp(await ui.t('ccAgent.sidebar.machineSwitcher.menuTrigger')) }).click();
     const menu = page.getByRole('menu');
     await menu.waitFor();
@@ -79,6 +80,12 @@ export const useMachineSwitcher = () => ({
     if (ui.role === 'after') {
       await menu.getByRole('menuitemcheckbox', { name: /Workstation.*v0\.0\.0.*DEV/ }).waitFor();
     }
+    await page.keyboard.press('Escape');
+    await page.getByTestId('create-agent-device-pill').click();
+    const taskTarget = page.getByTestId('create-agent-device-option').filter({ hasText: 'Workstation' });
+    await taskTarget.waitFor();
+    await ui.capture('task-device-switcher');
+    if (ui.role === 'after') await taskTarget.getByText('v0.1.190', { exact: true }).waitFor();
     await page.keyboard.press('Escape');
     await page.getByTestId('open-status').click();
     await modal.waitFor();
