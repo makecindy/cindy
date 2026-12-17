@@ -4116,12 +4116,21 @@ export function useTailCollapse(
   const [collapsed, setCollapsedState] = useState(false);
   const collapsedRef = useRef(false);
   const lastResetKeyRef = useRef(resetKey);
+  const observerRef = useRef<ResizeObserver | null>(null);
+  const observedLabelRef = useRef<HTMLElement | null>(null);
   const setCollapsed = useCallback((next: boolean) => {
     if (collapsedRef.current === next) return;
     collapsedRef.current = next;
     setCollapsedState(next);
   }, []);
   useLayoutEffect(() => {
+    const observer = observerRef.current;
+    const currentLabel = enabled ? labelRef.current : null;
+    if (observer && observedLabelRef.current !== currentLabel) {
+      if (observedLabelRef.current) observer.unobserve(observedLabelRef.current);
+      observedLabelRef.current = currentLabel;
+      if (currentLabel) observer.observe(currentLabel);
+    }
     if (!enabled) {
       lastResetKeyRef.current = resetKey;
       setCollapsed(false);
@@ -4139,14 +4148,15 @@ export function useTailCollapse(
     if (label && label.scrollWidth > label.clientWidth + 1) setCollapsed(true);
   }, [enabled, collapsed, resetKey, labelRef, setCollapsed]);
   useEffect(() => {
-    const composer = composerRef?.current;
-    if (!enabled || !composer || typeof ResizeObserver === 'undefined') return;
-    let width = composer.clientWidth;
+    if (!enabled || typeof ResizeObserver === 'undefined') return;
+    const composer = composerRef?.current ?? null;
+    const initialLabel = labelRef.current;
+    let width = composer ? composer.clientWidth : 0;
     const observer = new ResizeObserver(() => {
       const label = labelRef.current;
       if (!label) return;
-      const nextWidth = composer.clientWidth;
-      const widened = nextWidth - width >= TAIL_RETRY_WIDTH_DELTA;
+      const nextWidth = composer ? composer.clientWidth : width;
+      const widened = composer ? nextWidth - width >= TAIL_RETRY_WIDTH_DELTA : false;
       width = nextWidth;
       if (collapsedRef.current) {
         if (widened) setCollapsed(false);
@@ -4154,8 +4164,17 @@ export function useTailCollapse(
         setCollapsed(true);
       }
     });
-    observer.observe(composer);
-    return () => observer.disconnect();
+    observerRef.current = observer;
+    if (composer) observer.observe(composer);
+    if (initialLabel) {
+      observedLabelRef.current = initialLabel;
+      observer.observe(initialLabel);
+    }
+    return () => {
+      observer.disconnect();
+      observerRef.current = null;
+      observedLabelRef.current = null;
+    };
   }, [composerRef, enabled, labelRef, setCollapsed]);
   return enabled && collapsed;
 }

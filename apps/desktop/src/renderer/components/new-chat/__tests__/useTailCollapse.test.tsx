@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useCallback, useRef } from 'react';
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -210,5 +210,89 @@ describe('useTailCollapse', () => {
     );
     expect(warningKey).not.toBe(noneKey);
     expect(loadingKey).not.toBe(noneKey);
+  });
+
+  it('collapses when a sibling toolbar control shrinks the label without composer resize and does not oscillate', () => {
+    const observed = new Set<Element>();
+    const unobserved: Element[] = [];
+    let notifyResize: (() => void) | undefined;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          observed.add(target);
+          notifyResize = () => this.callback([], this as unknown as ResizeObserver);
+        }
+        unobserve(target: Element) {
+          observed.delete(target);
+          unobserved.push(target);
+        }
+        disconnect() {
+          observed.clear();
+          notifyResize = undefined;
+        }
+      },
+    );
+
+    const key = buildTriggerTailResetKey(baseResetKeyInput());
+    const view = render(<Probe resetKey={key} />);
+    const composer = view.container.firstElementChild as HTMLElement;
+    const label = composer.firstElementChild as HTMLElement;
+    Object.defineProperty(composer, 'clientWidth', { configurable: true, value: 480 });
+    expect(observed.has(composer)).toBe(true);
+    expect(observed.has(label)).toBe(true);
+    expect(latestCollapsed).toBe(false);
+
+    clientWidth = 60;
+    act(() => notifyResize?.());
+    expect(latestCollapsed).toBe(true);
+
+    clientWidth = 120;
+    act(() => notifyResize?.());
+    expect(latestCollapsed).toBe(true);
+  });
+
+  it('rebinds label ResizeObserver when the label element swaps across resetKey branches', () => {
+    const observed = new Set<Element>();
+    const unobserved: Element[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe(target: Element) {
+          observed.add(target);
+        }
+        unobserve(target: Element) {
+          observed.delete(target);
+          unobserved.push(target);
+        }
+        disconnect() {
+          observed.clear();
+        }
+      },
+    );
+
+    function SwappingProbe({ branch, resetKey }: { branch: 'a' | 'b'; resetKey: string }) {
+      const composerRef = useRef<HTMLDivElement | null>(null);
+      const labelRef = useRef<HTMLSpanElement | null>(null);
+      latestCollapsed = useTailCollapse(true, composerRef, labelRef, resetKey);
+      return (
+        <div ref={composerRef}>
+          {branch === 'a' ? <span key="a" ref={labelRef} /> : <span key="b" ref={labelRef} />}
+        </div>
+      );
+    }
+
+    const keyA = buildTriggerTailResetKey(baseResetKeyInput({ modelId: 'a' }));
+    const keyB = buildTriggerTailResetKey(baseResetKeyInput({ modelId: 'b' }));
+    const view = render(<SwappingProbe branch="a" resetKey={keyA} />);
+    const labelA = view.container.querySelector('span')!;
+    expect(observed.has(labelA)).toBe(true);
+
+    view.rerender(<SwappingProbe branch="b" resetKey={keyB} />);
+    const labelB = view.container.querySelector('span')!;
+    expect(labelB).not.toBe(labelA);
+    expect(unobserved).toContain(labelA);
+    expect(observed.has(labelB)).toBe(true);
   });
 });
