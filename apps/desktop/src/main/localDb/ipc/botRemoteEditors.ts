@@ -246,11 +246,16 @@ export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnTy
       const panel = form('avatar', editorCopy.avatar, [{ id: 'avatarImageBase64', label: editorCopy.avatar, kind: 'text', required: true }], { avatarImageBase64: '' });
       resource.display.avatar = { kind: 'media', value: settings.source.avatar, fallbackText: settings.source.name[0] };
       resource.blocks = [panel.block]; resource.actions = [panel.action];
+      const maxAvatarInputLength = 60_000;
       return bind(context, resource, () => revision(), async request => {
         const input = request.input ?? {}; keys(input, ['avatarImageBase64']);
-        await deps.avatar(botId, string(input.avatarImageBase64, 60_000), settings.source.currentVersion, settings.source.avatar);
+        await deps.avatar(botId, string(input.avatarImageBase64, maxAvatarInputLength), settings.source.currentVersion, settings.source.avatar);
         return receipt(id);
-      });
+      }, { avatarRevisionConflict: ({ input }) => {
+        if (!input || Object.keys(input).length !== 1) return false;
+        const image = input.avatarImageBase64;
+        return typeof image === 'string' && image.length > 0 && image.length <= maxAvatarInputLength;
+      } });
     }
     if (!section) {
       resource.blocks = [{ id: 'connections', primitive: 'list', fallbackMarkdown: '', data: { entries: (['skill', 'mcp', 'toolset'] as const).map(kind => ({ id: kind, title: editorCopy[kind], resourceId: `${id}/${kind}` })) } }];

@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { createBotRemoteEditors, type BotRemoteEditorDeps } from '../botRemoteEditors.js';
 import { createBotRemoteSettingsResource } from '../botRemoteSettingsResource.js';
 import { RemoteResourceRegistryError } from '../../../device-link/remoteResourceRegistry.js';
+import { __testing as wrapper } from '../../../device-link/remoteResourcesCore.js';
 import { createIpcError } from '../../../../shared/ipc-errors.js';
 import type { BotMemoryDetail } from '../../../../shared/botMemory.js';
 import type { BotSkillDetail } from '../../../../shared/botSkill.js';
 
-function fixture() {
+function fixture(now?: () => number) {
   let owner = 'a';
   const source = { id: 'bot-a', name: 'Cindy', description: '', avatar: '', avatarColor: '', status: 'active', canonicalSessionId: 'main-a', lastMessagePreview: null, lastMessageAt: null, lastMessageRole: null, needsAttention: false, hiddenAt: null, pinnedAt: null, activityAt: 1, currentVersion: 3, updatedAt: 1 };
   const settings = { source, identity: '', userContext: '', memory: true, permissions: 'auto', modelChain: [], followsDefault: true, skills: ['existing'], connections: [], toolsets: [] };
@@ -45,7 +46,7 @@ function fixture() {
     setSkillEnabled: vi.fn(async (_bot: string, _slug: string, enabled: boolean) => { skill = { ...skill, enabled }; }),
     coreGuide: vi.fn(() => '## teammate-guide'),
   };
-  const host = createBotRemoteSettingsResource({ ...deps, lifecycle: vi.fn(async () => ({})) });
+  const host = createBotRemoteSettingsResource({ ...deps, now, lifecycle: vi.fn(async () => ({})) });
   const get = createBotRemoteEditors(deps, host.bindResource);
   const context = { controllerDeviceId: 'phone' };
   const client = { protocolVersion: 1, primitives: ['form'] };
@@ -353,4 +354,104 @@ it('lists and switches only the automations of the teammate project', async () =
   expect(schedules.map(item => item.status)).toEqual(['active', 'active', 'active']);
   await expect(f.send(await f.resource('settings:bot-a/automations'), { other: false })).rejects.toThrow();
   expect(schedules[2].status).toBe('active');
+});
+
+describe('direct avatar conflict feedback over the remote resource wrapper', () => {
+  const route = 'settings:bot-a/avatar';
+  const input = { avatarImageBase64: 'aGVsbG8=' };
+  async function wire(f: ReturnType<typeof fixture>, panel: Awaited<ReturnType<ReturnType<typeof fixture>['resource']>>, values: Record<string, unknown> = input) {
+    try {
+      return await f.send(panel, values);
+    } catch (error) {
+      return wrapper.rethrowRegistryError(error);
+    }
+  }
+  it('shows a stable conflict for a stale avatar revision without writing', async () => {
+    const f = fixture();
+    const panel = await f.resource(route);
+    f.settings.source.avatar = '🦊';
+    const reads = vi.mocked(f.deps.read).mock.calls.length;
+    await expect(wire(f, panel)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] Avatar settings changed; refresh before retrying',
+    });
+    expect(f.deps.avatar).not.toHaveBeenCalled();
+    expect(f.settings.source.avatar).toBe('🦊');
+    expect(f.deps.read).toHaveBeenCalledTimes(reads + 1);
+  });
+  it('does not report an avatar conflict when the account changes as the read resolves', async () => {
+    const f = fixture();
+    const panel = await f.resource(route);
+    f.settings.source.avatar = '🦊';
+    const read = Promise.withResolvers<typeof f.settings>();
+    vi.mocked(f.deps.read).mockReturnValueOnce(read.promise);
+    const started = wire(f, panel);
+    read.resolve(f.settings);
+    queueMicrotask(() => f.owner('next'));
+    await expect(started).rejects.toMatchObject({ code: 'INTERNAL', message: '[INTERNAL] remote resource provider failed' });
+    expect(f.deps.avatar).not.toHaveBeenCalled();
+  });
+  it('does not report an avatar conflict for an action that expires as the read resolves', async () => {
+    let now = 0;
+    const f = fixture(() => now);
+    const panel = await f.resource(route);
+    f.settings.source.avatar = '🦊';
+    const read = Promise.withResolvers<typeof f.settings>();
+    vi.mocked(f.deps.read).mockReturnValueOnce(read.promise);
+    const started = wire(f, panel);
+    read.resolve(f.settings);
+    queueMicrotask(() => { now = 15 * 60_000; });
+    await expect(started).rejects.toMatchObject({ code: 'INTERNAL', message: '[INTERNAL] remote resource provider failed' });
+    expect(f.deps.avatar).not.toHaveBeenCalled();
+  });
+  it('does not expose a conflict code while constructing an avatar resource', async () => {
+    const f = fixture();
+    const before = { ...f.settings, source: { ...f.settings.source } };
+    const changed = { ...before, source: { ...before.source, avatar: '🦊' } };
+    vi.mocked(f.deps.read).mockResolvedValueOnce(before).mockResolvedValueOnce(before).mockResolvedValueOnce(changed);
+    await expect(f.resource(route).catch(wrapper.rethrowRegistryError)).rejects.toMatchObject({
+      code: 'INTERNAL', message: '[INTERNAL] remote resource provider failed',
+    });
+    expect(f.deps.read).toHaveBeenCalledTimes(3);
+    expect(f.deps.avatar).not.toHaveBeenCalled();
+  });
+  it('hides a typed late avatar update conflict without returning a Saved toast', async () => {
+    const f = fixture();
+    const panel = await f.resource(route);
+    vi.mocked(f.deps.avatar).mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', 'Expected avatar changed'));
+    await expect(wire(f, panel)).rejects.toMatchObject({
+      code: 'INTERNAL', message: '[INTERNAL] remote resource provider failed',
+    });
+    expect(f.deps.avatar).toHaveBeenCalledOnce();
+  });
+  it.each(['PERMISSION_DENIED', 'INVALID_PARAMS', 'INTERNAL'] as const)(
+    'does not relabel or disclose a protected avatar failure (%s)', async code => {
+      const f = fixture(); const panel = await f.resource(route);
+      vi.mocked(f.deps.avatar).mockRejectedValueOnce(createIpcError(code, 'Private synthetic diagnostic'));
+      await expect(wire(f, panel)).rejects.toMatchObject({ code: 'INTERNAL', message: '[INTERNAL] remote resource provider failed' });
+      expect(f.settings.source.avatar).toBe('');
+    },
+  );
+  it('does not write or relabel an absent avatar value', async () => {
+    const f = fixture(); const panel = await f.resource(route);
+    await expect(wire(f, panel, {})).rejects.toMatchObject({ code: 'INTERNAL', message: '[INTERNAL] remote resource provider failed' });
+    expect(f.deps.avatar).not.toHaveBeenCalled();
+  });
+  it.each([{}, { avatarImageBase64: '' }])('does not report a stale avatar conflict for absent media input (%j)', async values => {
+    const f = fixture();
+    const panel = await f.resource(route);
+    f.settings.source.avatar = '🦊';
+    await expect(wire(f, panel, values)).rejects.toMatchObject({ code: 'INTERNAL', message: '[INTERNAL] remote resource provider failed' });
+    expect(f.deps.avatar).not.toHaveBeenCalled();
+  });
+  it('returns Saved only after the exact ordinary avatar write succeeds', async () => {
+    const f = fixture(); const panel = await f.resource(route);
+    const result = await wire(f, panel);
+    expect(f.deps.avatar).toHaveBeenCalledExactlyOnceWith('bot-a', input.avatarImageBase64, 3, '');
+    expect(result.effects).toContainEqual(expect.objectContaining({ kind: 'toast' }));
+  });
+  it('does not relabel stale ownership as an avatar conflict', async () => {
+    const f = fixture(); const panel = await f.resource(route); f.owner('other');
+    await expect(wire(f, panel)).rejects.toMatchObject({ code: 'INTERNAL', message: '[INTERNAL] remote resource provider failed' });
+    expect(f.deps.avatar).not.toHaveBeenCalled();
+  });
 });
