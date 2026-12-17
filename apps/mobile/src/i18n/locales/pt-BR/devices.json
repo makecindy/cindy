@@ -1357,7 +1357,7 @@
     "retry": "Tentar novamente",
     "done": "Concluído",
     "readyNative": "Pronta para continuar em {{harness}}",
-    "readyCodexNative": "Importada. Retomar a sessão original do Codex depende da configuração do provedor no computador.",
+    "readyCodexNative": "Importada. Retomar a tarefa original do Codex depende da configuração do provedor no computador.",
     "readyHandoff": "Pronta — {{harness}} continua; você pode mudar a qualquer momento",
     "cancelled": "Interrompida antes da importação",
     "stop": "Parar",

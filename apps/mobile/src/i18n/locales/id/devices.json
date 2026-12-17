@@ -1367,7 +1367,7 @@
     "sumFailed_one": "{{count}} gagal diimpor",
     "sumFailed_other": "{{count}} gagal diimpor",
     "readyNative": "Siap dilanjutkan dengan {{harness}} seperti semula",
-    "readyCodexNative": "Sudah diimpor. Kelanjutan sesi Codex asli bergantung pada konfigurasi penyedia di komputer.",
+    "readyCodexNative": "Sudah diimpor. Kelanjutan tugas Codex asli bergantung pada konfigurasi penyedia di komputer.",
     "readyHandoff": "Siap dilanjutkan oleh {{harness}}, bisa diganti kapan saja",
     "missingDir": "Folder asal sudah tidak ada. Pilih folder di komputer untuk melanjutkan",
     "cancelled": "Dihentikan sebelum impor",

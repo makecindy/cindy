@@ -1367,7 +1367,7 @@
     "sumFailed_one": "{{count}} 件は失敗しました",
     "sumFailed_other": "{{count}} 件は失敗しました",
     "readyNative": "続けられます。{{harness}} でそのまま続行",
-    "readyCodexNative": "インポート済み。元の Codex セッションを再開できるかは、パソコン側のプロバイダー設定によります。",
+    "readyCodexNative": "インポート済み。元の Codex タスクを再開できるかは、パソコン側のプロバイダー設定によります。",
     "readyHandoff": "続けられます。{{harness}} が引き継ぎ、いつでも切り替え可能",
     "missingDir": "元のフォルダがありません。コンピューターでフォルダを選ぶと続けられます。",
     "cancelled": "インポート前に停止しました",
