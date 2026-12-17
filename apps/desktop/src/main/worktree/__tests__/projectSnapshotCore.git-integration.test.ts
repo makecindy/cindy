@@ -39,6 +39,28 @@ describe('fixed project snapshot', () => {
   });
   afterAll(async () => { if (repo) await fs.rm(repo, { recursive: true, force: true }); });
 
+  it.each([
+    ['.cargo', '', 'credentials.toml'],
+    ['.config', 'gh', 'hosts.yml'],
+  ])('filters repository credentials inside a %s snapshot', async (projectSubdir, directory, name) => {
+    const folder = path.join(repo, projectSubdir, directory);
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, name), 'fixture-match');
+    await fs.writeFile(path.join(repo, projectSubdir, 'safe.txt'), 'fixture-match');
+    git('add', '-f', projectSubdir);
+    git('commit', '-qm', 'synthetic subproject');
+    const revision = git('rev-parse', 'HEAD');
+    const snapshot = async (operation: string, args: Record<string, unknown>) => JSON.parse(
+      await readProjectSnapshot(repo, revision, operation, args, { projectSubdir, sourceBranch: 'fixture' }));
+    const safe = 'safe.txt';
+    expect.soft((await snapshot('snapshot_list', {})).items).toEqual([{ path: safe, kind: 'file' }]);
+    if (directory) await expect(snapshot('snapshot_list', { path: directory })).rejects.toThrow();
+    expect.soft((await snapshot('snapshot_search', { query: 'fixture-match' })).items).toEqual([
+      { path: safe, line: 1, text: 'fixture-match' },
+    ]);
+    await expect(snapshot('snapshot_read', { path: path.posix.join(directory, name) })).rejects.toThrow();
+  });
+
   it('lists only readable entries and reads committed lines with a literal path', async () => {
     const root = await read('list', {});
     expect(root.items.map((entry: { path: string }) => entry.path)).toEqual(['binary', 'src', 'wide']);

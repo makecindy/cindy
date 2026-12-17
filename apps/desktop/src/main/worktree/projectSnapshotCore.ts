@@ -111,8 +111,10 @@ export async function readProjectSnapshot(
     || Object.keys(args).some(key => !['path', 'limit', 'offset'].includes(key) && !(search && key === 'query'))) {
     throw new Error('Invalid project snapshot request');
   }
+  const projectSubdir = project?.projectSubdir;
+  const safeRepositoryPath = (value: string) => !projectSubdir || safePath(projectSubdir + '/' + value);
   const path = args.path === undefined || args.path === '.' ? '' : args.path;
-  if (typeof path !== 'string' || (path && !safePath(path)) || (!path && operation === 'snapshot_read')) {
+  if (typeof path !== 'string' || (path && (!safePath(path) || !safeRepositoryPath(path))) || (!path && operation === 'snapshot_read')) {
     throw new Error('Invalid project snapshot path');
   }
   const limit = Math.min(200, pageNumber(args.limit, 80, 1));
@@ -130,7 +132,6 @@ export async function readProjectSnapshot(
     }
   }
   if ((await git(['cat-file', '-t', commit])).trim() !== 'commit') throw new Error('Snapshot requires a commit');
-  const projectSubdir = project?.projectSubdir;
   let root = commit;
   if (projectSubdir) {
     if (!safePath(projectSubdir)) throw new Error('Invalid project snapshot directory');
@@ -164,6 +165,7 @@ export async function readProjectSnapshot(
   let bytes = Buffer.byteLength(path) + Buffer.byteLength(JSON.stringify(context)) + 256;
   let nextOffset: number | null = null;
   for (const item of result) {
+    if (!safeRepositoryPath(item.path)) continue;
     if (seen++ < offset) continue;
     bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
     if (bytes > maxBytes || items.length >= limit) {
