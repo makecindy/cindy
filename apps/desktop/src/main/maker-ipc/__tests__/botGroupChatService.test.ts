@@ -30,6 +30,7 @@ import {
   type BotGroupChatServiceDeps,
   type BotGroupLaneTerminal,
 } from '../botGroupChatService.js';
+import { ensureBotGroupLane } from '../../localDb/ipc/botGroupLaneCore.js';
 import { groupTaskName } from '../groupTaskNaming.desktop.js';
 import { formatGroupTaskName } from '../groupTaskNaming.js';
 import { createProviderGroupHeldWorkerTerminals } from '../../provider-group/heldWorkerTerminals.js';
@@ -253,7 +254,6 @@ describe('botGroupChatService', () => {
     commitVolatileAppSession('cloud', 'fixture-owner');
     const { createBetterSqliteDatabase } = await import('../../localDb/betterSqliteFactory.js');
     const { runMigrationReplay } = await import('../../localDb/migrationRunner.js');
-    const { ensureBotGroupLane } = await import('../../localDb/ipc/botGroupLaneCore.js');
     const { getDbClient, setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current.js');
     const { createBotGroupWorkDir, botGroupFolderPath } = await import('../botGroupWorkDir.js');
     const { setSessionOpeningModelAdmission } = await import('../../localDb/sessionOpening.js');

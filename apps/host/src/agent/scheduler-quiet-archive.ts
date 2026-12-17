@@ -5,6 +5,7 @@ import { createQuietRunArchive, type QuietRunArchivePorts } from '../../../deskt
 
 type HostQuietArchivePorts = Pick<
   QuietRunArchivePorts,
+  | 'getLiveSession'
   | 'lastUserActionAt'
   | 'isBusy'
   | 'hasPendingInput'

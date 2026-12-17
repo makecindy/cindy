@@ -15,7 +15,7 @@ const entries = HOST_IPC_FAMILIES[family];
 const lifetime = 'internal:document-lifetime';
 const prefix = 'maker:chat-server:';
 const follow = prefix + 'followThread';
-const chat = ['followThread', 'listThreads', 'previewInvite', 'reactors', 'readers', 'reply', 'shareToMain', 'thread'];
+const chat = ['followThread', 'listThreads', 'previewInvite', 'reactors', 'reactors-page', 'readers', 'reply', 'shareToMain', 'thread'];
 
 test('room logs keep invite previews separate from local execution and drain warnings', () => {
   const diagnostics: string[] = [];
@@ -124,7 +124,7 @@ test('two authenticated streams exercise the public cloud family and preserve th
   }
   const link = 'T'.repeat(43);
   assert.equal((await b.room(prefix + 'previewInvite', { link, groupId })).status, 400);
-  assert.deepEqual(f.calls, []);
+  assert.equal(f.calls.length, 0);
   const preview = await invoke(b, 'previewInvite', { link });
   assert.equal(preview.groupId, groupId);
   assert.equal(preview.joined, false);
@@ -134,6 +134,12 @@ test('two authenticated streams exercise the public cloud family and preserve th
   assert.equal(list.threads[0].rootId, rootId);
   assert.equal(readers.readers.readers[0].actorId, f.self);
   assert.equal((await invoke(b, 'reactors', { groupId, messageId: rootId, emoji: '👍' })).reactors[0].isSelf, true);
+  const pageStart = f.calls.length;
+  assert.equal((await invoke(b, 'reactors-page', { groupId, messageId: rootId, emoji: '👍' })).reactors[0].isSelf, true);
+  assert.deepEqual(f.calls.slice(pageStart).filter(route => route.startsWith(`/conversations/${groupId}/`)), [
+    `/conversations/${groupId}/snapshot`,
+    `/conversations/${groupId}/messages/${rootId}/reactions?emoji=%F0%9F%91%8D&limit=100`,
+  ]);
   assert.equal((await invoke(a, 'thread', { ...topic, markRead: false })).root.id, rootId);
   assert.equal(writes.length, 0);
   assert.equal((await invoke(b, 'thread', { ...topic, markRead: true })).readBefore, 11);

@@ -1,3 +1,4 @@
+import { canReuseSyntax } from './remarkMessageSnapshot';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
@@ -481,6 +482,8 @@ interface MessageStreamProps {
   hasMoreMessages?: boolean;
   historyWindowHasIsland?: boolean;
   bottomPadding?: number;
+  wallpaperViewport?: boolean;
+  prioritizeViewport?: boolean;
   bottomCenterClearanceOffset?: number;
   contentWidth?: CSSProperties['maxWidth'];
   getContentWidth?: () => number;
@@ -3038,6 +3041,8 @@ export function MessageStream({
   hasMoreMessages: fullHasMoreMessages,
   historyWindowHasIsland = false,
   bottomPadding,
+  wallpaperViewport,
+  prioritizeViewport,
   bottomCenterClearanceOffset,
   contentWidth,
   getContentWidth,
@@ -6671,6 +6676,8 @@ export function MessageStream({
             <div
               ref={scrollRef}
               data-scroll-container=""
+              data-wallpaper-scroll={wallpaperViewport ? '' : undefined}
+              style={wallpaperViewport ? { '--wallpaper-composer-height': `${resolvedBottomPadding}px` } as CSSProperties : undefined}
               onCopy={copyChatSelection}
               className="h-full w-full overflow-y-auto overflow-x-hidden [contain:size_layout_style] [scrollbar-gutter:stable_both-edges]"
               onScroll={handleScroll}
@@ -6696,6 +6703,7 @@ export function MessageStream({
                 <GeneratedImagesShownOutsideContext.Provider value>
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
+                  prioritizeViewport,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
                   initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
                   disabled: shareSelectionActive,
@@ -7223,6 +7231,9 @@ const MessageItem = memo(function MessageItem({
   reopenAskFollowUp?: boolean;
   onJumpToMessage?: (clientId: string) => void;
 }) {
+  const [messageSnapshot] = useState(() =>
+    message.role === 'assistant' && !message.isStreaming && canReuseSyntax(message.content) ? message : undefined,
+  );
   if (message.role === 'user' && message.systemCardType === 'input-handoff') {
     const record = readInputHandoffRecordData(message.systemCardData);
     return record ? <InputHandoffRecordRow record={record} at={message.createdAt} /> : null;
@@ -7339,6 +7350,7 @@ const MessageItem = memo(function MessageItem({
         <>
           <MessageSourceLabels sourceGroup={message.sourceGroup} align="start" />
           <AssistantMessage
+            messageSnapshot={messageSnapshot}
             pluginUi={pluginUi}
             workingDir={workingDir}
             localFileRefs={localFileRefs}

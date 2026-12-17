@@ -432,6 +432,7 @@ test('a local account receives a single-use local grant for exactly the six loca
     const payload = key === 'maker:bot-group:create' ? { name: 'Room', botIds: [] } : key === 'maker:bot-group:delete' ? groupId : input;
     const room = key === 'maker:bot-group:create' ? undefined : groupId;
     const grant = await r.prepare(key, payload);
+    assert.equal(grant.snapshot, undefined);
     const { authority, revision, assertGrantCurrent } = grant.capture(r.ctx, room);
     principals.add(authority.principal);
     assert.match(authority.principal, /"local"/);

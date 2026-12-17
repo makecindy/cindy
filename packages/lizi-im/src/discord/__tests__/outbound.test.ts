@@ -59,8 +59,8 @@ describe('DiscordIM outbound', () => {
     expect(result).toEqual({ messageId: 'dm-1|m1' });
   });
 
-  it('allows files exactly at the 8MiB boundary', async () => {
-    const file = tempFile(8 * 1024 * 1024);
+  it('allows files exactly at the 20MiB boundary', async () => {
+    const file = tempFile(20 * 1024 * 1024);
     const channel = makeChannel('dm-1');
     const im = makeIm(channel);
 
@@ -72,8 +72,8 @@ describe('DiscordIM outbound', () => {
     });
   });
 
-  it('rejects files over 8MiB before upload', async () => {
-    const file = tempFile(8 * 1024 * 1024 + 1);
+  it('rejects files over 20MiB before upload', async () => {
+    const file = tempFile(20 * 1024 * 1024 + 1);
     const channel = makeChannel('dm-1');
     const im = makeIm(channel);
 

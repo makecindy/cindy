@@ -175,7 +175,7 @@ async function fixture(context: TestContext) {
       const check = () => { if (state.revision !== before) throw new Error('GRANT_REPLACED'); };
       const grant = { revision: String(before), assertGrantCurrent: check, authority: { principal: ownerId, requestId: randomUUID(),
         receiptLifetime: lifetime.signal, assertReadable: check, assertWritable: check } };
-      return { capture: () => grant, run<T>(execute: () => T) { return execute(); } };
+      return { capture: () => grant, snapshot: undefined, run<T>(execute: () => T) { return execute(); } };
     } });
   registerWindow();
   const run = async (channel: string, payload: unknown) => (owners.capture(request()) ?? unexpected()).operation('chatRooms', 'maker:bot-group:' + channel)!(payload);

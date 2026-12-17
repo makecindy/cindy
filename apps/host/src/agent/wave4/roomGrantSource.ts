@@ -40,6 +40,7 @@ const declarations = {
   'maker:chat-server:previewInvite': 'preview',
   'maker:chat-server:readers': 'read',
   'maker:chat-server:reactors': 'read',
+  'maker:chat-server:reactors-page': 'read',
   'maker:chat-server:thread': 'thread',
 } as const;
 type Channel = keyof typeof declarations;
@@ -102,6 +103,7 @@ function prefetchLocal(ports: Ports, original: DocumentRegistration, ctx: HostIp
   registerReplyCheck(() => { try { delivery(); return true; } catch { return false; } });
   return {
     capture,
+    snapshot: undefined,
     run<T>(execute: () => T) {
       delivery();
       if (used) deny();
@@ -213,6 +215,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
       let used = false;
       return {
         capture,
+        snapshot,
         run<T>(execute: () => T) {
           assertGrantCurrent();
           if (used) deny();

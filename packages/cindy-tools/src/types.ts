@@ -449,6 +449,7 @@ export interface CindyGhostsMcpDeps {
     id: string;
     name: string;
     description?: string;
+    whenToUse?: string;
     minCindyVersion?: string;
   }): Promise<CindyForgeScaffoldResult>;
   forgePack(request: {
