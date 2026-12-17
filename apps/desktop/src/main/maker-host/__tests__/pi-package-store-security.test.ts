@@ -917,6 +917,49 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
+  it('drops a warm clean cache when a newer forced walk rejects for the same identity', async () => {
+    const make = async (source: string, commandName: string) => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-package-security-pkg-'));
+      roots.push(root);
+      await fs.mkdir(path.join(root, 'prompts'), { recursive: true });
+      await fs.mkdir(path.join(root, 'skills', 'managed-skill'), { recursive: true });
+      await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({
+        name: source.slice(4),
+        version: '1.0.0',
+        pi: { prompts: ['./prompts'], skills: ['./skills'] },
+      }));
+      await fs.writeFile(path.join(root, 'prompts', `${commandName}.md`), `---\ndescription: ${commandName}\n---\nHello\n`);
+      await fs.writeFile(path.join(root, 'skills', 'managed-skill', 'SKILL.md'), '# Managed skill\n');
+      return { root, source };
+    };
+    const first = await make('npm:stale-clean-cache-reject-first', 'first-cmd');
+    const second = await make('npm:stale-clean-cache-reject-second', 'second-cmd');
+    const store = await import('../pi-package-store.js');
+    const firstRoot = await fs.realpath(first.root);
+    const secondRoot = await fs.realpath(second.root);
+    runtime.listOutcomes.push(
+      { stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n`, exitCode: 0 },
+      { stderr: 'pi list transient failure', exitCode: 1 },
+      {
+        stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n  ${second.source}\n    ${secondRoot}\n`,
+        exitCode: 0,
+      },
+    );
+    const listSpawns = () => runtime.spawns.filter(({ args }) => args.includes('list')).length;
+
+    const warm = await store.listManagedPiPromptCommands();
+    expect(warm.map((command) => command.name)).toEqual(['first-cmd']);
+    expect(listSpawns()).toBe(1);
+
+    const forced = await store.listManagedPiPromptCommands(true);
+    expect(forced.map((command) => command.name)).toEqual([]);
+    expect(listSpawns()).toBe(2);
+
+    const retried = await store.listManagedPiPromptCommands();
+    expect(retried.map((command) => command.name)).toEqual(['first-cmd', 'second-cmd']);
+    expect(listSpawns()).toBe(3);
+  });
+
   it('bypasses the coalesced package-list command when the caller forbids reuse', async () => {
     const first = await createSkillOnlyPackage('npm:list-coalesce-first');
     const second = await createSkillOnlyPackage('npm:list-coalesce-second');

@@ -2445,30 +2445,47 @@ async function inspectAllPackagesServed(
   }
   const walkSeq = ++inspectionWalkSeq;
   const capturedAt = Date.now();
+  const settleWalk = (): boolean => {
+    const settledSeqBefore = inspectionSettledSeq;
+    inspectionSettledSeq = Math.max(inspectionSettledSeq, walkSeq);
+    return walkSeq < settledSeqBefore;
+  };
+  const evictStaleSameIdentityCache = (superseded: boolean): void => {
+    if (!superseded && inspectionCache?.identity === identityAtStart && inspectionCache.computedAt <= capturedAt) {
+      inspectionCache = undefined;
+    }
+  };
+  const settleRejectedWalk = (): void => {
+    evictStaleSameIdentityCache(settleWalk());
+  };
   const pending = inspectAllPackagesUncached({
     startupTiming,
     identityAtStart,
     bypassListCoalesce,
   }).then(async (value) => {
-    const incomplete = value.some((pkg) => isTransientInspectionWarning(pkg.view.warning));
-    const identityUnchanged = await inspectionIdentity() === identityAtStart;
-    const settledSeqBefore = inspectionSettledSeq;
-    inspectionSettledSeq = Math.max(inspectionSettledSeq, walkSeq);
-    const superseded = walkSeq < settledSeqBefore;
-    if (!superseded && !incomplete && identityUnchanged) {
-      inspectionCache = { identity: identityAtStart, computedAt: capturedAt, value };
-      return { inspected: value, computedAt: capturedAt };
+    try {
+      const incomplete = value.some((pkg) => isTransientInspectionWarning(pkg.view.warning));
+      const identityUnchanged = await inspectionIdentity() === identityAtStart;
+      const superseded = settleWalk();
+      if (!superseded && !incomplete && identityUnchanged) {
+        inspectionCache = { identity: identityAtStart, computedAt: capturedAt, value };
+        return { inspected: value, computedAt: capturedAt };
+      }
+      evictStaleSameIdentityCache(superseded);
+      return {
+        inspected: value,
+        computedAt: capturedAt,
+        ...(superseded
+          ? { superseded: true }
+          : identityUnchanged ? { incomplete: true } : { identityMismatch: true }),
+      };
+    } catch (error) {
+      settleRejectedWalk();
+      throw error;
     }
-    if (!superseded && inspectionCache?.identity === identityAtStart && inspectionCache.computedAt <= capturedAt) {
-      inspectionCache = undefined;
-    }
-    return {
-      inspected: value,
-      computedAt: capturedAt,
-      ...(superseded
-        ? { superseded: true }
-        : identityUnchanged ? { incomplete: true } : { identityMismatch: true }),
-    };
+  }, (error) => {
+    settleRejectedWalk();
+    throw error;
   }).finally(() => {
     if (inspectionPromise === pending) inspectionPromise = undefined;
   });
