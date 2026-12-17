@@ -109,6 +109,7 @@ describe('remote plugin usage delivery', () => {
   });
 
   it.each([
+    ['claude-code', 'claude/turn_usage'],
     ['acp', 'acp/compact_usage'],
     ['pi', 'pi/request_usage'],
     ['codex', 'codex/usage_receipt'],
@@ -123,6 +124,17 @@ describe('remote plugin usage delivery', () => {
       expect(read({ ...event, data: { type } })).toBeUndefined();
     }
   });
+
+  it.each(['bridge_send_abandoned', 'bridge_aborted', 'bridge_upstream_response_idle_timeout'])(
+    'does not count a suppressed Claude result again on %s', reason => {
+      const read = createRemoteUsageReader('claude-code');
+      const usage = { inputTokens: 210_000, outputTokens: 20 };
+      expect(read({ type: 'account_usage', turnScope: 'background', data: { type: 'claude/turn_usage', usage } })).toEqual(usage);
+      expect(read({ type: 'done', data: {
+        type: 'result', reason, claudeTurnUsage: 'reported', usage: { input_tokens: 210_000, output_tokens: 20 },
+      } })).toBeUndefined();
+    },
+  );
 
   it('counts Pi receipts once per settlement including partially overlapping turn totals', () => {
     const read = createRemoteUsageReader('pi');

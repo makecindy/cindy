@@ -89,11 +89,11 @@ function projectUsage(value: unknown): RemotePluginUsage | undefined {
 }
 
 const STANDALONE_USAGE_TYPES = {
-  'claude-code': null,
+  'claude-code': 'claude/turn_usage',
   codex: 'codex/usage_receipt',
   pi: 'pi/request_usage',
   [REMOTE_AGENT_PLUGIN_ENGINE_KIND]: 'acp/compact_usage',
-} satisfies Record<RemoteAgentEngineKind, string | null>;
+} satisfies Record<RemoteAgentEngineKind, string>;
 
 export function remotePluginUsageOf(event: unknown, agent?: RemoteAgentEngineKind): RemotePluginUsage | undefined {
   const source = record(event);
@@ -151,18 +151,19 @@ export function createRemoteUsageReader(agent: RemoteAgentEngineKind) {
   if (agent !== 'claude-code') return (event: unknown) => remotePluginUsageOf(event, agent);
   let previous: RemotePluginUsage | undefined;
   return (event: unknown): RemotePluginUsage | undefined => {
-    const current = remotePluginUsageOf(event);
-    if (!current) return undefined;
     const source = record(event);
     const data = record(source?.data);
+    if (source?.type === 'done' && data?.type === 'result' && data.claudeTurnUsage !== undefined) {
+      return data.claudeTurnUsage === 'reported' ? undefined : projectUsage(data.claudeTurnUsage);
+    }
+    const current = remotePluginUsageOf(event, agent);
+    if (!current) return undefined;
     const raw = record(data?.usage);
     if (source?.type !== 'done' || source.turnScope === 'background' || record(source.agentMeta)?.parentUuid
       || (data?.type !== 'result' && (data?.reason !== undefined || Array.isArray(data?.usageSegments)))
       || !raw || !('input_tokens' in raw || 'output_tokens' in raw)) return current;
     const baseline = previous;
     previous = current;
-    const turnUsage = data?.type === 'result' ? projectUsage(data.claudeTurnUsage) : undefined;
-    if (turnUsage) return turnUsage;
     if (!baseline) return current;
     const delta: RemotePluginUsage = {};
     for (const [field] of USAGE_FIELDS) {

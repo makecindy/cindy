@@ -2262,6 +2262,16 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       events.some((e) => e.type === 'status' && (e.data as { isRunning?: boolean }).isRunning === false),
     ).toBe(true);
 
+    expect(events.filter(e => e.type === 'account_usage')).toEqual([{
+      type: 'account_usage',
+      source: 'claude-code',
+      turnScope: 'background',
+      data: { type: 'claude/turn_usage', usage: { inputTokens: 210_000, outputTokens: 20 } },
+    }]);
+    expect(events.filter(e => e.type === 'done')).toMatchObject([{
+      data: { claudeTurnUsage: { inputTokens: 10_000, outputTokens: 80 } },
+    }]);
+
     await handle.close();
   });
 
@@ -2701,7 +2711,11 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     const abandonedDone = events.find(
       (e) => e.type === 'done' && (e.data as { reason?: string }).reason === 'bridge_send_abandoned',
     );
+    expect(events.filter(e => e.type === 'account_usage')).toMatchObject([{
+      data: { type: 'claude/turn_usage', usage: { inputTokens: 210_000, outputTokens: 20 } },
+    }]);
     expect(abandonedDone?.data).toMatchObject({
+      claudeTurnUsage: 'reported',
       total_cost_usd: 0.0025,
       usage: { input_tokens: 210_000, output_tokens: 20 },
       reason: 'bridge_send_abandoned',

@@ -4215,9 +4215,19 @@ export class ClaudeCodeAgent extends BaseAgent {
       bridgeSuppressedDoneData = undefined;
       return data;
     }
-    function rememberBridgeSuppressedDoneData(data: unknown): void {
+    function settleBridgeSuppressedDone(data: unknown): void {
       if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-      bridgeSuppressedDoneData = { ...(data as Record<string, unknown>) };
+      const result = { ...(data as Record<string, unknown>) };
+      const usage = result.claudeTurnUsage;
+      if (usage && typeof usage === 'object' && eventQueue.push({
+        type: 'account_usage',
+        source: 'claude-code',
+        turnScope: 'background',
+        data: { type: 'claude/turn_usage', usage },
+      })) {
+        result.claudeTurnUsage = 'reported';
+      }
+      bridgeSuppressedDoneData = result;
     }
 
     function attachUnsettledUsageToSyntheticDone(
@@ -4879,7 +4889,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (e.type === 'error' && isTerminalAgentErrorEvent(e)) queuedAsyncAnswer = false;
         if (queuedBridgeTurns > 0) {
           if (e.type === 'done') {
-            rememberBridgeSuppressedDoneData(e.data);
+            settleBridgeSuppressedDone(e.data);
             log.debug('suppress middle-turn done event (bridge turn active)', {
               reason: (e.data as { reason?: unknown } | null | undefined)?.reason,
               queuedBridgeTurns,

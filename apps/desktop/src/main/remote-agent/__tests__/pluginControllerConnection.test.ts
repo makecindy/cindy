@@ -314,6 +314,20 @@ describe('remote plugin usage over a connection', () => {
     expect(port.usage.mock.calls.map(call => call[2])).toEqual([{ inputTokens: 5 }, { inputTokens: 7 }]);
   });
 
+  it('delivers suppressed Claude usage and the subsequent visible turn delta separately', async () => {
+    const port = pluginPort();
+    const compact = { inputTokens: 210_000, outputTokens: 20 };
+    const followUp = { inputTokens: 10_000, outputTokens: 80 };
+    const task = await startTask({ port, kind: 'claude-code', script: async agent => {
+      agent.emit({ type: 'account_usage', turnScope: 'background', data: { type: 'claude/turn_usage', usage: compact } });
+      agent.emit({ type: 'done', data: {
+        type: 'result', usage: { input_tokens: 220_000, output_tokens: 100 }, claudeTurnUsage: followUp,
+      } });
+    } });
+    await task.turn();
+    expect(port.usage.mock.calls.map(call => call[2])).toEqual([compact, followUp]);
+  });
+
   it('uses Claude turn counts across a query rebuild with increasing totals in one run', async () => {
     const port = pluginPort();
     const results = [
