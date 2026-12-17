@@ -701,7 +701,7 @@ describe('Telegram video attachments', () => {
       '/w/clip.MP4': Buffer.alloc(20 * MiB),
       '/w/report.zip': Buffer.alloc(10 * MiB + 1),
       '/blobs/blobs/large.mp4': Buffer.alloc(20 * MiB + 1),
-    }, { allowedFileRoots: ['/w'], realpaths: { '/w/link.mp4': '/outside/private.mp4' } });
+    }, { allowedFileRoots: ['/w'], realpaths: { [path.resolve('/w/link.mp4')]: path.resolve('/outside/private.mp4') } });
     const result = await collectOutboundAttachments([
       '[成片](xdt-file:///w/clip.MP4)', '[资料](xdt-file:///w/report.zip)', '[链接](xdt-file:///w/link.mp4)',
       '[大视频](cindy-media://blobs/large.mp4)', '[缺失](cindy-media://blobs/missing.mp4)',

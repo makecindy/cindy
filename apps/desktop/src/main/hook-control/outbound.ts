@@ -310,6 +310,8 @@ export async function collectOutboundAttachments(
   const implicitPaths = new Set<string>();
   const sentFileAbsPaths = new Set<string>();
   const sentMediaPaths = new Set<string>();
+  // Windows: the same file can arrive as C:/a/b.mp4 (xdt-file) or C:\a\b.mp4 (resolved media link).
+  const mediaKey = (p: string): string => process.platform === 'win32' ? path.resolve(p).toLowerCase() : p;
   const isTelegramVideo = (p: string) => deps.provider === 'telegram' && guessMime(p).startsWith('video/');
   const shouldAttachLink = (url: string) => deps.provider === 'x' || isTelegramVideo(url);
   const mediaLimit = (p: string): number => deps.provider === 'x'
@@ -358,7 +360,7 @@ export async function collectOutboundAttachments(
     mimeOverride?: string,
   ): Promise<boolean> => {
     const telegramVideo = isTelegramVideo(absPath);
-    if ((deps.provider === 'x' || telegramVideo) && sentMediaPaths.has(absPath)) return true;
+    if ((deps.provider === 'x' || telegramVideo) && sentMediaPaths.has(mediaKey(absPath))) return true;
     const maxBytes = telegramVideo ? MAX_TELEGRAM_VIDEO_BYTES : defaultMaxBytes;
     if (deps.provider === 'x' && ![
       'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/quicktime',
@@ -372,7 +374,7 @@ export async function collectOutboundAttachments(
     }
     const mimeType = mimeOverride ?? guessMime(absPath);
     if (deps.provider === 'x' && deps.relayVideo && mimeType.startsWith('video/')) {
-      sentMediaPaths.add(absPath);
+      sentMediaPaths.add(mediaKey(absPath));
       items.push({ absPath, name, mimeType });
       return true;
     }
@@ -415,7 +417,7 @@ export async function collectOutboundAttachments(
     }
     if (!fits(bytes.length)) return false;
     totalBytes += bytes.length;
-    sentMediaPaths.add(absPath);
+    sentMediaPaths.add(mediaKey(absPath));
     items.push({
       absPath,
       name,
