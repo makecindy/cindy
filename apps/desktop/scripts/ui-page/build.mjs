@@ -354,7 +354,7 @@ export async function scanPage(definition) {
   };
 }
 
-export async function buildPage(definition, overlay) {
+export async function buildPage(definition, overlay, engine = 'electron') {
   const replaced = {};
   const workerInputs = new Set();
   const workerOutputs = [];
@@ -363,6 +363,7 @@ export async function buildPage(definition, overlay) {
     ...common(definition, [workerModules(definition, overlay, workerInputs, workerOutputs), viteSourceModules(overlay), boundaries(stubTable(definition), replaced, overlay)], overlay),
     stdin: { contents, resolveDir: root, sourcefile: 'ui-page-entry.ts', loader: 'ts' },
     entryNames: 'page',
+    minifyWhitespace: engine === 'chromium',
   });
   const inputs = [...new Set([...Object.keys(result.metafile.inputs)
     .filter((file) => !file.startsWith('ui-stub:') && !file.startsWith('ui-worker:') && file !== 'ui-page-entry.ts')

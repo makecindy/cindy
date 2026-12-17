@@ -1167,6 +1167,8 @@
       "gone": "Der Branch zur Wiederherstellung existiert nicht mehr. Eine Wiederherstellung in der App ist daher nicht möglich",
       "noWorktree": "Diese Aufgabe hat keinen wiederherstellbaren Worktree",
       "referencesUnverified": "Es ließ sich nicht prüfen, ob eine andere Aufgabe diesen Worktree noch verwendet",
+      "inUse": "Eine andere Aufgabe verwendet diesen Worktree noch",
+      "stateChanged": "Der Worktree hat sich seit dem Speichern geändert und wurde unverändert gelassen, damit nichts überschrieben wird",
       "gitError": "Git konnte diesen Worktree nicht neu erstellen",
       "unknown": "Unbekannter Fehler"
     },
