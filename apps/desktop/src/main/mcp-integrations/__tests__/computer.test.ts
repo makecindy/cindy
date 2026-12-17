@@ -2056,7 +2056,11 @@ describe('computer mcp integration', () => {
       }), {
         assertCurrent() {},
         async execute(operation) {
-          const { name, args } = operation as { name: 'drag' | 'click'; args: Record<string, unknown> };
+          const { name, args } = operation as { name: 'drag' | 'click' | 'get_window_state' | 'list_windows'; args: Record<string, unknown> };
+          if (name === 'get_window_state') {
+            encodeComputerRpcError(Object.assign(new Error('private window detail'), { code: 'window_id_not_found' }));
+          }
+          if (name === 'list_windows') return { windows: [{ pid: 7, window_id: 99, is_on_screen: true }] };
           if (name === 'click') {
             encodeComputerRpcError(Object.assign(new Error('private detail'), { code: 'background_unavailable' }));
           }
@@ -2069,6 +2073,7 @@ describe('computer mcp integration', () => {
       }), { assertCurrent() {} });
       const server = createComputerMcpServer({
         ...deps,
+        describeDesktop: async () => ({ screen_locked: false }),
         callTool: (name, args) => caller.call({ method: 'computer.call', name, args }).catch(decodeComputerRpcError),
       }, context);
       try {
@@ -2099,7 +2104,16 @@ describe('computer mcp integration', () => {
         expect(replies).toHaveLength(2);
         await expect(caller.call({ method: 'computer.call', name: 'click', args: target }).catch(decodeComputerRpcError))
           .rejects.toMatchObject({ code: 'PLATFORM_OPERATION_FAILED', message: 'Platform operation failed' });
-        expect(replies.join('')).not.toMatch(/private detail|SIGUSR1/);
+        const gone = await server.hostTools.call('get_window_state', { pid: 7, window_id: 1, include_screenshot: false });
+        const block = gone.content[0];
+        if (block.type !== 'text') throw new Error('Expected window recovery');
+        expect(JSON.parse(block.text)).toMatchObject({
+          errorCode: 'window_id_not_found',
+          reason: 'window_gone',
+          data: { hint: expect.stringContaining('no longer exists') },
+          recovery: { discovery: { ok: true, data: { windows: [{ window_id: 99 }] } } },
+        });
+        expect(replies.join('')).not.toMatch(/private detail|private window detail|SIGUSR1/);
         expect(mcpCallToolMock).not.toHaveBeenCalled();
       } finally {
         caller.close();
