@@ -633,13 +633,26 @@ describe('group list mirror', () => {
     expect(cachedBotGroupDetail('g1', false)?.plans).toEqual([]);
   });
 
-  it('preserves the previous coherent page in detail cache instead of joining disjoint stale ranges', () => {
+  it('preserves the previous coherent page in detail cache instead of joining disjoint stale ranges while merging plan updates', () => {
     const owner = { dataOwnerId: 'owner', generation: 1 };
     const makeMsg = (seq: number) => ({
       id: `m${seq}`, sequence: seq, kind: 'message' as const, authorKind: 'user' as const, isSelf: true,
       authorBotId: null, authorName: 'Me', content: `msg ${seq}`, mentions: { all: false, botIds: [] },
       noticeCode: null, planId: null, files: [], attachments: [], createdAt: seq,
     });
+    const completedPlan = {
+      id: 'plan-done', status: 'done' as const, organizerBotId: 'mimi', organizerName: '咪咪',
+      currentStep: 0, workDir: null, branch: null, createdAt: 1, updatedAt: 1,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '完成', status: 'done' as const }],
+    };
+    const proposedOpenPlan = {
+      ...completedPlan, id: 'plan-open', status: 'proposed' as const, updatedAt: 2,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '执行', status: 'pending' as const }],
+    };
+    const runningOpenPlan = {
+      ...proposedOpenPlan, status: 'running' as const, updatedAt: 3,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '执行', status: 'running' as const }],
+    };
     const newerDetail: BotGroupDetail = {
       ...summary('Group'),
       historyRevision: 'rev-1',
@@ -647,8 +660,9 @@ describe('group list mirror', () => {
       hasMoreBefore: true,
       pageOldestSequence: 201,
       pageNewestSequence: 203,
+      openPlan: { id: 'plan-open', status: 'proposed', currentStep: 0, stepCount: 1, currentBotName: '咪咪', currentStepStatus: 'pending' },
       round: { status: 'idle', speakers: [], canContinue: false },
-      plans: [],
+      plans: [completedPlan, proposedOpenPlan],
     };
     const disjointStale: BotGroupDetail = {
       ...newerDetail,
@@ -656,11 +670,14 @@ describe('group list mirror', () => {
       hasMoreBefore: false,
       pageOldestSequence: 1,
       pageNewestSequence: 3,
+      openPlan: { id: 'plan-open', status: 'running', currentStep: 0, stepCount: 1, currentBotName: '咪咪', currentStepStatus: 'running' },
+      plans: [runningOpenPlan],
     };
     beginBotGroupDetailRead(owner, 'g1', false)(newerDetail);
     beginBotGroupDetailRead(owner, 'g1', false)(disjointStale);
     const cached = cachedBotGroupDetail('g1', false);
     expect(cached?.messages.map(message => message.id)).toEqual(['m201', 'm202', 'm203']);
+    expect(cached?.plans).toEqual([completedPlan, runningOpenPlan]);
     expect(cached?.hasMoreBefore).toBe(true);
     expect(cached?.pageOldestSequence).toBe(201);
     expect(cached?.pageNewestSequence).toBe(203);

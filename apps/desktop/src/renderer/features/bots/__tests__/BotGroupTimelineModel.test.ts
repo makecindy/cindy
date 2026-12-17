@@ -192,26 +192,43 @@ describe('push refresh merge', () => {
     expect(reset.group.plans).toEqual([updatedEarlierPlan]);
   });
 
-  it('preserves the previous coherent page instead of concatenating disjoint stale ranges', () => {
+  it('preserves the previous coherent page instead of concatenating disjoint stale ranges while merging plan updates', () => {
+    const completedPlan: BotGroupPlanView = {
+      id: 'plan-done', status: 'done', organizerBotId: 'mimi', organizerName: '咪咪',
+      currentStep: 0, workDir: null, branch: null, createdAt: 1, updatedAt: 1,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '完成', status: 'done' }],
+    };
+    const proposedOpenPlan: BotGroupPlanView = {
+      ...completedPlan, id: 'plan-open', status: 'proposed', updatedAt: 2,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '执行', status: 'pending' }],
+    };
+    const runningOpenPlan: BotGroupPlanView = {
+      ...proposedOpenPlan, status: 'running', updatedAt: 3,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '执行', status: 'running' }],
+    };
     const loaded: BotGroupLoadedTimeline = {
       group: {
-        ...detail(page(201, 205), true),
+        ...detail(page(201, 205), true, [completedPlan, proposedOpenPlan]),
         historyRevision: 'rev-1',
         pageOldestSequence: 201,
         pageNewestSequence: 205,
+        openPlan: { id: 'plan-open', status: 'proposed', currentStep: 0, stepCount: 1, currentBotName: '咪咪', currentStepStatus: 'pending' },
       },
       older: [],
       olderPlans: [],
       olderHasMore: true,
     };
-    const disjointStale = {
-      ...detail(page(1, 5), false),
+    const disjointStale: BotGroupDetail = {
+      ...detail(page(1, 5), false, [runningOpenPlan]),
       historyRevision: 'rev-1',
       pageOldestSequence: 1,
       pageNewestSequence: 5,
+      openPlan: { id: 'plan-open', status: 'running', currentStep: 0, stepCount: 1, currentBotName: '咪咪', currentStepStatus: 'running' },
     };
     const afterStale = mergeBotGroupLatestPage(loaded, disjointStale);
     expect(afterStale.group.messages.map((message) => message.id)).toEqual(['m201', 'm202', 'm203', 'm204', 'm205']);
+    expect(afterStale.group.plans).toEqual([completedPlan, runningOpenPlan]);
+    expect(afterStale.group.plans[0]).toBe(completedPlan);
     expect(afterStale.group.hasMoreBefore).toBe(true);
     expect(afterStale.group.pageOldestSequence).toBe(201);
     expect(afterStale.group.pageNewestSequence).toBe(205);
@@ -219,7 +236,7 @@ describe('push refresh merge', () => {
     expect(afterStale.olderHasMore).toBe(true);
 
     const freshNext = {
-      ...detail(page(202, 206), true),
+      ...detail(page(202, 206), true, [runningOpenPlan]),
       historyRevision: 'rev-1',
       pageOldestSequence: 202,
       pageNewestSequence: 206,

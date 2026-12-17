@@ -105,12 +105,8 @@ export function mergeBotGroupLatestPage(
       ? stabilizeById(previous.older, previous.older.map((message) => updates.get(message.id) ?? message))
       : previous.older;
     const older = withThreadUnread(refreshedOlder, next.threads);
-    const openPlanId = next.openPlan?.id;
-    const openPlan = openPlanId && !previous.group.plans.some((plan) => plan.id === openPlanId)
-      ? next.plans.find((plan) => plan.id === openPlanId)
-      : undefined;
-    const plans = openPlan
-      ? stabilizeById(previous.group.plans, [...previous.group.plans, openPlan], previous.olderPlans)
+    const plans = next.plans.length > 0
+      ? stabilizeById(previous.group.plans, mergeBotGroupPlans(previous.group.plans, next.plans), previous.olderPlans)
       : previous.group.plans;
     const group: BotGroupDetail = {
       ...next,

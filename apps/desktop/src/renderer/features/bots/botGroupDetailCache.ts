@@ -211,14 +211,10 @@ export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: str
             const messages = updates?.size
               ? entry.group.messages.map(message => updates.get(message.id) ?? message)
               : entry.group.messages;
-            const openPlanId = group.openPlan?.id;
-            const openPlan = openPlanId && !entry.group.plans.some(plan => plan.id === openPlanId)
-              ? group.plans.find(plan => plan.id === openPlanId)
-              : undefined;
             cached = {
               ...group,
               messages,
-              plans: openPlan ? [...entry.group.plans, openPlan] : entry.group.plans,
+              plans: group.plans.length > 0 ? mergeBotGroupPlans(entry.group.plans, group.plans) : entry.group.plans,
               hasMoreBefore: entry.group.hasMoreBefore,
               pageOldestSequence: entry.group.pageOldestSequence,
               pageNewestSequence: entry.group.pageNewestSequence,
