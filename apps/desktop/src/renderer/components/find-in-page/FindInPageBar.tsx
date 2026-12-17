@@ -350,8 +350,8 @@ function isExcludedTextNode(
 const GROUP_MENTION_SELECTOR = '[data-bot-group-mention]';
 const GROUP_MENTION_BARRIER_SELECTOR = '[data-math-block], .katex, .katex-display';
 
-function isMentionSpan(node: Node | null): node is HTMLElement {
-  return node instanceof HTMLElement && node.matches(GROUP_MENTION_SELECTOR);
+function isMentionSpan(element: HTMLElement): boolean {
+  return element.matches(GROUP_MENTION_SELECTOR);
 }
 
 function isInlineFormattingWrapper(
