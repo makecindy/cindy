@@ -8,6 +8,7 @@ import {
   classifyProviderError,
   isRetryableUpstream5xx,
   providerRetryAfterAt,
+  type ProviderErrorClassification,
   type ProviderErrorCode,
 } from '../../shared/providerErrors.js';
 import type { OpenAiGroupProbeResult } from '../../shared/openAiAccountGroup.js';
@@ -181,6 +182,11 @@ export interface ProviderUpstreamErrorObserverOptions {
   healthOnly?: boolean;
   resolveUserProviderId: (requestHeaders: Readonly<Record<string, string>>) => string | null;
   resolveUserProviderName?: (providerId: string) => string | null;
+  onUpstreamError?: (info: {
+    ctx: ResponseObserverCtx;
+    providerId: string;
+    classification: ProviderErrorClassification;
+  }) => void;
   now?: () => number;
 }
 
@@ -227,6 +233,7 @@ export function createProviderUpstreamErrorObserver(
           typeof encoding === 'string' ? encoding : undefined,
         );
         const cls = classifyProviderError({ status: ctx.status, bodyText });
+        opts.onUpstreamError?.({ ctx, providerId, classification: cls });
         if (observeHealth) {
           const value = ctx.responseHeaders['retry-after'];
           const observedAt = now();
