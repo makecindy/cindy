@@ -22,9 +22,18 @@ export default {
     const number = ui.case === 'add-merged' ? 14 : 15;
     const order = before ? ['#15', '#14', '#13', '#12', '#11']
       : ['#13', '#12', '#11', ...(adding ? [`#${number}`] : ['#15', '#14'])];
-    await page.getByText(branch, { exact: true }).waitFor();
+    const width = await page.evaluate(() => window.innerWidth);
+    const branchLabel = page.getByText(branch, { exact: true });
+    await branchLabel.waitFor({ state: 'attached' });
+    assert.equal(await branchLabel.isVisible(), width >= 1100);
     const chips = page.locator('[data-pr-chip]');
-    assert.deepEqual(await chips.allTextContents(), order.slice(0, 3));
+    const checkHeader = async () => {
+      assert.deepEqual(await chips.allTextContents(), order.slice(0, 3));
+      const visible = page.locator('[data-pr-chip]:visible');
+      const count = [520, 700, 1000].filter((minimum) => width >= minimum).length;
+      assert.deepEqual(await visible.allTextContents(), order.slice(0, count));
+    };
+    await checkHeader();
     if (adding) {
       const link = page.locator(`a[href="https://github.com/example/sample/pull/${number}"]`);
       await link.click({ button: 'right' });
@@ -33,7 +42,7 @@ export default {
         ? await ui.t('chat.markdownRenderer.prAddedToHeader')
         : await ui.t('chat.markdownRenderer.prSavedNotInHeader');
       await page.getByText(message, { exact: true }).waitFor();
-      assert.deepEqual(await chips.allTextContents(), order.slice(0, 3));
+      await checkHeader();
       await ui.capture('add-feedback');
       await link.click({ button: 'right' });
       const saved = page.getByRole('menuitem', { name: await ui.t('chat.markdownRenderer.prAssociatedNotInHeader') });
