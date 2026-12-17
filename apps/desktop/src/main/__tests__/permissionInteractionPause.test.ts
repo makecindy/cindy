@@ -11,7 +11,11 @@ import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermiss
 import { schedulePendingInteractionTimeout } from '../maker-ipc/interactionTimeout';
 import { migratedDecisionResolver } from '../maker-ipc/sessionExecutionActions';
 import { beginInteractionRoute, installDesktopInteractionHandler, type InteractionHandler, type InteractionSession } from '../maker-ipc/interactionRouter';
-import { attributeSubmittedCard, completeSharedProviderTrustDecision } from '../maker-ipc/interactionResolveOrigin';
+import {
+  assertPluginInstallAlwaysAllowDecisionOrigin,
+  attributeSubmittedCard,
+  completeSharedProviderTrustDecision,
+} from '../maker-ipc/interactionResolveOrigin';
 import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, setSharedTaskInteractionReader, type SharedTaskPeerCapture } from '../device-link/sharedTaskDispatch.js';
 
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
@@ -84,6 +88,7 @@ function harness() {
     setSharedTaskInteractionReader,
     isPluginSetupInteractionDecision: () => false,
     assertResolveInteractionOrigin: vi.fn(), isPendingDesktopOnlyConfirmation: () => false,
+    assertPluginInstallAlwaysAllowDecisionOrigin,
     completeSharedProviderTrustDecision,
     issueConfirmBridge: emptyBridge,
     mcpSetupBridge: emptyBridge, renameSessionsConfirmBridge: emptyBridge,

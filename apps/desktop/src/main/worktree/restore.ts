@@ -23,6 +23,7 @@ import {
   resolveUnownedManagedWorktreeReadiness,
   type ManagedWorktreeReadiness,
   type UnownedWorktreeStatState,
+  type WorktreeRestoreFailureReason,
   type WorktreeRestorePlanReads,
   type WorktreeRestoreStatus,
 } from './restorePlanCore';
@@ -142,7 +143,7 @@ const restorePlanReads: WorktreeRestorePlanReads = {
   warn: (...args) => log.warn(...args),
 };
 
-const autoRestoreFailures = new Map<string, 'git-error' | 'references-unverified'>();
+const autoRestoreFailures = new Map<string, WorktreeRestoreFailureReason>();
 
 export async function getWorktreeRestoreStatus(sessionId: string): Promise<WorktreeRestoreStatus> {
   const { status } = await getWorktreeRestorePlan(sessionId, restorePlanReads);
@@ -349,7 +350,7 @@ async function confirmedMissingWorktree(worktreePath: string, probeScope: string
 
 function noteAutoRestoreOutcome(ownerSessionId: string, result: WorktreeRestoreResult): void {
   if (result.ok) autoRestoreFailures.delete(ownerSessionId);
-  else if (result.reason === 'git-error' || result.reason === 'references-unverified') {
+  else if (result.reason && result.reason !== 'gone' && result.reason !== 'no-worktree') {
     autoRestoreFailures.set(ownerSessionId, result.reason);
   }
 }

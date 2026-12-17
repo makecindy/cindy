@@ -314,7 +314,8 @@ import {
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { canAccessBillingSettings } from '@/components/settings/billingVisibility';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
-import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import { useSelectableDevices, deviceLinkDisplayName } from '@/hooks/useControllableDevices';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import {
@@ -845,6 +846,7 @@ export function createWritableDirRemovalQueue() {
 const EMPTY_STRING_ARRAY: string[] = [];
 
 type SessionMessageStreamProps = React.ComponentProps<typeof MessageStream> & {
+  switchView?: 'task' | 'collaboration';
   liveSessionId?: string;
   liveChatRealtime?: boolean;
   sideChatCreatedAt?: string;
@@ -886,7 +888,8 @@ function computeSideChatVisibleMessages(
   return visible;
 }
 
-function SessionMessageStream({
+export function SessionMessageStream({
+  switchView,
   liveSessionId,
   liveChatRealtime = true,
   sideChatCreatedAt,
@@ -920,15 +923,20 @@ function SessionMessageStream({
     pendingQueueLength,
     restProps.activeVoiceCallId,
   ]);
+  const longHistory = !!restProps.hasMoreMessages || liveTimelineMessages.length >= RENDER_WINDOW_INITIAL_ITEMS;
+  const prioritizeViewport = restProps.historyLoaded &&
+    (switchView === 'collaboration' || (switchView === 'task' && longHistory));
   const ready = useInitialPaint(() =>
     !restProps.historyLoaded
       ? !!restProps.hasMoreMessages
-      : liveTimelineMessages.length >= RENDER_WINDOW_INITIAL_ITEMS * 3,
+      : prioritizeViewport || liveTimelineMessages.length >= RENDER_WINDOW_INITIAL_ITEMS * 3,
   );
   if (ready) {
     return (
       <MessageStream
         {...restProps}
+        wallpaperViewport
+        prioritizeViewport={prioritizeViewport}
         messages={liveTimelineMessages}
         taskUpdates={liveTaskUpdates}
       />
@@ -2269,6 +2277,9 @@ function CCAgentSessionContent({
   });
   const agentDeviceId = remoteDeviceId ? undefined : (session?.agentDeviceId ?? undefined);
   const { devices: selectableDevices } = useSelectableDevices();
+  const deviceDirectory = useDeviceLinkDeviceList();
+  const deviceDirectoryRef = useRef(deviceDirectory);
+  deviceDirectoryRef.current = deviceDirectory;
   const pendingAgentDeviceId = storedAgentSwitchIntent?.agentDeviceId;
   const {
     devices: providerShareDevices,
@@ -6001,6 +6012,10 @@ function CCAgentSessionContent({
                 getCollaborationStartErrorMessage(err, t, {
                   remoteDevice: true,
                   continueAsSingleSession: true,
+                  executionDeviceName: deviceLinkDisplayName(
+                    deviceDirectoryRef.current,
+                    pending.remoteCollab?.options?.executionDeviceId,
+                  ),
                 }),
               ),
             onAssignmentUnconfirmed: () => toast.error(t('newChat.collaboration.assignmentFailed')),
@@ -6191,6 +6206,10 @@ function CCAgentSessionContent({
                 getCollaborationStartErrorMessage(err, t, {
                   remoteDevice: true,
                   continueAsSingleSession: true,
+                  executionDeviceName: deviceLinkDisplayName(
+                    deviceDirectoryRef.current,
+                    pendingGoal.remoteCollab?.options?.executionDeviceId,
+                  ),
                 }),
               ),
             onAssignmentUnconfirmed: () => toast.error(t('newChat.collaboration.assignmentFailed')),
@@ -6871,11 +6890,18 @@ function CCAgentSessionContent({
     () => teamCardActionsEnabled ? { viewId: teamProgressViewId } : null,
     [teamCardActionsEnabled, teamProgressViewId],
   );
+  const switchingTask = viewVisible && confirmedSessionId && !firstMessagePreview && !botChatIdentity &&
+    !sideChatCreatedAt && !searchJump && !focusedMessageTarget && !hasExplicitOrcaWorkersReveal &&
+    readingLocation?.sessionId !== sessionId;
+  const embeddedWorker = navigationMode === 'sidebar-embedded' && isOrcaMode && !remoteDeviceId;
   const messageStreamEl = (
     <OrcaTeamCardActionsContext.Provider value={teamCardActions}>
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
     <SessionMessageStream
+      switchView={switchingTask && (ownsRoute || embeddedWorker)
+        ? (isOrcaLeadSessionView || embeddedWorker ? 'collaboration' : 'task')
+        : undefined}
       readingLocation={readingLocation?.sessionId === sessionId ? readingLocation : null}
       onResumeTimeline={resumeTimeline}
       liveSessionId={confirmedSessionId}
@@ -7221,7 +7247,6 @@ function CCAgentSessionContent({
         <DiffPanelContainer
           className="wallpaper-message-viewport relative min-h-0 flex-1"
           data-plugin-ui-element="messages"
-          style={{ '--wallpaper-composer-height': `${overlayHeight}px` } as CSSProperties}
         >
           {import.meta.env.DEV ? (
             <Profiler id="message-stream" onRender={onStreamProfile}>
@@ -7394,6 +7419,7 @@ function CCAgentSessionContent({
                 ) : pendingPermission ? (
                   <PermissionPrompt
                     permission={pendingPermission}
+                    allowPersistentGrant={!remoteDeviceId || (!isSharedTaskPeer(remoteDeviceId) && !isScopedPeer(remoteDeviceId))}
                     keyboardShortcutsEnabled={ownsHardwareTaskActions}
                     companion={botChatIdentity}
                     onRespond={respondToPermission}

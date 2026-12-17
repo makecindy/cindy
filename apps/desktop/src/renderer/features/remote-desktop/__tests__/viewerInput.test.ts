@@ -184,6 +184,27 @@ it('pans a zoomed view with middle drag, preserves middle click and resets with 
   ]);
 });
 
+it('sends mouse moves from raw pointer updates without waiting for the next animation frame', () => {
+  pointer('pointerrawupdate', 300, 352);
+  pointer('pointermove', 300, 352);
+  vi.advanceTimersByTime(40);
+  pointer('pointerrawupdate', 700, 352);
+  vi.advanceTimersByTime(40);
+  const moves = events().filter((e) => e.kind === 'move');
+  expect(moves).toEqual([
+    { kind: 'move', x: 0.3, y: 0.5 },
+    { kind: 'move', x: 0.7, y: 0.5 },
+  ]);
+  messages = [];
+  pointer('pointermove', 900, 352);
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([]);
+});
+it('keeps pointer moves as the move source where raw pointer updates never arrive', () => {
+  pointer('pointermove', 300, 352);
+  vi.advanceTimersByTime(40);
+  expect(events()).toContainEqual({ kind: 'move', x: 0.3, y: 0.5 });
+});
 it('uses the local pointer while retaining immediate remote input coordinates', () => {
   const cursor = {
     visible: true,
@@ -887,6 +908,108 @@ it('continues input over relay after the input channel closes without replacing 
   messages = [];
   channel.onclose?.();
   expect(messages.some((message) => message.type === 'channelClosed')).toBe(false);
+});
+it('flushes discrete inputs immediately and coalesces motion on a short 8ms window over an open data channel', async () => {
+  const channel = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
+  class Peer {
+    connectionState = 'connected';
+    iceGatheringState = 'complete';
+    localDescription = { sdp: 'offer' };
+    close = vi.fn();
+    createDataChannel() {
+      return channel;
+    }
+    addTransceiver() {}
+    async createOffer() {
+      return this.localDescription;
+    }
+    async setLocalDescription() {}
+  }
+  vi.stubGlobal('RTCPeerConnection', Peer);
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600 });
+  const config = messages.findLast((message) => message.type === 'iceConfig')!;
+  viewer.receive({
+    type: 'iceConfig',
+    epoch: 'lease',
+    attemptId: config.attemptId,
+    iceServers: [],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointermove', 200, 352);
+  expect(channel.send).toHaveBeenCalledTimes(1);
+  pointer('pointermove', 300, 352);
+  pointer('pointermove', 400, 352);
+  expect(channel.send).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(8);
+  expect(channel.send).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(channel.send.mock.calls[1][0]).events).toEqual([
+    { kind: 'move', x: 0.4, y: 0.5 },
+  ]);
+  const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
+  input.focus();
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter', bubbles: true }));
+  expect(channel.send).toHaveBeenCalledTimes(3);
+  expect(JSON.parse(channel.send.mock.calls[2][0]).events).toEqual([
+    { kind: 'key', code: 'Enter', down: true },
+  ]);
+});
+it('routes pure pointer moves over unordered input-move-v1 while keeping discrete clicks on input-v1', async () => {
+  const channel = () => ({
+    readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn(),
+    onclose: null as (() => void) | null,
+  });
+  const reliable = channel();
+  const unordered = channel();
+  const configs: Array<{ label: string; init?: RTCDataChannelInit }> = [];
+  class Peer {
+    connectionState = 'connected';
+    iceGatheringState = 'complete';
+    localDescription = { sdp: 'offer' };
+    close = vi.fn();
+    createDataChannel(label: string, init?: RTCDataChannelInit) {
+      configs.push({ label, init });
+      return label === 'input-move-v1' ? unordered : reliable;
+    }
+    addTransceiver() {}
+    async createOffer() {
+      return this.localDescription;
+    }
+    async setLocalDescription() {}
+  }
+  vi.stubGlobal('RTCPeerConnection', Peer);
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600 });
+  const config = messages.findLast((message) => message.type === 'iceConfig')!;
+  viewer.receive({
+    type: 'iceConfig',
+    epoch: 'lease',
+    attemptId: config.attemptId,
+    iceServers: [],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(configs).toContainEqual({ label: 'input-v1', init: { protocol: 'portrait-crop-v1' } });
+  expect(configs).toContainEqual({
+    label: 'input-move-v1',
+    init: { ordered: false, maxRetransmits: 0 },
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointermove', 200, 352);
+  expect(unordered.send).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(unordered.send.mock.calls[0][0])).toMatchObject({ after: 0 });
+  expect(reliable.send).not.toHaveBeenCalled();
+  pointer('pointerdown', 200, 352);
+  expect(reliable.send).toHaveBeenCalledTimes(1);
+  unordered.readyState = 'closed';
+  unordered.onclose?.();
+  expect(messages.some((message) => message.type === 'channelClosed')).toBe(false);
+  vi.advanceTimersByTime(4);
+  pointer('pointermove', 300, 352);
+  expect(reliable.send).toHaveBeenCalledTimes(2);
+  reliable.readyState = 'closed';
+  reliable.onclose?.();
+  expect(messages.filter((message) => message.type === 'channelClosed')).toEqual([
+    { type: 'channelClosed', epoch: 'lease', attemptId: config.attemptId },
+  ]);
 });
 it('commits IME text once and never forwards local toolbar keyboard input', () => {
   pointer('pointerdown');

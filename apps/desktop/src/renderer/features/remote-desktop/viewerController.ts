@@ -139,7 +139,8 @@ function connectionBudget(caps: RemoteDesktopCapabilities | null): number {
 }
 
 function viewerFailureCode(error: unknown): string {
-  if (error instanceof Error && error.message === 'DESKTOP_STOPPED') return error.message;
+  if (error instanceof Error && /^(DESKTOP_STOPPED|DESKTOP_PRIVACY_(TIMEOUT|UNAVAILABLE))$/.test(error.message))
+    return error.message;
   return extractIpcError(error)?.message ?? 'DESKTOP_UNAVAILABLE';
 }
 
@@ -186,6 +187,9 @@ export class DesktopViewerController {
   private scope: RemoteViewerState = { target: null, active: false, generation: -1 };
   private disposed = false;
   private opening = false;
+  private windowsDesktop = false;
+  private privacyRequired = false;
+  private protectedDesktop = false;
   private epoch = 0;
   private resuming = false;
   private hasPresentedFrame = false;
@@ -291,8 +295,10 @@ export class DesktopViewerController {
         if (this.session.lease === lease) this.applySettings();
       },
     });
+    const platform = globalThis.window?.electronAPI?.platform;
     this.runtime = mountRemoteDesktopViewer(root, (message) => this.message(message), {
       desktop: true,
+      lowLatencyVideo: platform === 'darwin' ? 'after-idle' : platform === 'win32',
       net: REMOTE_DESKTOP_NETWORK,
       iceServers: REMOTE_DESKTOP_ICE_SERVERS,
       keyCodes: DESKTOP_KEY_CODES,
@@ -336,7 +342,10 @@ export class DesktopViewerController {
       this.connectionTimer = null;
     } else if (this.connectionTimer === null) {
       this.connectionTimer = setTimeout(() => {
-        this.fail(new Error('DESKTOP_CONNECTION_TIMEOUT'), 'connection-timeout');
+        const code = this.state.status === 'privacyStarting'
+          ? 'DESKTOP_PRIVACY_TIMEOUT'
+          : 'DESKTOP_CONNECTION_TIMEOUT';
+        this.fail(new Error(code), 'connection-timeout');
       }, budget);
     }
     if (!this.disposed) this.changed(this.state);
@@ -382,7 +391,10 @@ export class DesktopViewerController {
       pending.settle({ kind: 'error', code: 'INVOKE_TIMEOUT' });
   }
   private handleStop(code: string, epoch: number): void {
-    if (code === 'DESKTOP_STOPPED' && epoch === this.epoch && this.session.lease)
+    if (
+      (code === 'DESKTOP_STOPPED' || code === 'DESKTOP_PRIVACY_UNAVAILABLE' || code === 'DESKTOP_PRIVACY_TIMEOUT') &&
+      epoch === this.epoch && this.session.lease
+    )
       this.fail(new Error(code), 'request');
   }
   private request = async <T>(
@@ -425,6 +437,10 @@ export class DesktopViewerController {
     this.cancel();
     if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
     this.connectionTimer = null;
+    if (this.scope.target?.deviceId !== scope.target?.deviceId) {
+      this.windowsDesktop = false;
+      this.privacyRequired = false;
+    }
     this.scope = scope;
     this.videoRoute.restart();
     this.resuming = scope.resume === true;
@@ -452,23 +468,12 @@ export class DesktopViewerController {
     this.unlockAttempted = false;
     this.credentialRetry = null;
     this.credentialSettings = null;
-    if (scope.active)
-      void (async () => {
-        try {
-          const preferences = await this.api.preferences?.(scope.generation);
-          if (this.scope !== scope || this.disposed) return;
-          if (preferences)
-            this.publish({
-              preferences,
-              settings: { ...this.state.settings, audio: preferences.audio },
-            });
-        } catch {
-        }
-        if (this.scope === scope && !this.disposed) void this.connect();
-      })();
+    if (scope.active) void this.connect();
   }
   private cancel(preserveFrame = false, preserveLease = false): void {
     this.epoch++;
+    if (this.protectedDesktop) preserveFrame = false;
+    this.protectedDesktop = false;
     this.recoveryRelease = null;
     this.showWindowHint(null);
     this.cancelWindowResize();
@@ -529,6 +534,10 @@ export class DesktopViewerController {
       ready: false,
     });
     try {
+      const preferences = await this.api.preferences?.(this.scope.generation).catch(() => undefined);
+      if (this.epoch !== epoch || this.disposed) return;
+      if (preferences)
+        this.publish({ preferences, settings: { ...this.state.settings, audio: preferences.audio } });
       const resume = this.resuming;
       const { caps, lease } = await this.session.connect({
         displayId: this.state.displayId || undefined,
@@ -546,7 +555,22 @@ export class DesktopViewerController {
           : {}),
         control: true,
         isCurrent: () => this.epoch === epoch && !this.disposed && this.scope.active,
+        requirePrivacy: (caps) => {
+          if (!this.windowsDesktop || this.scope.target?.screen || this.scope.target?.handoff)
+            return false;
+          if (typeof preferences?.privacyScreen !== 'boolean')
+            throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+          if (preferences.privacyScreen) this.privacyRequired = true;
+          if (this.privacyRequired && (!preferences.privacyScreen || caps.platform !== 'win32'))
+            throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+          return this.privacyRequired;
+        },
+        onPrivacyStart: () => {
+          this.protectedDesktop = true;
+          this.publish({ status: 'privacyStarting' });
+        },
         onCapabilities: (caps) => {
+          if (caps.platform === 'win32') this.windowsDesktop = true;
           this.publish({ caps });
           if (this.pendingDisplayId && !caps.displays.some((d) => d.id === this.pendingDisplayId))
             throw new Error('DESKTOP_DISPLAY_MISSING');
@@ -565,6 +589,7 @@ export class DesktopViewerController {
         caps,
         displayId: lease.display.id,
         status,
+        ...(this.protectedDesktop && { safety: { ...this.state.safety, privacyActive: true } }),
         window: lease.window ?? null,
         screen: lease.screen ?? null,
         screenSize: lease.screen
@@ -632,6 +657,9 @@ export class DesktopViewerController {
       .catch(() => {});
     const blocked =
       remoteDesktopFailureKey(code) ??
+      (this.state.status === 'privacyStarting'
+        ? /TIMEOUT/.test(code) ? 'privacyStartTimeout' : 'privacyStartFailed'
+        : null) ??
       (this.pendingDisplayId && code === 'DESKTOP_DISPLAY_MISSING' ? 'disconnected' : null) ??
       (/DESKTOP_(VIEW_ONLY|INPUT_(BUSY|UNAVAILABLE|TIMEOUT))/.test(code)
         ? 'controlUnavailable'
@@ -641,6 +669,7 @@ export class DesktopViewerController {
     this.cancel(
       reconnecting,
       reconnecting &&
+        !this.protectedDesktop &&
         this.state.caps?.idleLock === true &&
         this.state.caps.automaticReconnect === true &&
         this.state.preferences.idleTimeoutMinutes > 0,
@@ -902,6 +931,28 @@ export class DesktopViewerController {
     }, 0);
   }
   async preference(patch: Partial<RemoteViewerPreferences>): Promise<void> {
+    if (patch.privacyScreen !== undefined && this.windowsDesktop &&
+        !this.scope.target?.handoff && !this.scope.target?.screen) {
+      if (this.state.closing || this.opening || this.disposed) return;
+      if (patch.privacyScreen) this.privacyRequired = true;
+      this.cancel();
+      this.opening = true;
+      const epoch = this.epoch;
+      this.preferenceRevision++;
+      this.publish({ status: 'connecting', error: null, controlPending: true });
+      try {
+        const value = await this.api.preferences?.(this.scope.generation, patch);
+        if (epoch !== this.epoch || this.disposed) return;
+        if (value?.privacyScreen !== patch.privacyScreen) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+        this.privacyRequired = value.privacyScreen;
+        this.publish({ preferences: value, controlPending: false });
+        this.opening = false;
+        this.retry();
+      } catch {
+        if (epoch === this.epoch) this.fail(new Error('DESKTOP_PRIVACY_UNAVAILABLE'), 'connect');
+      }
+      return;
+    }
     const scope = this.scope;
     const revision = ++this.preferenceRevision;
     try {
