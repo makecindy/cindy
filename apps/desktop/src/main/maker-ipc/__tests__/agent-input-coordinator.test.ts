@@ -3636,6 +3636,88 @@ describe('burst follow-up delivery', () => {
     expect(coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
+  it.each([false, true])('dispatches the reordered queue once after screening (paused=%s)', async (paused) => {
+    const h = createHarness();
+    const { coordinator } = h;
+    const { enqueue } = createInputEnqueueHarness(coordinator, { remote: false });
+    const send = (id: string) => enqueue({}, sid, ownerInput(id), { burstFollowUpSeconds: 30 });
+    await send('A');
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
+    const screening = deferred<{ action: 'allow' }>();
+    h.setScreenUserMessage(() => screening.promise);
+    const followUp = send('B');
+    const dispatched = () => h.sendToAgent.mock.calls.map(([, , , opts]) => queuedSendClientIds(opts));
+    try {
+      await vi.waitFor(() => expect(coordinator.getProjection(sid).steeringQueueClientIds).toEqual(['B']));
+      await send('C');
+      expect(coordinator.move(sid, 'C', 0).pendingQueue.map(input => input.clientId)).toEqual(['C', 'B']);
+      if (paused) coordinator.setInteractionLock(sid, 'execution-pause', true);
+      h.setRunning(false);
+      coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(dispatched()).toEqual([['A']]);
+    } finally {
+      screening.resolve({ action: 'allow' });
+      await followUp;
+    }
+    expect(coordinator.getProjection(sid).steeringQueueClientIds).toEqual([]);
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    if (paused) {
+      await flush();
+      expect(coordinator.isQueuePaused(sid)).toBe(true);
+      expect(dispatched()).toEqual([['A']]);
+      expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual(['C', 'B']);
+      coordinator.setInteractionLock(sid, 'execution-pause', false);
+      coordinator.resume(sid);
+    }
+    await vi.waitFor(() => {
+      expect(dispatched()).toEqual([['A'], ['C']]);
+      expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true);
+    });
+    h.setRunning(false);
+    coordinator.onTurnEvent(sid, 'done');
+    await vi.waitFor(() => {
+      expect(dispatched()).toEqual([['A'], ['C'], ['B']]);
+      expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true);
+    });
+    expect(coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
+  it.each(['clear', 'close', 'replace'] as const)('does not wake the queue after screening crosses %s', async (boundary) => {
+    const h = createHarness();
+    const { coordinator } = h;
+    const { enqueue } = createInputEnqueueHarness(coordinator, { remote: false });
+    const send = (id: string) => enqueue({}, sid, ownerInput(id), { burstFollowUpSeconds: 30 });
+    await send('A');
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
+    const screening = deferred<{ action: 'allow' }>();
+    h.setScreenUserMessage(() => screening.promise);
+    const followUp = send('B');
+    try {
+      await vi.waitFor(() => expect(coordinator.getProjection(sid).steeringQueueClientIds).toEqual(['B']));
+      await send('C');
+      coordinator.move(sid, 'C', 0);
+      await flush();
+      h.setRunning(false);
+      if (boundary === 'clear') {
+        coordinator.clearSession(sid);
+      } else if (boundary === 'close') {
+        coordinator.onSessionClosed(sid);
+      } else {
+        coordinator.onSessionClosed(sid, { preserveInputBoundary: true });
+        h.setTurnSessionIdentity({ instanceId: 'replacement' });
+      }
+    } finally {
+      screening.resolve({ action: 'allow' });
+      await followUp;
+    }
+    await flush();
+    expect(h.sendToAgent.mock.calls.map(([, , , opts]) => queuedSendClientIds(opts))).toEqual([['A']]);
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId))
+      .toEqual(boundary === 'clear' ? [] : ['C', 'B']);
+  });
+
   it('queues an explicit plan until the ordinary turn ends and dispatches it once in plan mode', async () => {
     const h = createHarness();
     const { coordinator } = h;

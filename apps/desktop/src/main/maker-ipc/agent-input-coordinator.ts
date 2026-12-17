@@ -2752,6 +2752,8 @@ export class AgentInputCoordinator {
       if (this.states.get(sessionId) !== state || state.activeTurn !== turn || item?.clientId !== clientId ||
           item.createOpts.planMode === true || !this.isBurstOwnerInput(item) ||
           this.isControlSteerBlocked(sessionId, state, item, { fromQueue: true, ownSteer: false })) return;
+      const inputGeneration = state.generation;
+      const inputBoundary = this.getInputAbortSignal(sessionId, inputGeneration);
       const boundaryChanged = new Error('Burst follow-up boundary changed');
       try {
         const outcome = await this.steerObserved(sessionId, item, {
@@ -2772,7 +2774,8 @@ export class AgentInputCoordinator {
       } catch (error) {
         if (error !== boundaryChanged) throw error;
       }
-      if (this.states.get(sessionId) === state && state.pendingQueue[0] === item) {
+      if (this.states.get(sessionId) === state && state.generation === inputGeneration &&
+          !inputBoundary.aborted && this.deps.getTurnSessionIdentity?.(sessionId) === session) {
         this.scheduleDrain(sessionId, 'burst-follow-up-not-accepted');
       }
     };
