@@ -142,7 +142,7 @@ async function createFixture(
   const rootSessionId = 'sess-canonical-1';
   const rootClientId = 'msg-root-1';
   const groupId = randomUUID();
-  const botWorkspace = path.join(ownerScopedUserDataPath(), 'bots', botId, 'workspace');
+  const botWorkspace = path.join(botProfileDir(ownerScopedUserDataPath(), botId), 'workspace');
   fs.mkdirSync(botWorkspace, { recursive: true });
   db.prepare(`INSERT INTO sessions(id,title,agent_kind,model,working_dir,permission_mode,source,status,created_at,updated_at)
     VALUES (?,?,?,?,?,?,'bot','active',100,100)`).run(
@@ -775,6 +775,9 @@ test('maker:group-bot-settings:get/set/resume-guests read without .bak repair du
 
 test('batchOneSources wires local-mode topic identity fallback, groupEntry projectDir, and publishReadState', async t => {
   const f = await createFixture(t, { mode: 'local' });
+  const home = botProfileDir(ownerScopedUserDataPath(), f.botId);
+  const before = fs.lstatSync(home, { bigint: true });
+  assert.ok(before.isDirectory());
   const published: Array<{ channel?: string; type: string }> = [];
   const refined: Array<{ id: string; subject: string; initialTitle?: string }> = [];
   const batch = batchOneSources({
@@ -849,5 +852,9 @@ test('batchOneSources wires local-mode topic identity fallback, groupEntry proje
   assert.equal(await batch.records!.groupBotSettings!.getGroupProjectDir(f.groupId), f.projectDir);
   batch.records!.publishReadState!({ owner: { dataOwnerId: 'local', generation: 1 }, instanceId: 'i1', revision: 1 });
   assert.ok(published.some(event => event.channel === 'maker:bot-read-state:changed'));
-  assert.ok(fs.existsSync(botProfileDir(ownerScopedUserDataPath(), f.botId)) || true);
+  const after = fs.lstatSync(botProfileDir(ownerScopedUserDataPath(), f.botId), { bigint: true });
+  assert.ok(after.isDirectory());
+  assert.equal(after.dev, before.dev);
+  assert.equal(after.ino, before.ino);
+  assert.ok(fs.lstatSync(path.join(home, 'workspace')).isDirectory());
 });
