@@ -21,7 +21,8 @@ vi.mock('../store.js', async importOriginal => ({
   ...await importOriginal<typeof import('../store.js')>(),
   readModelGroupsConfigForSelected: vi.fn(() => config),
 }));
-vi.mock('../../ownerContext.js', () => ({
+vi.mock(import('../../ownerContext.js'), async importOriginal => ({
+  ...await importOriginal(),
   activeDataOwnerId: () => 'fixture-owner',
   isOwnerBoundaryPending: () => false,
   ownerScopedPath: () => owner.file,
