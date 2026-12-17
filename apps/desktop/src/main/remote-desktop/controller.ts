@@ -1205,7 +1205,7 @@ export class RemoteDesktopController {
   }
   private canStartPrivately(caps: RemoteDesktopCapabilities): boolean {
     return caps.platform === 'win32' && caps.enabled === true && caps.canControl === true &&
-      caps.privacyScreen === true && caps.privacyScreenOnStart !== false && caps.displays.length > 0 &&
+      caps.privacyScreen === true && caps.privacyScreenOnStart === true && caps.displays.length > 0 &&
       Boolean(this.deps.privacyScreen && this.deps.stopPrivacyScreen) &&
       (!caps.permissions || (desktopPermissionReady(caps.permissions.screenRecording) &&
         desktopPermissionReady(caps.permissions.accessibility)));

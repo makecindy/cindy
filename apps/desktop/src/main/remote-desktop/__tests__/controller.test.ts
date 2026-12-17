@@ -3206,7 +3206,7 @@ describe('protected Windows desktop startup', () => {
     const h = harness();
     const capabilities = h.deps.capabilities;
     h.deps.capabilities = async () => ({
-      ...await capabilities(), platform: 'win32', privacyScreen: true,
+      ...await capabilities(), platform: 'win32', privacyScreen: true, privacyScreenOnStart: true,
     });
     h.deps.privacyScreen = vi.fn(async () => {});
     h.deps.stopPrivacyScreen = vi.fn();
@@ -3242,6 +3242,19 @@ describe('protected Windows desktop startup', () => {
     input();
     await expect(result).resolves.toMatchObject({ controlling: true, privacyActive: true });
     expect(observed).toEqual([{ peer: 'phone', controlling: true }]);
+  });
+
+  it.each([undefined, false])('cannot promote a manual-only privacy provider to protected start (%s)', async (intent) => {
+    const { deps, controller } = guarded();
+    const capabilities = deps.capabilities;
+    deps.capabilities = async () => ({ ...await capabilities(), privacyScreenOnStart: intent });
+    const response = await controller.request('phone', { op: 'capabilities' });
+    expect(response).toMatchObject({ privacyScreen: true });
+    expect(response).not.toHaveProperty('privacyScreenOnStart');
+    await expect(controller.request('phone', start)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(deps.privacyScreen).not.toHaveBeenCalled();
+    expect(deps.startInput).not.toHaveBeenCalled();
+    expect(controller.state).toBeNull();
   });
 
   it('requires Windows capability, provider, control and authorization', async () => {

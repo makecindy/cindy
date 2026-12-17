@@ -1354,6 +1354,12 @@ it('negotiates cursor-free capture on darwin only when requested', async () => {
   expect(h.deferRestart).toHaveBeenCalledWith(expect.any(Number));
 });
 
+it('keeps protected startup disabled on the Windows host until the release gate opens', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  const caps = await h.deps.capabilities();
+  expect(caps.privacyScreenOnStart).toBe(false);
+});
+
 it('prefers Chromium GPU capture on unlocked Windows and restores it after lock-screen fallback', async () => {
   vi.stubGlobal('process', { ...process, platform: 'win32' });
   const caps = await h.deps.capabilities();

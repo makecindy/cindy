@@ -1690,6 +1690,9 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         supportsNativePrivacyScreen() ||
         (enabled && nativeWayland() && (await supportsLinuxPrivacy())) ||
         (enabled && (await supportsX11PrivacyScreen())),
+      ...(process.platform === 'win32'
+        ? { privacyScreenOnStart: WINDOWS_PRIVACY_SCREEN_ENABLED && supportsNativePrivacyScreen() }
+        : {}),
       hostMute:
         process.platform === 'darwin' || process.platform === 'win32' || supportsLinuxMute(),
       clipboardText: desktopClipboard,
