@@ -1,3 +1,4 @@
+import { answerSetupWindow } from '../setup-migration/setupWindowCore.js';
 import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { createSessionPreferenceWindow } from './session-model-preference.desktop.js';
 import { checkedTransferStatus } from '../../shared/pluginTransferStatusCore.js';
@@ -12,6 +13,7 @@ import { app, webContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { COMPUTER_TOOL_NAMES } from '@cindy/mcps/computer';
+import { encodeComputerRpcError } from '../mcp-integrations/computer-contract.js';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import type { HostDelegationConfig } from '../host-delegation.js';
 import { getAuthState } from '../authManager.js';
@@ -109,6 +111,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
+        case 'setup.window': return answerSetupWindow(op, signal);
         case 'preference.prepareSessionModel':
         case 'preference.applySessionModel': {
           if (!applyPreference || op.owner?.dataOwnerId !== ownerId) throw Error('PLATFORM_OWNER_CHANGED');
@@ -171,7 +174,8 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
         case 'computer.call':
           if (typeof op.name !== 'string' || !COMPUTER_TOOL_NAMES.some(name => name === op.name) || !op.args || typeof op.args !== 'object' || Array.isArray(op.args)) throw Error('PLATFORM_OPERATION_INVALID');
           if (typeof op.context?.sessionId === 'string' && op.context.sessionId.trim()) computerSessions.add(op.context.sessionId.trim());
-          return computer.callTool(op.name as Parameters<typeof computer.callTool>[0], op.args, { ...op.context, signal });
+          return computer.callTool(op.name as Parameters<typeof computer.callTool>[0], op.args, { ...op.context, signal })
+            .catch(encodeComputerRpcError);
         case 'browser.call':
           return browser.call(op.request);
         case 'browser.dispose':

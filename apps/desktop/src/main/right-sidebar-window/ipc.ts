@@ -129,7 +129,8 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     }
     const preview = requireObject(r.pluginPreview, 'command.pluginPreview');
     if (!isPluginInstanceKey(preview.instanceId) || !isDataOwnerPushStamp(preview.ownerStamp) ||
-        (preview.reuseExisting !== undefined && preview.reuseExisting !== true)) {
+        (preview.reuseExisting !== undefined && preview.reuseExisting !== true) ||
+        (preview.remoteCard !== undefined && preview.remoteCard !== 'relay' && preview.remoteCard !== 'external')) {
       throwIpcError('INVALID_PARAMS', 'Invalid plugin preview context');
     }
     const { dataOwnerId, ownerGeneration } = preview.ownerStamp;
@@ -139,6 +140,7 @@ function parseCommand(raw: unknown): RsbWindowCommand {
         instanceId: preview.instanceId,
         ownerStamp: { dataOwnerId, ownerGeneration },
         ...(preview.reuseExisting === true ? { reuseExisting: true } : {}),
+        ...(preview.remoteCard !== undefined ? { remoteCard: preview.remoteCard } : {}),
       },
     };
   }

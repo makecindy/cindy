@@ -42,6 +42,27 @@ function fixture() {
 
 describe('viewer-sized desktop ownership', () => {
   it.each(['viewerDisplay', 'restoreViewerDisplay'] as const)(
+    'keeps control and safety intact for an unsupported %s request',
+    async (op) => {
+      const f = fixture();
+      delete f.deps.createViewerDisplay;
+      f.deps.stopPrivacyScreen = vi.fn();
+      f.deps.stopHostMute = vi.fn(async () => {});
+      const { lease } = await f.start();
+      await expect(
+        f.host.request('phone', { op, lease, width: 1280, height: 720 }),
+      ).rejects.toThrow('DESKTOP_VIEWER_DISPLAY_UNAVAILABLE');
+      expect(f.host.hasLease(lease)).toBe(true);
+      expect(f.host.state?.controlling).toBe(true);
+      expect(f.deps.stopInput).not.toHaveBeenCalled();
+      expect(f.deps.stopVideo).not.toHaveBeenCalled();
+      expect(f.deps.stopPrivacyScreen).not.toHaveBeenCalled();
+      expect(f.deps.stopHostMute).not.toHaveBeenCalled();
+      await f.host.stop();
+    },
+  );
+
+  it.each(['viewerDisplay', 'restoreViewerDisplay'] as const)(
     'revokes old safety effects and pending privacy initialization during %s',
     async (op) => {
       const f = fixture();

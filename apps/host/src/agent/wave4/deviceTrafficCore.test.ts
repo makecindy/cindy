@@ -701,8 +701,8 @@ test('retiring drains cross-hour pending backlog and empty final via m10CaptureR
   const rec2 = f.registerReporter(win2.documentId, 'direct-link', { generation: 2, stream: 'ch-2' });
 
   const nowHourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
-  const hour1Time = nowHourStart - 3_600_000 + 30_000;
-  const hour2Time = nowHourStart + 30_000;
+  const hour1Time = nowHourStart - 2 * 3_600_000 + 30_000;
+  const hour2Time = nowHourStart - 3_600_000 + 30_000;
   const tick1 = Math.floor(hour1Time / 15_000);
   const tick2 = Math.floor(hour2Time / 15_000);
   let clock = hour1Time;
