@@ -1078,7 +1078,8 @@ it.each([
     expect((await providerShareApi.listReceived()).shareBudgets).toEqual([{ shareId: share.shareId, remainingMs: 0 }]);
     expect(getReceivedShares()).toEqual([]);
 
-    state.card.mockResolvedValue({ shares: [share] });
+    const recovered = Promise.withResolvers<{ shares: typeof share[] }>();
+    state.card.mockReturnValue(recovered.promise);
     if (('code' in error && error.code === 'RATE_LIMITED') || ('status' in error && error.status === 429)) {
       const reads = state.card.mock.calls.length;
       await refreshReceivedShares('still-rate-limited');
@@ -1086,7 +1087,9 @@ it.each([
       expect(getReceivedShares()).toEqual([]);
       await vi.advanceTimersByTimeAsync(60_000);
     }
-    await refreshReceivedShares('network-recovered');
+    const refreshing = refreshReceivedShares('network-recovered');
+    recovered.resolve({ shares: [share] });
+    await refreshing;
     expect(getReceivedShares()).toEqual([share]);
     expect(resolveRemoteAgentTarget('share:wake-share')).toBe(providerShareHostPeer('wake-share', 'remote-host'));
     expect(changed).toHaveBeenLastCalledWith([share], true);
