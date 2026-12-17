@@ -224,6 +224,96 @@ describe('Cindy message inbox', () => {
     expect(h.deliveries.map(item => item.text)).toEqual(['a', 'b', 'c', 'd']);
   });
 
+  it('enforces the hourly limit when the clock advances between asynchronous deliveries in one batch', async () => {
+    let clockAdvance: ((ms: number) => void) | null = null;
+    const h = harness({
+      preferences: { ...now, hourlyCap: 2 },
+      beforeRequest: async path => {
+        if (path.endsWith('/claim')) clockAdvance?.(10);
+      },
+    });
+    clockAdvance = h.advance;
+    for (const text of ['a', 'b', 'c']) h.add(LIN, text);
+    await h.inbox.sync();
+    expect(h.deliveries.map(item => item.text)).toEqual(['a', 'b']);
+    expect(h.inbox.snapshot().capped).toEqual([LIN]);
+    expect(h.local().autoRuns[LIN]).toHaveLength(2);
+  });
+
+  it('enforces hourly limits independently per sender and preserves sender order when a cap expires mid-batch', async () => {
+    let clockAdvance: ((ms: number) => void) | null = null;
+    const h = harness({
+      preferences: { arrival: 'now', hourlyCap: 2 },
+      local: { autoRuns: { [LIN]: [1_700_000_000_000 + 86_400_000] } },
+      beforeRequest: async path => {
+        if (path.endsWith('/claim')) clockAdvance?.(10);
+      },
+    });
+    clockAdvance = h.advance;
+    h.add(LIN, 'lin-1');
+    h.add(KAI, 'kai-1');
+    h.add(LIN, 'lin-2');
+    h.add(KAI, 'kai-2');
+    h.add(LIN, 'lin-3');
+    await h.inbox.sync();
+    expect(h.deliveries.map(item => item.text)).toEqual(['lin-1', 'kai-1', 'lin-2', 'kai-2']);
+    expect(h.inbox.snapshot().capped).toEqual([LIN]);
+    expect(h.local().autoRuns[LIN]).toHaveLength(2);
+
+    let orderAdvance: ((ms: number) => void) | null = null;
+    const hOrder = harness({
+      preferences: { arrival: 'now', hourlyCap: 1 },
+      local: { autoRuns: { [LIN]: [1_700_000_000_000 - 3_599_000] } },
+      beforeRequest: async path => {
+        if (path.endsWith('/claim')) orderAdvance?.(2_000);
+      },
+    });
+    orderAdvance = hOrder.advance;
+    hOrder.add(LIN, 'lin-older');
+    hOrder.add(KAI, 'kai-between');
+    hOrder.add(LIN, 'lin-newer');
+    await hOrder.inbox.sync();
+    expect(hOrder.deliveries.map(item => item.text)).toEqual(['kai-between']);
+    expect(hOrder.inbox.snapshot().capped).toEqual([LIN]);
+
+    await hOrder.inbox.sync();
+    expect(hOrder.deliveries.map(item => item.text)).toEqual(['kai-between', 'lin-older']);
+    expect(hOrder.inbox.snapshot().capped).toEqual([LIN]);
+  });
+
+  it('counts continuations toward the advancing hourly cap while still honoring requested messages and mid-batch disposal', async () => {
+    let clockAdvance: ((ms: number) => void) | null = null;
+    const h = harness({
+      preferences: { ...now, hourlyCap: 1 },
+      beforeRequest: async path => {
+        if (path.endsWith('/claim')) clockAdvance?.(10);
+      },
+    });
+    clockAdvance = h.advance;
+    const first = h.add(LIN, 'first');
+    h.add(LIN, 'reply', { replyToId: first.id });
+    h.add(LIN, 'requested', { requestedAt: new Date(1_700_000_000_000).toISOString() });
+    await h.inbox.sync();
+    expect(h.deliveries.map(item => item.text)).toEqual(['first', 'requested']);
+    expect(h.inbox.snapshot().capped).toEqual([LIN]);
+    expect(h.local().autoRuns[LIN]).toHaveLength(1);
+
+    let disposeInbox: (() => void) | null = null;
+    const hDispose = harness({
+      preferences: { ...now, hourlyCap: 1 },
+      beforeRequest: async path => {
+        if (path.endsWith('/claim')) disposeInbox?.();
+      },
+    });
+    disposeInbox = () => hDispose.inbox.dispose();
+    hDispose.add(LIN, 'one');
+    hDispose.add(LIN, 'two');
+    await hDispose.inbox.sync();
+    expect(hDispose.posted('/claim')).toHaveLength(1);
+    expect(hDispose.deliveries).toEqual([]);
+    expect(hDispose.inbox.snapshot().capped).toEqual([]);
+  });
+
   it('never handles on a computer that is not the chosen one', async () => {
     const h = harness({ preferences: now, thisDevice: 'laptop' });
     h.add(LIN, 'ping');

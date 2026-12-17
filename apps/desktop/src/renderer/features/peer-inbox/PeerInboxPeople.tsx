@@ -11,8 +11,18 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SearchInput } from '@/components/ui/search-input';
 import { toast } from '@/components/ui/toast';
 import { resolveContextualDialogueTarget } from '@/features/cc-agent/lib/newTaskEntry';
+import type { NewMakerRouteState } from '@/features/cc-agent/lib/newMakerRouteState';
 import { ShareAvatar } from '@/features/provider-share/ShareAvatar';
-import { clearComposerVoiceDictation, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import {
+  clearComposerVoiceDictation,
+  draftHasContent,
+  flushDraft,
+  getDraft,
+  hasPendingDraftAttachments,
+  plainTextToTiptapDoc,
+  saveDraft,
+  tiptapDocHasContent,
+} from '@/lib/composerDraftStore';
 import { cn } from '@/lib/utils';
 
 import { patchPeerInboxPreferences, PeerInboxArrivalSelect, reportPeerInboxError } from './PeerInboxSettings';
@@ -28,6 +38,38 @@ type Listed = PeerInboxPerson & { receiving: boolean; relation?: 'accepted' | 'o
 type CardRelation = 'self' | 'colleague' | 'accepted' | 'outgoing' | 'incoming' | 'none';
 
 const SEARCH_DELAY_MS = 250;
+
+export function prefillPeerInboxMessageDraft(prompt: string): NewMakerRouteState {
+  const target = resolveContextualDialogueTarget();
+  flushDraft(target.draftKey);
+  const existing = getDraft(target.draftKey);
+  const added = plainTextToTiptapDoc(prompt);
+  const addedContent = added.content ?? [];
+  if ((existing && draftHasContent(existing)) || hasPendingDraftAttachments(target.draftKey)) {
+    const hasExistingText = tiptapDocHasContent(existing?.text);
+    const existingContent = hasExistingText ? (existing?.text?.content ?? []) : [];
+    const trailingMatches = addedContent.length > 0
+      && existingContent.length >= addedContent.length
+      && JSON.stringify(existingContent.slice(-addedContent.length)) === JSON.stringify(addedContent);
+    if (!hasExistingText) clearComposerVoiceDictation(target.draftKey);
+    saveDraft(target.draftKey, {
+      ...existing,
+      text: trailingMatches
+        ? existing?.text ?? added
+        : { ...added, content: [...existingContent, ...addedContent] },
+      attachments: existing?.attachments ?? [],
+      focusAtEnd: true,
+    });
+    return resolveContextualDialogueTarget({
+      deviceId: target.deviceId,
+      deviceName: target.deviceName,
+      preserveWorkspaceIfSameDevice: true,
+    }).routeState;
+  }
+  clearComposerVoiceDictation(target.draftKey);
+  saveDraft(target.draftKey, { text: added, attachments: [], focusAtEnd: true });
+  return target.routeState;
+}
 
 function useColleagues(query: string): Listed[] {
   const [colleagues, setColleagues] = useState<Listed[]>([]);
@@ -146,10 +188,9 @@ function PersonDetail({ person, snapshot }: { person: Listed; snapshot: PeerInbo
   const recent = snapshot.messages.filter(message => message.fromId === person.id || message.toId === person.id).slice(0, 20);
   const reachable = person.relation !== 'outgoing' && person.receiving;
   const startMessage = () => {
-    const target = resolveContextualDialogueTarget();
-    clearComposerVoiceDictation(target.draftKey);
-    saveDraft(target.draftKey, { text: plainTextToTiptapDoc(t('peerInbox.people.sendDraft', { name })), attachments: [] });
-    navigate('/cc-agent/new', { state: target.routeState });
+    navigate('/cc-agent/new', {
+      state: prefillPeerInboxMessageDraft(t('peerInbox.people.sendDraft', { name })),
+    });
   };
   const remove = async () => {
     if (!confirmingRemove) {

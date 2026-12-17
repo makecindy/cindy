@@ -344,17 +344,32 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   }
 
   async function pump(): Promise<void> {
+    if (disposed) return;
     if (!handlesHere()) {
       capped = new Set();
       return;
     }
     const state = await localState();
-    const now = ports.now();
-    const scheduleDue = isPeerInboxScheduleDue(state.lastScheduleAt, now, preferences.scheduleMinutes);
-    if (scheduleDue) await updateLocal(latest => ({ ...latest, lastScheduleAt: now }));
+    if (disposed) return;
+    if (!handlesHere()) {
+      capped = new Set();
+      return;
+    }
+    const scheduleNow = ports.now();
+    const scheduleDue = isPeerInboxScheduleDue(state.lastScheduleAt, scheduleNow, preferences.scheduleMinutes);
+    if (scheduleDue) await updateLocal(latest => ({ ...latest, lastScheduleAt: scheduleNow }));
+    if (disposed) return;
+    if (!handlesHere()) {
+      capped = new Set();
+      return;
+    }
     const nextCapped = new Set<string>();
     for (const message of messages.filter(item => item.state === 'new').reverse()) {
       if (disposed) return;
+      if (!handlesHere()) {
+        capped = new Set();
+        return;
+      }
       const decision = decidePeerInboxHandling({
         message: {
           id: message.id, fromId: message.fromId, replyToId: message.replyToId, requestedAt: message.requestedAt ?? null,
@@ -365,13 +380,21 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         isContinuation: Boolean(message.replyToId),
         autoRuns: (local ?? state).autoRuns[message.fromId],
         scheduleDue,
-        now,
+        now: ports.now(),
       });
       if (!decision.handle) {
         if (decision.reason === 'cap') nextCapped.add(message.fromId);
         continue;
       }
+      if (decision.counted && nextCapped.has(message.fromId)) {
+        continue;
+      }
       await startHandling(message, decision.counted, decision.continuation).catch(error => ports.warn('handle', error));
+    }
+    if (disposed) return;
+    if (!handlesHere()) {
+      capped = new Set();
+      return;
     }
     capped = nextCapped;
   }
