@@ -6579,10 +6579,14 @@
       },
       "followUp": {
         "label": "Metode kirim saat berjalan",
+        "hintBurst": "Pesan yang dikirim berdekatan menyela giliran aktif. Pesan masuk antrean setelah jeda terlampaui atau jika sudah ada pesan yang menunggu.",
+        "burstInterval": "Jeda antar pesan",
+        "burstSeconds": "{{count}} dtk",
         "hintQueue": "Saat tugas berjalan, tombol kirim dan {{send}} akan mengantre pesan.",
         "hintSteer": "Saat tugas berjalan, tombol kirim dan {{send}} akan menyisipkan pesan ke tugas yang sedang berjalan.",
         "ariaLabel": "Cara kirim saat tugas berjalan",
         "options": {
+          "burst": "Sela saat mengirim beruntun",
           "queue": "Antre",
           "steer": "Sisipkan"
         }
@@ -17354,6 +17358,7 @@
     },
     "sendButton": {
       "send": "Kirim pesan",
+      "burst": "Sela saat mengirim beruntun",
       "queue": "Antrekan pesan",
       "stop": "Hentikan pembuatan",
       "steer": "Sisipkan ke tugas saat ini"
@@ -18376,6 +18381,7 @@
     },
     "sendDelivery": {
       "menuAria": "Cara mengirim pesan ini",
+      "burstHint": "Sela dalam batas jeda",
       "queueHint": "Setelah balasan ini",
       "steerHint": "Pada langkah berikutnya",
       "setDefault": "Jadikan bawaan",

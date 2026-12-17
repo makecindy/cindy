@@ -45,6 +45,7 @@ export const personalizationDetailsSettings = defineSettings({
     keywordKeys: ['settings.composer.followUp.ariaLabel'],
     options: [
       { value: 'queue', labelKey: 'settings.composer.followUp.options.queue' },
+      { value: 'burst', labelKey: 'settings.composer.followUp.options.burst' },
       { value: 'steer', labelKey: 'settings.composer.followUp.options.steer' },
     ],
     textValues: () => ({ send: 'Enter' }),
@@ -58,6 +59,15 @@ export const personalizationDetailsSettings = defineSettings({
       '排队',
       '插话',
     ],
+  },
+  composerBurstInterval: {
+    id: 'settings.composer.followUp.burstInterval',
+    fallbackTargetId: 'settings-composer-follow-up',
+    tab: 'general',
+    targetId: 'settings-composer-burst-interval',
+    titleKey: 'settings.composer.followUp.burstInterval',
+    sectionKey: 'settings.sections.composer',
+    descriptionKey: 'settings.composer.followUp.hintBurst',
   },
   memoryMakerLabel: {
     id: 'settings.memory.maker.label',

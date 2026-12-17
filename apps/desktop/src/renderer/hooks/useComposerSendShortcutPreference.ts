@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { getVoiceInputSettings } from './useVoiceInputSettings';
-import type { ComposerFollowUpBehavior } from './useComposerFollowUpPreference';
+import { getAlternateComposerDelivery, type ComposerFollowUpBehavior } from './useComposerFollowUpPreference';
 import { findComposerVoiceInputConflict } from '@/voice-input/composerVoiceInputConflict';
 import { getComposerModifierShortcutLabel, hasComposerModifier } from '@/voice-input/composerShortcut';
 
@@ -9,7 +9,7 @@ export { getComposerModifierShortcutLabel, hasComposerModifier } from '@/voice-i
 
 export type ComposerSendShortcutPreference = 'enter' | 'smart' | 'modifier-enter';
 
-export type ComposerEnterIntent = 'queue' | 'steer' | 'native' | 'ignore' | null;
+export type ComposerEnterIntent = ComposerFollowUpBehavior | 'native' | 'ignore' | null;
 
 export type ComposerEnterEvent = Pick<
   KeyboardEvent,
@@ -65,7 +65,7 @@ export function resolveComposerEnterIntent(
 
   const { followUpBehavior } = options;
   const deliver = (mode: ComposerFollowUpBehavior) =>
-    options.turnRunning || options.queuePaused ? mode : 'queue';
+    options.turnRunning || options.queuePaused || mode === 'burst' ? mode : 'queue';
 
   if (preference === 'modifier-enter') {
     return hasModifier ? deliver(followUpBehavior ?? 'queue') : 'native';
@@ -80,7 +80,7 @@ export function resolveComposerEnterIntent(
 
   if (followUpBehavior === undefined) return deliver(hasModifier ? 'steer' : 'queue');
   if (hasModifier && options.alternateOnModifier) {
-    return deliver(followUpBehavior === 'steer' ? 'queue' : 'steer');
+    return deliver(getAlternateComposerDelivery(followUpBehavior));
   }
   return deliver(followUpBehavior);
 }

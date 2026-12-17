@@ -15,7 +15,7 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
-import type { ComposerFollowUpBehavior } from '@/hooks/useComposerFollowUpPreference';
+import { getAlternateComposerDelivery, type ComposerFollowUpBehavior } from '@/hooks/useComposerFollowUpPreference';
 import { hasComposerModifier } from '@/voice-input/composerShortcut';
 
 import './SendDeliveryTip.css';
@@ -26,7 +26,7 @@ const LONG_PRESS_MS = 450;
 const LONG_PRESS_SLOP_PX = 10;
 const NOW_DEFAULT_NOTE_MS = 1600;
 
-type Row = 'default' | 'alternate';
+type Row = 'default' | 'alternate' | 'explicit-steer';
 type OpenReason = 'hover' | 'focus' | 'pinned';
 
 export interface SendDeliveryTipProps {
@@ -68,7 +68,8 @@ export function SendDeliveryTip({
   children,
 }: SendDeliveryTipProps) {
   const { t } = useTranslation();
-  const alternateMode: ComposerFollowUpBehavior = defaultMode === 'steer' ? 'queue' : 'steer';
+  const burst = defaultMode === 'burst';
+  const alternateMode = getAlternateComposerDelivery(defaultMode);
 
   const focusMode = defaultMode === disabledMode ? alternateMode : defaultMode;
 
@@ -165,13 +166,13 @@ export function SendDeliveryTip({
 
   useLayoutEffect(() => {
     const tops: Partial<Record<ComposerFollowUpBehavior, number>> = {};
-    for (const mode of ['queue', 'steer'] as const) {
+    for (const mode of ['queue', 'steer', 'burst'] as const) {
       const row = rowRefs.current[mode];
       if (row) tops[mode] = row.offsetTop;
     }
     const previous = layoutRef.current;
     if (open && previous && previous.mode !== defaultMode && !prefersReducedMotion()) {
-      for (const mode of ['queue', 'steer'] as const) {
+      for (const mode of ['queue', 'steer', 'burst'] as const) {
         const row = rowRefs.current[mode];
         const from = previous.tops[mode];
         const to = tops[mode];
@@ -276,9 +277,12 @@ export function SendDeliveryTip({
     const focused = document.activeElement;
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
-      const next = focused === rowRefs.current[defaultMode] ? alternateMode : defaultMode;
-      rowRefs.current[next]?.focus();
-    } else if (event.key === 'ArrowLeft') {
+      const modes = (burst ? ['steer', alternateMode, defaultMode] as const : [alternateMode, defaultMode])
+        .filter(mode => mode !== disabledMode);
+      const index = modes.findIndex(mode => focused === rowRefs.current[mode]);
+      const direction = event.key === 'ArrowUp' ? -1 : 1;
+      rowRefs.current[modes[(index + direction + modes.length) % modes.length]]?.focus();
+    } else if (!burst && event.key === 'ArrowLeft') {
       event.preventDefault();
       swapRef.current?.focus();
     } else if (event.key === 'ArrowRight' && focused === swapRef.current) {
@@ -315,6 +319,7 @@ export function SendDeliveryTip({
   const modifierKey = platform === 'darwin' ? '⌘' : 'Ctrl';
   const modifierAria = platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter';
   const keysOf = (row: Row): { caps: string[]; aria: string } | null => {
+    if (row === 'explicit-steer') return null;
     const sendsWithEnter = row === 'default' ? defaultSendsWithEnter : false;
     if (sendsWithEnter) return { caps: ['↵'], aria: 'Enter' };
     if (row === 'default' || modifierSendsAlternate) return { caps: [modifierKey, '↵'], aria: modifierAria };
@@ -322,7 +327,7 @@ export function SendDeliveryTip({
   };
 
   const renderRow = (mode: ComposerFollowUpBehavior, row: Row) => {
-    const noteShown = row === 'alternate' ? swapPreview : nowDefault;
+    const noteShown = !burst && (row === 'alternate' ? swapPreview : nowDefault);
     const keys = keysOf(row);
     return (
       <button
@@ -402,6 +407,7 @@ export function SendDeliveryTip({
         alignOffset={-4}
         collisionPadding={8}
         data-touch={touch ? '' : undefined}
+        data-burst={burst ? '' : undefined}
         data-preview={swapPreview ? '' : undefined}
         className="send-delivery-tip z-tooltip w-max border-0 bg-[var(--tooltip-bg)] p-1 text-13 text-[var(--tooltip-text)]"
         onOpenAutoFocus={(event) => event.preventDefault()}
@@ -420,7 +426,7 @@ export function SendDeliveryTip({
         onKeyDown={onContentKeyDown}
         onBlur={onContentBlur}
       >
-        <button
+        {!burst && <button
           ref={swapRef}
           type="button"
           role="menuitem"
@@ -446,9 +452,10 @@ export function SendDeliveryTip({
           onBlur={() => setSwapHot(false)}
         >
           <ArrowUpDown aria-hidden size={13} strokeWidth={2} style={{ transform: `rotate(${swapTurns * 180}deg)` }} />
-        </button>
+        </button>}
         <div className="send-delivery-rows">
           <span aria-hidden className="send-delivery-glide" data-on={active} />
+          {burst && renderRow('steer', 'explicit-steer')}
           {renderRow(alternateMode, 'alternate')}
           {renderRow(defaultMode, 'default')}
         </div>

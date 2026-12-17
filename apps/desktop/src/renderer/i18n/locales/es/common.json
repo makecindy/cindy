@@ -6673,10 +6673,14 @@
       },
       "followUp": {
         "label": "Envío mientras la tarea se ejecuta",
+        "hintBurst": "Los mensajes enviados en rápida sucesión intervienen en el turno actual. Se ponen en cola si se supera el intervalo o ya hay mensajes en espera.",
+        "burstInterval": "Intervalo entre envíos",
+        "burstSeconds": "{{count}} s",
         "hintQueue": "Mientras la tarea se ejecuta, el botón de enviar y {{send}} ponen el mensaje en cola.",
         "hintSteer": "Mientras la tarea se ejecuta, el botón de enviar y {{send}} dan indicaciones a la tarea en curso.",
         "ariaLabel": "Envío durante la ejecución de la tarea",
         "options": {
+          "burst": "Intervenir al enviar seguido",
           "queue": "Poner en cola",
           "steer": "Dar indicaciones"
         }
@@ -17539,6 +17543,7 @@
     },
     "sendButton": {
       "send": "Enviar mensaje",
+      "burst": "Intervenir al enviar seguido",
       "queue": "Poner mensaje en cola",
       "stop": "Detener generación",
       "steer": "Dar indicaciones a la tarea en curso"
@@ -18571,6 +18576,7 @@
     },
     "sendDelivery": {
       "menuAria": "Cómo enviar este mensaje",
+      "burstHint": "Intervenir dentro del intervalo",
       "queueHint": "Tras esta respuesta",
       "steerHint": "En el siguiente paso",
       "setDefault": "Usar por defecto",

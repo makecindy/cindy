@@ -6673,10 +6673,14 @@
       },
       "followUp": {
         "label": "Envoi pendant l'exécution",
+        "hintBurst": "Les messages rapprochés interviennent dans le tour en cours. Ils rejoignent la file après l’intervalle ou si des messages attendent déjà.",
+        "burstInterval": "Intervalle entre les envois",
+        "burstSeconds": "{{count}} s",
         "hintQueue": "Pendant l'exécution de la tâche, le bouton d'envoi et {{send}} mettent le message en file d'attente.",
         "hintSteer": "Pendant l'exécution de la tâche, le bouton d'envoi et {{send}} réorientent la tâche en cours.",
         "ariaLabel": "Envoi pendant l'exécution de la tâche",
         "options": {
+          "burst": "Intervenir lors d’envois rapprochés",
           "queue": "File d'attente",
           "steer": "Réorienter"
         }
@@ -17539,6 +17543,7 @@
     },
     "sendButton": {
       "send": "Envoyer le message",
+      "burst": "Intervenir lors d’envois rapprochés",
       "queue": "Mettre le message en file d'attente",
       "stop": "Arrêter la génération",
       "steer": "Réorienter la tâche en cours"
@@ -18571,6 +18576,7 @@
     },
     "sendDelivery": {
       "menuAria": "Comment envoyer ce message",
+      "burstHint": "Intervenir dans l’intervalle",
       "queueHint": "Après cette réponse",
       "steerHint": "À la prochaine étape",
       "setDefault": "Définir par défaut",

@@ -4993,6 +4993,7 @@ function CCAgentSessionContent({
       mentions?: MentionedResource[],
       opts?: {
         deliveryMode?: MessageDeliveryMode;
+        burstFollowUpSeconds?: number;
         providerId?: string | null;
         baselineRecovery?: boolean;
         managedSourceRecovery?: boolean;
@@ -5390,6 +5391,7 @@ function CCAgentSessionContent({
       const replyQuote = botChatIdentity && !opts?.independent ? getPendingBotReplyQuote(sessionId) : null;
       const callerBeforeEnqueue = opts?.beforeEnqueue;
       const sendOptions = {
+        ...(opts?.burstFollowUpSeconds !== undefined ? { burstFollowUpSeconds: opts.burstFollowUpSeconds } : {}),
         ...(replyQuote ? { replyQuote } : {}),
         beforeEnqueue: vendorAuthBeforeEnqueue || recordRebalance ? async () => {
           if (vendorAuthBeforeEnqueue && !(await vendorAuthBeforeEnqueue())) return false;

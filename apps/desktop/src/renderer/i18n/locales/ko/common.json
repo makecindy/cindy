@@ -6532,10 +6532,14 @@
       },
       "followUp": {
         "label": "실행 중 전송 방식",
+        "hintBurst": "짧은 간격으로 보낸 메시지는 현재 차례에 끼어듭니다. 간격을 넘었거나 대기 중인 메시지가 있으면 대기열에 추가됩니다.",
+        "burstInterval": "연속 전송 간격",
+        "burstSeconds": "{{count}}초",
         "hintQueue": "작업 실행 중에는 전송 버튼과 {{send}}로 대기열에 추가합니다.",
         "hintSteer": "작업 실행 중에는 전송 버튼과 {{send}}로 실행 중인 작업에 끼어듭니다.",
         "ariaLabel": "작업 실행 중 전송 방식",
         "options": {
+          "burst": "연속 전송 시 끼어들기",
           "queue": "대기열에 추가",
           "steer": "끼어들기"
         }
@@ -17286,6 +17290,7 @@
     },
     "sendButton": {
       "send": "메시지 전송",
+      "burst": "연속 전송 시 끼어들기",
       "queue": "대기열에 추가",
       "stop": "생성 중지",
       "steer": "실행 중인 작업에 끼어들기"
@@ -18299,6 +18304,7 @@
     },
     "sendDelivery": {
       "menuAria": "이 메시지를 보내는 방법",
+      "burstHint": "간격 이내에 끼어들기",
       "queueHint": "이번 응답이 끝난 후",
       "steerHint": "다음 단계에서 처리",
       "setDefault": "기본값으로 설정",

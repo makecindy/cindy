@@ -6673,10 +6673,14 @@
       },
       "followUp": {
         "label": "Envio durante a execução",
+        "hintBurst": "As mensagens enviadas em sequência intervêm no turno atual. Entram na fila após o intervalo ou se já houver mensagens em espera.",
+        "burstInterval": "Intervalo entre envios",
+        "burstSeconds": "{{count}} s",
         "hintQueue": "Enquanto a tarefa decorre, o botão de enviar e {{send}} colocam a mensagem em fila.",
         "hintSteer": "Enquanto a tarefa decorre, o botão de enviar e {{send}} orientam a tarefa em curso.",
         "ariaLabel": "Envio enquanto a tarefa decorre",
         "options": {
+          "burst": "Intervir em envios seguidos",
           "queue": "Colocar em fila",
           "steer": "Orientar"
         }
@@ -17539,6 +17543,7 @@
     },
     "sendButton": {
       "send": "Enviar mensagem",
+      "burst": "Intervir em envios seguidos",
       "queue": "Colocar mensagem em fila",
       "stop": "Parar geração",
       "steer": "Orientar a tarefa em curso"
@@ -18571,6 +18576,7 @@
     },
     "sendDelivery": {
       "menuAria": "Como enviar esta mensagem",
+      "burstHint": "Intervir dentro do intervalo",
       "queueHint": "Após esta resposta",
       "steerHint": "No passo seguinte",
       "setDefault": "Tornar predefinição",

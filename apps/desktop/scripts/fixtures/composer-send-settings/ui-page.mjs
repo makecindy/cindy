@@ -10,14 +10,33 @@ export default {
   cases: {
     default: { about: 'Queue is the default; choosing Steer then Queue rewrites the hint and leaves no badge or restore control', data: {} },
     'modifier-send': { about: 'Cmd+Enter is the send key: the row names only that key', data: { followUp: 'steer', sendKey: 'modifier-enter' } },
+    burst: { about: 'Opting into quick follow-ups reveals the 30-second interval and persists five-second steps', data: {} },
     narrow: { about: 'Long localized copy wraps inside a 360px column', data: { followUp: 'steer', narrow: true }, viewport: { width: 400, height: 460 } },
   },
   async check(page, ui) {
     const queue = page.getByRole('radio', { name: await ui.t('settings.composer.followUp.options.queue'), exact: true });
     const steer = page.getByRole('radio', { name: await ui.t('settings.composer.followUp.options.steer'), exact: true });
+    const interval = page.getByRole('slider', { name: await ui.t('settings.composer.followUp.burstInterval') });
     const stored = () => page.evaluate(() => localStorage.getItem('chat.followUpBehavior'));
     assert.equal(await page.getByRole('button', { name: await ui.t('settings.defaults.restore'), exact: true }).count(), 0);
     assert.equal(await page.getByText(await ui.t('settings.defaults.customizedBadge'), { exact: true }).count(), 0);
+    assert.equal(await interval.count(), 0);
+    if (ui.case === 'burst') {
+      const burst = page.getByRole('radio', { name: await ui.t('settings.composer.followUp.options.burst') });
+      assert.equal(await queue.getAttribute('aria-checked'), 'true');
+      await burst.click();
+      assert.equal(await interval.getAttribute('aria-valuemin'), '5');
+      assert.equal(await interval.getAttribute('aria-valuemax'), '60');
+      assert.equal(await interval.getAttribute('aria-valuenow'), '30');
+      await ui.capture('burst-selected');
+      await interval.press('ArrowRight');
+      assert.equal(await interval.getAttribute('aria-valuenow'), '35');
+      await queue.click();
+      assert.equal(await interval.count(), 0);
+      await burst.click();
+      assert.equal(await interval.getAttribute('aria-valuenow'), '35');
+      return;
+    }
     if (ui.case === 'default') {
       assert.equal(await queue.getAttribute('aria-checked'), 'true');
       assert.equal(await stored(), null);

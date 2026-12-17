@@ -107,6 +107,7 @@ interface UseCCAgentChatReturn {
     files?: AttachedFile[],
     mentions?: MentionedResource[],
     opts?: {
+      burstFollowUpSeconds?: number;
       vendorOptions?: Record<string, unknown>;
       quotesEncoded?: boolean;
       agentReferences?: AgentInputReference[];
@@ -451,6 +452,7 @@ export function useCCAgentChat(
       files?: AttachedFile[],
       mentions?: MentionedResource[],
       opts?: {
+        burstFollowUpSeconds?: number;
         vendorOptions?: Record<string, unknown>;
         quotesEncoded?: boolean;
         agentReferences?: AgentInputReference[];

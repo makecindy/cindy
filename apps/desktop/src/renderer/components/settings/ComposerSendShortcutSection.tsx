@@ -2,41 +2,66 @@ import { personalizationDetailsSettings } from './PersonalizationDetails.setting
 import { useTranslation } from 'react-i18next';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { useComposerFollowUpPreference } from '@/hooks/useComposerFollowUpPreference';
+import { useComposerBurstInterval, useComposerFollowUpPreference } from '@/hooks/useComposerFollowUpPreference';
+import { COMPOSER_BURST_INTERVAL } from '../../../shared/composerBurstFollowUp';
+import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import {
   getComposerModifierShortcutLabel,
   getComposerSendShortcutLabel,
   useComposerSendShortcutPreference,
 } from '@/hooks/useComposerSendShortcutPreference';
 import { toast } from '@/lib/toast';
-import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useSettingDefinition } from './useSettingDefinition';
 
 function ComposerFollowUpRow() {
   const { t } = useTranslation();
   const { preference: sendShortcut } = useComposerSendShortcutPreference();
   const { preference, setPreference } = useComposerFollowUpPreference();
+  const [seconds, setSeconds] = useComposerBurstInterval();
   const setting = useSettingDefinition(personalizationDetailsSettings.composerFollowUpBehaviorLabel);
+  const intervalSetting = useSettingDefinition(personalizationDetailsSettings.composerBurstInterval);
   const send = getComposerSendShortcutLabel(sendShortcut, window.electronAPI?.platform);
+  const hint = preference === 'burst' ? 'hintBurst' : preference === 'steer' ? 'hintSteer' : 'hintQueue';
+  const intervalValue = t('settings.composer.followUp.burstSeconds', { count: seconds });
 
   return (
-    <SettingsRow
-      {...setting.anchorProps}
-      className="cindy-segmented-row"
-      title={setting.title}
-      hint={t(`settings.composer.followUp.hint${preference === 'steer' ? 'Steer' : 'Queue'}`, { send })}
-      trailing={
-        <div className="cindy-segmented-row-actions">
-          <SegmentedControl
-            {...setting.controlProps}
-            aria-label={t('settings.composer.followUp.ariaLabel')}
-            value={preference}
-            onValueChange={setPreference}
-            options={setting.options}
-          />
-        </div>
-      }
-    />
+    <>
+      <SettingsRow
+        {...setting.anchorProps}
+        className="cindy-segmented-row"
+        title={setting.title}
+        hint={t(`settings.composer.followUp.${hint}`, { send })}
+        trailing={
+          <div className="cindy-segmented-row-actions">
+            <SegmentedControl
+              {...setting.controlProps}
+              aria-label={t('settings.composer.followUp.ariaLabel')}
+              value={preference}
+              onValueChange={setPreference}
+              options={setting.options}
+            />
+          </div>
+        }
+      />
+      {preference === 'burst' && (
+        <SettingsBlock {...intervalSetting.anchorProps} className="py-2.5">
+          <TrackbarRow label={intervalSetting.title} value={intervalValue}>
+            <Slider
+              {...intervalSetting.controlProps}
+              aria-label={intervalSetting.title}
+              aria-valuetext={intervalValue}
+              min={COMPOSER_BURST_INTERVAL.min}
+              max={COMPOSER_BURST_INTERVAL.max}
+              step={COMPOSER_BURST_INTERVAL.step}
+              value={[seconds]}
+              onValueChange={([value]) => setSeconds(value)}
+            />
+          </TrackbarRow>
+        </SettingsBlock>
+      )}
+    </>
   );
 }
 
