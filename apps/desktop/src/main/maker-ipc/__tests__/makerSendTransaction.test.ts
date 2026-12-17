@@ -25,7 +25,7 @@ import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
 import * as imPorts from '../../im/shared/runtimePorts.js';
 import { createHash } from 'node:crypto';
 import { createNativeHistoryRelocator } from '../../remote-agent/controller/relocateNativeHistory';
-import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient.js';
+import { RemoteAgentRemoteError, RemoteStartupDeadlineError } from '../../remote-agent/controller/runClient.js';
 import type { SharedReconnectSendEvidence } from '../../remote-agent/controller/proxyHandle.js';
 import type { NativeHistoryCommand } from '../../remote-agent/nativeHistoryTransfer';
 import * as logger from '../../logger.js';
@@ -52,6 +52,7 @@ import {
   createConsoleLogger,
   type AcpLineTransport,
   AcpActionRequiredError,
+  AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
   CodexResumePreparationBlockedError,
   PI_CACHE_RECOVERY_EXPECTATION,
@@ -143,7 +144,7 @@ import {
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../sessionAgentSwitchHandler';
 import { registerMakerSessionSendHandler } from '../sessionSendHandler';
-import type { DesktopMakerSendResult } from '../../maker-host/send-outcome';
+import { REMOTE_STARTUP_CLEANUP, type DesktopMakerSendResult } from '../../maker-host/send-outcome';
 import { setSessionRuntimeHarness } from '../sessionRuntimeHarnessSelection';
 import { createBotModelRouteReconciler } from '../botModelRouteReconciler';
 import { runSessionExecutionAction } from '../sessionExecutionActions';
@@ -1617,6 +1618,25 @@ describe('maker SEND transaction', () => {
       expect(deps.createDbMessage).not.toHaveBeenCalled();
     },
   );
+
+  it.each([true, false])('carries a local cleanup fence only for a trusted device deadline (%s)', async trusted => {
+    const deadline = new RemoteStartupDeadlineError('peer');
+    const whenStopped = Promise.resolve();
+    const pending = new AgentStartupCleanupPendingError(deadline.message, {
+      cause: trusted ? deadline : new Error(deadline.message), whenStopped,
+    });
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: async () => { throw pending; },
+    });
+    const { outcome } = await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'original', {
+      id: 'session-1', agentKind: 'acp', workingDir: '/repo', model: 'plugin-model', agentDeviceId: 'peer',
+    });
+    expect(outcome).toMatchObject({ code: 'LAZY_CREATE_FAILED', startupAdmission: 'no-automatic-replay' });
+    if (outcome.kind !== 'host-send') throw new Error('expected host failure');
+    expect(outcome[REMOTE_STARTUP_CLEANUP]).toBe(trusted ? whenStopped : undefined);
+    expect(structuredClone(outcome)[REMOTE_STARTUP_CLEANUP]).toBeUndefined();
+  });
 
   it('returns the plugin action and original guidance from a failed ACP bootstrap without dispatching', async () => {
     const stopped = new AgentStartupStoppedError(new AcpActionRequiredError({

@@ -76,6 +76,12 @@ const MAX_REPLY_DELIVER_ATTEMPTS = 30;
 const MAX_PUSH_DELIVER_ATTEMPTS = 30;
 const deliveryGates = new WeakMap<RemoteAgentPoller, RemoteAgentDeliveryGate>();
 
+export class RemoteStartupDeadlineError extends Error {
+  constructor(readonly deviceId: string) {
+    super('[REMOTE_AGENT_TIMEOUT] Remote session startup timed out after 30s.');
+  }
+}
+
 export class RemoteAgentRemoteError extends Error {
   constructor(readonly info: RemoteAgentErrorInfo, readonly phase?: 'start') {
     super(info.message || info.code);

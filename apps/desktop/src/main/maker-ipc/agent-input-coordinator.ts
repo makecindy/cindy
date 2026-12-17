@@ -102,7 +102,7 @@ import type { touchUserSendInDb } from '../localDb/ipc/sessions.js';
 import { isQueueEditConfirmation, sameEditDocument, type QueueEditConfirmation, type QueueEditHandle, type QueueEditHolder } from './queueEditConfirmation.js';
 import type { AgentInputQueueSnapshotItem, AgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
 import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
-import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '../maker-host/send-outcome.js';
+import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION, REMOTE_STARTUP_CLEANUP } from '../maker-host/send-outcome.js';
 import { sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
@@ -7738,13 +7738,15 @@ export class AgentInputCoordinator {
       const startupModelGroupRecoverable = !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
         && !!startupFailureSignals
         && this.isResumableTurnErrorCandidate(sessionId, message, startupFailureSignals, item);
-      const manualRemoteFailure = this.manualUiInputs.has(item) && result.kind === 'host-send'
-        && result.code === 'LAZY_CREATE_FAILED'
+      const deferredRemoteStartup = result.kind === 'host-send' && !!result[REMOTE_STARTUP_CLEANUP];
+      const manualRemoteFailure = this.manualUiInputs.has(item) && !isAutomaticOriginItem(item)
+        && result.kind === 'host-send' && (result.code === 'LAZY_CREATE_FAILED' || deferredRemoteStartup)
         && !!(result.remoteAgentDeviceId || item.createOpts?.agentDeviceId)
         && isRemoteStartupRestartRecoverableError(message);
-      const remoteStartupTakeover = !manualRemoteFailure && !blockStartupRecovery && !modelNotFound && !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
+      const remoteStartupTakeover = !manualRemoteFailure && (!blockStartupRecovery || deferredRemoteStartup)
+        && !modelNotFound && !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
         && !startupAdmission && !startupModelGroupRecoverable && !item.orcaReportDelivery
-        && result.kind === 'host-send' && result.code === 'LAZY_CREATE_FAILED'
+        && result.kind === 'host-send' && (result.code === 'LAZY_CREATE_FAILED' || deferredRemoteStartup)
         && latest.pendingQueue[0] === item
         ? this.scheduleRemoteStartupRecovery(sessionId, latest, item, message, result)
         : null;
@@ -8267,9 +8269,18 @@ export class AgentInputCoordinator {
 
     const abandonLease = (): void => {
       if (!isLeaseCurrent()) return;
+      if (!isOwnerScopeCurrent()) {
+        this.cancelRemoteStartupLease(state, { clearProjection: true });
+        return;
+      }
       this.abandonAutoResume(sessionId, message, attemptToken);
       if (state.remoteStartupLease === lease) {
         this.cancelRemoteStartupLease(state, { clearProjection: true });
+      }
+      if (result[REMOTE_STARTUP_CLEANUP] && !state.queueAbortPending && state.pendingQueue[0] === item
+        && state.recovery?.kind === 'queue-head' && state.recovery.clientId === item.clientId && !state.autoResumePending) {
+        this.notifyRejectedUserTurn(sessionId, item);
+        if (item.origin?.kind === 'scheduler') this.deps.onScheduledStartupRejected?.(sessionId, item, message);
       }
     };
 
@@ -8333,11 +8344,24 @@ export class AgentInputCoordinator {
       (t as { unref?: () => void }).unref?.();
       return t;
     });
-    const remainingMs = Math.max(0, deadlineAt - current);
-    const delay = remoteStartupRestartBackoffMs(attempt, remainingMs, port.delayMs);
-    lease.timer = setTimer(fire, delay);
-    if (port.onPeerRecovered) {
-      lease.offRecovered = port.onPeerRecovered(agentDeviceId, fire);
+    const arm = () => {
+      if (!isLeaseCurrent()) return;
+      const remainingMs = Math.max(0, deadlineAt - this.remoteStartupNow());
+      if (!remainingMs || !isOwnerScopeCurrent()) return fire();
+      lease.timer = setTimer(fire, remoteStartupRestartBackoffMs(attempt, remainingMs, port.delayMs));
+      if (port.onPeerRecovered) lease.offRecovered = port.onPeerRecovered(agentDeviceId, fire);
+    };
+    const cleanup = result[REMOTE_STARTUP_CLEANUP];
+    if (cleanup) {
+      lease.timer = setTimer(abandonLease, deadlineAt - current);
+      void cleanup.then(() => {
+        if (!isLeaseCurrent()) return;
+        this.clearRemoteStartupLeaseWait(lease);
+        lease.awaitingWake = true;
+        arm();
+      }, abandonLease);
+    } else {
+      arm();
     }
 
     log.info('remote startup transient failure; scheduling silent retry', {

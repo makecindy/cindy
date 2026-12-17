@@ -61,7 +61,7 @@ import {
   type LocalManagedSkill,
 } from './projectFiles';
 import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from './localEnvironment.js';
-import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker, remoteAgentLinkError } from './runClient';
+import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, RemoteStartupDeadlineError, remoteAgentInvoker, remoteAgentLinkError } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { readProviderGroupBinding } from '../../provider-group/bindings.desktop.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
@@ -1560,7 +1560,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const shared = !!parseProviderShareAgentDeviceId(input.deviceId) || deps.isSharedProviderDevice?.(input.deviceId) === true;
     const attempt = registerPendingRemoteStart(input.options.sessionId);
     const startupTimer = shared ? undefined : setTimeout(() => {
-      attempt.abort(new Error('[REMOTE_AGENT_TIMEOUT] Remote session startup timed out after 30s.'));
+      attempt.abort(new RemoteStartupDeadlineError(input.deviceId));
     }, 30_000);
     let startup!: Promise<AgentSessionHandle>;
     let rejectCancelled!: (error: unknown) => void;

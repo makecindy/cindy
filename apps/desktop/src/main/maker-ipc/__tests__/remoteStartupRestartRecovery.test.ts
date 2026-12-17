@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
-import { createHostSendFailure } from '../../maker-host/send-outcome.js';
+import { AgentInputCoordinator, markManualSchedulerContinuation, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
+import { createHostSendFailure, REMOTE_STARTUP_CLEANUP } from '../../maker-host/send-outcome.js';
 import { probeSharedTask, readStartupRecoveryRemainingMs } from '../../../shared/sharedTaskRecovery.js';
 import {
   REMOTE_STARTUP_DEFAULT_MAX_ATTEMPTS,
@@ -23,6 +23,7 @@ interface HarnessOptions {
   delayMs?: (attempt: number) => number;
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
+  onScheduledStartupRejected?: AgentInputCoordinatorDeps['onScheduledStartupRejected'];
   onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
   sendToAgent?: AgentInputCoordinatorDeps['sendToAgent'];
 }
@@ -47,6 +48,7 @@ function createHarness(opts: HarnessOptions = {}) {
     createUserMessage: vi.fn(async () => ({}) as never),
     touchUserSend: vi.fn(async () => {}),
     emitProjection,
+    ...(opts.onScheduledStartupRejected ? { onScheduledStartupRejected: opts.onScheduledStartupRejected } : {}),
     ...(opts.onNetworkRecoverableError ? { onNetworkRecoverableError: opts.onNetworkRecoverableError } : {}),
     ...(opts.onUserEnqueue ? { onUserEnqueue: opts.onUserEnqueue } : {}),
     ...(opts.screenUserMessage ? { screenUserMessage: opts.screenUserMessage } : {}),
@@ -169,7 +171,7 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     const onPeerRecovered = vi.fn((_device: string, _wake: () => void) => () => {});
     const { coordinator } = createHarness({ sendToAgent, onPeerRecovered });
     coordinator.enqueue('scheduled', { ...remoteItem('job', 'peer'),
-      origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'nightly' } });
+      origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'nightly', runId: 'run' } }, { manualUiSend: true });
     await vi.advanceTimersByTimeAsync(0);
     expect(coordinator.getProjection('scheduled').autoResumePending).toMatchObject({ attempt: 1 });
     onPeerRecovered.mock.calls[0][1]();
@@ -177,6 +179,52 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(sendToAgent).toHaveBeenCalledTimes(2);
     expect(coordinator.getProjection('scheduled')).toMatchObject({ error: null, pendingQueue: [] });
   });
+
+  it('keeps a manually continued schedule actionable on startup failure', async () => {
+    vi.useFakeTimers();
+    const { coordinator, sendToAgent } = createHarness();
+    coordinator.enqueue('manual', markManualSchedulerContinuation({ ...remoteItem('job', 'peer'),
+      origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'nightly', runId: 'run' } }), { manualUiSend: true });
+    await vi.advanceTimersByTimeAsync(REMOTE_STARTUP_WINDOW_MS);
+    expect(coordinator.getProjection('manual').error).toContain('[TIMEOUT]');
+    expect(sendToAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['confirmed', 'rejected', 'stopped', 'expired', 'manual', 'orca', 'unrelated'])(
+    'fences recovery on remote startup cleanup: %s', async mode => {
+      vi.useFakeTimers();
+      const cleanup = Promise.withResolvers<void>();
+      const failure = createHostSendFailure('LAZY_CREATE_FAILED', '[REMOTE_AGENT_TIMEOUT] deadline',
+        { remoteAgentDeviceId: 'peer', startupAdmission: 'no-automatic-replay' });
+      if (mode !== 'unrelated') Object.defineProperty(failure, REMOTE_STARTUP_CLEANUP, { value: cleanup.promise });
+      const sendToAgent = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>()
+        .mockResolvedValueOnce(failure)
+        .mockResolvedValue({ kind: 'session-dispatch', source: 'test', dispatched: true });
+      const onPeerRecovered = vi.fn(() => () => {});
+      const onScheduledStartupRejected = vi.fn();
+      const { coordinator } = createHarness({ sendToAgent, onPeerRecovered, onScheduledStartupRejected, delayMs: () => 100 });
+      const input = remoteItem('input', 'peer');
+      coordinator.enqueue('task', mode === 'manual' ? input : {
+        ...input, origin: mode === 'orca' ? { kind: 'orca', senderLabel: 'lead' }
+          : { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'nightly', runId: 'run' },
+      }, { manualUiSend: mode !== 'orca' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(onPeerRecovered).not.toHaveBeenCalled();
+      expect(sendToAgent).toHaveBeenCalledTimes(1);
+      if (mode === 'stopped') coordinator.stop('task');
+      if (mode === 'expired') await vi.advanceTimersByTimeAsync(REMOTE_STARTUP_WINDOW_MS);
+      if (mode === 'rejected') cleanup.reject(new Error('not stopped'));
+      else cleanup.resolve();
+      await vi.advanceTimersByTimeAsync(REMOTE_STARTUP_WINDOW_MS);
+      const resumed = mode === 'confirmed' || mode === 'orca';
+      expect(sendToAgent).toHaveBeenCalledTimes(resumed ? 2 : 1);
+      const projection = coordinator.getProjection('task');
+      expect(projection.autoResumePending).toBeUndefined();
+      expect(onScheduledStartupRejected).toHaveBeenCalledTimes(['rejected', 'expired', 'unrelated'].includes(mode) ? 1 : 0);
+      if (resumed) expect(projection.pendingQueue).toEqual([]);
+      if (['manual', 'rejected', 'expired'].includes(mode)) expect(projection.error).toContain('REMOTE_AGENT_TIMEOUT');
+    },
+  );
 
   it('schedules silent retry without notice (up to 5 attempts) and wakes immediately when peer recovers', async () => {
     vi.useFakeTimers();

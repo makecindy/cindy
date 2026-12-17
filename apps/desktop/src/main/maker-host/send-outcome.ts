@@ -26,6 +26,7 @@ export const HOST_SEND_FAILURE_CODES = [
 
 export type HostSendFailureCode = (typeof HOST_SEND_FAILURE_CODES)[number];
 
+export const REMOTE_STARTUP_CLEANUP = Symbol('remoteStartupCleanup');
 export const HOST_STARTUP_ERROR_REASON = Symbol('hostStartupErrorReason');
 export const LOCAL_ACP_STARTUP_RETRY_GENERATION = Symbol('localAcpStartupRetryGeneration');
 
@@ -34,6 +35,7 @@ export type HostSendOutcome = {
   accepted: false;
   code: HostSendFailureCode;
   message: string;
+  [REMOTE_STARTUP_CLEANUP]?: Promise<void>;
   [HOST_STARTUP_ERROR_REASON]?: ReturnType<typeof byokModelRelayErrorReason>;
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   busySessionIds?: string[];
