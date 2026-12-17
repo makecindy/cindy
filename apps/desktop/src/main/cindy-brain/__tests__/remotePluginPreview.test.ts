@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { request, Server } from 'node:http';
+import { createServer, request, Server } from 'node:http';
+import type { InstalledGhost } from '../../../shared/ghost.js';
+import { MobilePluginPreview, readMobilePreview } from '../mobilePreview.js';
 import {
   closeRemotePluginPreviews,
   openRemotePluginPreview,
@@ -73,8 +75,8 @@ function get(url: string, headers: Record<string, string> = {}) {
   });
 }
 
-async function openWithCookie(deps: RemotePluginPreviewDeps) {
-  const { url } = await openRemotePluginPreview(deps, target);
+async function openWithCookie(deps: RemotePluginPreviewDeps, previewTarget = target) {
+  const { url } = await openRemotePluginPreview(deps, previewTarget);
   const first = await get(url);
   const cookie = String((first.headers['set-cookie'] as string[])[0]).split(';')[0];
   return { url, origin: new URL(url).origin, first, cookie };
@@ -86,6 +88,42 @@ afterEach(async () => {
 });
 
 describe('remote plugin preview relay', () => {
+  it('serves a same-origin host redirect at its final path, so relative assets resolve there', async () => {
+    const host = createServer((req, res) => {
+      if (req.url === '/game') return res.writeHead(302, { Location: '/game/?lang=zh#stage' }).end();
+      if (req.url === '/game/?lang=zh') return res.writeHead(200, { 'Content-Type': 'text/html' })
+        .end('<script src="app.js"></script>');
+      if (req.url === '/game/app.js') return res.writeHead(200, { 'Content-Type': 'text/javascript' })
+        .end('document.title = "Game";');
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => host.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(host.address() as { port: number }).port}/game`;
+    const preview = new MobilePluginPreview(url, readMobilePreview);
+    const ghost = { manifest: { preview: { hosts: ['127.0.0.1'] } } } as InstalledGhost;
+    const { deps } = makeDeps({}, {
+      invoke: async (_device, _channel, [raw]) => {
+        const call = raw as Call;
+        const result = call.actionId === 'preview:fetch' ? await preview.fetch(ghost, call.input, () => {}) : undefined;
+        return { ok: true, result: { result } };
+      },
+    });
+    try {
+      const { origin, first, cookie } = await openWithCookie(deps, { ...target, url });
+      const redirect = await get(String(first.headers.location), { cookie });
+      expect(redirect.status).toBe(302);
+      expect(redirect.headers.location).toBe(`${origin}/game/?lang=zh#stage`);
+      const entry = await get(String(redirect.headers.location), { cookie });
+      expect(entry.body).toContain('<script src="app.js">');
+      const asset = await get(new URL('app.js', String(redirect.headers.location)).href, { cookie });
+      expect(asset.status).toBe(200);
+      expect(asset.body).toBe('document.title = "Game";');
+    } finally {
+      host.closeAllConnections();
+      await new Promise<void>((resolve) => host.close(() => resolve()));
+    }
+  });
+
   it('accepts HTTP and HTTPS loopback preview targets with valid ids', () => {
     expect(parseRemotePluginPreviewTarget(target).url).toBe(target.url);
     for (const url of ['https://127.0.0.1:4310/', 'https://localhost.:4310/', 'https://[::1]:4310/'])
@@ -193,12 +231,21 @@ describe('remote plugin preview relay', () => {
     ]);
   });
 
-  it('acknowledges the previous intent when the same plugin opens a new preview', async () => {
+  it('acknowledges the previous intent when the same interaction opens a new preview', async () => {
     const { deps, calls } = makeDeps({});
     const first = await openRemotePluginPreview(deps, target);
     await openRemotePluginPreview(deps, { ...target, intentId: 'intent-2' });
     expect(calls).toContainEqual({ actionId: 'intent:ack', input: { pageId: 'page-1', intentId: 'intent-1' } });
     await expect(get(first.url)).rejects.toThrow();
+  });
+
+  it('keeps both previews when the same plugin opens them from different interactions', async () => {
+    const { deps, calls } = makeDeps({});
+    const first = await openRemotePluginPreview(deps, target);
+    const second = await openRemotePluginPreview(deps, { ...target, pageId: 'page-2', intentId: 'intent-2' });
+    expect((await get(first.url)).status).toBe(302);
+    expect((await get(second.url)).status).toBe(302);
+    expect(calls.filter(({ actionId }) => actionId === 'intent:ack')).toEqual([]);
   });
 
   it('keeps one service when multiple opens replace a preview and releases every intent', async () => {

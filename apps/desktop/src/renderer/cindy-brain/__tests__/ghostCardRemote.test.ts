@@ -256,6 +256,36 @@ describe('remote plugin cards', () => {
     expect(sidebar.open).toHaveBeenCalledTimes(1);
   });
 
+  it('opens a pending preview in the task that requested it after another task uses the same plugin', async () => {
+    vi.useFakeTimers();
+    sidebar.open.mockClear();
+    const { api } = stubApi();
+    const url = 'https://preview.example.test/game';
+    const intent = { id: 'first-preview', kind: 'preview', ghostName: 'Preview', url };
+    let pages = 0;
+    const actionPages: string[] = [];
+    api.deviceLink.invoke.mockImplementation(async (_device, channel, [raw]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) return { display: { title: 'Preview' } };
+      const { actionId, input } = raw as { actionId: string; input: { pageId: string } };
+      if (actionId === 'open-interaction') return { result: { pageId: `page-${++pages}` } };
+      if (actionId === 'poll') return { result: { intents: input.pageId === 'page-1' ? [intent] : [] } };
+      if (actionId === 'open' || actionId === 'refresh_status') actionPages.push(input.pageId);
+      return { effects: [] };
+    });
+
+    retainRemoteCardSession('host', 'task-a');
+    retainRemoteCardSession('host', 'task-b');
+    ensureRemoteCard('host', 'task-a', 'card-a');
+    ensureRemoteCard('host', 'task-b', 'card-b');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('card-a', 'open')).toEqual({ ok: true });
+    expect(await dispatchGhostCardAction('card-b', 'refresh_status')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(actionPages).toEqual(['page-1', 'page-2']);
+    expect(sidebar.open).toHaveBeenCalledExactlyOnceWith('task-a', url, expect.any(Object));
+  });
+
   it.each(['hidden', 'unmounted'] as const)('uses a fresh interaction on the first card action after being %s past expiry', async (inactive) => {
     vi.useFakeTimers();
     sidebar.open.mockClear();

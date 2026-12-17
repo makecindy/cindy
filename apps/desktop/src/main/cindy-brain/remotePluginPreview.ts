@@ -132,7 +132,7 @@ export async function readRemotePluginPreviewResource(
   target: RemotePluginPreviewTarget,
   url: string,
   assertCurrent: () => void,
-): Promise<{ status: number; mime: string; bytes: Buffer }> {
+): Promise<{ status: number; mime: string; bytes: Buffer; redirectPath?: string }> {
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const parts: Buffer[] = [];
   let offset = 0;
@@ -156,6 +156,17 @@ export async function readRemotePluginPreviewResource(
       throw new Error(code === 'NOT_FOUND' || code === 'PRECONDITION_FAILED' ? 'PREVIEW_UNAVAILABLE' : 'PREVIEW_FAILED');
     }
     const chunk = parseFetchResult((reply.result as { result?: unknown } | undefined)?.result);
+    if (offset === 0 && chunk.redirectedUrl !== undefined) {
+      const source = new URL(url);
+      const destination = typeof chunk.redirectedUrl === 'string' && chunk.redirectedUrl.length <= 4096
+        ? URL.parse(chunk.redirectedUrl)
+        : null;
+      if (!destination || destination.origin !== source.origin || destination.username || destination.password)
+        throw new Error('INVALID_PREVIEW_RESPONSE');
+      if (destination.pathname !== source.pathname || destination.search !== source.search) {
+        return { status: 302, mime: '', bytes: Buffer.alloc(0), redirectPath: destination.href.slice(destination.origin.length) };
+      }
+    }
     if (revision && chunk.revision !== revision) throw new Error('PREVIEW_CHANGED');
     revision = chunk.revision;
     mime = chunk.mime;
@@ -224,7 +235,7 @@ async function startRemotePluginPreview(
     deps.assertTarget(target.deviceId);
   };
   assertOwnerAndTarget();
-  const key = `${target.deviceId}\n${target.pluginId}`;
+  const key = JSON.stringify([target.deviceId, target.pluginId, target.pageId]);
   await previews.get(key)?.();
   while (previews.size >= MAX_PREVIEWS) await previews.values().next().value?.();
   assertOwnerAndTarget();
@@ -306,8 +317,13 @@ async function startRemotePluginPreview(
     lastUsed = now();
     const source = remote.origin + url.pathname + url.search;
     void limit(() => readRemotePluginPreviewResource(deps, target, source, assertCurrent))
-      .then(({ status, mime, bytes }) => {
+      .then(({ status, mime, bytes, redirectPath }) => {
         if (res.destroyed) return;
+        if (redirectPath) {
+          res.writeHead(status, { Location: origin + redirectPath });
+          res.end();
+          return;
+        }
         let body = bytes;
         let contentType = mime || 'application/octet-stream';
         if (TEXT_MIME.test(mime)) {
