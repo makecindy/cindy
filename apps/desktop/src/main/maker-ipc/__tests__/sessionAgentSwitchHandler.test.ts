@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import * as ownerContext from '../../ownerContext';
 import * as placement from '../../subscription-accounts/placement.js';
@@ -1649,7 +1650,7 @@ describe('same-engine selection at send', () => {
     return { deps, pending, apply, calls, row: () => row };
   }
 
-  it.each(['conflict', 'manual', 'same-account', 'moved'] as const)(
+  it.each(['conflict', 'companion', 'manual', 'same-account', 'moved'] as const)(
     'checks the bound Codex thread before applying a staged source (%s)', async mode => {
       const h = selectionHarness();
       const target = 'openai-sub-12345678';
@@ -1660,6 +1661,38 @@ describe('same-engine selection at send', () => {
       });
       const owner = vi.spyOn(placement, 'accountProviderId').mockReturnValue(mode === 'moved' ? target : 'openai');
       try {
+        if (mode === 'companion') {
+          const model = h.row().model!;
+          let key: string | undefined;
+          let effort = 'medium';
+          const stage = vi.fn(async () => {
+            h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'codex', model, providerId: target, configStaged: true });
+            await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+          });
+          const start = () => createBotModelRouteReconciler({
+            ownerEpoch: () => 'owner',
+            applied: { get: async () => key, set: async (_id, value) => { key = value; } },
+            read: async () => ({
+              chain: [{ harness: 'codex', model, providerId: target, effort, fastMode: false }],
+              current: { agentKind: 'codex', model, providerId: 'openai', effort: 'medium', fastMode: false },
+              hasRuntimeOverride: false,
+            }),
+            apply: stage,
+          });
+          const reconcile = start();
+          await expect(reconcile('s1')).rejects.toMatchObject({ code: 'MODEL_SELECTION_UNAVAILABLE' });
+          expect(h.pending.get('s1')).toBeUndefined();
+          await reconcile('s1');
+          const restarted = start();
+          await restarted('s1');
+          expect(stage).toHaveBeenCalledOnce();
+          effort = 'high';
+          await expect(restarted('s1')).rejects.toMatchObject({ code: 'MODEL_SELECTION_UNAVAILABLE' });
+          expect(stage).toHaveBeenCalledTimes(2);
+          expect(h.apply).not.toHaveBeenCalled();
+          expect(h.row()).toMatchObject({ providerId: 'openai', sdkSessionId: 'sdk-old' });
+          return;
+        }
         h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'codex', model: h.row().model!,
           providerId: target, configStaged: mode !== 'manual' });
         const apply = applyPendingAgentSwitchIfIdle(h.deps, 's1');

@@ -1,3 +1,4 @@
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { BotRouteWaitingForIdleError, ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
 import { getSessionRuntimeControlSnapshot } from './sessionRuntimeControl';
@@ -219,6 +220,13 @@ export function createBotModelRouteReconciler(deps: {
         } catch (error) {
           if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
           if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+          if (!modelGroupPick && !state.hasTaskChoice && !state.chain[0]?.modelGroup &&
+              !parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion &&
+              isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE' &&
+              'reason' in error && error.reason === 'BOUND_CODEX_SUBSCRIPTION') {
+            configured.set(sessionId, key);
+            await deps.applied?.set(sessionId, key).catch(() => {});
+          }
           throw error;
         }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
