@@ -2449,7 +2449,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   if (agentNet) agentNetActive = () => agentNet.active();
   let primaryEncrypted = () => false;
   let compatibilityIssue: string | null = null;
-  const compatibility: { watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null } = { watch: null };
+  const compatibility: {
+    watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null;
+    watchStatus: ((cb: (carriedBy: (id: string) => boolean, status: string) => void) => () => void) | null;
+  } = { watch: null, watchStatus: null };
   const client: PeerLinks = agentNet ? agentNetClient(agentNet) : new DeviceLinkClient(relayOptions);
   const orcaCatalogAuthority = createOrcaCatalogAuthority({
     readClient: () => current() ? client : null,
@@ -2476,7 +2479,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (socket) { encrypted = true; return socket as unknown as WebSocket; }
         return relayOptions.createWebSocket!(url, headers);
       },
-    }, undefined, {
+    }, {
+      active: () => node.active(),
+      useLegacyConnection: () => true,
+      options: relayOptions,
+    }, {
       active: () => node.active(),
       useForPeer: node.shouldUseLegacyPeer,
       probeForPeer: node.shouldProbeLegacyPeer,
@@ -2486,10 +2493,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         primary: () => Promise<LinkAcceptPayload>, options?: { preSend?: () => void }): Promise<LinkAcceptPayload> =>
         sessionLinks.openAttested(peer, payload, timeoutMs, primary, options),
       options: { ...relayOptions, transportCapabilities: () => (node.active() ? ['agent-net-node-v2'] : []),
-        transportAttestation: node.transportAttestation, verifyTransportAttestation: node.verifyTransportAttestation,
+        transportAttestation: (peer, requestId) => (isScopedPeer(peer) ? undefined : node.transportAttestation(peer, requestId)),
+        verifyTransportAttestation: node.verifyTransportAttestation,
         getToken: () => readRelayToken(compatibilityIssue) },
     });
     compatibility.watch = (cb) => routed.onLegacyConnectionIssue(cb);
+    compatibility.watchStatus = (cb) => routed.onScopedConnectionStatus((connection, status) => {
+      if (connection === routed) return;
+      cb((id) => isScopedPeer(id) && (
+        routed.connectionFor(id) === connection
+        || (status === 'stopped' && routed.connectionFor(id) === routed && routed.getStatus() !== 'online')
+      ), status);
+    });
     let facade: PeerLinks | null = null;
     const sessionLinks = new AgentNetSessionLinks({
       session: node.session,
@@ -2686,6 +2701,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       dispatch.flushMakerEventBatchesOnReconnect();
       dispatch.flushRemoteInvokeResultOutboxOnReconnect();
       syncHostWolPeers();
+    }
+  });
+  const offCompatibilityStatus = compatibility.watchStatus?.((carriedBy, status) => {
+    if (status !== 'online') {
+      for (const id of onlinePeers.keys()) {
+        if (carriedBy(id)) {
+          onlinePeers.delete(id);
+          presenceDisabledPeers.delete(id);
+        }
+      }
+      for (const id of offlineControllers.keys()) {
+        if (carriedBy(id)) offlineControllers.delete(id);
+      }
+      dispatch.deactivateAllControllers('cross-account-relay-disconnected', 'cross-account', (id) => !carriedBy(id));
+    } else {
+      dispatch.flushMakerEventBatchesOnReconnect();
+      dispatch.flushRemoteInvokeResultOutboxOnReconnect();
     }
   });
   let authRecovery: Promise<void> | null = null;
@@ -3362,7 +3394,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       hostWolService.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); offSettings(); offComposerDrafts(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind(); historyQuery.dispose();
+      clearInterval(poll); offSettings(); offComposerDrafts(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offCompatibilityStatus?.(); offStatus(); unbind(); historyQuery.dispose();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();

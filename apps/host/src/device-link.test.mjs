@@ -3903,6 +3903,326 @@ test('keeps compatibility app callers alive when only the Agent-Net connection d
   assert.deepEqual(releasedAuth, ['device:desktop', 'device:phone']);
 });
 
+test('routes same-region received provider catalog reads over the official relay while Agent-Net is active', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-agentnet-share-catalog-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-agentnet-share' });
+
+  const inboundShareScope = { shareId: 'share-a', source: { role: 'host' }, target: { role: 'guest', memberId: 'member-1' } };
+  const isShareHostFrame = frame => frame.dst === 'peer-host'
+    && frame.providerShare?.shareId === 'share-a'
+    && frame.providerShare?.target?.role === 'host';
+  class Wire extends EventEmitter {
+    sent = [];
+    bufferedAmount = 0;
+    closed = false;
+    constructor(capabilities) {
+      super();
+      this.capabilities = capabilities;
+    }
+    send(data) {
+      const frame = JSON.parse(data);
+      this.sent.push(frame);
+      if (frame.kind === 'hello') {
+        queueMicrotask(() => this.push({
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: 'host',
+            userId: 'test-agentnet-share',
+            capabilities: this.capabilities,
+          },
+        }));
+      }
+      if (frame.kind === 'link-open' && isShareHostFrame(frame)) {
+        queueMicrotask(() => this.push({
+          kind: 'link-accept',
+          src: 'peer-host',
+          dst: 'host',
+          id: frame.id,
+          providerShare: inboundShareScope,
+          payload: {
+            hostName: 'Peer Host',
+            protocolVersion: PROTOCOL_VERSION,
+            appVersion: 'test',
+            allowlistHash: 'test-hash',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      }
+      if (frame.kind === 'invoke' && isShareHostFrame(frame)) {
+        queueMicrotask(() => this.push({
+          kind: 'invoke-result',
+          src: 'peer-host',
+          dst: 'host',
+          id: frame.id,
+          providerShare: inboundShareScope,
+          payload: {
+            ok: true,
+            result: {
+              providers: [{ id: 'anthropic', name: 'Anthropic', enabled: true }],
+              channel: frame.payload?.channel,
+            },
+          },
+        }));
+      }
+    }
+    push(frame) { this.emit('message', JSON.stringify({ v: PROTOCOL_VERSION, ...frame })); }
+    close(code = 1000) {
+      if (this.closed) return;
+      this.closed = true;
+      this.emit('close', code);
+    }
+    knowsPeer(peer) { return peer === 'desktop'; }
+    supports(peer) { return this.knowsPeer(peer); }
+  }
+  const openWire = capabilities => {
+    const socket = new Wire(capabilities);
+    setImmediate(() => socket.emit('open'));
+    return socket;
+  };
+  const { root, bootstrap } = createPrivateNetwork('Test Host network', generateIdentity('root-share-test'));
+  const secrets = new Map();
+  let primary;
+  const relaySockets = [];
+  t.mock.method(AgentNetWorkerSocket, 'open', async () => (primary = openWire([])));
+  const host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => 'ws://127.0.0.1:9',
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    invoke: async () => ({ status: 200, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => ({}),
+    closeRuntimeSession: async () => {},
+    disableShareAvailability: async () => {},
+    receivedShareHost: shareId => (shareId === 'share-a' ? 'peer-host' : null),
+    createWebSocket: () => {
+      const socket = openWire([SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY]);
+      relaySockets.push(socket);
+      return socket;
+    },
+    agentNet: {
+      base: () => 'https://test-agent-net.invalid',
+      subject: () => 'test-agentnet-share',
+      deviceId: () => 'host',
+      deviceName: () => 'Test Host',
+      readSecret: async key => secrets.get(key) ?? null,
+      writeSecret: async (key, value) => { secrets.set(key, value); },
+      enroll: async (_base, identity) => ({
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: issueCertificate(root, { networkId: 'account:test', subject: 'test-agentnet-share', identity, role: 'member' }),
+      }),
+      fetch: async () => new Response(null, { status: 404 }),
+      createWebSocket: async () => { throw new Error('No real Agent-Net relay in this test'); },
+      workerFile: () => 'fixture-worker.mjs',
+      coreModule: async () => ({}),
+      log: { info() {}, warn() {} },
+    },
+  });
+  t.after(async () => {
+    await host.stop();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+
+  await host.setAgentNetEnabled(true);
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online'
+    && relaySockets.length === 1
+    && relaySockets[0].sent.some(frame => frame.kind === 'hello'));
+  assert.equal(relaySockets.length, 1);
+
+  const invokeCatalog = host.createReceivedCatalogInvoke();
+  const first = await invokeCatalog('share:share-a', 'maker:provider:list', [{ includeCatalog: true }]);
+  assert.deepEqual(first, {
+    ok: true,
+    result: {
+      providers: [{ id: 'anthropic', name: 'Anthropic', enabled: true }],
+      channel: 'maker:provider:list',
+    },
+  });
+  assert.equal(primary.sent.some(frame => frame.providerShare !== undefined), false);
+  const linkOpen = relaySockets[0].sent.find(frame => frame.kind === 'link-open' && isShareHostFrame(frame));
+  assert.ok(linkOpen);
+  assert.equal(linkOpen.payload?.transportAttestation, undefined);
+  assert.equal(relaySockets[0].sent.some(frame => frame.kind === 'invoke' && isShareHostFrame(frame)), true);
+  assert.equal(relaySockets.length, 1);
+
+  relaySockets[0].push({ kind: 'link-close', src: 'peer-host', dst: 'host', providerShare: inboundShareScope, payload: { reason: 'revoked' } });
+  const second = await invokeCatalog('share:share-a', 'maker:provider:list', [{ includeCatalog: true }]);
+  assert.deepEqual(second, {
+    ok: true,
+    result: {
+      providers: [{ id: 'anthropic', name: 'Anthropic', enabled: true }],
+      channel: 'maker:provider:list',
+    },
+  });
+  assert.equal(relaySockets[0].sent.filter(frame => frame.kind === 'link-open' && isShareHostFrame(frame)).length, 2);
+
+  await host.setAgentNetEnabled(false);
+  await waitFor(() => relaySockets[0].closed
+    && relaySockets.length === 2
+    && relaySockets[1].sent.some(frame => frame.kind === 'hello')
+    && host.state().status === 'online');
+  const afterDisable = await invokeCatalog('share:share-a', 'maker:provider:list', [{ includeCatalog: true }]);
+  assert.deepEqual(afterDisable, {
+    ok: true,
+    result: {
+      providers: [{ id: 'anthropic', name: 'Anthropic', enabled: true }],
+      channel: 'maker:provider:list',
+    },
+  });
+  assert.equal(relaySockets[1].sent.some(frame => frame.kind === 'invoke' && isShareHostFrame(frame)), true);
+});
+
+test('deactivates compatibility scoped controllers when Agent-Net is disabled while primary is reconnecting', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-agentnet-scoped-cleanup-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-agentnet-scoped-cleanup' });
+
+  const guestPeer = sharedTaskGuestPeer('task-fixture', 'member-fixture', 'guest');
+  const sharedTaskScope = {
+    sharedTaskId: 'task-fixture',
+    source: { role: 'guest', memberId: 'member-fixture' },
+    target: { role: 'host' },
+  };
+  setSharedTaskDispatchHost({
+    async refresh() {},
+    peerStatus: peer => (peer === guestPeer ? 'available' : 'unavailable'),
+    capturePeer: peer => (peer === guestPeer ? {
+      author: { sharedTaskId: 'task-fixture', sessionId: 'session-shared', displayName: 'Fixture guest' },
+      isCurrent: () => true,
+      authorize: () => true,
+    } : null),
+  });
+
+  class Wire extends EventEmitter {
+    sent = [];
+    bufferedAmount = 0;
+    closed = false;
+    constructor(capabilities) {
+      super();
+      this.capabilities = capabilities;
+    }
+    send(data) {
+      const frame = JSON.parse(data);
+      this.sent.push(frame);
+      if (frame.kind === 'hello') {
+        queueMicrotask(() => this.push({
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: 'host',
+            userId: 'test-agentnet-scoped-cleanup',
+            capabilities: this.capabilities,
+          },
+        }));
+      }
+    }
+    push(frame) { this.emit('message', JSON.stringify({ v: PROTOCOL_VERSION, ...frame })); }
+    close(code = 1000) {
+      if (this.closed) return;
+      this.closed = true;
+      this.emit('close', code);
+    }
+    knowsPeer(peer) { return peer === 'desktop'; }
+    supports(peer) { return this.knowsPeer(peer); }
+  }
+  const openWire = capabilities => {
+    const socket = new Wire(capabilities);
+    setImmediate(() => socket.emit('open'));
+    return socket;
+  };
+  const { root, bootstrap } = createPrivateNetwork('Test Host network', generateIdentity('root-scoped-cleanup'));
+  const secrets = new Map();
+  let primary;
+  const relaySockets = [];
+  t.mock.method(AgentNetWorkerSocket, 'open', async () => (primary = openWire([])));
+  const host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => 'ws://127.0.0.1:9',
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    invoke: async () => ({ status: 200, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => ({}),
+    closeRuntimeSession: async () => {},
+    disableShareAvailability: async () => {},
+    createWebSocket: () => {
+      const socket = openWire([SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY]);
+      relaySockets.push(socket);
+      return socket;
+    },
+    agentNet: {
+      base: () => 'https://test-agent-net.invalid',
+      subject: () => 'test-agentnet-scoped-cleanup',
+      deviceId: () => 'host',
+      deviceName: () => 'Test Host',
+      readSecret: async key => secrets.get(key) ?? null,
+      writeSecret: async (key, value) => { secrets.set(key, value); },
+      enroll: async (_base, identity) => ({
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: issueCertificate(root, { networkId: 'account:test', subject: 'test-agentnet-scoped-cleanup', identity, role: 'member' }),
+      }),
+      fetch: async () => new Response(null, { status: 404 }),
+      createWebSocket: async () => { throw new Error('No real Agent-Net relay in this test'); },
+      workerFile: () => 'fixture-worker.mjs',
+      coreModule: async () => ({}),
+      log: { info() {}, warn() {} },
+    },
+  });
+  t.after(async () => {
+    setSharedTaskDispatchHost(null);
+    await host.stop();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+
+  await host.setAgentNetEnabled(true);
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online'
+    && relaySockets.length === 1
+    && relaySockets[0].sent.some(frame => frame.kind === 'hello'));
+
+  relaySockets[0].push({
+    kind: 'link-open',
+    src: 'guest',
+    dst: 'host',
+    id: 'link-guest',
+    sharedTask: sharedTaskScope,
+    payload: { controllerName: 'Guest', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [SHARED_TASK_CAPABILITY] },
+  });
+  await waitFor(() => relaySockets[0].sent.some(frame => frame.kind === 'link-accept' && frame.id === 'link-guest'));
+  relaySockets[0].push({
+    kind: 'invoke',
+    src: 'guest',
+    dst: 'host',
+    id: 'sub-guest',
+    sharedTask: sharedTaskScope,
+    payload: { channel: 'device-link:subscribe', args: [{ topics: ['session:session-shared'] }] },
+  });
+  await waitFor(() => relaySockets[0].sent.some(frame => frame.kind === 'invoke-result' && frame.id === 'sub-guest'));
+  assert.equal(host.state().controllers.some(controller => controller.deviceId === guestPeer), true);
+
+  primary.close(1006);
+  await waitFor(() => host.state().status !== 'online');
+  assert.equal(host.state().controllers.some(controller => controller.deviceId === guestPeer), true);
+
+  await host.setAgentNetEnabled(false);
+  await waitFor(() => relaySockets[0].closed
+    && relaySockets.length === 2
+    && relaySockets[1].sent.some(frame => frame.kind === 'hello')
+    && host.state().status === 'online');
+  assert.equal(host.state().controllers.some(controller => controller.deviceId === guestPeer), false);
+});
+
 for (const offlineSignal of ['presence', 'relay error']) {
   test(`Host outbox skips an offline controller after ${offlineSignal} and flushes it on relink`, async t => {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-offline-outbox-'));
