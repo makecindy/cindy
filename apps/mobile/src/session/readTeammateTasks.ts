@@ -9,6 +9,27 @@ import type { RemoteSession } from './types';
 
 const BOT_DELEGATIONS_CONCURRENCY = 4;
 
+export function buildInitialTeammateTaskSessions(input: {
+  deviceId: string;
+  sessions: readonly RemoteSession[];
+  previous?: readonly RemoteSession[];
+  status: string;
+}): { sessions: RemoteSession[]; carriedTeammateIds: Set<string> } {
+  const { deviceId, status } = input;
+  const matches = (s: RemoteSession) => s.status !== 'deleted' && (status === 'all' || s.status === status || !!s.pinnedAt);
+  const previous = new Map((input.previous ?? []).filter(row => row.deviceLinkDeviceId === deviceId).map(row => [row.id, row]));
+  const initial = new Map<string, RemoteSession>();
+  const carriedTeammateIds = new Set<string>();
+  for (const row of input.sessions) if (row.source !== 'bot' || isTeammateTask(row)) {
+    initial.set(row.id, { ...row, taskTeammate: row.taskTeammate ?? previous.get(row.id)?.taskTeammate });
+  }
+  for (const row of previous.values()) if (!initial.has(row.id) && isTeammateTask(row) && matches(row)) {
+    initial.set(row.id, row);
+    carriedTeammateIds.add(row.id);
+  }
+  return { sessions: [...initial.values()], carriedTeammateIds };
+}
+
 export async function readTeammateTasks(input: {
   invoke: RemoteInvoke; deviceId: string; deviceName: string; scope: string;
   sessions: readonly RemoteSession[]; previous?: readonly RemoteSession[];
@@ -21,12 +42,7 @@ export async function readTeammateTasks(input: {
   const previous = new Map((input.previous ?? []).filter(row => row.deviceLinkDeviceId === deviceId).map(row => [row.id, row]));
   if (!current()) return [];
   if (input.publishInitial) {
-    const initial = new Map<string, RemoteSession>();
-    for (const row of rows.values()) if (row.source !== 'bot' || isTeammateTask(row)) {
-      initial.set(row.id, { ...row, taskTeammate: row.taskTeammate ?? previous.get(row.id)?.taskTeammate });
-    }
-    for (const row of previous.values()) if (!initial.has(row.id) && isTeammateTask(row) && matches(row)) initial.set(row.id, row);
-    input.publishInitial([...initial.values()]);
+    input.publishInitial(buildInitialTeammateTaskSessions(input).sessions);
   }
   try {
     const links = new Map<string, NonNullable<RemoteSession['companion']>>();
@@ -111,7 +127,10 @@ export async function readTeammateTasks(input: {
   return [...rows.values()].filter(row => row.source !== 'bot' || isTeammateTask(row)).map(row => {
     const old = previous.get(row.id)?.taskTeammate;
     const ownerId = isTeammateTask(row) ? row.companion!.id : undefined;
-    const found = ownerId ? owners.get(ownerId) : creators.get(row.id);
+    const createdByBotId = row.createdBySession?.botId;
+    const found = ownerId
+      ? owners.get(ownerId)
+      : (creators.get(row.id) ?? (createdByBotId ? owners.get(createdByBotId) : undefined));
     const retained = old && (!rosterRead || (owners.has(old.id) && !checked.has(old.id))) ? old : undefined;
     return { ...row, taskTeammate: found ?? retained ?? null };
   });

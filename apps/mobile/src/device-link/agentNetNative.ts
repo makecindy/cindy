@@ -19,6 +19,7 @@ export interface NativeAgentNetOptions {
 export class MobileAgentNetEngine implements NativeEnginePort {
   private destroyed = false;
   private unsubscribe: (() => void) | null = null;
+  get isDestroyed(): boolean { return this.destroyed; }
   private constructor(
     private readonly handle: string,
     readonly identity: NativeAgentNetIdentity,

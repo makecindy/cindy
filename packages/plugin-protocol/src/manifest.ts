@@ -9,6 +9,7 @@ import { parseGhostFileOpener, type GhostFileOpenerDecl } from './pluginFileOpen
 import { parseGhostSystemPromptFragments, type GhostSystemPromptFragment } from './runtimeContext.js';
 import { GHOST_LOCALES, type GhostLocale } from './locales.js';
 import { validateGhostReadmeDeclaration } from './readme.js';
+import { GHOST_COMPOSER_STATE_TOPIC } from './composerState.js';
 export { GHOST_LOCALES, type GhostLocale } from './locales.js';
 
 export const GHOST_MANIFEST_FILE = 'ghost.json';
@@ -101,6 +102,7 @@ export interface GhostMainViewDecl {
   title?: string;
   icon?: GhostMainViewIcon;
   preferredIcon?: string;
+  navIcon?: string;
   html: string;
   open?: GhostMainViewOpenMode;
   side?: GhostTabSide;
@@ -253,7 +255,7 @@ export interface GhostCindyNeeds {
   oneshotModel?: string;
 }
 
-export const GHOST_SUBSCRIBE_TOPICS = ['turn', 'session', 'activity', 'message', 'task-state', 'tool-execution', 'native-recovery'] as const;
+export const GHOST_SUBSCRIBE_TOPICS = ['turn', 'session', 'activity', 'message', 'task-state', 'tool-execution', 'native-recovery', GHOST_COMPOSER_STATE_TOPIC] as const;
 export type GhostSubscribeTopic = (typeof GHOST_SUBSCRIBE_TOPICS)[number];
 
 export const GHOST_SUBSCRIBE_HOOKS = ['will-user-message', 'will-assistant-message'] as const;
@@ -342,6 +344,9 @@ export const GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS: readonly string[] = [
   'code_challenge_method',
 ];
 
+export const GHOST_OAUTH_SCOPE_PARAMS = ['scope', 'user_scope'] as const;
+export type GhostOauthScopeParam = (typeof GHOST_OAUTH_SCOPE_PARAMS)[number];
+
 export interface GhostSecretOauthDecl {
   authorizeUrl: string;
   tokenUrl: string;
@@ -351,6 +356,7 @@ export interface GhostSecretOauthDecl {
   clientSecret?: string;
   scopes?: string[];
   scopeDelimiter?: ',';
+  scopeParam?: GhostOauthScopeParam;
   pkce?: boolean;
   extraAuthorizeParams?: Record<string, string>;
   identity?: {
@@ -507,6 +513,7 @@ export interface GhostManifest {
   settingsHeight?: number;
   showTaskPreferences?: boolean;
   imEntrance?: boolean;
+  imEntranceMetadata?: { name: string };
   githubRelease?: unknown;
   slots?: LegacyGhostSlot[];
   card?: GhostCardNeeds;
@@ -566,6 +573,14 @@ export function ghostIconMimeType(p: string): string | null {
 }
 
 export { isSafeGhostRelativePath } from './internal/ghostPath.js';
+
+export function isGhostNavIconPath(value: unknown): value is string {
+  return isSafeGhostRelativePath(value) && /\.svg$/i.test(value);
+}
+
+export function hasInvalidGhostNavIcon(raw: unknown): boolean {
+  return isPlainObject(raw) && isPlainObject(raw.mainView) && 'navIcon' in raw.mainView && !isGhostNavIconPath(raw.mainView.navIcon);
+}
 
 export type ManifestValidation =
   { ok: true; manifest: GhostManifest & { mcpApps?: GhostMcpApps } } | { ok: false; reason: string };
@@ -690,6 +705,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
   'settingsHeight',
   'showTaskPreferences',
   'imEntrance',
+  'imEntranceMetadata',
   'githubRelease',
   'slots',
   'card',
@@ -1204,7 +1220,8 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       }
     }
     mainView = {
-      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'open', 'side', 'multiple']),
+      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'navIcon', 'open', 'side', 'multiple']),
+      ...(isGhostNavIconPath(raw.mainView.navIcon) ? { navIcon: raw.mainView.navIcon } : {}),
       ...(typeof raw.mainView.preferredIcon === 'string' ? { preferredIcon: raw.mainView.preferredIcon } : {}),
       ...(raw.mainView.title !== undefined ? { title: raw.mainView.title } : {}),
       ...(raw.mainView.icon !== undefined ? { icon: raw.mainView.icon as GhostMainViewIcon } : {}),
@@ -1275,6 +1292,18 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       return { ok: false, reason: 'imEntrance: true 需要同时声明 agent.tasks 与 agent.targets' };
     }
   }
+  const rawImEntranceMetadata = raw.imEntranceMetadata;
+  const imEntranceName = raw.imEntrance === true
+    && rawImEntranceMetadata && typeof rawImEntranceMetadata === 'object' && !Array.isArray(rawImEntranceMetadata)
+    && Object.keys(rawImEntranceMetadata).length === 1
+    && 'name' in rawImEntranceMetadata && typeof rawImEntranceMetadata.name === 'string'
+    && !/[\u0000-\u001f\u007f]/u.test(rawImEntranceMetadata.name)
+    ? rawImEntranceMetadata.name.trim() : '';
+  const imEntranceMetadata = imEntranceName && imEntranceName.length <= 80 ? { name: imEntranceName } : undefined;
+  if (rawImEntranceMetadata !== undefined && !imEntranceMetadata && !preserveHistoricalParameterSize) {
+    return { ok: false, reason: 'imEntranceMetadata 需要 imEntrance: true 和 1–80 字符的平台名称' };
+  }
+
   if (raw.settingsHeight !== undefined) {
     if (raw.settingsHtml === undefined) {
       return {
@@ -2108,6 +2137,18 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
               reason: 'network.secrets[].oauth.scopeDelimiter 目前只支持 ","(缺省 = 空格拼接)',
             };
           }
+          if (
+            oa.scopeParam !== undefined &&
+            !GHOST_OAUTH_SCOPE_PARAMS.includes(oa.scopeParam as GhostOauthScopeParam)
+          ) {
+            return {
+              ok: false,
+              reason:
+                'network.secrets[].oauth.scopeParam 目前只支持 "scope" | "user_scope"(缺省 = "scope")',
+            };
+          }
+          const resolvedScopeParam: GhostOauthScopeParam =
+            (oa.scopeParam as GhostOauthScopeParam | undefined) ?? 'scope';
           let oaExtra: Record<string, string> | undefined;
           if (oa.extraAuthorizeParams !== undefined) {
             if (!isPlainObject(oa.extraAuthorizeParams)) {
@@ -2131,7 +2172,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
                   reason: `network.secrets[].oauth.extraAuthorizeParams 键 ${JSON.stringify(pk)} 必须是小写字母开头的 1–32 位小写/数字/下划线`,
                 };
               }
-              if (GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS.includes(pk)) {
+              if (GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS.includes(pk) || pk === resolvedScopeParam) {
                 return {
                   ok: false,
                   reason: `network.secrets[].oauth.extraAuthorizeParams 不允许声明协议保留参数 ${JSON.stringify(pk)}`,
@@ -2310,6 +2351,9 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
             ...(oaScopes !== undefined ? { scopes: oaScopes } : {}),
             ...(oa.scopeDelimiter !== undefined
               ? { scopeDelimiter: oa.scopeDelimiter as ',' }
+              : {}),
+            ...(oa.scopeParam !== undefined
+              ? { scopeParam: oa.scopeParam as GhostOauthScopeParam }
               : {}),
             ...(oa.pkce !== undefined ? { pkce: oa.pkce as boolean } : {}),
             ...(oaExtra !== undefined ? { extraAuthorizeParams: oaExtra } : {}),
@@ -3472,6 +3516,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
         : {}),
       ...(raw.githubRelease !== undefined ? { githubRelease: raw.githubRelease } : {}),
       ...(raw.imEntrance !== undefined ? { imEntrance: raw.imEntrance as boolean } : {}),
+      ...(imEntranceMetadata ? { imEntranceMetadata } : {}),
       ...(prepared.schemaVersion === 2 ? { slots } : {}),
       ...(card !== undefined
         || prepared.v3BaseCard

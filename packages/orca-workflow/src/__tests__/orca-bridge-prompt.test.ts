@@ -195,6 +195,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
     );
     expect(prompt).toContain('6. When a worker report arrives (prefixed with [From Orca Worker ...]), review it');
     expect(prompt).toContain('If you see "[Auto-bridged: ...]" in a worker message');
+    expect(prompt).toContain('[Auto-bridged: 跟进事件] identifies a system-forwarded follow-up event. It does not resolve a pending Worker report.');
     expect(prompt).not.toContain('prefixed with [From Orca Worker].');
   });
 

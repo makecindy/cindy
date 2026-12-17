@@ -2,6 +2,7 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import type { BotAvatarHue } from './botAvatarHue.js';
 import { isSupportedBotAvatarValue } from './botAvatarValue.js';
+import { sliceByCodePoints } from './codePointSlice.js';
 
 export type AgentIslandSessionPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
@@ -49,6 +50,7 @@ export interface AgentIslandSessionSnapshot {
   activityLines: AgentIslandActivityLine[];
   startedAt: number;
   lastActivityAt: number;
+  errorOccurredAt?: number;
 }
 
 export interface AgentIslandPermissionActionSnapshot {
@@ -61,6 +63,7 @@ export interface AgentIslandSessionActivity
   completionToken?: string;
   completionNotification?: 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
+  errorOccurredAtMs?: number;
   phase: AgentIslandSessionPhase;
   interactionKind?: AgentIslandInteractionKind;
   compactDetail: string;
@@ -439,7 +442,7 @@ export const DEFAULT_AGENT_ISLAND_STRINGS: AgentIslandStrings = {
   done: 'Done',
   running: 'Running',
   networkReconnecting: 'Connection interrupted — reconnecting ({{attempt}}/{{maxAttempts}})…',
-  updatingTasks: 'Updating tasks',
+  updatingTasks: 'Updating to-do list',
   awaitingPermission: 'Awaiting permission',
   awaitingQuestion: 'Awaiting your reply',
   awaitingPlan: 'Awaiting plan review',
@@ -789,6 +792,7 @@ export interface AgentIslandSidebarVisibilityFallbackRules {
 export interface AgentIslandSidebarVisibilitySnapshot {
   hiddenSessionIds: string[];
   knownSessionIds: string[];
+  taskCreatedOnlyHiddenSessionIds?: string[];
   fallbackRules: AgentIslandSidebarVisibilityFallbackRules;
 }
 
@@ -815,6 +819,16 @@ export function parseAgentIslandSidebarVisibility(
     AGENT_ISLAND_REMOTE_ID_MAX_LENGTH,
   );
   if (!hiddenSessionIds || !knownSessionIds) return null;
+  let taskCreatedOnlyHiddenSessionIds: string[] | undefined;
+  if (record.taskCreatedOnlyHiddenSessionIds !== undefined) {
+    const parsedTaskCreatedOnly = readBoundedUniqueStringArray(
+      record.taskCreatedOnlyHiddenSessionIds,
+      AGENT_ISLAND_SIDEBAR_VISIBILITY_MAX_SESSIONS,
+      AGENT_ISLAND_REMOTE_ID_MAX_LENGTH,
+    );
+    if (!parsedTaskCreatedOnly) return null;
+    if (parsedTaskCreatedOnly.length > 0) taskCreatedOnlyHiddenSessionIds = parsedTaskCreatedOnly;
+  }
   if (!record.fallbackRules || typeof record.fallbackRules !== 'object') return null;
   const rules = record.fallbackRules as Record<string, unknown>;
   if (
@@ -828,6 +842,7 @@ export function parseAgentIslandSidebarVisibility(
   return {
     hiddenSessionIds,
     knownSessionIds,
+    ...(taskCreatedOnlyHiddenSessionIds ? { taskCreatedOnlyHiddenSessionIds } : {}),
     fallbackRules: {
       hideAutomations: rules.hideAutomations,
       hideIm: rules.hideIm === true,
@@ -1008,5 +1023,5 @@ function readBoundedString(value: unknown, maxLength: number): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed;
+  return sliceByCodePoints(trimmed, maxLength);
 }

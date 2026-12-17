@@ -16,7 +16,9 @@ import { CINDY_SUBAGENT_RUNNER_SOURCE } from '../../../../../packages/maker-core
 import type { WorktreeMeta } from '../worktree/types';
 import { formatDirectoryIdentity, formatLegacyDirectoryIdentity } from '../worktree/resourceSafety';
 
-const state = vi.hoisted(() => ({ root: '', refs: [] as unknown[], runtimePaths: new Set<string>(), registry: new Map<string, WorktreeMeta>() }));
+const state = vi.hoisted(() => ({
+  root: '', refs: [] as unknown[], runtimePaths: new Set<string>(), realRuntimeLeases: false, registry: new Map<string, WorktreeMeta>(),
+}));
 const managerMocks = vi.hoisted(() => ({ copy: vi.fn(), create: vi.fn() }));
 vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.root, getAppDataDir: () => state.root }));
 vi.mock('../worktree/WorktreeManager', async (original) => ({
@@ -36,10 +38,15 @@ vi.mock('../worktree/worktreeStore', () => ({
   del: async (id: string) => { state.registry.delete(id); },
 }));
 vi.mock('../localDb/client/current', () => ({ getDbClient: () => ({ readLocalWorktreeReferences: async () => state.refs }) }));
-vi.mock('../worktree/runtimeLeases', async (original) => ({
-  ...await original<typeof import('../worktree/runtimeLeases')>(),
-  readWorktreeRuntimePaths: async () => state.runtimePaths,
-}));
+vi.mock('../worktree/runtimeLeases', async (original) => {
+  const actual = await original<typeof import('../worktree/runtimeLeases')>();
+  return {
+    ...actual,
+    readWorktreeRuntimePaths: async (options?: Parameters<typeof actual.readWorktreeRuntimePaths>[0]) => (
+      state.realRuntimeLeases ? actual.readWorktreeRuntimePaths(options) : state.runtimePaths
+    ),
+  };
+});
 vi.mock('../worktree/gitExec', async (original) => {
   const actual = await original<typeof import('../worktree/gitExec')>();
   return { ...actual, gitExec: vi.fn<typeof actual.gitExec>(async (args, cwd, options) => {
@@ -66,7 +73,9 @@ vi.mock('../worktree/gitExec', async (original) => {
 });
 
 import { checkpointWorktreeForReuse, recycleManagedWorktree, requestWorktreeRecycle } from '../worktree/managedRecycle';
-import { restoreRecordedWorktree } from '../worktree/restoreRecovery';
+import { restoreRecordedWorktreeWith } from '../worktree/restoreRecoveryCore';
+import * as recoveryArchive from '../worktree/recoveryArchive';
+import { restoreRecordedWorktree, restoreRecordedWorktreeOutcome } from '../worktree/restoreRecovery';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../worktree/recycleJournal';
 import { auditRegisteredWorktrees, releaseObsoleteRecoverySnapshots } from '../worktree/recycleMaintenance';
 import { listWorktreeRecycleStatus } from '../worktree/recycleControls';
@@ -77,7 +86,7 @@ import { acquireWorktree, releaseWorktree, parkAll } from '../worktree/WorktreeP
 import { commitVolatileAppSession } from '../appSessionState';
 import { createRecoveryArchive } from '../worktree/recoveryArchive';
 import { physicalWorktreeKey, worktreeResourceId } from '../worktree/resourceLock';
-import { releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
+import { acquireWorktreeRuntimeLease, releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
 import { seedLegacySharedRuntimeLease } from './fixtures/legacySharedRuntimeLease';
 
 const exec = promisify(execFile);
@@ -386,6 +395,26 @@ process.stdin.on('end', () => process.exit(0));
     } finally {
       vi.mocked(gitExec).mockImplementation(execute);
       await fs.rm(config, { force: true });
+    }
+  }, 30_000);
+
+  it('restores a recycled worktree the same task already reopened, but not one another task is using', async () => {
+    const meta = await createFixture('reopened-by-engine-switch');
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    await fs.mkdir(path.join(state.root, '.dev-instances'), { recursive: true });
+    state.realRuntimeLeases = true;
+    const own = (await acquireWorktreeRuntimeLease(meta.sessionId, meta.path))!;
+    const borrower = (await acquireWorktreeRuntimeLease('other-task', meta.path))!;
+    try {
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe('in-use');
+      await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      await releaseWorktreeRuntimeLease(borrower);
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe(true);
+      expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('reopened-by-engine-switch contents\n');
+    } finally {
+      state.realRuntimeLeases = false;
+      await releaseWorktreeRuntimeLease(borrower);
+      await releaseWorktreeRuntimeLease(own);
     }
   }, 30_000);
 
@@ -702,6 +731,39 @@ process.stdin.on('end', () => process.exit(0));
     await expect(restoreRecordedWorktree(meta.sessionId, meta.path)).rejects.toThrow();
     await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+  }, 30_000);
+
+  it('retains the snapshot when write permission expires after registration and finishes on retry', async () => {
+    const meta = await createFixture('hold-before-completion');
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    const snapshot = (await readRecycleRecord(meta.path))!.snapshot!;
+    const result = await restoreRecordedWorktreeWith(meta.sessionId, meta.path, {
+      ...recoveryArchive,
+      withRuntimeGuard: task => task(() => !state.registry.has(meta.sessionId)),
+    });
+    expect(result).toBe(false);
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('restoring');
+    expect(await git(repo, 'rev-parse', snapshot.ref)).toBe(snapshot.commit);
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+    expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('hold-before-completion contents\n');
+    expect(await git(repo, 'for-each-ref', snapshot.ref)).toBe('');
+  }, 30_000);
+
+  it('preserves later edits and the snapshot when the original directory identity still matches', async () => {
+    const meta = await createFixture('same-directory');
+    const record = await newRecycleRecord(meta);
+    record.directoryIdentity = formatDirectoryIdentity(await fs.lstat(meta.path, { bigint: true }));
+    record.snapshot = await captureWorktreeContent(meta.path, `refs/cindy/worktree-recovery/${record.id}/original`, { includeUntracked: true });
+    record.phase = 'snapshotted';
+    await writeRecycleRecord(record);
+    const draft = path.join(meta.path, 'draft.txt');
+    await fs.writeFile(draft, 'later edits');
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(false);
+    expect(await fs.readFile(draft, 'utf8')).toBe('later edits');
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('snapshotted');
+    expect(await git(repo, 'rev-parse', record.snapshot.ref)).toBe(record.snapshot.commit);
+    await fs.writeFile(draft, 'same-directory contents\n');
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
   }, 30_000);
 
   it.each(['same', 'inode', 'birthtime', 'content'] as const)('recovers a present checkout with a rounded legacy identity: %s', async (change) => {
@@ -1381,14 +1443,19 @@ process.stdin.on('end', () => process.exit(0));
     });
     await git(meta.path, 'rebase', '--continue');
 
-    const pidFile = path.join(state.root, 'stalled-fsmonitor.pid');
-    const stallScript = path.join(state.root, 'stall-fsmonitor.mjs');
+    const pidFile = path.join(state.root, 'stalled-filter.pid');
+    const stallScript = path.join(state.root, 'stall-filter.mjs');
+    const gitattributesPath = path.join(meta.path, '.gitattributes');
     await fs.writeFile(
       stallScript,
-      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);\n`,
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.stdin.resume(); setTimeout(() => {}, 30000);\n`,
     );
-    const fsmonitorCmd = `"${process.execPath.replace(/\\/g, '/')}" "${stallScript.replace(/\\/g, '/')}"`;
-    await git(meta.path, 'config', '--local', 'core.fsmonitor', fsmonitorCmd);
+    const stallFilterCmd = `"${process.execPath.replace(/\\/g, '/')}" "${stallScript.replace(/\\/g, '/')}"`;
+    const trackedPath = path.join(meta.path, 'tracked.txt');
+    const pastTime = new Date(Date.now() - 120_000);
+    await fs.writeFile(gitattributesPath, 'tracked.txt filter=stall\n');
+    await git(meta.path, 'config', '--local', 'filter.stall.clean', stallFilterCmd);
+    await fs.utimes(trackedPath, pastTime, pastTime);
     try {
       const startedAt = performance.now();
       const preview = await getRemovalPreview(meta.sessionId, { budgetMs: 300 });
@@ -1406,7 +1473,8 @@ process.stdin.on('end', () => process.exit(0));
       try { process.kill(helperPid, 0); } catch { alive = false; }
       expect(alive).toBe(false);
     } finally {
-      await git(meta.path, 'config', '--local', '--unset', 'core.fsmonitor').catch(() => undefined);
+      await git(meta.path, 'config', '--local', '--unset', 'filter.stall.clean').catch(() => undefined);
+      await fs.rm(gitattributesPath, { force: true }).catch(() => undefined);
     }
   }, 30_000);
 });

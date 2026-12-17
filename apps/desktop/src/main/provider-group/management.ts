@@ -1,3 +1,4 @@
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import type { ProviderManagementReply, ProviderManagementRequest } from '../../shared/providerManagement.js';
 import type { ProviderGroupManagementCommand, ProviderShareManagementCommand } from '../../shared/providerManagement.js';
 import { isProviderManagementRequest } from '../../shared/providerManagement.js';
@@ -11,13 +12,16 @@ import { runReportedRemoteChange } from '../instance-runtime/maintenance.js';
 const GROUP_READS = new Set<ProviderGroupManagementCommand['action']>(['get', 'candidates']);
 const SHARE_READS = new Set<ProviderShareManagementCommand['action']>([
   'owned', 'shared-provider-ids', 'own-usage', 'usage-history', 'get-run-limits', 'get-visibility',
-  'quota-account', 'get-model-access', 'get-fast-policy',
+  'quota-account', 'get-model-access', 'get-member-token-limit', 'get-fast-policy',
 ]);
 
 export function parseProviderManagementRequest(raw: unknown): ProviderManagementRequest {
   if (!isProviderManagementRequest(raw)) throwIpcError('INVALID_PARAMS', 'Invalid provider management request');
   if (raw.action === 'manage-group') {
     const command = parseProviderGroupCommand(raw.command);
+    if ('providerId' in command && isPluginGroupProviderId(command.providerId)) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engine groups are local computer groups');
+    }
     if (command.action === 'save' || command.action === 'delete') {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Update the managing computer to save provider groups with conflict checks');
     }
@@ -27,7 +31,7 @@ export function parseProviderManagementRequest(raw: unknown): ProviderManagement
     return { action: 'manage-group', command: command as ProviderGroupManagementCommand };
   }
   const command = parseProviderShareCommand(raw.command);
-  if (!['owned', 'shared-provider-ids', 'own-usage', 'usage-history', 'create-link', 'approve', 'reject', 'set-member', 'set-member-note', 'reshare-decide', 'get-run-limits', 'set-run-limits', 'reset-run-limits', 'get-visibility', 'set-visibility', 'quota-account', 'get-model-access', 'set-model-access', 'get-fast-policy', 'set-fast-policy'].includes(command.action)) {
+  if (!['owned', 'shared-provider-ids', 'own-usage', 'usage-history', 'create-link', 'approve', 'reject', 'set-member', 'set-member-note', 'reshare-decide', 'get-run-limits', 'set-run-limits', 'reset-run-limits', 'get-visibility', 'set-visibility', 'quota-account', 'get-model-access', 'set-model-access', 'get-member-token-limit', 'set-member-token-limit', 'get-fast-policy', 'set-fast-policy'].includes(command.action)) {
     throwIpcError('PERMISSION_DENIED', 'Only owner operations are available through management');
   }
   return { action: 'manage-share', command: command as ProviderShareManagementCommand };

@@ -22,7 +22,7 @@ import {
   FileTreeView,
   type FileTreeViewHandle,
 } from '@/features/cc-agent/workdir-browse/FileTreeView';
-import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
+import { FileBodyView, type FileBodyHandle } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import {
   useFileTree,
   type DirEntry,
@@ -125,7 +125,12 @@ function FileBrowserBodyWithWorkdir({
   const externalFileContent = useFileContent(externalFile?.workdir ?? workdir, externalFile?.relPath ?? null, null, null, visible);
   const fileDragDepthRef = useRef(0);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const fileBodyRef = useRef<FileBodyHandle>(null);
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(fileBodyRef);
+  useEffect(() => {
+    if (!state.selectedFilePath || externalFile || renderingHtml) return;
+    return ctx.setCloseInterceptor(() => confirmSwitchAway(state.selectedFilePath, null, 'close'));
+  }, [ctx, confirmSwitchAway, state.selectedFilePath, externalFile, renderingHtml]);
   const [mode, setMode] = useState<TreeMode>('tree');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
@@ -138,6 +143,7 @@ function FileBrowserBodyWithWorkdir({
     [filterQuery, projectFiles.files],
   );
   const search = useProjectSearch({
+    sessionId: ctx.sessionId,
     workdir,
     remoteHostId,
     deviceId,
@@ -576,6 +582,7 @@ function FileBrowserBodyWithWorkdir({
               deviceId={deviceId}
               sessionId={ctx.sessionId} tabId={ctx.tabId} active={visible}
             /> : <FileBodyView
+              ref={fileBodyRef}
               key={externalFile?.absPath ?? 'project-file-browser'}
               visible={visible}
               autosaveReady={fileContent.autosaveReady}

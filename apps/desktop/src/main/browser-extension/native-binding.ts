@@ -49,6 +49,19 @@ export interface NativeBinding {
   status(): NativeBindingState;
 }
 
+function nativeBinarySourceCandidates(
+  binaryDir: string,
+  platform: NodeJS.Platform,
+  arch: string,
+  binaryName: string,
+): string[] {
+  const primary = path.join(binaryDir, platform + '-' + arch, binaryName);
+  if (platform === 'win32' && arch === 'arm64') {
+    return [primary, path.join(binaryDir, 'win32-x64', binaryName)];
+  }
+  return [primary];
+}
+
 export function nativeBindingRoot(
   platform: NodeJS.Platform,
   home: string,
@@ -177,7 +190,7 @@ $values = @(foreach ($key in $keys) {
   }
 
   async function registeredBinary(expectedBinary?: string, reader?: WindowsManifestReader,
-    inaccessible?: Map<string, unknown>): Promise<string | null> {
+    inaccessible?: Map<string, unknown>, profiles?: string[]): Promise<string | null> {
     const requiredFiles = new Set<string>();
     if (expectedBinary !== undefined && platform === 'win32') {
       let files: readonly string[];
@@ -191,7 +204,7 @@ $values = @(foreach ($key in $keys) {
       for (const file of files) requiredFiles.add(file);
     }
     const files = new Set([registrationFile, ...requiredFiles,
-      ...(platform === 'win32' ? [] : (await registrationProfiles(inaccessible)).map(profile =>
+      ...(platform === 'win32' ? [] : (profiles ?? await registrationProfiles()).map(profile =>
         path.join(profile, 'NativeMessagingHosts', options.hostName + '.json')))]);
     let matched: string | null = null;
     for (const file of files) {
@@ -239,14 +252,19 @@ $values = @(foreach ($key in $keys) {
     if (platform !== 'darwin') return profiles;
     const eligible: string[] = [];
     for (const profile of profiles) {
+      const file = path.join(profile, 'NativeMessagingHosts', options.hostName + '.json');
       try {
         if ((await fs.lstat(profile, { bigint: true })).isSymbolicLink()) {
-          skipped?.set(path.join(profile, 'NativeMessagingHosts', options.hostName + '.json'),
-            new Error('NATIVE_PATH_UNSAFE'));
+          skipped?.set(file, new Error('NATIVE_PATH_UNSAFE'));
           continue;
         }
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !isProfilePermissionError(error)) throw error;
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        if (!isProfilePermissionError(error)) throw error;
+        if (skipped) {
+          skipped.set(file, error);
+          continue;
+        }
       }
       eligible.push(profile);
     }
@@ -581,20 +599,25 @@ $values = @(foreach ($key in $keys) {
       await privateDirectory(root, admit);
       admit();
       const inaccessible = platform === 'darwin' ? new Map<string, unknown>() : undefined;
-      const registered = await registeredBinary(binary, reader, inaccessible);
+      const profiles = platform === 'win32' ? [] : await registrationProfiles(inaccessible);
+      const registered = await registeredBinary(binary, reader, inaccessible, profiles);
       if (registered !== null && registered !== binary) {
         if (!takeover || !await options.confirmTakeover?.())
           return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const, reason: 'NATIVE_HOST_IN_USE' };
         admit();
       }
-      const source = path.join(options.binaryDir, platform + '-' + arch, binaryName);
-      let content: Buffer;
-      try {
-        content = await fs.readFile(source);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-          return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const, reason: 'NATIVE_BINARY_MISSING' };
-        throw error;
+      let content: Buffer | null = null;
+      for (const source of nativeBinarySourceCandidates(options.binaryDir, platform, arch, binaryName)) {
+        try {
+          content = await fs.readFile(source);
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw error;
+        }
+      }
+      if (content === null) {
+        return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const, reason: 'NATIVE_BINARY_MISSING' };
       }
       admit();
       await privateDirectory(path.join(root, 'connections'), admit);
@@ -658,15 +681,12 @@ $values = @(foreach ($key in $keys) {
         }
       } else {
         let installed = false;
-        let profileError: unknown;
-        for (const profile of browserProfiles()) {
+        let profileError = inaccessible?.values().next().value;
+        for (const profile of profiles) {
           const dir = path.join(profile, 'NativeMessagingHosts');
           const manifestFile = path.join(dir, options.hostName + '.json');
           admit();
-          if (inaccessible?.has(manifestFile)) {
-            profileError = inaccessible.get(manifestFile);
-            continue;
-          }
+          if (inaccessible?.has(manifestFile)) continue;
           try {
             await privateDirectory(dir, admit, platform === 'darwin');
             await writeIfChanged(admit, manifestFile, manifestJson, 0o600);

@@ -141,7 +141,7 @@ async function readManifestWithBackup(skillName: string, readOnly = false, { str
   const manifest = await manifestIO.readFile(skillName, { strict });
   if (manifest) {
     const migrated = migrateStoredManifest(manifest);
-    if (migrated.changed && !readOnly) await writeManifestWithBackup(skillName, migrated.manifest);
+    if (migrated.changed && !readOnly) await writeManifestWithBackup(skillName, migrated.manifest, check);
     return migrated.manifest;
   }
 
@@ -149,7 +149,7 @@ async function readManifestWithBackup(skillName: string, readOnly = false, { str
   const backup = await readBackupManifest(skillName, strict);
   if (!backup) return null;
   if (!(await hasLiveInstallPath(backup, strict))) return null;
-  if (!readOnly) await writeManifestWithBackup(skillName, backup);
+  if (!readOnly) await writeManifestWithBackup(skillName, backup, check);
   return backup;
 }
 
@@ -163,7 +163,7 @@ export async function addInstall(
   const normalizedPath = path.normalize(installPath);
 
   await withLock(skillName, async () => {
-    const existing = await readManifestWithBackup(skillName, !!strict, options);
+    const existing = await readManifestWithBackup(skillName, !!strict || !!check, options);
     if (strict && existing?.installs[normalizedPath]) {
       if (expected === null) return;
       throw new RegistryError('REGISTRY_IO_FAILED', 'Install changed while preparing the registry update');

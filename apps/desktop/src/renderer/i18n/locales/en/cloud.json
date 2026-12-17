@@ -4,7 +4,7 @@
       "introOnHost": "After connecting, private messages sent to this WeChat connection go to Cindy on {{name}}. Tencent provides the authorization page, which may display OpenClaw."
     },
     "devices": {
-      "deleteCloudMessage": "This is a cloud Cindy. Removing it disconnects it from the account and it can’t be used remotely until its owner signs in to this cloud Cindy again in Cindy. Its tasks and files are kept."
+      "deleteCloudMessage": "This is a cloud Cindy. Removing it disconnects it from the account and it can’t be used remotely until its owner signs in to this cloud Cindy again in Cindy. Its sessions and files are kept."
     }
   },
   "login": {
@@ -102,8 +102,8 @@
       "upgradeNow": "Update now",
       "upgradeConfirmTitle": "Update “{{name}}”?",
       "upgradeConfirm": "Update Cloud Cindy",
-      "upgradeDescription": "Starts when no task is running. Cloud Cindy can’t be used during the update.",
-      "upgradeQueued": "Update scheduled. It starts when no task is running.",
+      "upgradeDescription": "Starts when no session is running. Cloud Cindy can’t be used during the update.",
+      "upgradeQueued": "Update scheduled. It starts when no session is running.",
       "title": "Cloud Cindy",
       "refresh": "Refresh status",
       "wake": "Wake",
@@ -135,7 +135,7 @@
       "scheduleDaySeparator": ", ",
       "scheduleWindowSeparator": "; ",
       "autoUpdate": "Update automatically",
-      "autoDescription": "When a new version is out, it updates automatically during the update hours when no task is running.",
+      "autoDescription": "When a new version is out, it updates automatically during the update hours when no session is running.",
       "schedule": "Update hours",
       "timezoneCities": {
         "utc": "Coordinated Universal Time",
@@ -199,14 +199,14 @@
       "toastUpgradeFailed": "{{name}} update failed",
       "viewUpdate": "View",
       "zoneWithOffset": "{{city}}, {{offset}}",
-      "upgradeConfirmBody": "It starts when no task is running and cannot be used during the update. Current version {{current}}, new version {{latest}}.",
+      "upgradeConfirmBody": "It starts when no session is running and cannot be used during the update. Current version {{current}}, new version {{latest}}.",
       "autoUpdateOnToast": "Automatic updates enabled",
       "autoUpdateOffToast": "Automatic updates disabled",
       "scheduleSavedToast": "Update hours saved",
       "statusLoading": "Reading status…",
       "currentVersionIs": "Current version {{version}}",
       "upgradeScheduledTo": "Update to {{version}} scheduled",
-      "upgradeQueuedHint": "It starts when no task is running.",
+      "upgradeQueuedHint": "It starts when no session is running.",
       "upgradingHint": "Unavailable for now. It comes back when the update is done.",
       "upgradedHint": "This is the latest version.",
       "latestHint": "This is the latest version.",

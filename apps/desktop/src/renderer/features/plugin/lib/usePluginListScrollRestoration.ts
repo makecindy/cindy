@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, type RefObject, type UIEvent } from 'react';
-import { readPluginCatalogAnchor, restorePluginCatalogAnchor, type PluginCatalogAnchor } from './pluginCatalogAnchor';
+import { findPluginCatalogCard, readPluginCatalogAnchor, restorePluginCatalogAnchor, type PluginCatalogAnchor } from './pluginCatalogAnchor';
 
 export interface PluginListScrollRestoration {
   listRef: RefObject<HTMLElement | null>;
@@ -56,10 +56,8 @@ export function usePluginListScrollRestoration(listVisible: boolean, saved?: { o
     if (!focusIdRef.current) return;
     const restoreFocus = () => {
       if (!focusIdRef.current) return true;
-      const cards = [...list.querySelectorAll<HTMLElement>('[data-plugin-id]')].filter(node => !node.closest('[hidden]'));
       const anchor = anchorRef.current;
-      const card = [focusIdRef.current, ...(anchor ? [anchor.id, ...(anchor.following ?? [])] : [])]
-        .map(id => cards.find(node => node.dataset.pluginId === id)).find(Boolean);
+      const card = findPluginCatalogCard(list, focusIdRef.current, anchor ? [anchor.id, ...(anchor.following ?? [])] : undefined);
       const target = card?.matches('[tabindex], button') ? card : card?.querySelector<HTMLElement>('[role="button"], button, [tabindex]');
       if (!target) return false;
       target.focus({ preventScroll: true });

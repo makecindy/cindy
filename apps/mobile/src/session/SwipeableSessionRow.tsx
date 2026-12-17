@@ -1,3 +1,4 @@
+import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { fullSwipeDistance, useTaskRowSwipeWidth } from './useTaskRowSwipeWidth';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -14,6 +15,7 @@ import type { RemoteSession } from '@/session/types';
 import { useDisclosureHold, useDisclosurePrepare } from '@/session/listDisclosureTransition';
 import { fontWeight, iconSize, iconStroke, textStyles, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
+import { useWallpaper } from '@/theme/wallpaper';
 import { usePaneEdgeInset } from './SessionPaneDivider';
 
 const BUTTON_SIZE = 56;
@@ -87,7 +89,8 @@ function SwipeableSessionRowInner({
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
-  const completeAction = !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
+  const handledIm = inboxMode && isHandledImTask(session);
+  const completeAction = !handledIm && !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
   const instanceId = useId();
   const rowKey = `${instanceId}:${session.id}`;
@@ -111,6 +114,8 @@ function SwipeableSessionRowInner({
   const previousHideRightActionsRef = useRef(hideRightActions);
   const [mountedActionRowKey, setMountedActionRowKey] = useState<string | null>(null);
   const actionsMounted = mountedActionRowKey === rowKey;
+  const { selected } = useWallpaper();
+  const rowSurface = selected === 'none' || actionsMounted ? colors.surface : 'transparent';
 
   const acquireDisclosureHold = useCallback(() => {
     if (!dragActiveRef.current || disclosureReleaseRef.current || hideRightActions) return;
@@ -240,7 +245,7 @@ function SwipeableSessionRowInner({
     onTogglePin(session);
   }, [close, onTogglePin, session]);
 
-  const snoozeAction = !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
+  const snoozeAction = !handledIm && !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
   const secondaryLabel = snoozeAction
     ? t(taskSnoozeUntil(session) > Date.now() ? 'devices.list.menu.inbox.wake' : 'devices.list.menu.inbox.snooze')
     : t('session.row.moreOptions');
@@ -296,7 +301,7 @@ function SwipeableSessionRowInner({
     ],
   );
 
-  const statusToggle = statusToggleAction(session.status);
+  const statusToggle = statusToggleAction(handledIm ? 'archived' : session.status);
 
   const renderRightActions = useCallback(
     (_progress: SwipeTranslation, translation: SwipeTranslation) => {
@@ -306,14 +311,14 @@ function SwipeableSessionRowInner({
           {actionsMounted ? (
             <RightActionsContent
               armedProgress={armedProgress}
-              archiveLabel={completeAction ? t('devices.list.menu.inbox.complete') : statusToggle.label}
+              archiveLabel={handledIm ? t('devices.list.menu.inbox.wake') : completeAction ? t('devices.list.menu.inbox.complete') : statusToggle.label}
               complete={completeAction}
               archived={statusToggle.action === 'restore'}
               onArchive={handleArchivePress}
               onOptions={handleOptionsPress}
               secondaryLabel={secondaryLabel}
               snoozeAction={snoozeAction}
-              showSecondary={!inboxMode || session.status !== 'archived'}
+              showSecondary={!inboxMode || (!handledIm && session.status !== 'archived')}
               onTranslationValue={handleTranslationValue}
               styles={styles}
               testID={testID}
@@ -328,7 +333,7 @@ function SwipeableSessionRowInner({
       armedProgress,
       handleArchivePress,
       handleOptionsPress,
-      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, t,
+      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, handledIm, t,
       handleTranslationValue,
       actionsMounted,
       statusToggle,
@@ -342,8 +347,8 @@ function SwipeableSessionRowInner({
     <Swipeable
       ref={methodsRef}
       hitSlop={hitSlop}
-      childrenContainerStyle={{ backgroundColor: colors.surface }}
-      containerStyle={{ backgroundColor: colors.surface }}
+      childrenContainerStyle={{ backgroundColor: rowSurface }}
+      containerStyle={{ backgroundColor: rowSurface }}
       onSwipeableClose={handleClose}
       onSwipeableCloseStartDrag={handleOpenStartDrag}
       onSwipeableOpenStartDrag={handleOpenStartDrag}

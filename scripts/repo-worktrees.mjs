@@ -177,8 +177,10 @@ export function mergedPrCoversHead({ head, base, pr, isAncestor }) {
   return pr.headRefOid === head || isAncestor(head, pr.headRefOid);
 }
 
-function countStatus(path) {
-  const output = tryGit(['-C', path, 'status', '--porcelain=v1']);
+export function countStatus(path) {
+  const configured = tryGit(['-C', path, 'config', '--default', 'normal', '--get', 'status.showUntrackedFiles']);
+  const mode = configured?.toLowerCase() === 'all' ? 'all' : 'normal';
+  const output = tryGit(['-C', path, 'status', '--porcelain=v1', `--untracked-files=${mode}`]);
   return parseWorktreeStatus(output);
 }
 

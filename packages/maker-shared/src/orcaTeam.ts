@@ -1,3 +1,5 @@
+import { readOrcaWorkerModelIdentity, type OrcaRemoteWorkerAgentKind } from '@cindy/device-link/orca-remote-worker';
+
 export const ORCA_PREDEFINED_WORKER_ROLES = ['reviewer', 'developer', 'tester'] as const;
 
 export const ORCA_STARTER_TASK_WORKER_ROLES: readonly string[] = ['reviewer', 'tester'];
@@ -129,8 +131,10 @@ export interface OrcaTeamWorker {
   label: string | null;
   status: OrcaWorkerStatus;
   focused: boolean;
-  agentKind: OrcaWorkerAgentKind;
+  agentKind: OrcaRemoteWorkerAgentKind;
+  providerId?: string;
   pluginEngineProviderId?: string;
+  modelGroupRouteName?: string;
   model: string | null;
   effort: string | null;
   title: string | null;
@@ -161,7 +165,35 @@ function executionDevice(value: unknown): OrcaWorkerExecutionDevice | undefined 
   };
 }
 
+const remoteWorkerEfforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
+
+export type OrcaRemoteWorkerDefault = {
+  model: string;
+  effort?: typeof remoteWorkerEfforts[number];
+} & (
+  | { agent: OrcaWorkerAgentKind; providerId?: never }
+  | { agent: 'acp'; providerId: string }
+);
+
+export function parseRemoteWorkerDefault(value: unknown): OrcaRemoteWorkerDefault | undefined {
+  const row = record(value);
+  if (!row || Object.keys(row).some(key => !['agent', 'model', 'effort', 'providerId'].includes(key))) return;
+  const { agent, model, providerId } = row;
+  if (typeof model !== 'string' || !model || model !== model.trim() || model.length > 512 || /[\x00-\x1f\x7f]/.test(model)) return;
+  const effort = remoteWorkerEfforts.find(item => item === row.effort);
+  if (row.effort !== undefined && !effort) return;
+  const choice = { model, ...(effort ? { effort } : {}) };
+  if (agent === 'acp') {
+    if (typeof providerId !== 'string' || providerId.length > 512 || !/^acp-plugin:[^\s:]+:[^\s]+$/.test(providerId)
+      || effort === 'ultra' || effort === 'persistent') return;
+    return { agent, providerId, ...choice };
+  }
+  if (providerId !== undefined || (agent !== 'codex' && agent !== 'claude-code' && agent !== 'pi')) return;
+  return { agent, ...choice };
+}
+
 export interface OrcaCollaborationSettings {
+  remoteWorkerModel?: OrcaRemoteWorkerDefault;
   workerSoftLimit: number;
   workerHardLimit: number;
   workerIdleReleaseMinutes: number;
@@ -170,7 +202,7 @@ export interface OrcaCollaborationSettings {
 export const DEFAULT_ORCA_COLLABORATION_SETTINGS: OrcaCollaborationSettings = {
   workerSoftLimit: 5,
   workerHardLimit: 8,
-  workerIdleReleaseMinutes: 0,
+  workerIdleReleaseMinutes: 30,
 };
 
 export const DEFAULT_ORCA_WORKER_PERMISSION_MODE: OrcaWorkerPermissionMode = 'bypassPermissions';
@@ -189,8 +221,8 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-function agentKind(value: unknown): OrcaWorkerAgentKind {
-  return value === 'codex' || value === 'pi' ? value : 'claude-code';
+function agentKind(value: unknown): OrcaRemoteWorkerAgentKind {
+  return value === 'codex' || value === 'pi' || value === 'acp' ? value : 'claude-code';
 }
 
 function workerStatus(value: unknown): OrcaWorkerStatus {
@@ -210,6 +242,11 @@ export function parseOrcaTeamWorkers(value: unknown): OrcaTeamWorker[] {
     const sessionId = text(row?.sessionId);
     if (!row || !workerId || !sessionId) continue;
     const session = record(row.session);
+    const model = readOrcaWorkerModelIdentity(row.modelIdentity) ?? session;
+    const agent = agentKind(model?.agentKind);
+    const providerId = text(model?.providerId);
+    const modelGroupRouteName = text(model?.modelGroupRouteName);
+    const agentDeviceId = text(model?.agentDeviceId);
     workers.push({
       workerId,
       sessionId,
@@ -217,14 +254,14 @@ export function parseOrcaTeamWorkers(value: unknown): OrcaTeamWorker[] {
       label: text(row.label),
       status: workerStatus(row.status),
       focused: row.focused === true,
-      agentKind: agentKind(session?.agentKind),
-      ...(session?.agentKind === 'acp' && text(session?.providerId)
-        ? { pluginEngineProviderId: text(session?.providerId)! }
-        : {}),
-      model: text(session?.model),
-      effort: text(session?.effort),
+      agentKind: agent,
+      ...(providerId ? { providerId } : {}),
+      ...(agent === 'acp' && providerId ? { pluginEngineProviderId: providerId } : {}),
+      ...(modelGroupRouteName ? { modelGroupRouteName } : {}),
+      model: text(model?.model),
+      effort: text(model?.effort),
       title: text(session?.title),
-      ...(text(session?.agentDeviceId) ? { agentDeviceId: text(session?.agentDeviceId)! } : {}),
+      ...(agentDeviceId ? { agentDeviceId } : {}),
       ...(executionDevice(row.executionDevice)
         ? { executionDevice: executionDevice(row.executionDevice) }
         : {}),
@@ -241,7 +278,9 @@ export function parseOrcaCollaborationSettings(value: unknown): OrcaCollaboratio
   const row = record(value);
   if (!row) return DEFAULT_ORCA_COLLABORATION_SETTINGS;
   const defaults = DEFAULT_ORCA_COLLABORATION_SETTINGS;
+  const remoteWorkerModel = parseRemoteWorkerDefault(row.remoteWorkerModel);
   return {
+    ...(remoteWorkerModel ? { remoteWorkerModel } : {}),
     workerSoftLimit: positiveInt(row.workerSoftLimit, defaults.workerSoftLimit),
     workerHardLimit: positiveInt(row.workerHardLimit, defaults.workerHardLimit),
     workerIdleReleaseMinutes: positiveInt(row.workerIdleReleaseMinutes, defaults.workerIdleReleaseMinutes),

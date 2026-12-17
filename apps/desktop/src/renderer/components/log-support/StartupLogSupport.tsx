@@ -16,7 +16,7 @@ export function StartupLogSupport() {
   const [open, setOpen] = useState(false);
   const upload = useManualLogUpload();
   const { canEnterApp, isInitializing, isAuthenticated, mode } = useAuth();
-  const { localDbGateStatus, coverHeld } = useAppShellCover();
+  const { localDbGateStatus, coverHeld, startupTarget } = useAppShellCover();
   const { status } = useEnvCheck();
   const { brandStageMounted, phase, branch, panelRevealed, startSignals } = useLoginHandoff();
   const visible =
@@ -26,7 +26,9 @@ export function StartupLogSupport() {
     localDbGateStatus !== 'ready' ||
     brandStageMounted;
   const awaitingUserLogin = startSignals.loginPanelMounted && panelRevealed;
-  useStartupGateStallReport(visible && !awaitingUserLogin, {
+  const showingFullscreenRouteError =
+    startupTarget === 'route-error' && !coverHeld && !brandStageMounted;
+  useStartupGateStallReport(visible && !awaitingUserLogin && !showingFullscreenRouteError, {
     authInitializing: isInitializing,
     authMode: mode,
     authenticated: isAuthenticated,

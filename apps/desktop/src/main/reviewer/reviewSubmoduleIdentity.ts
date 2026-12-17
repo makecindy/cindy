@@ -176,6 +176,7 @@ async function readOneSubmoduleIdentity(
   depth: number,
   budget: ManifestContentBudget,
   batch?: IndexIdentityBatchLimits,
+  authorizeRepository?: (root: string) => Promise<void>,
 ): Promise<{ identity: ReviewSubmoduleIdentity; hashedContent: boolean }> {
   if (depth > MAX_SUBMODULE_RECURSION_DEPTH) {
     throw new ReviewSubmoduleIdentityError(
@@ -230,6 +231,7 @@ async function readOneSubmoduleIdentity(
       hashedContent: true,
     };
   }
+  await authorizeRepository?.(subRoot);
   const { stdout: toplevelOut } = await runGit(['rev-parse', '--show-toplevel'], {
     cwd: subRoot,
     maxStdoutBytes: 4096,
@@ -294,7 +296,7 @@ async function readOneSubmoduleIdentity(
 
   const nested: ReviewSubmoduleIdentity[] = [];
   for (const nestedPath of nestedPaths) {
-    const child = await readOneSubmoduleIdentity(subRoot, nestedPath, depth + 1, budget, batch);
+    const child = await readOneSubmoduleIdentity(subRoot, nestedPath, depth + 1, budget, batch, authorizeRepository);
     nested.push(child.identity);
     hashedContent = hashedContent || child.hashedContent;
   }
@@ -318,6 +320,7 @@ export async function readReviewSubmoduleIdentity(
   repoRoot: string,
   rawPaths: readonly string[],
   limits?: { maxContentBytes?: number; maxContentPaths?: number; batch?: IndexIdentityBatchLimits },
+  authorizeRepository?: (root: string) => Promise<void>,
 ): Promise<ReviewSubmoduleIdentityResult> {
   const paths = [...new Set(rawPaths)]
     .filter((p) => p.length > 0)
@@ -329,7 +332,7 @@ export async function readReviewSubmoduleIdentity(
   const identities: ReviewSubmoduleIdentity[] = [];
   let hashedContent = false;
   for (const subPath of paths) {
-    const one = await readOneSubmoduleIdentity(repoRoot, subPath, 1, budget, limits?.batch);
+    const one = await readOneSubmoduleIdentity(repoRoot, subPath, 1, budget, limits?.batch, authorizeRepository);
     identities.push(one.identity);
     hashedContent = hashedContent || one.hashedContent;
   }

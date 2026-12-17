@@ -6,6 +6,7 @@ import type { MutableRefObject } from 'react';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { BOT_MEMORY_CHANGED, type BotMemoryDetail, type BotMemorySummary } from '../../../../shared/botMemory';
+import type { MakerMemoryTaskLocation } from '../../../../shared/makerMemoryEntries';
 
 const translate = (key: string, opts?: Record<string, unknown>) =>
   opts ? `${key}:${JSON.stringify(opts)}` : key;
@@ -17,15 +18,19 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn(async () => true),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  toastInfo: vi.fn(),
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm }),
 }));
 vi.mock('@/components/ui/toast', () => ({
-  toast: { success: mocks.toastSuccess, error: mocks.toastError },
+  toast: { success: mocks.toastSuccess, error: mocks.toastError, info: mocks.toastInfo },
 }));
 
 import { BotMemorySettings } from '../BotMemorySettings';
+import { MemoryEntriesPanel } from '@/components/settings/MemoryEntriesPanel';
+import { MemoryEntriesView, type MemoryEntriesSource } from '@/components/memory/MemoryEntriesView';
+import { setMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 
 const summaries: BotMemorySummary[] = [
   { filename: 'user_quiet.md', type: 'user', title: '检查没事不说话', preview: '无变化时不播报。', updatedAt: '2026-09-23T09:35:33.152Z' },
@@ -40,7 +45,7 @@ const detail: BotMemoryDetail = {
 };
 
 const api = {
-  list: vi.fn(async (_botId: string, _query?: string) => summaries),
+  list: vi.fn<(botId: string, query?: string) => Promise<BotMemorySummary[]>>(async () => summaries),
   read: vi.fn(async () => detail),
   update: vi.fn(async (input: { title: string; body: string }) => ({
     ...detail,
@@ -77,9 +82,13 @@ beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockClear();
   api.list.mockImplementation(async () => summaries);
   api.read.mockImplementation(async () => detail);
+  api.update.mockReset().mockImplementation(async (input) => ({
+    ...detail, ...input, updatedAt: '2026-09-23T10:00:00.000Z',
+  }));
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.toastSuccess.mockReset();
   mocks.toastError.mockReset();
+  mocks.toastInfo.mockReset();
   (window as unknown as { electronAPI: unknown }).electronAPI = { localDb: { bots: { memory: api } } };
 });
 
@@ -177,6 +186,95 @@ describe('BotMemorySettings', () => {
     expect(api.update).toHaveBeenLastCalledWith(expect.objectContaining({
       body: 'Second edit', expectedUpdatedAt: '2026-09-23T12:00:00.000Z',
     }));
+  });
+
+  it('finishes a core title save when the stored Markdown heading is normalized', async () => {
+    const core: BotMemoryDetail = { ...detail, filename: 'MEMORY.md', type: 'project', title: 'Core', body: '# Core\n- Fixture' };
+    api.list.mockResolvedValueOnce([{ ...core, preview: core.body }]);
+    api.read.mockResolvedValueOnce(core);
+    api.update.mockResolvedValueOnce({ ...core, title: 'New title', body: '# New title\n- Fixture', updatedAt: '2026-09-23T12:00:00.000Z' });
+    api.update.mockRejectedValueOnce(new Error('unexpected repeated save'));
+    const { leaveRef } = renderMemory();
+    fireEvent.click(await screen.findByRole('button', { name: /Core/ }));
+    await screen.findByTestId('markdown');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.memory.edit' }));
+    const title = screen.getByRole('textbox', { name: 'bots.memory.titleLabel' }) as HTMLInputElement;
+    const body = screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }) as HTMLTextAreaElement;
+    fireEvent.change(title, { target: { value: 'New title ' } });
+    fireEvent.change(body, { target: { value: '# Core\n- Fixture\n' } });
+    await act(async () => { expect(await leaveRef.current?.()).toBe(true); });
+    expect(api.update).toHaveBeenCalledTimes(1);
+    expect(title.value).toBe('New title ');
+    expect(body.value).toBe('# New title\n- Fixture\n');
+    expect(screen.getByText('bots.autosave.saved')).toBeTruthy();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps the live title space and body newline when core autosave trims stored text', async () => {
+    vi.useFakeTimers();
+    const core: BotMemoryDetail = { ...detail, filename: 'MEMORY.md', type: 'project', title: 'Core', body: '# Core\n- Fixture' };
+    api.list.mockResolvedValueOnce([{ ...core, preview: core.body }]);
+    api.read.mockResolvedValueOnce(core);
+    api.update.mockImplementation(async input => ({
+      ...core, title: input.title.replace(/\s+/g, ' ').trim(), body: input.body.trim(),
+      updatedAt: '2026-09-23T12:00:00.000Z',
+    }));
+    renderMemory();
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    fireEvent.click(screen.getByRole('button', { name: /Core/ }));
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.memory.edit' }));
+    const title = screen.getByRole('textbox', { name: 'bots.memory.titleLabel' }) as HTMLInputElement;
+    const body = screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }) as HTMLTextAreaElement;
+    fireEvent.change(title, { target: { value: 'Topic ' } });
+    fireEvent.change(body, { target: { value: 'First line\n' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(api.update).toHaveBeenCalledTimes(1);
+    expect(title.value).toBe('Topic ');
+    expect(body.value).toBe('First line\n');
+    fireEvent.change(title, { target: { value: title.value + 'continued' } });
+    fireEvent.change(body, { target: { value: body.value + 'Second line' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(api.update).toHaveBeenCalledTimes(2);
+    expect(api.update).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Topic continued', body: 'First line\nSecond line' }));
+  });
+
+  it('does not rewrite an unchanged core memory whose stored body preserves edge whitespace', async () => {
+    const core: BotMemoryDetail = { ...detail, filename: 'MEMORY.md', type: 'project', title: 'Core', body: '\n# Core\n- Fixture\n' };
+    api.list.mockResolvedValueOnce([{ ...core, preview: core.body }]);
+    api.read.mockResolvedValueOnce(core);
+    const { leaveRef } = renderMemory();
+    fireEvent.click(await screen.findByRole('button', { name: /Core/ }));
+    await screen.findByTestId('markdown');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.memory.edit' }));
+    await act(async () => { expect(await leaveRef.current?.()).toBe(true); });
+    expect(api.update).not.toHaveBeenCalled();
+  });
+
+  it('preserves a newer body edit while a core heading rename is in flight', async () => {
+    const core: BotMemoryDetail = { ...detail, filename: 'MEMORY.md', type: 'project', title: 'Core', body: '# Core\n- Fixture' };
+    api.list.mockResolvedValueOnce([{ ...core, preview: core.body }]);
+    api.read.mockResolvedValueOnce(core);
+    let finish!: (value: BotMemoryDetail) => void;
+    api.update.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const saved = { ...core, title: 'New title', body: '# New title\n- Fixture', updatedAt: '2026-09-23T12:00:00.000Z' };
+    api.update.mockResolvedValueOnce({ ...saved, body: '# New title\n- Newer fixture', updatedAt: '2026-09-23T12:01:00.000Z' });
+    api.update.mockRejectedValueOnce(new Error('unexpected repeated save'));
+    const { leaveRef } = renderMemory();
+    fireEvent.click(await screen.findByRole('button', { name: /Core/ }));
+    await screen.findByTestId('markdown');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.memory.edit' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'bots.memory.titleLabel' }), { target: { value: 'New title' } });
+    let leaving!: Promise<boolean>;
+    await act(async () => { leaving = leaveRef.current!(); });
+    fireEvent.change(screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }), { target: { value: '# Core\n- Newer fixture' } });
+    await act(async () => { finish(saved); expect(await leaving).toBe(true); });
+    expect(api.update).toHaveBeenCalledTimes(2);
+    expect(api.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'New title', body: '# Core\n- Newer fixture', expectedUpdatedAt: saved.updatedAt,
+    }));
+    expect((screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }) as HTMLTextAreaElement).value).toBe('# New title\n- Newer fixture');
+    expect(mocks.confirm).not.toHaveBeenCalled();
   });
 
   it('does not save an over-limit body', async () => {
@@ -323,5 +421,105 @@ describe('BotMemorySettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.memory.delete' }));
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
     expect(api.delete).not.toHaveBeenCalled();
+  });
+});
+
+describe('MemoryEntriesPanel (Cindy memory)', () => {
+  const TASK: MakerMemoryTaskLocation = { workingDir: '/repo/packages/app' };
+  const entries = {
+    scopes: vi.fn(async (task?: MakerMemoryTaskLocation) => ({
+      scopes: [
+        { scopeKey: 'user:account', kind: 'user' as const, count: 0 },
+        { scopeKey: '/repo', kind: 'project' as const, count: 2, name: 'repo', path: '/repo' },
+      ],
+      taskScopeKey: task?.workingDir.startsWith('/repo') ? '/repo' : null,
+    })),
+    list: vi.fn<(scopeKey: string, query?: string) => Promise<BotMemorySummary[]>>(async () => summaries),
+    read: vi.fn(async () => detail),
+    update: vi.fn(),
+    delete: vi.fn(async () => undefined),
+  };
+  const renderPanel = (initialTask: MakerMemoryTaskLocation | null, initialEntry: string | null = null) =>
+    render(
+      <MemoryEntriesPanel
+        initialTask={initialTask}
+        initialEntry={initialEntry}
+        onBack={vi.fn()}
+        backRef={{ current: null }}
+        leaveRef={{ current: null }}
+      />,
+    );
+
+  beforeEach(() => {
+    for (const fn of Object.values(entries)) fn.mockClear();
+    entries.list.mockImplementation(async () => summaries);
+    setMakerMemoryEnabled(true);
+    (window as unknown as { electronAPI: unknown }).electronAPI = { maker: { memoryEntries: entries } };
+  });
+
+  it('opens on the project of the task a receipt came from and deletes with that scope and the opened version', async () => {
+    renderPanel(TASK);
+    await openDetail();
+    expect(entries.scopes).toHaveBeenCalledWith(TASK);
+    expect(entries.list).toHaveBeenCalledWith('/repo', undefined);
+    expect(entries.read).toHaveBeenCalledWith('/repo', 'feedback_verify.md');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.memory.delete' }));
+    await waitFor(() => expect(entries.delete).toHaveBeenCalledWith({
+      scopeKey: '/repo',
+      filename: 'feedback_verify.md',
+      expectedUpdatedAt: detail.updatedAt,
+    }));
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: 'settings.memory.entries.deleteConfirm:{"title":"说结论前核实"}',
+    }));
+    await waitFor(() => expect(entries.scopes).toHaveBeenCalledTimes(2));
+    expect(entries.scopes).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('falls back to About you when the task has no project memory yet and shows an emptied scope as empty', async () => {
+    entries.list.mockRejectedValue(createIpcError('NOT_FOUND', 'Memory scope not found'));
+    renderPanel({ workingDir: '/gone' });
+    expect(await screen.findByText('bots.memory.empty')).toBeTruthy();
+    expect(entries.list).toHaveBeenCalledWith('user:account', undefined);
+    expect(screen.getByText('settings.memory.entries.userScopeNote')).toBeTruthy();
+  });
+
+  it('opens directly on initialEntry detail when deep-linked from a read receipt and falls back to list if missing', async () => {
+    renderPanel(TASK, 'feedback_verify.md');
+    expect(await screen.findByText('说结论前核实')).toBeTruthy();
+    expect(entries.read).toHaveBeenCalledWith('/repo', 'feedback_verify.md');
+  });
+
+  it('falls back to list when initialEntry no longer exists', async () => {
+    entries.read.mockRejectedValueOnce(createIpcError('NOT_FOUND', 'Memory not found'));
+    renderPanel(TASK, 'deleted_entry.md');
+    expect(await screen.findByText('说结论前核实')).toBeTruthy();
+    expect(entries.list).toHaveBeenCalledWith('/repo', undefined);
+  });
+});
+
+describe('MemoryEntriesView switching to another memory', () => {
+  const entry = (filename: string, title: string): BotMemorySummary => ({
+    filename, type: 'feedback', title, preview: '', updatedAt: '2026-09-17T05:01:04.387Z',
+  });
+  const sourceOf = (key: string, list: MemoryEntriesSource['list']): MemoryEntriesSource => ({
+    key, list, read: vi.fn(), update: vi.fn(), delete: vi.fn(),
+  });
+  const refs = { backRef: { current: null }, leaveRef: { current: null } };
+  const texts = { deleteDescription: () => '', changed: '' };
+
+  it('does not keep showing (or opening) the previous memory while the new one loads', async () => {
+    let finishB!: (items: BotMemorySummary[]) => void;
+    const a = sourceOf('scope-a', async () => [entry('feedback_only-in-a.md', '只在 A 里')]);
+    const b = sourceOf('scope-b', () => new Promise((resolve) => { finishB = resolve; }));
+    const view = render(<MemoryEntriesView source={a} texts={texts} {...refs} />);
+    expect(await screen.findByText('只在 A 里')).toBeTruthy();
+
+    view.rerender(<MemoryEntriesView source={b} texts={texts} {...refs} />);
+    expect(screen.queryByText('只在 A 里')).toBeNull();
+
+    await act(async () => finishB([entry('feedback_only-in-b.md', '只在 B 里')]));
+    expect(await screen.findByText('只在 B 里')).toBeTruthy();
+    expect(screen.queryByText('只在 A 里')).toBeNull();
   });
 });

@@ -11,6 +11,7 @@ import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting, sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 
 const screen = ts.createSourceFile('screen.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let expression: string | undefined;
@@ -53,6 +54,7 @@ it.each(['binding-event', 'history-ready', 'app-active', 'archived'] as const)(
     const setScheduleFailure = vi.fn();
     const stable = { useCallback, useFocusEffect, maker, withTransientRemoteRetry,
       sessionMayHaveScheduleRuns, markSessionScheduleRunsRead, setScheduleFailure,
+      getMobileAuthOwner, isMobileAuthOwnerCurrent,
       deviceId: 'notice-device', sessionId: 'task', connectionEpoch: 1, invoke: vi.fn(),
       sessionSourceForSchedule: 'desktop', sessionArchivedForSchedule: archived,
       scheduleNoticeSource: 'owner/notice-device/task',
@@ -95,7 +97,7 @@ it.each(['binding-event', 'history-ready', 'app-active', 'archived'] as const)(
     expect(markRunRead).toHaveBeenCalledExactlyOnceWith('run');
     expect(setScheduleFailure).toHaveBeenCalledExactlyOnceWith({
       source: 'owner/notice-device/task',
-      run: { runId: 'run', scheduleId: 'schedule', scheduleStatus: 'active', firedAt: 1, failureKind: 'execution' },
+      run: { runId: 'run', scheduleId: 'schedule', scheduleName: 'Report', scheduleStatus: 'active', firedAt: 1, failureKind: 'execution' },
     });
   },
 );

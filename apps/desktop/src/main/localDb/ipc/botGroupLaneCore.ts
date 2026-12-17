@@ -2,13 +2,14 @@ import path from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
 import {
   botGroupLaneRouteKey, botGroupPlanRouteKey, chatGroupLaneRouteKey, chatGroupTalkRouteKey,
-  chatGroupThreadRouteKey, groupLaneGuestPolicy, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
+  chatGroupThreadRouteKey, effectiveBotLanePermissionMode, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
   isReadOnlyProjectGroupLane, type ChatLaneAccess,
 } from '../../../shared/botGroupChat.js';
 import { groupBotModelRoute, type GroupBotModelRouteOverride } from '../../../shared/groupBotSettings.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { botProfileDir, ensureBotChatOnlyWorkspaceDir } from '../../maker-ipc/botProfileFolder.js';
 import type { readEffectiveBotPrimaryRoute } from '../../maker-host/bot-model-chain-settings-store.js';
+import { SessionEffortUnsupportedError } from '../../maker-ipc/sessionExecutionSelection.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import type { getDbClient } from '../client/current.js';
 import type { BotGroupsCreateLaneResult } from '../client/tx/types.js';
@@ -19,7 +20,15 @@ import { botSessionAgentKind, botSessionPayload, botSessionRouteFields } from '.
 
 export type EnsureBotGroupLaneResult =
   | { ok: true; sessionId: string; workingDir?: string; created: boolean; replacedSessionId?: string; permissionSynced?: boolean }
-  | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL'; message: string };
+  | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL' | 'READ_ONLY_ENGINE_UNSUPPORTED' | 'EFFORT_UNSUPPORTED'; message: string };
+
+const READ_ONLY_ENGINE_UNSUPPORTED = {
+  ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED', message: 'Read-only project access requires a supported local engine',
+} as const;
+
+function readOnlyLaneEngineUnsupported(routeKey: string, route: { agentKind: string | null; agentDeviceId?: string | null }): boolean {
+  return isReadOnlyProjectGroupLane(routeKey) && (route.agentKind === 'acp' || !!route.agentDeviceId);
+}
 
 export interface BotGroupLaneInput {
   botId: string;
@@ -117,7 +126,7 @@ export async function ensureBotGroupLane(
       .limit(1);
     if (!profileVersion) return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴资料版本不存在' };
     const config = parseJson(profileVersion.capabilitiesJson);
-    const primaryRoute = overrideRoute ?? await ports.readPrimaryRoute(config);
+    const primaryRoute = overrideRoute ?? await ports.readPrimaryRoute(config, undefined, { localOnly: isReadOnlyProjectGroupLane(routeKey) });
     if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
     loadedConfig = config;
     loadedPrimaryRoute = primaryRoute;
@@ -147,10 +156,24 @@ export async function ensureBotGroupLane(
       );
     }
   }
+  if (existing && !overrideRoute && !modelChanged && readOnlyLaneEngineUnsupported(routeKey, existing)) {
+    const loaded = await loadProfileRoute();
+    owner.assertCurrent();
+    if (loaded.ok && loaded.primaryRoute.modelGroup) {
+      const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
+      modelChanged = !readOnlyLaneEngineUnsupported(routeKey, expected);
+    }
+  }
   const moves = !!existing && (chatDir
     ? existing.workingDir !== chatDir || priorProject !== wantedProject || modelChanged
     : (!input.plan && (priorProject !== wantedProject || legacyHome)) || modelChanged);
   if (existing && !moves) {
+    if (readOnlyLaneEngineUnsupported(routeKey, existing)) {
+      const loaded = await loadProfileRoute();
+      owner.assertCurrent();
+      if (!loaded.ok) return loaded;
+      if (readOnlyLaneEngineUnsupported(routeKey, botSessionRouteFields(loaded.config, loaded.primaryRoute))) return READ_ONLY_ENGINE_UNSUPPORTED;
+    }
     await ports.syncLanePermission(existing.sessionId);
     owner.assertCurrent();
     return { ok: true, sessionId: existing.sessionId, workingDir: existing.workingDir ?? undefined, created: false, permissionSynced: true };
@@ -159,16 +182,12 @@ export async function ensureBotGroupLane(
   owner.assertCurrent();
   if (!loaded.ok) return loaded;
   const routeFields = botSessionRouteFields(loaded.config, loaded.primaryRoute);
-  const guestPolicy = groupLaneGuestPolicy(routeKey);
-  if (isReadOnlyProjectGroupLane(routeKey)) {
-    routeFields.permissionMode = 'ask';
-  } else if (guestPolicy === 'auto' && routeFields.permissionMode === 'bypassPermissions') {
-    routeFields.permissionMode = 'auto';
-  }
+  if (readOnlyLaneEngineUnsupported(routeKey, routeFields)) return READ_ONLY_ENGINE_UNSUPPORTED;
+  routeFields.permissionMode = effectiveBotLanePermissionMode(routeFields.permissionMode, 'group', routeKey);
   const workspaceKind = wantedProject && !conversationOnly ? ('project' as const) : ('dialogue' as const);
   const now = Date.now();
   const sessionId = resolveBusinessSessionId(input.plan?.sessionId);
-  const { row, value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
+  const opened = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
     body: { title: input.title, workspaceKind, projectDir: wantedProject,
       workingDir: chatDir || input.plan?.workDir || wantedProject || undefined, ...routeFields },
   }, async row => client.tx<BotGroupsCreateLaneResult>('bots.createGroupLane', {
@@ -177,8 +196,13 @@ export async function ensureBotGroupLane(
     routeKey,
     ...(moves ? { replaceSessionId: existing.sessionId } : {}),
     session: botSessionPayload(row),
-  }));
+  })).catch((error: unknown) => {
+    if (input.chatAccess && error instanceof SessionEffortUnsupportedError) return null;
+    throw error;
+  });
   owner.assertCurrent();
+  if (!opened) return { ok: false, errorCode: 'EFFORT_UNSUPPORTED', message: 'RUNTIME_ERROR' };
+  const { row, value: result } = opened;
   if (result.permissionRepairCanonicalSessionId) {
     await ports.syncLinkedPermissions(result.permissionRepairCanonicalSessionId);
     owner.assertCurrent();

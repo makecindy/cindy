@@ -431,6 +431,7 @@ export class CompanionCallDialogue {
       botId?: string;
       sessionId: string;
       mode?: 'speech' | 'realtime';
+      allowProviderShare?: boolean;
       emit(record: VoiceCallRecord): void;
       nativeResult?(taskId: string, text: string): void;
       nativeProgress?(taskId: string, progress: VoiceCallTaskProgress): boolean | void;
@@ -459,7 +460,7 @@ export class CompanionCallDialogue {
       return Boolean(await readVoiceCompanionRoute(this.input.botId, this.input.sessionId));
     }
     if (typeof isVoiceSessionBindingValid === 'function') {
-      return isVoiceSessionBindingValid(this.input.sessionId);
+      return isVoiceSessionBindingValid(this.input.sessionId, this.input.allowProviderShare);
     }
     return Boolean(await this.readActiveRoute());
   }
@@ -1046,14 +1047,16 @@ export class CompanionCallDialogue {
     if (!trimmed) return false;
     return this.context?.recordNativeTurn(`opening-greeting:${this.input.callId}`, 'assistant', trimmed, true) ?? false;
   }
-  nativeReconnectContext(): NativeVoiceCallReference {
+  nativeReconnectContext(options?: { excludeTurnId?: string }): NativeVoiceCallReference {
     this.assertActive();
+    const excludeTurnId = options?.excludeTurnId;
     const callResumeTurns = (this.context?.record.turns ?? [])
       .filter(
         (turn) =>
           turn.complete !== false &&
           !turn.failed &&
           !this.excludedFromNativeResume.has(turn.id) &&
+          turn.id !== excludeTurnId &&
           turn.text.trim().length > 0,
       )
       .slice(-12)
@@ -1078,10 +1081,19 @@ export class CompanionCallDialogue {
     this.assertActive();
     return this.transcriptionLanguageValue;
   }
+  hasCompletedNativeUserTurn(id: string): boolean {
+    if (!id) return false;
+    return Boolean(
+      this.context?.record.turns.some(
+        (turn) => turn.id === id && turn.role === 'user' && turn.complete,
+      ),
+    );
+  }
   beginNativeTurn(id: string, role?: 'user' | 'assistant'): void {
     this.assertActive();
     this.context?.beginNativeTurn(id);
     if (role === 'user' && id) {
+      if (this.hasCompletedNativeUserTurn(id)) return;
       const now = (this.input.now ?? Date.now)();
       if (!this.pendingNativeUserInputs.some((item) => item.id === id)) {
         this.pendingNativeUserInputs.push({ id, at: now });

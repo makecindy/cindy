@@ -37,7 +37,7 @@ const core = createLibraryDbCore({
 
 interface WorkerRequest {
   id: number;
-  op: 'open' | 'close' | 'closeAll' | 'exec' | 'batch' | 'migrate' | 'backup' | 'check' | 'userVersion';
+  op: 'open' | 'close' | 'closeAll' | 'closeAllStrict' | 'exec' | 'batch' | 'migrate' | 'backup' | 'check' | 'userVersion';
   dbPath?: string;
   sql?: string;
   params?: unknown;
@@ -56,6 +56,10 @@ activePort.on('message', async (req: WorkerRequest) => {
         break;
       case 'close':
         result = { ok: true, closed: core.closeDatabase(req.dbPath ?? '') };
+        break;
+      case 'closeAllStrict':
+        core.closeAllStrict();
+        result = { ok: true, closedAll: true };
         break;
       case 'closeAll':
         core.closeAll();

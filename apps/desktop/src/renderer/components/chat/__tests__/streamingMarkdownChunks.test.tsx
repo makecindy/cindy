@@ -55,6 +55,8 @@ it.each(['same message', 'new session'])('finishes Markdown like cold history wi
 
 it.each([
   ['across the deferral threshold', '~~~js', 'const first = 1; //' + 'x'.repeat(8160), '.hljs-keyword'],
+  ['after prose with no blank line', 'prose\n~~~js', 'const first = 1; //' + 'x'.repeat(8160), '.hljs-keyword'],
+  ['with a title and no preceding prose', '~~~js title=example', 'const first = 1; //' + 'x'.repeat(8160), '.hljs-keyword'],
   ['in a non-standalone deferred fence', 'prose\n~~~js title=example', 'const first = ' + '1'.repeat(9000), ''],
 ])('preserves the original range %s through append and seal', async (_label, opening, initial, token) => {
   const reply = (body: string) => <MarkdownRenderer workingDir="" content={opening + '\n' + body} isStreaming />;
@@ -124,6 +126,40 @@ describe.each([64, 9000])('selected %i-byte fence body', length => {
     view.rerender(reply(finished, false));
     expect(view.container.innerHTML).toBe(baseline.container.innerHTML);
   });
+});
+
+it('holds the selected prefix on stop and highlights the whole unclosed fence on release', async () => {
+  const body = 'const first = "' + 'x'.repeat(9000) + '";';
+  const open = '~~~js\n' + body;
+  const finalLine = 'const FINAL_LINE = true;';
+  const finished = open + '\n' + finalLine;
+  const reply = (content: string, isStreaming: boolean) => <MarkdownRenderer workingDir="" {...{ content, isStreaming }} />;
+  const view = render(reply(open, true));
+  const code = view.container.querySelector('pre code')!;
+  const selected = code.firstChild!;
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.setStart(selected, 0);
+  range.setEnd(selected, 5);
+  selection.addRange(range);
+  try {
+    view.rerender(reply(finished, false));
+    await waitFor(() => expect(code.textContent?.trimEnd()).toBe(body + '\n' + finalLine));
+    expect(view.container.querySelector('pre code')).toBe(code);
+    expect(selection.getRangeAt(0)).toBe(range);
+    expect(range.startContainer).toBe(selected);
+    expect(range.endContainer).toBe(selected);
+    expect(selection.toString()).toBe('const');
+    expect(code.querySelector('.hljs-keyword')).toBeNull();
+  } finally {
+    act(() => {
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+  }
+  await waitFor(() => expect(view.container.querySelectorAll('pre code .hljs-keyword')).toHaveLength(2));
+  const cold = render(reply(finished, false));
+  expect(view.container.querySelector('pre code')!.innerHTML).toBe(cold.container.querySelector('pre code')!.innerHTML);
 });
 
 it('shows the final line from the sealing update without disturbing the selected prefix', async () => {
@@ -418,11 +454,64 @@ describe('splitStreamingMarkdownChunks', () => {
       '<?instruction\n\nvalue?>\n\nafter',
       '<![CDATA[hidden\n\ncontent]]>\n\nafter',
       '<!DOCTYPE html>\n\nafter',
+      '<script>\nconst x = 1;\n\nconst y = 2;\n</script>\n\nafter',
+      '<table>\n<tr><td>a</td></tr>\n</table>\n\nafter',
     ]) {
       expect(splitStreamingMarkdownChunks(htmlBlock)).toEqual([
         { start: 0, content: htmlBlock },
       ]);
     }
+  });
+
+  it('常见内联 HTML 标签与泛型写法不触发整篇退化，仍按顶层空行分片', () => {
+    for (const inlineHtml of [
+      '# Section 1\n\n<br/>\n\n# Section 2',
+      '# Section 1\n\n<span>inline text</span>\n\n# Section 2',
+      '# Section 1\n\n<kbd>Ctrl</kbd> + <kbd>K</kbd>\n\n# Section 2',
+      '# Section 1\n\n<strong>Note:</strong> details\n\n# Section 2',
+      '# Section 1\n\n<sub>2</sub> + <sup>3</sup>\n\n# Section 2',
+      '# Section 1\n\n<a href="https://example.com">link</a>\n\n# Section 2',
+      '# Section 1\n\n<img src="https://example.com/a.png" alt="a" />\n\n# Section 2',
+      '# Section 1\n\n<T> represents a generic parameter\n\n# Section 2',
+    ]) {
+      const chunks = splitStreamingMarkdownChunks(inlineHtml);
+      expect(chunks.length, inlineHtml).toBeGreaterThan(1);
+      expect(chunks.map((chunk) => chunk.content).join('')).toBe(inlineHtml);
+    }
+  });
+
+  it('跟踪 CommonMark 第 7 类独占行 HTML 块，避免把块内反引号误判为围栏拆散引用链接', () => {
+    const type7Cases = [
+      '[guide]\n\n<span>\n```\n\n[guide]: https://example.com',
+      '[guide]\n\n</span>\n```\n\n[guide]: https://example.com',
+      '[guide]\n\n<span class="note" data-x=\'1\'>\n~~~\n\n[guide]: https://example.com',
+      '# Heading\n<span>\n```\n\n[guide]\n\n[guide]: https://example.com',
+    ];
+    for (const markdown of type7Cases) {
+      expect(splitStreamingMarkdownChunks(markdown), markdown).toEqual([
+        { start: 0, content: markdown },
+      ]);
+      const streamingView = render(<MarkdownRenderer content={markdown} isStreaming workingDir="" />);
+      const staticView = render(<MarkdownRenderer content={markdown} isStreaming={false} workingDir="" />);
+      expect(streamingView.container.querySelector('a')?.getAttribute('href'), markdown).toBe(
+        'https://example.com',
+      );
+      expect(streamingView.container.querySelector('a')?.getAttribute('href'), markdown).toBe(
+        staticView.container.querySelector('a')?.getAttribute('href'),
+      );
+      streamingView.unmount();
+      staticView.unmount();
+    }
+
+    const type7WithoutDef = '# Section 1\n\n<span>\n```\n\n# Section 2';
+    const splitAfterType7 = splitStreamingMarkdownChunks(type7WithoutDef);
+    expect(splitAfterType7.length).toBeGreaterThan(1);
+    expect(splitAfterType7.map((chunk) => chunk.content).join('')).toBe(type7WithoutDef);
+
+    const cannotInterruptParagraph = 'Paragraph\n<span>\n```\n[guide]: https://example.com\n```\n\nAfter';
+    const splitWithRealFence = splitStreamingMarkdownChunks(cannotInterruptParagraph);
+    expect(splitWithRealFence.length).toBeGreaterThan(1);
+    expect(splitWithRealFence.map((chunk) => chunk.content).join('')).toBe(cannotInterruptParagraph);
   });
 });
 
@@ -545,13 +634,12 @@ describe('StreamingMarkdownChunk', () => {
     const secondFrame = Array.from(
       view.container.querySelectorAll<HTMLSpanElement>('[data-wf-key]'),
     );
-    const byKey = new Map(secondFrame.map((span) => [span.dataset.wfKey!, span]));
-    expect(completedKeys.every((key) => byKey.has(key))).toBe(true);
-    expect(completedKeys.every((key) => !byKey.get(key)!.classList.contains('stream-word'))).toBe(
-      true,
-    );
-    expect(secondFrame.filter((span) => span.classList.contains('stream-word'))).toHaveLength(1);
-    expect(secondFrame.at(-1)?.textContent).toBe('Second');
+    expect(view.container.textContent).toContain('First');
+    expect(view.container.textContent).toContain('stable prefix');
+    expect(view.container.textContent).toContain('live tail');
+    expect(secondFrame).toHaveLength(1);
+    expect(secondFrame[0]?.classList.contains('stream-word')).toBe(true);
+    expect(secondFrame[0]?.textContent).toBe('Second');
     expect(state.sourceStateByKey.size).toBe(1);
   });
 });

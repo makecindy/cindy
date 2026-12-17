@@ -2,7 +2,7 @@ import { matchesPluginSessionSource, parsePluginSessionSource } from '@cindy/mak
 import { PLUGIN_SESSION_SOURCE_SQL } from './sessionQueries.js';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import { matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
-import { and, count, desc, eq, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
 
 import type {
@@ -21,6 +21,8 @@ import { conversationSearchTitle } from '../../shared/conversationSearch.js';
 import { projectIdentityKey, projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import type { SessionSource } from '../../shared/sessionSource.js';
 import { normalizeWorkingDirForComparison, normalizeWorkingDirForGrouping } from '../../shared/workingDir.js';
+import type { DbClient } from './client/DbClient.js';
+import { fetchMessageCounts } from './messageCounts.js';
 import { getDbClient } from './client/current.js';
 import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion.js';
 import { botProfiles, botSessionLinks, messages, projectAliases, sessions, sessionTaskTags, taskTags } from './schema.js';
@@ -72,6 +74,7 @@ type SessionRow = Pick<typeof sessions.$inferSelect,
 export interface ConversationSearchHostScope {
   sessionSources?: readonly SessionSource[] | null;
   remoteVisibleOnly?: boolean;
+  readClient?: () => DbClient;
 }
 
 export async function searchConversations(
@@ -109,10 +112,11 @@ export async function searchConversations(
       poolCapped: false,
     };
   }
+  const readClient = hostScope.readClient ?? getDbClient;
   const [candidates, aliasRows] = await Promise.all([
-    listSearchableSessions(filters, hostScope.sessionSources),
+    listSearchableSessions(filters, hostScope.sessionSources, readClient),
     hostScope.remoteVisibleOnly
-      ? getDbClient().drizzle.select().from(projectAliases).orderBy(desc(projectAliases.updatedAt))
+      ? (async () => readClient().drizzle.select().from(projectAliases).orderBy(desc(projectAliases.updatedAt)).all())()
       : Promise.resolve([]),
   ]);
   const aliasesByPath = new Map<string, string>();
@@ -190,7 +194,7 @@ export async function searchConversations(
       : buildMessagesFtsMatch(literalQuery, parsedQuery.all ? 'AND' : 'OR');
     let poolCapped = false;
     for (let page = 0; page < EXPLICIT_CONTENT_MAX_PAGES; page++) {
-      const rows = await getDbClient().query<{
+      const rows = await readClient().query<{
         rowid: number; id: string; sessionId: string; clientId: string;
         role: ConversationSearchContentHit['role']; content: string; agentMeta: string | null; createdAt: number;
       }>(`SELECT m.rowid, m.id, m.session_id AS sessionId, m.client_id AS clientId,
@@ -223,7 +227,7 @@ export async function searchConversations(
     const results = mergeConversationSearchResults({
       titleMatches, contentHits: hits, limit, sortBy,
     });
-    return { query, querySyntaxVersion: 1, results: await attachResultMetadata(results), vectorUsed: false, vectorSkipReason: null, poolCapped };
+    return { query, querySyntaxVersion: 1, results: await attachResultMetadata(results, readClient), vectorUsed: false, vectorSkipReason: null, poolCapped };
   }
 
   const content = await searchContentUntilUniqueSessions({
@@ -234,10 +238,11 @@ export async function searchConversations(
     activityCutoff,
     skipVector,
     sessionSources,
+    scopedReadClient: hostScope.readClient,
   });
 
   const contentMessageIds = content.hits.map((hit) => hit.messageId);
-  const messageById = await fetchHitMessages(contentMessageIds);
+  const messageById = await fetchHitMessages(contentMessageIds, readClient);
   const contentHits: Array<{
     session: ConversationSearchSessionSummary;
     hit: ConversationSearchContentHit;
@@ -281,7 +286,7 @@ export async function searchConversations(
 
   return {
     query,
-    results: await attachResultMetadata(results),
+    results: await attachResultMetadata(results, readClient),
     vectorUsed: content.vectorUsed,
     vectorSkipReason: content.vectorSkipReason,
     poolCapped: content.poolCapped,
@@ -296,6 +301,7 @@ async function searchContentUntilUniqueSessions({
   activityCutoff,
   skipVector,
   sessionSources,
+  scopedReadClient,
 }: {
   query: string;
   limit: number;
@@ -304,6 +310,7 @@ async function searchContentUntilUniqueSessions({
   activityCutoff: number | null;
   skipVector: boolean;
   sessionSources: readonly SessionSource[] | null;
+  scopedReadClient?: () => DbClient;
 }) {
   const targetUniqueSessions = Math.min(limit * 2, allowedSessionIds.length);
   const fetchPage = await prepareChatHistorySearch({
@@ -323,7 +330,7 @@ async function searchContentUntilUniqueSessions({
     ftsPoolLimit: CONTENT_POOL_LIMIT + 1,
     vectorPoolLimit: CONTENT_POOL_LIMIT + 1,
     fusePoolLimit: CONTENT_POOL_LIMIT,
-  });
+  }, scopedReadClient);
 
   return collectContentHitsUntilUniqueSessions({
     maxPages: CONTENT_MAX_PAGES,
@@ -426,9 +433,10 @@ function normalizeSortBy(value: ConversationSearchSortBy | undefined): Conversat
 async function listSearchableSessions(
   filters: NormalizedConversationSearchFilters,
   sessionSources: readonly SessionSource[] | null | undefined,
+  readClient: () => DbClient,
 ): Promise<SessionRow[]> {
   if (sessionSources != null && sessionSources.length === 0) return [];
-  const db = getDbClient().drizzle;
+  const db = readClient().drizzle;
   const statusCond = statusCondition(filters.status);
   const sourceCond = filters.pluginSource === 'ordinary'
     ? or(isNull(sessions.source), ne(sessions.source, 'plugin-page'))
@@ -475,7 +483,7 @@ async function listSearchableSessions(
       sessionIdsCond,
       activityCond,
     ))
-    .orderBy(desc(sessions.updatedAt));
+    .orderBy(desc(sessions.updatedAt)).all();
 }
 
 function statusCondition(status: ConversationSearchStatusFilter) {
@@ -497,25 +505,12 @@ function cutoffForLastActivity(lastActivity: ConversationSearchLastActivityFilte
   return Date.now() - LAST_ACTIVITY_DAY_COUNTS[lastActivity] * DAY_MS;
 }
 
-async function fetchMessageCounts(sessionIds: string[]): Promise<Map<string, number>> {
-  if (sessionIds.length === 0) return new Map();
-  const rows = await getDbClient().drizzle
-    .select({
-      sessionId: messages.sessionId,
-      cnt: count(messages.id),
-    })
-    .from(messages)
-    .where(and(inArray(messages.sessionId, sessionIds), isNull(messages.rewindAt)))
-    .groupBy(messages.sessionId);
-  return new Map(rows.map((row) => [row.sessionId, Number(row.cnt)]));
-}
-
-async function fetchHitMessages(messageIds: string[]): Promise<Map<string, { clientId: string; agentMeta: string | null }>> {
+async function fetchHitMessages(messageIds: string[], readClient: () => DbClient): Promise<Map<string, { clientId: string; agentMeta: string | null }>> {
   if (messageIds.length === 0) return new Map();
-  const rows = await getDbClient().drizzle
+  const rows = await readClient().drizzle
     .select({ id: messages.id, clientId: messages.clientId, agentMeta: messages.agentMeta })
     .from(messages)
-    .where(inArray(messages.id, messageIds));
+    .where(inArray(messages.id, messageIds)).all();
   return new Map(rows.map((row) => [row.id, row]));
 }
 
@@ -561,16 +556,17 @@ function sessionSummaryFromRow(
 
 async function attachResultMetadata<T extends { session: ConversationSearchSessionSummary }>(
   results: T[],
+  readClient: () => DbClient,
 ): Promise<T[]> {
   if (results.length === 0) return results;
   const sessionIds = results.map((item) => item.session.id);
   const [countMap, tagRows] = await Promise.all([
-    fetchMessageCounts(sessionIds),
-    getDbClient().drizzle
+    fetchMessageCounts(readClient().drizzle, sessionIds),
+    (async () => readClient().drizzle
       .select({ sessionId: sessionTaskTags.sessionId, tag: taskTags })
       .from(sessionTaskTags)
       .innerJoin(taskTags, eq(taskTags.id, sessionTaskTags.tagId))
-      .where(inArray(sessionTaskTags.sessionId, sessionIds)),
+      .where(inArray(sessionTaskTags.sessionId, sessionIds)).all())(),
   ]);
   const tagsBySession = new Map<string, unknown[]>();
   for (const { sessionId, tag } of tagRows) {

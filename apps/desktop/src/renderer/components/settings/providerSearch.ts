@@ -66,8 +66,8 @@ export function providerSearchChoices(
       key: 'google-gemini-subscription',
       id: GEMINI_API_PRESET_ID,
       name: 'Google Gemini',
-      names: ['Google Gemini', 'Gemini', 'Antigravity', 'agy'],
-      metaKey: 'wizard.metaOAuth',
+      names: ['Google Gemini', 'Gemini', 'Google AI Ultra', 'Google AI Pro', 'AI Ultra', 'AI Pro', 'API credits', 'Antigravity', 'agy'],
+      metaKey: presets.some(preset => preset.id === GEMINI_API_PRESET_ID) ? 'wizard.metaOAuthOrApi' : 'wizard.metaOAuth',
       target: { kind: 'google-gemini-subscription' },
     });
   }

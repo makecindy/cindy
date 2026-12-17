@@ -71,6 +71,7 @@ it.each(cases)(
       return { session: live, didInjectOrcaInstructions: false, didInjectProjectContext: true };
     });
     const deps: MakerSendTransactionDeps = {
+      planOrcaRosterNote: async () => null,
       getResolvedMainLocale: () => 'en', getMainClassicalStyle: () => 'plain',
       readMcpAppModelContext: async () => ({ text: '', consume: () => {}, assertCurrent: async () => {} }),
       getSession: () => live, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
@@ -93,6 +94,7 @@ it.each(cases)(
     const finished = new Promise<void>(resolve => { finish = resolve; });
     const outcomes: unknown[] = [];
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (...args) => {
         const result = await transaction.sendToAgentAccepted(...args);
         outcomes.push(result);

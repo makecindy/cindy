@@ -4,6 +4,7 @@ const text = { type: 'string' } as const;
 const number = { type: 'number' } as const;
 const flag = { type: 'boolean' } as const;
 const optionalText = { ...text, optional: true } as const;
+const optionalNumber = { ...number, optional: true } as const;
 const optionalFlag = { ...flag, optional: true } as const;
 const nullableText = { ...text, nullable: true } as const;
 const optionalNullableText = { ...nullableText, optional: true } as const;
@@ -97,6 +98,17 @@ const GROUP = {
     organizerBotId: nullableText,
     supportsGroupAssistant: optionalFlag,
     assistantEnabled: optionalFlag,
+    supportsBotReplyInThread: optionalFlag,
+    botReplyInThread: optionalFlag,
+    supportsTopicMode: optionalFlag,
+    chatMode: { ...optionalText, enum: ['standard', 'topic'] },
+    topicPostPermission: { ...optionalText, enum: ['all', 'managers'] },
+    chatModeChangedSeq: optionalNullableText,
+    supportsMessageDelete: optionalFlag,
+    supportsSlowmode: optionalFlag,
+    slowmodeSeconds: optionalNumber,
+    topicPostSlowmodeSeconds: optionalNumber,
+    supportsTopicLock: optionalFlag,
     lastMessage: LAST_MESSAGE,
     lastReplyAt: number,
     incomingMessageTimes: { type: 'array', items: text },
@@ -106,6 +118,7 @@ const GROUP = {
     createdAt: number,
     updatedAt: number,
     teammateActivity: { type: 'object', optional: true, properties: { phase: text } },
+    assistantSessionIds: { type: 'array', items: text, optional: true },
     projectDir: nullOnly,
     speakingBotIds: { type: 'array', items: text, maxItems: 0 },
     planningBotId: nullOnly,
@@ -135,10 +148,30 @@ export const BOT_DIRECTORY_IPC: readonly HostIpcEntry[] = [
         {
           type: 'object',
           properties: {
-            ok: { ...flag, literal: false }, errorCode: text, message: text, retryAt: { ...number, optional: true },
+            ok: { ...flag, literal: false },
+            errorCode: text,
+            message: text,
+            retryAt: { ...number, optional: true },
+            retryAfterMs: optionalNumber,
+            slowmodeScope: { ...optionalText, enum: ['message', 'topic_post'] },
           },
         },
       ],
     },
+  },
+  {
+    channel: 'maker:chat-server:hiddenGroups', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'write', sender: 'trusted-app-renderer',
+    readActionField: 'type', readActions: ['list'], awaitsAcceptedWork: 'write',
+    params: [{ type: 'oneOf', variants: [
+      { type: 'object', properties: { type: { ...text, enum: ['list'] } } },
+      { type: 'object', properties: { type: { ...text, enum: ['restore'] }, id: text, revision: { ...number, integer: true } } },
+    ] }],
+    result: { type: 'oneOf', variants: [
+      { type: 'object', properties: { ok: { ...flag, literal: true }, groups: { type: 'array', items: {
+        type: 'object', properties: { id: text, name: text, revision: { ...number, integer: true } },
+      } } } },
+      { type: 'object', properties: { ok: { ...flag, literal: false }, errorCode: text, retryAt: { ...number, optional: true } } },
+    ] },
   },
 ];

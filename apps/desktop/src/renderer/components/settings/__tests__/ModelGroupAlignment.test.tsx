@@ -1,0 +1,126 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ModelGroupAlignmentPlanView, ModelGroupAlignmentTaskView } from '../../../../shared/modelGroups';
+import { ModelGroupAlignment } from '../ModelGroupAlignment';
+
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }));
+vi.mock('@/hooks/useWindowVisible', () => ({ useWindowShown: () => true }));
+vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn() } }));
+
+const key = 'modelGroups.alignment';
+const task: ModelGroupAlignmentTaskView = {
+  sessionId: 'first', title: 'First task', model: 'test-model', agentKind: 'codex', activeAt: 1, running: false,
+};
+const plan: ModelGroupAlignmentPlanView = {
+  planId: 'alignment', total: 2, unassigned: 0, sources: [], aligned: false, blocked: [],
+  moves: [{ sessionId: task.sessionId, title: task.title, from: 'a', to: 'b', targetKey: 'b' }],
+  details: {
+    older: 0, actualRatio: [2, 0], targetRatio: [1, 1], sources: [], proposed: [task], unchanged: [], unchangedCounts: [],
+    pending: [{ ...task, sessionId: 'second', title: 'Second task', planId: 'pending' }],
+  },
+};
+const applied: ModelGroupAlignmentPlanView = {
+  ...plan, moves: [], details: { ...plan.details!, proposed: [], pending: [...plan.details!.pending, { ...task, planId: plan.planId }] },
+};
+const undone: ModelGroupAlignmentPlanView = { ...plan, details: { ...plan.details!, pending: [] } };
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+async function openAlignment() {
+  const api = {
+    alignmentPlan: vi.fn().mockResolvedValue(plan),
+    alignmentApply: vi.fn().mockResolvedValue({ pending: 1 }),
+    alignmentUndo: vi.fn().mockResolvedValue(undefined),
+  };
+  vi.stubGlobal('electronAPI', { modelGroups: api });
+  render(<MemoryRouter><ModelGroupAlignment routeId="route" strategy="weighted" revision={{}} sourceLabels={new Map()} /></MemoryRouter>);
+  const entry = await screen.findByRole<HTMLButtonElement>('button', { name: `${key}.entry` });
+  fireEvent.click(entry);
+  const dialog = within(await screen.findByRole('dialog'));
+  await waitFor(() => expect(dialog.getByRole<HTMLButtonElement>('button', { name: `${key}.apply` }).disabled).toBe(false));
+  return { api, entry, dialog };
+}
+
+describe('alignment plan refresh recovery', () => {
+  it('only rereads the plan when retrying a failed refresh after applying', async () => {
+    const { api, dialog } = await openAlignment();
+    api.alignmentPlan.mockRejectedValueOnce(new Error('refresh failed')).mockResolvedValueOnce(applied);
+    const apply = dialog.getByRole<HTMLButtonElement>('button', { name: `${key}.apply` });
+    const undo = dialog.getByRole<HTMLButtonElement>('button', { name: `${key}.undo` });
+    fireEvent.click(apply);
+    const retry = await dialog.findByRole('button', { name: 'commonUi.retry' });
+    expect(dialog.getByRole('alert').textContent).toBe(`${key}.error`);
+    expect(apply.disabled).toBe(true);
+    expect(undo.disabled).toBe(true);
+    fireEvent.click(apply);
+    fireEvent.click(undo);
+    const reads = api.alignmentPlan.mock.calls.length;
+    fireEvent.click(retry);
+    await waitFor(() => expect(undo.disabled).toBe(false));
+    expect(api.alignmentPlan).toHaveBeenCalledTimes(reads + 1);
+    expect(api.alignmentApply).toHaveBeenCalledTimes(1);
+    expect(api.alignmentUndo).not.toHaveBeenCalled();
+    expect(dialog.queryByRole('alert')).toBeNull();
+    expect(dialog.queryByRole('button', { name: `${key}.apply` })).toBeNull();
+  });
+
+  it('can reopen and reread the plan after the refresh following undo fails', async () => {
+    const { api, entry, dialog } = await openAlignment();
+    api.alignmentPlan.mockRejectedValueOnce(new Error('refresh failed')).mockResolvedValueOnce(undone);
+    fireEvent.click(dialog.getByRole('button', { name: `${key}.undo` }));
+    await dialog.findByRole('button', { name: 'commonUi.retry' });
+    fireEvent.click(dialog.getByRole('button', { name: `${key}.cancel` }));
+    expect(entry.disabled).toBe(false);
+    const reads = api.alignmentPlan.mock.calls.length;
+    fireEvent.click(entry);
+    const reopened = within(await screen.findByRole('dialog'));
+    await waitFor(() => expect(reopened.getByRole<HTMLButtonElement>('button', { name: `${key}.apply` }).disabled).toBe(false));
+    expect(reopened.queryByRole('button', { name: `${key}.undo` })).toBeNull();
+    expect(api.alignmentPlan).toHaveBeenCalledTimes(reads + 1);
+    expect(api.alignmentUndo).toHaveBeenCalledTimes(1);
+    expect(api.alignmentApply).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed window change with the selected window while keeping stale actions disabled', async () => {
+    const { api, entry, dialog } = await openAlignment();
+    const refresh = Promise.withResolvers<ModelGroupAlignmentPlanView>();
+    api.alignmentPlan.mockReturnValueOnce(refresh.promise);
+    fireEvent.click(dialog.getAllByRole('radio', { name: `${key}.activityDays` })[2]!);
+    expect(api.alignmentPlan).toHaveBeenLastCalledWith({ routeId: 'route', activityWindow: '7' });
+    expect(entry.disabled).toBe(true);
+    const apply = dialog.getByRole<HTMLButtonElement>('button', { name: `${key}.apply` });
+    expect(apply.disabled).toBe(true);
+    expect(dialog.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+    await act(async () => refresh.reject(new Error('refresh failed')));
+    expect(apply.disabled).toBe(true);
+    expect(entry.disabled).toBe(false);
+    fireEvent.click(await dialog.findByRole('button', { name: 'commonUi.retry' }));
+    await waitFor(() => expect(apply.disabled).toBe(false));
+    expect(api.alignmentPlan).toHaveBeenLastCalledWith({ routeId: 'route', activityWindow: '7' });
+    expect(api.alignmentApply).not.toHaveBeenCalled();
+    expect(api.alignmentUndo).not.toHaveBeenCalled();
+  });
+
+  it('keeps an apply error visible when the subsequent refresh succeeds', async () => {
+    const { api, dialog } = await openAlignment();
+    api.alignmentApply.mockRejectedValueOnce(new Error('apply failed'));
+    const apply = dialog.getByRole<HTMLButtonElement>('button', { name: `${key}.apply` });
+    const reads = api.alignmentPlan.mock.calls.length;
+    fireEvent.click(apply);
+    expect((await dialog.findByRole('alert')).textContent).toBe(`${key}.error`);
+    await waitFor(() => expect(apply.disabled).toBe(false));
+    expect(api.alignmentPlan).toHaveBeenCalledTimes(reads + 1);
+    expect(dialog.getByRole('alert').textContent).toBe(`${key}.error`);
+    expect(dialog.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+  });
+});

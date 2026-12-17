@@ -11,9 +11,18 @@ export default {
     default: { about: 'Email verified but no account: confirm before creating one', data: { step: 'signup-confirmation', channel: 'email' } },
     'signup-social': { about: 'Google account not registered yet', data: { step: 'signup-confirmation', channel: 'google' } },
     'saved-login-retry': { about: 'CN sign-in while the saved session is reconnecting', data: { step: 'saved-login-retry' } },
+    'recovering-session': { about: 'Restoring saved sign-in after cold-start timeout without dropping to blank login form', data: { step: 'recovering-session' } },
     identifier: { about: 'Sign-in entry: no QR login on the computer login page', data: { step: 'identifier' } },
   },
   async check(page, ui) {
+    if (ui.case === 'recovering-session') {
+      const panel = page.getByTestId('login-panel-recovering');
+      await panel.waitFor();
+      await page.getByTestId('login-recovering-retry').waitFor();
+      await page.getByTestId('login-recovering-manual').waitFor();
+      await ui.capture('panel', { locator: panel });
+      return;
+    }
     if (ui.case === 'saved-login-retry') {
       await page.getByTestId('login-social-wechat').waitFor();
       await page.getByTestId('login-retry-saved-login').waitFor();

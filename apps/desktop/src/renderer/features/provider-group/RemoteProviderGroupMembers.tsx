@@ -3,7 +3,11 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  isDeviceLinkDirectoryStopped,
+  isDeviceLinkPermissionDeniedError,
+} from '@/features/device-link/deviceLinkDirectoryGuard';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { cn } from '@/lib/utils';
 
@@ -114,6 +118,9 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
   const [memberFailed, setMemberFailed] = useState(false);
   const seq = useRef(0);
   const inFlight = useRef(false);
+  const directoryStoppedRef = useRef(false);
+  const directoryPermissionDeniedRef = useRef(false);
+  const statusRevisionRef = useRef(0);
   const snapshots = useRef(new Map<string, MemberSnapshot>());
   const [revision, setRevision] = useState(0);
   const changed = useCallback(() => setRevision(value => value + 1), []);
@@ -164,18 +171,32 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
     const owner = getDataOwnerGeneration();
     const requestedAt = { wall: Date.now(), mono: performance.now() };
     const canApply = () => current === seq.current && isDataOwnerGenerationCurrent(owner);
+    const statusRevAtStart = statusRevisionRef.current;
+    const canMutateDirectoryGate = () => canApply() && statusRevAtStart === statusRevisionRef.current;
     const readVersions = async () => {
+      if (directoryStoppedRef.current || directoryPermissionDeniedRef.current) return;
+      if (await isDeviceLinkDirectoryStopped()) {
+        if (!canMutateDirectoryGate()) return;
+        directoryStoppedRef.current = true;
+        setVersions(new Map());
+        return;
+      }
+      if (!canMutateDirectoryGate()) return;
       try {
         const { devices } = await window.electronAPI.deviceLink.listDevices();
-        if (!canApply()) return;
+        if (!canMutateDirectoryGate()) return;
         const next = new Map<string, string>();
         for (const device of devices) {
           const version = readProviderGroupAppVersion(device.appVersion);
           if (version) next.set(device.deviceId, version);
         }
         setVersions(next);
-      } catch {
-        if (canApply()) setVersions(new Map());
+      } catch (err) {
+        if (!canMutateDirectoryGate()) return;
+        if (isDeviceLinkPermissionDeniedError(err)) {
+          directoryPermissionDeniedRef.current = true;
+        }
+        setVersions(new Map());
       }
     };
     void readVersions();
@@ -224,6 +245,9 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
     clearExpiry();
     snapshots.current.clear();
     inFlight.current = false;
+    directoryStoppedRef.current = false;
+    directoryPermissionDeniedRef.current = false;
+    statusRevisionRef.current += 1;
     setMemberFailed(false);
     setView(null);
     setRetired(false);
@@ -247,10 +271,42 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
       windowHidden = hidden;
       syncVisibility();
     });
+    const offStatus = window.electronAPI.deviceLink?.onStatusChanged?.((p) => {
+      if (
+        p.dataPathChangedDeviceId &&
+        p.status !== 'stopped' &&
+        !directoryStoppedRef.current &&
+        !directoryPermissionDeniedRef.current
+      ) {
+        return;
+      }
+      statusRevisionRef.current += 1;
+      if (p.status === 'stopped') {
+        directoryStoppedRef.current = true;
+        setVersions(new Map());
+        return;
+      }
+      const wasBlocked = directoryStoppedRef.current || directoryPermissionDeniedRef.current;
+      directoryStoppedRef.current = false;
+      directoryPermissionDeniedRef.current = false;
+      if ((p.status === 'online' || wasBlocked) && !windowHidden && document.visibilityState !== 'hidden') {
+        void reload();
+      }
+    });
+    const offOwner = subscribeDataOwnerGeneration(() => {
+      seq.current += 1;
+      inFlight.current = false;
+      statusRevisionRef.current += 1;
+      directoryStoppedRef.current = false;
+      directoryPermissionDeniedRef.current = false;
+      setVersions(new Map());
+    });
     document.addEventListener('visibilitychange', syncVisibility);
     syncVisibility();
     return () => {
       offHidden?.();
+      offStatus?.();
+      offOwner();
       document.removeEventListener('visibilitychange', syncVisibility);
       window.clearInterval(timer);
       clearExpiry();

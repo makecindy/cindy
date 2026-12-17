@@ -1,9 +1,10 @@
+import { isHostClientMode, setHostClientMode } from '../../../host-client-mode.js';
 import { seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
 import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistory';
 import { readBotResponsibilityScope } from '../../../maker-ipc/botTaskCreation';
 import { emitSessionCreated } from '../sessionCreatedBroadcast.js';
 import { createSessionExecutionResolver } from '../../../maker-ipc/sessionExecutionSelection';
-import { setSessionOpeningModelAdmission } from '../../sessionOpening';
+import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { createDrizzleProxy } from '../../client/drizzleProxy';
 import type { DbTransport } from '../../client/DbTransport';
 import { getSelectedNewMakerRoute, setNewMakerDraftCache } from '../../../maker-host/newMakerDefaultsCache';
@@ -52,7 +53,10 @@ import { getMaker, getPluginRegistry, isBotToolsetAvailable } from '../../../mak
 import { getBuiltinMcpServerNames, refreshCustomMcpProviders, registerCustomMcpArrays, resetCustomMcpRegistry } from '../../../mcp-integrations/custom-mcp-registry.desktop';
 import { isBotToolsetAvailableOnTarget } from '../../../../shared/botRemoteCapabilities';
 import { resolveBotAllowedBuiltinPluginIds } from '../../../maker-host/plugins/types';
+import { BlueBubblesIM } from '@cindy/im';
 import { bindImRuntimeFixture } from '../../../im/__tests__/bindImRuntimeFixture.js';
+import { wireIMessageOrchestrator } from '../../../im/imessage/adapter';
+import * as botImConnectionStore from '../../../im/shared/botImConnectionStore';
 
 import {
   botDelegations,
@@ -166,7 +170,7 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../client/current', () => ({
   getCurrentDbClientSnapshot: (() => {
-    let current: { key: string; client: {
+    let current: { key: string; userId: string; client: {
       readonly drizzle: typeof h.db;
       tx: (name: string, args: unknown) => Promise<unknown>;
       query: (sql: string, params: unknown[]) => Promise<unknown[]>;
@@ -174,6 +178,7 @@ vi.mock('../../client/current', () => ({
     return () => {
       if (!current || current.key !== h.ownerScopeKey) current = {
         key: h.ownerScopeKey,
+        userId: h.ownerScopeKey.replace(/:\d+$/, ''),
         client: {
           get drizzle() { return h.db; },
           tx: (name, args) => h.tx!(name, args),
@@ -254,6 +259,10 @@ vi.mock('../../../appSessionState.js', async (importOriginal) => {
   return {
     ...actual,
     activeOwnerScopeKey: () => h.ownerScopeKey,
+    getActiveDataOwnerPushStamp: () => ({
+      dataOwnerId: h.ownerScopeKey.replace(/:\d+$/, ''),
+      ownerGeneration: Number(/:(\d+)$/.exec(h.ownerScopeKey)?.[1] ?? 0),
+    }),
     isAppSessionBoundaryPending: () => h.ownerBoundaryPending,
     ownerScopedUserDataPath: (...parts: string[]) => join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), ...parts),
   };
@@ -374,6 +383,7 @@ function createDb(filename = ':memory:'): void {
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER
@@ -613,6 +623,21 @@ beforeEach(async () => {
       permissions: 'trusted',
     },
   });
+});
+
+it('rejects an incomplete config sync list through the registered skill IPC without changing display reads', async () => {
+  const list = h.handlers.get('local-db:bots:skills:list')!;
+  const syncList = h.handlers.get('local-db:bots:skills:list-for-sync')!;
+  const dir = appSessionState.ownerScopedUserDataPath('bots', 'bot-1', 'disabled-skills');
+  const readdir = fsPromises.readdir;
+  const fault = vi.spyOn(fsPromises, 'readdir').mockImplementation(async (directory, options) => {
+    if (directory === dir) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return readdir(directory, options);
+  });
+  try {
+    await expect(list({}, 'bot-1')).resolves.toEqual([]);
+    await expect(syncList({}, 'bot-1')).rejects.toThrow('Could not list personal skills');
+  } finally { fault.mockRestore(); }
 });
 
 describe('Bot project ownership IPC', () => {
@@ -2134,7 +2159,37 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { queued.mockRestore(); }
   });
 
-  it('persists cloud fallback provenance with the avatar and only releases it for a real image', async () => {
+  it('publishes an explicitly selected black cat after a failed cloud avatar download', async () => {
+    const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const { restoreCloudAvatar } = await import('../../../companion-cloud/avatarRestore');
+    const imageFetch = await import('../../../im/publicImageFetch');
+    const download = vi.spyOn(imageFetch, 'fetchPublicImageBytes').mockRejectedValue(new Error('remote image request failed: HTTP 404'));
+    try {
+      const actor = { id: 'cloud-actor', name: 'Restored buddy', avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
+      const restored = await restoreCloudAvatar(actor.avatar);
+      expect(restored).toEqual({ portable: '🤖', fallback: true });
+      if (!('portable' in restored)) throw new Error('Expected a portable fallback');
+      const bot = await createBotProfile({ name: actor.name, avatar: restored.portable }, { avatarFallback: restored.fallback });
+      const cat = 'cindy://avatar/live/blackcat';
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat, expectedAvatar: '🦊' });
+      expect(await readCompanionActorProfile(bot.id)).toMatchObject({ keepCloudAvatar: true, profile: { avatar: '🤖' } });
+
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat });
+      const { api, calls } = fakeApi(() => ({}));
+      const saved = await readCompanionActorProfile(bot.id);
+      await publishCompanionActorProfile({
+        actor, ...saved, api, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
+      });
+      expect(calls).toContainEqual({
+        route: '/actors/cloud-actor/profile', method: 'POST',
+        data: { name: actor.name, avatar: cat, avatarSource: null }, actorId: undefined,
+      });
+      await expect(restoreCloudAvatar(actor.avatar)).resolves.toEqual({ portable: cat });
+      expect(download).toHaveBeenCalledTimes(1);
+    } finally { download.mockRestore(); }
+  });
+
+  it('preserves cloud fallback provenance across ordinary edits and releases it on image selection', async () => {
     const created = await createBotProfile({ name: 'Restored fallback', avatar: '🤖' }, { avatarFallback: true });
     const readProvenance = (botId = created.id) => {
       const row = h.sqlite!.prepare(`SELECT v.capabilities_json AS json FROM bot_profiles p
@@ -2327,6 +2382,49 @@ describe('Bot canonical Session lifecycle', () => {
     expect(h.showOpenDialog).not.toHaveBeenCalled();
     expect(h.sqlite!.prepare("SELECT ref_id, ref_kind FROM media_refs WHERE ref_id = 'bot-1'").all())
       .toEqual([{ ref_id: 'bot-1', ref_kind: 'bot-avatar' }]);
+  });
+
+  it('rejects a chosen avatar when expectedAvatar no longer matches the stored avatar', async () => {
+    h.showOpenDialog.mockClear();
+    const storedAvatar = `cindy-media://blobs/${'0f3c2a9b'.repeat(8)}.png`;
+    h.sqlite!.prepare("UPDATE bot_profiles SET avatar = ? WHERE id = 'bot-1'").run(storedAvatar);
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    expect(before.avatar).toBe(storedAvatar);
+    const bytes = readFileSync(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png'));
+    await expect(invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      avatarImageBase64: bytes.toString('base64'),
+      expectedAvatar: `cindy-media://blobs/${'ab'.repeat(32)}.png`,
+    })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+    expect(h.showOpenDialog).not.toHaveBeenCalled();
+  });
+
+  it('writes a chosen avatar when expectedAvatar matches the stored avatar', async () => {
+    const storedAvatar = `cindy-media://blobs/${'0f3c2a9b'.repeat(8)}.png`;
+    h.sqlite!.prepare("UPDATE bot_profiles SET avatar = ? WHERE id = 'bot-1'").run(storedAvatar);
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    expect(before.avatar).toBe(storedAvatar);
+    const bytes = readFileSync(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png'));
+    const result = await invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      avatarImageBase64: bytes.toString('base64'),
+      expectedAvatar: before.avatar,
+    });
+    expect(result.canceled).toBe(false);
+    expect(result.profile.avatar).not.toBe(storedAvatar);
+    expect(readFileSync(resolveSafe(result.profile.avatar).absPath)).toEqual(bytes);
+  });
+
+  it('rejects a non-string expectedAvatar before reading or writing avatar bytes', async () => {
+    h.showOpenDialog.mockClear();
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    await expect(invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      expectedAvatar: 42,
+    })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+    expect(h.showOpenDialog).not.toHaveBeenCalled();
   });
 
   it.each(['not base64', Buffer.from('not an image').toString('base64'), ''])('rejects invalid avatar bytes %j without a native dialog or profile change', async avatarImageBase64 => {
@@ -2741,6 +2839,48 @@ describe('Bot canonical Session lifecycle', () => {
     expect(readDefault).not.toHaveBeenCalled();
   });
 
+  it.each(['profile', 'group'] as const)('rejects unsupported %s effort before creating a topic session and reuses a corrected route', async scope => {
+    const model = 'custom-topic';
+    const providerId = 'topic-source';
+    const botId = 'bot-1';
+    const route = { model, providerId, effort: 'high' as const };
+    const save = (effort: string) => h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?')
+      .run(JSON.stringify({ ...route, harness: 'codex', effort }), botId);
+    save(scope === 'profile' ? 'high' : '');
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    const resolve = createSessionExecutionResolver({
+      captureOwner: () => () => {}, readCaller: vi.fn(), readDefault: vi.fn(),
+      availableAgents: () => ['codex'], availableModels: () => [{ id: model, efforts: ['high'], defaultEffort: 'high' }],
+      readProviderRouting: async () => ({
+        availability: { pi: [], 'claude-code': [], codex: [{ id: providerId, name: 'Custom', models: [model],
+          effortMetaByModel: { [model]: { efforts: [], defaultEffort: null } } }] },
+        resolveDefaultProviderIdForModel: () => null,
+      }),
+      hasCindyAiApiKey: () => false,
+    });
+    const admit = vi.fn(async (body: SessionOpenBody, source?: string | null) => {
+      const selected = await resolve(body, source);
+      return { ...body, agentKind: 'codex' as const, providerId: selected.providerId, effort: selected.effort ?? '' };
+    });
+    setSessionOpeningModelAdmission(admit);
+    const lane = { botId, groupId: 'room', threadRootId: 'root', title: 'Topic', chatAccess: { mode: 'owner' as const, revision: 1 } };
+    const modelRoute = scope === 'group' ? { ...route, agentKind: 'codex' as const } : undefined;
+    const rows = () => h.sqlite!.prepare('SELECT id, model, provider_id, effort FROM sessions WHERE model = ?').all(model);
+    await expect(ensureBotGroupLaneSession({ ...lane, modelRoute })).resolves.toEqual({
+      ok: false, errorCode: 'EFFORT_UNSUPPORTED', message: 'RUNTIME_ERROR',
+    });
+    expect(admit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(route), null);
+    expect(rows()).toEqual([]);
+    if (scope === 'profile') save('');
+    const corrected = { ...lane, modelRoute: modelRoute && { ...modelRoute, effort: undefined } };
+    const retry = await ensureBotGroupLaneSession(corrected);
+    if (!retry.ok) throw new Error(retry.message);
+    expect(retry.created).toBe(true);
+    await expect(ensureBotGroupLaneSession(corrected)).resolves.toMatchObject({ created: false, sessionId: retry.sessionId });
+    expect(admit).toHaveBeenCalledTimes(2);
+    expect(rows()).toEqual([{ id: retry.sessionId, model, provider_id: providerId, effort: '' }]);
+  });
+
   it('continues a group task in its project, rebinds a missing project and isolates a chat grant', async () => {
     h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
     const lane = { botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner' as const, revision: 1 } };
@@ -2797,6 +2937,91 @@ describe('Bot canonical Session lifecycle', () => {
     expect(read(roLane.sessionId)).toMatchObject({ permission_mode: 'ask', status: 'active' });
   });
 
+  it('picks a read-only guest lane model group route on this computer and moves a lane stranded elsewhere back', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
+      harness: 'codex', model: 'gpt', providerId: 'openai',
+      modelChain: [{ harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false, modelGroup: 'src:openai', agentDeviceId: 'other-mac' }],
+    }));
+    const remote: BotModelRoute = { harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false, agentDeviceId: 'other-mac' };
+    const local: BotModelRoute = { harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false };
+    const preview = vi.fn(async (_groupId: string, pick?: { localOnly?: boolean }): Promise<BotModelRoute | null> => (pick?.localOnly ? local : remote));
+    const device = (id: string) => (h.sqlite!.prepare('SELECT agent_device_id FROM sessions WHERE id = ?').get(id) as { agent_device_id: string | null }).agent_device_id;
+    const roAccess = { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const };
+    modelSettings.setBotModelGroupPreview(preview);
+    try {
+      const owner = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 } });
+      if (!owner.ok) throw new Error(owner.message);
+      expect(device(owner.sessionId)).toBe('other-mac');
+
+      const guest = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      if (!guest.ok) throw new Error(guest.message);
+      expect(device(guest.sessionId)).toBeNull();
+      expect(preview).toHaveBeenLastCalledWith('src:openai', { localOnly: true });
+
+      h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-mac' WHERE id = ?").run(guest.sessionId);
+      preview.mockResolvedValueOnce(null);
+      await expect(ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
+      expect(h.sqlite!.prepare('SELECT status, agent_device_id FROM sessions WHERE id = ?').get(guest.sessionId))
+        .toMatchObject({ status: 'active', agent_device_id: 'other-mac' });
+
+      const moved = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      if (!moved.ok) throw new Error(moved.message);
+      expect(moved.sessionId).not.toBe(guest.sessionId);
+      expect(device(moved.sessionId)).toBeNull();
+
+      const settled = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      expect(settled).toMatchObject({ ok: true, sessionId: moved.sessionId, created: false });
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
+  it('refuses a read-only guest lane on an engine that cannot open the project read-only, before creating a session', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ harness: 'codex', model: 'gpt-5-primary' }));
+    const sessionCount = () => (h.sqlite!.prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }).n;
+    const roAccess = { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const };
+    const acpRoute = { agentKind: 'acp' as const, model: 'default', providerId: 'acp-plugin:gemini:gemini' };
+    const before = sessionCount();
+
+    await expect(ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development', modelRoute: acpRoute,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
+    await expect(ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development',
+      modelRoute: { agentKind: 'codex', model: 'gpt-5-primary', providerId: null, agentDeviceId: 'device-2' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
+    expect(sessionCount()).toBe(before);
+
+    const ownerLane = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: acpRoute,
+    });
+    expect(ownerLane.ok).toBe(true);
+  });
+
+  it.each([['acp', null], ['codex', 'device-2']])('reuses a read-only guest lane with stale %s route fields after the default returns to a local engine', async (agentKind, agentDeviceId) => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ harness: 'codex', model: 'gpt-5-primary' }));
+    const input = {
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', projectDir: '/development',
+      chatAccess: { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const },
+    };
+    const roLane = await ensureBotGroupLaneSession(input);
+    if (!roLane.ok) throw new Error(roLane.message);
+    h.sqlite!.prepare('UPDATE sessions SET agent_kind = ?, agent_device_id = ? WHERE id = ?')
+      .run(agentKind, agentDeviceId, roLane.sessionId);
+    await expect(ensureBotGroupLaneSession(input)).resolves.toMatchObject({
+      ok: true, created: false, sessionId: roLane.sessionId, permissionSynced: true,
+    });
+    await expect(ensureBotGroupLaneSession({
+      ...input, modelRoute: { agentKind: 'acp', model: 'default', providerId: 'acp-plugin:gemini:gemini' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
+  });
+
   it('resolves Bot history ids in main and never accepts a renderer-owned search scope', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',
@@ -2837,19 +3062,16 @@ describe('Bot canonical Session lifecycle', () => {
         limit: 12,
         filters: expect.objectContaining({ sessionIds: expect.arrayContaining([created.session.id, group.sessionId, thread.sessionId, digest.sessionId]) }),
       }),
-      { sessionSources: null },
+      { sessionSources: null, readClient: expect.any(Function) },
     );
+    expect(h.searchConversations.mock.lastCall?.[1].readClient().drizzle).toBe(h.db);
     expect(h.searchConversations.mock.lastCall?.[0].filters.sessionIds).toHaveLength(4);
   });
 
   it('routes only the delegated iMessage group to its new teammate session', async () => {
-    const { BlueBubblesIM } = await import('@cindy/im');
     vi.doMock('../../../maker-ipc/register', () => ({}));
-    const [{ wireIMessageOrchestrator }, { createImCompanionRouteDeps }] = await Promise.all([
-      import('../../../im/imessage/adapter'),
-      import('../../../im/shared/imBotBindingRuntime'),
-    ]).finally(() => vi.doUnmock('../../../maker-ipc/register'));
-    const store = await import('../../../im/shared/botImConnectionStore');
+    const { createImCompanionRouteDeps } = await import('../../../im/shared/imBotBindingRuntime')
+      .finally(() => vi.doUnmock('../../../maker-ipc/register'));
     await invoke('local-db:bots:create', { id: 'bot-2', name: 'Group recipient' });
     const selected = 'any;+;selected', other = 'any;+;control';
     const authorization = 'ab'.repeat(32);
@@ -2857,7 +3079,7 @@ describe('Bot canonical Session lifecycle', () => {
     const contextId = `imessage-${connectionId}`;
     const im = new BlueBubblesIM({} as never, { contextId: () => contextId } as never);
     vi.spyOn(im, 'groupAuthorization').mockReturnValue(authorization);
-    const read = vi.spyOn(store, 'readBotImConnection').mockReturnValue({
+    const read = vi.spyOn(botImConnectionStore, 'readBotImConnection').mockReturnValue({
       id: connectionId, botId: 'bot-1', channel: 'imessage', createdAt: 1, botContextId: contextId,
       iMessageGroupRoutes: { [selected]: { botId: 'bot-2', authorization, revision: 'abcdef123456', replyMode: 'always' } },
     });
@@ -2894,15 +3116,17 @@ describe('Bot canonical Session lifecycle', () => {
       CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);
       CREATE TABLE IF NOT EXISTS plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);`);
     h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(first.sessionId);
-    await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
-      .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
-    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'active' });
-    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', orca_role = 'worker' WHERE id = ?").run(first.sessionId);
-    await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
-      .rejects.toThrow(/Restore the managed task/);
-    h.sqlite!.prepare("UPDATE sessions SET status = 'active', orca_role = NULL WHERE id = ?").run(first.sessionId);
-    expect(emitSessionCreated).toHaveBeenCalledExactlyOnceWith(first.sessionId);
-    await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBe(first.sessionId);
+    const second = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: '[TG·群] 100123' });
+    expect(second).toMatchObject({ ok: true, created: true });
+    if (!second.ok) throw new Error(second.message);
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'archived' });
+    expect(h.sqlite!.prepare('SELECT archived_at AS archivedAt FROM bot_session_links WHERE session_id = ?').get(first.sessionId))
+      .toEqual({ archivedAt: expect.any(Number) });
+    expect(emitSessionCreated).toHaveBeenCalledTimes(2);
+    expect(emitSessionCreated).toHaveBeenNthCalledWith(1, first.sessionId);
+    expect(emitSessionCreated).toHaveBeenNthCalledWith(2, second.sessionId);
+    await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBe(second.sessionId);
     const canonical = h.sqlite!.prepare(
       'SELECT working_dir AS workingDir, model, permission_mode AS permissionMode FROM sessions WHERE id = ?',
     ).get(created.session.id);
@@ -2910,7 +3134,7 @@ describe('Bot canonical Session lifecycle', () => {
       `SELECT s.source, s.status, s.title, s.workspace_kind AS workspaceKind, s.working_dir AS workingDir,
               s.model, s.permission_mode AS permissionMode, l.role, l.route_key AS routeKey
        FROM sessions s JOIN bot_session_links l ON l.session_id = s.id WHERE s.id = ?`,
-    ).get(first.sessionId)).toEqual({
+    ).get(second.sessionId)).toEqual({
       source: 'bot',
       status: 'active',
       title: '[TG·群] 100123',
@@ -2931,11 +3155,11 @@ describe('Bot canonical Session lifecycle', () => {
     await invoke('local-db:bots:search-history', { botId: 'bot-1', query: 'release', limit: 5 });
     expect(h.searchConversations).toHaveBeenLastCalledWith(
       expect.objectContaining({ filters: expect.objectContaining({ sessionIds: [created.session.id] }) }),
-      { sessionSources: null },
+      { sessionSources: null, readClient: expect.any(Function) },
     );
 
     await expect(archiveBotChannelLanes({ routeKeyPrefix: 'im:telegram:777:' }))
-      .resolves.toEqual([first.sessionId]);
+      .resolves.toEqual([second.sessionId]);
     await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBeNull();
     const fresh = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: '[TG·群] 100123' });
     expect(fresh).toMatchObject({ ok: true, created: true });
@@ -4979,6 +5203,43 @@ describe('Bots list conversation projection', () => {
     expect(single.lastMessagePreview).toBe('Two checks are still red.');
   });
 
+  it.each([
+    { skipped: 0, pages: [4] },
+    { skipped: 4, pages: [4, 96] },
+    { skipped: 100, pages: [4, 96, 100] },
+  ])('bounds preview pages with $skipped newer unpreviewable rows', async ({ skipped, pages }) => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 1; i <= 200; i++) {
+      insertMessage(sessionId, { id: `reply-${i}`, role: 'assistant', createdAt: i,
+        content: i > 200 - skipped ? '' : `Reply ${i}` });
+    }
+    const reads: number[] = [];
+    observeBotReadConcurrency((sql, rows) => {
+      if (sql.includes('from "messages"')) reads.push(rows.length);
+    });
+    const [projection] = await invoke('local-db:bots:list', undefined);
+    expect(projection).toMatchObject({ lastMessagePreview: `Reply ${200 - skipped}`, lastMessageAt: 200 - skipped });
+    expect(reads).toEqual(pages);
+  });
+
+  it('finds a tied reply when a newer input arrives between preview pages', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'answer', role: 'assistant', content: 'Answer', createdAt: 1000 });
+    for (let i = 0; i < 4; i++) {
+      insertMessage(sessionId, { id: `child-${i}`, role: 'assistant', content: 'Internal', createdAt: 1000,
+        agentMeta: { parentUuid: 'call_abc123' } });
+    }
+    let reads = 0;
+    observeBotReadConcurrency((sql) => {
+      if (sql.includes('from "messages"') && ++reads === 1) {
+        insertMessage(sessionId, { id: 'next', role: 'user', content: 'Next', createdAt: 2000 });
+      }
+    });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Answer', lastMessageAt: 1000 });
+    expect(reads).toBe(2);
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Next', lastMessageAt: 2000 });
+  });
+
   it('keeps public commentary out of local and remote preview reads while generating', async () => {
     const sessionId = await canonicalFor('bot-1');
     insertMessage(sessionId, { id: 'user', role: 'user', content: 'Question', createdAt: 1000 });
@@ -5176,6 +5437,70 @@ describe('Bots list unread projection', () => {
     )) as Array<{ id: string; unreadCount: number }>;
     return rows.find((row) => row.id === botId)!.unreadCount;
   }
+
+  it('refuses local Host topic creation and reuse before permission or workspace writes', async () => {
+    const rootSessionId = await canonicalFor('bot-1');
+    const body = { botId: 'bot-1', rootSessionId, rootClientId: 'existing' };
+    for (const id of ['existing', 'new']) {
+      insertMessage(rootSessionId, { id, role: 'user', content: id, createdAt: 1 });
+    }
+    const channel = 'local-db:bots:dm-thread:ensure';
+    const first = await invoke(channel, body);
+    const sibling = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:telegram:777:dm', title: 'Sibling' });
+    if (!sibling.ok) throw new Error('Channel fixture was not created');
+    const db = h.sqlite!;
+    db.prepare("UPDATE sessions SET permission_mode = 'ask' WHERE id IN (?, ?)").run(first.sessionId, sibling.sessionId);
+    const changes = () => db.prepare('SELECT total_changes()').pluck().get();
+    const before = changes();
+    const prepare = vi.spyOn(await import('../../../maker-ipc/botWorkspaceRuntime.js'), 'privateBotWorkspace');
+    const tx = vi.fn(h.tx!);
+    h.tx = tx;
+    const originalMode = isHostClientMode();
+    try {
+      setHostClientMode(true);
+      const outcomes = await Promise.allSettled([
+        invoke(channel, body), invoke(channel, { ...body, rootClientId: 'new' }),
+      ]);
+      expect(changes()).toBe(before);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(tx).not.toHaveBeenCalled();
+      for (const outcome of outcomes) expect(outcome).toMatchObject({
+        status: 'rejected', reason: { code: 'UNSUPPORTED_CAPABILITY' },
+      });
+    } finally {
+      setHostClientMode(originalMode);
+      prepare.mockRestore();
+    }
+  });
+
+  it('refuses a local Host topic list before patching a reply or acknowledging its settlement', async () => {
+    const rootSessionId = await canonicalFor('bot-1');
+    const body = { botId: 'bot-1', rootSessionId };
+    insertMessage(rootSessionId, { id: 'root', role: 'user', content: 'Root', createdAt: 1 });
+    const { sessionId } = await invoke('local-db:bots:dm-thread:ensure', { ...body, rootClientId: 'root' });
+    insertMessage(sessionId, { id: 'reply', role: 'assistant', content: 'Accepted', createdAt: 2,
+      agentMeta: { samplingAttemptPending: { runtimeId: 'finished' }, turnCompleted: true } });
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    const record = assistantSamplingSettlements.put({ sessionId, persistId: 'reply', patch: { samplingAttemptPending: false } });
+    const bytes = readFileSync(record.file);
+    const meta = () => h.sqlite!.prepare('SELECT agent_meta FROM messages WHERE session_id = ? AND client_id = ?')
+      .pluck().get(sessionId, 'reply');
+    const before = meta();
+    const originalMode = isHostClientMode();
+    try {
+      setHostClientMode(true);
+      const [outcome] = await Promise.allSettled([invoke('local-db:bots:dm-thread:list', body)]);
+      expect(meta()).toBe(before);
+      expect(readFileSync(record.file)).toEqual(bytes);
+      expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'UNSUPPORTED_CAPABILITY' } });
+    } finally {
+      setHostClientMode(originalMode);
+    }
+    const rows = await invoke('local-db:bots:dm-thread:list', body);
+    expect(rows).toEqual([expect.objectContaining({ sessionId, replyCount: 1 })]);
+    expect(JSON.parse(meta() as string)).toMatchObject({ samplingAttemptPending: false, turnCompleted: true });
+    expect(existsSync(record.file)).toBe(false);
+  });
 
   it('does not let a host automatic seed hide replies past a complete window read position', async () => {
     const sessionId = await canonicalFor('bot-1');

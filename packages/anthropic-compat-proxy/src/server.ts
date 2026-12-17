@@ -2,7 +2,7 @@ import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk } from './oversized-attachments.js';
 import { countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, withParsedBodyHint, type ImageRouteInfo, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
 import { classifyRequestSizeError, type RequestSizeError } from './request-size-errors.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest, type ClientRequest, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -469,13 +469,105 @@ function guardForwardLifecycleObserver(
   };
 }
 
+function observeLocalResponse(
+  observe: ResponseObserver,
+  args: { res: ServerResponse; ctx: RequestTransformCtx; rawBody: Buffer; logger: ProxyLogger; reqId: number },
+): void {
+  const { res, ctx, rawBody, logger, reqId } = args;
+  let sink: ResponseObserverSink | null | undefined;
+  let started = false;
+  let settled = false;
+  const warn = (message: string, err: unknown) =>
+    logger.warn?.(message, { reqId, err: err instanceof Error ? err.message : String(err) });
+  const start = (extra?: Record<string, unknown>) => {
+    if (started) return;
+    started = true;
+    try {
+      const responseHeaders: Record<string, string> = {};
+      for (const [key, value] of Object.entries({ ...res.getHeaders(), ...extra })) {
+        if (value === undefined) continue;
+        responseHeaders[key.toLowerCase()] = Array.isArray(value) ? value.join(', ') : String(value);
+      }
+      const result = observe({
+        reqId,
+        method: ctx.method,
+        url: ctx.url,
+        upstreamBase: 'local-handler',
+        status: res.statusCode,
+        requestHeaders: ctx.headers,
+        responseHeaders,
+        requestBody: rawBody,
+      }) as ResponseObserverSink | null | undefined;
+      sink = result ?? undefined;
+    } catch (err) {
+      sink = undefined;
+      warn('local responseObserver threw', err);
+    }
+  };
+  const push = (chunk: unknown, encoding: unknown) => {
+    if (!chunk || !sink?.onData) return;
+    try {
+      const buffer = Buffer.isBuffer(chunk) ? chunk
+        : chunk instanceof Uint8Array ? Buffer.from(chunk)
+        : Buffer.from(String(chunk), typeof encoding === 'string' ? encoding as BufferEncoding : undefined);
+      sink.onData(buffer);
+    } catch (err) {
+      sink = undefined;
+      warn('local responseObserver onData threw', err);
+    }
+  };
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    const current = sink;
+    sink = undefined;
+    try { current?.onEnd?.(); } catch (err) { warn('local responseObserver onEnd threw', err); }
+  };
+  const fail = (err: Error) => {
+    if (settled) return;
+    settled = true;
+    const current = sink;
+    sink = undefined;
+    try { current?.onError?.(err); } catch (thrown) { warn('local responseObserver onError threw', thrown); }
+  };
+  const writeHead = res.writeHead.bind(res) as (...callArgs: unknown[]) => ServerResponse;
+  const write = res.write.bind(res) as (...callArgs: unknown[]) => boolean;
+  const end = res.end.bind(res) as (...callArgs: unknown[]) => ServerResponse;
+  res.writeHead = ((...callArgs: unknown[]) => {
+    const result = writeHead(...callArgs);
+    const headers = typeof callArgs[1] === 'string' ? callArgs[2] : callArgs[1];
+    start(headers && typeof headers === 'object' ? headers as Record<string, unknown> : undefined);
+    return result;
+  }) as unknown as ServerResponse['writeHead'];
+  res.write = ((chunk: unknown, encoding?: unknown, callback?: unknown) => {
+    const body = typeof chunk === 'function' ? undefined : chunk;
+    const cb = typeof chunk === 'function' ? chunk : callback;
+    start();
+    push(body, encoding);
+    return write(body, encoding, cb);
+  }) as unknown as ServerResponse['write'];
+  res.end = ((chunk?: unknown, encoding?: unknown, callback?: unknown) => {
+    const body = typeof chunk === 'function' ? undefined : chunk;
+    const cb = typeof chunk === 'function' ? chunk : callback;
+    start();
+    push(body, encoding);
+    finish();
+    return end(body, encoding, cb);
+  }) as unknown as ServerResponse['end'];
+  res.once('close', () => {
+    if (!res.writableEnded) fail(new Error('local handler closed before completing the response'));
+  });
+}
+
 async function runLocalHandler(
   handler: LocalRequestHandler,
   args: { rawBody: Buffer; parsedBody: unknown; ctx: RequestTransformCtx; res: ServerResponse },
   logger: ProxyLogger,
   reqId: number,
+  observe?: ResponseObserver,
 ): Promise<void> {
-  const { res } = args;
+  const { res, ctx, rawBody } = args;
+  if (observe) observeLocalResponse(observe, { res, ctx, rawBody, logger, reqId });
   try {
     await handler(args);
     if (!res.writableEnded) {
@@ -2002,11 +2094,32 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   const maxBodyBytes = opts.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
   const oversizedRequestCompactor: OversizedRequestCompactor | undefined = opts.oversizedRequestCompactor;
   const requestSizeController = opts.requestSizeController;
+  const MAX_LEARNED_REQUEST_SIZE_ROUTES = 512;
+  const routeKeySecret = randomBytes(32);
   const learnedRequestSizeRoutes = new Map<string, RequestSizeBudget>();
+  const getLearnedRequestSizeRoute = (key: string): RequestSizeBudget | undefined => {
+    const existing = learnedRequestSizeRoutes.get(key);
+    if (!existing) return undefined;
+    learnedRequestSizeRoutes.delete(key);
+    learnedRequestSizeRoutes.set(key, existing);
+    return existing;
+  };
+  const setLearnedRequestSizeRoute = (key: string, budget: RequestSizeBudget): void => {
+    learnedRequestSizeRoutes.delete(key);
+    learnedRequestSizeRoutes.set(key, budget);
+    while (learnedRequestSizeRoutes.size > MAX_LEARNED_REQUEST_SIZE_ROUTES) {
+      const oldest = learnedRequestSizeRoutes.keys().next().value;
+      if (oldest === undefined) break;
+      learnedRequestSizeRoutes.delete(oldest);
+    }
+  };
   const requestSizeRouteKey = (ctx: RequestTransformCtx, body: unknown, format: string, route: ImageRouteInfo): string => {
     const model = route.modelId ?? (isRecord(body) && typeof body.model === 'string' ? body.model : '');
-    const account = ctx.headers.authorization ?? ctx.headers['x-api-key'] ?? '';
-    return JSON.stringify([account, route.providerId ?? '', route.endpoint ?? ctx.url, model, 'http', format]);
+    const rawAccount = ctx.headers.authorization ?? ctx.headers['x-api-key'] ?? '';
+    const routePayload = JSON.stringify([route.providerId ?? '', route.endpoint ?? ctx.url, model, 'http', format]);
+    return rawAccount
+      ? `1:${createHmac('sha256', rawAccount).update(routeKeySecret).update('\0').update(routePayload).digest('hex')}`
+      : `0:${createHmac('sha256', routeKeySecret).update(routePayload).digest('hex')}`;
   };
   const configuredOversizedIngressBytes = opts.oversizedRequestIngressBytes;
   const oversizedIngressOverride =
@@ -2216,7 +2329,6 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     req: IncomingMessage,
     res: ServerResponse,
     reqId: number,
-    settlement: TransformSettlement,
     replayStore: ReplaySourceStore,
   ): Promise<PreparedForward | null> => {
     const method = req.method ?? 'GET';
@@ -2272,7 +2384,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           replayStore.setMemory(body);
         }
       }
-      const learned = sizeControlEnabled ? learnedRequestSizeRoutes.get(sizeIdentity.key) : undefined;
+      const learned = sizeControlEnabled ? getLearnedRequestSizeRoute(sizeIdentity.key) : undefined;
       return withParsedBodyHint(body, options?.parsedBody, () => requestSizeController.control(body, format, {
         route, signal, context: requestCtx, allowRemoval: sizeControlEnabled,
         ...learned, ...(learned ? { reason: 'learned' } : {}),
@@ -2337,6 +2449,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         { rawBody: Buffer.alloc(0), parsedBody: undefined, ctx: requestCtx, res },
         logger,
         reqId,
+        opts.localResponseObserver,
       );
       return null;
     }
@@ -2360,6 +2473,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           { rawBody: Buffer.alloc(0), parsedBody: undefined, ctx: requestCtx, res },
           logger,
           reqId,
+          opts.localResponseObserver,
         );
         return null;
       }
@@ -2382,6 +2496,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           { rawBody: Buffer.alloc(0), parsedBody: undefined, ctx: requestCtx, res },
           logger,
           reqId,
+          opts.localResponseObserver,
         );
         return null;
       }
@@ -2613,6 +2728,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         { rawBody: localRawBody, parsedBody: localParsedBody, ctx: requestCtx, res },
         logger,
         reqId,
+        opts.localResponseObserver,
       );
       return null;
     }
@@ -2707,7 +2823,6 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         }
       }
     } catch (err) {
-      settlement.setTransformsCompleted(true);
       logger.warn?.('request transform rejected request', { reqId, err: String(err) });
       res.writeHead(502, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
@@ -2718,7 +2833,6 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       }));
       return null;
     }
-    settlement.setTransformsCompleted(true);
     let outBody = transformed ?? bodyForTransforms;
     if (requestGuard) {
       try { outBody = requestGuard.transformBody(outBody, transformCtx); }
@@ -2789,6 +2903,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         { rawBody, parsedBody: rawParsed, ctx: requestCtx, res },
         logger,
         reqId,
+        opts.localResponseObserver,
       );
       return null;
     }
@@ -2856,6 +2971,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           { rawBody: Buffer.alloc(0), parsedBody: undefined, ctx: requestCtx, res },
           logger,
           reqId,
+          opts.localResponseObserver,
         );
         return false;
       }
@@ -2897,8 +3013,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       ...originalLifecycle,
       onComplete: status => {
         if (pendingBudget && status >= 200 && status < 300 && sizeControlEnabled && requestSizeController?.enabled?.() !== false) {
-          learnedRequestSizeRoutes.set(pendingBudget.key,
-            mergeRequestSizeBudgets(learnedRequestSizeRoutes.get(pendingBudget.key), pendingBudget.rule));
+          setLearnedRequestSizeRoute(
+            pendingBudget.key,
+            mergeRequestSizeBudgets(learnedRequestSizeRoutes.get(pendingBudget.key), pendingBudget.rule),
+          );
         }
         pendingBudget = undefined;
         originalLifecycle?.onComplete?.(status);
@@ -3008,7 +3126,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       onSettled();
     });
 
-    const prepared = await prepareInboundRequest(req, res, reqId, settlement, replayStore);
+    const prepared = await prepareInboundRequest(req, res, reqId, replayStore)
+      .finally(() => settlement.setTransformsCompleted(true));
     if (!prepared) {
       void replayStore.release();
       return;
@@ -3532,6 +3651,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         try { s.destroy(); } catch { }
       }
       outboundAgentPool.destroy();
+      learnedRequestSizeRoutes.clear();
+      provenWebSocketHandshakes.clear();
       await Promise.all(Array.from(activeReplayStores, store => store.release()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },

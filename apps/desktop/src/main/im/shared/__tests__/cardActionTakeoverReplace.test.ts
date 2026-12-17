@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   generateTakeoverSummary: vi.fn(),
   getMaker: vi.fn(),
   closeSession: vi.fn(async () => {}),
-  getDesktopCcPrefs: vi.fn<() => DesktopCcPrefs | null>(() => null),
+  getDesktopCcPrefs: vi.fn<(register?: (check: () => void) => void) => DesktopCcPrefs | null | Promise<DesktopCcPrefs>>(() => null),
   resolveLenientSessionRoute: vi.fn(),
   resolveNewTaskDefaultModelRoute: vi.fn(async () => ({ model: 'claude-sonnet-4-6', providerId: null })),
   applyRuntimeSetModelChange:
@@ -132,7 +132,7 @@ import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 
 bindImRuntimeFixture({
   maker: getMaker,
-  getTaskDefaults: () => mocks.getDesktopCcPrefs() ?? undefined,
+  getTaskDefaults: register => mocks.getDesktopCcPrefs(register) ?? undefined,
   listPluginEngineViews: mocks.listPluginEngineViews as never,
   sessionControl: control,
   resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
@@ -288,6 +288,7 @@ describe('plan_review IM 卡片决策', () => {
       chatId: 'C_PLAN',
       messageId: 'plan-card',
       senderId: 'U_REJECT',
+      actorIsOwner: true,
       buttonId: 'plan:reject',
       payload: { requestId: 'plan-request-1' },
     } as IMCardActionEvent);
@@ -297,7 +298,7 @@ describe('plan_review IM 卡片决策', () => {
       behavior: 'deny',
       reason: 'user_rejected',
       dismissed: true,
-    });
+    }, expect.objectContaining({ actorIsOwner: true }));
     expect(im.updateInteractiveCard).toHaveBeenCalledWith(
       'plan-card',
       expect.objectContaining({ body: slackUi.cards.plan.resolvedRejected }),
@@ -1089,6 +1090,22 @@ describe('control:new 新建会话来源持久化', () => {
       },
     } as unknown as IMCardActionEvent);
   }
+
+  it('creates exactly one session from the latest IM defaults and checks the source after resolving the route', async () => {
+    const create = mocks.getMaker().createSession;
+    const im = makeIm();
+    const defaults = { model: 'claude-test', effort: 'high', fastMode: 'ultrafast', permissionMode: 'plan', providerId: 'chosen' } as const;
+    mocks.getDesktopCcPrefs.mockResolvedValueOnce(defaults);
+    await pressNew(im);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining(defaults));
+    mocks.getDesktopCcPrefs.mockImplementationOnce(async register => {
+      register?.(() => { throw Error('connection changed'); });
+      return defaults;
+    });
+    await pressNew(im);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
 
   it('thread 模式新建后持久化 desktop 默认 provider 并写 route store', async () => {
     mocks.getDesktopCcPrefs.mockReturnValue({

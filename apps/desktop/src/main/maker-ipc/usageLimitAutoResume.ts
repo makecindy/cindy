@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import type { AutoResumeInfo } from '../../shared/agentInputQueue.js';
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../shared/agentInputQueue.js';
@@ -14,6 +15,7 @@ export type UsageLimitContinueOutcome = 'resumed' | 'superseded' | 'no-progress'
 
 export interface UsageLimitRecoveryOptions {
   accountSwitchChecked?: true;
+  groupResetAtMs?: number;
 }
 
 export interface UsageLimitAutoResumeDeps {
@@ -37,6 +39,7 @@ export interface UsageLimitAutoResumeDeps {
 }
 
 export function isAccountUsageLimitError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
   return classifyTurnUsageLimit(signals) && !classifyTurnOverload(signals);
 }
 
@@ -101,7 +104,14 @@ export class UsageLimitAutoResume {
     const switchAccount = retryAt === null && signals.providerGroupUsageLimit === undefined
       && !options.accountSwitchChecked
       && (await this.deps.canSwitchAccount?.(sessionId).catch(() => false) ?? false);
-    const resetAt = retryAt ?? (switchAccount ? null : await this.deps.resolveResetAt(sessionId, signals));
+    const resolvedResetAt = retryAt ?? (switchAccount ? null : await this.deps.resolveResetAt(sessionId, signals));
+    const groupResetAt = retryAt === null && !switchAccount
+      && typeof options.groupResetAtMs === 'number' && Number.isFinite(options.groupResetAtMs)
+      ? options.groupResetAtMs
+      : null;
+    const resetAt = resolvedResetAt !== null && groupResetAt !== null
+      ? Math.min(resolvedResetAt, groupResetAt)
+      : resolvedResetAt ?? groupResetAt;
     if (this.disposed || this.generations.get(sessionId) !== generation) return false;
     const now = this.deps.now();
     if (!switchAccount && (resetAt === null || resetAt - now > USAGE_LIMIT_MAX_WAIT_MS)) {

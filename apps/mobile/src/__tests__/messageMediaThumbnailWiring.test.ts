@@ -113,7 +113,9 @@ describe('mobile message media thumbnail wiring', () => {
     expect(pendingBranch).toContain('<FileChip');
     expect(pendingBranch).toContain('<MarkdownBody');
     expect(pendingBranch).not.toContain('onOpenPayload=');
-    expect(pending.indexOf('<AttachmentThumbStrip')).toBeLessThan(pending.indexOf('{hasBody || (item.replyQuote && renderReplyQuote) ?'));
+    const attachmentStrip = pending.indexOf('<AttachmentThumbStrip');
+    expect(attachmentStrip).toBeGreaterThanOrEqual(0);
+    expect(attachmentStrip).toBeLessThan(pending.indexOf('{activeEdit || hasBody || (item.replyQuote && renderReplyQuote) ?'));
     expect(pending).toContain('item.fileNames.map(renderFile)');
     expect(pending).not.toContain('height: 72');
     expect(pending).not.toContain('contentFit="cover"');
@@ -233,8 +235,8 @@ describe('mobile message media thumbnail wiring', () => {
     expect(screenSource).not.toContain('createRemoteMediaDiskCache(');
     expect(groupMediaSource).not.toContain('createRemoteMediaDiskCache(');
     expect(cachedQueueSource).toContain("const diskSource = (media.thumbnail ? 'thumb\\u0000' : '') + bareDiskSource;");
-    expect(cachedQueueSource).toContain('diskCache.lookup(diskSource)');
-    expect(cachedQueueSource).toContain('media.thumbnail ? await diskCache.lookup(bareDiskSource)');
+    expect(cachedQueueSource).toContain('lookupImage(diskCache, diskSource, media.thumbnail ? bareDiskSource : undefined)');
+    expect(cachedQueueSource).toContain('media.thumbnail ? await lookupImage(diskCache, bareDiskSource)');
     expect(cachedQueueSource).toContain('diskCache.store(bareDiskSource, resolved.url, resolved.mimeType, resolved.size)');
     expect(screenSource).toContain('deviceIdRef.current');
     expect(screenSource).toContain('useLayoutEffect(() => {\n    remoteMediaDepsRef.current = { auth, maker };');

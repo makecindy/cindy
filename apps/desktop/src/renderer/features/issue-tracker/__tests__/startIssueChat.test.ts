@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 
 const saveDraft = vi.fn();
-const resetDraftWorkspaceTargets = vi.fn();
+const lastWorkspace = vi.hoisted(() => ({
+  current: null as null | { deviceId: string | null; deviceName: string | null; remoteHostId: string | null; workingDir: string | null },
+}));
 
 vi.mock('@/lib/composerDraftStore', () => ({
   saveDraft: (...args: unknown[]) => saveDraft(...args),
   plainTextToTiptapDoc: (text: string) => ({ type: 'doc', plain: text }),
+  clearComposerVoiceDictation: vi.fn(),
 }));
 
-vi.mock('@/state/newMakerDraft', () => ({
-  resetDraftWorkspaceTargets: () => resetDraftWorkspaceTargets(),
+vi.mock('@/state/lastCreatedTaskWorkspace', () => ({
+  getLastCreatedTaskWorkspace: () => lastWorkspace.current,
 }));
 
 const { ISSUE_COMMAND_DRAFT_TEXT, prefillIssueCommandDraft } = await import('../lib/startIssueChat');
@@ -17,17 +21,26 @@ const { ISSUE_COMMAND_DRAFT_TEXT, prefillIssueCommandDraft } = await import('../
 describe('prefillIssueCommandDraft', () => {
   beforeEach(() => {
     saveDraft.mockClear();
-    resetDraftWorkspaceTargets.mockClear();
+    lastWorkspace.current = null;
   });
 
   it('把 /issue 预填进 New Maker 草稿,不带附件', () => {
-    prefillIssueCommandDraft();
+    const state = prefillIssueCommandDraft();
     expect(saveDraft).toHaveBeenCalledTimes(1);
     const [key, draft] = saveDraft.mock.calls[0]!;
     expect(key).toBe('__new_maker_draft__');
     expect(draft).toEqual({
       text: { type: 'doc', plain: ISSUE_COMMAND_DRAFT_TEXT },
       attachments: [],
+    });
+    expect(state).toMatchObject({
+      workspacePrompt: 'dialogue',
+      workspaceTargetRequest: {
+        deviceId: null,
+        deviceName: null,
+        workingDir: null,
+        explicitNoProject: true,
+      },
     });
   });
 
@@ -45,8 +58,26 @@ describe('prefillIssueCommandDraft', () => {
     expect(match?.[2]).toBe('列表刷新按钮点了没反应');
   });
 
-  it('走共享的工作区复位入口(而不是手写字段清单)', () => {
-    prefillIssueCommandDraft();
-    expect(resetDraftWorkspaceTargets).toHaveBeenCalledTimes(1);
+  it('通过统一路由状态继承最近任务的远端设备，并以对话模式打开', () => {
+    lastWorkspace.current = {
+      deviceId: 'remote-dev-1',
+      deviceName: 'Remote Workstation',
+      remoteHostId: null,
+      workingDir: '/srv/app',
+    };
+    const state = prefillIssueCommandDraft();
+    expect(saveDraft).toHaveBeenCalledWith(remoteNewMakerDraftKey('remote-dev-1'), {
+      text: { type: 'doc', plain: ISSUE_COMMAND_DRAFT_TEXT },
+      attachments: [],
+    });
+    expect(state).toMatchObject({
+      workspacePrompt: 'dialogue',
+      workspaceTargetRequest: {
+        deviceId: 'remote-dev-1',
+        deviceName: 'Remote Workstation',
+        workingDir: null,
+        explicitNoProject: true,
+      },
+    });
   });
 });

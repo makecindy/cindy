@@ -41,16 +41,21 @@ const mocks = vi.hoisted(() => {
     });
     return child;
   });
-  return { spawn, spawnedChildren };
+  const execFile = vi.fn();
+  const app = {
+    isPackaged: true,
+    getAppPath: vi.fn(() => 'C:\\Cindy'),
+  };
+  return { spawn, spawnedChildren, execFile, app };
 });
 
 vi.mock('electron', () => ({
-  app: { isPackaged: true },
+  app: mocks.app,
 }));
 
 vi.mock('node:child_process', () => ({
   spawn: mocks.spawn,
-  execFile: vi.fn(),
+  execFile: mocks.execFile,
 }));
 
 const originalResourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
@@ -81,6 +86,9 @@ describe('WindowsFunctionKeyShortcutListener', () => {
   beforeEach(() => {
     vi.resetModules();
     mocks.spawn.mockClear();
+    mocks.execFile.mockReset();
+    mocks.app.isPackaged = true;
+    mocks.app.getAppPath.mockReset().mockReturnValue('C:\\Cindy');
     mocks.spawnedChildren.length = 0;
     Object.defineProperty(process, 'resourcesPath', {
       value: 'C:\\Cindy\\resources',
@@ -90,6 +98,7 @@ describe('WindowsFunctionKeyShortcutListener', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     if (originalResourcesPath) {
       Object.defineProperty(process, 'resourcesPath', originalResourcesPath);
     } else {
@@ -261,4 +270,90 @@ describe('WindowsFunctionKeyShortcutListener', () => {
     expect(isDevBinaryCurrent(sourceRoot, binary)).toBe(true);
     fs.rmSync(sourceRoot, { recursive: true, force: true });
   });
+
+  it.each([
+    ['arm64', 'aarch64-pc-windows-msvc'],
+    ['x64', 'x86_64-pc-windows-msvc'],
+  ] as const)(
+    'builds the unpackaged helper with explicit --locked --target %s and per-arch dev cache',
+    async (arch, targetTriple) => {
+      const {
+        WindowsFunctionKeyShortcutListener,
+        resolveWindowsFunctionKeyListenerDevBinaryPath,
+        windowsFunctionKeyListenerCargoTarget,
+      } = await import('../WindowsFunctionKeyShortcutListener.js');
+      expect(windowsFunctionKeyListenerCargoTarget(arch)).toBe(targetTriple);
+      expect(() => windowsFunctionKeyListenerCargoTarget('ia32')).toThrow(
+        'Unsupported Windows function key listener architecture',
+      );
+
+      const appRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-win-fkey-dev-'));
+      const sourceRoot = path.join(
+        appRoot,
+        'native',
+        'voice-input',
+        'windows-function-key-listener',
+      );
+      const otherTarget =
+        arch === 'arm64' ? 'x86_64-pc-windows-msvc' : 'aarch64-pc-windows-msvc';
+      const otherBinary = path.join(
+        sourceRoot,
+        'target',
+        otherTarget,
+        'release',
+        'cindy-windows-function-key-listener.exe',
+      );
+      fs.mkdirSync(path.join(sourceRoot, 'src'), { recursive: true });
+      fs.mkdirSync(path.dirname(otherBinary), { recursive: true });
+      fs.writeFileSync(path.join(sourceRoot, 'Cargo.toml'), '[package]\n');
+      fs.writeFileSync(path.join(sourceRoot, 'Cargo.lock'), '');
+      fs.writeFileSync(path.join(sourceRoot, 'src', 'main.rs'), '');
+      fs.writeFileSync(otherBinary, 'other-arch');
+
+      mocks.app.isPackaged = false;
+      mocks.app.getAppPath.mockReturnValue(appRoot);
+      vi.stubGlobal(
+        'process',
+        Object.defineProperties(Object.create(process), {
+          platform: { value: 'win32' },
+          arch: { value: arch },
+        }),
+      );
+      mocks.execFile.mockImplementation((_file, _args, _options, callback) => {
+        callback(null, '', '');
+      });
+
+      const listener = new WindowsFunctionKeyShortcutListener({ onTrigger: vi.fn() });
+      try {
+        const starting = listener.setShortcut(f2Shortcut);
+        await flush();
+        expect(mocks.execFile).toHaveBeenCalledTimes(1);
+        expect(mocks.execFile.mock.calls[0][1]).toEqual([
+          'build',
+          '--release',
+          '--locked',
+          '--target',
+          targetTriple,
+          '--manifest-path',
+          path.join(sourceRoot, 'Cargo.toml'),
+        ]);
+        const expectedBinary = resolveWindowsFunctionKeyListenerDevBinaryPath(sourceRoot, arch);
+        expect(expectedBinary).toBe(
+          path.join(
+            sourceRoot,
+            'target',
+            targetTriple,
+            'release',
+            'cindy-windows-function-key-listener.exe',
+          ),
+        );
+        expect(mocks.spawn).toHaveBeenCalledWith(expectedBinary, ['F2'], expect.any(Object));
+        mocks.spawnedChildren.at(-1)?.stdoutData('{"type":"ready"}\n');
+        await expect(starting).resolves.toMatchObject({ ok: true });
+      } finally {
+        listener.stop();
+        fs.rmSync(appRoot, { recursive: true, force: true });
+      }
+    },
+  );
 });

@@ -57,11 +57,16 @@ export function verifiedCodexQuota(pools: Iterable<SubscriptionPoolView>) {
   };
 }
 
-export function verifiedQuotaMember(account: SubscriptionAccountView, model: PluginQuotaModelRef | null | undefined, now: number): string | undefined {
+export function verifiedQuotaMember(
+  account: SubscriptionAccountView,
+  model: PluginQuotaModelRef | null | undefined,
+  now: number,
+  options?: { strictModelMatch?: boolean; knownMultiPool?: boolean },
+): string | undefined {
   if (!account.accountKey) return;
   const buckets = account.usage?.codex?.buckets;
   if (!buckets) {
-    const bucketKey = quotaUsageBucketKey(account.usage, model, now);
+    const bucketKey = quotaUsageBucketKey(account.usage, model, now, options);
     return bucketKey ? JSON.stringify([account.accountKey, bucketKey]) : undefined;
   }
   const bucket = matchCodexBucketForModel(buckets, model?.id?.replace(/^chatgpt\//, ''), now);

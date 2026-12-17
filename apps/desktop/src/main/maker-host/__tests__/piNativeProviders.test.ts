@@ -4,8 +4,10 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { getSupportedThinkingLevels, type Model } from '@earendil-works/pi-ai';
 import { streamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
+import { streamSimple as streamChat } from '@earendil-works/pi-ai/api/openai-completions';
 
 import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, providerPresetOAuthRuntimes, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog } from '@cindy/model-providers';
+import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
 
 vi.mock('../managed-skills.js', () => ({
   listCindyManagedSkills: async () => [],
@@ -56,10 +58,141 @@ import {
 } from '../pi-host.js';
 import * as gatewayModelCatalog from '../pi-gateway-model-catalog.js';
 import { getActiveCatalog, setActiveCatalog, setCustomProviderConfigs, setCustomProviders, setDiscoveredCodexModels, setXdGatewayModels, setXaiDiscoveredModels, setLocalCatalogOverrides } from '../active-catalog.js';
+import { buildEmptyManagedOllamaProvider, toPlainRuntimeModel, toQwenRuntimeModel } from '../../local-model-runtime/managedOllamaProvider.js';
 import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
-import { deriveAvailableModels } from '../catalog-to-descriptors.js';
+import { deriveAvailableModels, resolvePiRuntimeModelDescriptor } from '../catalog-to-descriptors.js';
+
+it('projects manual levels, automatic levels and a binary Pi toggle from the active catalog', () => {
+  const cfg = {
+    id: 'local-test', name: 'Local', auth: { method: 'none' as const },
+    runtimes: { pi: { baseUrl: 'http://127.0.0.1:11434/v1', wireProtocol: 'openai-chat' as const, models: [
+      toPlainRuntimeModel('unknown'),
+      toPlainRuntimeModel('levels', 8192, { kind: 'levels', efforts: ['low', 'high'], defaultEffort: 'high' }),
+      toPlainRuntimeModel('binary', 8192, { kind: 'toggle' }),
+      toPlainRuntimeModel('disabled', 8192, { kind: 'unsupported' }),
+    ] } },
+  };
+  const provider = buildUserProvider(cfg, BUNDLED_CATALOG);
+  const resolve = () => buildPiNativeProvidersFromConfigs([cfg], () => null, undefined, undefined, getActiveCatalog()).providers[0].models;
+  try {
+    setCustomProviders([provider]);
+    const automatic = resolve();
+    expect(automatic[0].reasoning).toBe(false);
+    expect(automatic[1]).toMatchObject({ reasoning: true, thinkingLevelMap: { low: 'low', medium: null, high: 'high' } });
+    expect(automatic[2]).toMatchObject({ reasoning: true, thinkingLevelMap: { off: 'none', xhigh: 'medium' } });
+    expect(automatic[3].reasoning).toBe(false);
+    const patch = (id: string) => encodeURIComponent(provider.id) + ':' + id;
+    setLocalCatalogOverrides(sanitizeModelCatalogOverrides({ version: 1, patches: {
+      [patch('unknown')]: { perAgent: { pi: { reasoningOverride: 'low-medium-high' } } },
+      [patch('levels')]: { perAgent: { pi: { reasoningOverride: 'omit' } } },
+      [patch('disabled')]: { perAgent: { pi: { reasoningOverride: 'low-high' } } },
+    } }).overrides);
+    const manual = resolve();
+    expect(manual[0]).toMatchObject({ reasoning: true, thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high' } });
+    expect(manual[1].reasoning).toBe(false);
+    expect(manual[3].reasoning).toBe(false);
+    setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+    expect(resolve()).toEqual(automatic);
+  } finally {
+    setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+    setCustomProviders([]);
+  }
+});
+
+it.each(['qwen3.8:27b', 'qwen3.8:27b-mlx', 'qwen3.8:27b-mxfp8'])(
+  'honors omit without losing managed Ollama defaults for %s', async id => {
+    const cfg = buildEmptyManagedOllamaProvider();
+    cfg.runtimes.pi!.models = [toQwenRuntimeModel(id, 8192)];
+    const provider = buildUserProvider(cfg, BUNDLED_CATALOG);
+    const resolve = () => buildPiNativeProvidersFromConfigs([cfg], () => null, undefined, undefined,
+      getActiveCatalog()).providers[0].models[0];
+    try {
+      setCustomProviders([provider]);
+      const automatic = resolve();
+      expect(automatic).toMatchObject({
+        reasoning: true, thinkingLevelMap: { off: 'off', xhigh: 'xhigh' },
+        compat: { thinkingFormat: 'qwen-chat-template' },
+      });
+      setLocalCatalogOverrides(sanitizeModelCatalogOverrides({ version: 1, patches: {
+        [encodeURIComponent(provider.id) + ':' + id]: { perAgent: { pi: { reasoningOverride: 'omit' } } },
+      } }).overrides);
+      const omitted = resolve();
+      expect(omitted).toMatchObject({
+        reasoning: false, thinkingLevelMap: { xhigh: null }, input: ['text', 'image'],
+        contextWindow: 8192, maxTokens: 8191, samplingParams: automatic.samplingParams,
+        compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
+      });
+      expect(omitted.compat).not.toHaveProperty('thinkingFormat');
+      const model: Model<'openai-completions'> = {
+        ...omitted, name: id, api: 'openai-completions', provider: provider.id, baseUrl: cfg.runtimes.pi!.baseUrl,
+        reasoning: omitted.reasoning!, input: omitted.input!, contextWindow: omitted.contextWindow!,
+        maxTokens: omitted.maxTokens!, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      };
+      expect(getSupportedThinkingLevels(model)).toEqual(['off']);
+      for (const reasoning of [undefined, 'high'] as const) {
+        const requests: unknown[] = [];
+        const reply = await streamChat(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+          reasoning, apiKey: 'fixture', fetch: async (input, init) => {
+            requests.push(await new Request(input, init).json());
+            const chunks = [{ reasoning_content: 'service default' }, { content: 'answer' }]
+              .map(delta => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n');
+            return new Response(chunks.join('') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+          },
+        }).result();
+        expect(requests).toMatchObject([{ model: id, top_k: 20, top_p: 0.95 }]);
+        for (const field of ['reasoning_effort', 'reasoning', 'thinking', 'think', 'enable_thinking', 'chat_template_kwargs']) {
+          expect(requests[0]).not.toHaveProperty(field);
+        }
+        expect(reply.content).toMatchObject([{ type: 'thinking', thinking: 'service default' }, { type: 'text', text: 'answer' }]);
+      }
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      expect(resolve()).toEqual(automatic);
+    } finally {
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviders([]);
+    }
+  },
+);
+
+it.each([
+  ['custom-ollama', 'qwen3.8:27b'],
+  [buildEmptyManagedOllamaProvider().id, 'qwen3.8:latest'],
+])('leaves %s / %s outside the managed Qwen profile', (providerId, id) => {
+  const cfg = { ...buildEmptyManagedOllamaProvider(), id: providerId };
+  cfg.runtimes.pi!.models = [toPlainRuntimeModel(id, 8192, { kind: 'toggle' })];
+  const provider = buildUserProvider(cfg, BUNDLED_CATALOG);
+  const [model] = buildPiNativeProvidersFromConfigs([cfg], () => null, undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [provider] }).providers[0].models;
+  expect(model.thinkingLevelMap).toMatchObject({ off: 'none', xhigh: 'medium' });
+  expect(model.compat).not.toHaveProperty('thinkingFormat');
+  expect(model.samplingParams).toBeUndefined();
+});
 
 type Cfg = Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];
+
+it.each([false, true])('projects only same-protocol discovered capabilities into selection and Pi launch (same=%s)', same => {
+  const models = mergeDiscoveredRuntimeModels([], parseModelsListResponse({ data: [
+    { id: 'fixture-series-1', supported_endpoints: [same ? '/responses' : '/v1/messages'],
+      context_window: 77777, supports_image_input: false,
+      reasoning: { supportedEfforts: ['high'], defaultEffort: 'high' } },
+    { id: 'fixture-series-2', supported_endpoints: ['/responses'] },
+  ] }, 'https://api.individual.githubcopilot.com/models')!);
+  const config = { id: 'fixture-connection', name: 'Copilot fixture', runtimes: { pi: {
+    baseUrl: 'https://api.individual.githubcopilot.com', wireProtocol: 'openai-chat' as const,
+    catalogPresetId: 'github-copilot', models,
+  } } };
+  const provider = buildUserProvider(config, BUNDLED_CATALOG);
+  const catalog = { ...BUNDLED_CATALOG, providers: [provider] };
+  const descriptor = resolvePiRuntimeModelDescriptor(catalog, provider.id, 'fixture-series-2');
+  expect(descriptor).toMatchObject({ contextWindow: same ? 77777 : 500000, efforts: same ? ['high'] : [] });
+  expect(descriptor?.supportsImageInput).toBe(same ? false : undefined);
+  const native = buildPiNativeProvidersFromConfigs([config], () => 'fixture-invalid-key', undefined, undefined, catalog);
+  expect(native.providers[0]?.models[1]).toMatchObject({ id: 'fixture-series-2', api: 'openai-responses',
+    contextWindow: same ? 77777 : 500000, reasoning: same,
+    thinkingLevelMap: { high: same ? 'high' : null },
+  });
+  expect(native.providers[0]?.models[1].input).toEqual(same ? ['text'] : undefined);
+});
 
 it.each([
   ['minimax-cn', 'apiKey'], ['minimax-global', 'apiKey'],
@@ -1154,6 +1287,25 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     expect(providers[0]?.models?.[4]).not.toHaveProperty('baseUrl');
   });
 
+  const retiredNimModel = 'deepseek-ai/deepseek-v4.1-flash';
+
+  it('keeps native metadata for saved NVIDIA connections to the retired model', () => {
+    const baseUrl = 'https://integrate.api.nvidia.com/v1';
+    const { providers } = buildPiNativeProvidersFromConfigs([{
+      id: 'saved-nim', name: 'NVIDIA', runtimes: {
+        pi: piRuntime({ baseUrl, models: [{ id: retiredNimModel, name: 'DeepSeek V4.1 Flash' }] }),
+      },
+    }], () => 'fixture-credential');
+    expect(providers[0]?.models).toHaveLength(1);
+    const model = providers[0].models[0];
+    expect(model.api ?? providers[0].api).toBe('openai-completions');
+    expect(model.baseUrl ?? providers[0].baseUrl).toBe(baseUrl);
+    expect(model).toMatchObject({
+      id: retiredNimModel, input: ['text', 'image'], headers: { 'NVCF-POLL-SECONDS': '3600' },
+      contextWindow: 1_000_000, maxTokens: 384_000, reasoning: true,
+    });
+  });
+
   it('carries catalog-generated suppliers through the real Pi launch mapping', () => {
     const generatedIds = ['ant-ling', 'baseten', 'cerebras', 'fireworks', 'groq',
       'huggingface', 'nvidia', 'together', 'mistral', 'opencode', 'qwen-token-plan',
@@ -1169,10 +1321,29 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       expect(skips, id).toEqual([]);
       expect(result.providers, id).toHaveLength(1);
       const provider = result.providers[0];
-      const rows = PROVIDER_MODEL_CATALOG.providers[id];
-      expect(provider.models, id).toHaveLength(rows.length);
+      const rows = PROVIDER_MODEL_CATALOG.providers[id].filter(
+        row => id !== 'nvidia' || row.id !== retiredNimModel,
+      );
+      const openCodeAdditions = id === 'opencode' ? [
+        ['amazon-ergo-1.0', 'openai-completions'],
+        ['gpt-6.3-astra', 'openai-responses'],
+        ['deepseek-v4.1-flash-ultra-fast', 'openai-completions'],
+        ['deepseek-v4.1-flash-fast', 'openai-completions'],
+        ['tinsel-alpha-free', 'openai-responses'],
+        ['muse-ember-1.1-free', 'openai-responses'],
+        ['subq-savant-1.4-free', 'openai-responses'],
+      ] : [];
+      expect(provider.models?.map(model => model.id), id).toEqual([
+        ...openCodeAdditions.map(([modelId]) => modelId),
+        ...rows.map(row => row.id),
+      ]);
+      for (const [modelId, api] of openCodeAdditions) {
+        const model = provider.models!.find(candidate => candidate.id === modelId)!;
+        expect(model.api ?? provider.api, modelId).toBe(api);
+        expect(model.baseUrl ?? provider.baseUrl, modelId).toBe('https://opencode.ai/inference/openai/v1');
+      }
       rows.forEach((row, index) => {
-        const model = provider.models![index];
+        const model = provider.models![index + openCodeAdditions.length];
         expect(model.api ?? provider.api, `${id}/${row.id}`).toBe(row.execution.pi.api);
         expect(model.baseUrl ?? provider.baseUrl).toBe(row.upstream);
         expect(model.contextWindow).toBe(row.contextWindow);
@@ -3682,6 +3853,46 @@ it.each([true, false])('keeps local image override %s above the custom connectio
   }
 });
 
+it.each([
+  ['opencode', 'tinsel-alpha-free', 'openai-responses', 'https://opencode.ai/inference/openai/v1'],
+  ['opencode', 'amazon-ergo-1.0', 'openai-completions', 'https://opencode.ai/inference/openai/v1'],
+  ['opencode-go', 'subq-savant-1.4-free', 'openai-responses', 'https://opencode.ai/inference/go/openai/v1'],
+  ['opencode-go', 'glm-5.4', 'openai-completions', 'https://opencode.ai/inference/go/openai/v1'],
+] as const)('launches saved %s model %s on its declared endpoint', (presetId, modelId, api, baseUrl) => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === presetId)!;
+  const candidate = preset.runtimes.pi!.models.find(model => model.id === modelId)!;
+  const config: Parameters<typeof buildUserProvider>[0] = JSON.parse(JSON.stringify({
+    id: 'saved-opencode', name: preset.name, runtimes: { pi: presetConnectionRuntime(preset, 'pi', [candidate]) },
+  }));
+  const olderPreset = structuredClone(preset);
+  olderPreset.runtimes.pi!.models = olderPreset.runtimes.pi!.models.filter(model => model.id !== modelId);
+  const presets = [olderPreset];
+  const modelRegistry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+  modelRegistry.interfaceProfiles = modelRegistry.interfaceProfiles?.filter(
+    profile => !(profile.providerId === presetId && profile.modelIds?.includes(modelId)),
+  );
+  modelRegistry.models.push({
+    id: modelId, name: candidate.name, status: 'active',
+    routes: [{ providerId: presetId, modelId, agents: ['claude-code', 'codex'] }],
+  });
+  const launch = () => buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined, {
+    ...BUNDLED_CATALOG, modelRegistry, providers: [buildUserProvider(config, { presets, modelRegistry })],
+  }).providers;
+
+  expect(launch()[0]?.models[0]).toMatchObject({ id: modelId, api, baseUrl });
+
+  config.runtimes.pi!.baseUrl = 'https://custom.example/v1';
+  const custom = launch()[0];
+  expect(custom?.models[0]?.baseUrl ?? custom?.baseUrl).toBe('https://custom.example/v1');
+
+  config.runtimes.pi!.baseUrl = preset.runtimes.pi!.baseUrl;
+  modelRegistry.interfaceProfiles!.push({
+    id: 'retired-opencode-interface', providerId: presetId, api: candidate.api!,
+    inputBaseUrls: [config.runtimes.pi!.baseUrl], baseUrl, modelIds: [modelId], retired: true,
+  });
+  expect(launch().flatMap(provider => provider.models)).not.toContainEqual(expect.objectContaining({ id: modelId }));
+});
+
 it('keeps mixed OpenCode protocols and image inputs in the native Pi launch', () => {
   const { providers } = buildPiNativeProvidersFromConfigs([{
     id: 'custom-opencode', name: 'OpenCode', runtimes: { pi: {
@@ -3914,4 +4125,129 @@ it.each([
     expect(model?.baseUrl).toBe('https://api.anthropic.com');
     expect(model?.compat).toMatchObject({ supportsMidConvoEffort: true });
   } else expect(model?.compat).not.toHaveProperty('supportsMidConvoEffort');
+});
+
+describe('discovered Seedance video model maxTokens fallback', () => {
+  it('sets maxTokens to 12288 for discovered Volcengine Seedance models without explicit metadata and leaves non-Seedance models unchanged', () => {
+    const discovered = parseModelsListResponse({
+      data: [
+        { id: 'doubao-seedance-2-5-flash-261115' },
+        { id: 'doubao-seedance-2-5-260628' },
+        { id: 'doubao-1-5-pro-32k' },
+      ],
+    })!;
+    const config = {
+      id: 'volcengine-ark-byok',
+      name: 'Volcengine Ark',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          wireProtocol: 'openai-chat' as const,
+          models: mergeDiscoveredRuntimeModels([], discovered),
+        },
+      },
+    };
+    const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const result = buildPiNativeProvidersFromConfigs(
+      [config],
+      () => 'fixture-key',
+      undefined,
+      undefined,
+      { ...BUNDLED_CATALOG, providers: [provider] },
+    );
+    const models = result.providers[0]?.models ?? [];
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-flash-261115')?.maxTokens).toBe(12_288);
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-260628')?.maxTokens).toBe(12_288);
+    expect(models.find((m) => m.id === 'doubao-1-5-pro-32k')?.maxTokens).toBeUndefined();
+  });
+
+  it('prefers explicit catalog or bundled maxTokens over the Seedance fallback and matches wireModelId aliases', () => {
+    const config = {
+      id: 'volcengine-ark-explicit',
+      name: 'Volcengine Ark Explicit',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          wireProtocol: 'openai-chat' as const,
+          models: [
+            { id: 'doubao-seedance-2-5-flash-261115' },
+            { id: 'doubao-seedance-2-5-bundled' },
+            {
+              id: 'custom-ark-endpoint',
+              selectedInterface: {
+                profileId: 'volcengine-ark',
+                providerId: 'volcengine-ark-explicit',
+                revision: '1',
+                api: 'openai-completions' as const,
+                wireModelId: 'doubao-seedance-2-5-flash-261115',
+                route: {
+                  wireProtocol: 'openai-chat' as const,
+                  baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+                },
+                defaults: {},
+                compatibility: [],
+                preferred: true,
+              },
+            },
+          ],
+        },
+      },
+    };
+    const explicitCatalog: Catalog = {
+      ...BUNDLED_CATALOG,
+      providers: [
+        {
+          id: 'volcengine-ark-explicit',
+          name: 'Volcengine Ark Explicit',
+          source: 'user',
+          agents: ['pi'],
+          auth: { method: 'apiKey' },
+          routing: {},
+          models: {
+            pi: [
+              {
+                id: 'doubao-seedance-2-5-flash-261115',
+                name: 'Seedance Explicit',
+                contextWindow: 32_768,
+                maxOutput: 8_192,
+                efforts: [],
+                defaultEffort: null,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const bundledMap = new Map<string, Map<string, PiBundledModelInfo>>([
+      [
+        'volcengine-ark-explicit',
+        new Map<string, PiBundledModelInfo>([
+          [
+            'doubao-seedance-2-5-bundled',
+            {
+              id: 'doubao-seedance-2-5-bundled',
+              api: 'openai-completions',
+              baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+              name: 'Seedance Bundled',
+              reasoning: false,
+              input: ['text', 'image'],
+              contextWindow: 32_768,
+              maxTokens: 16_384,
+            },
+          ],
+        ]),
+      ],
+    ]);
+    const result = buildPiNativeProvidersFromConfigs(
+      [config],
+      () => 'fixture-key',
+      undefined,
+      bundledMap,
+      explicitCatalog,
+    );
+    const models = result.providers[0]?.models ?? [];
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-flash-261115')?.maxTokens).toBe(8_192);
+    expect(models.find((m) => m.id === 'doubao-seedance-2-5-bundled')?.maxTokens).toBe(16_384);
+    expect(models.find((m) => m.id === 'custom-ark-endpoint')?.maxTokens).toBe(12_288);
+  });
 });

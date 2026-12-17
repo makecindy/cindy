@@ -9,6 +9,7 @@ export interface UseLoginReturn {
   retryAt: number | undefined;
   loginState: ReturnType<typeof useAuth>['loginState'];
   credentialStoreUnavailable: ReturnType<typeof useAuth>['credentialStoreUnavailable'];
+  recoveringSession: ReturnType<typeof useAuth>['recoveringSession'];
   hostUnavailableReason: ReturnType<typeof useAuth>['hostUnavailableReason'];
   hasAccountDeletionReceipt: boolean;
   getAccountDeletionStatus: ReturnType<typeof useAuth>['getAccountDeletionStatus'];
@@ -18,6 +19,7 @@ export interface UseLoginReturn {
   dispatchWithResult: (
     action: DesktopLoginAction,
   ) => Promise<{ success: boolean; code: string | null }>;
+  openManualLogin: () => Promise<void>;
   clearError: () => void;
   enterLocalMode: ReturnType<typeof useAuth>['enterLocalMode'];
 }
@@ -26,6 +28,7 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
   const {
     loginState,
     credentialStoreUnavailable,
+    recoveringSession,
     hostUnavailableReason,
     loadLoginState,
     dispatchLoginAction,
@@ -39,9 +42,10 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const loadingRef = useRef(false);
   const operationRef = useRef(0);
+  const manualLoginOpRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!autoLoad || loginState || loadingRef.current) return;
+    if (!autoLoad || recoveringSession || loginState || loadingRef.current) return;
     const operation = ++operationRef.current;
     loadingRef.current = true;
     setIsLoading(true);
@@ -60,7 +64,37 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
         loadingRef.current = false;
         setIsLoading(false);
       });
-  }, [autoLoad, loadLoginState, loginState]);
+  }, [autoLoad, loadLoginState, loginState, recoveringSession]);
+
+  const openManualLogin = useCallback(async () => {
+    if (loadingRef.current && manualLoginOpRef.current === operationRef.current) return;
+    const operation = ++operationRef.current;
+    manualLoginOpRef.current = operation;
+    loadingRef.current = true;
+    setIsLoading(true);
+    setErrorCode(null);
+    try {
+      const backResult = await dispatchLoginAction({ type: 'back' });
+      if (operation !== operationRef.current) return;
+      if (!backResult.success) {
+        setErrorCode(backResult.code);
+        return;
+      }
+      if (backResult.state?.step === 'entry') {
+        const loadResult = await loadLoginState();
+        if (operation !== operationRef.current) return;
+        if (!loadResult.success) setErrorCode(loadResult.code);
+      }
+    } catch {
+      if (operation === operationRef.current) setErrorCode('AUTH_REQUEST_FAILED');
+    } finally {
+      if (manualLoginOpRef.current === operation) manualLoginOpRef.current = null;
+      if (operation === operationRef.current) {
+        loadingRef.current = false;
+        setIsLoading(false);
+      }
+    }
+  }, [dispatchLoginAction, loadLoginState]);
 
   const dispatchWithResult = useCallback(
     async (action: DesktopLoginAction): Promise<{ success: boolean; code: string | null }> => {
@@ -124,6 +158,7 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
         : undefined,
     loginState,
     credentialStoreUnavailable,
+    recoveringSession,
     hostUnavailableReason,
     hasAccountDeletionReceipt,
     getAccountDeletionStatus,
@@ -131,6 +166,7 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
     listAccounts,
     dispatch,
     dispatchWithResult,
+    openManualLogin,
     clearError: () => {
       setErrorCode(null);
     },

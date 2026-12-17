@@ -1,13 +1,14 @@
+import { isMiniMaxPlanProvider } from '../../../shared/minimaxPlanUsage';
 import { isCopilotUsageProvider } from '../../../shared/copilotUsage';
 import { useState } from 'react';
-import type { ProviderAccountUsageError } from '../../../shared/providerAccountUsage';
+import { PROVIDER_ACCOUNT_USAGE_AGENTS, isZhipuCodingPlanRoute, type ProviderAccountUsageError, type ProviderAccountUsageSnapshot } from '../../../shared/providerAccountUsage';
 
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
 import { isKimiCodingProviderView } from '../../../shared/kimiCodingUsage';
 import { isOpenCodeGoProviderView } from '../../../shared/opencodeGoUsage';
 import { useTranslation } from 'react-i18next';
 
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
 import {
   getProviderAccountUsageDashboardUrlView,
@@ -22,30 +23,75 @@ import { isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { useProviderAccountUsage } from '../../hooks/useProviderAccountUsage';
 import { Button } from '../ui/button';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
-import { buildCopilotUsageCard, buildBailianCodingUsageCard, buildBailianPersonalUsageCard, buildQianfanPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildMimoTokenPlanUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
+import { buildMiniMaxPlanUsageCard, buildCopilotUsageCard, buildBailianCodingUsageCard, buildBailianPersonalUsageCard, buildQianfanPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildMimoTokenPlanUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
 import { useProvidersPageApi } from './providersPageApi';
 
-export function ProviderAccountUsageModule({
-  provider,
-  reader,
-}: {
+function selectUsageCard(provider: ProviderView | undefined, local: boolean, canConnectQianfan: boolean, agent?: AgentKind) {
+  if (local && provider?.connected && !provider.suspended && !provider.removed && isCopilotUsageProvider(provider, agent)) return 'copilot';
+  if (local && canConnectQianfan && isQianfanPersonalProviderView(provider, agent)) return 'qianfan';
+  if (local && isStepFunPlanProvider(provider, agent)) return 'stepFun';
+  if (local && isBailianCodingProviderView(provider, agent)) return 'bailianCoding';
+  if (local && isBailianPersonalProviderView(provider, agent)) return 'bailian';
+  if (local && isMimoTokenPlanProviderView(provider, agent)) return 'mimo';
+  if (local && isMiniMaxPlanProvider(provider, agent)) return 'minimax';
+  for (const runtime of agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS) {
+    if (!provider?.routing[runtime] || provider.routing[runtime]?.disabled) continue;
+    if (isKimiCodingProviderView(provider, runtime)) return 'kimi';
+    if (isOpenCodeGoProviderView(provider, runtime)) return 'opencodeGo';
+    if (isCommandCodeProviderView(provider, runtime)) return 'commandCode';
+    if (hasDeepSeekOfficialRouteView(provider, runtime)) return 'deepSeek';
+    if (isZhipuCodingPlanRoute(provider.routing[runtime])) return 'zhipu';
+  }
+  if (!agent && isZhipuCodingPlanProviderView(provider)) return 'zhipu';
+  return null;
+}
+
+const CARD_FOR_USAGE_KIND = {
+  'copilot-quota': 'copilot',
+  'qianfan-personal-quota': 'qianfan',
+  'stepfun-plan-quota': 'stepFun',
+  'bailian-coding-quota': 'bailianCoding',
+  'bailian-personal-quota': 'bailian',
+  'mimo-token-plan-quota': 'mimo',
+  'minimax-plan-quota': 'minimax',
+  'kimi-coding-quota': 'kimi',
+  'opencode-go-quota': 'opencodeGo',
+  'command-code-quota': 'commandCode',
+  'deepseek-balance': 'deepSeek',
+  'zhipu-coding-plan-quota': 'zhipu',
+} as const satisfies Record<ProviderAccountUsageSnapshot['kind'], string>;
+
+interface ProviderAccountUsageModuleProps {
   provider?: ProviderView;
+  showProviderName?: boolean;
   reader?: Parameters<typeof useProviderAccountUsage>[4];
-}) {
+}
+
+export function ProviderAccountUsageModule(props: ProviderAccountUsageModuleProps) {
+  return <ProviderAccountUsageContent key={props.provider?.id} {...props} />;
+}
+
+function ProviderAccountUsageContent({ provider, reader, showProviderName = false }: ProviderAccountUsageModuleProps) {
   const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
-  const copilot = !reader && provider?.connected === true && !provider.suspended && !provider.removed && isCopilotUsageProvider(provider);
-  const stepFun = !reader && isStepFunPlanProvider(provider);
-  const deepSeek = !stepFun && hasDeepSeekOfficialRouteView(provider);
-  const zhipu = !stepFun && isZhipuCodingPlanProviderView(provider);
-  const mimo = !stepFun && !reader && isMimoTokenPlanProviderView(provider);
-  const kimi = !stepFun && isKimiCodingProviderView(provider);
-  const opencodeGo = !stepFun && isOpenCodeGoProviderView(provider);
-  const commandCode = !stepFun && isCommandCodeProviderView(provider);
-  const qianfan = !reader && !!pageApi.maker?.setQianfanQuotaConnection && isQianfanPersonalProviderView(provider);
-  const bailian = !stepFun && !reader && isBailianPersonalProviderView(provider);
-  const bailianCoding = !stepFun && !reader && isBailianCodingProviderView(provider);
+  const canConnectQianfan = !!pageApi.maker?.setQianfanQuotaConnection;
+  const fallbackCard = selectUsageCard(provider, !reader, canConnectQianfan);
+  const usage = useProviderAccountUsage(fallbackCard ? provider : undefined, undefined, null, {}, reader);
+  const usageKind = usage.result?.status === 'ready' ? usage.result.snapshot.kind
+    : usage.result?.status === 'unavailable' ? usage.result.usageKind : undefined;
+  const card = (usageKind ? CARD_FOR_USAGE_KIND[usageKind] : undefined) ?? fallbackCard;
+  const copilot = card === 'copilot';
+  const qianfan = card === 'qianfan';
+  const stepFun = card === 'stepFun';
+  const bailianCoding = card === 'bailianCoding';
+  const bailian = card === 'bailian';
+  const mimo = card === 'mimo';
+  const minimax = card === 'minimax';
+  const kimi = card === 'kimi';
+  const opencodeGo = card === 'opencodeGo';
+  const commandCode = card === 'commandCode';
+  const deepSeek = card === 'deepSeek';
   const [bailianBusy, setBailianBusy] = useState(false);
   const [bailianFailure, setBailianFailure] = useState<ProviderAccountUsageError | null>(null);
   async function setBailianConnection(action: 'connect' | 'confirm' | 'disconnect', confirmationId?: string) {
@@ -54,8 +100,11 @@ export function ProviderAccountUsageModule({
     setBailianFailure(null);
     try {
       const result = await pageApi.maker.setBailianQuotaConnection({ providerId: provider.id, action, ...(confirmationId ? { confirmationId } : {}) });
-      if (result.status === 'unavailable' && (action === 'connect' || result.error !== 'no-credentials')) setBailianFailure(result.error);
-      usage.refresh();
+      const refreshFromDisconnectEvent = bailian && action === 'disconnect' && pageApi.maker?.onBailianQuotaChanged;
+      if (!refreshFromDisconnectEvent) {
+        if (result.status === 'unavailable' && (action === 'connect' || result.error !== 'no-credentials')) setBailianFailure(result.error);
+        usage.refresh();
+      }
     } catch {
       setBailianFailure('unknown');
     } finally { setBailianBusy(false); }
@@ -74,10 +123,14 @@ export function ProviderAccountUsageModule({
       setQianfanFailure('unknown');
     } finally { setQianfanBusy(false); }
   }
-  const usage = useProviderAccountUsage(copilot || qianfan || bailianCoding || bailian || deepSeek || zhipu || mimo || kimi || opencodeGo || commandCode || stepFun ? provider : undefined, undefined, null, {}, reader);
-  const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
-  if (!copilot && !qianfan && !bailianCoding && !bailian && !deepSeek && !zhipu && !mimo && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
+  const dashboardAgent = PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => card && selectUsageCard(provider, !reader, canConnectQianfan, agent) === card);
+  const dashboardUrl = usage.result?.dashboardUrl ?? (dashboardAgent ? getProviderAccountUsageDashboardUrlView(provider, dashboardAgent) : undefined);
+  if (!card) return null;
+  if (minimax && usage.result?.status === 'unsupported') return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
+  const deepSeekFetchedAt = deepSeek && snapshot?.kind === 'deepseek-balance' ? new Date(snapshot.fetchedAt) : null;
+  const showDeepSeekRefreshError = deepSeek && usage.result?.status === 'ready'
+    && usage.result.stale && usage.result.error !== undefined;
   const codingBinding = usage.result?.bailianCodingBinding;
   const codingError = bailianFailure ?? (usage.result?.status === 'unavailable' ? usage.result.error : null);
   const qianfanError = qianfanFailure ?? (usage.result?.status === 'unavailable' ? usage.result.error : null);
@@ -108,6 +161,8 @@ export function ProviderAccountUsageModule({
     ? buildBailianPersonalUsageCard(snapshot?.kind === 'bailian-personal-quota' ? snapshot : null, t)
     : mimo
     ? buildMimoTokenPlanUsageCard(snapshot?.kind === 'mimo-token-plan-quota' ? snapshot : null, t, Date.now(), locale)
+    : minimax
+    ? buildMiniMaxPlanUsageCard(snapshot?.kind === 'minimax-plan-quota' ? snapshot : null, t, Date.now())
     : kimi
     ? buildKimiUsageCard(snapshot?.kind === 'kimi-coding-quota' ? snapshot : null, t)
     : opencodeGo
@@ -120,6 +175,7 @@ export function ProviderAccountUsageModule({
     ? buildDeepSeekUsageCard(snapshot?.kind === 'deepseek-balance' ? snapshot : null, t, locale)
     : buildZhipuUsageCard(snapshot?.kind === 'zhipu-coding-plan-quota' ? snapshot : null, t);
   if (errorText && !snapshot) account.emptyText = errorText;
+  if (minimax && showProviderName && provider?.name) account.title = provider.name;
   if (!bailian && !kimi && usage.result?.status === 'ready' && usage.result.agent) {
     account.identity ??=
       usage.result.agent === 'claude-code'
@@ -129,21 +185,22 @@ export function ProviderAccountUsageModule({
           : 'Pi';
   }
 
-  if ((copilot || bailian || bailianCoding || mimo || kimi || opencodeGo || commandCode || stepFun) && usage.result?.status === 'ready' && usage.result.stale) {
+  if ((copilot || bailian || bailianCoding || mimo || minimax || kimi || opencodeGo || commandCode || stepFun) && usage.result?.status === 'ready' && usage.result.stale) {
     account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
   }
 
   return (
     <div
       data-testid="provider-usage-module"
+      data-slot="provider-account-usage"
       className="border-t px-1 py-2"
       style={{ borderColor: 'var(--settings-theme-card-border)' }}
     >
       <QuotaHoverCard
         variant="embedded"
         account={account}
-        dashboardLabel={copilot ? t('providerAccountUsage.copilot.dashboard') : qianfan ? t('todaySpend.openProxyUsage') : bailian || bailianCoding ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : mimo ? t('providerAccountUsage.mimo.usage') : kimi ? t('providerAccountUsage.kimi.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
-        onOpenDashboard={!opencodeGo && !commandCode && dashboardUrl ? () => void pageApi.openExternal(dashboardUrl) : undefined}
+        dashboardLabel={minimax ? undefined : copilot ? t('providerAccountUsage.copilot.dashboard') : qianfan ? t('todaySpend.openProxyUsage') : bailian || bailianCoding ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : mimo ? t('providerAccountUsage.mimo.usage') : kimi ? t('providerAccountUsage.kimi.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
+        onOpenDashboard={!minimax && !opencodeGo && !commandCode && dashboardUrl ? () => void pageApi.openExternal(dashboardUrl) : undefined}
       >
         {qianfan && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
           {snapshot && <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.qianfan.note')}</p>}
@@ -163,7 +220,31 @@ export function ProviderAccountUsageModule({
               <Button data-settings-search-action="Disconnect the Bailian account quota session after a failed read" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
           </>}
         </div>}
-        {((copilot && (usage.result?.status === 'unavailable' || (usage.result?.status === 'ready' && usage.result.stale))) || mimo || kimi || opencodeGo || commandCode || stepFun) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
+        {deepSeek && usage.supported && (
+          <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
+            <Button
+              data-settings-search-action="Refresh the connected DeepSeek account balance"
+              variant="secondary"
+              tone="quiet"
+              size="sm"
+              disabled={usage.busy}
+              onClick={usage.refresh}
+            >
+              {t('providerAccountUsage.deepSeek.refresh')}
+            </Button>
+            <div role="status" className="text-xs text-muted-foreground">
+              {deepSeekFetchedAt && (
+                <time dateTime={deepSeekFetchedAt.toISOString()} className="tabular-nums">
+                  {t('providerAccountUsage.deepSeek.lastSuccessfulRead', {
+                    time: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(deepSeekFetchedAt),
+                  })}
+                </time>
+              )}
+              {showDeepSeekRefreshError && <div>{t('providerAccountUsage.deepSeek.refreshFailed')}</div>}
+            </div>
+          </div>
+        )}
+        {(mimo || ((minimax || copilot) && (usage.result?.status === 'unavailable' || (usage.result?.status === 'ready' && usage.result.stale))) || kimi || opencodeGo || commandCode || stepFun) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
         {bailianCoding && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
           <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.bailianCodingNote')}</p>
           {codingBinding?.state === 'pending'

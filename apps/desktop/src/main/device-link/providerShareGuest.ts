@@ -6,6 +6,7 @@ import {
   type ProviderShareRequestState,
 } from '@cindy/device-link';
 
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { activeOwnerScopeKey, getDataOwnerLifetime, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getActiveAuthRealm, getAuthState } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -37,11 +38,16 @@ import {
   startProviderShareCrossRegion,
   stopProviderShareCrossRegion,
 } from './providerShareCrossRegion.js';
-import { captureProviderShareGuestPrefsRemoval, isProviderShareCredentialConsentSkipped, pruneProviderShareGuestPrefs } from './providerShareGuestPrefs.js';
+import { forgetProviderShareGuestPrefs, isProviderShareCredentialConsentSkipped, retryProviderShareGuestPrefsRemovals } from './providerShareGuestPrefs.js';
+import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import { invalidateProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { resetStandbyCatalogBackoff } from './providerShareAvailabilityBackoff.js';
 import { hasAgentNetProviderGuestRoute } from './agentNetSharing.js';
-import { createProviderShareGuestCore, type ProviderShareGuestPendingRequest } from './providerShareGuestCore.js';
+import {
+  createProviderShareGuestCore,
+  parseProviderShareAgentDeviceId,
+  type ProviderShareGuestPendingRequest,
+} from './providerShareGuestCore.js';
 
 export {
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
@@ -94,9 +100,8 @@ const guest = createProviderShareGuestCore({
     stop: () => stopProviderShareCrossRegion(),
   },
   prefs: {
-    captureRemoval: shareId => captureProviderShareGuestPrefsRemoval(shareId),
-    isCredentialConsentSkipped: shareId => isProviderShareCredentialConsentSkipped(shareId),
-    prune: (present, regions) => pruneProviderShareGuestPrefs(present, regions),
+    isCredentialConsentSkipped: (shareId, mode) => isProviderShareCredentialConsentSkipped(shareId, mode ?? 'quiet'),
+    retryRemovals: retryProviderShareGuestPrefsRemovals,
   },
   invalidateMetadata: (...args) => invalidateProviderMetadataContinuity(...args),
   resetStandbyBackoff: options => resetStandbyCatalogBackoff(options),
@@ -112,8 +117,10 @@ export const {
   onReceivedShareCatalogChanged,
   onProviderSharePeerRestart,
   getConfirmedReceivedShareIds,
+  assertReceivedShareNotRemoved,
   isReceivedShareExplicitlyLeft,
   findReceivedShare,
+  receivedShareCredentialTrustInfo,
   skipsReceivedShareCredentialConsent,
   findReceivedShareForExecution,
   resolveRemoteAgentTarget,
@@ -122,12 +129,26 @@ export const {
   startProviderShareGuest,
   stopProviderShareGuest,
   refreshReceivedShares,
+  refreshReceivedSharesAfterCurrent,
+  wakeReceivedShareRefresh,
   noteProviderShareAccessFailure,
   getReceivedShares,
   isReceivedSharesReady,
   providerShareDirectoryRegion,
   getReceivedSharesSnapshot,
 } = guest;
+
+export async function trustReceivedShareCredentialConsent(agentDeviceId: string): Promise<void> {
+  const rt = guest.requireSession();
+  const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+  if (shareId === null) throwIpcError('NOT_FOUND', 'This shared provider is no longer available');
+  const share = receivedShareCredentialTrustInfo(agentDeviceId) ? findReceivedShare(shareId) : null;
+  if (!share || !rt.current()) throwIpcError('NOT_FOUND', 'This shared provider is no longer available');
+  await setProviderShareCredentialConsentFromIpc(shareId, providerShareDirectoryRegion(share), true);
+  if (!rt.current() || !skipsReceivedShareCredentialConsent(agentDeviceId)) {
+    throwIpcError('INTERNAL', 'Failed to save provider share credential consent');
+  }
+}
 
 export async function resolveProviderShareLink(input: string | ProviderShareInvitationIntent): Promise<ResolvedLink> {
   const v2 = typeof input === 'string' ? resolveAgentNetProviderShareLink(input) : null;
@@ -140,11 +161,20 @@ export async function resolveProviderShareLink(input: string | ProviderShareInvi
   return { intent, region };
 }
 
+async function handleMembershipError(rt: GuestSession, error: unknown): Promise<never> {
+  if (isIpcError(error) && error.code === 'PROVIDER_SHARE_ALREADY_MEMBER') {
+    if (rt.current()) await rt.refreshMembership();
+    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
+  }
+  throw error;
+}
+
 export async function previewProviderShare(link: string | ProviderShareInvitationIntent): Promise<ProviderShareLinkPreview> {
   const rt = guest.requireSession();
   const { intent, region, v2 } = await resolveProviderShareLink(link);
   if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-  return v2 ? v2.api.preview(v2.invitation) : region ? crossRegionPreview(region, intent.invitation) : providerShareApi.preview(intent.invitation);
+  if (region) return crossRegionPreview(region, intent.invitation);
+  return (v2?.api ?? providerShareApi).preview(intent.invitation).catch(error => handleMembershipError(rt, error));
 }
 
 function pollRequest(rt: GuestSession, requestId: string): void {
@@ -203,7 +233,7 @@ export async function sendProviderShareRequest(link: string | ProviderShareInvit
     if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
     const card = v2?.identityCard ?? await fetchIdentityCard('share-request', sha256Hex(invitation));
     if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-    state = await api.sendRequest(invitation, card);
+    state = await api.sendRequest(invitation, card).catch(error => handleMembershipError(rt, error));
   }
   if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
   if (state.status === 'pending') {
@@ -236,16 +266,31 @@ export async function withdrawProviderShareRequest(requestId: string): Promise<v
 
 export async function leaveProviderShare(memberId: string): Promise<void> {
   const rt = guest.requireSession();
-  const shareId = rt.shareOfMember(memberId);
-  const forgetPrefs = shareId ? captureProviderShareGuestPrefsRemoval(shareId) : null;
-  let forgetting: Promise<void> | undefined;
+  let shareId = rt.shareOfMember(memberId);
+  if (!shareId) {
+    await refreshReceivedSharesAfterCurrent('leave-lookup');
+    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
+    shareId = rt.shareOfMember(memberId);
+  }
+  if (!shareId) {
+    const crossReady = await waitForCrossRegionReceived();
+    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
+    shareId = rt.shareOfMember(memberId);
+    if (!shareId && !crossReady) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider sharing is not ready');
+    if (!shareId) throwIpcError('NOT_FOUND', 'Could not verify which provider share to leave');
+  }
+  const departedShareId = shareId;
+  try {
+    await forgetProviderShareGuestPrefs(departedShareId);
+  } catch {
+    throwIpcError('INTERNAL', 'Failed to save provider share credential consent');
+  }
+  if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
   let left = false;
   const noteLeft = () => {
     if (left) return;
     left = true;
-    rt.noteLeft(shareId, memberId);
-    forgetting ??= forgetPrefs?.();
-    void forgetting?.catch(() => undefined);
+    rt.noteLeft(departedShareId, memberId);
   };
   const crossRegion = await crossRegionLeave(memberId, noteLeft);
   let refreshed: Promise<void> | undefined;
@@ -259,5 +304,5 @@ export async function leaveProviderShare(memberId: string): Promise<void> {
       refreshed = refreshReceivedShares('left');
     }
   } else noteLeft();
-  await Promise.all([forgetting ?? forgetPrefs?.(), changed, refreshed]);
+  await Promise.all([changed, refreshed]);
 }

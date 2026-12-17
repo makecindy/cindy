@@ -16,7 +16,7 @@ export interface LayoutStoreLogger {
 
 export interface LayoutStoreOptions {
   getFilePath: () => string;
-  onChanged?: (layout: Layout) => void;
+  onChanged?: (layout: Layout, tabGroupResetToken?: string) => void;
   log?: LayoutStoreLogger;
 }
 
@@ -25,14 +25,28 @@ export interface LayoutMutationResult {
   persisted: boolean;
 }
 
+function fileStamp(file: string): string | null {
+  try {
+    const stat = fs.statSync(file, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
 export class LayoutStore {
   private cached: Layout | null = null;
+  private cachedStamp: string | null = null;
 
   constructor(private readonly options: LayoutStoreOptions) {}
 
   getLayout(): Layout {
-    if (this.cached) return this.cached;
     const file = this.options.getFilePath();
+    if (this.cached) {
+      const stamp = fileStamp(file);
+      if (stamp === null || stamp === this.cachedStamp) return this.cached;
+    }
+    this.cachedStamp = fileStamp(file);
     let raw: unknown = null;
     let readError: string | null = null;
     try {
@@ -74,11 +88,12 @@ export class LayoutStore {
     return { layout: cloned, persisted };
   }
 
-  reset(): LayoutMutationResult {
+  reset(tabGroupResetToken?: string): LayoutMutationResult {
     const layout = createDefaultLayout();
     this.cached = layout;
     const persisted = this.persist(layout);
-    this.options.onChanged?.(layout);
+    if (persisted && tabGroupResetToken) this.options.onChanged?.(layout, tabGroupResetToken);
+    else this.options.onChanged?.(layout);
     return { layout, persisted };
   }
 
@@ -97,6 +112,7 @@ export class LayoutStore {
     try {
       fs.writeFileSync(tmp, JSON.stringify(layout, null, 2), 'utf-8');
       fs.renameSync(tmp, file);
+      this.cachedStamp = fileStamp(file);
       return true;
     } catch (err) {
       this.options.log?.warn('layout store persist failed', {

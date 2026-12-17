@@ -1,9 +1,14 @@
+import type { MobilePluginPublishRequest } from '@cindy/device-link';
 import type { ScrollViewInstance } from 'react-native';
 import { IssueConfirmCard, type MobileIssueConfirmRequest } from './IssueConfirmCard';
-import { clearIssueConfirmDraft } from './interactionDraftStore';
+import { clearIssueConfirmDraft, clearPluginPublishDraft } from './interactionDraftStore';
 import {
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   askAnswerError,
   askQuestionOptions,
+  encodeSingleSelectAnswer,
+  hasPluginInstallAlwaysAllowForge,
   matchSpokenAskOptionIndices,
   parseRecommendedOptionLabel,
   type AskQuestionContextTarget,
@@ -65,6 +70,8 @@ import { useAskCardVoice } from '@/session/useAskCardVoice';
 import { AskOptionTitle } from './AskOptionRecommendation';
 import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
 import { PendingAnswerTrailingInsetContext } from '@/session/usePendingQuestionScroll';
+
+export const AskSheetHeaderWrapContext = createContext<((node: ReactNode) => ReactNode) | null>(null);
 import { buildQueuedTextMessage } from '@/session/inputProjection';
 import {
   answerKey,
@@ -125,6 +132,10 @@ const PLAN_PREVIEW_LINE_HEIGHT = 20;
 
 const EMPTY_COLLAPSED_REQUEST_IDS: readonly string[] = [];
 
+const PluginPublishConfirmCard = lazy(async () => ({
+  default: (await import('./PluginPublishConfirmCard')).PluginPublishConfirmCard,
+}));
+
 const PhoneDiagnosticCard = lazy(async () => ({
   default: (await import('./PhoneDiagnosticCard')).PhoneDiagnosticCard,
 }));
@@ -139,6 +150,7 @@ const LOCALIZED_INTERACTION_KINDS = new Set([
   'plugin_setup',
   'input_handoff',
   'phone_diagnostics',
+  'plugin_publish_confirm',
 ]);
 
 function localizedInteractionKindKey(kind: string): string {
@@ -377,6 +389,7 @@ function InteractionPanelContent({
   );
   const toggleCollapsed = () => {
     if (!activeRequestIdForPresentation) return;
+    Keyboard.dismiss();
     collapse?.onToggle(activeRequestIdForPresentation);
   };
   const { accessibilityLabel: collapsedBarLabel, summaryText } = buildCollapsedPendingInteractionPresentation({
@@ -394,7 +407,11 @@ function InteractionPanelContent({
           testID="interaction.panel.collapsedBar"
         >
           <View style={styles.collapsedInteractionText}>
-            <Text style={styles.collapsedInteractionLabel}>{activeQueuePresentation.title}</Text>
+            <Text style={styles.collapsedInteractionLabel}>
+              {summaryText && kind === 'ask_user_question'
+                ? (activeQueuePresentation.active?.label ?? activeQueuePresentation.title)
+                : activeQueuePresentation.title}
+            </Text>
             {summaryText ? (
               <Text numberOfLines={1} style={styles.collapsedInteractionTitle}>{summaryText}</Text>
             ) : null}
@@ -524,6 +541,7 @@ function PendingTaskHeader({
 }) {
   const styles = useInteractionStyles();
   const companion = useContext(CompanionInteractionContext);
+  const wrapHeader = useContext(AskSheetHeaderWrapContext);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const activeIndex = Math.max(0, presentation.items.findIndex((item) => item.active));
@@ -541,57 +559,61 @@ function PendingTaskHeader({
     return map;
   }, [interactions]);
   if (companion && presentation.totalCount <= 1 && !onCollapse) return null;
+  const headerRow = (
+    <View
+      collapsable={false}
+      style={[
+        styles.taskHeader,
+        {
+          gap: touchLayout.taskHeaderGap,
+          minHeight: touchLayout.taskHeaderMinHeight,
+        },
+      ]}
+    >
+      <View style={styles.taskHeaderText}>
+        {!companion && <Text style={styles.taskEyebrow}>{t('interaction.panel.pendingRequests')}</Text>}
+        {!companion && <Text numberOfLines={1} style={styles.taskTitle}>{presentation.title}</Text>}
+      </View>
+      {presentation.totalCount > 1 ? (
+        <InteractionTouchButton
+          accessibilityLabel={nextItem ? t('interaction.panel.queueSwitchTo', { position: nextItem.positionLabel, label: nextItem.label }) : t('interaction.panel.queueSwitchGeneric')}
+          disabled={!nextItem?.requestId}
+          onPress={() => onSelectRequest(nextItem?.requestId ?? null)}
+          style={[styles.taskCountPill, { minHeight: touchLayout.taskCountPillMinHeight }]}
+          testID="interaction.queuePreview.next"
+        >
+          <Text style={styles.taskCountText}>
+            ‹ {activeIndex + 1}/{presentation.totalCount} ›
+          </Text>
+        </InteractionTouchButton>
+      ) : null}
+      {onCloseAllAsync && presentation.totalCount <= 1 ? (
+        <InteractionTouchButton
+          accessibilityLabel={t('interaction.panel.closeAllAsync')}
+          disabled={closingAllAsync}
+          onPress={onCloseAllAsync}
+          style={[styles.taskCollapseButton, { minHeight: touchLayout.taskCountPillMinHeight }]}
+          testID="interaction.queueOverview.closeAll"
+        >
+          <Text style={styles.taskCollapseText}>{t('interaction.panel.closeAllAsync')}</Text>
+        </InteractionTouchButton>
+      ) : null}
+      {onCollapse ? (
+        <InteractionTouchButton
+          accessibilityLabel={t('interaction.panel.collapsePendingCard')}
+          onPress={onCollapse}
+          style={[styles.taskCollapseButton, { minHeight: touchLayout.taskCountPillMinHeight }]}
+          testID="interaction.panel.collapseButton"
+        >
+          <Minus color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+          <Text style={styles.taskCollapseText}>{t('interaction.panel.collapse')}</Text>
+        </InteractionTouchButton>
+      ) : null}
+    </View>
+  );
   return (
     <View style={styles.taskHeaderWrap} testID="interaction.panelHeader">
-      <View
-        style={[
-          styles.taskHeader,
-          {
-            gap: touchLayout.taskHeaderGap,
-            minHeight: touchLayout.taskHeaderMinHeight,
-          },
-        ]}
-      >
-        <View style={styles.taskHeaderText}>
-          {!companion && <Text style={styles.taskEyebrow}>{t('interaction.panel.pendingRequests')}</Text>}
-          {!companion && <Text numberOfLines={1} style={styles.taskTitle}>{presentation.title}</Text>}
-        </View>
-        {presentation.totalCount > 1 ? (
-          <InteractionTouchButton
-            accessibilityLabel={nextItem ? t('interaction.panel.queueSwitchTo', { position: nextItem.positionLabel, label: nextItem.label }) : t('interaction.panel.queueSwitchGeneric')}
-            disabled={!nextItem?.requestId}
-            onPress={() => onSelectRequest(nextItem?.requestId ?? null)}
-            style={[styles.taskCountPill, { minHeight: touchLayout.taskCountPillMinHeight }]}
-            testID="interaction.queuePreview.next"
-          >
-            <Text style={styles.taskCountText}>
-              ‹ {activeIndex + 1}/{presentation.totalCount} ›
-            </Text>
-          </InteractionTouchButton>
-        ) : null}
-        {onCloseAllAsync && presentation.totalCount <= 1 ? (
-          <InteractionTouchButton
-            accessibilityLabel={t('interaction.panel.closeAllAsync')}
-            disabled={closingAllAsync}
-            onPress={onCloseAllAsync}
-            style={[styles.taskCollapseButton, { minHeight: touchLayout.taskCountPillMinHeight }]}
-            testID="interaction.queueOverview.closeAll"
-          >
-            <Text style={styles.taskCollapseText}>{t('interaction.panel.closeAllAsync')}</Text>
-          </InteractionTouchButton>
-        ) : null}
-        {onCollapse ? (
-          <InteractionTouchButton
-            accessibilityLabel={t('interaction.panel.collapsePendingCard')}
-            onPress={onCollapse}
-            style={[styles.taskCollapseButton, { minHeight: touchLayout.taskCountPillMinHeight }]}
-            testID="interaction.panel.collapseButton"
-          >
-            <Minus color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-            <Text style={styles.taskCollapseText}>{t('interaction.panel.collapse')}</Text>
-          </InteractionTouchButton>
-        ) : null}
-      </View>
+      {wrapHeader ? wrapHeader(headerRow) : headerRow}
       {presentation.totalCount > 1 ? (
         <View style={styles.queueOverviewBar}>
           <ScrollView
@@ -753,6 +775,7 @@ function InteractionItem({
       if (kind === 'ask_user_question') clearAskUserDraft(currentRequestId);
       if (kind === 'plan_review') clearPlanReviewDraft(currentRequestId);
       if (kind === 'issue_confirm') clearIssueConfirmDraft(currentRequestId);
+      if (kind === 'plugin_publish_confirm') clearPluginPublishDraft(currentRequestId);
       if (optimisticDismiss) {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, { kind: 'confirmed' });
       } else if (options.resolvedRevision !== undefined) {
@@ -792,6 +815,7 @@ function InteractionItem({
   if (kind === 'permission') {
     return (
       <PermissionCard
+        allowTrustShare={!isSharedTaskPeer(deviceId) && !isScopedPeer(deviceId)}
         pinActions={pinPermissionActions}
         key={readRequestId(item)}
         busy={busy}
@@ -850,6 +874,10 @@ function InteractionItem({
         touchLayout={touchLayout}
       />
     );
+  }
+  if (kind === 'plugin_publish_confirm' && deviceId && !isScopedPeer(deviceId)) {
+    return <Suspense fallback={<ActivityIndicator />}><PluginPublishConfirmCard key={requestId} sessionId={sessionId} request={item.request as unknown as MobilePluginPublishRequest}
+      busy={busy} onDecision={decision => void submitDecision({ ...decision, sessionId }, { optimisticDismiss: false })} /></Suspense>;
   }
   if (kind === 'phone_diagnostics' && deviceId && !isScopedPeer(deviceId)) {
     return <Suspense fallback={<ActivityIndicator />}>
@@ -914,6 +942,7 @@ function InteractionItem({
 }
 
 function PermissionCard({
+  allowTrustShare = true,
   onError,
   busy,
   item,
@@ -921,6 +950,7 @@ function PermissionCard({
   pinActions,
   touchLayout,
 }: {
+  allowTrustShare?: boolean;
   onError(message: string | null): void;
   busy: boolean;
   item: PendingInteraction;
@@ -941,8 +971,9 @@ function PermissionCard({
   const hung = useContext(CompanionHungContext);
   const suggestions = sessionScopedPermissionSuggestions(item.request.suggestions);
   const requestId = readRequestId(item);
-  const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | null>(null);
+  const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | 'trust-share' | null>(null);
   const isPluginInstall = item.request.toolName === 'cindy.plugin.install';
+  const sharedProviderTrust = allowTrustShare && !isPluginInstall ? presentation.sharedProviderTrust ?? null : null;
   const installInput = isPluginInstall
     ? item.request.input as { operation?: unknown; origin?: unknown; source?: unknown; originSourceChanged?: unknown } | null : null;
   const isFirstInstall = installInput?.operation === 'install';
@@ -960,10 +991,11 @@ function PermissionCard({
   const installSummary = isPluginInstall && !showInstallDetails;
   const permissionState = buildMobilePermissionCardState({ armedDecision, presentation });
   const requestDecision = (
-    action: 'allow-once' | 'always-allow',
+    action: 'allow-once' | 'always-allow' | 'trust-share',
     decision: Record<string, unknown>,
   ) => {
-    if (permissionState.isHighRisk && armedDecision !== action) {
+    const needsTwoTap = action === 'trust-share' || permissionState.isHighRisk;
+    if (needsTwoTap && armedDecision !== action) {
       setArmedDecision(action);
       return;
     }
@@ -983,7 +1015,27 @@ function PermissionCard({
       variant="secondary"
     />
   );
-  const alwaysButton = !isPluginInstall && permissionState.canShowAlwaysAllow ? (
+  const canAlwaysAllowForgePlugin =
+    isPluginInstall &&
+    allowTrustShare &&
+    !installSourceUnverified &&
+    (isFirstInstall || !installSummary) &&
+    hasPluginInstallAlwaysAllowForge(item.request.suggestions);
+  const alwaysButton = canAlwaysAllowForgePlugin ? (
+    <ResolveButton
+      key="always"
+      accessibilityLabel={t('interaction.permission.alwaysAllowForgePluginAccessibility')}
+      busy={busy}
+      label={t('interaction.permission.alwaysAllowForgePlugin')}
+      onPress={() => onDecision(
+        buildPermissionDecision('allow', { permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE] }),
+      )}
+      requestId={requestId}
+      touchStyle={resolveButtonLayoutStyle(touchLayout, 'secondary', companion)}
+      testID="interaction.permission.alwaysAllowButton"
+      variant="secondary"
+    />
+  ) : !isPluginInstall && permissionState.canShowAlwaysAllow ? (
     <ResolveButton
       key="always"
       accessibilityLabel={t('interaction.permission.alwaysAllowAccessibility')}
@@ -1040,7 +1092,7 @@ function PermissionCard({
       </Text> : null}
       {installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
         input={displayRequest.input}
-        armed={!!armedDecision}
+        armed={armedDecision === 'allow-once' || armedDecision === 'always-allow'}
         presentation={presentation}
         riskWarningText={permissionState.riskWarningText}
         touchLayout={touchLayout}
@@ -1058,6 +1110,42 @@ function PermissionCard({
         <Text style={styles.body} testID="interaction.permission.installSourceUnverified">
           {t('interaction.permission.installSourceUnverified')}
         </Text>
+      ) : null}
+      {sharedProviderTrust ? (
+        <View style={styles.permissionTrustBox} testID="interaction.permission.trustShareBox">
+          <View style={styles.permissionTrustCopy}>
+            <Text style={styles.permissionTrustTitle}>
+              {sharedProviderTrust.providerLabel
+                ? t('interaction.permission.trustShareTitleWithProvider', {
+                    name: sharedProviderTrust.ownerName,
+                    provider: sharedProviderTrust.providerLabel,
+                  })
+                : t('interaction.permission.trustShareTitle', {
+                    name: sharedProviderTrust.ownerName,
+                  })}
+            </Text>
+            <Text style={styles.permissionTrustBody}>
+              {t('interaction.permission.trustShareScope')}
+            </Text>
+          </View>
+          <ResolveButton
+            accessibilityLabel={t('interaction.permission.trustShareAccessibility', {
+              name: sharedProviderTrust.ownerName,
+            })}
+            armed={armedDecision === 'trust-share'}
+            busy={busy}
+            confirmLabel={t('interaction.permission.trustShareConfirm')}
+            label={t('interaction.permission.trustShareAction')}
+            onPress={() => requestDecision(
+              'trust-share',
+              buildPermissionDecision('allow', { permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE] }),
+            )}
+            requestId={requestId}
+            touchStyle={styles.permissionTrustButton}
+            testID="interaction.permission.trustShareButton"
+            variant="secondary"
+          />
+        </View>
       ) : null}
       {isFirstInstall && <InteractionTouchButton
         accessibilityLabel={t(showInstallDetails ? 'interaction.panel.collapse' : 'interaction.companion.details')} expanded={showInstallDetails}
@@ -1312,6 +1400,13 @@ function AskUserQuestionForm({
   }, mobilePresentationLocalizer), [currentIndex, i18nInstance.language, questions]);
   const current = presentation.current;
   const isWithdrawn = typeof item.request.withdrawalReason === 'string';
+  const isLiveAsync = item.request.delivery === 'async' && !isWithdrawn;
+  const restoreSelection = useCallback((question: AskQuestion, answer: string | undefined) => {
+    const options = isWithdrawn ? [] : askQuestionOptions(question);
+    return selectionFromAnswer({ ...question, options }, answer, {
+      allowSingleSelectSupplement: isLiveAsync && !question.answerConstraints,
+    });
+  }, [isLiveAsync, isWithdrawn]);
   const freeTextOnly = !!current && (isWithdrawn || askQuestionOptions(current).length === 0);
   const reportTrailingInset = useContext(PendingAnswerTrailingInsetContext);
   const answerLayoutRef = useRef({ cardHeight: 0, composerBottom: 0 });
@@ -1348,15 +1443,12 @@ function AskUserQuestionForm({
   useEffect(() => {
     if (!current || syncedIndexRef.current === currentIndex) return;
     syncedIndexRef.current = currentIndex;
-    const next = selectionFromAnswer(
-      { ...current, options: askQuestionOptions(current) },
-      answers[answerKey(current)],
-    );
+    const next = restoreSelection(current, answers[answerKey(current)]);
     setSelectedLabels(next.selectedLabels);
     setCustomInput(next.customInput);
     selectionRef.current = { start: next.customInput.length, end: next.customInput.length };
     setShowCustomInput(next.showCustomInput);
-  }, [answers, current, currentIndex]);
+  }, [answers, current, currentIndex, restoreSelection]);
 
   useEffect(() => {
     if (!requestId || draftCompletedRef.current) return;
@@ -1402,13 +1494,20 @@ function AskUserQuestionForm({
   const options = isWithdrawn ? [] : askQuestionOptions(current);
   optionsLengthRef.current = options.length;
   const isMulti = !isWithdrawn && current.multiSelect === true;
+  const canCombineSingleAnswer = isLiveAsync && !isMulti && options.length > 0 && !current.answerConstraints;
   const currentAnswerKey = answerKey(current);
   const existingAnswer = answers[currentAnswerKey];
   const trimmedCustomInput = customInput.trim();
   const customModeActive = showCustomInput || options.length === 0;
   const canSubmitMulti = selectedLabels.size > 0 || trimmedCustomInput.length > 0;
-  const singleAnswer = customModeActive ? trimmedCustomInput : existingAnswer;
-  const canSubmitSingle = !isMulti && (singleAnswer ?? '').trim().length > 0;
+  const selectedOption = canCombineSingleAnswer
+    ? options.find((option) => selectedLabels.has(option.label))?.label ?? ''
+    : '';
+  const singleAnswerForText = (text: string) => {
+    if (canCombineSingleAnswer) return encodeSingleSelectAnswer(selectedOption, text.trim());
+    return customModeActive ? text.trim() : existingAnswer ?? '';
+  };
+  const canSubmitSingle = !isMulti && singleAnswerForText(customInput).trim().length > 0;
   const optionsCaption = options.length > 0
     ? t('interaction.panel.askOptionCount', { count: options.length })
     : t('interaction.panel.askFreeInput');
@@ -1453,7 +1552,7 @@ function AskUserQuestionForm({
       options.some((option) => selectedLabels.has(option.label)) || customInput.trim().length > 0;
     const draftAnswer = isMulti
       ? (hasMultiSelection ? encodeMultiSelectAnswer(options, selectedLabels, customInput) : '')
-      : customModeActive ? customInput.trim() : (existingAnswer ?? '');
+      : singleAnswerForText(customInput);
     setValidationError(null);
     const prevAnswer = answers[currentAnswerKey];
     const wasSkipped = skippedKeys.has(currentAnswerKey);
@@ -1534,10 +1633,7 @@ function AskUserQuestionForm({
           if (nextSkipped.has(otherKey)) continue;
           const otherErr = askAnswerError(otherQ, nextAnswers[otherKey] ?? '');
           if (otherErr) {
-            const targetSelection = selectionFromAnswer(
-              { ...otherQ, options: askQuestionOptions(otherQ) },
-              nextAnswers[otherKey],
-            );
+            const targetSelection = restoreSelection(otherQ, nextAnswers[otherKey]);
             setSelectedLabels(targetSelection.selectedLabels);
             setCustomInput(targetSelection.customInput);
             setShowCustomInput(targetSelection.showCustomInput);
@@ -1548,7 +1644,7 @@ function AskUserQuestionForm({
         }
       }
       draftCompletedRef.current = !item.retainedDraft;
-      const finalSelection = selectionFromAnswer({ ...current, options }, isExplicitSkip ? '' : answer);
+      const finalSelection = restoreSelection(current, isExplicitSkip ? '' : answer);
       saveAskUserDraft(requestId, {
         answers: nextAnswers, currentIndex,
         customInput: finalSelection.customInput,
@@ -1567,10 +1663,7 @@ function AskUserQuestionForm({
     } else {
       const nextQuestion = questions[nextIndex];
       if (nextQuestion) {
-        const nextSelection = selectionFromAnswer(
-          { ...nextQuestion, options: askQuestionOptions(nextQuestion) },
-          nextAnswers[answerKey(nextQuestion)],
-        );
+        const nextSelection = restoreSelection(nextQuestion, nextAnswers[answerKey(nextQuestion)]);
         setSelectedLabels(nextSelection.selectedLabels);
         setCustomInput(nextSelection.customInput);
         setShowCustomInput(nextSelection.showCustomInput);
@@ -1643,8 +1736,8 @@ function AskUserQuestionForm({
         Keyboard.dismiss();
         advance(encodeMultiSelectAnswer(options, selectedLabels, text));
       } else {
-        const answer = customModeActive ? text.trim() : existingAnswer;
-        if (answer?.trim()) {
+        const answer = singleAnswerForText(text);
+        if (answer.trim()) {
           Keyboard.dismiss();
           advance(answer);
         }
@@ -1656,8 +1749,14 @@ function AskUserQuestionForm({
   };
 
   const toggleLabel = (label: string) => {
+    Keyboard.dismiss();
     playHaptic('selection');
     onStartAnswer();
+    if (canCombineSingleAnswer) {
+      clearCurrentAnswer();
+      setSelectedLabels((prev) => prev.has(label) ? new Set() : new Set([label]));
+      return;
+    }
     if (!isMulti) {
       setShowCustomInput(false);
       setCustomInput('');
@@ -1791,7 +1890,7 @@ function AskUserQuestionForm({
           {options.map((option, index) => {
             const { displayLabel, recommended } = parseRecommendedOptionLabel(option.label, option.recommended);
             const spokenLabel = recommended ? t('interaction.panel.recommendedOption', { label: displayLabel }) : displayLabel;
-            const selected = isMulti
+            const selected = isMulti || canCombineSingleAnswer
               ? selectedLabels.has(option.label)
               : existingAnswer === option.label;
             const optionPreview = option.preview?.trim() ? option.preview : undefined;
@@ -1881,7 +1980,7 @@ function AskUserQuestionForm({
                 accessibilityLabel={t('interaction.panel.customAnswerPlaceholder')}
                 disabled={busy || voiceLocked}
                 onPress={() => {
-                  if (!isMulti) {
+                  if (!isMulti && !canCombineSingleAnswer) {
                     clearCurrentAnswer();
                     setSelectedLabels(new Set());
                   }
@@ -3144,6 +3243,33 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
   },
+  permissionTrustBox: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radius.container,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  permissionTrustCopy: {
+    gap: 2,
+  },
+  permissionTrustTitle: {
+    color: colors.textPrimary,
+    fontSize: typeScale.caption,
+    fontWeight: fontWeight.medium,
+    lineHeight: lineHeight.caption,
+  },
+  permissionTrustBody: {
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  },
+  permissionTrustButton: {
+    minHeight: 36,
+    width: '100%',
+  },
   permissionCodeBlock: {
     backgroundColor: colors.surfaceElevated,
     borderColor: colors.border,
@@ -3643,6 +3769,7 @@ const makeCompanionStyles = (colors: ThemeColors) => {
     primaryText: { ...base.primaryText, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, textAlign: 'center' as const },
     secondaryText: { ...base.secondaryText, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, textAlign: 'center' as const },
     permissionRiskRow: { ...base.permissionRiskRow, borderRadius: radius.control },
+    permissionTrustBox: { ...base.permissionTrustBox, borderRadius: radius.control },
     optionList: { ...base.optionList, borderRadius: radius.control },
     inlineInput: { ...base.inlineInput, borderRadius: radius.control },
     planEditor: { ...base.planEditor, borderRadius: radius.control },

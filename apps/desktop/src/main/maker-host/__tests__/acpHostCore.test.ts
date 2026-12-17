@@ -27,6 +27,10 @@ import {
 } from '../pluginEngineBriefingState.js';
 import type { PluginHarnessModelProxyHandle } from '../pluginHarnessModelProxy.js';
 import { createPluginEngineRemoteUse } from '../pluginEngineRemoteUseCore.js';
+import {
+  getPluginEngineResumeSupport,
+  resetPluginHarnessModelCacheForTests,
+} from '../pluginEngineModelCache.js';
 
 const capturedDeps = vi.hoisted((): AcpAgentDeps[] => []);
 const fakeSessions = vi.hoisted((): Array<{
@@ -318,11 +322,12 @@ describe('plugin engine turn tracking', () => {
 
     const transport = await endpoints!.connect('grok-acp:grok', {
       hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+      sessionId: 'local-session',
     });
     expect(openHostModelProxy).toHaveBeenCalledWith('grok-acp:grok', {
       providerId: 'xai',
       model: 'grok-4.6',
-    });
+    }, 'local-session');
     expect(spawnHarness).toHaveBeenCalledWith(
       'grok-acp:grok',
       expect.objectContaining({
@@ -506,5 +511,50 @@ describe('plugin engine turn tracking', () => {
       onChangeSpy.mockRestore();
       spawnSpy.mockRestore();
     }
+  });
+
+  it('wires observeResumeSupport into buildAcpAgentCore so ACP resume capability is cached', () => {
+    resetPluginHarnessModelCacheForTests();
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+    });
+    expect(capturedDeps[0].observeResumeSupport).toBeTypeOf('function');
+    capturedDeps[0].observeResumeSupport?.('_root__engine-plugin:agy', true);
+    expect(getPluginEngineResumeSupport('acp-plugin:_root__engine-plugin:agy')).toBe(true);
+    capturedDeps[0].observeResumeSupport?.('_root__engine-plugin:agy', false);
+    expect(getPluginEngineResumeSupport('acp-plugin:_root__engine-plugin:agy')).toBe(false);
+    resetPluginHarnessModelCacheForTests();
+  });
+
+  it('skips standalone account activity tracking for host-routed hybrid plugin harness sessions', async () => {
+    const onActivity = vi.fn();
+    const agent = buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+      onActivity,
+    });
+
+    const hostRouted = await agent.startSession({
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy@google-gemini-api',
+    });
+    await hostRouted.send({ type: 'user', content: 'hi' });
+    await hostRouted.close();
+    expect(onActivity).not.toHaveBeenCalled();
+
+    const standalone = await agent.startSession({
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    await standalone.send({ type: 'user', content: 'hi' });
+    await standalone.close();
+    expect(onActivity).toHaveBeenCalledWith('_root__cindy-antigravity-acp:agy', undefined);
   });
 });

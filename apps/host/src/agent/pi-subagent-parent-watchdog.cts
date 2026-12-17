@@ -1,25 +1,128 @@
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 
-/**
- * The Host's PI Subagent runner entry watches the Host that forked it. On the desktop an Electron
- * utilityProcess ends with the main process; a Node fork does not, so after a Host crash a runner
- * would otherwise run on unattended until it finishes or times out. Identity is the pid plus its
- * start time, as the runner's own parentInstanceAlive (maker-core cindy-subagent-runner-source.ts).
- */
+type NativeHandle = number | bigint;
+type NativeCall = (...args: unknown[]) => unknown;
+
+interface NativeLibrary {
+  func(signature: string): NativeCall;
+}
+
+interface KoffiBinding {
+  load(name: string): NativeLibrary;
+}
+
+interface StartTimeAddon {
+  getProcessStartTime(pid: number): string | null;
+}
+
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const WINDOWS_TO_UNIX_EPOCH_TICKS = 116444736000000000n;
+const DOTNET_TO_UNIX_EPOCH_TICKS = 621355968000000000n;
+const TICKS_PER_SECOND = 10_000_000n;
+const HALF_SECOND_TICKS = 5_000_000n;
+
+let windowsStartTimeProbeLoaded = false;
+let windowsStartTimeProbe: ((pid: number) => number | null) | null = null;
+
+function tryRequireNative<T>(specifier: string): T | null {
+  const anchors: string[] = [];
+  const push = (candidate: string | undefined): void => {
+    if (candidate && !anchors.includes(candidate)) anchors.push(candidate);
+  };
+  if (typeof __filename === 'string') push(__filename);
+  if (require.main && typeof require.main.filename === 'string') push(require.main.filename);
+  push(path.join(path.dirname(process.execPath), '..', 'package.json'));
+  push(path.join(path.dirname(process.execPath), 'resources', 'app', 'package.json'));
+  push(path.join(process.cwd(), 'package.json'));
+  for (const anchor of anchors) {
+    try {
+      return createRequire(anchor)(specifier) as T;
+    } catch {
+    }
+  }
+  return null;
+}
+
+function loadWindowsStartTimeProbe(): ((pid: number) => number | null) | null {
+  if (windowsStartTimeProbeLoaded) return windowsStartTimeProbe;
+  windowsStartTimeProbeLoaded = true;
+  if (process.platform !== 'win32') return null;
+  try {
+    const koffi = tryRequireNative<KoffiBinding>('koffi');
+    if (koffi) {
+      const kernel32 = koffi.load('kernel32.dll');
+      const openProcess = kernel32.func('uintptr_t OpenProcess(uint32_t, int, uint32_t)') as (
+        access: number,
+        inherit: number,
+        pid: number,
+      ) => NativeHandle;
+      const getProcessTimes = kernel32.func('int GetProcessTimes(uintptr_t, void *, void *, void *, void *)') as (
+        handle: NativeHandle,
+        creation: Buffer,
+        exit: Buffer,
+        kernel: Buffer,
+        user: Buffer,
+      ) => number;
+      const closeHandle = kernel32.func('int CloseHandle(uintptr_t)') as (handle: NativeHandle) => number;
+      windowsStartTimeProbe = (pid: number): number | null => {
+        if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0xffffffff) return null;
+        const handle = openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if (BigInt(handle) === 0n) return null;
+        try {
+          const creation = Buffer.alloc(8);
+          const exit = Buffer.alloc(8);
+          const kernel = Buffer.alloc(8);
+          const user = Buffer.alloc(8);
+          if (!getProcessTimes(handle, creation, exit, kernel, user)) return null;
+          if (exit.readBigUInt64LE(0) !== 0n) return null;
+          const filetime = creation.readBigUInt64LE(0);
+          if (filetime <= WINDOWS_TO_UNIX_EPOCH_TICKS) return null;
+          const seconds = Number((filetime - WINDOWS_TO_UNIX_EPOCH_TICKS + HALF_SECOND_TICKS) / TICKS_PER_SECOND);
+          return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+        } finally {
+          closeHandle(handle);
+        }
+      };
+      return windowsStartTimeProbe;
+    }
+  } catch {
+  }
+  try {
+    const addon = tryRequireNative<StartTimeAddon>('napi-windows-process-start-time');
+    if (addon && typeof addon.getProcessStartTime === 'function') {
+      windowsStartTimeProbe = (pid: number): number | null => {
+        if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0xffffffff) return null;
+        const raw = addon.getProcessStartTime(pid);
+        if (typeof raw !== 'string') return null;
+        const match = /^win32:(\d+)$/.exec(raw);
+        if (!match) return null;
+        const ticks = BigInt(match[1]!);
+        if (ticks <= DOTNET_TO_UNIX_EPOCH_TICKS) return null;
+        const seconds = Number((ticks - DOTNET_TO_UNIX_EPOCH_TICKS + HALF_SECOND_TICKS) / TICKS_PER_SECOND);
+        return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+      };
+      return windowsStartTimeProbe;
+    }
+  } catch {
+  }
+  return null;
+}
 
 function parseElapsedSeconds(text: string): number | null {
-  // ps etime: [[dd-]hh:]mm:ss
   const match = String(text).trim().match(/^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/);
   if (!match) return null;
   const [, days, hours, minutes, seconds] = match;
   return (Number(days ?? 0) * 24 * 3600) + (Number(hours ?? 0) * 3600) + (Number(minutes) * 60) + Number(seconds);
 }
 
-/** The start time of a process in Unix seconds, or null when it cannot be read (same probe as the runner). */
 export function probeProcessStartTimeSec(pid: number): number | null {
   const now = Date.now();
   try {
     if (process.platform === 'win32') {
+      const nativeProbe = loadWindowsStartTimeProbe();
+      if (nativeProbe) return nativeProbe(pid);
       const probe = spawnSync('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-Command',
         `[int64]((Get-Process -Id ${pid}).StartTime.ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds`,
@@ -49,23 +152,13 @@ function pidAlive(pid: number): boolean {
 export interface ParentWatchdogOptions {
   parentPid: number;
   onParentGone(): void;
-  /** Cheap checks (no child process) run this often. */
   intervalMs?: number;
-  /** The start-time probe (a `ps` or PowerShell call) runs every this many ticks. */
   probeEveryTicks?: number;
   readStartTimeSec?(pid: number): number | null;
   isPidAlive?(pid: number): boolean;
   currentParentPid?(): number;
 }
 
-/**
- * Every tick (1 s by default): the parent is gone when this process was re-parented (POSIX) or the
- * pid no longer exists. Every 30th tick: also when the pid now belongs to a process started at another
- * time (pid reuse; on Windows the parent pid of a process never changes). One second keeps the end
- * within a few seconds of a Host crash at the cost of one signal-0 syscall per second while idle; the
- * subprocess probe stays at one every 30 seconds. An unknown start time counts as the same process,
- * as in the runner.
- */
 export function startParentWatchdog(options: ParentWatchdogOptions): () => void {
   const readStartTimeSec = options.readStartTimeSec ?? probeProcessStartTimeSec;
   const isPidAlive = options.isPidAlive ?? pidAlive;
@@ -84,7 +177,6 @@ export function startParentWatchdog(options: ParentWatchdogOptions): () => void 
     clearInterval(timer);
     options.onParentGone();
   }, options.intervalMs ?? 1000);
-  // The runner keeps itself alive; this timer must not.
   timer.unref();
   return () => clearInterval(timer);
 }

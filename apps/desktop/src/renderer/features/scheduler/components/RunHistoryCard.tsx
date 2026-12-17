@@ -14,7 +14,9 @@ import {
   isScheduleActionExpired,
   isScheduleModelOverloaded,
   localizeScheduleSubscriptionError,
+  readPrecheckContext,
   readPrCheckDiagnosis,
+  precheckDescription,
   scheduleFailureDetails,
   scheduleFailureMessageKey,
   scheduleFailureMessageParams,
@@ -22,6 +24,7 @@ import {
 } from '@cindy/maker-shared/schedule-model';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { RunStatus, ScheduleAgentKind, ScheduleRun } from '@cindy/maker-scheduler';
+import { readScheduleSleepCatchUpNote } from '@cindy/maker-scheduler/sleep-catch-up-note';
 import type { SessionReference } from '../../../../shared/sessionReference';
 import {
   DropdownMenu,
@@ -184,6 +187,8 @@ export function RunHistoryCard({
     firedAt: run.firedAt,
     ...(typeof run.finishedAt === 'number' ? { finishedAt: run.finishedAt } : {}),
     scheduleId: run.scheduleId,
+    scheduleName,
+    precheckContext: readPrecheckContext(run.preRunHookResult?.precheckContext),
     failureKind: classifyScheduleFailure(run),
     ...(run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
     ...(run.errorMsg ? { errorMsg: run.errorMsg } : {}),
@@ -218,6 +223,7 @@ export function RunHistoryCard({
   const boundTask = pluginEngineRecoveryKey && run.sessionId
     ? (sessionReference?.sessionId === run.sessionId ? sessionReference.title?.trim() : undefined) || run.sessionId
     : undefined;
+  const description = precheckDescription(failureSnapshot, failures => t('chat.unreadFailedScheduleBanner.checkStreak', { failures }));
   const failureMessage = boundTask
     ? `${errorMessage} ${t('scheduler.presentation.destination.boundSession', { id: boundTask })}`
     : errorMessage;
@@ -226,11 +232,13 @@ export function RunHistoryCard({
   const host = run.status === 'skipped' && run.preRunHookResult?.automationHost?.hostOnly
     ? run.preRunHookResult.automationHost : undefined;
   const hostReasonKey = host && AUTOMATION_HOST_REFUSAL_KEYS.get(host.reason);
+  const sleepCatchUp = readScheduleSleepCatchUpNote(run.resultText, run.firedAt);
+  const resultText = sleepCatchUp?.result ?? run.resultText;
   const skippedResultText = host ? [
-    hostReasonKey ? t(hostReasonKey) : run.resultText,
+    hostReasonKey ? t(hostReasonKey) : resultText,
     host.selectedDeviceName && t('scheduler.runs.automationHost.selectedDevice', { name: host.selectedDeviceName }),
     host.attemptedDeviceId && t('scheduler.runs.automationHost.attemptedDevice', { id: host.attemptedDeviceId }),
-  ].filter(Boolean).join(' · ') : run.resultText;
+  ].filter(Boolean).join(' · ') : resultText;
   const showError =
     (run.status === 'failed' || run.status === 'aborted' || run.status === 'interrupted') &&
     !!run.errorMsg;
@@ -253,13 +261,16 @@ export function RunHistoryCard({
     ) {
       return null;
     }
-    if (costMoney.amount > 0 || run.costAttribution === 'zero') {
+    if (costMoney.amount > 0) {
       return t('scheduler.runs.runCost', { cost: formatTurnCostMoney(costMoney) });
     }
     if (typeof run.totalTokens === 'number' && run.totalTokens > 0) {
       return t('scheduler.runs.runTokens', {
         tokens: formatCompactTokens(run.totalTokens),
       });
+    }
+    if (run.costAttribution === 'zero') {
+      return t('scheduler.runs.runCost', { cost: formatTurnCostMoney(costMoney) });
     }
     if (run.costAttribution) return t('scheduler.runs.costUnavailable');
     return null;
@@ -330,7 +341,8 @@ export function RunHistoryCard({
     openAutomationAiResolve({
       failures: [
         {
-          ...(deviceId ? { deviceId, ...(deviceName ? { deviceName } : {}) } : {}),
+          deviceId: deviceId ?? null,
+          ...(deviceId && deviceName ? { deviceName } : {}),
           scheduleId: run.scheduleId,
           ...(scheduleName ? { scheduleName } : {}),
           runId: run.id,
@@ -339,6 +351,7 @@ export function RunHistoryCard({
           sessionId: run.sessionId,
           failureKind: failureSnapshot.failureKind,
           preRunBlocked: failureSnapshot.preRunBlocked,
+          precheckContext: failureSnapshot.precheckContext,
           errorMsg: run.errorMsg,
           missingPlugin,
           prCheckDiagnosis,
@@ -476,9 +489,16 @@ export function RunHistoryCard({
         )}
       </div>
 
+      {sleepCatchUp && (
+        <p className="text-11 text-muted-foreground">
+          {t('scheduler.runs.sleepCatchUp', { time: formatRunTimestamp(sleepCatchUp.plannedAt, Date.now(), t) })}
+        </p>
+      )}
+
       {showError && (run.status === 'failed' ? (
         <ErrorNotice
           message={failureMessage}
+          description={description && <span className="whitespace-pre-line break-words">{description}</span>}
           details={run.errorMsg!}
           actions={(
             <Button
@@ -492,14 +512,23 @@ export function RunHistoryCard({
             </Button>
           )}
           onDiagnose={() => {
-            prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t,
-              run.sessionId
-                ? buildSessionDeepLink(run.sessionId, deviceId ? { deviceId } : undefined)
-                : null, {
-                message: errorMessage,
-                details: scheduleFailureDetails({ ...run, runId: run.id }),
-              }));
-            navigate('/cc-agent/new');
+            const state = prefillErrorDiagnosisDraft(
+              buildErrorDiagnosisPrompt(
+                t,
+                run.sessionId
+                  ? buildSessionDeepLink(run.sessionId, deviceId ? { deviceId } : undefined)
+                  : null,
+                {
+                  message: errorMessage,
+                  details: scheduleFailureDetails(failureSnapshot),
+                },
+              ),
+              {
+                deviceId: deviceId ?? null,
+                ...(deviceId && deviceName ? { deviceName } : {}),
+              },
+            );
+            navigate('/cc-agent/new', { state });
           }}
         />
       ) : errorKey && i18n.exists(errorKey) ? (
@@ -527,6 +556,11 @@ export function RunHistoryCard({
           {skippedResultText.startsWith('[QUEUE_WAIT_TIMEOUT] ') && (
             <span className="mb-1 block font-sans">
               {t('scheduler.runs.queueWaitTimeoutRecovery', { action: t('scheduler.button.runNow') })}
+            </span>
+          )}
+          {skippedResultText.startsWith('[PR_HOOK_STATUS_ONLY] ') && (
+            <span className="mb-1 block font-sans">
+              {t('scheduler.runs.prHookStatusOnlyRecovery')}
             </span>
           )}
           {skippedResultText}

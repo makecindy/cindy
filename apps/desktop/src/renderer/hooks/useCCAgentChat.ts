@@ -1,3 +1,4 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 
@@ -15,6 +16,7 @@ import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessage
 import {
   makerChatStore,
   EMPTY_LIGHT_STATE,
+  EMPTY_LIVE_TELEMETRY,
   EMPTY_SESSION_STATE,
   EMPTY_TASK_UPDATES,
   type AgentStatus,
@@ -41,6 +43,7 @@ import {
   type QueuedMessage,
   type SessionChatLightState,
   type SessionChatState,
+  type SessionLiveTelemetry,
 } from '@/lib/makerChatStore';
 import type { ChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import { clampReorderAcrossStop } from '@/components/new-chat/pendingQueueHold';
@@ -113,6 +116,9 @@ interface UseCCAgentChatReturn {
       firstMessageIdentity?: { clientId: string; createdAt: string };
       beforeEnqueue?: () => Promise<boolean>;
       onInputCreated?: (clientId: string) => void;
+      onRemoteAccepted?: () => void;
+      onLocalInputRejected?: () => void;
+      onRemoteInputRejected?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       annotationBurnFailure?: 'abort';
     },
@@ -160,15 +166,20 @@ interface UseCCAgentChatReturn {
   updateSystemCardData: (clientId: string, patch: Record<string, unknown>) => void;
   error: string | null;
   usageLimitRecovery: UsageLimitRecoveryHint | null;
+  errorSourceProviderId?: string;
   errorReason: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ChatMessage['reconnectHandoff'];
   toolLoop: ToolLoopErrorDetails | null;
   outputLimit: OutputLimitDetails | null;
   errorIsRecoverable: boolean;
   errorRetryText: string | null;
   queueHeadRetry: boolean;
+  inputNotDispatched: boolean;
+  failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
   errorCanContinue?: boolean;
+  errorInstanceId?: string;
   errorPersistId: string | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
@@ -325,14 +336,72 @@ function useHeavyChatSnapshot(
   return state;
 }
 
-function useLiveChatLightState(sessionId: string | undefined): SessionChatLightState {
+export function useLiveSessionTelemetry(
+  sessionId: string | undefined,
+  enabled = true,
+): SessionLiveTelemetry {
+  const frozenRef = useRef<{ sessionId: string; snapshot: SessionLiveTelemetry } | null>(null);
+  const subscribeTelemetry = useCallback(
+    (cb: () => void) =>
+      sessionId && enabled && typeof makerChatStore.subscribeLiveTelemetry === 'function'
+        ? makerChatStore.subscribeLiveTelemetry(sessionId, cb)
+        : NOOP_UNSUBSCRIBE,
+    [enabled, sessionId],
+  );
+  const getTelemetrySnapshot = useCallback(() => {
+    if (!sessionId || typeof makerChatStore.getLiveTelemetrySnapshot !== 'function') {
+      return EMPTY_LIVE_TELEMETRY;
+    }
+    if (!enabled) {
+      const frozen = frozenRef.current;
+      if (frozen?.sessionId === sessionId) return frozen.snapshot;
+    }
+    return makerChatStore.getLiveTelemetrySnapshot(sessionId);
+  }, [enabled, sessionId]);
+  const telemetry = useSyncExternalStore(
+    subscribeTelemetry,
+    getTelemetrySnapshot,
+    getTelemetrySnapshot,
+  );
+
+  useLayoutEffect(() => {
+    if (!sessionId) {
+      frozenRef.current = null;
+      return;
+    }
+    if (enabled || frozenRef.current?.sessionId !== sessionId) {
+      frozenRef.current = { sessionId, snapshot: telemetry };
+    }
+  }, [enabled, sessionId, telemetry]);
+
+  return telemetry;
+}
+
+function useLiveChatLightState(
+  sessionId: string | undefined,
+  streamTextToShell: boolean,
+): SessionChatLightState {
+  const useShellLight =
+    !streamTextToShell &&
+    typeof makerChatStore.subscribeShellLight === 'function' &&
+    typeof makerChatStore.getShellLightSnapshot === 'function';
   const subscribeLight = useCallback(
-    (cb: () => void) => (sessionId ? makerChatStore.subscribeLight(sessionId, cb) : NOOP_UNSUBSCRIBE),
-    [sessionId],
+    (cb: () => void) =>
+      sessionId
+        ? useShellLight
+          ? makerChatStore.subscribeShellLight(sessionId, cb)
+          : makerChatStore.subscribeLight(sessionId, cb)
+        : NOOP_UNSUBSCRIBE,
+    [sessionId, useShellLight],
   );
   const getLightSnapshot = useCallback(
-    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
-    [sessionId],
+    () =>
+      sessionId
+        ? useShellLight
+          ? makerChatStore.getShellLightSnapshot(sessionId)
+          : makerChatStore.getLightSnapshot(sessionId)
+        : EMPTY_LIGHT_STATE,
+    [sessionId, useShellLight],
   );
   return useSyncExternalStore(subscribeLight, getLightSnapshot, getLightSnapshot);
 }
@@ -345,7 +414,7 @@ export function useCCAgentChat(
   const chatRealtime = options.chatRealtime ?? true;
   const streamTextToShell = options.streamTextToShell ?? true;
   const heavyState = useHeavyChatSnapshot(sessionId, chatRealtime, streamTextToShell);
-  const lightState = useLiveChatLightState(sessionId);
+  const lightState = useLiveChatLightState(sessionId, streamTextToShell);
   const chatDisplaySnapshot = useMemo<ChatDisplaySnapshot>(
     () => ({
       sessionId,
@@ -391,6 +460,9 @@ export function useCCAgentChat(
         firstMessageIdentity?: { clientId: string; createdAt: string };
         beforeEnqueue?: () => Promise<boolean>;
         onInputCreated?: (clientId: string) => void;
+        onRemoteAccepted?: () => void;
+        onLocalInputRejected?: () => void;
+        onRemoteInputRejected?: () => void;
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         annotationBurnFailure?: 'abort';
       },
@@ -692,7 +764,7 @@ export function useCCAgentChat(
         planWriteTimerRef.current = null;
         if (isRemoteSessionSticky(sessionId)) return;
         window.electronAPI.maker
-          .writePlanFile({ requestId, planFilePath, content })
+          .writePlanFile({ sessionId, requestId, planFilePath, content })
           .then((result) => {
             if (!result.success) {
               const msg = result.error || 'Failed to save plan';
@@ -846,6 +918,7 @@ export function useCCAgentChat(
     updateSystemCardData,
     error: lightState.error ?? lightState.recoverableError,
     usageLimitRecovery: lightState.error ? (lightState.usageLimitRecovery ?? null) : null,
+    errorSourceProviderId: lightState.error ? lightState.errorSourceProviderId : undefined,
     errorReason:
       lightState.error != null
         ? (lightState.errorReason ?? null)
@@ -853,13 +926,17 @@ export function useCCAgentChat(
           ? (lightState.errorReason ?? null)
           : null,
     reconnectHandoff: lightState.error ? lightState.reconnectHandoff : undefined,
+    actionRequired: lightState.error ? lightState.actionRequired : undefined,
     toolLoop: lightState.error ? (lightState.toolLoop ?? null) : null,
     outputLimit: lightState.error ? (lightState.outputLimit ?? null) : null,
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,
     errorRetryText: lightState.errorRetryText,
     queueHeadRetry: lightState.queueHeadRetry,
+    inputNotDispatched: lightState.inputNotDispatched,
+    failedLocalCodexProviderId: lightState.failedLocalCodexProviderId,
     worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,
     errorCanContinue: lightState.errorCanContinue,
+    errorInstanceId: lightState.errorInstanceId,
     errorPersistId: lightState.errorPersistId,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,

@@ -11,6 +11,7 @@ import {
   tapWindowBroadcast,
 } from '../device-link/broadcast-tap.js';
 import { createLogger } from '../logger.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { botDelegations, botProfiles, botSessionLinks } from '../localDb/schema.js';
 import {
@@ -60,7 +61,7 @@ export function broadcastBotRemoteResourceChanged(botId: string, options: { loca
   }
 }
 
-const scheduledSessionLookups = new Set<string>();
+const scheduledSessionLookups = new Map<string, ((botId: string) => void) | undefined>();
 
 function isOwnerScopeCurrent(ownerScope: string): boolean {
   try {
@@ -73,6 +74,7 @@ function isOwnerScopeCurrent(ownerScope: string): boolean {
 export function scheduleBotRemoteResourceChangedForSession(
   sessionId: string,
   ownerScopeAtMutation?: string,
+  notifyCanonicalProfile?: (botId: string) => void,
 ): void {
   let ownerScope: string;
   try {
@@ -81,32 +83,36 @@ export function scheduleBotRemoteResourceChangedForSession(
     return;
   }
   const key = `${ownerScope}\u0000${sessionId}`;
-  if (scheduledSessionLookups.has(key)) return;
-  scheduledSessionLookups.add(key);
+  if (scheduledSessionLookups.has(key)) {
+    if (notifyCanonicalProfile) scheduledSessionLookups.set(key, notifyCanonicalProfile);
+    return;
+  }
+  scheduledSessionLookups.set(key, notifyCanonicalProfile);
   queueMicrotask(() => {
+    const notifyProfile = scheduledSessionLookups.get(key);
     scheduledSessionLookups.delete(key);
     if (!isOwnerScopeCurrent(ownerScope)) return;
-    void getDbClient().drizzle
-      .select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey })
-      .from(botSessionLinks)
-      .where(and(
-        eq(botSessionLinks.sessionId, sessionId),
-        inArray(botSessionLinks.role, ['canonical', 'delegation', 'group']),
-        isNull(botSessionLinks.archivedAt),
-      ))
-      .limit(1)
-      .then(([link]) => {
-        if (!link || !isOwnerScopeCurrent(ownerScope)) return;
-        if (link.role === 'group') {
-          const groupId = parseBotGroupIdFromRouteKey(link.routeKey);
-          if (groupId) broadcastBotGroupRemoteResourceChanged(groupId);
-        } else broadcastBotRemoteResourceChanged(link.botId);
-      })
-      .catch((error: unknown) => {
-        log.warn('resolve teammate Session invalidation failed', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
+    void (async () => {
+      const [link] = await getDbClient().drizzle
+        .select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey })
+        .from(botSessionLinks)
+        .where(and(
+          eq(botSessionLinks.sessionId, sessionId),
+          inArray(botSessionLinks.role, ['canonical', 'delegation', 'group']),
+          isNull(botSessionLinks.archivedAt),
+        ))
+        .limit(1);
+      if (!link || !isOwnerScopeCurrent(ownerScope)) return;
+      if (link.role === 'group') {
+        const groupId = parseBotGroupIdFromRouteKey(link.routeKey);
+        if (groupId) broadcastBotGroupRemoteResourceChanged(groupId);
+      } else {
+        broadcastBotRemoteResourceChanged(link.botId);
+        if (link.role === 'canonical') notifyProfile?.(link.botId);
+      }
+    })().catch((error: unknown) => {
+      log.warn('resolve teammate Session invalidation failed', { error: describeErrorChain(error) });
+    });
   });
 }
 

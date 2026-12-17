@@ -7,12 +7,17 @@
  * @vitest-environment node
  */
 
+import { withPreRunHookDiagnosis } from '../pre-run-hook-diagnosis';
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
 const spawnCalls = vi.hoisted(() => ({ count: 0 }));
+const spawnOverride = vi.hoisted(() => ({
+  fn: null as null | ((...args: Parameters<typeof import('node:child_process').spawn>) => ReturnType<typeof import('node:child_process').spawn>),
+}));
 const shellCheckCalls = vi.hoisted(() => ({ count: 0 }));
 const execFileOverride = vi.hoisted(() => ({
   fn: null as null | ((...args: Parameters<typeof import('node:child_process').execFile>) => ReturnType<typeof import('node:child_process').execFile>),
@@ -23,6 +28,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     ...actual,
     spawn: ((...args: Parameters<typeof actual.spawn>) => {
       spawnCalls.count += 1;
+      if (spawnOverride.fn) return spawnOverride.fn(...args);
       return actual.spawn(...args);
     }) as typeof actual.spawn,
     execFile: ((...args: Parameters<typeof actual.execFile>) => {
@@ -38,9 +44,13 @@ import {
   executePreRunHook,
   findShellSyntaxError,
   formatPreRunHookFailure,
+  probeSpawnWorkingDir,
+  resolveHookNodeEnv,
   resolvePreRunHookTimeoutMs,
   type PreRunHookStdinPayload,
 } from '../pre-run-hook';
+import { MainProcessWorkdirProbeClient } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
+import { installSleepAware } from '../../sleepAware.js';
 
 const payload: PreRunHookStdinPayload = {
   event: 'schedule-pre-run',
@@ -59,6 +69,42 @@ describe('executePreRunHook', () => {
     });
     expect(result.checkSucceeded).toBe(exitCode === 1 ? undefined : true);
   });
+
+  it.runIf(process.platform !== 'win32')('exposes a user-installed gh only to the PR gate with Node already on PATH', async () => {
+    const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'pr gate home-'));
+    const account = vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: home });
+    try {
+      const bin = path.join(home, '.local', 'bin');
+      const wrapper = path.join(home, 'pr-node.cjs');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      symlinkSync(process.execPath, path.join(home, 'node'));
+      writeFileSync(wrapper, `
+        require('node:child_process').execFileSync('gh', ['--version']);
+        console.log('CINDY_PRECHECK_OK');
+        process.exit(2);
+      `);
+      const env = { HOME: home, PATH: home };
+      const processPath = process.env.PATH;
+      const run = (args: string) => executePreRunHook({
+        command: `node "${wrapper}" ${args}`, env, stdinPayload: payload,
+      });
+
+      await expect(run('pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/19481')).resolves.toMatchObject({
+        decision: 'skip', status: 'skipped', exitCode: 2, checkSucceeded: true,
+      });
+      await expect(run('ordinary-check.mjs')).resolves.toMatchObject({
+        decision: 'block', status: 'failed', stderr: expect.stringContaining('spawnSync gh ENOENT'),
+      });
+      expect(env).toEqual({ HOME: home, PATH: home });
+      expect(process.env.PATH).toBe(processPath);
+    } finally {
+      account.mockRestore();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('records a blocked PR probe with its own device and retry deadline', async () => {
     const probe = { kind: 'dns', host: 'api.github.com', retryAt: 1_800_000, failures: 3, device: 'viewer' };
     const data = Buffer.from(JSON.stringify(probe)).toString('base64');
@@ -124,6 +170,62 @@ describe('executePreRunHook', () => {
     expect(result.status).toBe('timed_out');
   }, 15_000);
 
+  it.each([
+    { mode: 'enforce', suspend: true, finish: true, scenario: 'lets a running hook finish after wake' },
+    { mode: 'enforce', suspend: true, finish: false, scenario: 'expires after the remaining awake budget' },
+    { mode: 'enforce', suspend: false, finish: false, scenario: 'keeps the ordinary awake timeout' },
+    { mode: 'shadow', suspend: true, finish: false, scenario: 'logs the decision and expires after the remaining awake budget' },
+  ] as const)('$mode $scenario', async ({ mode, suspend, finish }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const events = new EventEmitter();
+    const log = vi.fn();
+    const stopSleepAware = installSleepAware({
+      platform: 'darwin', mode,
+      subscribe(event, listener) {
+        events.on(event, listener);
+        return () => { events.off(event, listener); };
+      },
+      now: Date.now, getSystemIdleTime: () => Infinity, startSampling: () => () => {}, log,
+    });
+    const childEvents = new EventEmitter();
+    const child = Object.assign(childEvents, {
+      kill: vi.fn(() => childEvents.emit('close', null)),
+    });
+    const spawnHook = vi.fn(() => child as unknown as ReturnType<typeof import('node:child_process').spawn>);
+    spawnOverride.fn = spawnHook;
+    try {
+      const result = executePreRunHook({
+        command: 'cindy-node-script "fixture.cjs"', timeoutMs: 180_000, stdinPayload: payload,
+      });
+      expect(spawnHook).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(11_000);
+      if (suspend) {
+        events.emit('suspend');
+        await vi.advanceTimersByTimeAsync(220_000);
+        expect(child.kill).not.toHaveBeenCalled();
+        events.emit('resume');
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(child.kill).not.toHaveBeenCalled();
+        events.emit('unlock-screen');
+        await vi.advanceTimersByTimeAsync(166_999);
+      } else {
+        await vi.advanceTimersByTimeAsync(168_999);
+      }
+      expect(child.kill).not.toHaveBeenCalled();
+      if (finish) child.emit('close', 0);
+      else await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject(finish
+        ? { status: 'passed', decision: 'run' }
+        : { status: 'timed_out', decision: 'block', error: 'pre-run hook timed out after 180000ms' });
+      expect(child.kill).toHaveBeenCalledTimes(finish ? 0 : 1);
+      expect(log.mock.calls.some(([message]) => message === 'would-hold')).toBe(mode === 'shadow');
+    } finally {
+      spawnOverride.fn = null;
+      stopSleepAware();
+      vi.useRealTimers();
+    }
+  });
+
   it('命令不存在(shell 报错退出)fail-closed → decision block', async () => {
     const result = await executePreRunHook({
       command: 'definitely-not-a-real-command-xdmaker-test',
@@ -138,6 +240,45 @@ describe('executePreRunHook', () => {
     const missing = path.join(os.tmpdir(), `cindy-missing-check-${process.pid}`, 'gate.mjs');
     const result = await executePreRunHook({ command: `node "${missing}"`, stdinPayload: payload });
     expect(result.decision).toBe('block');
+    expect(formatPreRunHookFailure(result)).toBe(
+      `pre-run hook failed with exit code 1: Error: Cannot find module '${missing}'`,
+    );
+    const noisy = await withPreRunHookDiagnosis({
+      ...result, stderr: `Windows service lookup failed (10108)\r\n${result.stderr}`,
+    }, 'node gate.mjs', undefined);
+    expect(noisy.precheckContext?.code).toBe('MODULE_NOT_FOUND');
+    expect(formatPreRunHookFailure(noisy)).toBe(formatPreRunHookFailure(result));
+    expect(formatPreRunHookFailure({ ...noisy, stderrTruncated: true })).toContain('10108');
+    expect(formatPreRunHookFailure({ ...noisy, error: 'explicit failure' })).toBe('pre-run hook failed: explicit failure');
+  });
+
+  it.each([
+    ['single loader', ['- C:\\project\\gate.cjs']],
+    ['nested loader', ['- C:\\work tree\\step.cjs', '- C:\\work tree\\gate.cjs']],
+  ])('recognizes a CommonJS require stack after a startup warning (%s)', async (_case, entries) => {
+    const error = "Error: Cannot find module 'missing.cjs'";
+    const stderr = [
+      'Windows service lookup failed (10108)', 'node:internal/modules/cjs/loader:1524',
+      '  throw err;', '  ^', '', error, 'Require stack:', ...entries,
+      '    at Function._resolveFilename (node:internal/modules/cjs/loader:1421:15)',
+      "  code: 'MODULE_NOT_FOUND',",
+    ].join('\r\n');
+    const result = await withPreRunHookDiagnosis({
+      status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
+      stdout: '', stderr, stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+    }, 'cindy-node-script "gate.cjs"', undefined);
+    expect(result.precheckContext?.code).toBe('MODULE_NOT_FOUND');
+    expect(formatPreRunHookFailure(result)).toBe('pre-run hook failed with exit code 1: ' + error);
+    expect(formatPreRunHookFailure({ ...result, stderrTruncated: true })).toContain('10108');
+  });
+
+  it('reports a missing dependency when node -e prints a warning before require fails', async () => {
+    const missing = `./cindy-missing-check-${process.pid}.cjs`;
+    const command = `node -e "console.error('Windows service lookup failed (10108)'); require('${missing}')"`;
+    const result = await executePreRunHook({ command, stdinPayload: payload });
+    expect(result.decision).toBe('block');
+    expect(result.stderr).toContain('Windows service lookup failed (10108)');
+    expect(result.stderr).toContain('Require stack:');
     expect(formatPreRunHookFailure(result)).toBe(
       `pre-run hook failed with exit code 1: Error: Cannot find module '${missing}'`,
     );
@@ -160,6 +301,12 @@ describe('executePreRunHook', () => {
     ['blank message', '{\n  "error": {"message": "  \\n"}\n}', false, '{'],
     ['non-string message', '{\n  "error": {"message": 42}\n}', false, '{'],
     ['plain text', 'gh not found\nsecond line', false, 'gh not found'],
+    ['unrelated error', 'check failed\nError: detail\n    at test', false, 'check failed'],
+    ['location without stack', 'check failed\n/file.js:42\n^\nError: quoted', false, 'check failed'],
+    ['empty require stack', "check failed\n/file.js:42\n^\nError: Cannot find module 'x'\nRequire stack:\n    at fn", false, 'check failed'],
+    ['require stack without frame', "check failed\n/file.js:42\n^\nError: Cannot find module 'x'\nRequire stack:\n- /x.js", false, 'check failed'],
+    ['unrelated stack text', 'check failed\n/file.js:42\n^\nError: quoted\nRequire stack:\n- /x.js\n    at fn', false, 'check failed'],
+    ['earlier error', 'Error: primary\nnode:internal/test:1\n^\nError: later\n    at fn', false, 'Error: primary'],
   ])('formats a failed hook with %s', (_case, stderr, stderrTruncated, reason) => {
     expect(formatPreRunHookFailure({
       status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
@@ -202,14 +349,160 @@ describe('executePreRunHook', () => {
   );
 
   it('spawn 失败会保留启动错误并阻止执行', async () => {
+    const missingCwd = path.join(os.tmpdir(), `cindy-missing-hook-cwd-${process.pid}-${Date.now()}`);
     const result = await executePreRunHook({
       command: 'node -e "process.exit(0)"',
-      cwd: 'Z:/definitely/not/a/real/pre-run-hook-directory',
+      cwd: missingCwd,
       stdinPayload: payload,
     });
     expect(result.status).toBe('failed');
     expect(result.decision).toBe('block');
-    expect(result.spawnError || result.error).toBeTruthy();
+    expect(result.spawnError).toContain('working directory does not exist');
+    expect(result.spawnError).toContain(missingCwd);
+    expect(result.spawnError).not.toContain('spawn /bin/sh ENOENT');
+    expect(result.error).toBe(result.spawnError);
+    expect(formatPreRunHookFailure(result)).toContain('working directory does not exist');
+  });
+
+  it('reports non-directory cwd clearly instead of a shell spawn ENOENT', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-notdir-'));
+    try {
+      const filePath = path.join(dir, 'not-a-dir.txt');
+      writeFileSync(filePath, 'hello', 'utf8');
+      const result = await executePreRunHook({
+        command: 'node -e "process.exit(0)"',
+        cwd: filePath,
+        stdinPayload: payload,
+      });
+      expect(result.status).toBe('failed');
+      expect(result.decision).toBe('block');
+      expect(result.spawnError).toContain('working directory is not a directory');
+      expect(result.spawnError).toContain(filePath);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports missing cwd clearly for cindy-node-script hooks too', async () => {
+    const missingCwd = path.join(os.tmpdir(), `cindy-missing-node-script-cwd-${process.pid}-${Date.now()}`);
+    const result = await executePreRunHook({
+      command: 'cindy-node-script "gate.mjs"',
+      cwd: missingCwd,
+      stdinPayload: payload,
+    });
+    expect(result.status).toBe('failed');
+    expect(result.decision).toBe('block');
+    expect(result.spawnError).toContain('working directory does not exist');
+    expect(result.spawnError).toContain(missingCwd);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves trailing whitespace in cwd instead of redirecting to the trimmed sibling directory',
+    async () => {
+      const { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } = await import('node:fs');
+      const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-ws-cwd-'));
+      const trimmedDir = path.join(root, 'repo');
+      const spacedDir = `${trimmedDir} `;
+      try {
+        mkdirSync(trimmedDir, { recursive: true });
+        mkdirSync(spacedDir, { recursive: true });
+        writeFileSync(path.join(trimmedDir, 'gate.mjs'), 'console.log("wrong-trimmed"); process.exit(0);\n', 'utf8');
+        writeFileSync(path.join(spacedDir, 'gate.mjs'), 'console.log("exact-spaced"); process.exit(2);\n', 'utf8');
+
+        const nodeScriptResult = await executePreRunHook({
+          command: 'cindy-node-script "gate.mjs"',
+          cwd: spacedDir,
+          stdinPayload: payload,
+        });
+        expect(nodeScriptResult.status).toBe('skipped');
+        expect(nodeScriptResult.stdout.trim()).toBe('exact-spaced');
+
+        const shellResult = await executePreRunHook({
+          command: 'node -e "console.log(JSON.stringify(process.cwd())); process.exit(2)"',
+          cwd: spacedDir,
+          stdinPayload: payload,
+        });
+        expect(shellResult.status).toBe('skipped');
+        expect(realpathSync(JSON.parse(shellResult.stdout.trim()) as string)).toBe(realpathSync(spacedDir));
+
+        rmSync(spacedDir, { recursive: true, force: true });
+        const missingSpaced = await executePreRunHook({
+          command: 'cindy-node-script "gate.mjs"',
+          cwd: spacedDir,
+          stdinPayload: payload,
+        });
+        expect(missingSpaced.status).toBe('failed');
+        expect(missingSpaced.decision).toBe('block');
+        expect(missingSpaced.spawnError).toContain('working directory does not exist');
+        expect(missingSpaced.spawnError).toContain(spacedDir);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('distinguishes TOCTOU deleted cwd from a genuinely missing shell on spawn ENOENT without close dropping spawnError', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-toctou-'));
+    try {
+      spawnOverride.fn = (() => {
+        rmSync(dir, { recursive: true, force: true });
+        const fakeChild = Object.assign(new EventEmitter(), {
+          stdout: new EventEmitter(),
+          stderr: new EventEmitter(),
+          stdin: Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() }),
+          kill: vi.fn(),
+        });
+        queueMicrotask(() => {
+          fakeChild.emit('error', Object.assign(new Error('spawn /bin/sh ENOENT'), { code: 'ENOENT' }));
+          fakeChild.emit('close', null);
+        });
+        return fakeChild as unknown as ReturnType<typeof import('node:child_process').spawn>;
+      }) as typeof spawnOverride.fn;
+
+      const toctouResult = await executePreRunHook({
+        command: 'node -e "process.exit(0)"',
+        cwd: dir,
+        stdinPayload: payload,
+      });
+      expect(toctouResult.status).toBe('failed');
+      expect(toctouResult.decision).toBe('block');
+      expect(toctouResult.spawnError).toContain('working directory does not exist');
+      expect(toctouResult.spawnError).toContain(dir);
+      expect(toctouResult.spawnError).not.toContain('spawn /bin/sh ENOENT');
+
+      const existingDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-existing-'));
+      try {
+        spawnOverride.fn = (() => {
+          const fakeChild = Object.assign(new EventEmitter(), {
+            stdout: new EventEmitter(),
+            stderr: new EventEmitter(),
+            stdin: Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() }),
+            kill: vi.fn(),
+          });
+          queueMicrotask(() => {
+            fakeChild.emit('error', Object.assign(new Error('spawn /bin/sh ENOENT'), { code: 'ENOENT' }));
+            fakeChild.emit('close', null);
+          });
+          return fakeChild as unknown as ReturnType<typeof import('node:child_process').spawn>;
+        }) as typeof spawnOverride.fn;
+
+        const missingShellResult = await executePreRunHook({
+          command: 'node -e "process.exit(0)"',
+          cwd: existingDir,
+          stdinPayload: payload,
+        });
+        expect(missingShellResult.status).toBe('failed');
+        expect(missingShellResult.decision).toBe('block');
+        expect(missingShellResult.spawnError).toBe('spawn /bin/sh ENOENT');
+      } finally {
+        rmSync(existingDir, { recursive: true, force: true });
+      }
+    } finally {
+      spawnOverride.fn = null;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('stdout 超过 8KB 会截断并留下标记', async () => {
@@ -276,15 +569,28 @@ describe.skipIf(process.platform === 'win32')('前置检查命令语法预检', 
 
   it('预检耗尽超时预算 → 直接 timed_out,不再启动真实命令', async () => {
     spawnCalls.count = 0;
-    const result = await executePreRunHook({
-      command: `node -e "process.exit(0)" budget-${Date.now()}-${Math.random()}`,
-      timeoutMs: 1,
-      stdinPayload: payload,
-    });
-    expect(result.status).toBe('timed_out');
-    expect(result.decision).toBe('block');
-    expect(result.timedOut).toBe(true);
-    expect(spawnCalls.count).toBe(0);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    type ExecFile = typeof import('node:child_process').execFile;
+    execFileOverride.fn = ((...args: Parameters<ExecFile>) => {
+      now.mockReturnValue(1_700_000_000_001);
+      const callback = args[args.length - 1] as (error: null, stdout: string, stderr: string) => void;
+      callback(null, '', '');
+      return undefined as unknown as ReturnType<ExecFile>;
+    }) as ExecFile;
+    try {
+      const result = await executePreRunHook({
+        command: 'node -e "process.exit(0)" exhausted-precheck-budget',
+        timeoutMs: 1,
+        stdinPayload: payload,
+      });
+      expect(result.status).toBe('timed_out');
+      expect(result.decision).toBe('block');
+      expect(result.timedOut).toBe(true);
+      expect(spawnCalls.count).toBe(0);
+    } finally {
+      execFileOverride.fn = null;
+      now.mockRestore();
+    }
   });
 
   it('预检响应取消信号:已取消时不再预检,执行返回 aborted', async () => {
@@ -432,4 +738,180 @@ describe('resolveHookCommand(xdt-node 前缀解析)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('CINDY_NEXT_CHECK_AT, CINDY_PR_WEBHOOK_HEALTHY and fallback Node PATH', () => {
+  it('parses CINDY_NEXT_CHECK_AT on skip (clamped to 24h) and injects CINDY_PR_WEBHOOK_HEALTHY=1', async () => {
+    const targetTs = Date.now() + 3 * 3_600_000;
+    const result = await executePreRunHook({
+      command: `node -e "const fs=require('fs'); const s=JSON.parse(fs.readFileSync(0,'utf8')); if (process.env.CINDY_PR_WEBHOOK_HEALTHY==='1' && s.webhookHealthy===true) { console.log('CINDY_NEXT_CHECK_AT=${targetTs}'); console.log('CINDY_PRECHECK_OK'); process.exit(2); } process.exit(1);"`,
+      stdinPayload: { ...payload, webhookHealthy: true },
+    });
+    expect(result.decision).toBe('skip');
+    expect(result.checkSucceeded).toBe(true);
+    expect(result.nextCheckAt).toBe(targetTs);
+
+    const farFuture = Date.now() + 96 * 3_600_000;
+    const clamped = await executePreRunHook({
+      command: `node -e "console.log('CINDY_NEXT_CHECK_AT=${farFuture}'); process.exit(2);"`,
+      stdinPayload: payload,
+    });
+    expect(clamped.decision).toBe('skip');
+    expect(clamped.nextCheckAt).toBeDefined();
+    expect(clamped.nextCheckAt!).toBeLessThanOrEqual(Date.now() + 24 * 3_600_000 + 5_000);
+  });
+
+  it('appends only executable user tools to a PR gate when standard Node directories are empty', async () => {
+    const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'pr gate tools-'));
+    const account = vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: home });
+    try {
+      const bin = path.join(home, '.local', 'bin');
+      const nodeBin = path.join(home, '.local', 'node', 'bin');
+      const node = path.join(nodeBin, process.platform === 'win32' ? 'node.exe' : 'node');
+      const gh = path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh');
+      mkdirSync(nodeBin, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(node, '', { mode: 0o755 });
+      writeFileSync(gh, '', { mode: 0o755 });
+      const env = { HOME: home, PATH: path.join(home, 'empty') };
+      const options = { prGate: true, fallbackDirs: [] };
+      const resolved = await resolveHookNodeEnv(env, options);
+      if (process.platform === 'win32') {
+        expect(resolved).toEqual({ env, executable: undefined });
+      } else {
+        expect(resolved.executable).toBe(node);
+        expect(resolved.env.PATH).toBe([env.PATH, nodeBin, bin].join(path.delimiter));
+        const repeated = await resolveHookNodeEnv(resolved.env, options);
+        expect(repeated.env.PATH).toBe(resolved.env.PATH);
+      }
+      for (const HOME of ['.', home + path.delimiter + 'other']) {
+        const badHome = { ...env, HOME };
+        expect((await resolveHookNodeEnv(badHome, options)).env).toBe(badHome);
+      }
+    } finally {
+      account.mockRestore();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('resolveHookNodeEnv appends fallback Node dir to PATH only when node is absent from PATH', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'hook-node-fallback-'));
+    try {
+      const binName = process.platform === 'win32' ? 'node.exe' : 'node';
+      writeFileSync(path.join(dir, binName), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const missingEnv: NodeJS.ProcessEnv = { PATH: '/nonexistent-dir-cindy-test' };
+      const resolved = await resolveHookNodeEnv(missingEnv, {
+        fallbackDirs: [dir],
+        webhookHealthy: true,
+        skipCache: true,
+      });
+      expect(resolved.executable).toBe(path.join(dir, binName));
+      expect(resolved.env.PATH).toBe(`/nonexistent-dir-cindy-test${path.delimiter}${dir}`);
+      expect(resolved.env.CINDY_PR_WEBHOOK_HEALTHY).toBe('1');
+
+      const existingEnv: NodeJS.ProcessEnv = { PATH: dir };
+      const preserved = await resolveHookNodeEnv(existingEnv, {
+        fallbackDirs: ['/should-not-be-used'],
+        skipCache: true,
+      });
+      expect(preserved.executable).toBe(path.join(dir, binName));
+      expect(preserved.env.PATH).toBe(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('probeSpawnWorkingDir bounded concurrency', () => {
+  it('deduplicates repeated hung probes for the same path and caps concurrent underlying stat calls via shared probe pool', async () => {
+    const client = new MainProcessWorkdirProbeClient({
+      log: { warn: vi.fn() },
+      maxInFlight: 2,
+    });
+    const runBounded = client.runBounded.bind(client);
+    const pendingResolvers: Array<() => void> = [];
+    let samePathStatCalls = 0;
+    const hungSameStat = () => {
+      samePathStatCalls += 1;
+      return new Promise<{ isDirectory(): boolean }>((resolve) => {
+        pendingResolvers.push(() => resolve({ isDirectory: () => true }));
+      });
+    };
+
+    try {
+      const sameTarget = '/mnt/hung-nfs/project';
+      const sameResults = await Promise.all([
+        probeSpawnWorkingDir(sameTarget, { timeoutMs: 25, statDir: hungSameStat, runBounded }),
+        probeSpawnWorkingDir(sameTarget, { timeoutMs: 25, statDir: hungSameStat, runBounded }),
+        probeSpawnWorkingDir(sameTarget, { timeoutMs: 25, statDir: hungSameStat, runBounded }),
+      ]);
+      expect(sameResults).toEqual([undefined, undefined, undefined]);
+      expect(samePathStatCalls).toBe(1);
+
+      const retryAfterTimeout = await probeSpawnWorkingDir(sameTarget, {
+        timeoutMs: 25,
+        statDir: hungSameStat,
+        runBounded,
+      });
+      expect(retryAfterTimeout).toBeUndefined();
+      expect(samePathStatCalls).toBe(1);
+
+      let distinctStatCalls = 0;
+      const hungDistinctStat = () => {
+        distinctStatCalls += 1;
+        return new Promise<{ isDirectory(): boolean }>((resolve) => {
+          pendingResolvers.push(() => resolve({ isDirectory: () => true }));
+        });
+      };
+      const distinctResults = await Promise.all([
+        probeSpawnWorkingDir('/mnt/hung-nfs/dir-a', { timeoutMs: 25, statDir: hungDistinctStat, runBounded }),
+        probeSpawnWorkingDir('/mnt/hung-nfs/dir-b', { timeoutMs: 25, statDir: hungDistinctStat, runBounded }),
+        probeSpawnWorkingDir('/mnt/hung-nfs/dir-c', { timeoutMs: 25, statDir: hungDistinctStat, runBounded }),
+      ]);
+      expect(distinctResults).toEqual([undefined, undefined, undefined]);
+      expect(samePathStatCalls + distinctStatCalls).toBeLessThanOrEqual(2);
+
+      for (const release of pendingResolvers) release();
+      await Promise.resolve();
+      const missingResult = await probeSpawnWorkingDir('/missing/recovered-check', {
+        timeoutMs: 200,
+        statDir: async () => {
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        },
+        runBounded,
+      });
+      expect(missingResult).toBe('working directory does not exist: /missing/recovered-check');
+    } finally {
+      for (const release of pendingResolvers) release();
+      client.dispose();
+    }
+  });
+});
+
+it('keeps the check filename and HTTP error even when the first 200 characters omit the cause', async () => {
+  const hook = { status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
+    stdout: '', stderr: 'x'.repeat(220) + ' (HTTP 404)', stdoutTruncated: false,
+    stderrTruncated: false, timedOut: false, aborted: false } as const;
+  for (const command of ["node '/private/path/watch.mjs'", 'node "C:\\local path\\watch.mjs"']) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ script: 'watch.mjs', code: 'HTTP 404' });
+  }
+  for (const command of [
+    'cindy-node-script "../.memory-review-check-v1.cjs"',
+    'cindy-node-script "C:\\local path\\.memory-review-check-v1.cjs"',
+  ]) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ script: '.memory-review-check-v1.cjs', code: 'HTTP 404' });
+  }
+  for (const command of [
+    'node watch.mjs --extra private',
+    'cindy-node-script "watch.cjs" --extra private',
+    'cindy-node-script "private.txt"',
+    'cindy-node-script "private$secret.cjs"',
+  ]) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ code: 'HTTP 404' });
+  }
 });

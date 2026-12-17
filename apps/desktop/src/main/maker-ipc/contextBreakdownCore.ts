@@ -278,34 +278,54 @@ function extractToolResultMeta(
 export function computeContextBreakdown(input: ComputeContextBreakdownInput): ContextBreakdownResult {
   const { sessionId, reportedContextTokens, reportedContextWindow, messages } = input;
 
-  let lastRebuildIndex = -1;
+  let lastBoundaryIndex = -1;
+  let lastBoundaryParsed: Record<string, unknown> | null = null;
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === 'context_rebuild') {
-      lastRebuildIndex = i;
+    const row = messages[i];
+    if (row.role === 'context_rebuild') {
+      lastBoundaryIndex = i;
+      const parsed = safeParseJson(row.content);
+      lastBoundaryParsed = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+      break;
+    }
+    if (row.role === 'agent_switch') {
+      const parsed = safeParseJson(row.content);
+      const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+      if (obj?.modelOnly === true || obj?.resumed === true) continue;
+      lastBoundaryIndex = i;
+      lastBoundaryParsed = obj;
       break;
     }
   }
 
-  const hasContextRebuild = lastRebuildIndex >= 0;
+  const hasContextRebuild = lastBoundaryIndex >= 0;
   let handoffTokens = 0;
   if (hasContextRebuild) {
-    const rebuildMsg = messages[lastRebuildIndex];
-    const parsedRebuild = safeParseJson(rebuildMsg.content);
-    let handoffText = '';
-    if (parsedRebuild && typeof parsedRebuild === 'object' && !Array.isArray(parsedRebuild)) {
-      const obj = parsedRebuild as Record<string, unknown>;
-      if (typeof obj.handoff === 'string') {
-        handoffText = obj.handoff;
+    const boundaryMsg = messages[lastBoundaryIndex];
+    if (
+      typeof lastBoundaryParsed?.handoffTokens === 'number' &&
+      Number.isFinite(lastBoundaryParsed.handoffTokens) &&
+      lastBoundaryParsed.handoffTokens > 0
+    ) {
+      handoffTokens = Math.floor(lastBoundaryParsed.handoffTokens);
+    } else {
+      let handoffText = '';
+      if (typeof lastBoundaryParsed?.handoff === 'string') {
+        handoffText = lastBoundaryParsed.handoff;
+      } else if (!lastBoundaryParsed && typeof boundaryMsg.content === 'string') {
+        handoffText = boundaryMsg.content;
       }
-    } else if (typeof rebuildMsg.content === 'string') {
-      handoffText = rebuildMsg.content;
-    }
-    if (handoffText) {
-      handoffTokens = estimateTextTokens(handoffText);
+      if (handoffText) {
+        handoffTokens = estimateTextTokens(handoffText);
+      }
     }
   }
 
-  const activeMessages = hasContextRebuild ? messages.slice(lastRebuildIndex + 1) : messages;
+  const activeMessages = hasContextRebuild ? messages.slice(lastBoundaryIndex + 1) : messages;
 
   const toolUseByToolUseId = new Map<string, { toolName?: string; clientId?: string }>();
   for (const msg of activeMessages) {

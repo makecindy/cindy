@@ -19,6 +19,7 @@ import type { SupportedLocale } from '../../shared/locale.js';
 import type { RsbWindowSettings } from './settings-store.js';
 
 import { sendToLiveWindow } from '../sendToLiveWindow.js';
+import { broadcastWindowHiddenState } from '../windowHiddenBroadcast.js';
 
 export function broadcastRsbWindowState(windows: BrowserWindow[], state: Parameters<RsbWindowControllerDeps['broadcastState']>[0]): void {
   for (const win of windows) {
@@ -570,6 +571,7 @@ export class RsbWindowController {
     } else {
       win.showInactive();
     }
+    broadcastWindowHiddenState(win);
     this.deps.sendToWindow(win, RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL, { visible: true });
     this.flushDeferredCommandsToDetachedHost();
     if (this.lastContext) this.rememberLastHostSession(this.lastContext);
@@ -584,6 +586,7 @@ export class RsbWindowController {
     this.visible = false;
     this.deps.onWindowHidden?.(win);
     if (win.isVisible()) win.hide();
+    broadcastWindowHiddenState(win);
     try {
       this.deps.sendToWindow(win, RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL, { visible: false });
     } catch {
@@ -718,6 +721,7 @@ export class RsbWindowController {
       this.visible = false;
       this.deps.onWindowHidden?.(win);
       win.hide();
+      broadcastWindowHiddenState(win);
     }
     win.webContents.setBackgroundThrottling(false);
     this.rendererReady = false;

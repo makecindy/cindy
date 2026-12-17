@@ -9,6 +9,7 @@ import {
   setDeviceCustomIcon,
 } from '@/features/remote-device/deviceIconStore';
 import { TaskMoveDialog } from '../TaskMoveDialog';
+import { openMovedTask } from '../taskMoveClient';
 
 const h = vi.hoisted(() => ({ request: vi.fn(), list: vi.fn(), dismiss: vi.fn() }));
 vi.mock('react-i18next', () => ({
@@ -383,4 +384,31 @@ it('renders each computer with its own device icon', async () => {
   expect(icon('Dash的Mac Studio')?.querySelector('svg')).not.toBeNull();
   expect(icon('硅谷 Host')?.querySelectorAll('svg path').length).toBeGreaterThanOrEqual(2);
   expect(icon('MacBook 16')?.querySelector('.lucide-rocket')).not.toBeNull();
+});
+
+it('skips listDevices when Device Link is stopped and keeps source capability errors visible', async () => {
+  const getState = vi.fn().mockResolvedValue({ linkStatus: 'stopped' });
+  Object.assign(window, {
+    electronAPI: { deviceLink: { getState, taskMigration: h.request, listDevices: h.list } },
+  });
+  const first = mount();
+  await screen.findByText('taskMigration.noDevices');
+  expect(h.list).not.toHaveBeenCalled();
+  first.unmount();
+
+  const navigate = vi.fn();
+  await expect(openMovedTask(navigate, 'B', 'task')).rejects.toThrow('MIGRATION_TARGET_NOT_READY');
+  expect(h.list).not.toHaveBeenCalled();
+
+  getState.mockResolvedValue({ linkStatus: 'online' });
+  h.list.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+  const second = mount();
+  await screen.findByText('taskMigration.noDevices');
+  expect(screen.queryByRole('alert')).toBeNull();
+  second.unmount();
+
+  h.list.mockResolvedValueOnce({ devices: [device('B')] });
+  caps.A = new Error('[PERMISSION_DENIED] source denied');
+  mount();
+  await screen.findByRole('alert');
 });

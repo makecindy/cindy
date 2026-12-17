@@ -58,12 +58,14 @@ describe('ChatInput:换位置进切换事务', () => {
     expect(chatInputSource.slice(invoke, chatInputSource.indexOf(')', invoke))).toContain('switchOptions,');
   });
 
-  it('回声匹配把位置算进意图;登记时写入位置;换电脑不写本机新建任务记忆', () => {
+  it('回声匹配把位置算进意图;登记时写入位置;换电脑后把模型选择写回任务所在电脑', () => {
     expect(chatInputSource).toContain('registeredIntent.agentDeviceId === relocateTo;');
     expect(chatInputSource).toContain(
       '...(relocateTo !== undefined ? { agentDeviceId: relocateTo } : {}),',
     );
     expect(chatInputSource.split('if (relocateTo !== undefined) {').length - 1).toBe(2);
+    expect(chatInputSource.split('syncRelocatedModelPrefs(relocateTo, targetAgentKind,').length - 1).toBe(2);
+    expect(chatInputSource).toContain('syncSessionDraftModelPrefs(modelId, patch, relocatedDraftPrefSyncOptions({');
     expect(chatInputSource).not.toContain('if (relocateTo === undefined) syncSessionDraftModelPrefs(');
   });
 

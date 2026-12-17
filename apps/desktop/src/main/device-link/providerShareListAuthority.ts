@@ -1,16 +1,43 @@
 import { PROVIDER_SHARE_AUTHORITY_GRACE_MS } from '@cindy/device-link';
 
-export interface ProviderListConfirmed { wall: number; mono: number; expired?: true }
+import { getPowerSleepTime } from '../sleepAware.js';
+import type { IpcErrorCode } from '../../shared/ipc-errors.js';
+
+export interface ProviderListTime { wall: number; mono: number; suspendedMs?: number }
+export interface ProviderListConfirmed extends ProviderListTime { expired?: true }
+
+export function providerListTime(received = false): ProviderListTime {
+  const wall = Date.now(), mono = performance.now();
+  return received && process.platform === 'darwin'
+    ? { wall, mono, suspendedMs: getPowerSleepTime(mono).suspendedMs } : { wall, mono };
+}
+
+export function providerListElapsed(start: ProviderListTime, end: ProviderListTime): number {
+  const suspended = start.suspendedMs !== undefined && end.suspendedMs !== undefined
+    ? Math.max(0, end.suspendedMs - start.suspendedMs) : 0;
+  return Math.max(0, end.wall - start.wall - suspended, end.mono - start.mono - suspended);
+}
 
 export function remainingAuthorityGraceMs(
   confirmed: ProviderListConfirmed | undefined,
-  at?: { wall: number; mono: number },
+  at?: ProviderListTime,
 ): number {
   if (!confirmed || confirmed.expired) return 0;
   const remaining = Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
-    - Math.max(0, (at?.wall ?? Date.now()) - confirmed.wall, (at?.mono ?? performance.now()) - confirmed.mono));
+    - providerListElapsed(confirmed, at ?? providerListTime(confirmed.suspendedMs !== undefined)));
   if (remaining === 0) confirmed.expired = true;
   return remaining;
+}
+
+const RELAY_TRANSITION_FAILURES = new Set([
+  'AGENT_NET_SHARING_MEMBER_UNAVAILABLE',
+  'INVALID_SHARING_RESPONSE',
+  'AGENT_NET_NETWORK_ERROR',
+  'AGENT_NET_REQUEST_TIMEOUT',
+]);
+
+function isRelayTransitionFailure(row: { code?: string; message?: string } | null | undefined): boolean {
+  return RELAY_TRANSITION_FAILURES.has(row?.code ?? '') || RELAY_TRANSITION_FAILURES.has(row?.message ?? '');
 }
 
 export function isTransientProviderListFailure(error: unknown): boolean {
@@ -19,5 +46,29 @@ export function isTransientProviderListFailure(error: unknown): boolean {
   if (status === 401 || status === 403) return false;
   return error instanceof TypeError || row?.name === 'TimeoutError' || row?.name === 'AbortError'
     || row?.message === 'AGENT_NET_DIRECTORY_DEADLINE' || row?.code === 'NETWORK_ERROR' || row?.code === 'RATE_LIMITED'
+    || status === undefined && isRelayTransitionFailure(row)
     || status === 0 || status === 408 || status === 429 || status !== undefined && status >= 500 && status < 600;
 }
+
+export function providerListConfirmationAfterFailure(
+  confirmed: ProviderListConfirmed | undefined,
+  error: unknown,
+): ProviderListConfirmed | undefined {
+  return isTransientProviderListFailure(error) ? confirmed : undefined;
+}
+
+export const PROVIDER_SHARE_ACTIONABLE_CODES: Readonly<Record<string, IpcErrorCode>> = {
+  NOT_FOUND: 'NOT_FOUND',
+  CONFLICT: 'PRECONDITION_FAILED',
+  PERMISSION_DENIED: 'PERMISSION_DENIED',
+  INVALID_PARAMS: 'INVALID_PARAMS',
+  BAD_REQUEST: 'INVALID_PARAMS',
+  RATE_LIMITED: 'PRECONDITION_FAILED',
+  PROVIDER_SHARE_LINK_USED: 'PROVIDER_SHARE_LINK_USED',
+  PROVIDER_SHARE_LINK_EXPIRED: 'PROVIDER_SHARE_LINK_EXPIRED',
+  PROVIDER_SHARE_SELF: 'PROVIDER_SHARE_SELF',
+  PROVIDER_SHARE_ALREADY_MEMBER: 'PROVIDER_SHARE_ALREADY_MEMBER',
+  PROVIDER_SHARE_IDENTITY_INVALID: 'PROVIDER_SHARE_IDENTITY_INVALID',
+  PROVIDER_SHARE_NOT_HOST_DEVICE: 'PROVIDER_SHARE_NOT_HOST_DEVICE',
+  PROVIDER_SHARE_CROSS_REGION_DISABLED: 'PROVIDER_SHARE_CROSS_REGION_DISABLED',
+};

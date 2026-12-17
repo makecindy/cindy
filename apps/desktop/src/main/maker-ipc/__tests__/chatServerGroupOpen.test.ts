@@ -3,15 +3,20 @@ const fixture = vi.hoisted(() => ({ handle: vi.fn(), latencyMs: 100, profiles: [
   sockets: [] as Array<import('ws').WebSocket>, routes: [] as string[], download: vi.fn(), cacheGeneration: 0, page: [] as unknown[],
   timing: null as null | ((route: string) => { serve: number; deliver: number }),
   offline: false, onFrame: null as null | ((socket: unknown, frame: Record<string, unknown>) => void),
-  companionSettings: null as null | string,
+  companionSettings: null as null | string, historyFlush: vi.fn(), historyDispose: vi.fn(), historySave: vi.fn(),
+  shutdownHistory: null as null | (() => void), endpoint: 'https://chat.cindy.app',
   workspace: { projectDir: '/group/project', plans: {} } as Record<string, unknown> | null }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
-vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => fixture.endpoint }));
+vi.mock('../../lifecycle.js', () => ({ onQuit: (name: string, callback: () => void) => {
+  if (name === 'chat-display-history') fixture.shutdownHistory = callback;
+} }));
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.fn(async () => []), download: fixture.download,
   get cacheGeneration() { return fixture.cacheGeneration; } }) }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => fixture.workspace, save: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ canDisplay: () => true, read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ canDisplay: () => true, read: () => null,
+  save: fixture.historySave, forget: vi.fn(), flush: fixture.historyFlush, dispose: fixture.historyDispose }) }));
 vi.mock('../chatThreadIndexCache.js', () => ({ createChatThreadIndexCache: () => ({ peek: () => undefined, load: async () => null, save: vi.fn(), forget: vi.fn(), flush: async () => undefined, dispose: vi.fn() }), THREAD_INDEX_CACHE_MAX_ENTRIES: 120 }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
@@ -119,6 +124,7 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     vi.stubEnv('XDT_ISOLATED', '1');
     fixture.routes = []; fixture.sockets = []; fixture.profiles = []; fixture.localGroupIds = []; fixture.latencyMs = 100;
     fixture.timing = null; fixture.offline = false; fixture.onFrame = null; fixture.cacheGeneration = 0;
+    fixture.endpoint = 'https://chat.cindy.app';
     fixture.workspace = { projectDir: '/group/project', plans: {} };
     fixture.page = [message];
     fixture.handle.mockImplementation(response);
@@ -128,6 +134,40 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     service = withChatServer(local as unknown as BotGroupChatService, { onChanged } as unknown as BotGroupChatServiceDeps);
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); });
+
+  it('flushes display history before disposing the active chat server on quit', async () => {
+    await warm();
+    await timed(() => service.getGroup(rooms[0]));
+    const canCommit = fixture.historySave.mock.lastCall?.[2] as () => boolean;
+    const authorizedAtFlush: boolean[] = [];
+    fixture.historyFlush.mockImplementationOnce(() => { authorizedAtFlush.push(canCommit()); });
+    fixture.shutdownHistory!();
+    expect(authorizedAtFlush).toEqual([true]);
+    expect(canCommit()).toBe(false);
+    expect(fixture.historyDispose).toHaveBeenCalledTimes(1);
+    expect(local.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['owner', 'endpoint'] as const)('cancels display history when changing %s', async (change) => {
+    service.dispose();
+    fixture.historyDispose.mockClear();
+    vi.stubEnv('XDT_ISOLATED', '0');
+    let owner = { ownerScopeKey: 'first' };
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      ensureLane: vi.fn(), taskName: vi.fn(), dispatch: vi.fn(), abortLane: vi.fn(),
+      captureOwnerScope: () => owner, isOwnerScopeCurrent: scope => scope === owner,
+    });
+    await warm();
+    await timed(() => service.getGroup(rooms[0]));
+    const canCommit = fixture.historySave.mock.lastCall?.[2] as () => boolean;
+    expect(canCommit()).toBe(true);
+    if (change === 'owner') owner = { ownerScopeKey: 'second' };
+    else fixture.endpoint = 'https://other-chat.example';
+    expect(canCommit()).toBe(false);
+    expect(service.chatServer).toBeDefined();
+    expect(fixture.historyDispose).toHaveBeenCalledTimes(1);
+    expect(fixture.historyFlush).not.toHaveBeenCalled();
+  });
 
   it('sends a reply in an already open group without another snapshot and preserves write refusals', async () => {
     fixture.handle.mockImplementation((route, method) => route.endsWith('/members') ? { body: [] }
@@ -158,6 +198,28 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
         : route.endsWith('/messages') && method === 'POST' ? { status: 403, body: { error: { code: 'FORBIDDEN' } } } : response(route));
     expect((await timed(() => service.chatServer!.reply({ ...input, clientId: 'topic-timing-revoked' }))).value)
       .toMatchObject({ ok: false, errorCode: 'FORBIDDEN' });
+  });
+
+  it.each(['standard', 'topic'])('uses the current %s group mode for a bot-authored root after reconnect', async currentMode => {
+    const botId = '20000000-0000-4000-8000-000000000001';
+    const member = { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member' };
+    let mode = currentMode === 'topic' ? 'standard' : 'topic';
+    fixture.handle.mockImplementation((route, method) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupTopicMode: 1 } } };
+      if (route.endsWith('/snapshot')) return { body: { room: { ...room(rooms[0]), chat_mode: mode }, members: [member], messages: [], cursor: '57' } };
+      if (route.endsWith('/members')) return { body: [member] };
+      if (route.endsWith(`/messages/${message.id}`)) return { body: { ...message, authorId: botId, author: member } };
+      if (route.endsWith('/messages') && method === 'POST') return { body: { id: message.id } };
+      return response(route);
+    });
+    await warm(); await timed(() => service.getGroup(rooms[0]));
+    mode = currentMode;
+    await connected();
+    const reply = await timed(() => service.chatServer!.reply({ groupId: rooms[0], rootId: message.id, text: 'Following along',
+      clientId: 'after-mode-change', mentions: { all: false, botIds: [] } }));
+    expect(reply.value).toMatchObject({ ok: true, messageId: message.id });
+    const posts = fixture.handle.mock.calls.filter(([route, method]) => route.endsWith('/messages') && method === 'POST');
+    expect(posts.map(([, , body]) => body.mentions)).toEqual([currentMode === 'topic' ? [] : [botId]]);
   });
 
   it('publishes a posted share directly from its server row before slow room metadata', async () => {
@@ -232,8 +294,25 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(initial.value).toMatchObject({ ok: true, root: { id: message.id }, replies: [{ id: latest.id }] });
     await timed(() => service.chatServer!.thread({ ...input, before: 3 }));
     const warm = await timed(() => service.chatServer!.thread(input));
-    expect(warm.routes.filter(route => /\/(snapshot|members|messages)(\?|\/|$)/.test(route))).toEqual([]);
-    expect(warm.routes).toHaveLength(1);
+    expect(warm.routes).toEqual([]);
+    await connected();
+    await timed(() => service.chatServer!.thread(input));
+    expect((await timed(() => service.chatServer!.thread(input))).routes.some(route => route.includes('/execution-failures?'))).toBe(false);
+    fixture.sockets.at(-1)!.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${rooms[0]}`,
+      cursor: '59',
+      changes: [{ type: 'execution.changed', entityId: 'exec-1', data: { status: 'failed' } }],
+    }));
+    await vi.advanceTimersByTimeAsync(10);
+    const cachedInstant = await timed(() => service.chatServer!.thread({ ...input, cacheOnly: true }));
+    expect(cachedInstant.value).toMatchObject({ ok: true, root: { id: message.id }, replies: [{ id: latest.id }] });
+    expect(cachedInstant.routes).toEqual([]);
+    const cachedMiss = await timed(() => service.chatServer!.thread({ groupId: rooms[0], rootId: '50000000-0000-4000-8000-000000000098', cacheOnly: true }));
+    expect(cachedMiss.value).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    expect(cachedMiss.routes).toEqual([]);
+    const afterExecutionChange = await timed(() => service.chatServer!.thread(input));
+    expect(afterExecutionChange.routes.some(route => route.includes('/execution-failures?'))).toBe(true);
     service.dispose(); service = open();
     const restored = await timed(() => service.chatServer!.thread({ ...input, sourceMessageIds: [old.id] }));
     expect(restored.value).toMatchObject({ ok: true, historyRevision: expect.any(String),

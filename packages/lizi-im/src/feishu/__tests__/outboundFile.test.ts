@@ -59,7 +59,8 @@ import type { IMHost } from '../../types.js';
 
 const tempDirs: string[] = [];
 
-async function readStream(stream: NodeJS.ReadableStream): Promise<string> {
+async function readStream(stream: NodeJS.ReadableStream | Buffer): Promise<string> {
+  if (Buffer.isBuffer(stream)) return stream.toString('utf8');
   const chunks: Buffer[] = [];
   for await (const chunk of stream) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -77,6 +78,7 @@ async function fileFixture(name: string, content: string): Promise<string> {
 
 function stubWindowsPathHelper(candidate: string, outcome = 'success', onFd?: (fd: number) => void) {
   if (process.platform !== 'win32') return null;
+  outbound.setWindowsHandleLoaderForTest(() => null);
   const child = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(),
     kill: vi.fn(() => {
@@ -136,11 +138,257 @@ describe('Feishu parent-chat file reuse', () => {
 
   afterEach(async () => {
     vi.useRealTimers();
+    outbound.setWindowsHandleLoaderForTest(null);
     vi.mocked(childProcess.spawn).mockRestore();
     outbound.unbindClient();
     await Promise.all(
       tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })),
     );
+  });
+
+  it.each([
+    ['report.txt', undefined],
+    ['image.png', undefined],
+    ['report.txt', 'om_original'],
+    ['image.png', 'om_original'],
+  ] as const)('blocks delivery of %s to %s when the caller is revoked during upload', async (filename, replyToMessageId) => {
+    const absPath = await fileFixture(filename, 'attachment body');
+    stubWindowsPathHelper(fsSync.realpathSync.native(absPath));
+    const upload = filename.endsWith('.png') ? mocks.createImage : mocks.createFile;
+    let revoked = false;
+    upload.mockImplementationOnce(async () => {
+      revoked = true;
+      return { file_key: 'file-key', image_key: 'image-key' };
+    });
+    const result = await outbound.sendFile('ou_owner', absPath, filename, {
+      ...(replyToMessageId ? { replyToMessageId } : {}),
+      assertCurrent: () => { if (revoked) throw new Error('Task stopped during upload'); },
+    });
+    expect(upload).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ ok: false, reason: 'UPLOAD_FAIL' });
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    expect(mocks.replyMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['report.txt', 'image.png'])('rejects explicit topic replies before uploading %s to another topic', async filename => {
+    const absPath = await fileFixture(filename, 'attachment body');
+    stubWindowsPathHelper(fsSync.realpathSync.native(absPath));
+    mocks.getMessage.mockResolvedValueOnce({ data: { items: [
+      { message_id: 'om_other', chat_id: 'oc_original', thread_id: 'omt_other' },
+    ] } });
+    const result = await outbound.sendFile('g/oc_original/omt_topic', absPath, filename, {
+      replyToMessageId: 'om_other',
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'SEND_FAIL' });
+    expect(mocks.createFile).not.toHaveBeenCalled();
+    expect(mocks.createImage).not.toHaveBeenCalled();
+    expect(mocks.replyMessage).not.toHaveBeenCalled();
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['report.txt', 'lane', 'receipt'], ['image.png', 'lane', 'receipt'],
+    ['report.txt', 'topic', 'receipt'], ['image.png', 'topic', 'receipt'],
+    ['report.txt', 'threadTs', 'receipt'], ['image.png', 'threadTs', 'receipt'],
+    ['report.txt', 'lane', 'wrong-topic'], ['image.png', 'lane', 'wrong-topic'],
+    ['report.txt', 'lane', 'unsupported'], ['image.png', 'lane', 'unsupported'],
+  ] as const)('verifies explicit same-topic %s replies (%s, %s)', async (filename, targetKind, receipt) => {
+    const stored = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { stored.set(key, value); return true; },
+    } } as IMHost;
+    const absPath = await fileFixture(filename, 'attachment body');
+    stubWindowsPathHelper(fsSync.realpathSync.native(absPath));
+    const location = { chat_id: 'oc_original', thread_id: 'omt_topic' };
+    mocks.getMessage.mockResolvedValueOnce({ data: { items: [{ ...location, message_id: 'om_anchor' }] } });
+    mocks.replyMessage.mockResolvedValueOnce({ code: receipt === 'unsupported' ? 230072 : 0,
+      data: receipt === 'unsupported' ? { message_id: '' } : { ...location, message_id: 'om_answer',
+        ...(receipt === 'wrong-topic' ? { thread_id: 'omt_other' } : {}) } });
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient({ appId: 'cli_topic_file', appSecret: 'test', service: 'feishu' });
+      const topic = 'feishu-topic:om_root:omt_topic:oc_original';
+      const target = targetKind === 'lane' ? 'g/oc_original/omt_topic' : targetKind === 'topic' ? topic : 'ou_owner';
+      const result = await outbound.sendFile(target, absPath, filename, {
+        replyToMessageId: 'om_anchor', ...(targetKind === 'threadTs' ? { threadTs: topic } : {}),
+      });
+      if (receipt === 'receipt') expect(result).toMatchObject({ ok: true, messageId: 'om_answer' });
+      else expect(result).toMatchObject({ ok: false,
+        reason: receipt === 'unsupported' ? 'SEND_REJECTED:230072' : 'SEND_FAIL' });
+      expect(mocks.replyMessage).toHaveBeenCalledExactlyOnceWith({
+        path: { message_id: 'om_anchor' }, data: expect.objectContaining({ reply_in_thread: true }),
+      });
+      expect(mocks.createMessage).not.toHaveBeenCalled();
+      outbound.unbindClient();
+    });
+  });
+
+  it.each(['report.txt', 'image.png'].flatMap(filename =>
+    ['found', 'wrong-topic', 'unreadable', 'unknown', 'revoked', 'rebound'].map(outcome => ({ filename, outcome })),
+  ))('reconciles explicit topic attachments before uploading a retry with a new key (%j)', async ({ filename, outcome }) => {
+    const stored = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { stored.set(key, value); return true; },
+    } } as IMHost;
+    const credentials = { appId: 'cli_explicit_retry', appSecret: 'test', service: 'feishu' as const };
+    const location = { chat_id: 'oc_original', thread_id: 'omt_topic' };
+    const file = await fileFixture(filename, 'same attachment');
+    const retryFile = await fileFixture(filename, 'same attachment');
+    let active = true;
+    mocks.getMessage.mockImplementation(async ({ path: target }) => {
+      if (target.message_id === 'om_anchor') return { data: { items: [{ ...location, message_id: 'om_anchor' }] } };
+      throw new Error('receipt lookup unavailable');
+    });
+    const upload = filename.endsWith('.png') ? mocks.createImage : mocks.createFile;
+    upload.mockResolvedValueOnce({ file_key: 'file-first', image_key: 'image-first' })
+      .mockResolvedValue({ file_key: 'file-fresh', image_key: 'image-fresh' });
+    mocks.replyMessage.mockResolvedValue({ data: { message_id: 'om_accepted' } });
+    if (outcome === 'unknown') mocks.replyMessage.mockRejectedValueOnce(new Error('connection lost after POST'));
+    const send = (source: string) => outbound.sendFile('g/oc_original/omt_topic', source, filename, {
+      replyToMessageId: 'om_anchor',
+      assertCurrent: () => { if (!active) throw new Error('Task stopped during reconciliation'); },
+    });
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(credentials);
+      stubWindowsPathHelper(fsSync.realpathSync.native(file));
+      expect(await send(file)).toMatchObject({ ok: false, ...(outcome === 'unknown' ? {} : { messageId: 'om_accepted' }) });
+      outbound.unbindClient();
+    });
+    mocks.getMessage.mockImplementation(async ({ path: target }) => {
+      if (target.message_id !== 'om_anchor' && outcome === 'unreadable') throw new Error('receipt still unavailable');
+      if (target.message_id !== 'om_anchor' && outcome === 'revoked') active = false;
+      if (target.message_id !== 'om_anchor' && outcome === 'rebound') outbound.bindClient({ ...credentials, appId: 'cli_replaced' });
+      return { data: { items: [{ ...location, message_id: target.message_id,
+        ...(target.message_id !== 'om_anchor' && outcome === 'wrong-topic' ? { thread_id: 'omt_other' } : {}) }] } };
+    });
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(credentials);
+      stubWindowsPathHelper(fsSync.realpathSync.native(retryFile));
+      expect(await send(retryFile)).toMatchObject(outcome === 'found'
+        ? { ok: true, messageId: 'om_accepted' } : { ok: false });
+      expect(mocks.replyMessage).toHaveBeenCalledTimes(1);
+      expect(upload).toHaveBeenCalledTimes(1);
+      if (outcome === 'revoked') {
+        expect(JSON.parse([...stored.values()][0]!).entries).toHaveLength(1);
+      }
+      if (outcome === 'found') {
+        stubWindowsPathHelper(fsSync.realpathSync.native(retryFile));
+        expect(await send(retryFile)).toMatchObject({ ok: true, messageId: 'om_accepted' });
+        expect(mocks.replyMessage).toHaveBeenCalledTimes(2);
+        expect(upload).toHaveBeenCalledTimes(2);
+      }
+      outbound.unbindClient();
+    });
+  });
+
+  it.each(['report.txt', 'image.png'])('reconciles a pre-upgrade per-content receipt for %s', async (filename) => {
+    const stored = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { stored.set(key, value); return true; },
+    } } as IMHost;
+    const credentials = { appId: 'cli_old_receipt', appSecret: 'test', service: 'feishu' as const };
+    const location = { chat_id: 'oc_original', thread_id: 'omt_topic' };
+    const fileKey = 'file_from_previous_version';
+    const imageKey = 'image_from_previous_version';
+    const msgType = filename.endsWith('.png') ? 'image' : 'file';
+    const content = JSON.stringify(msgType === 'image' ? { image_key: imageKey } : { file_key: fileKey });
+    const digest = createHash('sha256').update(JSON.stringify([msgType, content, undefined])).digest('hex');
+    const topicKey = 'om_anchor:omt_topic:oc_original';
+    const identity = JSON.stringify([credentials.appId, credentials.service, 'ou_owner']);
+    const legacyKey = createHash('sha256').update(JSON.stringify([identity, topicKey])).digest('hex');
+    const oldReceiptKey = createHash('sha256').update(JSON.stringify([legacyKey, digest])).digest('hex');
+    stored.set('feishu_unknown_topic_receipts_v1', JSON.stringify({ version: 1, entries: [
+      { key: oldReceiptKey, digest, messageId: 'om_pre_upgrade' },
+    ] }));
+    const file = await fileFixture(filename, 'attachment from before upgrade');
+    mocks.getMessage.mockImplementation(async ({ path: target }) => ({ data: { items: [{
+      ...location,
+      message_id: target.message_id,
+    }] } }));
+    if (msgType === 'image') mocks.createImage.mockResolvedValue({ image_key: imageKey });
+    else mocks.createFile.mockResolvedValue({ file_key: fileKey });
+    mocks.replyMessage.mockResolvedValue({ code: 0, data: {
+      ...location, message_id: 'om_duplicate',
+    } });
+
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(credentials);
+      stubWindowsPathHelper(fsSync.realpathSync.native(file));
+      try {
+        expect(await outbound.sendFile('g/oc_original/omt_topic', file, filename, {
+          replyToMessageId: 'om_anchor',
+        })).toMatchObject({ ok: true, messageId: 'om_pre_upgrade' });
+        expect(msgType === 'image' ? mocks.createImage : mocks.createFile).toHaveBeenCalledOnce();
+        expect(mocks.replyMessage).not.toHaveBeenCalled();
+        expect(mocks.getMessage).toHaveBeenCalledWith({ path: { message_id: 'om_pre_upgrade' } });
+        expect(JSON.parse(stored.get('feishu_unknown_topic_receipts_v1')!).entries)
+          .not.toContainEqual(expect.objectContaining({ key: oldReceiptKey }));
+      } finally {
+        outbound.unbindClient();
+      }
+    });
+  });
+
+  it.each(['report.txt', 'image.png'])('preserves a pre-upgrade %s receipt when cleanup persistence fails', async filename => {
+    const stored = new Map<string, string>();
+    let cleanupWrites = 0;
+    const host = { secrets: {
+      readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => {
+        if (key.endsWith('feishu_unknown_topic_receipts_v1') && JSON.parse(value).entries.length === 0) {
+          cleanupWrites++;
+          if (cleanupWrites === 2) return false;
+        }
+        stored.set(key, value);
+        return true;
+      },
+    } } as IMHost;
+    const credentials = { appId: 'cli_old_receipt_cleanup', appSecret: 'test', service: 'feishu' as const };
+    const location = { chat_id: 'oc_original', thread_id: 'omt_topic' };
+    const msgType = filename.endsWith('.png') ? 'image' : 'file';
+    const content = JSON.stringify(msgType === 'image'
+      ? { image_key: 'image_from_previous_version' }
+      : { file_key: 'file_from_previous_version' });
+    const digest = createHash('sha256').update(JSON.stringify([msgType, content, undefined])).digest('hex');
+    const topicKey = 'om_anchor:omt_topic:oc_original';
+    const identity = JSON.stringify([credentials.appId, credentials.service, 'ou_owner']);
+    const legacyKey = createHash('sha256').update(JSON.stringify([identity, topicKey])).digest('hex');
+    const oldReceiptKey = createHash('sha256').update(JSON.stringify([legacyKey, digest])).digest('hex');
+    stored.set('feishu_unknown_topic_receipts_v1', JSON.stringify({ version: 1, entries: [
+      { key: oldReceiptKey, digest, messageId: 'om_pre_upgrade' },
+    ] }));
+    const file = await fileFixture(filename, 'attachment from before upgrade');
+    mocks.getMessage.mockImplementation(async ({ path: target }) => ({ data: { items: [{
+      ...location,
+      message_id: target.message_id,
+    }] } }));
+    mocks.createFile.mockResolvedValue({ file_key: 'file_from_previous_version' });
+    mocks.createImage.mockResolvedValue({ image_key: 'image_from_previous_version' });
+    mocks.replyMessage.mockResolvedValue({ code: 0, data: {
+      ...location, message_id: 'om_duplicate',
+    } });
+
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(credentials);
+      stubWindowsPathHelper(fsSync.realpathSync.native(file));
+      try {
+        let result = await outbound.sendFile('g/oc_original/omt_topic', file, filename, {
+          replyToMessageId: 'om_anchor',
+        });
+        if (!result.ok) {
+          result = await outbound.sendFile('g/oc_original/omt_topic', file, filename, {
+            replyToMessageId: 'om_anchor',
+          });
+        }
+        expect(result).toMatchObject({ ok: true, messageId: 'om_pre_upgrade' });
+        expect(cleanupWrites).toBe(1);
+        expect(mocks.replyMessage).not.toHaveBeenCalled();
+      } finally {
+        outbound.unbindClient();
+      }
+    });
   });
 
   it('background file is delivered to the original group once and rejects escaped paths', async () => {
@@ -173,9 +421,22 @@ describe('Feishu parent-chat file reuse', () => {
           .rejects.toThrow('NO_ACTIVE_FEISHU_SCOPE');
         expect(mocks.createMessage).toHaveBeenCalledTimes(1);
         const link = path.join(path.dirname(file), 'escape.md');
-        await fs.symlink(outside, link);
-        expect(await outbound.sendReplyFile('g/oc_original', link, path.dirname(file), 'task', undefined, () => true))
-          .toMatchObject({ ok: false, reason: 'PERMISSION_DENIED' });
+        let createdFileLink = false;
+        try {
+          await fs.symlink(outside, link);
+          createdFileLink = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        }
+        if (createdFileLink) {
+          expect(await outbound.sendReplyFile('g/oc_original', link, path.dirname(file), 'task', undefined, () => true))
+            .toMatchObject({ ok: false, reason: 'PERMISSION_DENIED' });
+        } else {
+          const escapedDir = path.join(path.dirname(file), 'escape-dir');
+          await fs.symlink(path.dirname(outside), escapedDir, 'junction');
+          expect(await outbound.sendReplyFile('g/oc_original', path.join(escapedDir, path.basename(outside)), path.dirname(file), 'task', undefined, () => true))
+            .toMatchObject({ ok: false, reason: 'PERMISSION_DENIED' });
+        }
         const hardLink = path.join(path.dirname(file), 'hard-escape.md');
         await fs.link(outside, hardLink);
         expect(await outbound.sendReplyFile('g/oc_original', hardLink, path.dirname(file), 'task', undefined, () => true))
@@ -629,6 +890,130 @@ describe('Feishu parent-chat file reuse', () => {
     }
   });
 
+  it('rejects missing paths, directories as leaf, invalid segments, and invalid fds without spawning PowerShell on Windows', async () => {
+    const allowedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-chain-edge-'));
+    tempDirs.push(allowedRoot);
+    const subDir = path.join(allowedRoot, 'sub');
+    await fs.mkdir(subDir);
+    const targetFile = path.join(subDir, 'report.txt');
+    await fs.writeFile(targetFile, 'ok');
+
+    const rootFd = fsSync.openSync(allowedRoot, fsSync.constants.O_RDONLY);
+    const fileFd = fsSync.openSync(targetFile, fsSync.constants.O_RDONLY);
+    try {
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['sub', 'report.txt']),
+      ).resolves.toBe(true);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['sub', 'missing.txt']),
+      ).resolves.toBe(false);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['missing-dir', 'report.txt']),
+      ).resolves.toBe(false);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['sub']),
+      ).resolves.toBe(false);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['..', 'report.txt']),
+      ).resolves.toBe(false);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['sub', 'report.txt:ads']),
+      ).resolves.toBe(false);
+      await expect(
+        outbound.attestOpenFileWithinDirectory(-1, rootFd, ['sub', 'report.txt']),
+      ).resolves.toBe(false);
+      if (process.platform === 'win32') {
+        expect(childProcess.spawn).not.toHaveBeenCalled();
+      }
+    } finally {
+      fsSync.closeSync(fileFd);
+      fsSync.closeSync(rootFd);
+    }
+  });
+
+  it('rejects a file reached through a leaf symlink', async () => {
+    const allowedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-leaf-link-'));
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-leaf-secret-'));
+    tempDirs.push(allowedRoot, outsideRoot);
+    const outsideFile = path.join(outsideRoot, 'secret.txt');
+    await fs.writeFile(outsideFile, 'secret');
+    const linkFile = path.join(allowedRoot, 'alias.txt');
+    try {
+      await fs.symlink(outsideFile, linkFile);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
+      throw error;
+    }
+
+    const rootFd = fsSync.openSync(allowedRoot, fsSync.constants.O_RDONLY);
+    const sourceFd = fsSync.openSync(outsideFile, fsSync.constants.O_RDONLY);
+    try {
+      await expect(
+        outbound.attestOpenFileWithinDirectory(sourceFd, rootFd, ['alias.txt']),
+      ).resolves.toBe(false);
+    } finally {
+      fsSync.closeSync(sourceFd);
+      fsSync.closeSync(rootFd);
+    }
+  });
+
+  it('attests Windows handle path natively via koffi without spawning PowerShell', async () => {
+    if (process.platform !== 'win32') return;
+    const absPath = await fileFixture('原生路径.txt', 'native koffi');
+    const expectedPath = fsSync.realpathSync.native(absPath);
+    const fd = fsSync.openSync(absPath, fsSync.constants.O_RDONLY);
+    try {
+      const stat = fsSync.fstatSync(fd, { bigint: true });
+      await expect(
+        outbound.attestedRealPath(fd, { dev: String(stat.dev), ino: String(stat.ino) }),
+      ).resolves.toBe(expectedPath);
+      expect(childProcess.spawn).not.toHaveBeenCalled();
+    } finally {
+      fsSync.closeSync(fd);
+    }
+  });
+
+  it('falls back to PowerShell containment helper when native koffi bindings are unavailable on Windows', async () => {
+    if (process.platform !== 'win32') return;
+    const allowedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-fallback-'));
+    tempDirs.push(allowedRoot);
+    const targetFile = path.join(allowedRoot, 'report.txt');
+    await fs.writeFile(targetFile, 'fallback');
+    outbound.setWindowsHandleLoaderForTest(() => null);
+
+    const rootFd = fsSync.openSync(allowedRoot, fsSync.constants.O_RDONLY);
+    const fileFd = fsSync.openSync(targetFile, fsSync.constants.O_RDONLY);
+    try {
+      for (const [stdoutText, exitCode, expected] of [
+        ['1', 0, true],
+        ['', 1, false],
+      ] as const) {
+        const child = Object.assign(new EventEmitter(), {
+          stdout: new PassThrough(),
+          kill: vi.fn(),
+        });
+        vi.mocked(childProcess.spawn).mockImplementationOnce((_command, _args, options) => {
+          expect((options!.stdio as [number, string, number])[0]).toBe(rootFd);
+          expect((options!.stdio as [number, string, number])[2]).toBe(fileFd);
+          const encoded = (options!.env as Record<string, string>).CINDY_HANDLE_SEGMENTS;
+          expect(JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'))).toEqual(['report.txt']);
+          queueMicrotask(() => {
+            child.stdout.end(Buffer.from(stdoutText, 'utf8'));
+            child.emit('close', exitCode);
+          });
+          return child as unknown as childProcess.ChildProcess;
+        });
+        await expect(
+          outbound.attestOpenFileWithinDirectory(fileFd, rootFd, ['report.txt']),
+        ).resolves.toBe(expected);
+      }
+      expect(childProcess.spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      fsSync.closeSync(fileFd);
+      fsSync.closeSync(rootFd);
+    }
+  });
+
   it('uploads an image once and reuses its image_key for the parent chat', async () => {
     const absPath = await fileFixture('preview.png', 'trusted image');
     stubWindowsPathHelper(absPath);
@@ -709,6 +1094,7 @@ describe('Feishu parent-chat file reuse', () => {
 
   it('does not attest a path-based fallback when the Windows helper is unavailable', async () => {
     const absPath = await fileFixture('report.txt', 'trusted report');
+    outbound.setWindowsHandleLoaderForTest(() => null);
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     const realStat = fsSync.statSync.bind(fsSync);
     const stat = vi.spyOn(fsSync, 'statSync').mockImplementation(((

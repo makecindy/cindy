@@ -68,8 +68,11 @@ it('refreshes a cached guide and merges overlapping forced reads', async () => {
   const refresh = cache.load(modelId, true);
   expect(cache.load(modelId, true)).toBe(refresh);
   const next = { ...realtimeVoice, speed: { min: 0.5, max: 2, default: 1 } };
-  fresh.resolve({ ...response(), guide: { ...response().guide, realtimeVoice: next } });
-  await expect(refresh).resolves.toEqual(next);
-  await expect(cache.load(modelId)).resolves.toEqual(next);
+  fresh.resolve({
+    ...response(),
+    guide: { ...response().guide, revision: 'guide-r2', realtimeVoice: next },
+  });
+  await expect(refresh).resolves.toEqual({ ...next, revision: 'guide-r2' });
+  await expect(cache.load(modelId)).resolves.toEqual({ ...next, revision: 'guide-r2' });
   expect(fetch).toHaveBeenCalledTimes(2);
 });

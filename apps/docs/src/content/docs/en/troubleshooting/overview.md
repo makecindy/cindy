@@ -4,19 +4,41 @@ description: "Search an error code, check the model or device and gather diagnos
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/maker-ipc/chatServerAgentTools.ts"
+  - "packages/lizi-mcps/src/xdt-helper/groups.ts"
+  - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
+  - "apps/desktop/src/renderer/lib/catalogRecovery.ts"
+  - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/remote-ssh/connect-failure.ts"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/desktop/src/main/maker-ipc/botCompactRuntimeRefresh.ts"
+  - "apps/desktop/src/renderer/features/bots/BotGroupRuntimeFailureNotice.tsx"
+  - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
+  - "apps/mobile/src/session/InlineQueueSection.tsx"
+  - "apps/mobile/src/session/inputProjectionError.ts"
+verified: 2026-12-16
+verifiedRevision: 14294af6463b80e5b581a0145b87f8cedef0bd8d
 ---
 
 Copy the code from the message and search this site, or open the [error code reference](/docs/en/reference/errors/). The reference follows the desktop messages in the repository.
 
+- **Remote or shared models are missing on desktop.** Open the model picker next to the message box and select the original source. Cindy retries failed reads when the connection returns. A previous model name may still appear while Cindy checks access. Select **Reload models** to try again. If the other computer is offline, wait for it to reconnect. If the share was removed, choose another source or ask for a new invitation.
+- **A plugin engine reports that the selected model is unavailable at startup.** If **Choose another model** appears on desktop, select an available model for this task, then click **Retry** to send the original queued message. Opening the picker leaves the message in the queue.
+- If Codex shows “This request exceeds the available budget.”, shorten the request or choose a model with a larger available budget before retrying.
 - **Model returned HTTP 400** — Note the model and provider used in the task. Check the endpoint, protocol and model ID in the connection settings. Try a short text-only message in a new task. The provider's response may identify an unsupported input or invalid parameter.
 - **Phone cannot find computer** — Check the account, edition, computer status and same-account control permission. [Connect a phone](/docs/en/devices/mobile/)
 - **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)
-- **`LAZY_CREATE_FAILED`** — Cindy could not start the task's session. Read the message after the code. If it names an account limit, check that account's allowance or select another available connection, then retry.
+- **`LAZY_CREATE_FAILED`** — Cindy could not start the task's session. Read the message after the code. If it names an account limit, check that account's allowance or select another available connection, then retry. If your phone says that Pi timed out while resuming the task and the message is still queued, tap **Retry Send** to retry the original message at the front of the queue.
+
+If the built-in group assistant reports that no model is available, the member who sent the request can check their **Execution computer** in group settings. On that computer, choose an available model or smart route in **New task**, then mention the assistant in a new topic. Existing topics can reuse their original task. If an invited buddy failed, ask its owner to check the model in buddy settings.
+
+When you ask a buddy to post in a group and mention another buddy, a successful send confirms that the message was posted. If Cindy can’t confirm whether the other buddy started work, check the original group message for a reply or failure notice before sending it again.
+
+If your buddy fails to reply to a group mention, open the failure notice beside your message on the computer running the buddy. If the model doesn’t support the selected reasoning effort, choose a model or reasoning effort in **buddy settings**. If you chose a model specifically for this group, use **Group runtime settings** instead. Save the change and mention the buddy again in the same topic.
+
+If a teammate you mentioned hits a remote task limit, open the failure notice beside your group message to see which limit was reached. Ask the teammate’s owner to archive unused remote tasks, then mention the teammate again.
 
 ## Report a problem
 

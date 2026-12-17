@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import type { ProviderShareBudgetStatus } from './providerShareBudget';
+import type {
+  ProviderShareBudgetStatus,
+  ProviderShareMemberTokenLimitStatus,
+} from './providerShareBudget';
 import type { ProviderUsageDayView } from './providerShare';
 
 export const PROVIDER_SHARE_INSIGHTS_CHANNEL = 'provider-share:insights:v1';
@@ -13,6 +16,7 @@ export interface ProviderShareVisibility {
 export interface ProviderShareQuotaAccount {
   state: 'ready' | 'unsupported' | 'unavailable' | 'offline' | 'needs-update' | 'unlimited';
   updatedAt: number | null;
+  routing?: { models: string[]; coolingScopes: Record<string, number> };
   windows: Array<{
     kind: 'session' | 'week' | 'scoped';
     label: string | null;
@@ -58,6 +62,7 @@ export interface ProviderShareUsageDetails {
 export interface ProviderShareInsights {
   version: 1;
   memberBudget?: ProviderShareBudgetStatus | null;
+  memberTokenLimit?: ProviderShareMemberTokenLimitStatus | null;
   capabilities: ProviderShareVisibility;
   status: {
     quota: 'disabled' | 'ready' | 'unavailable';
@@ -73,6 +78,11 @@ const money = z.object({ amount: number, currency: z.enum(['USD', 'CNY']) });
 const quotaAccount = z.object({
   state: z.enum(['ready', 'unsupported', 'unavailable', 'offline', 'needs-update', 'unlimited']),
   updatedAt: timestamp.nullable(),
+  routing: z.object({
+    models: z.array(z.string().min(1).max(256)).max(200),
+    coolingScopes: z.record(z.string().max(262), timestamp)
+      .refine(scopes => Object.keys(scopes).length <= 64),
+  }).optional().catch(undefined),
   windows: z
     .array(
       z.object({
@@ -116,6 +126,17 @@ const schema = z.object({
       tokens: number.min(0).nullable(), usedPercent: number.min(0).max(100).nullable(),
       limitPercent: number.positive().max(100), wouldBlock: z.boolean(), blocked: z.boolean(),
     })).max(32),
+  }).nullable().optional(),
+  memberTokenLimit: z.object({
+    state: z.enum(['recorded', 'empty', 'unavailable']),
+    enabled: z.boolean(),
+    windowStart: z.iso.date(),
+    windowEnd: z.iso.date(),
+    nextWindowAt: timestamp,
+    usedTokens: number.min(0).nullable(),
+    limitTokens: number.positive().nullable(),
+    wouldBlock: z.boolean(),
+    blocked: z.boolean(),
   }).nullable().optional(),
   capabilities: z.object({ quota: z.boolean(), usage: z.boolean() }),
   status: z.object({

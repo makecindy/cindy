@@ -17,7 +17,8 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (styles: unknown) => styles },
     View: ({ children, testID, style, ...events }: any) => {
       if (testID === 'settings.wallpaper.visibility') h.slider = events as SliderEvents;
-      return el('div', { 'data-testid': testID, 'data-fill': Object.assign({}, ...[style].flat()).backgroundColor }, children);
+      const flat = Object.assign({}, ...[style].flat());
+      return el('div', { 'data-testid': testID, 'data-fill': flat.backgroundColor, 'data-padding-left': flat.paddingLeft }, children);
     },
     ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   };
@@ -47,6 +48,11 @@ vi.mock('@/platform/chrome/NativeChromeBackButton', async () => {
 vi.mock('@/session/SettingsGroupRows', () => ({ SettingsCardFill: { Provider: ({ children }: any) => children }, SettingsGroup: ({ children }: { children: React.ReactNode }) =>
   h.showAdjustment && React.Children.toArray(children).some(child =>
     React.isValidElement<{ id?: string }>(child) && child.props.id === 'visibility') ? children : null, ActionInfoRow: () => null, useSettingsRowStyles: () => ({}) }));
+vi.mock('@/session/SessionHeaderNativeControls', async () => {
+  const { createElement: el } = await import('react');
+  return { SessionHeaderNativeBlur: ({ height }: { height: number }) => el('div', { 'data-testid': 'settings.headerBlur', 'data-height': height }) };
+});
+vi.mock('@/session/useOptionalHeaderHeight', () => ({ useOptionalHeaderHeight: () => 88 }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.palettes[h.mode], mode: h.mode }), useThemedStyles: (fn: any) => fn(tokens.palettes[h.mode]) };
@@ -136,10 +142,21 @@ describe('SettingsSubpage', () => {
       act(() => root.render(React.cloneElement(page)));
       const native = host.querySelector('header[data-native-transparent="true"]')!;
       expect(native.contains(byTestID('settings.voice.title'))).toBe(true);
-      expect(native.getAttribute('data-native-fill')).toBe(fill ?? 'transparent');
-      expect(native.hasAttribute('data-native-material')).toBe(selected !== 'none');
+      expect(native.getAttribute('data-native-fill')).toBe('transparent');
+      expect(native.hasAttribute('data-native-material')).toBe(false);
       expect(native.querySelector('[data-fill]')).toBeNull();
+      expect(Boolean(byTestID('settings.headerBlur'))).toBe(selected !== 'none');
     }
+  });
+
+  it('starts only the requested pane header after the window controls', () => {
+    h.os = 'ios';
+    act(() => root.render(<>
+      <SettingsPaneHeader leadingInset={134} title="Settings" titleTestID="settings.title" onBack={() => {}} />
+      <SettingsPaneProvider value>{React.cloneElement(page)}</SettingsPaneProvider>
+    </>));
+    expect(byTestID('settings.title')!.parentElement!.getAttribute('data-padding-left')).toBe('134');
+    expect(byTestID('settings.voice.title')!.parentElement!.hasAttribute('data-padding-left')).toBe(false);
   });
 
   it('uses the current wallpaper picker preview for the Android back button and title', async () => {

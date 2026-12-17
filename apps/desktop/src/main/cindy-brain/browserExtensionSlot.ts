@@ -73,7 +73,8 @@ interface Entry {
 }
 
 interface SavedBrowserExtensionState {
-  trustedClients: unknown[];
+  trustedClients?: unknown[];
+  launchHint?: unknown;
   unstamped?: true;
 }
 
@@ -199,6 +200,11 @@ export class GhostBrowserExtensionSlot {
       ghostId: ghost.manifest.id,
       installedVersion: ghost.manifest.version,
       extensionIds: needs.extensionIds,
+      onLaunchHintChanged: launchHint => {
+        if (this.isLive(entry) && this.admits() && mayProvidePageControl(entry.ghost)) {
+          void this.persist(entry, { launchHint });
+        }
+      },
       ...(native ? { nativeToken: native.token } : {}),
       onRelay: (notice) => void this.relay(instanceId, notice),
       ...(this.deps.onOpenTask ? { onOpenTask: (taskId) => this.deps.onOpenTask!(taskId) } : {}),
@@ -213,7 +219,7 @@ export class GhostBrowserExtensionSlot {
       native,
       ready: Promise.resolve(),
       closing: false,
-      saved: { trustedClients: [] },
+      saved: {},
       source: packageSource(ghost),
       writes: Promise.resolve(),
       cacheDir,
@@ -227,7 +233,8 @@ export class GhostBrowserExtensionSlot {
       if (saved) {
         entry.saved = saved;
         try {
-          bridge.setTrustedClients(saved.trustedClients);
+          if (saved.trustedClients) bridge.setTrustedClients(saved.trustedClients);
+          if (saved.launchHint && !saved.unstamped) bridge.restoreLaunchHint(saved.launchHint);
         } catch (err) {
           this.deps.log?.warn('browser extension saved pairings rejected', {
             instanceId,
@@ -236,7 +243,7 @@ export class GhostBrowserExtensionSlot {
         }
       }
       await bridge.start();
-      if (!saved) void this.requestPairings(instanceId);
+      if (!saved?.trustedClients) void this.requestPairings(instanceId);
       if (native) {
         const installed = await native.install(bridge.listeningPort, needs.extensionIds);
         this.nativeInstallFinished(entry, installed);
@@ -628,6 +635,7 @@ export class GhostBrowserExtensionSlot {
         version?: unknown;
         source?: unknown;
         trustedClients?: unknown;
+        launchHint?: unknown;
       };
       if (raw?.version !== 1) return null;
       if (raw.source !== undefined && raw.source !== source) {
@@ -640,7 +648,8 @@ export class GhostBrowserExtensionSlot {
         return null;
       }
       return {
-        trustedClients: Array.isArray(raw.trustedClients) ? raw.trustedClients : [],
+        ...(Array.isArray(raw.trustedClients) ? { trustedClients: raw.trustedClients } : {}),
+        ...(raw.source === source && raw.launchHint ? { launchHint: raw.launchHint } : {}),
         ...(raw.source === undefined ? { unstamped: true as const } : {}),
       };
     } catch {
@@ -671,7 +680,7 @@ export class GhostBrowserExtensionSlot {
       if (!this.admits() || this.deps.policyDir() !== cacheDir) return;
       await fs.writeFile(
         tmp,
-        JSON.stringify({ version: 1, source, trustedClients: saved.trustedClients }),
+        JSON.stringify({ version: 1, source, trustedClients: saved.trustedClients, launchHint: saved.launchHint }),
         { mode: 0o600 },
       );
       if (!this.admits() || this.deps.policyDir() !== cacheDir) { await fs.rm(tmp, { force: true }); return; }

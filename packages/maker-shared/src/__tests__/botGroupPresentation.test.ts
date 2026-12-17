@@ -14,12 +14,15 @@ import {
   canSkipBotGroupPlanStep,
   isBotGroupDivisionBlocked,
   mergeBotGroupMessages,
+  groupOwnBotGroupMessageFailures,
   projectBotGroupExecutionFailures,
   botGroupExecutionFailureBatches,
   botGroupSidebarPlanPreview,
   chatGroupHumanDisplayName,
   chatGroupMentionRoster,
   chatGroupMemberName,
+  chatGroupOwnedCompanionLabels,
+  chatGroupQualifiedMemberName,
   chatGroupMembership,
   groupAssistantComputerOptions,
   chatGroupOwnerName,
@@ -30,6 +33,8 @@ import {
   botGroupActivityAt,
   collapseBotGroupMemberJoined,
   botGroupListMessage,
+  readBotGroupListMessagePage,
+  type BotGroupListCandidate,
   botGroupListTaskTitle,
   botGroupCodeRefLabel,
   describeBotGroupThreadRootFallback,
@@ -38,16 +43,34 @@ import {
   formatBotGroupThreadRootTitle,
   hasActionableGroupThreads,
   isBotGroupThreadActionable,
+  botGroupThreadPreview,
+  runningBotGroupThreadIds,
+  includeRunningThreadRoots,
   isBotGroupThreadMine,
   pickBotGroupThreadDisplayRefs,
 } from '../botGroupPresentation.js';
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
+import { createBotGroupMemberSearch } from '../botGroupMemberSearch.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
+import { createBotLanePermissionPolicy } from '../botGroupChat.js';
 import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
-import { botGroupDeletedThreadRootIds, botGroupThreadMutationSignature, botGroupThreadReadSignature, chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+
+it('keeps plugin IM permissions in the policy used by the inline database worker', () => {
+  const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
+  const guest = `im:plugin:0123456789ab:guest:${'0'.repeat(64)}`;
+  const paired = `im:plugin:0123456789ab:owner:${'1'.repeat(64)}`;
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', guest)).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', `${paired}:ask`)).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', `${paired}:auto`)).toBe('auto');
+  expect(effectiveBotLanePermissionMode('ask', 'channel', `${paired}:auto`)).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', paired)).toBe('bypassPermissions');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:sample:access:tools:1:policy:ro')).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:sample:access:tools:1:policy:auto')).toBe('auto');
+});
 
 it('labels eligible group computers from the directory without changing their routing IDs', () => {
   const computers = ['c', 'a', 'b'].map(id => ({ id, name: id }));
@@ -148,12 +171,38 @@ describe('group list activity', () => {
     const task = at(7, { content: [{ type: 'card', namespace: 'cindy.task', schemaRevision: 2, fallback: '[任务] 修登录 · 进行中 · English progress',
       data: { taskId: 'task-1', deviceId: null, title: '修登录', state: 'running', requesterName: '小满', botName: '阿布' } }] });
     const joined = at(8, { origin: 'system', author: { kind: 'system' }, content: [{ type: 'card', namespace: 'cindy.membership', schemaRevision: 1,
-      fallback: '', data: { type: 'member.joined', actorId: 'a', displayName: 'Taylor' } }] });
+      fallback: 'Taylor joined the group', data: { type: 'member.joined', actorId: 'a', displayName: 'Taylor' } }] });
     expect(botGroupListMessage([human, task, notSaid.topicReply])).toBe(task);
     expect(botGroupListTaskTitle(task)).toBe('修登录');
-    expect(botGroupListMessage([task, joined, notSaid.replyFailed])).toBe(joined);
+    expect(botGroupListMessage([task, joined, notSaid.replyFailed])).toBe(task);
+    expect(botGroupListMessage([joined])).toBeUndefined();
     expect(botGroupListMessage(Object.values(notSaid))).toBeUndefined();
     expect(botGroupListMessage([])).toBeUndefined();
+  });
+
+  it('pages past consecutive join notices and stops after the bounded page cap', async () => {
+    const joinedAt = (seq: number) => ({
+      seq: String(seq), deleted: false, threadRootId: null, origin: 'system', author: { kind: 'system' },
+      content: [{ type: 'card', namespace: 'cindy.membership', schemaRevision: 1, fallback: 'Taylor joined', data: { type: 'member.joined' } }],
+    });
+    const spoken = { seq: '10', deleted: false, threadRootId: null, author: { kind: 'human' }, content: [{ type: 'text', text: '早安' }] };
+    const calls: string[] = [];
+    const found = await readBotGroupListMessagePage<BotGroupListCandidate>(async query => {
+      calls.push(query.toString());
+      if (!query.get('before')) return Array.from({ length: 20 }, (_, i) => joinedAt(100 - i));
+      return [spoken];
+    });
+    expect(calls).toEqual(['limit=20', 'limit=20&before=81']);
+    expect(found).toEqual([spoken]);
+
+    let pagesRead = 0;
+    const capped = await readBotGroupListMessagePage(async query => {
+      pagesRead += 1;
+      const start = query.get('before') ? Number(query.get('before')) - 1 : 300;
+      return Array.from({ length: 20 }, (_, i) => joinedAt(start - i));
+    });
+    expect(pagesRead).toBe(10);
+    expect(capped).toEqual([]);
   });
 });
 
@@ -260,6 +309,21 @@ describe('server group membership affordances', () => {
   });
   it('does not infer a server permission for a legacy local group', () => {
     expect(chatGroupMembership({ members: [self, ownBot] })).toMatchObject({ owner: false, manager: false, canLeave: false });
+  });
+  it('ranks admins before earliest-joined human members for sole-owner transfer and distinguishes sole-owner dissolve', () => {
+    const ownerSelf = { actorId: 'me', actorKind: 'human', isSelf: true, role: 'owner' } as BotGroupMemberView;
+    const earlyMember = { actorId: 'u1', actorKind: 'human', isOwned: false, role: 'member' } as BotGroupMemberView;
+    const laterAdmin = { actorId: 'u2', actorKind: 'human', isOwned: false, role: 'admin' } as BotGroupMemberView;
+    const secondAdmin = { actorId: 'u3', actorKind: 'human', isOwned: false, role: 'admin' } as BotGroupMemberView;
+    const bot = { actorId: 'b1', actorKind: 'bot', isOwned: true, role: 'member' } as BotGroupMemberView;
+    const withPeers = chatGroupMembership({ serverBacked: true, members: [ownerSelf, bot, earlyMember, laterAdmin, secondAdmin] });
+    expect(withPeers.mustTransferToLeave).toBe(true);
+    expect(withPeers.mustDissolveToLeave).toBe(false);
+    expect(withPeers.transferCandidates.map(member => member.actorId)).toEqual(['u2', 'u3', 'u1']);
+    const onlyBots = chatGroupMembership({ serverBacked: true, members: [ownerSelf, bot] });
+    expect(onlyBots.mustTransferToLeave).toBe(false);
+    expect(onlyBots.mustDissolveToLeave).toBe(true);
+    expect(onlyBots.transferCandidates).toEqual([]);
   });
 });
 
@@ -689,15 +753,18 @@ describe('enterprise human display name formatting', () => {
     expect(chatGroupHumanDisplayName({ actorKind: 'bot', name: 'Cindy', orgName: '星辰科技', showOrgName: true })).toBe('Cindy');
   });
 
-  it('keeps companion owner labels on the human base name without nested org suffixes', () => {
-    const owner = { id: 'h1', kind: 'human', state: 'joined', name: '林知行' };
+  it('keeps companion owner labels on the human base name without nested org suffixes when disambiguating collisions', () => {
+    const owner = { id: 'h1', kind: 'human', state: 'joined', name: '林知行', orgName: '星辰科技', showOrgName: true };
+    const groupCindy = { id: 'cindy', kind: 'bot', state: 'joined', name: 'Cindy', assistant: true };
     const bot = { id: 'b1', kind: 'bot', state: 'joined', name: 'Cindy', ownerActorId: 'h1', ownerName: '林知行' };
     expect(chatGroupOwnerName(bot, [owner, bot])).toBe('林知行');
-    expect(chatGroupMemberName(bot, [owner, bot])).toBe('Cindy (林知行)');
+    expect(chatGroupMemberName(bot, [owner, bot])).toBe('Cindy');
+    expect(chatGroupMemberName(bot, [owner, bot, groupCindy])).toBe('Cindy (林知行)');
+    expect(chatGroupMemberName(bot, [owner, bot, groupCindy], undefined, { assistantEnabled: false })).toBe('Cindy');
   });
 });
 
-describe('companion labels as the signed-in account reads them', () => {
+describe('companion labels with collision-only disambiguation', () => {
   const me = { id: 'me', kind: 'human', state: 'joined', name: 'Chris' };
   const ann = { id: 'ann', kind: 'human', state: 'joined', name: 'Ann' };
   const companion = (id: string, name: string, ownerActorId: string) => ({ id, kind: 'bot', state: 'joined', name, ownerActorId });
@@ -705,38 +772,41 @@ describe('companion labels as the signed-in account reads them', () => {
   const myOther = companion('my-other', '蓝杉', 'me');
   const myNamesake = companion('my-namesake', '青禾', 'me');
   const hers = companion('hers', '青禾', 'ann');
+  const herUnique = companion('her-unique', 'XD Game', 'ann');
   const namesakeOfAnn = companion('ann-namesake', 'Ann', 'me');
   const namesakeOfCindy = companion('cindy-namesake', 'Cindy', 'me');
   const namesakeOfOrgMember = companion('org-namesake', 'Ann · Studio', 'me');
   const groupCindy = { id: 'cindy', kind: 'bot', state: 'joined', name: 'Cindy', assistant: true };
-  const members = [me, { ...ann, orgName: 'Studio', showOrgName: true }, mine, myOther, myNamesake, hers,
+  const members = [me, { ...ann, orgName: 'Studio', showOrgName: true }, mine, myOther, myNamesake, hers, herUnique,
     namesakeOfAnn, namesakeOfCindy, namesakeOfOrgMember, groupCindy];
 
   it.each([
-    ['my own companion reads plainly, also beside another of mine', mine, 'me', '蓝杉'],
-    ['mine as someone else reads it', mine, 'ann', '蓝杉 (Chris)'],
-    ['someone else\'s companion keeps its owner', hers, 'me', '青禾 (Ann)'],
+    ['my own unique companion reads plainly, also beside another of mine', mine, 'me', '蓝杉'],
+    ['unique companion reads plainly for other readers too', mine, 'ann', '蓝杉'],
+    ['someone else\'s unique companion reads plainly without owner suffix', herUnique, 'me', 'XD Game'],
+    ['someone else\'s colliding companion keeps its owner', hers, 'me', '青禾 (Ann)'],
     ['mine sharing the name of someone else\'s companion keeps the suffix', myNamesake, 'me', '青禾 (Chris)'],
     ['and so does theirs for its own owner', hers, 'ann', '青禾 (Ann)'],
     ['mine sharing a person\'s name keeps the suffix', namesakeOfAnn, 'me', 'Ann (Chris)'],
     ['mine sharing the group Cindy\'s name keeps the suffix', namesakeOfCindy, 'me', 'Cindy (Chris)'],
     ['mine sharing a person\'s organization-qualified name keeps the suffix', namesakeOfOrgMember, 'me', 'Ann · Studio (Chris)'],
-    ['text everyone reads keeps every owner', mine, undefined, '蓝杉 (Chris)'],
+    ['shared text keeps unique companions plain regardless of viewer', mine, undefined, '蓝杉'],
+    ['shared text still disambiguates colliding companions', hers, undefined, '青禾 (Ann)'],
   ] as const)('%s', (_case, member, selfId, label) => {
     expect(chatGroupMemberName(member, members, selfId)).toBe(label);
   });
 
-  it('never labels my own companions when nobody else is in the group, except for companions reading names', () => {
+  it('disambiguates active collisions uniformly even when other humans have left, and ignores left bots', () => {
     const herLeftBehind = { ...hers, ownerName: 'Ann' };
-    const alone = [me, { ...ann, state: 'left' }, mine, myNamesake, herLeftBehind, namesakeOfCindy, groupCindy];
+    const leftBot = { ...companion('left-bot', '蓝杉', 'ann'), state: 'left', ownerName: 'Ann' };
+    const alone = [me, { ...ann, state: 'left' }, mine, leftBot, myNamesake, herLeftBehind, namesakeOfCindy, groupCindy];
     expect([mine, myNamesake, namesakeOfCindy, herLeftBehind].map(member => chatGroupMemberName(member, alone, 'me')))
-      .toEqual(['蓝杉', '青禾', 'Cindy', '青禾 (Ann)']);
-    expect([mine, myNamesake, namesakeOfCindy].map(member => chatGroupMemberName(member, alone, 'me', { everyNamesake: true })))
-      .toEqual(['蓝杉', '青禾 (Chris)', 'Cindy (Chris)']);
+      .toEqual(['蓝杉', '青禾 (Chris)', 'Cindy (Chris)', '青禾 (Ann)']);
+    expect(chatGroupMemberName(namesakeOfCindy, alone, 'me', { assistantEnabled: false })).toBe('Cindy');
   });
 
-  it('keeps the owner on my own companion in a direct room, which projects no members', () => {
-    expect(chatGroupMemberName({ ...mine, ownerName: 'Chris' }, [], 'me')).toBe('蓝杉 (Chris)');
+  it('keeps unique companion plain when no other members are projected', () => {
+    expect(chatGroupMemberName({ ...mine, ownerName: 'Chris' }, [], 'me')).toBe('蓝杉');
   });
 
   it.each([false, true])('keeps projected names individually addressable (agent roster: %s)', everyNamesake => {
@@ -746,15 +816,17 @@ describe('companion labels as the signed-in account reads them', () => {
     const group = [me, ann, chained, namesake, other];
     const roster = [other, namesake, chained].map(member => ({
       botId: member.id, name: chatGroupMemberName(member, group, 'me', { everyNamesake }),
-      displayName: member.name, aliases: [chatGroupMemberName(member, group)],
+      displayName: member.name, aliases: [chatGroupQualifiedMemberName(member, group)],
     }));
     expect(roster.map(member => member.name)).toEqual([
-      'Pico (Ann)', 'Pico (Ann) (Chris)', 'Pico (Ann) (Chris) (Chris)',
+      'Pico', 'Pico (Ann) (Chris)', 'Pico (Ann) (Chris) (Chris)',
     ]);
     for (const member of roster) {
       expect(resolveBotGroupMentions(`@${member.name} 请检查`, { members: roster, allLabels: [] }).botIds)
         .toEqual([member.botId]);
     }
+    expect(resolveBotGroupMentions('@Pico (Ann) 请检查', { members: roster, allLabels: [] }).botIds)
+      .toEqual([other.id]);
   });
 
   it.each(['multiplayer', 'solo agent', 'solo composer'] as const)('does not retarget a legacy complete name (%s)', mode => {
@@ -767,43 +839,54 @@ describe('companion labels as the signed-in account reads them', () => {
       avatar: '', avatarColor: '', status: 'active',
     }));
     const members = mode === 'solo agent' ? views.map((member, index) => ({
-      ...member, aliases: [chatGroupMemberName([pico, literal][index]!, group)],
+      ...member, aliases: [chatGroupQualifiedMemberName([pico, literal][index]!, group)],
     })) : chatGroupMentionRoster(views);
     const input = { members, allLabels: [] };
-    const text = '@Pico (Chris) 请检查';
-    expect(resolveBotGroupMentions(text, input).botIds).toEqual(mode === 'solo composer' ? [] : ['pico']);
+    expect(views.map(member => member.name)).toEqual(['Pico', 'Pico (Chris) (Chris)']);
+    expect(resolveBotGroupMentions('@Pico (Chris) 请检查', input).botIds).toEqual(['pico']);
     expect(resolveBotGroupMentions('@Pico (Chris) (Chris) 请检查', input).botIds).toEqual(['literal']);
-    if (mode === 'solo composer') {
-      expect(views.map(member => member.name)).toEqual(['Pico', 'Pico (Chris)']);
-      expect(ambiguousBotGroupMentionLabels(text, input)).toEqual(['Pico (Chris)']);
-      expect(splitBotGroupRelaySteps(text, input)).toBeNull();
-      expect(resolveBotGroupMentions(text, {
-        ...input, tracked: [{ botId: 'literal', label: 'Pico (Chris)', start: 0 }],
-      }).botIds).toEqual(['literal']);
-    }
   });
 
-  it('lets the composer read an old 「伙伴名 (所属用户)」 draft as my own companion, alone with the group Cindy', () => {
+  it('disambiguates own Cindy alongside group Cindy and keeps legacy @Cindy (Chris) addressable', () => {
     const view = (member: typeof namesakeOfCindy | typeof groupCindy, alone: Parameters<typeof chatGroupMemberName>[1]) => ({
-      botId: member.id, actorId: member.id, actorKind: 'bot', isOwned: 'ownerActorId' in member && member.ownerActorId === 'me',
+      botId: member.id, actorId: member.id, actorKind: 'bot',
+      assistant: 'assistant' in member && member.assistant === true,
+      isOwned: 'ownerActorId' in member && member.ownerActorId === 'me',
       ownerName: 'ownerActorId' in member ? 'Chris' : '', name: chatGroupMemberName(member, alone, 'me'), avatar: '', avatarColor: '', status: 'active',
     }) as BotGroupMemberView;
     const alone = [me, namesakeOfCindy, groupCindy];
     const roster = chatGroupMentionRoster([view(namesakeOfCindy, alone), view(groupCindy, alone)]);
-    expect(roster.map(member => member.name)).toEqual(['Cindy', 'Cindy']);
+    expect(roster.map(member => member.name)).toEqual(['Cindy (Chris)', 'Cindy']);
     const input = { members: roster, allLabels: [] };
     expect(ambiguousBotGroupMentionLabels('@Cindy (Chris) 请检查', input)).toEqual([]);
     expect(resolveBotGroupMentions('@Cindy (Chris) 请检查', input).botIds).toEqual(['cindy-namesake']);
-    expect(ambiguousBotGroupMentionLabels('@Cindy 请检查', input)).toEqual(['Cindy']);
+    expect(resolveBotGroupMentions('@Cindy 请检查', input).botIds).toEqual(['cindy']);
+  });
+
+  it('keeps legacy qualified alias for non-owned companions and supports owner-name directory search only', () => {
+    const foreign: BotGroupMemberView = {
+      botId: 'xd-game', actorId: 'xd-game', actorKind: 'bot', isOwned: false,
+      name: 'XD Game', displayName: 'XD Game', ownerName: '张乾',
+      avatar: '', avatarColor: '', status: 'active',
+    };
+    expect(chatGroupOwnedCompanionLabels(foreign)).toEqual(['XD Game (张乾)']);
+    const directorySearch = createBotGroupMemberSearch([foreign], m => m.name);
+    expect(directorySearch('张乾').map(m => m.botId)).toEqual(['xd-game']);
+    expect(directorySearch('zhangqian').map(m => m.botId)).toEqual(['xd-game']);
+    const mentionSearch = createBotGroupMemberSearch([foreign]);
+    expect(mentionSearch('张乾')).toEqual([]);
+    expect(mentionSearch('XD').map(m => m.botId)).toEqual(['xd-game']);
   });
 
   it('keeps every @ spelling pointing at one companion', () => {
-    const group = [me, ann, mine, hers, myNamesake, namesakeOfCindy, groupCindy];
+    const group = [me, ann, mine, hers, myNamesake, herUnique, namesakeOfCindy, groupCindy];
     const roster = group.filter(member => member.kind === 'bot').map(member => ({ botId: member.id,
-      name: chatGroupMemberName(member, group, 'me'), displayName: member.name, aliases: [chatGroupMemberName(member, group)] }));
+      name: chatGroupMemberName(member, group, 'me'), displayName: member.name, aliases: [chatGroupQualifiedMemberName(member, group)] }));
     const target = (text: string) => resolveBotGroupMentions(text, { members: roster, allLabels: [] }).botIds;
     expect(target('@蓝杉 看一下')).toEqual(['mine']);
     expect(target('@蓝杉 (Chris) 看一下')).toEqual(['mine']);
+    expect(target('@XD Game 看一下')).toEqual(['her-unique']);
+    expect(target('@XD Game (Ann) 看一下')).toEqual(['her-unique']);
     expect(target('@青禾 (Ann) 看一下')).toEqual(['hers']);
     expect(target('@青禾 (Chris) 看一下')).toEqual(['my-namesake']);
     expect(target('@Cindy 看一下')).toEqual(['cindy']);
@@ -855,6 +938,77 @@ describe('in-group thread index filtering and quiet unread projection', () => {
     thread({ rootId: 'followed-unread', following: true, unread: { count: 3, mentioned: false, latest: 12 }, lastReply: { authorName: 'Eve', text: 'New build ready', createdAt: 400 } }),
     thread({ rootId: 'unrelated', unread: { count: 4, mentioned: false }, lastReply: { authorName: 'Frank', text: 'Lunch plans', createdAt: 500 } }),
   ];
+
+  it('uses one unread mention for preview and focus only in mine, then returns to the visible tail', () => {
+    const row = thread({
+      rootId: 'billing', mentionedMe: true, unread: { count: 2, mentioned: true },
+      lastMention: { messageId: 'm1', authorName: 'Alice', text: '@me\nverify', createdAt: 10 },
+      lastReply: { authorName: 'Bob', text: 'invoice.pdf', createdAt: 20 },
+    });
+    expect(botGroupThreadPreview(row, 'mine')).toEqual({ authorName: 'Alice', text: '@me verify', focusMessageId: 'm1' });
+    const latest = { authorName: 'Bob', text: 'invoice.pdf', focusMessageId: undefined };
+    expect(botGroupThreadPreview(row, 'all')).toStrictEqual(latest);
+    expect(botGroupThreadPreview({ ...row, unread: { count: 0, mentioned: false } }, 'mine')).toStrictEqual(latest);
+    expect(botGroupThreadPreview({ ...row, lastMention: null }, 'mine')).toStrictEqual(latest);
+    expect(botGroupThreadPreview({ ...row, lastReply: null }, 'all')).toBeNull();
+  });
+
+  it('excludes an individually read mention and focuses only an available unread alternative in the same thread', () => {
+    const stale = threads[2]!;
+    const remaining = { ...stale, lastMention: { messageId: 'earlier', authorName: 'Sam', text: '@me first', createdAt: 120 } };
+    const reads = botGroupThreadMentionReads('unread-mention:1:0#m-new,other', [remaining]);
+    expect(botGroupThreadPreview(stale, 'mine', reads)).toEqual({ authorName: 'Sam', text: '@me first', focusMessageId: 'earlier' });
+    expect(botGroupThreadPreview(stale, 'all', reads)?.text).toBe('@me deploy now');
+    expect(botGroupThreadPreview({ ...stale, rootId: 'other' }, 'mine', reads)).toBeNull();
+    expect(botGroupThreadPreview(stale, 'mine', botGroupThreadMentionReads('#m-new,earlier', [remaining]))).toBeNull();
+  });
+
+  it('only fills a visible active root missing from the index before its first reply', () => {
+    const root: BotGroupMessageView = {
+      id: 'first', sequence: 1, kind: 'message', authorKind: 'user', isSelf: true, authorBotId: null,
+      authorName: 'Jo', title: 'Report', content: 'Build a report', noticeCode: null, planId: null,
+      files: [], attachments: [], mentions: { all: false, botIds: [] }, createdAt: 100,
+    };
+    const ids = new Set(['first', 'deleted', 'other', 'old', 'hidden']);
+    const rows = includeRunningThreadRoots([], ids, [
+      root, { ...root, id: 'deleted', deleted: true }, { ...root, id: 'other', isSelf: false },
+      { ...root, id: 'old', replyCount: 1 }, { ...root, id: 'inactive' },
+    ]);
+    expect(rows.map(item => item.rootId)).toEqual(['first', 'other']);
+    expect(filterBotGroupThreads(rows, 'mine', 'report').recent).toMatchObject([{ rootId: 'first', rootText: 'Report' }]);
+    const named = { ...root, isSelf: false, mentions: { all: false, botIds: ['viewer'] } };
+    const mine = (message: BotGroupMessageView, viewer: string) =>
+      filterBotGroupThreads(includeRunningThreadRoots([], ids, [message], { selfActorId: viewer }), 'mine', '');
+    expect(mine(named, 'viewer').recent).toMatchObject([{ rootId: 'first', mentionedMe: true, unread: { count: 0 } }]);
+    expect(mine(named, 'other').recent).toEqual([]);
+    expect(mine({ ...named, mentions: { ...named.mentions, all: true } }, 'viewer').recent).toEqual([]);
+    const followed = (threadReadSignature: string, followOverrides?: ReadonlyMap<string, boolean>) =>
+      filterBotGroupThreads(includeRunningThreadRoots([], ids, [{ ...root, isSelf: false }], {
+        threadReadSignature, followOverrides,
+      }), 'mine', '').recent;
+    expect(followed('FIRST:0:1#')).toMatchObject([{ rootId: 'first', following: true, unread: { count: 0 } }]);
+    expect(followed('first:0:0|other:0:1')).toEqual([]);
+    expect(followed('first:0:1', new Map([['first', false]]))).toEqual([]);
+    const indexed = [thread({ rootId: 'first' })];
+    expect(includeRunningThreadRoots(indexed, ids, [root])).toBe(indexed);
+    expect(includeRunningThreadRoots([], new Set(), [root])).toEqual([]);
+  });
+
+  it('retains a topic until its final running speaker finishes, excluding main, unknown and inactive work', () => {
+    const speaker = { botId: 'a', sessionId: null, activity: 'reply', executionStatus: 'running', threadRootId: 't' } as const;
+    const round = { status: 'running' as const, canContinue: false };
+    const other = { ...speaker, botId: 'b' };
+    expect([...runningBotGroupThreadIds({ ...round, speakers: [
+      speaker, other, { ...speaker, threadRootId: null }, { ...speaker, threadRootId: undefined },
+      { ...speaker, threadRootId: 'queue', executionStatus: 'queued' },
+      { ...speaker, threadRootId: 'waiting', executionStatus: 'needs_input' },
+      { ...speaker, threadRootId: 'stopped', stopping: true },
+      { ...speaker, threadRootId: 'unknown', executionStatus: undefined },
+    ] })]).toEqual(['t']);
+    expect([...runningBotGroupThreadIds({ ...round, speakers: [other] })]).toEqual(['t']);
+    expect(runningBotGroupThreadIds({ ...round, speakers: [] }).size).toBe(0);
+    expect(runningBotGroupThreadIds({ ...round, speakers: [speaker], status: 'idle' }).size).toBe(0);
+  });
 
   it('keeps participated and read @mentions discoverable under mine while keeping notifications quiet', () => {
     expect(isBotGroupThreadMine(threads[0]!)).toBe(true);
@@ -1218,4 +1372,172 @@ it('evicts deleted historical thread roots from preserved older pages and live o
 
   const overlaid = mergeBotGroupLiveThreadOverlay([...head, ...tail], [], 'all', false, undefined, undefined, mutSig);
   expect(overlaid.map(item => item.rootId)).toEqual(['root-100', 'root-81', 'root-61']);
+
+  const tombstone = { ...row(70), rootDeleted: true as const, rootText: '' };
+  const refreshed = mergeBotGroupServerThreadHeadPage(merged, { threads: [tombstone], hasMore: false, nextBefore: null }, { deletedRootIds: deleted });
+  expect(refreshed.items).toEqual([tombstone]);
+  expect(mergeBotGroupLiveThreadOverlay([row(70)], [tombstone], 'all', true, undefined, undefined, mutSig)).toEqual([tombstone]);
+});
+
+it('groups only viewer-relevant runtime failures onto live source messages', () => {
+  const members = [
+    { botId: 'my-bot', actorId: 'my-bot', assistant: false, isOwned: true },
+    { botId: 'peer-bot', actorId: 'peer-bot', assistant: false, isOwned: false },
+    { botId: 'group-cindy', actorId: 'group-cindy', assistant: true, isOwned: false },
+  ];
+  const messages = [
+    { id: 'm-self', authorKind: 'user' as const, isSelf: true, deleted: false },
+    { id: 'm-peer-mine', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-peer-other', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-plan-own', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-deleted', authorKind: 'user' as const, isSelf: true, deleted: true },
+  ];
+  const failures = [
+    { executionId: 'e1', epoch: 1, sourceMessageId: 'm-self', botId: 'group-cindy', botName: 'Cindy', code: 'AUTH_REQUIRED' as const, planId: null },
+    { executionId: 'e2', epoch: 1, sourceMessageId: 'm-peer-mine', botId: 'my-bot', botName: '小满', code: 'RUNTIME_TIMEOUT' as const, planId: null },
+    { executionId: 'e3', epoch: 1, sourceMessageId: 'm-peer-other', botId: 'peer-bot', botName: 'PeerBot', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e4', epoch: 1, sourceMessageId: 'm-peer-other', botId: 'group-cindy', botName: 'Cindy', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e5', epoch: 1, sourceMessageId: 'm-deleted', botId: 'my-bot', botName: '小满', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e6', epoch: 1, sourceMessageId: 'm-plan-own', botId: 'peer-bot', botName: 'PeerBot', code: 'RUNTIME_TIMEOUT' as const, planId: 'plan-1', requesterId: 'peer-actor', planCreatorId: 'self-actor' },
+  ];
+  const grouped = groupOwnBotGroupMessageFailures(messages, failures, members, 'self-actor');
+  expect([...grouped.keys()]).toEqual(['m-self', 'm-peer-mine', 'm-plan-own']);
+  expect(grouped.get('m-self')?.map(f => f.executionId)).toEqual(['e1']);
+  expect(grouped.get('m-peer-mine')?.map(f => f.executionId)).toEqual(['e2']);
+  expect(grouped.get('m-plan-own')?.map(f => f.executionId)).toEqual(['e6']);
+  expect(grouped.has('m-peer-other')).toBe(false);
+  expect(grouped.has('m-deleted')).toBe(false);
+});
+
+describe('topic mode pure rules and permissions', () => {
+  it.each([
+    [null, null],
+    ['   \n\t  ', null],
+    ['  Q4\n\nLaunch   Plan  ', 'Q4 Launch Plan'],
+    ['🚀'.repeat(BOT_GROUP_TOPIC_TITLE_MAX_CHARS + 5), '🚀'.repeat(BOT_GROUP_TOPIC_TITLE_MAX_CHARS)],
+  ] as const)('normalizes topic title %j to %j', (raw, expected) => {
+    expect(normalizeBotGroupTopicTitle(raw)).toBe(expected);
+  });
+
+  it.each([
+    [{ chatMode: 'standard', sourceMessageId: 'm1', sourceThreadRootId: null }, null],
+    [{ chatMode: 'standard', sourceMessageId: 'm2', sourceThreadRootId: 'm1' }, 'm1'],
+    [{ chatMode: 'topic', sourceMessageId: 'm1', sourceThreadRootId: null }, 'm1'],
+    [{ chatMode: 'topic', sourceMessageId: 'm2', sourceThreadRootId: 'm1' }, 'm1'],
+    [{ chatMode: 'standard', sourceMessageId: 'm1', sourceThreadRootId: null, targetThreadRootId: 'm1' }, 'm1'],
+    [{ chatMode: 'topic', sourceMessageId: 'm1', sourceThreadRootId: null, targetThreadRootId: null }, null],
+  ] as const)('resolves effective thread root for %j', (input, expected) => {
+    expect(resolveBotGroupEffectiveThreadRootId(input)).toBe(expected);
+  });
+
+  it.each([
+    [{ chatMode: 'standard', topicPostPermission: 'managers', viewerRole: 'member' }, true],
+    [{ chatMode: 'topic', topicPostPermission: 'all', viewerRole: 'member' }, true],
+    [{ chatMode: 'topic', topicPostPermission: 'managers', viewerRole: 'member' }, false],
+    [{ chatMode: 'topic', topicPostPermission: 'managers', viewerRole: 'admin' }, true],
+    [{ chatMode: 'topic', topicPostPermission: 'managers', viewerRole: 'owner' }, true],
+  ] as const)('enforces new topic post permission %j', (input, expected) => {
+    expect(canPostNewBotGroupTopic(input)).toBe(expected);
+  });
+
+  it.each([
+    [{ supportsMessageDelete: false, viewerActorId: 'u1', viewerRole: 'owner', messageAuthorId: 'u1', messageAuthorKind: 'human' }, false],
+    [{ supportsMessageDelete: true, viewerActorId: 'u1', viewerRole: 'owner', messageAuthorId: 'u1', messageOrigin: 'system', messageAuthorKind: 'system' }, false],
+    [{ supportsMessageDelete: true, viewerActorId: 'u1', viewerRole: 'member', messageAuthorId: 'u1', messageAuthorKind: 'human' }, true],
+    [{ supportsMessageDelete: true, viewerActorId: 'u1', viewerRole: 'member', messageAuthorId: 'u2', messageAuthorRole: 'member', messageAuthorKind: 'human' }, false],
+    [{ supportsMessageDelete: true, viewerActorId: 'adm', viewerRole: 'admin', messageAuthorId: 'u2', messageAuthorRole: 'member', messageAuthorKind: 'human' }, true],
+    [{ supportsMessageDelete: true, viewerActorId: 'adm', viewerRole: 'admin', messageAuthorId: 'bot1', messageAuthorRole: 'member', messageAuthorKind: 'bot' }, true],
+    [{ supportsMessageDelete: true, viewerActorId: 'adm', viewerRole: 'admin', messageAuthorId: 'own', messageAuthorRole: 'owner', messageAuthorKind: 'human' }, false],
+    [{ supportsMessageDelete: true, viewerActorId: 'adm', viewerRole: 'admin', messageAuthorId: 'adm2', messageAuthorRole: 'admin', messageAuthorKind: 'human' }, false],
+    [{ supportsMessageDelete: true, viewerActorId: 'own', viewerRole: 'owner', messageAuthorId: 'adm', messageAuthorRole: 'admin', messageAuthorKind: 'human' }, true],
+  ] as const)('enforces message deletion authority %j', (input, expected) => {
+    expect(canDeleteBotGroupMessage(input)).toBe(expected);
+  });
+
+  it('disables thread-share in topic mode and exposes topic-mode error variants and headline', () => {
+    expect(isBotGroupThreadShareAllowed('standard')).toBe(true);
+    expect(isBotGroupThreadShareAllowed('topic')).toBe(false);
+    expect(botGroupMessageHeadline({ title: '  Release Checklist  ', content: 'Body text' })).toBe('Release Checklist');
+    expect(botGroupMessageHeadline({ title: '   ', content: 'Body text' })).toBe('Body text');
+    expect(botGroupErrorVariant('TOPIC_POST_FORBIDDEN')).toBe('topicPostForbidden');
+    expect(botGroupErrorVariant('THREAD_SHARE_FORBIDDEN')).toBe('threadShareForbidden');
+    expect(botGroupErrorVariant('TOPIC_ROOT_DELETED')).toBe('topicRootDeleted');
+    expect(botGroupErrorVariant('MESSAGE_DELETE_FORBIDDEN')).toBe('messageDeleteForbidden');
+    expect(botGroupErrorVariant('SLOWMODE_LIMITED')).toBe('slowmodeLimited');
+    expect(botGroupErrorVariant('TOPIC_LOCKED')).toBe('topicLocked');
+    expect(botGroupErrorVariant('TOPIC_LOCK_FORBIDDEN')).toBe('topicLockForbidden');
+  });
+
+  it('normalizes slowmode intervals, exempts managers/bots, separates topic_post vs message scopes, and computes cooldowns', () => {
+    expect(normalizeBotGroupSlowmodeSeconds(undefined)).toBe(0);
+    expect(normalizeBotGroupSlowmodeSeconds(-5)).toBe(0);
+    expect(normalizeBotGroupSlowmodeSeconds(12.9)).toBe(12);
+    expect(normalizeBotGroupSlowmodeSeconds(BOT_GROUP_SLOWMODE_MAX_SECONDS + 99)).toBe(BOT_GROUP_SLOWMODE_MAX_SECONDS);
+
+    expect(isBotGroupSlowmodeExempt('owner', 'human')).toBe(true);
+    expect(isBotGroupSlowmodeExempt('admin', 'human')).toBe(true);
+    expect(isBotGroupSlowmodeExempt('member', 'bot')).toBe(true);
+    expect(isBotGroupSlowmodeExempt('member', 'integration')).toBe(true);
+    expect(isBotGroupSlowmodeExempt('member', 'human')).toBe(false);
+
+    const base = { supportsSlowmode: true, chatMode: 'topic' as const, slowmodeSeconds: 10, topicPostSlowmodeSeconds: 300 };
+    expect(activeBotGroupSlowmodeSeconds({ ...base, threadRootId: null, viewerRole: 'member', viewerActorKind: 'human' })).toBe(300);
+    expect(activeBotGroupSlowmodeSeconds({ ...base, threadRootId: 'root-1', viewerRole: 'member', viewerActorKind: 'human' })).toBe(10);
+    expect(activeBotGroupSlowmodeSeconds({ ...base, chatMode: 'standard', threadRootId: null, viewerRole: 'member', viewerActorKind: 'human' })).toBe(10);
+    expect(activeBotGroupSlowmodeSeconds({ ...base, threadRootId: null, viewerRole: 'admin', viewerActorKind: 'human' })).toBe(0);
+    expect(activeBotGroupSlowmodeSeconds({ ...base, supportsSlowmode: false, threadRootId: null, viewerRole: 'member', viewerActorKind: 'human' })).toBe(0);
+
+    expect(computeBotGroupSlowmodeCooldownMs({ intervalSeconds: 30, lastSentAt: 10_000, now: 18_000 })).toBe(22_000);
+    expect(computeBotGroupSlowmodeCooldownMs({ intervalSeconds: 30, lastSentAt: 10_000, serverRetryAt: 55_000, now: 18_000 })).toBe(37_000);
+    expect(computeBotGroupSlowmodeCooldownMs({ intervalSeconds: 0, lastSentAt: 10_000, serverRetryAt: 55_000, now: 18_000 })).toBe(0);
+  });
+
+  it('enforces topic lock permissions across modes and preserves locked state when merging threads', () => {
+    expect(canLockBotGroupTopic({ supportsTopicLock: false, chatMode: 'topic', viewerRole: 'owner', threadRootId: null })).toBe(false);
+    expect(canLockBotGroupTopic({ supportsTopicLock: true, chatMode: 'topic', viewerRole: 'member', threadRootId: null })).toBe(false);
+    expect(canLockBotGroupTopic({ supportsTopicLock: true, chatMode: 'topic', viewerRole: 'admin', threadRootId: 'root-1' })).toBe(false);
+    expect(canLockBotGroupTopic({ supportsTopicLock: true, chatMode: 'topic', viewerRole: 'admin', threadRootId: null, deleted: true })).toBe(false);
+    expect(canLockBotGroupTopic({ supportsTopicLock: true, chatMode: 'topic', viewerRole: 'admin', threadRootId: null, messageOrigin: 'system' })).toBe(false);
+    expect(canLockBotGroupTopic({ supportsTopicLock: true, chatMode: 'topic', viewerRole: 'admin', threadRootId: null, messageAuthorKind: 'human' })).toBe(true);
+    expect(canLockBotGroupTopic({ supportsTopicLock: true, chatMode: 'standard', viewerRole: 'owner', threadRootId: null, messageAuthorKind: 'human', locked: false })).toBe(false);
+    expect(canLockBotGroupTopic({ supportsTopicLock: true, chatMode: 'standard', viewerRole: 'owner', threadRootId: null, messageAuthorKind: 'bot', locked: true })).toBe(true);
+
+    const serverThread: BotGroupThreadSummary = {
+      rootId: 'r1', rootCreatedAt: 10, rootAuthorName: 'Ada', rootAuthorBotId: null, rootText: 'Hello',
+      replyCount: 2, lastReplySeq: '2', lastReply: { authorName: 'Ada', text: 'Reply', createdAt: 20 },
+      following: false, unread: { count: 0, mentioned: false },
+    };
+    const merged = mergeBotGroupLiveThreadOverlay([serverThread], [{ ...serverThread, locked: true }], 'all', false);
+    expect(merged[0]?.locked).toBe(true);
+  });
+
+  it('resolves legacy existing-group switch boundaries, round-trip switches, and chat-mode change cards', () => {
+    const card = buildBotGroupChatModeChangeCard('topic', 'Topic mode starts here', 'Ada');
+    expect(readBotGroupChatModeChangeEvent({ content: [card], deleted: false })).toEqual({ chatMode: 'topic', actorName: 'Ada' });
+
+    const switchedLegacy = resolveBotGroupTimelineEntryModes([
+      { id: 'm1', serverSequence: '1' },
+      { id: 'm2', serverSequence: '2' },
+      { id: 'm3', serverSequence: '3' },
+    ], { roomChatMode: 'topic', chatModeChangedSeq: '3' });
+    expect(switchedLegacy.get('m1')).toBe('standard');
+    expect(switchedLegacy.get('m2')).toBe('standard');
+    expect(switchedLegacy.get('m3')).toBe('topic');
+
+    const roundTrip = resolveBotGroupTimelineEntryModes([
+      { id: 'm1', serverSequence: '1' },
+      { id: 'ev1', serverSequence: '2', chatModeChange: { chatMode: 'topic', actorName: 'Ada' } },
+      { id: 'm2', serverSequence: '3' },
+      { id: 'ev2', serverSequence: '4', chatModeChange: { chatMode: 'standard', actorName: 'Ada' } },
+      { id: 'm3', serverSequence: '5' },
+    ], { roomChatMode: 'standard', chatModeChangedSeq: '4' });
+    expect(roundTrip.get('m1')).toBe('standard');
+    expect(roundTrip.get('m2')).toBe('topic');
+    expect(roundTrip.get('m3')).toBe('standard');
+
+    const oldServer = resolveBotGroupTimelineEntryModes([
+      { id: 'm1', serverSequence: '1' },
+    ], { roomChatMode: 'topic' });
+    expect(oldServer.get('m1')).toBe('topic');
+  });
 });

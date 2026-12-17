@@ -23,9 +23,10 @@ vi.mock('../../cindy-media/blobStore.desktop.js', () => ({
   supportedMime: vi.fn(),
   mimeForExt: vi.fn(),
 }));
+vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {} }) }));
+vi.mock('../../cindy-media/recycler.js', () => ({ recycleRolledBackBlob: vi.fn() }));
 vi.mock('../../cindy-media/ledger.js', () => ({
   removeRefById: vi.fn(),
-  deleteZeroRefBlobRecord: vi.fn(),
 }));
 vi.mock('../../cindy-media/ingest.js', () => ({ ingestMedia: vi.fn() }));
 vi.mock('../../device-link/mediaTransfer.desktop.js', () => ({
@@ -90,13 +91,11 @@ describe('inline attachment temporary files', () => {
       },
       cindyMediaBlobStore: {
         resolveSafe: () => ({ hash, absPath: path.join(tempRoot.value, owner, 'blob.png'), mimeType: 'image/png' }),
-        deleteBlobFile: vi.fn(async () => {}),
         mimeForExt: () => 'image/png',
         supportedMime: () => true,
       },
       cindyMediaLedger: {
         removeRefById: vi.fn(async (id) => Number(refs[owner].delete(id))),
-        deleteZeroRefBlobRecord: vi.fn(async () => refs[owner].size === 0),
       },
       ingestMedia: vi.fn(async () => {
         const id = `${owner}-${refs[owner].size}`;
@@ -127,7 +126,6 @@ describe('inline attachment temporary files', () => {
     expect(refs.first.size).toBe(0);
     expect(refs.second.size).toBe(2);
     expect(second.cindyMediaLedger.removeRefById).not.toHaveBeenCalled();
-    expect(second.cindyMediaBlobStore.deleteBlobFile).not.toHaveBeenCalled();
     await next.cleanupBeforeAcceptance?.();
     expect(refs.second.size).toBe(0);
     expect(captureIO).toHaveBeenCalledTimes(2);
@@ -525,6 +523,39 @@ describe('inline attachment temporary files', () => {
     const materialized = await materializeQueuedOssAttachmentsDeferred(
       'queued-annotated-image',
       item,
+    );
+
+    expect(materialized.item).toBe(item);
+    expect(ingestMedia).not.toHaveBeenCalled();
+    expect(downloadToFile).not.toHaveBeenCalled();
+  });
+
+  it('skips remote OSS downloads during enqueue when deferRemoteOssMaterialization is true', async () => {
+    const ossRef = 'oss://bucket/attachments/fast-ack-image.png';
+    const item = {
+      text: 'fast ack image',
+      files: [
+        {
+          id: 'img-1',
+          name: 'fast-ack-image.png',
+          ext: '.png',
+          category: 'image',
+          path: ossRef,
+          url: ossRef,
+          mimeType: 'image/png',
+        },
+      ],
+      persistedContent: JSON.stringify({
+        text: 'fast ack image',
+        images: [{ url: ossRef, originalName: 'fast-ack-image.png', mimeType: 'image/png' }],
+        files: [],
+      }),
+    };
+
+    const materialized = await materializeQueuedOssAttachmentsDeferred(
+      'deferred-oss-session',
+      item,
+      { deferRemoteOssMaterialization: true },
     );
 
     expect(materialized.item).toBe(item);

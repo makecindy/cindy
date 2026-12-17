@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { BrowserBackendHealth } from '../../../../shared/browserBackend';
@@ -38,6 +39,7 @@ vi.mock('@/lib/toast', () => ({
 
 import { ComputerUseSection } from '../ComputerUseSection';
 import { makePluginUsableInPlace } from '@/features/plugin/lib/pluginInPlace';
+import { getLastWorkingDir, setLastWorkingDir, subscribeToLastWorkingDir, useLastLocalWorkingDir } from '@/state/lastWorkingDir';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -138,6 +140,44 @@ afterEach(() => {
 });
 
 describe('ComputerUseSection browser backend health loading', () => {
+  it('shows the local default and never writes a remote project path through local IPC', async () => {
+    function AutomationSettings({ remote }: { remote: boolean }) {
+      useLastLocalWorkingDir(true, remote
+        ? { workspaceKind: 'project', workingDir: '/Users/example/Code/remote', deviceLinkDeviceId: 'peer-mac' }
+        : { workspaceKind: 'project', workingDir: 'D:/projects/local' });
+      const workingDir = useSyncExternalStore(subscribeToLastWorkingDir, getLastWorkingDir);
+      return <ComputerUseSection workingDir={workingDir ?? undefined} />;
+    }
+
+    try {
+      const { rerender, unmount } = render(<AutomationSettings remote={false} />);
+      const toggle = screen.getByRole<HTMLButtonElement>('switch', {
+        name: 'settings.computerUse.browser.toggleAria',
+      });
+      await waitFor(() => expect(toggle.disabled).toBe(false));
+      expect(api.getPluginState).toHaveBeenLastCalledWith('browser', 'D:/projects/local');
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+      const setProjectEnabled = vi.mocked(window.electronAPI.maker.plugins.setProjectEnabled);
+      expect(setProjectEnabled).toHaveBeenCalledExactlyOnceWith('D:/projects/local', 'browser', false);
+      expect(api.setPluginEnabled).not.toHaveBeenCalled();
+
+      rerender(<AutomationSettings remote />);
+      await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+      expect(api.getPluginState).toHaveBeenLastCalledWith('browser', undefined);
+      expect(api.getPluginState).not.toHaveBeenCalledWith('browser', '/Users/example/Code/remote');
+      expect(screen.getByText(/settings\.computerUse\.browser\.userDefaultScopeHint/)).toBeTruthy();
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+      expect(api.setPluginEnabled).toHaveBeenCalledExactlyOnceWith('browser', false);
+      expect(setProjectEnabled).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      cleanup();
+      setLastWorkingDir(null);
+    }
+  });
+
   it('keeps Automation usable while browser availability is pending', async () => {
     const initialBrowser = deferred<BrowserAvailability>();
     api.getBrowserStatus.mockReturnValueOnce(initialBrowser.promise);
@@ -768,6 +808,111 @@ describe('ComputerUseSection browser backend health loading', () => {
       window.dispatchEvent(new Event('focus'));
     });
     expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for activation and ignores an earlier standalone detection after a round trip', async () => {
+    const previous = deferred<BrowserAvailability>();
+    const activation = deferred<{ active: 'external' }>();
+    const profile = { name: 'settings.computerUse.realProfile.toggleAria' };
+    api.getBackendState.mockResolvedValue({ active: 'external' });
+    api.getBrowserStatus.mockReturnValueOnce(previous.promise).mockResolvedValue({
+      detected: true, browserKind: 'chrome', executablePath: '/chrome',
+    });
+    await act(async () => { render(<ComputerUseSection />); });
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('radio', { name: 'settings.computerUse.browserBackend.userBrowser.title' }));
+    });
+    api.setBackendKind.mockReturnValueOnce(activation.promise);
+    fireEvent.click(screen.getByRole('radio', { name: 'settings.computerUse.browserBackend.external.title' }));
+    expect(api.setBackendKind).toHaveBeenLastCalledWith('external');
+    expect(screen.queryByRole('switch', profile)).toBeNull();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => { activation.resolve({ active: 'external' }); });
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    await act(async () => {
+      previous.resolve({ detected: false, browserKind: null, executablePath: null });
+    });
+    expect(screen.queryByText('settings.computerUse.browser.download')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('switch', profile)); });
+    expect(window.electronAPI.browserBackend.setUseRealProfile).toHaveBeenCalledWith(true);
+  });
+
+  it('does not probe an unconfirmed backend and follows the returned mode after a retry', async () => {
+    api.setBackendKind.mockRejectedValueOnce(new Error('save failed')).mockResolvedValueOnce({ active: 'user-browser' });
+    await act(async () => { render(<ComputerUseSection />); });
+    const external = screen.getByRole('radio', { name: 'settings.computerUse.browserBackend.external.title' });
+    await act(async () => { fireEvent.click(external); });
+    expect(api.errorToast).toHaveBeenCalledWith('settings.computerUse.browserBackend.toggleFailed');
+    expect(screen.getByRole('radio', { name: 'settings.computerUse.browserBackend.rsbWebview.title' })
+      .getAttribute('aria-checked')).toBe('true');
+    await act(async () => { fireEvent.click(external); });
+    expect(screen.getByRole('radio', { name: 'settings.computerUse.browserBackend.userBrowser.title' })
+      .getAttribute('aria-checked')).toBe('true');
+    expect(api.getBrowserStatus).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(external); });
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('settings.computerUse.browser.notDetected')).toBeTruthy();
+  });
+
+  it('suspends standalone actions during departure and restores them if saving fails', async () => {
+    const departure = deferred<void>();
+    api.getBackendState.mockResolvedValue({ active: 'external' });
+    api.getBrowserStatus.mockResolvedValue({ detected: true, browserKind: 'chrome', executablePath: '/chrome' });
+    api.setBackendKind.mockImplementationOnce(async () => {
+      await departure.promise;
+      throw new Error('save failed');
+    });
+    await act(async () => { render(<ComputerUseSection />); });
+    fireEvent.click(screen.getByRole('radio', { name: 'settings.computerUse.browserBackend.rsbWebview.title' }));
+    expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' })).toBeNull();
+    await act(async () => { departure.resolve(); });
+    expect(screen.getByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' })).toBeTruthy();
+  });
+
+  it('prevents switching mid-save and preserves the stop failure without changing the profile', async () => {
+    const stop = deferred<void>();
+    api.getBackendState.mockResolvedValue({ active: 'external' });
+    api.getBrowserStatus.mockResolvedValue({ detected: true, browserKind: 'chrome', executablePath: '/chrome' });
+    vi.mocked(window.electronAPI.browserBackend.setUseRealProfile).mockImplementationOnce(async () => {
+      await stop.promise;
+      throw new Error('[STOP_FAILED] stop failed');
+    });
+    await act(async () => { render(<ComputerUseSection />); });
+    const profile = screen.getByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' });
+    const sidebar = screen.getByRole('radio', {
+      name: 'settings.computerUse.browserBackend.rsbWebview.title',
+    }) as HTMLButtonElement;
+    await act(async () => { fireEvent.click(profile); });
+    expect(sidebar.disabled).toBe(true);
+    expect((screen.getByText('settings.computerUse.browser.openForLogin') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { stop.resolve(); });
+    expect(api.errorToast).toHaveBeenCalledWith('settings.computerUse.browser.toast.stopFailed');
+    expect(profile.getAttribute('aria-checked')).toBe('false');
+    expect(sidebar.disabled).toBe(false);
+  });
+
+  it('offers retry instead of installation when the browser service fails after activation', async () => {
+    vi.useFakeTimers();
+    api.getBrowserStatus.mockRejectedValue(new Error('BROWSER_RUNTIME_UNAVAILABLE'));
+    await act(async () => { render(<ComputerUseSection />); });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('radio', { name: 'settings.computerUse.browserBackend.external.title' }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(screen.queryByText('settings.computerUse.browser.download')).toBeNull();
+    const profile = screen.getByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' }) as HTMLButtonElement;
+    expect(profile.disabled).toBe(true);
+    api.getBrowserStatus.mockResolvedValue({ detected: true, browserKind: 'chrome', executablePath: '/chrome' });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'settings.computerUse.configurationRead.retry' }));
+    });
+    expect(screen.getByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(profile.disabled).toBe(false);
   });
 
   it('re-probes stale Snap availability when switching back to the standalone browser', async () => {

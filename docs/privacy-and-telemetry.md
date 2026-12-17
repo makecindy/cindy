@@ -45,10 +45,34 @@ Online heartbeats and diagnostic logs are separate mechanisms, unaffected by the
 usage statistics switch. Desktop sends heartbeats to Cindy services only during a
 verified cloud sign-in (account ID, platform, and version); local mode sends none.
 Desktop native crash dumps stay local and are never uploaded automatically.
-Diagnostic logs can be uploaded manually; a separate, default-off automatic crash
-log upload option is also available. Log uploads require privacy consent. See the
+Diagnostic logs can be uploaded manually. Log uploads require privacy consent. See the
 [heartbeat implementation](../apps/desktop/src/main/heartbeatService.ts) and
 log redaction code in `apps/desktop/src/main/logger.ts`.
+
+**Automatic structured diagnostics (Desktop and Mobile).** The **Send crash and
+error diagnostics automatically** switch covers crash log backfill and redacted
+structured error events. It is off by default in stable releases and on by default
+in pre-release builds such as Beta, Canary, and TestFlight, where it can be turned
+off at any time. An explicit choice always wins, and privacy consent is always
+required.
+
+- Collected: error code and category, level, error type, the app route with IDs
+  removed, a redacted error summary and stack, app version, platform and OS version,
+  device identifier, the account ID once signed in (as with log uploads), and
+  allowlisted counts, durations, status codes, and size buckets. The local queue is
+  keyed by an irreversible account digest, so events never carry over to another
+  account.
+- Never collected: chats, prompts, file names or contents, working-directory paths,
+  URLs, email addresses, credentials, or tokens. Content Security Policy violations
+  record only the directive, never the blocked address.
+- Structured events use a dedicated `cindy-diag-event` topic, kept apart from the
+  `cindy-client-log` topic used by crash backfill and manual log uploads. Queued
+  events are cleared immediately when you turn the switch off, sign out, or switch
+  accounts.
+- Settings → About shows the pending count and the last batch ID, and the upload
+  preview has a **Structured events** tab listing what would be sent. When a view
+  crashes, users with the switch off can send a one-time error summary without
+  changing the switch.
 
 **Building from source?** You are not required to keep analytics:
 

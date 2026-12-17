@@ -31,9 +31,10 @@ import {
 } from '@/features/device-link/offlineInboxIntentsStore';
 
 import { TASK_INFO_KEY, type TaskInfoField } from '../../hooks/helpers/sidebarFilterCore';
+import { applyLocalProjectInfoSnapshot } from '../../hooks/useProjectInfo';
 import { SessionCard } from '../SessionCard';
 import type { Session } from '@/lib/ccAgent.types';
-import { SessionItem } from '../SessionItem';
+import { isNestedSessionRowAction, SessionItem } from '../SessionItem';
 import { useMarkActiveTaskUnpinned } from '../../lib/scrollIntoNearestView';
 import { sessionCardVisualCases } from '../__fixtures__/sessionCardVisualCases';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
@@ -187,9 +188,12 @@ vi.mock('@/hooks/useSessionPausedQueue', () => ({
 }));
 
 vi.mock('@/lib/sessionAttentionStore', () => ({
+  getSessionAttentionKind: (sessionId: string) => mocks.attentionKindBySession.get(sessionId),
   useSessionAttentionKind: (sessionId: string) => mocks.attentionKindBySession.get(sessionId),
   getSessionAttentionKinds: () => mocks.attentionKindBySession,
   subscribeSessionAttention: () => () => undefined,
+  markSessionUnread: vi.fn(() => true),
+  releaseManualUnreadHold: vi.fn(),
 }));
 
 vi.mock('@/lib/toast', () => ({
@@ -222,7 +226,10 @@ function scheduleForCase(id: string, status: 'active' | 'paused') {
   };
 }
 
-function renderCase(caseId: string, overrides: Record<string, unknown> = {}) {
+function renderCase(
+  caseId: string,
+  { variant, ...overrides }: Record<string, unknown> & { variant?: 'list' | 'text' | 'card' } = {},
+) {
   const visualCase = sessionCardVisualCases.find((item) => item.id === caseId);
   if (!visualCase) throw new Error(`Missing visual case: ${caseId}`);
   if (visualCase.boundSchedule) {
@@ -231,26 +238,27 @@ function renderCase(caseId: string, overrides: Record<string, unknown> = {}) {
     ]);
   }
 
-  return render(
-    createElement(
-      'div',
-      { 'data-testid': 'visual-case', style: { width: 118 } },
-      createElement(SessionCard, {
-        session: visualCase.session,
-        isActive: visualCase.isActive ?? false,
-        isRunning: visualCase.isRunning ?? false,
-        isAttached: visualCase.isAttached ?? false,
-        hasAttentionNotification: visualCase.hasAttentionNotification ?? false,
-        isSelected: visualCase.isSelected ?? false,
-        onClick: vi.fn(),
-        onAction: vi.fn(),
-        onRename: vi.fn(),
-        onTogglePin: vi.fn(),
-        projectOptions: [],
-        ...overrides,
-      }),
-    ),
-  );
+  const props = {
+    session: visualCase.session,
+    isActive: visualCase.isActive ?? false,
+    isRunning: visualCase.isRunning ?? false,
+    isAttached: visualCase.isAttached ?? false,
+    hasAttentionNotification: visualCase.hasAttentionNotification ?? false,
+    isSelected: visualCase.isSelected ?? false,
+    onClick: vi.fn(),
+    onAction: vi.fn(),
+    onRename: vi.fn(),
+    onTogglePin: vi.fn(),
+    projectOptions: [],
+    ...overrides,
+  };
+  return render(createElement(
+    'div',
+    { 'data-testid': 'visual-case', style: { width: 118 } },
+    variant === 'text'
+      ? createElement(SessionItem, props)
+      : createElement(SessionCard, { ...props, variant }),
+  ));
 }
 
 function withTaskInfoFields(fields: readonly TaskInfoField[], fn: () => void): void {
@@ -301,6 +309,24 @@ describe('SessionCard visual cases', () => {
       Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView);
     } else {
       delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
+  it('distinguishes row content and buttons from elements outside the row', () => {
+    const { container } = render(createElement('div', { role: 'button' },
+      createElement('span', null, 'Task title'),
+      createElement('button', null, createElement('span', null, 'Task action')),
+    ));
+    const row = container.firstElementChild!;
+    const outside = document.createElement('div');
+    document.body.append(outside);
+    try {
+      expect(isNestedSessionRowAction(row, row)).toBe(false);
+      expect(isNestedSessionRowAction(screen.getByText('Task title'), row)).toBe(false);
+      expect(isNestedSessionRowAction(screen.getByText('Task action'), row)).toBe(true);
+      expect(isNestedSessionRowAction(outside, row)).toBe(true);
+    } finally {
+      outside.remove();
     }
   });
 
@@ -479,6 +505,33 @@ describe('SessionCard visual cases', () => {
     expect(onAction).not.toHaveBeenCalled();
     expect(onRename).not.toHaveBeenCalled();
     expect(onTogglePin).not.toHaveBeenCalled();
+  });
+
+  it.each(['list', 'text', 'card'] as const)('keeps the %s row tooltip out of the open task menu', async (variant) => {
+    vi.useFakeTimers();
+    try {
+      const view = renderCase('short-idle-cc', { variant });
+      const row = sessionRowEl();
+      fireEvent.pointerOver(row);
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByRole('tooltip')).toBeTruthy();
+
+      await act(async () => { fireEvent.contextMenu(row, { button: 2 }); });
+      expect(screen.getByRole('menu')).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      expect(sessionRowEl()).toBe(row);
+
+      view.unmount();
+      renderCase('short-idle-cc', { variant });
+      const nextRow = sessionRowEl();
+      fireEvent.pointerOver(nextRow);
+      fireEvent.contextMenu(nextRow, { button: 2 });
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByRole('menu')).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uses ordinary running and awaiting preview text in shared navigation rows', () => {
@@ -1245,7 +1298,7 @@ describe('SessionCard visual cases', () => {
     try {
       localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 2, fields: [] }));
       act(() => window.dispatchEvent(new StorageEvent('storage', { key: TASK_INFO_KEY })));
-      for (const variant of ['card', 'list']) {
+      for (const variant of ['card', 'list'] as const) {
         for (const isRunning of [true, false]) {
           const view = renderCase('running-loading', { variant, isRunning });
           expect(view.container.querySelectorAll('[data-sidebar-right-status="running"]'))
@@ -1687,14 +1740,44 @@ describe('SessionCard visual cases', () => {
       );
 
     it.each(['text', 'list', 'card'] as const)(
-      '%s: 沿用收件箱显示（默认无项目图标、无项目名与自动化标识）且不显示稍后处理／完成按钮',
+      '%s: hovering project settings opened from the task menu does not show the row tooltip',
+      async (variant) => {
+        const { container } = renderVariant(variant);
+        act(() => applyLocalProjectInfoSnapshot({
+          aliases: [],
+          icons: {},
+          platform: 'darwin',
+          settingsVersion: 6,
+          ownerStamp: { dataOwnerId: null, ownerGeneration: 0 },
+        }));
+        const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        fireEvent.pointerOver(row);
+        expect(screen.getByRole('tooltip').textContent).toContain('Cindy');
+
+        fireEvent.contextMenu(row);
+        await act(async () => {
+          fireEvent.click(screen.getByRole('menuitem', { name: 'projectSettings.title' }));
+        });
+        const dialog = screen.getByRole('dialog', { name: 'projectSettings.title' });
+        expect(row.contains(dialog)).toBe(false);
+
+        fireEvent.pointerOver(dialog);
+        expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+        fireEvent.pointerOver(within(dialog).getByRole('textbox', { name: 'projectSettings.name' }));
+        fireEvent.pointerOver(dialog);
+        expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+      },
+    );
+
+    it.each(['text', 'list', 'card'] as const)(
+      '%s: 收件箱置顶行默认显示项目图标、无项目名与自动化标识，且不显示稍后处理／完成按钮',
       (variant) => {
         mocks.boundSchedulesBySession.set(pinnedProjectTask.id, [
           scheduleForCase(pinnedProjectTask.id, 'active'),
         ]);
-        const { container } = renderVariant(variant, { inboxMode: true, hideInboxActions: true });
+        const { container } = renderVariant(variant, { inboxMode: true, hideInboxActions: true, pinnedRow: true });
 
-        expect(container.querySelector('[data-project-monogram]')).toBeNull();
+        expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
         expect(container.querySelector('[data-project-source]')).toBeNull();
         expect(container.querySelector('.lucide-timer')).toBeNull();
         expect(screen.queryByRole('button', { name: '查看自动化任务' })).toBeNull();
@@ -1906,8 +1989,9 @@ describe('SessionCard visual cases', () => {
           sourceLabel: 'Cindy',
           inboxMode: false,
           isRunning: true,
+          pinnedRow: true,
         });
-        expect(defaultRunningView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+        expect(defaultRunningView.container.querySelector('[data-project-icon-running="true"]')).not.toBeNull();
         expect(defaultRunningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
         defaultRunningView.unmount();
 

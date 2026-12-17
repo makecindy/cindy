@@ -25,9 +25,10 @@ import { createLogger } from '@/lib/logger';
 import { buildFence, detectRenderable } from '@/lib/textPreview';
 import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
-import { getDataOwnerGeneration, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
-import { getDraft, getFastModeForModel } from '@/state/newMakerDraft';
+import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { resolveDirectLocalSessionDefaults } from '@/features/cc-agent/lib/directLocalSessionDefaults';
 import { useMetaColumnResize } from './hooks/useMetaColumnResize';
 import { invalidateHash, useSkillFolderHash } from './hooks/useSkillFolderHash';
 import { useSkillPublishComparison } from './hooks/useSkillPublishComparison';
@@ -1428,31 +1429,41 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
 
   const handleCreateDiagnosisSession = useCallback(async (agentKind: DiagnosisAgentKind) => {
     if (target || entry?.kind !== 'skill' || diagnosisStarting) return;
+    const owner = getDataOwnerGeneration();
     setDiagnosisStarting(true);
     try {
       const res = await window.electronAPI.skillhub.getUsageDiagnosisContext({
         name: entry.name,
         mdPath: entry.mdPath,
       });
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       if (!res.success) {
         toast.error(t('skillhub.detail.usageDiagnosisFailed', { message: res.error }));
         return;
       }
 
-      const prefs = getDraft().lastByVendor[agentKind];
+      const defaults = resolveDirectLocalSessionDefaults(agentKind);
       const newSession = await createSession({
         agentKind,
         workingDir: entry.absolutePath,
         workspaceKind: 'project',
-        model: prefs.model,
-        effort: prefs.effort,
-        permissionMode: prefs.permissionMode,
-        fastMode: getFastModeForModel(prefs.model),
+        model: defaults.model,
+        effort: defaults.effort,
+        permissionMode: defaults.permissionMode,
+        fastMode: defaults.fastMode,
+        providerId: defaults.providerId,
       });
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       if (!newSession) {
         toast.error(t('skillhub.detail.usageDiagnosisCreateSessionFailed'));
         return;
       }
+      rememberCreatedTaskWorkspace(owner.dataOwnerId, {
+        deviceId: null,
+        deviceName: null,
+        remoteHostId: null,
+        workingDir: entry.absolutePath,
+      });
 
       saveComposerDraft(newSession.id, {
         text: plainTextToTiptapDoc(res.context.prompt),
@@ -1461,6 +1472,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
       setDiagnosisAgentPickerOpen(false);
       navigate(`/cc-agent/${newSession.id}`);
     } catch (err) {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       const message = err instanceof Error ? err.message : String(err);
       toast.error(t('skillhub.detail.usageDiagnosisFailed', { message }));
     } finally {

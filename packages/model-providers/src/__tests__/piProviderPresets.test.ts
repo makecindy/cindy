@@ -36,8 +36,9 @@ describe('Pi supplier connection import', () => {
         const kimiCode = preset.id === 'moonshot-kimi-code';
         const codingWindow = kimiCode && ['k3', 'k3-256k'].includes(row.id);
         const kimiPlatformK3 = preset.id.startsWith('moonshot-kimi-') && !kimiCode && agent === 'codex' && /^kimi-k3/.test(row.id);
+        const bailianDeepSeekCc = preset.id === 'aliyun-bailian-token-plan-cn' && agent === 'claude-code' && row.id === 'deepseek-v4.1-flash';
         expect(provider.models[agent]![index], `${preset.id}/${agent}/${row.id}`).toMatchObject({
-          id: row.id, api: kimiPlatformK3 ? 'openai-responses' : nativeApis[preset.id]?.[agent] ?? row.execution.pi.api,
+          id: row.id, api: kimiPlatformK3 ? 'openai-responses' : bailianDeepSeekCc ? 'openai-completions' : nativeApis[preset.id]?.[agent] ?? row.execution.pi.api,
           ...(agent === 'pi' ? { piApi: row.execution.pi.api } : {}),
           ...(row.contextWindow === undefined ? {} : { contextWindow: codingWindow ? 262144 : row.contextWindow }),
           ...(row.maxOutput === undefined ? {} : { maxOutput: codingWindow ? 262144 : row.maxOutput }),

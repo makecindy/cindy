@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const sha256 = async (text: string) => createHash('sha256').update(text).digest('hex');
 
 const state = vi.hoisted(() => ({
   files: new Map<string, string>(),
@@ -39,8 +42,10 @@ vi.mock('expo-file-system', () => {
   }
   return { Directory, File, Paths: { cache: 'file:///cache', document: 'file:///documents' } };
 });
+const writeAsStringAsync = vi.hoisted(() => vi.fn());
 vi.mock('expo-file-system/legacy', () => ({
   writeAsStringAsync: async (uri: string, text: string) => {
+    writeAsStringAsync(uri, text);
     state.files.set(uri, text);
     if (state.failWrite) throw new Error('write failed');
   },
@@ -55,6 +60,7 @@ beforeEach(() => {
   state.failWrite = false;
   state.nativeExclude = vi.fn(async () => true);
   createDirectory.mockClear();
+  writeAsStringAsync.mockClear();
 });
 describe('Expo history disk IO', () => {
   it('enumerates missing and existing primary/legacy directories without creating anything', async () => {
@@ -85,14 +91,14 @@ describe('Expo history disk IO', () => {
     let allowBackupExclusion!: (excluded: boolean) => void;
     const exclusion = new Promise<boolean>(resolve => { allowBackupExclusion = resolve; });
     const io = createHistoryDiskIO('history-views-v1', { excludeFromBackup: () => exclusion });
-    const store = new HistoryDiskStore(io);
+    const store = new HistoryDiskStore(io, sha256);
     expect(await store.read('task', () => true)).toBe(body);
     expect(state.files.has(persistent + 'view-a.json')).toBe(false);
     allowBackupExclusion(true);
     expect(await store.write('task', body, () => true)).toBe(true);
     expect(state.files.get(persistent + 'view-a.json')).toBe(body);
     expect(state.files.has(cached + 'view-a.json')).toBe(false);
-    const reopened = new HistoryDiskStore(io);
+    const reopened = new HistoryDiskStore(io, sha256);
     expect(await reopened.read('task', () => true)).toBe(body);
   });
   it('removes files from both document and legacy cache directories', async () => {
@@ -199,7 +205,7 @@ describe('Expo history disk IO', () => {
     expect(await io.exists('view-legacy.json')).toBe(true);
     expect(await io.exists('view-missing.json')).toBe(false);
 
-    const store = new HistoryDiskStore(io);
+    const store = new HistoryDiskStore(io, sha256);
     expect(store.peek('docKey')).toBeNull();
     await store.warm();
     expect(store.peek('docKey')).toBe(true);
@@ -208,5 +214,24 @@ describe('Expo history disk IO', () => {
     expect(await store.has('docKey', () => true)).toBe(true);
     expect(await store.has('legacyKey', () => true)).toBe(true);
     expect(await store.has('missingKey', () => true)).toBe(false);
+  });
+  it('skips redundant disk writes when writing identical content while target still exists', async () => {
+    const io = createHistoryDiskIO('session-messages-v1', { storage: 'cache' });
+    await io.write('entry.json', '{"items":[1,2]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(1);
+
+    await io.write('entry.json', '{"items":[1,2]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(1);
+
+    await io.write('entry.json', '{"items":[1,2,3]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(2);
+
+    state.files.delete('file:///cache/session-messages-v1/entry.json');
+    await io.write('entry.json', '{"items":[1,2,3]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(3);
+
+    await io.remove('entry.json');
+    await io.write('entry.json', '{"items":[1,2,3]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(4);
   });
 });

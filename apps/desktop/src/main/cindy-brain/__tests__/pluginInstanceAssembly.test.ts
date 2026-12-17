@@ -100,7 +100,7 @@ describe('production plugin instance assembly', () => {
         activeOwnerScopeKey: () => 'owner', getActiveAppSession: () => ({ dataOwnerId: 'owner' }),
         anonymousDownloadRoots: new Map(), sendToGhostLogic: send, createDownloader: () => download,
         guardedOutboundFetch: vi.fn(async () => { throw new Error('Unexpected direct download fetch'); }),
-        BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) }, dialog: { showMessageBox },
+        BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) }, confirmInWindow: showMessageBox,
         shell: { openExternal }, t: (key: string) => key,
         log: { debug: vi.fn(), warn: vi.fn() },
       });

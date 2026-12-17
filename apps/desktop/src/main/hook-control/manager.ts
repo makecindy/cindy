@@ -1,3 +1,5 @@
+import { createIpcError } from '../../shared/ipc-errors.js';
+import { registerInboxHookBinding } from './inboxBinding.js';
 import { registerOfficialBoundTasks, registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
 import { receiveTaskCard, type CardCaller } from '../im/feishu/taskCards.js';
 import { HOOK_FEATURE_FEISHU_BOUND_CARD, HOOK_FEATURE_FEISHU_CARDS, makeFeishuCardReceipt } from '@cindy/slack-hook-protocol';
@@ -8,6 +10,15 @@ import { HOOK_STATUS_REACTIONS } from './statusReactions.js';
 import {
   HOOK_FEATURE_GROUP_RELAY,
   DEFAULT_TELEGRAM_BEHAVIOR,
+  HOOK_FEATURE_IM_OUTBOUND,
+  HOOK_FEATURE_IM_OUTBOUND_V2,
+  IM_OUTBOUND_TOOL_DELETE_MESSAGE,
+  IM_OUTBOUND_TOOL_EDIT_MESSAGE,
+  IM_OUTBOUND_TOOL_LIST_TARGETS,
+  IM_OUTBOUND_TOOL_PIN_MESSAGE,
+  IM_OUTBOUND_TOOL_READ_MESSAGES,
+  IM_OUTBOUND_TOOL_SEND_POLL,
+  IM_OUTBOUND_TOOL_SET_REACTION,
   HOOK_FEATURE_MESSAGE_OPS,
   HOOK_FEATURE_GROUP_RELAY_RECIPIENT,
   HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT,
@@ -22,9 +33,11 @@ import {
   HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_PROVIDER_TELEGRAM,
+  HOOK_FEATURE_PROVIDER_WECOM,
   HOOK_FEATURE_PROVIDER_X,
   HOOK_FEATURE_SESSION_PICKER,
   HOOK_FEATURE_SESSION_NEW,
+  HOOK_FEATURE_SLACK_SEND_APPROVAL,
   HOOK_FEATURE_SLACK_TOOLS,
   HOOK_FEATURE_TELEGRAM_CARD_OPS,
   HOOK_FEATURE_TELEGRAM_QUESTION_OPS,
@@ -118,6 +131,7 @@ import {
   feishuLaneIdentityOf,
   providerForExternalKey,
   providerForTaskDispatch,
+  wecomLaneIdentityOf,
 } from './providerRouting.js';
 export { providerForExternalKey, providerForTaskDispatch } from './providerRouting.js';
 
@@ -145,6 +159,7 @@ export interface HookControlManagerDeps {
   onSlackBindUpdate?(payload: BindUpdatePayload): void;
   store: SlackHookStore;
   isAvailable?: () => boolean;
+  hasRuntimeAdmission?: () => boolean;
   createTransport: (opts: HookTransportOpts) => HookTransport;
   onProviderIdentityRejected?(provider: NeutralHookProvider, failure: HookIdentityRejection): void;
   getTelegramUrl: () => string;
@@ -153,6 +168,8 @@ export interface HookControlManagerDeps {
   explicitFeishuBinding?: boolean;
   getDiscordUrl: () => string;
   explicitDiscordBinding?: boolean;
+  getWecomUrl?: () => string;
+  explicitWecomBinding?: boolean;
   getAuthToken: () => Promise<string | null>;
   refreshAuthToken: () => Promise<boolean>;
   deviceInfo: () => { deviceId: string; deviceName: string };
@@ -192,7 +209,7 @@ export interface HookControlManager {
   bindRevoke(): boolean;
   addBinding(): boolean;
   rebindTeam(teamId: string): boolean;
-  revokeTeam(teamId: string): boolean | Promise<boolean>;
+  revokeTeam(teamId: string, assertCurrent?: () => void, onCommitted?: () => void): boolean | Promise<boolean>;
   setSlackCommunications(teamId: string, enabled: boolean): Promise<HookSlackToolResult>;
   cancelPendingBind(): boolean;
   revokeAndDisconnect(): void;
@@ -200,8 +217,15 @@ export interface HookControlManager {
     tool: string,
     args?: Record<string, unknown>,
     teamId?: string | null,
+    onDispatched?: () => void,
   ): Promise<HookSlackToolResult>;
   getSlackToolAvailability(): HookSlackToolAvailability;
+  callOfficialImTool(
+    provider: OfficialImProvider,
+    tool: string,
+    args?: Record<string, unknown>,
+  ): Promise<HookSlackToolResult>;
+  getOfficialImAvailability(): Record<OfficialImProvider, OfficialImProviderAvailability>;
   getWorkspacePrefs(): Promise<HookPrefsView>;
   setWorkspacePrefs(
     workspace: string,
@@ -261,6 +285,24 @@ export interface HookSlackToolAvailability {
   bindings: Array<{ teamId: string; teamName: string | null }>;
 }
 
+export type OfficialImProvider = 'telegram' | 'feishu' | 'discord' | 'wecom';
+
+export interface OfficialImProviderAvailability {
+  provider: OfficialImProvider;
+  enabled: boolean;
+  connected: boolean;
+  bound: boolean;
+  serverSupportsOutbound: boolean;
+  serverSupportsOutboundV2: boolean;
+  bindings: Array<{
+    bindingId: string;
+    principalId: string;
+    principalName: string | null;
+    scopeId: string | null;
+    scopeName: string | null;
+  }>;
+}
+
 export class HookNotConnectedError extends Error {
   readonly provider: HookProvider | null;
   constructor(provider: HookProvider | null = null) {
@@ -273,6 +315,8 @@ export class HookNotConnectedError extends Error {
             ? 'feishu provider connection is not connected'
             : provider === 'discord'
             ? 'discord provider connection is not connected'
+            : provider === 'wecom'
+            ? 'wecom provider connection is not connected'
             : provider === 'slack'
             ? 'slack hook connection is not connected'
             : 'hook connection is not connected',
@@ -291,6 +335,8 @@ export function hookNotConnectedIpcMessage(provider: HookProvider | null): strin
         ? 'Feishu provider is not connected'
         : provider === 'discord'
         ? 'Discord provider is not connected'
+        : provider === 'wecom'
+        ? 'WeCom provider is not connected'
         : provider === 'slack'
         ? 'slack hook is not connected'
         : 'hook is not connected';
@@ -312,6 +358,7 @@ const DEFAULT_BIND_PENDING_TIMEOUT_MS = 180_000;
 const DEFAULT_INSTALL_WAIT_TIMEOUT_MS = 600_000;
 
 const DEFAULT_PROVIDER_BIND_TIMEOUT_MS = 600_000;
+const PROVIDER_BIND_EXPIRY_RETRY_MS = 1_000;
 
 const AUTO_BIND_DEFER_MS = 300;
 
@@ -342,7 +389,11 @@ export type NeutralHookProvider = Exclude<ClientHookProvider, 'slack'>;
 function defaultWorkspaceOf(
   config: Pick<
     SlackHookConfigState,
-    'telegramDefaultWorkspace' | 'xDefaultWorkspace' | 'feishuDefaultWorkspace' | 'discordDefaultWorkspace'
+    | 'telegramDefaultWorkspace'
+    | 'xDefaultWorkspace'
+    | 'feishuDefaultWorkspace'
+    | 'discordDefaultWorkspace'
+    | 'wecomDefaultWorkspace'
   >,
   provider: HookProvider | undefined,
 ): string | null {
@@ -350,6 +401,7 @@ function defaultWorkspaceOf(
   if (provider === 'x') return config.xDefaultWorkspace;
   if (provider === 'feishu') return config.feishuDefaultWorkspace;
   if (provider === 'discord') return config.discordDefaultWorkspace;
+  if (provider === 'wecom') return config.wecomDefaultWorkspace;
   return null;
 }
 
@@ -412,6 +464,14 @@ interface NeutralProviderLane {
       timer: NodeJS.Timeout;
     }
   >;
+  pendingTools: Map<
+    string,
+    {
+      isWrite: boolean;
+      resolve: (r: HookSlackToolResult) => void;
+      timer: NodeJS.Timeout;
+    }
+  >;
 }
 
 export function createHookControlManager(deps: HookControlManagerDeps): HookControlManager {
@@ -420,6 +480,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   const {
     store,
     isAvailable = () => true,
+    hasRuntimeAdmission = () => true,
     createTransport,
     onProviderIdentityRejected,
     getTelegramUrl,
@@ -428,6 +489,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     explicitFeishuBinding = false,
     getDiscordUrl,
     explicitDiscordBinding = false,
+    getWecomUrl = () => '',
+    explicitWecomBinding = false,
     getAuthToken,
     refreshAuthToken,
     deviceInfo,
@@ -466,6 +529,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     .bindingsCache.map((e) => ({ ...e, displaced: false }));
   let pendingBind: HookPendingBindView | null = null;
   const pendingSlackUnlinks = new Set<string>();
+  const uncertainCommunicationRemovals = new Set<string>();
 
   const telegramProviderBaseFeatures = [
     HOOK_FEATURE_PROVIDER_BIND,
@@ -493,6 +557,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       HOOK_FEATURE_TELEGRAM_QUESTION_OPS,
       HOOK_FEATURE_TELEGRAM_COMMANDS,
       HOOK_FEATURE_SESSION_NEW,
+      HOOK_FEATURE_IM_OUTBOUND,
+      HOOK_FEATURE_IM_OUTBOUND_V2,
     ],
     isEnabled: () => store.get().telegramEnabled,
     setEnabled: (enabled) => {
@@ -635,6 +701,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       FEISHU_CARD_REPLY_FEATURE,
       HOOK_FEATURE_FEISHU_BOUND_CARD,
       HOOK_FEATURE_IM_QUESTIONS,
+      HOOK_FEATURE_IM_OUTBOUND,
+      HOOK_FEATURE_IM_OUTBOUND_V2,
     ],
 
     isEnabled: () => store.get().feishuEnabled,
@@ -707,7 +775,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     getUrl: getDiscordUrl,
     notConfiguredError: 'Discord service endpoint is not configured',
     requiredFeatures: discordProviderFeatures,
-    helloFeatures: discordProviderFeatures,
+    helloFeatures: [...discordProviderFeatures, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2],
     isEnabled: () => store.get().discordEnabled,
     setEnabled: (enabled) => {
       store.setProviderEnabled('discord', enabled);
@@ -763,6 +831,68 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     ...(openDiscordUrl !== undefined ? { openUrl: openDiscordUrl } : {}),
   };
 
+  const wecomProviderFeatures = [
+    HOOK_FEATURE_PROVIDER_BIND,
+    HOOK_FEATURE_PROVIDER_PREFS,
+    HOOK_FEATURE_PROVIDER_WECOM,
+  ] as const;
+
+  const wecomLinkActions = new Set(['open_connect_url', 'copy_connect_url', 'open_provider', 'add_to_group']);
+
+  function withoutWecomLinks(payload: ProviderBindStatusPayload): ProviderBindStatusPayload {
+    return {
+      ...payload,
+      connectUrl: null,
+      remediationUrl: null,
+      actions: payload.actions.filter((action) => !wecomLinkActions.has(action)),
+    };
+  }
+
+  const wecomConfig: NeutralProviderConfig = {
+    provider: 'wecom',
+    label: 'WeCom',
+    getUrl: getWecomUrl,
+    notConfiguredError: 'WeCom service endpoint is not configured',
+    requiredFeatures: wecomProviderFeatures,
+    helloFeatures: wecomProviderFeatures,
+    isEnabled: () => store.get().wecomEnabled,
+    setEnabled: (enabled) => {
+      store.setProviderEnabled('wecom', enabled);
+    },
+    restoreCachedBinding: () => {
+      const cached = store.get().wecomBindingCache;
+      if (cached === null) return null;
+      return {
+        provider: 'wecom',
+        state: 'confirmed',
+        attemptId: null,
+        bindingId: cached.bindingId,
+        principalId: cached.principalId,
+        principalName: cached.principalName,
+        scopeId: cached.scopeId,
+        scopeName: cached.scopeName,
+        connectUrl: null,
+        bindCode: null,
+        expiresAt: null,
+        reason: null,
+        remediationUrl: null,
+        actions: ['revoke'],
+      };
+    },
+    writeBindingCache: (entry) => {
+      store.setProviderBindingCache('wecom', entry);
+    },
+    normalizePendingPayload: (payload) => {
+      if (payload.bindCode === null || payload.bindCode === undefined) {
+        throw new Error('WeCom binding attempt carries no bind code');
+      }
+      return withoutWecomLinks(payload);
+    },
+    normalizeBindingPayload: withoutWecomLinks,
+    actionUrl: () => null,
+    autoOpenConnectUrl: false,
+  };
+
   function createNeutralLane(config: NeutralProviderConfig): NeutralProviderLane {
     return {
       config,
@@ -786,6 +916,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       pendingPrefs: new Map(),
       pendingSelection: null,
       pendingBehavior: new Map(),
+      pendingTools: new Map(),
     };
   }
 
@@ -793,8 +924,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   const xLane = createNeutralLane(xConfig);
   const feishuLane = createNeutralLane(feishuConfig);
   const discordLane = createNeutralLane(discordConfig);
+  const wecomLane = createNeutralLane(wecomConfig);
   restoreFeishuBindings();
-  const lanes: readonly NeutralProviderLane[] = [telegramLane, xLane, feishuLane, discordLane];
+  const lanes: readonly NeutralProviderLane[] = [telegramLane, xLane, feishuLane, discordLane, wecomLane];
   const laneByProvider = new Map<NeutralHookProvider, NeutralProviderLane>(
     lanes.map((lane) => [lane.config.provider, lane]),
   );
@@ -841,8 +973,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     return lane.config.requiredFeatures.every((f) => lane.serverFeatures.includes(f));
   }
 
+  function usesBindCodeOnlyBinding(provider: NeutralHookProvider): boolean {
+    return (provider === 'discord' && explicitDiscordBinding) || (provider === 'wecom' && explicitWecomBinding);
+  }
+
   function usesExplicitBinding(provider: NeutralHookProvider): boolean {
-    return (provider === 'feishu' && explicitFeishuBinding) || (provider === 'discord' && explicitDiscordBinding);
+    return (provider === 'feishu' && explicitFeishuBinding) || usesBindCodeOnlyBinding(provider);
+  }
+
+  function laneNegotiated(lane: NeutralProviderLane, feature: string): boolean {
+    return lane.config.helloFeatures.includes(feature) && lane.serverFeatures.includes(feature);
   }
 
   function lifecycleAnnouncementEnabled(): boolean {
@@ -854,8 +994,17 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     return `${id}:${account}:${provider}`;
   }
 
-  const registerBoundTasks = () => registerOfficialBoundTasks(id =>
-    accountActive && !disposed && !!dispatcher?.hasBoundFeishuTask?.(dispatchId('feishu'), id));
+  let unregisterInboxBinding: (() => void) | undefined;
+  const registerBoundTasks = () => {
+    registerOfficialBoundTasks(id =>
+      accountActive && !disposed && !!dispatcher?.hasBoundFeishuTask?.(dispatchId('feishu'), id));
+    unregisterInboxBinding = registerInboxHookBinding((sessionId, location) => {
+      if (!accountActive || disposed || !dispatcher?.hasBoundFeishuTask) return false;
+      if (dispatcher.hasBoundFeishuTask(dispatchId('slack'), sessionId, location)) return true;
+      return lanes.some(lane =>
+        dispatcher.hasBoundFeishuTask?.(dispatchId(lane.config.provider), sessionId, location));
+    });
+  };
   if (accountActive) registerBoundTasks();
 
   function activateCurrentAccount(): void {
@@ -946,6 +1095,25 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     pending.reject(error);
   }
 
+  function drainLanePendingTools(lane: NeutralProviderLane): void {
+    for (const [, pending] of lane.pendingTools) {
+      clearTimeout(pending.timer);
+      pending.resolve({
+        ok: false,
+        error: pending.isWrite
+          ? {
+              code: 'DELIVERY_UNKNOWN',
+              message: `${lane.config.label} 连接在发送过程中断开，请先核对聊天记录后再决定是否重试`,
+            }
+          : {
+              code: 'HOOK_NOT_CONNECTED',
+              message: `${lane.config.label} 连接已断开，请稍后重试`,
+            },
+      });
+    }
+    lane.pendingTools.clear();
+  }
+
   function drainLanePendingRequests(lane: NeutralProviderLane): void {
     rejectPendingSelection(lane, new HookNotConnectedError(lane.config.provider));
     for (const [, pending] of lane.pendingPrefs) {
@@ -953,6 +1121,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       pending.reject(new HookNotConnectedError(lane.config.provider));
     }
     lane.pendingPrefs.clear();
+    drainLanePendingTools(lane);
   }
 
   function drainLanePendingBehavior(lane: NeutralProviderLane): void {
@@ -1208,7 +1377,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       defaultWorkspace: defaultWorkspaceOf(store.get(), lane.config.provider),
       companionBotId: lane.config.provider === 'x'
         ? store.get().xCompanionBotId ?? null
-        : store.get().companionBotIds?.[lane.config.provider as 'telegram' | 'feishu' | 'discord'] ?? null,
+        : store.get().companionBotIds?.[lane.config.provider as 'telegram' | 'feishu' | 'discord' | 'wecom'] ?? null,
     };
   }
 
@@ -1232,13 +1401,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       x: laneView(xLane),
       feishu: laneView(feishuLane),
       discord: laneView(discordLane),
+      wecom: laneView(wecomLane),
     };
   }
 
-  function persistBindingsCache(): void {
+  function persistBindingsCache(rows = multiBindings, strict = false): void {
     try {
       store.setBindingsCache(
-        multiBindings.map((b) => ({
+        rows.map((b) => ({
           teamId: b.teamId,
           teamName: b.teamName,
           slackUserId: b.slackUserId,
@@ -1246,6 +1416,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         })),
       );
     } catch (err) {
+      if (strict) throw err;
       log.warn(
         `persist bindings cache failed: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -1289,9 +1460,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   function armLaneBindWatchdog(lane: NeutralProviderLane, expiresAt: number): void {
     clearLaneBindWatchdog(lane);
     const delay = Math.min(DEFAULT_PROVIDER_BIND_TIMEOUT_MS, Math.max(0, expiresAt - Date.now()));
-    lane.bindWatchdog = setTimeout(() => {
+    function expire() {
       lane.bindWatchdog = null;
       if (lane.binding?.state !== 'pending' && lane.binding?.state !== 'awaiting_confirmation') {
+        return;
+      }
+      if (!hasRuntimeAdmission()) {
+        lane.bindWatchdog = setTimeout(expire, PROVIDER_BIND_EXPIRY_RETRY_MS);
+        lane.bindWatchdog.unref?.();
         return;
       }
       lane.localFeishuAttemptId = null;
@@ -1305,7 +1481,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         actions: ['retry'],
       };
       notifyStatus(toView());
-    }, delay);
+    }
+    lane.bindWatchdog = setTimeout(expire, delay);
     lane.bindWatchdog.unref?.();
   }
 
@@ -1357,7 +1534,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         view.bindingId &&
         view.principalId &&
         view.scopeId &&
-        (view.scopeName || lane.config.provider === 'discord')
+        (view.scopeName || lane.config.provider === 'discord' || lane.config.provider === 'wecom')
       ) {
         lane.config.writeBindingCache({
           bindingId: view.bindingId,
@@ -1425,7 +1602,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     }
 
     const current = lane.binding;
-    if (lane.config.provider === 'discord' && explicitDiscordBinding &&
+    if (usesBindCodeOnlyBinding(lane.config.provider) &&
         current?.state === 'failed' && current.reason === 'connection-changed' && current.attemptId !== null) {
       return payload.state === 'none' || (lane.awaitingStateSnapshot &&
         payload.state === 'awaiting_confirmation' && payload.attemptId === current.attemptId);
@@ -1880,6 +2057,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     HOOK_FEATURE_MULTI_TEAM,
     HOOK_FEATURE_IM_QUESTIONS,
     HOOK_FEATURE_SESSION_PICKER,
+    HOOK_FEATURE_SLACK_SEND_APPROVAL,
   ];
 
   function buildHello(
@@ -2090,17 +2268,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       msg.type === 'provider.prefs.state' ||
       msg.type === 'provider.behavior.state';
     if (expectedProvider === 'feishu' && msg.type === 'tool.response') {
-      cardReplies.result(msg.payload);
-      return;
+      if (cardReplies.result(msg.payload)) return;
     }
     const slackOnly =
       msg.type === 'bind.state' ||
       msg.type === 'bind.update' ||
-      msg.type === 'prefs.state' ||
-      msg.type === 'tool.response';
+      msg.type === 'prefs.state';
     if (
       (expectedProvider === 'slack' && neutralOnly) ||
-      (expectedProvider !== 'slack' && slackOnly)
+      (expectedProvider !== 'slack' && slackOnly) ||
+      (expectedProvider === 'x' && msg.type === 'tool.response')
     ) {
       log.warn(`${msg.type} dropped on wrong ${expectedProvider} transport`);
       return;
@@ -2179,6 +2356,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       return;
     }
     if (msg.type === 'bind.state') {
+      uncertainCommunicationRemovals.clear();
       const snap = msg.payload.bindings;
       const communications = serverFeatures.includes('slack-communications') ? msg.payload.communications ?? [] : [];
       const grants = new Map(communications.map((e) => [e.teamId, e]));
@@ -2233,12 +2411,13 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       return;
     }
     if (msg.type === 'tool.response') {
-      const pending = pendingTools.get(msg.payload.replyTo);
-      if (pending === undefined) {
+      const table = expectedProvider === 'slack' ? pendingTools : lane?.pendingTools;
+      const pending = table?.get(msg.payload.replyTo);
+      if (table === undefined || pending === undefined) {
         log.warn(`tool.response for unknown requestId=${msg.payload.replyTo}, dropped (late?)`);
         return;
       }
-      pendingTools.delete(msg.payload.replyTo);
+      table.delete(msg.payload.replyTo);
       clearTimeout(pending.timer);
       if (msg.payload.ok) {
         pending.resolve({ ok: true, result: msg.payload.result });
@@ -2485,9 +2664,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           {
             listWorkspaces: async () => {
               await syncProjectWorkspaces?.();
-              return [
-                ...new Set([HOOK_CHAT_WORKSPACE_ALIAS, ...Object.keys(store.get().workspaces)]),
-              ];
+              const config = store.get();
+              return {
+                workspaces: [...new Set([HOOK_CHAT_WORKSPACE_ALIAS, ...Object.keys(config.workspaces)])],
+                ...(expectedProvider === 'slack' && config.companionBotIds?.slack ? { replyTarget: 'companion' as const } : {}),
+              };
             },
             listAgentModels: () => listAgentModels?.() ?? [],
             listSessions: () =>
@@ -2622,6 +2803,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           lane.binding?.state !== 'confirmed' ||
           lane.binding.scopeId !== discordIdentity.appId ||
           lane.binding.principalId !== discordIdentity.userId);
+      const wecomIdentity =
+        provider === 'wecom' ? wecomLaneIdentityOf(msg.payload.externalKey) : null;
+      const wecomBindingMismatch =
+        provider === 'wecom' &&
+        (wecomIdentity === null ||
+          lane === null ||
+          lane.awaitingStateSnapshot ||
+          lane.binding?.state !== 'confirmed' ||
+          lane.binding.scopeId !== wecomIdentity.botId ||
+          lane.binding.principalId !== wecomIdentity.userId);
       log.info(
         `task.dispatch received: requestId=${msg.payload.requestId} provider=${provider ?? 'unknown'} sessionId=${msg.payload.sessionId ?? '(new/bound)'}`,
       );
@@ -2630,7 +2821,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         (lane !== null && !laneCapabilityReady(lane)) ||
         telegramGroupPrincipalMismatch ||
         feishuBindingMismatch ||
-        discordBindingMismatch
+        discordBindingMismatch ||
+        wecomBindingMismatch
       ) {
         log.warn(
           `task.dispatch rejected for unsupported or mismatched provider: requestId=${msg.payload.requestId}`,
@@ -2712,6 +2904,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     clearInstallWatchdog();
     clearAutoBindDefer();
     pendingSlackUnlinks.clear();
+    uncertainCommunicationRemovals.clear();
     if (transport === null) return;
     const t = transport;
     transport = null;
@@ -2736,10 +2929,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     }
     lane.localFeishuAttemptId = null;
     clearLaneBindWatchdog(lane);
-    const explicitDiscord = lane.config.provider === 'discord' && explicitDiscordBinding;
-    if ((storeMultiBindReady(lane) || explicitDiscord || (lane.config.provider === 'feishu' && explicitFeishuBinding))
+    const bindCodeOnly = usesBindCodeOnlyBinding(lane.config.provider);
+    if ((storeMultiBindReady(lane) || bindCodeOnly || (lane.config.provider === 'feishu' && explicitFeishuBinding))
         && current !== null && isProviderAttemptState(current.state)) {
-      const retainedId = reconnecting && explicitDiscord && (current.state === 'pending' || current.state === 'awaiting_confirmation' ||
+      const retainedId = reconnecting && bindCodeOnly && (current.state === 'pending' || current.state === 'awaiting_confirmation' ||
         current.reason === 'connection-changed') ? current.attemptId : null;
       lane.binding = { ...current, state: 'failed', attemptId: retainedId, connectUrl: null,
         bindCode: null, expiresAt: null, reason: 'connection-changed', actions: ['retry'] };
@@ -2810,6 +3003,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || transport !== created) return;
+        if (s === 'connected' && !hasRuntimeAdmission()) return;
         status = s;
         lastError = err;
         if (s !== 'connected') {
@@ -2904,9 +3098,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || lane.transport !== created) return;
-        const explicitDiscord = provider === 'discord' && explicitDiscordBinding;
-        if (s !== 'connected' && (storeMultiBindReady(lane) || explicitDiscord || (provider === 'feishu' && explicitFeishuBinding))) {
-          invalidateLaneBindAttempt(lane, explicitDiscord || s === 'connecting' || s === 'error');
+        const admitted = hasRuntimeAdmission();
+        if (!admitted && s === 'connected') return;
+        const bindCodeOnly = usesBindCodeOnlyBinding(provider);
+        if (admitted && s !== 'connected' && (storeMultiBindReady(lane) || bindCodeOnly || (provider === 'feishu' && explicitFeishuBinding))) {
+          invalidateLaneBindAttempt(lane, bindCodeOnly || s === 'connecting' || s === 'error');
         }
         lane.status = s;
         lane.lastError = err;
@@ -3001,36 +3197,57 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (!serverMultiTeam()) return false;
       return initiateMultiBind(teamId);
     },
-    revokeTeam(teamId) {
+    revokeTeam(teamId, assertCurrent, onCommitted) {
+      const strict = onCommitted !== undefined;
+      assertCurrent?.();
       const idx = multiBindings.findIndex((b) => b.teamId === teamId);
       if (idx < 0) return true;
-      if (multiBindings[idx].displaced && serverFeatures.includes('slack-communications')) {
-        const target = multiBindings[idx];
-        return this.callSlackTool('communications.remove', {}, teamId).then((result) => {
-          if (!result.ok && result.error.code !== 'NOT_BOUND') return false;
-          multiBindings = multiBindings.filter((b) => b.teamId !== teamId || !b.displaced || b.slackUserId !== target.slackUserId);
-          persistBindingsCache();
-          notifySlackToolProviderEnabledIfChanged();
-          stopSlackIfUnlinked();
+      let dispatched = false;
+      const uncertain = () => createIpcError('RESULT_UNKNOWN', 'The official Hook did not confirm the team update');
+      if (strict && (pendingSlackUnlinks.has(teamId) || uncertainCommunicationRemovals.has(teamId))) throw uncertain();
+      const target = multiBindings[idx];
+      const remove = (stopIfUnlinked: boolean, notifyTools: boolean) => {
+        const next = multiBindings.filter(row => row.teamId !== teamId || (target.displaced &&
+          (!row.displaced || row.slackUserId !== target.slackUserId)));
+        const commit = () => {
+          if (strict) persistBindingsCache(next, true);
+          multiBindings = next;
+          if (!strict) persistBindingsCache();
+          onCommitted?.();
+          if (strict) assertCurrent?.();
+          if (notifyTools) notifySlackToolProviderEnabledIfChanged();
+          if (stopIfUnlinked) stopSlackIfUnlinked();
+          if (strict) assertCurrent?.();
           notifyStatus(toView());
           return true;
+        };
+        if (!strict) return commit();
+        try {
+          assertCurrent?.();
+          if (!assertCurrent || !store.withWriteAdmission) throw createIpcError('PRECONDITION_FAILED', 'Official Hook writer unavailable');
+          return store.withWriteAdmission(assertCurrent, commit);
+        } catch (error) { if (dispatched) throw uncertain(); throw error; }
+      };
+      if (target.displaced && serverFeatures.includes('slack-communications')) {
+        return this.callSlackTool('communications.remove', {}, teamId, () => { dispatched = true; }).then(result => {
+          if (strict && dispatched && (!result.ok && ['TIMEOUT', 'HOOK_NOT_CONNECTED'].includes(result.error.code))) {
+            uncertainCommunicationRemovals.add(teamId);
+            throw uncertain();
+          }
+          if (strict && dispatched && (result.ok || result.error.code === 'NOT_BOUND')) uncertainCommunicationRemovals.add(teamId);
+          assertCurrent?.();
+          if (!result.ok && result.error.code !== 'NOT_BOUND') return false;
+          const removed = remove(true, true);
+          uncertainCommunicationRemovals.delete(teamId);
+          return removed;
         });
       }
-      if (multiBindings[idx].displaced) {
-        multiBindings.splice(idx, 1);
-        persistBindingsCache();
-        stopSlackIfUnlinked();
-        notifyStatus(toView());
-        return true;
-      }
+      if (target.displaced) return remove(true, false);
       if (!serverMultiTeam() || transport === null || status !== 'connected') return false;
       if (!transport.send(makeBindRevoke({ teamId }))) return false;
+      dispatched = true;
       pendingSlackUnlinks.add(teamId);
-      multiBindings.splice(idx, 1);
-      persistBindingsCache();
-      notifySlackToolProviderEnabledIfChanged();
-      notifyStatus(toView());
-      return true;
+      return remove(false, true);
     },
     cancelPendingBind() {
       clearBindWatchdog();
@@ -3069,7 +3286,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       }
       return result;
     },
-    callSlackTool(tool, args, teamId) {
+    callSlackTool(tool, args, teamId, onDispatched) {
       const fail = (code: string, message: string): Promise<HookSlackToolResult> =>
         Promise.resolve({ ok: false, error: { code, message } });
       const t = transport;
@@ -3103,6 +3320,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           });
           return;
         }
+        onDispatched?.();
         const timer = setTimeout(() => {
           pendingTools.delete(requestId);
           resolve({
@@ -3125,6 +3343,106 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         binding: multi ? legacyBindingView() : binding,
         multiTeam: serverMultiTeam(),
         bindings: communicationBindings().map((b) => ({ teamId: b.teamId, teamName: b.teamName })),
+      };
+    },
+    callOfficialImTool(provider, tool, args) {
+      const fail = (code: string, message: string): Promise<HookSlackToolResult> =>
+        Promise.resolve({ ok: false, error: { code, message } });
+      const lane = laneByProvider.get(provider);
+      if (lane === undefined) {
+        return fail('UNSUPPORTED', `Unsupported official IM provider: ${provider}`);
+      }
+      const t = lane.transport;
+      if (!lane.config.isEnabled() || t === null || lane.status !== 'connected' || !laneCapabilityReady(lane)) {
+        return fail('HOOK_NOT_CONNECTED', `官方 ${lane.config.label} 连接不在线，请检查设置中的开关与网络`);
+      }
+      if (confirmedLaneBindings(lane).length === 0) {
+        return fail('NOT_BOUND', `本设备未绑定官方 ${lane.config.label}，请先在设置中完成关联`);
+      }
+      if (!lane.config.helloFeatures.includes(HOOK_FEATURE_IM_OUTBOUND)) {
+        return fail('UNSUPPORTED', `官方 ${lane.config.label} 暂不支持主动外发`);
+      }
+      if (!lane.serverFeatures.includes(HOOK_FEATURE_IM_OUTBOUND)) {
+        return fail('SERVER_TOO_OLD', `官方 ${lane.config.label} 服务端尚未升级支持主动外发（im-outbound-v1）`);
+      }
+      const isV2OnlyTool =
+        tool === IM_OUTBOUND_TOOL_EDIT_MESSAGE ||
+        tool === IM_OUTBOUND_TOOL_DELETE_MESSAGE ||
+        tool === IM_OUTBOUND_TOOL_SET_REACTION ||
+        tool === IM_OUTBOUND_TOOL_PIN_MESSAGE ||
+        tool === IM_OUTBOUND_TOOL_READ_MESSAGES ||
+        tool === IM_OUTBOUND_TOOL_SEND_POLL;
+      if (isV2OnlyTool && !lane.serverFeatures.includes(HOOK_FEATURE_IM_OUTBOUND_V2)) {
+        return fail('SERVER_TOO_OLD', `官方 ${lane.config.label} 服务端尚未升级支持此操作（需要 im-outbound-v2）`);
+      }
+      const requestId = randomUUID();
+      const isWrite = tool !== IM_OUTBOUND_TOOL_LIST_TARGETS && tool !== IM_OUTBOUND_TOOL_READ_MESSAGES;
+      return new Promise<HookSlackToolResult>((resolve) => {
+        if (
+          !t.send(
+            makeToolRequest({
+              requestId,
+              tool,
+              ...(args !== undefined ? { args } : {}),
+            }),
+          )
+        ) {
+          resolve({
+            ok: false,
+            error: { code: 'HOOK_NOT_CONNECTED', message: `官方 ${lane.config.label} 连接不在线，请稍后重试` },
+          });
+          return;
+        }
+        const timer = setTimeout(() => {
+          lane.pendingTools.delete(requestId);
+          resolve({
+            ok: false,
+            error: isWrite
+              ? {
+                  code: 'DELIVERY_UNKNOWN',
+                  message: `官方 ${lane.config.label} 发送超时，无法确认是否已送达，请先核对聊天记录后再决定是否重试`,
+                }
+              : {
+                  code: 'TIMEOUT',
+                  message: `官方 ${lane.config.label} 请求超时（服务端无应答），请稍后重试`,
+                },
+          });
+        }, toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS);
+        timer.unref?.();
+        lane.pendingTools.set(requestId, { isWrite, resolve, timer });
+      });
+    },
+    getOfficialImAvailability() {
+      const describe = (provider: OfficialImProvider): OfficialImProviderAvailability => {
+        const lane = laneByProvider.get(provider)!;
+        const enabled = lane.config.isEnabled();
+        const connected = enabled && lane.status === 'connected' && laneCapabilityReady(lane);
+        const bindings = confirmedLaneBindings(lane)
+          .filter((b): b is ProviderBindingView & { bindingId: string; principalId: string } =>
+            typeof b.bindingId === 'string' && b.bindingId.length > 0 &&
+            typeof b.principalId === 'string' && b.principalId.length > 0)
+          .map((b) => ({
+            bindingId: b.bindingId,
+            principalId: b.principalId,
+            principalName: b.principalName,
+            scopeId: b.scopeId,
+            scopeName: b.scopeName,
+          }));
+        return {
+          provider,
+          enabled,
+          connected,
+          bound: enabled && bindings.length > 0,
+          serverSupportsOutbound: connected && laneNegotiated(lane, HOOK_FEATURE_IM_OUTBOUND),
+          serverSupportsOutboundV2: connected && laneNegotiated(lane, HOOK_FEATURE_IM_OUTBOUND_V2),
+          bindings,
+        };
+      };
+      return {
+        telegram: describe('telegram'),
+        feishu: describe('feishu'),
+        discord: describe('discord'),
+        wecom: describe('wecom'),
       };
     },
     getWorkspacePrefs() {
@@ -3401,6 +3719,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     },
     async deactivateAccount() {
       accountActive = false;
+      unregisterInboxBinding?.();
       accountGeneration += 1;
       dispatcher?.settleAckReactions();
       resetTelegramEmojiReactions();
@@ -3477,6 +3796,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     },
     dispose() {
       disposed = true;
+      unregisterInboxBinding?.();
       stopAll();
       dispatcher?.dispose();
     },

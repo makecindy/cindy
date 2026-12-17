@@ -3,6 +3,7 @@ import type { Logger } from '../logger.js';
 import { forgetPluginEngineAccountsOfPlugin } from '../plugin-engine-accounts/store.js';
 import { removeGhostSecrets } from '../secrets/providerSecretStore.js';
 import { createGhostKvStore, type GhostKvStore } from './ghostKvStore.js';
+import { createMailDraftRecordStore } from './mailRecordStore.js';
 import { createGhostUninstallDataCleanup } from './ghostUninstallDataCore.js';
 
 export function createDesktopGhostUninstallDataCleanup(ports: {
@@ -14,10 +15,11 @@ export function createDesktopGhostUninstallDataCleanup(ports: {
   log: Logger;
 }) {
   const kv = createGhostKvStore({ getRootDir: () => ownerScopedUserDataPath('ghost-kv'), log: ports.log });
+  const mailRecords = createMailDraftRecordStore({ getRootDir: () => ownerScopedUserDataPath('ghost-mail-records'), log: ports.log });
   return createGhostUninstallDataCleanup({
     withCredentialMutation: (id, remove) => ports.withCredentialMutation(id, remove),
     removeSecrets: id => removeGhostSecrets(id, { requireRemoved: true }),
-    stores: () => ({ kv, 'published-models': ports.publishedModels(), 'published-harnesses': ports.publishedHarnesses() }),
+    stores: () => ({ kv, 'published-models': ports.publishedModels(), 'published-harnesses': ports.publishedHarnesses(), 'mail-records': mailRecords }),
     removeDownloads: (id, assertCurrent) => ports.removeDownloads(id, assertCurrent),
     privateFiles: id => ownerScopedUserDataPath('ghost-fs', id),
     removeHandoff: (id, assertCurrent) => ports.removeHandoff(id, assertCurrent),

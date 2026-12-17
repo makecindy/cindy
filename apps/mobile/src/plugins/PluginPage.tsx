@@ -45,8 +45,10 @@ import { PluginNativeIntent } from "./PluginNativeIntent";
 import { PluginDirectoryPicker } from "./PluginDirectoryPicker";
 import { PluginModelPicker } from './PluginModelPicker';
 import { pluginPageHtml } from "./pluginPageHtml";
+import { softFocusRingColor } from "./pluginFocusRing";
 
 function pageColors(colors: ThemeColors) {
+  const focusRingSoft = softFocusRingColor(colors.inputCaret);
   return {
     background: colors.surface,
     surface: colors.surface,
@@ -60,6 +62,8 @@ function pageColors(colors: ThemeColors) {
     "border-strong": colors.borderStrong,
     "status-error": colors.statusError,
     "status-done": colors.statusDone,
+    ...(colors.inputCaret ? { "focus-ring": colors.inputCaret } : {}),
+    ...(focusRingSoft ? { "focus-ring-soft": focusRingSoft } : {}),
   };
 }
 
@@ -125,11 +129,14 @@ export function PluginPage({
     (<T>(action: string, input?: Record<string, unknown>) => Promise<T>) | null
   >(null);
   const documentRef = useRef<PluginPageDocument | undefined>(undefined);
+  const syncPage = useRef<(() => void) | null>(null);
+  const firstPoll = useRef(true);
   const cursor = useRef(0),
     rendered = useRef(false);
 
   useEffect(() => {
-    const owner = getMobileAuthOwner();
+    const owner = draftOwner;
+    let started = false;
     let disposed = false,
       timer: ReturnType<typeof setTimeout> | undefined;
     let page: PluginPageDocument | undefined,
@@ -137,6 +144,12 @@ export function PluginPage({
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
     const visible = () =>
       current() && focusedRef.current && AppState.currentState === "active";
+    const close = (document: PluginPageDocument) => {
+      if (isMobileAuthOwnerCurrent(owner))
+        void invokePlugin(invoke, deviceId, pluginId, "close", {
+          pageId: document.pageId,
+        }).catch(() => {});
+    };
     const call = <T,>(action: string, input: Record<string, unknown> = {}) =>
       invokePlugin<T>(
         (device, channel, args) =>
@@ -145,6 +158,9 @@ export function PluginPage({
               if (
                 !current() ||
                 ([
+                  `open:${surface}`,
+                  "asset",
+                  "poll",
                   "post",
                   "fetch",
                   "media:open",
@@ -169,6 +185,8 @@ export function PluginPage({
     documentRef.current = undefined;
     cursor.current = 0;
     rendered.current = false;
+    firstPoll.current = true;
+    let lastUnread: PluginPagePoll["unreadAt"];
     setContent(undefined);
     setError(false);
     setConfirm(undefined);
@@ -190,11 +208,15 @@ export function PluginPage({
           !Array.isArray(result.confirms)
         )
           throw new Error("PLUGIN_PAGE_INVALID");
-        send({
-          type: "events",
-          events: result.events,
-          unreadAt: result.unreadAt,
-        });
+        if (firstPoll.current || result.events.length || result.unreadAt !== lastUnread) {
+          send({
+            type: "events",
+            events: result.events,
+            unreadAt: result.unreadAt,
+          });
+          firstPoll.current = false;
+          lastUnread = result.unreadAt;
+        }
         setConfirm(result.confirms[0]);
         setDirectoryRequest(result.directories?.[0]);
         setModelPicker(result.modelPickers?.find(value => !completedModelPickers.current.has(value.requestId)));
@@ -203,80 +225,77 @@ export function PluginPage({
           setNotice(result.notifications.at(-1)!.text);
         setError(false);
       } catch {
-        if (current()) setError(true);
+        if (visible()) setError(true);
       } finally {
         polling = false;
         if (visible()) timer = setTimeout(() => void poll(), 1_000);
       }
     };
-    void (async () => {
+    const load = async () => {
       try {
-        page = await call<PluginPageDocument>(`open:${surface}`, { modelPickerRemoteSources: true });
-        if (!current()) return;
+        const opened = await call<PluginPageDocument>(`open:${surface}`, { modelPickerRemoteSources: true });
+        if (!current()) {
+          close(opened);
+          return;
+        }
+        page = opened;
         const assets = await loadPluginPageAssets(
           page,
           (path, offset) => call("asset", { path, offset }),
-          current,
+          visible,
         );
-        if (!current()) return;
+        if (!visible()) return;
         documentRef.current = page;
         setContent({ document: page, assets });
         loadedCallback.current?.();
       } catch {
-        if (current()) setError(true);
-      } finally {
-        if (!current() && page && isMobileAuthOwnerCurrent(owner))
-          void invokePlugin(invoke, deviceId, pluginId, "close", {
-            pageId: page.pageId,
-          }).catch(() => {});
+        if (visible()) setError(true);
       }
-    })();
-    const ready = () => {
-      if (timer) clearTimeout(timer);
-      void poll();
     };
-    startPolling.current = ready;
+    const sync = () => {
+      if (!current()) return;
+      if (timer) clearTimeout(timer);
+      if (!visible()) {
+        setConfirm(undefined);
+        setDirectoryRequest(undefined);
+        setModelPicker(undefined);
+        setNativeIntent(undefined);
+        if (documentRef.current) void call("suspend").catch(() => {});
+        else if (started) {
+          disposed = true;
+          setAttempt((n) => n + 1);
+        }
+      } else if (!started) {
+        started = true;
+        void load();
+      } else {
+        void poll();
+      }
+    };
+    syncPage.current = sync;
     const foreground = AppState.addEventListener("change", (state) => {
       send({
         type: "lifecycle",
         active: state === "active" && focusedRef.current,
       });
-      if (timer) clearTimeout(timer);
-      if (state === "active" && documentRef.current) ready();
-      else {
-        setConfirm(undefined);
-        setDirectoryRequest(undefined);
-        setModelPicker(undefined);
-        setNativeIntent(undefined);
-        if (page) void call("suspend").catch(() => {});
-      }
+      sync();
     });
+    sync();
     return () => {
       disposed = true;
       request.current = null;
-      startPolling.current = null;
+      syncPage.current = null;
       if (timer) clearTimeout(timer);
       foreground.remove();
-      if (page && isMobileAuthOwnerCurrent(owner))
-        void invokePlugin(invoke, deviceId, pluginId, "close", {
-          pageId: page.pageId,
-        }).catch(() => {});
+      if (page) close(page);
     };
-  }, [deviceId, pluginId, surface, attempt, invoke, send]);
-  const startPolling = useRef<(() => void) | null>(null);
+  }, [deviceId, pluginId, surface, attempt, invoke, send, draftOwner]);
   useEffect(() => {
     send({
       type: "lifecycle",
       active: focused && AppState.currentState === "active",
     });
-    if (focused) startPolling.current?.();
-    else {
-      setConfirm(undefined);
-      setDirectoryRequest(undefined);
-      setNativeIntent(undefined);
-      if (documentRef.current)
-        void request.current?.("suspend").catch(() => {});
-    }
+    syncPage.current?.();
   }, [focused]);
   useEffect(() => () => registerBack?.(null), [registerBack]);
   useEffect(() => {
@@ -433,6 +452,14 @@ export function PluginPage({
         }
         return;
       }
+      if (message.type === "ready") {
+        rendered.current = true;
+        firstPoll.current = true;
+        const active = focusedRef.current && AppState.currentState === "active";
+        send({ type: "lifecycle", active });
+        if (active) syncPage.current?.();
+        return;
+      }
       if (
         !focusedRef.current ||
         AppState.currentState !== "active" ||
@@ -458,13 +485,6 @@ export function PluginPage({
           onTitle?.(message.title.trim());
       } else if (message.type === "resource-error") {
         setError(true);
-      } else if (message.type === "ready") {
-        rendered.current = true;
-        send({
-          type: "lifecycle",
-          active: focusedRef.current && AppState.currentState === "active",
-        });
-        startPolling.current?.();
       } else if (
         message.type === "content-rendered" &&
         documentRef.current?.surface === "panel" &&

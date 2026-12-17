@@ -10,6 +10,8 @@ export function sharedTaskErrorKey(error: unknown, context: 'join' | 'operation'
   if (code === 'DEVICE_LINK_ACCESS_REVOKED') return 'sharedTask.unavailable';
   if (code === 'DEVICE_LINK_NOT_CONNECTED') return 'sharedTask.connectionFailed';
   if (code === 'DEVICE_LINK_TIMEOUT') return 'sharedTask.requestTimedOut';
+  if (code === 'DEVICE_LINK_REMOTE_DISABLED') return 'sharedTask.hostRemoteControlOff';
+  if (code === 'DEVICE_LINK_CONTROL_DISABLED') return 'sharedTask.hostControlOffHere';
   if (code === 'SHARED_TASK_HOST_LIMIT') return 'sharedTask.hostLimit';
   if (code === 'SHARED_TASK_JOIN_LIMIT') return 'sharedTask.joinLimit';
   if (code === 'SHARED_TASK_GUEST_LIMIT') return 'sharedTask.guestLimit';

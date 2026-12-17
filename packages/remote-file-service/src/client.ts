@@ -120,7 +120,13 @@ export class FileServiceClient {
         reject,
         timer,
       });
-      this.stream.write(encodeNdjsonFrame({ id, method, params }));
+      try {
+        this.stream.write(encodeNdjsonFrame({ id, method, params }));
+      } catch (error) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(error);
+      }
     });
   }
 

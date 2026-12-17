@@ -60,12 +60,12 @@ describe('ChatInput:远程 Agent 的模型记忆', () => {
     expect(body).toContain('memory.setFast(agent, providerId, modelId, patch.fast)');
   });
 
-  it('Agent 在另一台电脑的任务:换模后意图期调档记进那台的记忆,不写新建任务记忆', () => {
+  it('Agent 在另一台电脑的任务:换模后档位记进那台的记忆,模型选择写回任务所在电脑,不写本机草稿的本机模型栏', () => {
     const start = chatInputSource.indexOf('const syncSessionDraftModelPrefs = useCallback(');
     expect(start).toBeGreaterThan(0);
-    const agentDeviceBranch = chatInputSource.indexOf('if (agentDeviceId) {', start);
+    const agentDeviceBranch = chatInputSource.indexOf('if (catalogAgentDeviceId) {', start);
     const remember = chatInputSource.slice(agentDeviceBranch).search(
-      /rememberCatalogModelPrefs\(\s*agentDeviceId,\s*agentKind,\s*memoryProviderId,\s*modelId,\s*patch,\s*taskComputerModelMemory,\s*\);/,
+      /rememberCatalogModelPrefs\(\s*catalogAgentDeviceId,\s*agentKind,\s*memoryProviderId,\s*modelId,\s*patch,\s*taskComputerModelMemory,\s*\);/,
     );
     const localWrites = chatInputSource.indexOf('setProviderModelChoice(agentKind,', start);
     const remoteWrites = chatInputSource.indexOf("'maker:apply-new-maker-draft-pref'", start);
@@ -75,6 +75,23 @@ describe('ChatInput:远程 Agent 的模型记忆', () => {
     expect(earlyReturn).toBeGreaterThan(agentDeviceBranch + remember);
     expect(localWrites).toBeGreaterThan(earlyReturn);
     expect(remoteWrites).toBeGreaterThan(earlyReturn);
+    const writeBack = chatInputSource.slice(agentDeviceBranch, earlyReturn);
+    expect(writeBack).toContain('writeAgentDeviceModelPrefs({');
+    expect(writeBack).toContain('remoteAccepts: hostAcceptsNewMakerAgentDevicePref');
+    expect(writeBack).toContain('markModelChoice: opts.markModelChoice === true');
+    expect(chatInputSource.slice(remoteWrites, chatInputSource.indexOf('.catch((err)', remoteWrites))).toContain(
+      '...(modelOnly && taskProviderId && !selectsDraftAgent ? { taskProviderId } : {}),',
+    );
+  });
+
+  it('模型选择写回任务所在电脑的发送入口由公共模块承担,聊天输入框只负责把设备与任务所在电脑交给它', () => {
+    expect(chatInputSource).toContain("} from './agentDeviceModelWriteBack';");
+    const call = chatInputSource.indexOf('writeAgentDeviceModelPrefs({');
+    const body = chatInputSource.slice(call, chatInputSource.indexOf('});', call));
+    expect(body).toContain('invoke: (deviceId, channel, args) => window.electronAPI.deviceLink.invoke(deviceId, channel, args),');
+    expect(chatInputSource).toContain(
+      'hostCcCaps.capabilities?.supportsNewMakerAgentDevicePref === true',
+    );
   });
 
   it('已有任务换电脑:档位记进目标电脑那份目录的记忆(改回任务所在电脑写那份)', () => {

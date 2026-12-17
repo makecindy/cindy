@@ -1,10 +1,41 @@
 import assert from 'node:assert/strict';
+
+async function checkWallpaperText(hint) {
+  const contrast = await hint.evaluate(el => {
+    const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    function paint(color) {
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const channels = Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3), byte => {
+        const value = byte / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+    }
+    return ['black', 'white'].map(wallpaper => {
+      paint(wallpaper);
+      const background = paint(getComputedStyle(el.parentElement).backgroundColor);
+      const text = paint(getComputedStyle(el).color);
+      return (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
+    });
+  });
+  assert.ok(Math.min(...contrast) >= 4.5, `Wallpaper text contrast: ${contrast.join(', ')}`);
+}
+
+async function openInstalledPermissions(page, ui) {
+  const record = page.getByRole('region', { name: await ui.t('settings.ghosts.detail.recordTitle'), exact: true });
+  const summary = record.locator('summary').filter({ hasText: await ui.t('settings.ghosts.detail.permissionsTitle') });
+  const details = summary.locator('..');
+  if (!await details.evaluate(element => element.open)) await summary.click();
+  return { summary, details };
+}
+
 export default {
   name: 'plugin-development', entry: './fixture.tsx', viewport: { width: 900, height: 900 },
   real: 'Installed plugin details, development identity label, browser selection and permission rows',
   notCovered: 'Native registration, actual accounts and PDF preview; host data is simulated.',
   stubs: {
-    'src/renderer/contexts/AuthContext': `export const useAuth = () => ({ mode: 'cloud', dataOwnerId: 'fixture', dataOwnerGeneration: 1, isAuthenticated: true, user: { id: 'fixture-user', membershipKind: 'personal' } }); export const useOptionalAuthUser = () => null; export const useOptionalAuthDeviceId = () => 'fixture'; export const useOptionalDataOwnerGeneration = () => ({ dataOwnerId: 'fixture', generation: 1 });`,
+    'src/renderer/contexts/AuthContext': `export const useAuth = () => ({ mode: 'cloud', dataOwnerId: 'fixture', dataOwnerGeneration: 1, isAuthenticated: true, user: { id: 'fixture-user', membershipKind: 'personal' } }); export const useOptionalAuthUser = () => null; export const useOptionalAuthDeviceId = () => 'fixture'; export const useOptionalDataOwnerGeneration = () => 1;`,
     'src/renderer/contexts/PluginReviewUpdatesContext': `const value = { updates: [], refresh: async () => {}, markRead: async () => {} }; export const usePluginReviewUpdates = () => value;`,
   },
   cases: {
@@ -21,20 +52,31 @@ export default {
     storage: { about: 'Plugin storage disclosure with simulated usage', viewport: { width: 420, height: 940 } },
     'storage-custom': { about: 'Unavailable custom storage on a narrow window', viewport: { width: 360, height: 940 } },
     'surface-alignment': { about: 'Equal plugin section widths and shared wallpaper fill', viewport: { width: 1240, height: 1050 } },
+    'retired-wallpaper': { about: 'The retired simulator shares its wallpaper with the back bar.', viewport: { width: 840, height: 660 } },
     'remote-source': { about: 'Remote plugin provenance without a misleading local detail link', viewport: { width: 360, height: 240 } },
     'host-tool-permissions': { about: 'Install consent for the five Host tool groups', viewport: { width: 360, height: 900 } },
   },
   async check(page, ui) {
+    if (ui.case === 'retired-wallpaper') {
+      const back = page.getByTestId('plugin-detail-top-bar');
+      const canvasFill = () => back.evaluate(el => getComputedStyle(el.parentElement).backgroundColor);
+      const plain = await canvasFill();
+      await page.evaluate(() => { document.documentElement.dataset.wallpaperActive = 'true'; });
+      await ui.capture('wallpaper');
+      if (ui.role === 'before') return;
+      assert.notEqual(plain, 'rgba(0, 0, 0, 0)');
+      assert.equal(await canvasFill(), 'rgba(0, 0, 0, 0)');
+      await checkWallpaperText(page.getByText(await ui.t('settings.ghosts.retirement.embeddedSimulator.dataNotice'), { exact: true }));
+      return;
+    }
     if (ui.case === 'mcp-app-permissions') {
-      const record = page.getByRole('region', { name: await ui.t('settings.ghosts.detail.recordTitle'), exact: true });
-      const permissions = record.locator('summary').filter({ hasText: await ui.t('settings.ghosts.detail.permissionsTitle') });
-      if (!await permissions.locator('..').evaluate(details => details.open)) await permissions.click();
-      const draft = record.getByText(await ui.t('settings.ghosts.perm.hostUi.capabilities.draft'), { exact: true });
+      const { summary, details } = await openInstalledPermissions(page, ui);
+      const draft = details.getByText(await ui.t('settings.ghosts.perm.hostUi.capabilities.draft'), { exact: true });
       await draft.waitFor({ state: 'visible' });
       const row = draft.locator('..');
       assert.equal(await row.getByText(await ui.t('settings.ghosts.perm.uiHost'), { exact: true }).count(), 1);
       assert.equal(await page.getByText('read_prompt', { exact: true }).count(), 0);
-      await permissions.scrollIntoViewIfNeeded();
+      await summary.scrollIntoViewIfNeeded();
       await ui.capture('permissions');
       return;
     }
@@ -107,6 +149,12 @@ export default {
       assert.notEqual((await backdrop()).filter, 'none');
       await page.evaluate(() => delete document.documentElement.dataset.wallpaperBlur);
       await ui.capture('wallpaper-aligned');
+      if (ui.role !== 'before') {
+        for (const key of ['backgroundTasks', 'controlPoints', 'handoff']) {
+          const hint = page.getByText(await ui.t(`settings.ghosts.${key}.description`), { exact: true });
+          await checkWallpaperText(hint);
+        }
+      }
       await page.evaluate(() => delete document.documentElement.dataset.wallpaperActive);
       assert.equal((await backdrop()).image, 'none');
       const solidBar = await topBar.evaluate(el => getComputedStyle(el).backgroundColor);
@@ -201,11 +249,15 @@ export default {
     if (ui.case === 'permissions' || ui.case === 'host-tool-permissions') return;
     if (ui.case === 'host-tools') {
       await ui.capture('installed-host-capabilities');
-      await page.getByRole('button', { name: await ui.t('settings.ghosts.detail.viewAllPermissions'), exact: true }).click();
+      const { details } = await openInstalledPermissions(page, ui);
+      const more = details.locator('button[aria-controls][aria-expanded]');
+      assert.equal(await more.getAttribute('aria-expanded'), 'false');
+      await more.click();
+      assert.equal(await more.getAttribute('aria-expanded'), 'true');
       for (const key of ['hostTools_history', 'hostTools_control', 'hostTools_handoff', 'hostTools_settings', 'hostTools_scheduler', 'subscribeMessage', 'subscribeTaskState']) {
-        assert.equal(await page.getByRole('dialog').getByText(await ui.t(`settings.ghosts.perm.${key}`), { exact: true }).count(), 1);
+        assert.equal(await details.getByText(await ui.t(`settings.ghosts.perm.${key}`), { exact: true }).count(), 1);
       }
-      await page.getByRole('dialog').getByText(await ui.t('settings.ghosts.perm.hostTools_schedulerDetail'), { exact: true }).scrollIntoViewIfNeeded();
+      await details.getByText(await ui.t('settings.ghosts.perm.hostTools_schedulerDetail'), { exact: true }).scrollIntoViewIfNeeded();
       await ui.capture('scheduler-permission');
       return;
     }

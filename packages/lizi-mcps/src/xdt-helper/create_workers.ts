@@ -3,10 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
+import { savedTeamCreationInput, type SavedTeamBatchMember } from '../orca/savedTeamCreation.js';
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { okPayload, errorPayload, type ToolPayloadResult } from './_payload.js';
 import {
   createWorkerSpecSchema,
+  REMOTE_WORKER_DEFAULT_HINT,
+  createdWorkerRosterMember,
   validateCreateWorkerModelGroup,
   workerCreationRoutePayload,
   workerHandoffPayload,
@@ -41,6 +44,7 @@ const workersSchema = z
 
 const DESCRIPTION = [
   '在当前 workflow 内批量创建 2-32 个 Orca worker session。',
+  REMOTE_WORKER_DEFAULT_HINT,
   '用户一次要求创建多个 Worker 时必须使用本工具，不要并行或连续多次调用 create_worker。',
   '慢批次可返回 status=in_progress 和 batch_id，宿主继续按序创建；授权绑定当前回合时，调用保持至结算，期间仍可查询进度。调用超时或返回 in_progress 时，用 list_workers 的 creation_batches 查看每项创建和首单回执，切勿重新创建或派发。',
   '本工具按 workers 顺序创建并返回真实逐项终态；首次命中 WORKER_LIMIT_HARD_EXCEEDED 后立即停止，剩余项标记 skipped，不再调用 host。',
@@ -49,10 +53,15 @@ const DESCRIPTION = [
   'label 只需与团队里现有的 Worker 不同；已归档 Worker 的名字可以直接重新使用。Worker 只是出错时不必归档重建：它原样保留，可直接 send_to_worker 继续。',
   '工具返回后必须向用户逐字转告 user_report 并补充逐项结果；达到 hard limit 时同时转告 suggestions 中的调整设置、复用 Worker 或分批执行方案。',
   '每个 Worker 的 working_dir：可选，Worker 所在主机上已存在的绝对目录。省略时继承 Lead 任务记录的工作目录（启动时的目录），不会跟随之后 cd 进入的 worktree。希望共用你当前的 worktree（含 git worktree add 自建的）时，请显式传其绝对路径；需要独立的新 worktree 时用 new_worktree。显式 working_dir / new_worktree 按会话权限审批。指定 execution_device_id 时目录属于那台电脑，省略由那台分配；校验失败不回退。',
-  '每个 Worker 可传 new_worktree: {} 新建自有 worktree，source_branch 可选，与 Lead 同一仓库时使用目标目录当前分支或提交，其他仓库默认先用仓库源分支记忆，失效退回当前分支，worktree_source 返回实际分支与原因；仅支持本机有提交的 Git 项目，不支持 SSH / execution_device_id。逐项成功结果的 working_dir 是实际启动目录，worktree 是归档时按普通任务规则回收的自有检出目录和新分支。',
+  '每个 Worker 可传 new_worktree: {} 新建自有 worktree，source_branch 可选，与 Lead 同一仓库时使用目标目录当前分支或提交，其他仓库或另一台电脑上的项目优先使用该项目的源分支记忆，再回退当前分支或提交。Worker 在本机运行时，worktree_source 返回实际源分支及回退原因。适用于有提交的 Git 项目，SSH 不支持。指定 execution_device_id 时必须显式提供目标电脑上项目根目录的 working_dir，且目标电脑须支持远程 Worker worktree；不会改用别的电脑或目录。逐项成功结果的 working_dir 是实际启动目录，worktree 是归档时按普通任务规则回收的自有检出目录和新分支。',
   '每项 agent 可省略：使用用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。有适用的手工组合时，只传 model 可按目录推断 agent，歧义时须指定 agent；没有适用组合时需同时指定 agent。当用户按路由名/用途派活或未指定具体模型且存在匹配的自定义路由时，优先传 model_group（取 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id）由路由自动选路并持续托管该 Worker（支持搭配 execution_device_id / effort / fast，不能与 agent / model / provider_id / agent_device_id 同传）。记忆不可用且无法确定 agent 时该项返回 INVALID_PARAMS，指定 agent 后重试即可；其他项继续创建。返回实际 agent/model/provider/位置与 defaults 来源和回退原因。',
   'create_workers 建的是持久、UI 可见的 Orca workers，不是一次性 subagent。',
 ].join('\n');
+
+const SAVED_TEAM_DESCRIPTION = DESCRIPTION
+  .replace('在当前 workflow 内批量创建 2-32 个 Orca worker session。', '在当前协同中按顺序创建 Orca Worker：显式传入 workers 时为 2–32 人，使用常用团队模板时为 1–20 人。')
+  .replace('本工具按 workers 顺序创建并返回真实逐项终态', '按传入列表或模板中的顺序创建并返回真实逐项终态')
+  + '\n注: workers 和 saved_team_id 必须且只能传一个。传 saved_team_id 会把模板里的成员全部当作新成员追加，不与现有成员比对。用户要补齐时，先用 list_saved_teams 和 list_workers 对比，对比结果不明确时先问用户。显式参数能完整保留模板设置时，用 workers 只创建缺少的成员，只缺一位时用 create_worker。遇到无法保留的设置（如独立对话，或成员指定了固定权限模式），先向用户说明差别，得到确认后再创建。用常用团队时可同时传 expected_revision；找不到模板或版本冲突时不会创建成员。模型或目录失效、设备无权限等问题会逐项说明；已创建的成员会保留。模板只创建成员，不派发任务；成员建好后，有具体任务再派。本机创建仍会有 Worker 就绪的占位回合。模板里的 Full access 不代表用户已授权，仍须通过现有审批。';
 
 interface CreatedWorkerResult {
   label: string;
@@ -86,7 +95,7 @@ type UnconfirmedWorkerResult = Omit<FailedWorkerResult, 'status'> & {
   initial_task_state: 'unknown' | 'none';
 };
 type BatchWorkerResult = CreatedWorkerResult | FailedWorkerResult | UnconfirmedWorkerResult;
-type BatchStopReason = 'WORKER_LIMIT_HARD_EXCEEDED' | 'HOST_NOT_READY';
+type BatchStopReason = 'WORKER_LIMIT_HARD_EXCEEDED' | 'HOST_NOT_READY' | 'TEAM_ENDED_SKIPPED' | 'CONFLICT';
 
 function baseResult(worker: CreateWorkerSpec) {
   return {
@@ -133,6 +142,7 @@ function buildUserReport(params: {
   if (params.stopReason === 'WORKER_LIMIT_HARD_EXCEEDED' && params.limit) {
     return `${base}；当前 hard limit 为 ${params.limit.workerHardLimit}，已占用 ${params.limit.occupiedSlots} 个槽位。可在协同设置中提高 hard limit、复用已有 Worker，或归档不再需要的 Worker 后分批执行剩余任务。${tasks}`;
   }
+  if (params.stopReason === 'TEAM_ENDED_SKIPPED') return `${base}；协同已结束或更换，未再创建剩余成员。${tasks}`;
   if (params.stopReason === 'HOST_NOT_READY') {
     return `${base}；${BRAND_NAME} 主进程协同服务尚未就绪，请等待服务就绪后只重试未创建项。${tasks}`;
   }
@@ -182,8 +192,9 @@ export async function waitForWorkerCreationBatch(store: BatchStore | undefined, 
 async function runBatch(
   deps: CreateWorkerDeps,
   leadSessionId: string,
-  workers: CreateWorkerSpec[],
+  workers: SavedTeamBatchMember[],
   results: BatchWorkerResult[],
+  isTeamCurrent?: () => Promise<boolean>,
 ) {
   let attemptedCount = 0;
   let successCount = 0;
@@ -192,10 +203,24 @@ async function runBatch(
   let limit: WorkerLimitSnapshot | undefined;
   let stopReason: BatchStopReason | undefined;
 
+  const skipEndedTeam = (index: number) => {
+    stopReason = 'TEAM_ENDED_SKIPPED';
+    const remaining = workers.slice(index);
+    skippedCount = remaining.length;
+    for (const pending of remaining) {
+      results.push({ ...baseResult(pending), status: 'skipped', error_code: 'TEAM_ENDED_SKIPPED',
+        hint: '本批绑定的协同已结束或更换，未尝试创建。' });
+    }
+  };
+
   for (let index = 0; index < workers.length; index += 1) {
+    if (isTeamCurrent && !await isTeamCurrent()) {
+      skipEndedTeam(index);
+      break;
+    }
     const worker = workers[index]!;
     attemptedCount += 1;
-    const modelGroupError = validateCreateWorkerModelGroup(worker);
+    const modelGroupError = worker.templateError ?? validateCreateWorkerModelGroup(worker);
     if (modelGroupError) {
       results.push({
         ...baseResult(worker),
@@ -223,7 +248,13 @@ async function runBatch(
       ...toHostAgentDeviceId(worker.agent_device_id),
       initialTask: worker.initial_task,
       ...(worker.initial_task ? { retryRejectedInitialTask: true } : {}),
+      ...(worker.savedTeam ? { savedTeam: worker.savedTeam } : {}),
     });
+    if (isTeamCurrent && !result.ok && result.errorCode === 'TEAM_ENDED_SKIPPED') {
+      attemptedCount -= 1;
+      skipEndedTeam(index);
+      break;
+    }
     if (!result.ok && result.errorCode === 'DELIVERY_UNKNOWN') {
       unknownCount += 1;
       results.push({ ...baseResult(worker), status: 'unknown', initial_task_state: worker.initial_task ? 'unknown' : 'none',
@@ -260,6 +291,7 @@ async function runBatch(
     if (
       result.errorCode !== 'WORKER_LIMIT_HARD_EXCEEDED'
       && result.errorCode !== 'HOST_NOT_READY'
+      && !(isTeamCurrent && result.errorCode === 'CONFLICT')
     ) continue;
 
     stopReason = result.errorCode;
@@ -272,6 +304,7 @@ async function runBatch(
         error_code: result.errorCode,
         hint: result.errorCode === 'WORKER_LIMIT_HARD_EXCEEDED'
           ? '同批已达到 Worker hard limit，未再调用 host 创建。'
+          : result.errorCode === 'CONFLICT' ? '常用团队已更新，未再创建剩余成员。'
           : `${BRAND_NAME} 主进程协同服务尚未就绪，未再调用 host 创建。`,
       });
     }
@@ -312,84 +345,111 @@ async function runBatch(
   return payload;
 }
 
+export async function runWorkerCreationBatch(
+  deps: CreateWorkerDeps & WorkerBatchContext,
+  lead: string,
+  workers: SavedTeamBatchMember[],
+  template?: { batchId: string; isTeamCurrent(): Promise<boolean>; teamReceipt?: Record<string, unknown> },
+): Promise<ToolPayloadResult> {
+  const receipt = await deps.captureRosterReceipt?.(lead);
+
+  const slowBatches = deps.getWorkerBatchStore?.();
+  const holdCall = deps.requiresActiveBatchTurn?.();
+  const results: BatchWorkerResult[] = [];
+  const createdMembers = () => results.flatMap(result => result.status === 'created'
+    ? [createdWorkerRosterMember(result.worker_id, result.label, result.role)] : []);
+  const batchId = template?.batchId ?? randomUUID();
+  const teamReceipt = template?.teamReceipt;
+  const progress = (interrupted = false): BatchReceipt => ({
+    ...teamReceipt,
+    batch_id: batchId,
+    status: interrupted ? 'interrupted' : 'in_progress',
+    results: workers.map((worker, index) => {
+      if (results[index]) return results[index]!;
+      const current = index === results.length;
+      const status = interrupted ? (current ? 'unknown' : 'skipped') : (current ? 'creating' : 'pending');
+      let initialTask = 'none';
+      if (worker.initial_task) initialTask = interrupted ? (current ? 'unknown' : 'not_delivered') : 'pending';
+      return { ...baseResult(worker), status, initial_task_state: initialTask };
+    }),
+    user_report: interrupted
+      ? '本批创建中断，最后尝试项的创建与首单结果未确认。请核对后再操作。'
+      : '本批仍在按序创建。请在本轮用 list_workers 的 wait_for_batch 参数传入本 batch_id，取得终态后汇报，请勿重复创建或派发。',
+  });
+  let timer: ReturnType<typeof setTimeout>;
+  let receipts: Map<string, StoredReceipt> | undefined;
+  const settled = new AbortController();
+  const recordProgress = () => {
+    if (!slowBatches || receipts) return;
+    receipts = slowBatches.get(lead) ?? new Map();
+    slowBatches.set(lead, receipts);
+    receipts.set(batchId, { snapshot: progress, settled: settled.signal });
+  };
+  if (template) recordProgress();
+  const slow = new Promise<{ result: ToolPayloadResult; members: ReturnType<typeof createdMembers> }>(resolve => {
+    timer = setTimeout(() => {
+      if (!slowBatches) return;
+      recordProgress();
+      const snapshot = progress();
+      if (!holdCall) resolve({ result: okPayload({ ...snapshot }), members: createdMembers() });
+    }, 15_000);
+  });
+  const completion = runBatch(deps, lead, workers, results, template?.isTeamCurrent).then(payload => {
+    const final = { ...teamReceipt, ...payload, batch_id: batchId, status: 'completed' };
+    receipts?.set(batchId, final);
+    const members = createdMembers();
+    const reply = template ? final : payload;
+    return payload.stop_reason === 'HOST_NOT_READY'
+      ? { result: errorPayload('HOST_NOT_READY', `${BRAND_NAME} 主进程协同服务尚未就绪。`, reply), members }
+      : payload.stop_reason === 'CONFLICT'
+        ? { result: errorPayload('CONFLICT', '常用团队在确认期间发生变化，请重新读取并确认。', reply), members }
+        : { result: okPayload(reply), members };
+  }, () => {
+    const snapshot = progress(true);
+    receipts?.set(batchId, snapshot);
+    return { result: errorPayload('INTERNAL', snapshot.user_report, { ...snapshot }), members: createdMembers() };
+  }).finally(() => {
+    settled.abort();
+    clearTimeout(timer);
+    if (receipts) {
+      const retained = receipts;
+      setTimeout(() => {
+        retained.delete(batchId);
+        if (!retained.size) slowBatches?.delete(lead);
+      }, 60 * 60_000).unref();
+    }
+  });
+  const { result, members } = await Promise.race([slow, completion]);
+  if (members.length) receipt?.confirmMembers(members);
+  return result;
+}
+
 export function registerCreateWorkersTool(
   registry: XdtHelperToolRegistry,
-  deps: CreateWorkerDeps & WorkerBatchContext,
+  deps: CreateWorkerDeps & WorkerBatchContext & { supportsSavedTeams?: boolean },
 ): void {
-  registry.register({
-    name: 'create_workers',
-    category: 'control',
-    description: DESCRIPTION,
-    inputShape: {
-      workers: workersSchema.describe('按期望创建顺序排列的 Worker 定义；label 在本批内忽略大小写唯一'),
-    },
-    handler: async ({ workers }) => {
-      const ctx = deps.getSessionContext?.() ?? deps;
-      if (!ctx.sessionId) {
-        return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead。');
-      }
-      if (ctx.vendorOptions?.orcaRole === 'worker') {
-        return errorPayload(
-          'WORKER_CANNOT_NEST',
-          'create_workers 是 Orca Lead 批量创建 worker session 的入口，不是 subagent 入口；Worker session 不能嵌套创建 Orca Worker。',
-        );
-      }
-
-      const lead = ctx.sessionId;
-      const slowBatches = deps.getWorkerBatchStore?.();
-      const holdCall = deps.requiresActiveBatchTurn?.();
-      const results: BatchWorkerResult[] = [];
-      const batchId = randomUUID();
-      const progress = (interrupted = false): BatchReceipt => ({
-        batch_id: batchId,
-        status: interrupted ? 'interrupted' : 'in_progress',
-        results: workers.map((worker, index) => {
-          if (results[index]) return results[index]!;
-          const current = index === results.length;
-          const status = interrupted ? (current ? 'unknown' : 'skipped') : (current ? 'creating' : 'pending');
-          let initialTask = 'none';
-          if (worker.initial_task) initialTask = interrupted ? (current ? 'unknown' : 'not_delivered') : 'pending';
-          return { ...baseResult(worker), status, initial_task_state: initialTask };
-        }),
-        user_report: interrupted
-          ? '本批创建中断，最后尝试项的创建与首单结果未确认。请核对后再操作。'
-          : '本批仍在按序创建。请在本轮用 list_workers 的 wait_for_batch 参数传入本 batch_id，取得终态后汇报，请勿重复创建或派发。',
-      });
-      let timer: ReturnType<typeof setTimeout>;
-      let receipts: Map<string, StoredReceipt> | undefined;
-      const settled = new AbortController();
-      const slow = new Promise<ToolPayloadResult>(resolve => {
-        timer = setTimeout(() => {
-          if (!slowBatches) return;
-          receipts = slowBatches.get(lead) ?? new Map();
-          slowBatches.set(lead, receipts);
-          const snapshot = progress();
-          receipts.set(batchId, { snapshot: progress, settled: settled.signal });
-          if (!holdCall) resolve(okPayload({ ...snapshot }));
-        }, 15_000);
-      });
-      const completion = runBatch(deps, lead, workers, results).then(payload => {
-        const final = { ...payload, batch_id: batchId, status: 'completed' };
-        receipts?.set(batchId, final);
-        return payload.stop_reason === 'HOST_NOT_READY'
-          ? errorPayload('HOST_NOT_READY', `${BRAND_NAME} 主进程协同服务尚未就绪。`, payload)
-          : okPayload(payload);
-      }, () => {
-        const snapshot = progress(true);
-        receipts?.set(batchId, snapshot);
-        return errorPayload('INTERNAL', snapshot.user_report, { ...snapshot });
-      }).finally(() => {
-        settled.abort();
-        clearTimeout(timer);
-        if (receipts) {
-          const retained = receipts;
-          setTimeout(() => {
-            retained.delete(batchId);
-            if (!retained.size) slowBatches?.delete(lead);
-          }, 60 * 60_000).unref();
-        }
-      });
-      return Promise.race([slow, completion]);
-    },
-  });
+  const explicitWorkers = workersSchema.describe('按期望创建顺序排列的 Worker 定义；label 在本批内忽略大小写唯一');
+  const handle = async (args: { workers?: CreateWorkerSpec[]; saved_team_id?: string; expected_revision?: number }) => {
+    const ctx = deps.getSessionContext?.() ?? deps;
+    if (!ctx.sessionId) return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead。');
+    if (ctx.vendorOptions?.orcaRole === 'worker') {
+      return errorPayload('WORKER_CANNOT_NEST',
+        'create_workers 是 Orca Lead 批量创建 worker session 的入口，不是 subagent 入口；Worker session 不能嵌套创建 Orca Worker。');
+    }
+    if (args.saved_team_id !== undefined || args.expected_revision !== undefined || !args.workers) {
+      return errorPayload('INVALID_PARAMS', 'workers 和 saved_team_id 必须且只能传一个；expected_revision 只能与 saved_team_id 一起传。');
+    }
+    return runWorkerCreationBatch(deps, ctx.sessionId, args.workers);
+  };
+  if (deps.supportsSavedTeams) {
+    registry.register({
+      name: 'create_workers', category: 'control', description: SAVED_TEAM_DESCRIPTION,
+      inputShape: { workers: explicitWorkers.optional(), ...savedTeamCreationInput }, handler: handle,
+    });
+  } else {
+    registry.register({
+      name: 'create_workers', category: 'control', description: DESCRIPTION,
+      inputShape: { workers: explicitWorkers }, handler: handle,
+    });
+  }
 }

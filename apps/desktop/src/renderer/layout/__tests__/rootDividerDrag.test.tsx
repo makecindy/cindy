@@ -13,6 +13,12 @@ import type { BrowserWindow } from 'electron';
 import { SidebarWindowExpansion } from '../../../main/sidebarWindowExpansion';
 import { LayoutRoot } from '../LayoutRoot';
 import { ContentAvailableWidthProvider, usePanelWidth } from '../paneWidths';
+import {
+  clearAllRightTabsPreferredWidths,
+  readRightTabsPreferredWidth,
+  writeRightTabsPreferredWidth,
+  type RightTabsWidthScope,
+} from '../rightTabsWidthPrefs';
 
 const AVAIL = 1660;
 const CHAT_MIN = 400;
@@ -49,6 +55,19 @@ function treeWithUninstalledResidue(): Layout {
       minWidth: 240,
     },
   });
+  return layout;
+}
+
+const PARKED_SCALE = 0.05153458324857592 + 0.05;
+
+function parkedResidueLayout(): Layout {
+  const layout = createDefaultLayout();
+  (layout.content as SplitNode).children = [
+    { fraction: 0.5533399625643426, node: { type: 'pane', id: 'ghost-canvas', panelKind: 'ghost:canvas' } },
+    { fraction: 0.34512545418708157, node: { type: 'pane', id: 'tab-group-left', panelKind: 'tab-group:left' } },
+    { fraction: 0.05153458324857592, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+    { fraction: 0.05, node: { type: 'pane', id: 'right', panelKind: 'right-tabs', preferredWidth: 1223 } },
+  ];
   return layout;
 }
 
@@ -140,12 +159,16 @@ function committedShares(): Record<string, { fraction: number; share: number; px
 }
 
 beforeEach(() => {
+  clearAllRightTabsPreferredWidths();
+  window.localStorage.clear();
   currentLayout = createDefaultLayout();
   stubElectronLayoutApi();
 });
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  clearAllRightTabsPreferredWidths();
   __resetPanelRegistryForTest();
   __resetBuiltinPanelsForTest();
 });
@@ -317,6 +340,39 @@ describe('RootDivider 拖宽 · 在场份额口径', () => {
     expect(children[3].fraction).toBeCloseTo(0.622 + moved, 6);
     expect(children.reduce((s, c) => s + c.fraction, 0)).toBeCloseTo(1, 6);
   });
+
+  it('在场只有两栏、树里还有停放份额时:右栏账面落在 0.05 地板仍能把聊天拖宽', () => {
+    currentLayout = parkedResidueLayout();
+    const { container } = renderLayoutRoot();
+    mockPaneWidth('chat-main', 437);
+    mockPaneWidth('right-tabs', 1223);
+
+    dragDividerLeft(container, -200);
+
+    expect(setCalls).toHaveLength(1);
+    const children = (setCalls[0].content as SplitNode).children;
+    const scale = children[2].fraction + children[3].fraction;
+    expect(scale).toBeCloseTo(PARKED_SCALE, 6);
+    expect((children[3].fraction / scale) * AVAIL).toBeCloseTo(1223 - 200, 0);
+    expect((children[2].fraction / scale) * AVAIL).toBeCloseTo(437 + 200, 0);
+    expect(children[0].fraction).toBeCloseTo(0.5533399625643426, 9);
+    expect(children[1].fraction).toBeCloseTo(0.34512545418708157, 9);
+  });
+
+  it('同一棵现场树反向拖:聊天停在 400px,不会因为右栏账面在地板上就一动不动', () => {
+    currentLayout = parkedResidueLayout();
+    const { container } = renderLayoutRoot();
+    mockPaneWidth('chat-main', 437);
+    mockPaneWidth('right-tabs', 1223);
+
+    dragDividerLeft(container, 2000);
+
+    expect(setCalls).toHaveLength(1);
+    const children = (setCalls[0].content as SplitNode).children;
+    const scale = children[2].fraction + children[3].fraction;
+    expect((children[2].fraction / scale) * AVAIL).toBeCloseTo(CHAT_MIN, 0);
+    expect((children[3].fraction / scale) * AVAIL).toBeCloseTo(AVAIL - CHAT_MIN, 0);
+  });
 });
 
 
@@ -339,13 +395,13 @@ it('keeps chat width during native resize, then drags the divider from the resiz
     resolve(800);
   });
   await waitFor(() => expect(screen.getByTestId('w-right-tabs').textContent)
-    .toBe('clamp(120px, calc(100cqw - 800px), calc(100cqw - 400px))'));
+    .toBe('clamp(120px, max(800px, calc(100cqw - 800px)), calc(100cqw - 400px))'));
 
   mockElementWidth(root, 2000);
   window.innerWidth += 400;
   fireEvent(window, new Event('resize'));
   expect(screen.getByTestId('w-right-tabs').textContent)
-    .toBe('clamp(120px, calc(100cqw - 800px), calc(100cqw - 400px))');
+    .toBe('clamp(120px, max(800px, calc(100cqw - 800px)), calc(100cqw - 400px))');
   mockPaneWidth('chat-main', 799);
   mockPaneWidth('right-tabs', 1200);
   dragDividerLeft(rendered.container, 100);
@@ -353,7 +409,7 @@ it('keeps chat width during native resize, then drags the divider from the resiz
   const right = content.children.find((child) => child.node.type === 'pane' && child.node.panelKind === 'right-tabs')!;
   expect(right.fraction).toBeCloseTo(0.65);
   expect(screen.getByTestId('w-right-tabs').textContent)
-    .toBe('clamp(120px, calc(100cqw - 700px), calc(100cqw - 400px))');
+    .toBe('clamp(120px, max(1300px, calc(100cqw - 700px)), calc(100cqw - 400px))');
   window.innerWidth = viewport;
 });
 
@@ -459,4 +515,1006 @@ it('allows shrinking chat down to the narrow-window effective floor when availab
   const expectedMoved = 21 / 480;
   expect(children[0].fraction).toBeCloseTo(0.79 - expectedMoved, 5);
   expect(children[1].fraction).toBeCloseTo(0.21 + expectedMoved, 5);
+});
+
+describe('rightTabsWidthScope 分场景宽度记忆', () => {
+  function renderScoped(scope: RightTabsWidthScope, collapsed = false, availableWidth = 1200) {
+    return (
+      <BuiltinPanelBridgeProvider value={bridge}>
+        <ContentAvailableWidthProvider value={availableWidth}>
+          <div data-testid="row">
+            <LayoutRoot rightTabsCollapsed={collapsed} rightTabsWidthScope={scope} />
+          </div>
+        </ContentAvailableWidthProvider>
+      </BuiltinPanelBridgeProvider>
+    );
+  }
+
+  it('伙伴与群聊拖动宽度各自记忆且互不污染，也不覆盖普通任务布局', () => {
+    const rendered = render(renderScoped('partner'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+
+    dragDividerLeft(rendered.container, -240);
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+    expect(readRightTabsPreferredWidth('group')).toBeUndefined();
+    expect(setCalls).toHaveLength(0);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('group'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+
+    dragDividerLeft(rendered.container, 120);
+    expect(readRightTabsPreferredWidth('group')).toBe(720);
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+    expect(setCalls).toHaveLength(0);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 720px, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('partner'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('default'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+  });
+
+  it('普通任务拖动宽度不会串台到未自定义过的伙伴或群聊', () => {
+    const rendered = render(renderScoped('default'));
+    dragDividerLeft(rendered.container, 150);
+    expect(setCalls).toHaveLength(1);
+    expect((setCalls[0].content as SplitNode).children[1].node).toHaveProperty('preferredWidth', 750);
+
+    rendered.rerender(renderScoped('partner'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('group'));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+  });
+
+  it('原生窗口边缘缩放按当前场景保存宽度，展开时按对应场景外扩且已展开切场景不晃动窗口', async () => {
+    let nativeResized: () => void = () => undefined;
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      nativeResized = callback;
+      return () => undefined;
+    };
+    const expand = vi.fn(async () => 0);
+    window.electronAPI.windowSidebarExpansion = expand;
+
+    const rendered = render(renderScoped('partner', true));
+    const root = screen.getByTestId('layout-root-content');
+    mockElementWidth(root, 1200);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', false));
+    });
+    mockPaneWidth('chat-main', 839);
+    mockPaneWidth('right-tabs', 360);
+    act(() => nativeResized());
+    await waitFor(() => expect(readRightTabsPreferredWidth('partner')).toBe(360));
+    expect(setCalls).toHaveLength(0);
+
+    const expandCountBeforeSwitch = expand.mock.calls.length;
+    await act(async () => {
+      rendered.rerender(renderScoped('group', false));
+    });
+    expect(expand).toHaveBeenCalledTimes(expandCountBeforeSwitch + 1);
+    expect(expand).toHaveBeenLastCalledWith(0, undefined, undefined, 'group', true);
+
+    mockPaneWidth('chat-main', 659);
+    mockPaneWidth('right-tabs', 540);
+    act(() => nativeResized());
+    await waitFor(() => expect(readRightTabsPreferredWidth('group')).toBe(540));
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', true));
+    });
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', false));
+    });
+    expect(expand).toHaveBeenLastCalledWith(361, undefined, undefined, 'partner');
+
+    await act(async () => {
+      rendered.rerender(renderScoped('group', true));
+    });
+    await act(async () => {
+      rendered.rerender(renderScoped('group', false));
+    });
+    expect(expand).toHaveBeenLastCalledWith(541, undefined, undefined, 'group');
+  });
+
+  it('双击分割线仅重置当前场景宽度，清空分桶宽度后即时回到默认比例', () => {
+    const rendered = render(renderScoped('partner'));
+    dragDividerLeft(rendered.container, -240);
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+
+    const grab = rendered.container.querySelector('[data-testid="layout-divider"] > div');
+    expect(grab).not.toBeNull();
+    fireEvent.doubleClick(grab!);
+    expect(readRightTabsPreferredWidth('partner')).toBe(600);
+    expect(readRightTabsPreferredWidth('group')).toBeUndefined();
+    expect(setCalls).toHaveLength(0);
+
+    act(() => {
+      clearAllRightTabsPreferredWidths();
+    });
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+  });
+
+  it('三栏布局下在伙伴场景拖动左侧第三方分割线，不把伙伴右侧宽写回默认布局份额', () => {
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+      { fraction: 0.4, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+      { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:left',
+      collapseMemory: 'global',
+      Component: () => <div data-panel-drag-root="ghost:left" />,
+    });
+
+    const rendered = render(renderScoped('partner', false, 1200));
+    dragDividerLeftAt(rendered.container, -120, 1);
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+    expect(setCalls).toHaveLength(0);
+
+    mockPaneWidth('ghost:left', 240);
+    mockPaneWidth('chat-main', 600);
+    mockPaneWidth('right-tabs', 360);
+
+    dragDividerLeftAt(rendered.container, -60, 0);
+    expect(setCalls).toHaveLength(1);
+    const committed = (setCalls[0].content as SplitNode).children;
+    expect(committed[0].fraction).toBeCloseTo(0.25, 6);
+    expect(committed[1].fraction).toBeCloseTo(0.35, 6);
+    expect(committed[2].fraction).toBeCloseTo(0.4, 6);
+    expect(committed[2].node).not.toHaveProperty('preferredWidth', 360);
+
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('default', false, 1200));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 40cqw, calc(100cqw - 400px))',
+    );
+  });
+
+  it('localStorage 写入抛错时仍保留当前场景拖动宽度，松手不回弹', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+
+    const rendered = render(renderScoped('partner', false, 1200));
+    dragDividerLeft(rendered.container, -240);
+
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+    expect(warnSpy).toHaveBeenCalled();
+
+    rendered.rerender(renderScoped('group', false, 1200));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('partner', false, 1200));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+  });
+
+  it('通过真实 SidebarWindowExpansion 控制器在伙伴收起后展开群聊，按各自场景外扩而不沿用伙伴缓存宽度', async () => {
+    const viewport = window.innerWidth;
+    let bounds = { x: 0, y: 0, width: 800, height: 800 };
+    const setBounds = vi.fn((next: typeof bounds) => {
+      bounds = next;
+      window.innerWidth = next.width;
+    });
+    const native = {
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      isMaximized: () => false,
+      isFullScreen: () => false,
+      isSimpleFullScreen: () => false,
+      getBounds: () => ({ ...bounds }),
+      setBounds,
+    } as unknown as BrowserWindow;
+    const controller = new SidebarWindowExpansion();
+    window.innerWidth = bounds.width;
+    window.electronAPI.windowSidebarExpansion = async (width, _shrink, _adopt, scope, scopeOnly) => {
+      if (scopeOnly === true) {
+        controller.setScope(native, scope ?? 'default');
+        return 0;
+      }
+      return controller.update(native, width, { x: 0, y: 0, width: 3000, height: 1200 }, undefined, scope);
+    };
+
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+
+    writeRightTabsPreferredWidth('partner', 360);
+    writeRightTabsPreferredWidth('group', 540);
+
+    try {
+      const rendered = render(renderScoped('partner', true, 800));
+      const root = screen.getByTestId('layout-root-content');
+      root.getBoundingClientRect = () => ({ width: bounds.width }) as DOMRect;
+      const flushFrames = () => {
+        act(() => {
+          frames.splice(0).forEach((callback) => callback(0));
+        });
+      };
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1161);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1341);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1161);
+
+      const boundsCallsBeforeSwitch = setBounds.mock.calls.length;
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 800));
+      });
+      expect(setBounds).toHaveBeenCalledTimes(boundsCallsBeforeSwitch);
+      expect(bounds.width).toBe(1161);
+
+      bounds = { ...bounds, width: 1561 };
+      window.innerWidth = 1561;
+      controller.recordUserResize(native);
+
+      const boundsCallsBeforeReturn = setBounds.mock.calls.length;
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 800));
+      });
+      expect(setBounds).toHaveBeenCalledTimes(boundsCallsBeforeReturn);
+      expect(bounds.width).toBe(1561);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1161);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1561);
+    } finally {
+      raf.mockRestore();
+      window.innerWidth = viewport;
+    }
+  });
+
+  it('含第三方面板的展开伙伴布局在原生窗口扩宽保存宽度重锚定时，保持第三方面板像素宽不变', async () => {
+    let nativeResized: () => void = () => undefined;
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      nativeResized = callback;
+      return () => undefined;
+    };
+    window.electronAPI.windowSidebarExpansion = vi.fn(async () => 0);
+
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+      { fraction: 0.4, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+      { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:left',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:left">
+          <WidthProbe kind="ghost:left" />
+        </div>
+      ),
+    });
+
+    writeRightTabsPreferredWidth('partner', 360);
+    const rendered = render(renderScoped('partner', true, 1200));
+    const root = screen.getByTestId('layout-root-content');
+    mockElementWidth(root, 1200);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', false, 1200));
+    });
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+
+    mockElementWidth(root, 1400);
+    mockPaneWidth('ghost:left', 240);
+    mockPaneWidth('chat-main', 598);
+    mockPaneWidth('right-tabs', 560);
+    act(() => nativeResized());
+
+    await waitFor(() => expect(readRightTabsPreferredWidth('partner')).toBe(560));
+    expect(setCalls).toHaveLength(0);
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(560px, calc(100cqw - 840px))');
+  });
+
+  it('伙伴场景拖动上下分栏分割线时，保持右侧栏场景记忆宽度不跳回默认比例', () => {
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      {
+        fraction: 0.5,
+        node: {
+          type: 'split',
+          id: 'chat-col',
+          direction: 'column',
+          children: [
+            { fraction: 0.6, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+            { fraction: 0.4, node: { type: 'pane', id: 'ghost-bottom', panelKind: 'ghost:bottom' } },
+          ],
+        },
+      },
+      { fraction: 0.5, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:bottom',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:bottom">
+          <WidthProbe kind="ghost:bottom" />
+        </div>
+      ),
+    });
+
+    writeRightTabsPreferredWidth('partner', 360);
+    const rendered = render(renderScoped('partner', false, 1200));
+    const colEl = rendered.container.querySelector('[data-layout-node-id="chat-col"]') as HTMLElement | null;
+    expect(colEl).not.toBeNull();
+    colEl!.getBoundingClientRect = () => ({ width: 840, height: 800 }) as DOMRect;
+
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    const grab = rendered.container.querySelector('.layout-divider-h > div');
+    expect(grab).not.toBeNull();
+    fireEvent.pointerDown(grab!, { button: 0, clientY: 480 });
+    fireEvent.pointerMove(document, { clientY: 560 });
+
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    fireEvent.pointerUp(document);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+  });
+
+  it('含第三方面板与上下分栏的展开伙伴布局在原生扩宽后提交仅改高度的布局更新，保持第三方面板像素锚点', async () => {
+    let nativeResized: () => void = () => undefined;
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      nativeResized = callback;
+      return () => undefined;
+    };
+    window.electronAPI.windowSidebarExpansion = vi.fn(async () => 0);
+
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+      {
+        fraction: 0.4,
+        node: {
+          type: 'split',
+          id: 'chat-col',
+          direction: 'column',
+          children: [
+            { fraction: 0.6, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+            { fraction: 0.4, node: { type: 'pane', id: 'ghost-bottom', panelKind: 'ghost:bottom' } },
+          ],
+        },
+      },
+      { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:left',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:left">
+          <WidthProbe kind="ghost:left" />
+        </div>
+      ),
+    });
+    registerPanelKind({
+      kind: 'ghost:bottom',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:bottom">
+          <WidthProbe kind="ghost:bottom" />
+        </div>
+      ),
+    });
+
+    writeRightTabsPreferredWidth('partner', 360);
+    const rendered = render(renderScoped('partner', true, 1200));
+    const root = screen.getByTestId('layout-root-content');
+    mockElementWidth(root, 1200);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', false, 1200));
+    });
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+
+    mockElementWidth(root, 1400);
+    mockPaneWidth('ghost:left', 240);
+    mockPaneWidth('chat-main', 598);
+    mockPaneWidth('right-tabs', 560);
+    act(() => nativeResized());
+
+    await waitFor(() => expect(readRightTabsPreferredWidth('partner')).toBe(560));
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+
+    const colEl = rendered.container.querySelector('[data-layout-node-id="chat-col"]') as HTMLElement | null;
+    expect(colEl).not.toBeNull();
+    colEl!.getBoundingClientRect = () => ({ width: 598, height: 800 }) as DOMRect;
+
+    const grab = rendered.container.querySelector('.layout-divider-h > div');
+    expect(grab).not.toBeNull();
+    fireEvent.pointerDown(grab!, { button: 0, clientY: 480 });
+    fireEvent.pointerMove(document, { clientY: 560 });
+
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(560px, calc(100cqw - 840px))');
+
+    fireEvent.pointerUp(document);
+    expect(setCalls).toHaveLength(1);
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(560px, calc(100cqw - 840px))');
+  });
+
+  it('伙伴场景未自定义右侧宽时，三栏布局拖动左侧分割线松手后保持未触碰的右侧栏宽度不回弹', () => {
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+      { fraction: 0.4, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+      { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:left',
+      collapseMemory: 'global',
+      Component: () => <div data-panel-drag-root="ghost:left" />,
+    });
+
+    const rendered = render(renderScoped('partner', false, 1200));
+    expect(readRightTabsPreferredWidth('partner')).toBeUndefined();
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 40cqw, calc(100cqw - 400px))',
+    );
+
+    mockPaneWidth('ghost:left', 240);
+    mockPaneWidth('chat-main', 480);
+    mockPaneWidth('right-tabs', 480);
+
+    dragDividerLeftAt(rendered.container, -60, 0);
+    expect(setCalls).toHaveLength(1);
+    const committed = (setCalls[0].content as SplitNode).children;
+    expect(committed[0].fraction).toBeCloseTo(0.25, 6);
+    expect(committed[1].fraction).toBeCloseTo(0.35, 6);
+    expect(committed[2].fraction).toBeCloseTo(0.4, 6);
+    expect(committed[2].node).not.toHaveProperty('preferredWidth');
+
+    expect(readRightTabsPreferredWidth('partner')).toBe(480);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 480px, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('group', true, 1200));
+    dragDividerLeftAt(rendered.container, 60, 0);
+    expect(readRightTabsPreferredWidth('group')).toBeUndefined();
+  });
+
+  it('已展开伙伴窗口最大化后把右侧栏拖回原已保存宽度时，仍刷新宽度锚点不回弹', async () => {
+    window.electronAPI.windowSidebarExpansion = vi.fn(async () => 0);
+    writeRightTabsPreferredWidth('partner', 120);
+
+    const rendered = render(renderScoped('partner', true, 1200));
+    const root = screen.getByTestId('layout-root-content');
+    mockElementWidth(root, 1200);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', false, 1200));
+    });
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, max(120px, calc(100cqw - 1080px)), calc(100cqw - 400px))',
+    );
+
+    mockElementWidth(root, 1400);
+    rendered.rerender(renderScoped('partner', false, 1400));
+    mockPaneWidth('chat-main', 1080);
+    mockPaneWidth('right-tabs', 320);
+
+    dragDividerLeft(rendered.container, -200);
+    expect(readRightTabsPreferredWidth('partner')).toBe(120);
+    expect(setCalls).toHaveLength(0);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, max(120px, calc(100cqw - 1280px)), calc(100cqw - 400px))',
+    );
+  });
+
+  it('展开态最大化后由另一窗口广播重置默认布局，仍刷新宽度锚点回到 50% 宽度', async () => {
+    let emitLayoutChanged: (payload: { layout: Layout; tabGroupResetToken?: string }) => void = () => undefined;
+    window.electronAPI.layout.onChanged = (callback) => {
+      emitLayoutChanged = callback;
+      return () => undefined;
+    };
+    window.electronAPI.windowSidebarExpansion = vi.fn(async () => 0);
+
+    const rendered = render(renderScoped('default', true, 1200));
+    const root = screen.getByTestId('layout-root-content');
+    mockElementWidth(root, 1200);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('default', false, 1200));
+    });
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, max(600px, calc(100cqw - 600px)), calc(100cqw - 400px))',
+    );
+
+    mockElementWidth(root, 1400);
+    rendered.rerender(renderScoped('default', false, 1400));
+
+    act(() => {
+      emitLayoutChanged({ layout: createDefaultLayout() });
+    });
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, max(700px, calc(100cqw - 700px)), calc(100cqw - 400px))',
+    );
+
+    mockElementWidth(root, 1600);
+    act(() => {
+      emitLayoutChanged({ layout: createDefaultLayout(), tabGroupResetToken: 'reset-token-1' });
+    });
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, max(800px, calc(100cqw - 800px)), calc(100cqw - 400px))',
+    );
+  });
+
+  it('含无 preferredWidth 第三方面板的非最大化伙伴窗口扩宽后收起再展开，保持第三方面板像素宽且不写回共享布局', async () => {
+    const viewport = window.innerWidth;
+    let bounds = { x: 0, y: 0, width: 800, height: 800 };
+    const setBounds = vi.fn((next: typeof bounds) => {
+      bounds = next;
+      window.innerWidth = next.width;
+    });
+    const native = {
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      isMaximized: () => false,
+      isFullScreen: () => false,
+      isSimpleFullScreen: () => false,
+      getBounds: () => ({ ...bounds }),
+      setBounds,
+    } as unknown as BrowserWindow;
+    const controller = new SidebarWindowExpansion();
+    let nativeResized: () => void = () => undefined;
+    let emitLayoutChanged: (payload: { layout: Layout; tabGroupResetToken?: string }) => void = () => undefined;
+    window.innerWidth = bounds.width;
+    window.electronAPI.layout.onChanged = (callback) => {
+      emitLayoutChanged = callback;
+      return () => undefined;
+    };
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      nativeResized = callback;
+      return () => undefined;
+    };
+    window.electronAPI.windowSidebarExpansion = async (width, _shrink, _adopt, scope, scopeOnly) => {
+      if (scopeOnly === true) {
+        controller.setScope(native, scope ?? 'default');
+        return 0;
+      }
+      return controller.update(native, width, { x: 0, y: 0, width: 3000, height: 1200 }, undefined, scope);
+    };
+
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+      { fraction: 0.4, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+      { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:left',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:left">
+          <WidthProbe kind="ghost:left" />
+        </div>
+      ),
+    });
+
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+
+    writeRightTabsPreferredWidth('partner', 360);
+
+    try {
+      const rendered = render(renderScoped('partner', true, 800));
+      const root = screen.getByTestId('layout-root-content');
+      root.getBoundingClientRect = () => ({ width: bounds.width }) as DOMRect;
+      const flushFrames = () => {
+        act(() => {
+          frames.splice(0).forEach((callback) => callback(0));
+        });
+      };
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1252);
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        'clamp(120px, 250.4px, calc(100cqw - 400px))',
+      );
+
+      bounds = { ...bounds, width: 1452 };
+      window.innerWidth = 1452;
+      controller.recordUserResize(native);
+      mockPaneWidth('ghost:left', 250.4);
+      mockPaneWidth('chat-main', 639.6);
+      mockPaneWidth('right-tabs', 560);
+      act(() => nativeResized());
+      flushFrames();
+
+      expect(readRightTabsPreferredWidth('partner')).toBe(560);
+      expect(setCalls).toHaveLength(0);
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        'clamp(120px, 250.4px, calc(100cqw - 400px))',
+      );
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1452);
+      expect(setCalls).toHaveLength(0);
+      expect((currentLayout.content as SplitNode).children[0].fraction).toBe(0.2);
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        'clamp(120px, 250.4px, calc(100cqw - 400px))',
+      );
+      expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+        'clamp(120px, max(560px, calc(100cqw - 892px)), calc(100cqw - 400px))',
+      );
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      act(() => {
+        clearAllRightTabsPreferredWidths();
+        const resetLayout = createDefaultLayout();
+        (resetLayout.content as SplitNode).children = [
+          { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+          { fraction: 0.4, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+          { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+        ];
+        emitLayoutChanged({ layout: resetLayout, tabGroupResetToken: 'reset-token-2' });
+      });
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1452);
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        `clamp(120px, ${0.2 * 1452}px, calc(100cqw - 400px))`,
+      );
+    } finally {
+      raf.mockRestore();
+      window.innerWidth = viewport;
+    }
+  });
+
+  it('存储写入失败走内存兜底宽度时，收到跨窗口显式重置广播会同步清空内存宽度并回到默认比例', () => {
+    let emitLayoutChanged: (payload: { layout: Layout; tabGroupResetToken?: string }) => void = () => undefined;
+    window.electronAPI.layout.onChanged = (callback) => {
+      emitLayoutChanged = callback;
+      return () => undefined;
+    };
+
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const rendered = render(renderScoped('partner', false, 1200));
+    dragDividerLeft(rendered.container, -240);
+    setItemSpy.mockRestore();
+
+    expect(localStorage.length).toBe(0);
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    act(() => {
+      emitLayoutChanged({ layout: createDefaultLayout(), tabGroupResetToken: 'reset-token-3' });
+    });
+
+    expect(readRightTabsPreferredWidth('partner')).toBeUndefined();
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+  });
+
+  it('伙伴窗口扩宽后展开态切换到已有缓存宽度的群聊，收起再展开群聊仍保持转移过来的第三方面板像素宽', async () => {
+    const viewport = window.innerWidth;
+    let bounds = { x: 0, y: 0, width: 800, height: 800 };
+    const setBounds = vi.fn((next: typeof bounds) => {
+      bounds = next;
+      window.innerWidth = next.width;
+    });
+    const native = {
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      isMaximized: () => false,
+      isFullScreen: () => false,
+      isSimpleFullScreen: () => false,
+      getBounds: () => ({ ...bounds }),
+      setBounds,
+    } as unknown as BrowserWindow;
+    const controller = new SidebarWindowExpansion();
+    let nativeResized: () => void = () => undefined;
+    window.innerWidth = bounds.width;
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      nativeResized = callback;
+      return () => undefined;
+    };
+    window.electronAPI.windowSidebarExpansion = async (width, _shrink, _adopt, scope, scopeOnly) => {
+      if (scopeOnly === true) {
+        controller.setScope(native, scope ?? 'default');
+        return 0;
+      }
+      return controller.update(native, width, { x: 0, y: 0, width: 3000, height: 1200 }, undefined, scope);
+    };
+
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+      { fraction: 0.4, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+      { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:left',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:left">
+          <WidthProbe kind="ghost:left" />
+        </div>
+      ),
+    });
+
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+
+    writeRightTabsPreferredWidth('partner', 360);
+    writeRightTabsPreferredWidth('group', 520);
+
+    try {
+      const rendered = render(renderScoped('group', true, 800));
+      const root = screen.getByTestId('layout-root-content');
+      root.getBoundingClientRect = () => ({ width: bounds.width }) as DOMRect;
+      const flushFrames = () => {
+        act(() => {
+          frames.splice(0).forEach((callback) => callback(0));
+        });
+      };
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1452);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1252);
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        'clamp(120px, 250.4px, calc(100cqw - 400px))',
+      );
+
+      bounds = { ...bounds, width: 1452 };
+      window.innerWidth = 1452;
+      controller.recordUserResize(native);
+      mockPaneWidth('ghost:left', 250.4);
+      mockPaneWidth('chat-main', 639.6);
+      mockPaneWidth('right-tabs', 560);
+      act(() => nativeResized());
+      flushFrames();
+
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        'clamp(120px, 250.4px, calc(100cqw - 400px))',
+      );
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 800));
+      });
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        'clamp(120px, 250.4px, calc(100cqw - 400px))',
+      );
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1452);
+      expect(setCalls).toHaveLength(0);
+      expect((currentLayout.content as SplitNode).children[0].fraction).toBe(0.2);
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        'clamp(120px, 250.4px, calc(100cqw - 400px))',
+      );
+    } finally {
+      raf.mockRestore();
+      window.innerWidth = viewport;
+    }
+  });
+
+  it('原生窗口缩放通知后尚未执行下一帧就切换场景或收起，仍把实测宽度写入原场景桶而不丢弃或串台', async () => {
+    let nativeResized: () => void = () => undefined;
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      nativeResized = callback;
+      return () => undefined;
+    };
+    window.electronAPI.windowSidebarExpansion = vi.fn(async () => 0);
+
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    const cancelRaf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined);
+
+    writeRightTabsPreferredWidth('group', 540);
+    writeRightTabsPreferredWidth('partner', 360);
+
+    try {
+      const rendered = render(renderScoped('group', true, 1200));
+      const root = screen.getByTestId('layout-root-content');
+      mockElementWidth(root, 1200);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 1200));
+      });
+
+      mockElementWidth(root, 1400);
+      mockPaneWidth('chat-main', 659);
+      mockPaneWidth('right-tabs', 740);
+      act(() => nativeResized());
+
+      mockPaneWidth('chat-main', 1039);
+      mockPaneWidth('right-tabs', 360);
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 1400));
+      });
+
+      expect(readRightTabsPreferredWidth('group')).toBe(740);
+      expect(readRightTabsPreferredWidth('partner')).toBe(360);
+      expect(cancelRaf).toHaveBeenCalled();
+
+      act(() => {
+        frames.splice(0).forEach((callback) => callback(0));
+      });
+      expect(readRightTabsPreferredWidth('group')).toBe(740);
+      expect(readRightTabsPreferredWidth('partner')).toBe(360);
+
+      mockPaneWidth('chat-main', 939);
+      mockPaneWidth('right-tabs', 460);
+      act(() => nativeResized());
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', true, 1400));
+      });
+      expect(readRightTabsPreferredWidth('partner')).toBe(460);
+    } finally {
+      raf.mockRestore();
+      cancelRaf.mockRestore();
+    }
+  });
 });

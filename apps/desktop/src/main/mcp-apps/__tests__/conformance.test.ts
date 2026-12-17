@@ -201,6 +201,7 @@ async function fixture(
     send = vi.fn(async () => {}),
     audit = vi.fn();
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: () => config,
     readCard: async (_session, id) => {

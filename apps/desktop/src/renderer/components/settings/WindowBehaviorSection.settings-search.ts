@@ -11,7 +11,7 @@ export const windowBehaviorSettings = defineSettings({
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.loginItem.hint',
     isVisible: ({ platform, managedCloudInstance }) =>
-      platform === 'darwin' || platform === 'win32' || (platform === 'linux' && !managedCloudInstance),
+      !managedCloudInstance && (platform === 'darwin' || platform === 'win32' || platform === 'linux'),
   },
   menubarLabel: {
     id: 'settings.windowBehavior.menubar.label',
@@ -21,7 +21,7 @@ export const windowBehaviorSettings = defineSettings({
     titleKey: 'settings.windowBehavior.menubar.label',
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.menubar.hint',
-    isVisible: ({ platform }) => platform === 'darwin',
+    isVisible: ({ platform, managedCloudInstance }) => !managedCloudInstance && platform === 'darwin',
   },
   trayCardLabel: {
     id: 'settings.windowBehavior.trayCard.label',
@@ -32,7 +32,7 @@ export const windowBehaviorSettings = defineSettings({
     aliases: ['托盘弹窗', '悬停弹窗', '托盘自动弹出'],
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.trayCard.hint',
-    isVisible: ({ platform }) => platform === 'win32',
+    isVisible: ({ platform, managedCloudInstance }) => !managedCloudInstance && platform === 'win32',
   },
   linuxTrayCardLabel: {
     id: 'settings.windowBehavior.linuxTrayCard.label',
@@ -42,8 +42,8 @@ export const windowBehaviorSettings = defineSettings({
     titleKey: 'settings.windowBehavior.linuxTrayCard.label',
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.linuxTrayCard.hint',
-    isVisible: ({ platform, linuxTrayCardAvailable }) =>
-      platform === 'linux' && linuxTrayCardAvailable === true,
+    isVisible: ({ platform, linuxTrayCardAvailable, managedCloudInstance }) =>
+      !managedCloudInstance && platform === 'linux' && linuxTrayCardAvailable === true,
   },
   closeBehaviorLabel: {
     id: 'settings.windowBehavior.closeBehavior.label',
@@ -69,7 +69,7 @@ export const windowBehaviorSettings = defineSettings({
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.swallowActivationClickHint',
     isVisible: ({ platform, managedCloudInstance }) =>
-      platform === 'darwin' || platform === 'win32' || (platform === 'linux' && !managedCloudInstance),
+      !managedCloudInstance && (platform === 'darwin' || platform === 'win32' || platform === 'linux'),
   },
 });
 

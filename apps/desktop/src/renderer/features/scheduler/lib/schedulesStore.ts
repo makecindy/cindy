@@ -1,10 +1,18 @@
 import { useSyncExternalStore } from 'react';
 import type { Schedule, SchedulerEvent } from '@cindy/maker-scheduler';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
 
 let cache: Schedule[] | null = null;
 type SkippedEvent = Extract<SchedulerEvent, { type: 'skipped' }>;
-let inflight: { promise: Promise<Schedule[]>; skips: Map<string, SkippedEvent> } | null = null;
+interface ScheduleReadState {
+  skips: Map<string, SkippedEvent>;
+  refreshAfterRead: boolean;
+}
+let inflight: { promise: Promise<Schedule[]>; state: ScheduleReadState } | null = null;
 let lastError: string | null = null;
 let wasReset = false;
 let epoch = 0;
@@ -29,10 +37,13 @@ function applySkippedTiming(schedule: Schedule, event: SkippedEvent): Schedule {
 async function fetchAndStore(): Promise<Schedule[]> {
   if (inflight) return inflight.promise;
   const myEpoch = epoch;
-  const skips = new Map<string, SkippedEvent>();
+  const owner = getDataOwnerGeneration();
+  const state: ScheduleReadState = { skips: new Map(), refreshAfterRead: false };
+  const { skips } = state;
   const promise = (async (): Promise<Schedule[]> => {
     try {
-      const list = (await window.electronAPI.maker.schedule.list()) as Schedule[];
+      const listApi = window.electronAPI?.maker?.schedule?.list;
+      const list = listApi ? ((await listApi()) as Schedule[]) : [];
       if (myEpoch === epoch) {
         const next = skips.size === 0 ? list : list.map((schedule) => {
           const skip = skips.get(schedule.id);
@@ -53,10 +64,16 @@ async function fetchAndStore(): Promise<Schedule[]> {
       }
       throw e;
     } finally {
-      if (myEpoch === epoch) inflight = null;
+      if (myEpoch === epoch) {
+        inflight = null;
+        if (state.refreshAfterRead && isDataOwnerGenerationCurrent(owner)) {
+          void fetchAndStore().catch(() => {
+          });
+        }
+      }
     }
   })();
-  inflight = { promise, skips };
+  inflight = { promise, state };
   return promise;
 }
 
@@ -80,6 +97,10 @@ export function handleSchedulerEvent(raw: unknown): void {
     return;
   }
   if (ev.type === 'changed') {
+    if (inflight) {
+      inflight.state.refreshAfterRead = true;
+      return;
+    }
     void forceRefresh().catch(() => {
     });
     return;
@@ -90,7 +111,7 @@ export function handleSchedulerEvent(raw: unknown): void {
       ev.lastFinishedAt !== undefined ||
       ev.nextFireAt !== undefined;
     if (hasTimingPatch) {
-      if (ev.lastFinishedAt !== undefined) inflight?.skips.set(ev.scheduleId, ev);
+      if (ev.lastFinishedAt !== undefined) inflight?.state.skips.set(ev.scheduleId, ev);
       if (cache?.some((item) => item.id === ev.scheduleId)) {
         cache = cache.map((item) => item.id === ev.scheduleId ? applySkippedTiming(item, ev) : item);
         notify();

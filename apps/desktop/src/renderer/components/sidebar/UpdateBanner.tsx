@@ -15,6 +15,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { fetchReleaseNotes } from '@/release-notes';
 import {
   formatRelaunchActivityHint,
+  hasNonResumableRelaunchActivity,
   normalizeRelaunchActivitySummary,
   type RelaunchActivitySummary,
 } from '../../../shared/relaunchActivitySummary';
@@ -416,7 +417,7 @@ export function UpdateBanner({
           <p
             className={cn(
               'text-center text-xs',
-              !isPreparing && confirming
+              !isPreparing && confirming && hasNonResumableRelaunchActivity(activitySummary)
                 ? 'text-[var(--warning-fg)]'
                 : 'text-sidebar-muted',
             )}

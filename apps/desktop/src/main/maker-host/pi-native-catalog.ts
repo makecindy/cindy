@@ -1,6 +1,6 @@
-import { providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
+import { copilotModelsUrl, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
-import { PI_REASONING_EFFORTS, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
+import { PI_REASONING_EFFORTS, discoveredVideoModelMaxOutput, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
 import type { Catalog, ModelCost, PiModelApi, PiReasoningEffort, ProviderWireProtocol } from '@cindy/model-providers';
 import { matchesManagedOllamaFingerprint } from '../../shared/localModelRuntime.js';
@@ -139,6 +139,22 @@ function isOfficialOpenAIChatEndpoint(baseUrl: string): boolean {
     return url.origin === 'https://api.openai.com' && /^\/v1\/?$/.test(url.pathname)
       && !url.search && !url.hash;
   } catch { return false; }
+}
+
+const COPILOT_NATIVE_APIS = new Set<PiNativeApi>([
+  'anthropic-messages',
+  'openai-completions',
+  'openai-responses',
+]);
+
+function isOfficialCopilotEndpoint(baseUrl: string): boolean {
+  if (!copilotModelsUrl(baseUrl)) return false;
+  try {
+    const url = new URL(baseUrl);
+    return !url.search && !url.hash && /^\/(?:v1\/?)?$/.test(url.pathname);
+  } catch {
+    return false;
+  }
 }
 
 export function resolvePiBundledModelById(
@@ -285,11 +301,20 @@ export function buildPiNativeProvidersFromConfigs(
     const savedRuntime = cfg.runtimes.pi;
     if (!savedRuntime) continue;
     const resolvedProvider = resolvedCatalog?.providers.find(p => p.id === runtimeCustomProviderId(cfg.id));
-    const rt = { ...savedRuntime, models: savedRuntime.models.map(model => {
+    const openCodeInferenceBase = savedRuntime.catalogPresetId === 'opencode'
+      ? 'https://opencode.ai/inference/openai/v1'
+      : savedRuntime.catalogPresetId === 'opencode-go' ? 'https://opencode.ai/inference/go/openai/v1' : undefined;
+    const rt = { ...savedRuntime, models: savedRuntime.models.flatMap(model => {
       const resolved = resolvedProvider?.models.pi?.find(item => item.id === model.id);
-      return resolved?.selectedInterface ? { ...model, api: resolved.api, piApi: resolved.piApi,
-        route: resolved.route, selectedInterface: resolved.selectedInterface } : model;
+      if (openCodeInferenceBase && resolved?.interfaceUnavailable) return [];
+      const restoredOpenCodeRoute = openCodeInferenceBase && resolved?.route?.baseUrl === openCodeInferenceBase &&
+        !savedRuntime.requestPath && !model.route && !model.api && !model.piApi;
+      return resolved && (resolved.selectedInterface || restoredOpenCodeRoute)
+        ? [{ ...model, api: resolved.api, piApi: resolved.piApi,
+            route: resolved.route, selectedInterface: resolved.selectedInterface }]
+        : [model];
     }) };
+    if (savedRuntime.models.length > 0 && rt.models.length === 0) continue;
 
     const authMethod = cfg.auth?.method ?? 'apiKey';
     if (authMethod === 'oauth' && (!cfg.auth?.oauth || !oauthProxyEndpoint)) {
@@ -416,8 +441,28 @@ export function buildPiNativeProvidersFromConfigs(
       const adapter = row ? providerModelAdapterId(row, rt.catalogPresetId) : undefined;
       return adapter ? [adapter] : [];
     }));
+    const canUseCopilotAdapter =
+      rt.models.length > 0 &&
+      !rt.requestPath &&
+      isOfficialCopilotEndpoint(rt.baseUrl) &&
+      rt.models.every((model, index) => {
+        const api = modelApis[index];
+        if (!api || !COPILOT_NATIVE_APIS.has(api)) return false;
+        const activeRoute = resolvePiModelRoute(model, {
+          baseUrl: rt.baseUrl,
+          wireProtocol: rt.wireProtocol,
+        });
+        if (activeRoute ? activeRoute.requestPath : model.route?.requestPath) return false;
+        const effectiveBaseUrl = activeRoute?.baseUrl ?? model.route?.baseUrl ?? rt.baseUrl;
+        return isOfficialCopilotEndpoint(effectiveBaseUrl);
+      });
+    const matchedAdapter = adapterIds.size === 1 ? [...adapterIds][0] : undefined;
+    const adapterProvider =
+      matchedAdapter === 'github-copilot'
+        ? (canUseCopilotAdapter ? 'github-copilot' : undefined)
+        : matchedAdapter ?? (adapterIds.size === 0 && canUseCopilotAdapter ? 'github-copilot' : undefined);
     providers.push({
-      ...(adapterIds.size === 1 ? { adapterProvider: [...adapterIds][0] } : {}),
+      ...(adapterProvider ? { adapterProvider } : {}),
       id: runtimeCustomProviderId(cfg.id),
       name: cfg.name,
       baseUrl: authMethod === 'oauth' ? oauthProxyEndpoint! : rt.baseUrl,
@@ -442,7 +487,7 @@ export function buildPiNativeProvidersFromConfigs(
           supportsImageInput: resolvedProvider?.source === 'user'
             ? resolved.supportsImageInput ?? configuredModel.supportsImageInput ?? catalogModel?.supportsImageInput
             : configuredModel.supportsImageInput ?? resolved.supportsImageInput,
-          reasoning: resolved.efforts.length > 0 ||
+          reasoning: resolved.reasoningOverride === 'omit' ? false : resolved.efforts.length > 0 ||
             (resolved.supportsReasoning !== undefined &&
               (configuredModel.reasoning ?? resolved.supportsReasoning)),
           reasoningEfforts: resolved.efforts.filter((effort): effort is PiReasoningEffort =>
@@ -481,6 +526,13 @@ export function buildPiNativeProvidersFromConfigs(
           (!bundledModel?.compat?.thinkingFormat || bundledModel.compat.thinkingFormat === 'openai') &&
           /^https:\/\/opencode\.ai\/(zen|inference)\/go\/v1\/?$/.test(modelBaseUrl ?? rt.baseUrl)
           ? resolved?.reasoningOffEffort : undefined;
+        const maxTokens =
+          resolved?.maxOutput ??
+          bundledModel?.maxTokens ??
+          discoveredVideoModelMaxOutput(m.id) ??
+          (m.selectedInterface?.wireModelId
+            ? discoveredVideoModelMaxOutput(m.selectedInterface.wireModelId)
+            : undefined);
         const spec: PiNativeModelSpec = {
           id: m.id,
           ...(m.selectedInterface ? { wireId: m.selectedInterface.wireModelId } : {}),
@@ -492,12 +544,13 @@ export function buildPiNativeProvidersFromConfigs(
             : modelBaseUrl && modelBaseUrl !== rt.baseUrl ? { baseUrl: modelBaseUrl } : {}),
           name: m.name ?? bundledModel?.name,
           contextWindow: m.contextWindow ?? bundledModel?.contextWindow,
-          ...(resolved?.maxOutput !== undefined || bundledModel?.maxTokens !== undefined
-            ? { maxTokens: resolved?.maxOutput ?? bundledModel?.maxTokens } : {}),
+          ...(maxTokens !== undefined ? { maxTokens } : {}),
           ...(m.supportsImageInput !== undefined
             ? { input: (m.supportsImageInput ? ['text', 'image'] : ['text']) as Array<'text' | 'image'> }
             : bundledModel?.input ? { input: [...bundledModel.input] } : {}),
-          ...(resolved?.thinkingToggle && resolved.efforts.length === 0 && bundledModel?.reasoning
+          ...(resolved?.thinkingToggle && resolved.reasoningOffEffort === 'none' && modelApi === 'openai-completions'
+            ? { reasoning: true, thinkingLevelMap: { ...catalogThinkingLevelMap([], undefined), xhigh: 'medium', off: 'none' } }
+            : resolved?.thinkingToggle && resolved.efforts.length === 0 && bundledModel?.reasoning
             ? {
                 reasoning: true,
                 ...(bundledModel.thinkingLevelMap
@@ -599,7 +652,7 @@ export function buildPiNativeProvidersFromConfigs(
           }
         }
         return managedOllama && shouldApplyQwen38Overlay(m.id)
-          ? applyQwen38NativeOverlay(spec)
+          ? applyQwen38NativeOverlay(spec, resolved?.reasoningOverride)
           : spec;
       }),
     });

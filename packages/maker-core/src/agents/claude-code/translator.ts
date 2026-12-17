@@ -4,6 +4,7 @@ import { collectNativeToolMedia, type NativeToolMedia } from '@cindy/maker-share
 import type { AgentEvent, AgentTaskStatus, AgentTaskUsage, AgentTaskUpdateEventData } from '../../types/events.js';
 import { normalizeWorkflowProgressEntries } from '@cindy/maker-shared/agent-task';
 import {
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
@@ -32,6 +33,7 @@ import {
   llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
 import { isModelAccessDenied } from './model-access-error.js';
 import { attachLiveGeneration, sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -55,6 +57,7 @@ export interface TurnState {
   subagentTasks?: Map<string, { startedAt: number; taskId?: string }>;
   messageIdBySegment?: Map<string, string>;
   assistantOnlyUsage?: Set<string>;
+  mainAssistantCachePresence?: { segmentId: string; read: boolean; create: boolean };
   text: string;
   toolUses: number;
   apiCalls: number;
@@ -68,6 +71,7 @@ export interface TurnState {
     errorStatus?: number | null;
     usageLimit?: boolean;
     modelAccessDenied?: boolean;
+    sessionLoginMismatch?: boolean;
     safetyRefusal?: boolean;
     refusalCategory?: string;
     retryAttempt?: number;
@@ -145,6 +149,27 @@ export function newRuntimeState(): RuntimeState {
 }
 
 const CLAUDE_MAIN_USAGE_PARENT = '__main__';
+const sdkParent = (id: string) => id.slice(id.indexOf(':', 'claude:'.length) + 1);
+
+export function tagClaudeUsageSegment(
+  segment: UsageSegment,
+  turn: TurnState,
+  origin?: { parent: string; messageId: string },
+  includedInTurnTotal?: boolean,
+): UsageSegment {
+  const id = segment.id;
+  if (!id) return segment;
+  const parent = origin?.parent ?? (/^claude:\d+:/.test(id) ? sdkParent(id) : undefined);
+  if (!parent) return segment;
+  const messageId = origin?.messageId ?? turn.messageIdBySegment?.get(id);
+  return {
+    ...segment,
+    ...(parent !== CLAUDE_MAIN_USAGE_PARENT ? {
+      [MODEL_SUBAGENT_USAGE]: { childId: parent, includedInTurnTotal },
+    } : {}),
+    ...(messageId ? { [MODEL_REQUEST_SOURCE]: { agent: 'claude-code', messageId } } : {}),
+  };
+}
 
 function isMainUsageSegmentId(segmentId: string | undefined): boolean {
   return typeof segmentId === 'string' && segmentId.endsWith(`:${CLAUDE_MAIN_USAGE_PARENT}`);
@@ -276,7 +301,7 @@ function reconcileSettledProxyUsage(
   const uncertain = new Set<UsageSegment>();
   const retained = segments.filter(segment => {
     if (!segment.id || !segment.model || !ctx.turn.assistantOnlyUsage?.has(segment.id)) return true;
-    const parent = segment.id.slice(segment.id.indexOf(':', 'claude:'.length) + 1);
+    const parent = sdkParent(segment.id);
     const messageId = ctx.turn.messageIdBySegment?.get(segment.id);
     if (!messageId || ctx.turn.subagentTasks?.has(parent)) return true;
     const record = ledger.requests.get(requestFingerprint(parent, messageId, segment));
@@ -330,7 +355,7 @@ function mergeProxyUsage(
     if (!taskId) continue;
     soleParentByTask.set(taskId, soleParentByTask.has(taskId) ? undefined : parent);
   }
-  const sdkParent = (id: string) => id.slice(id.indexOf(':', 'claude:'.length) + 1);
+
   const anonymousParents = new Set(sdk.flatMap(s => s.id && !ctx.turn.messageIdBySegment?.has(s.id) ? [sdkParent(s.id)] : []));
   const anonymousOwners = new Set([...anonymousParents]
     .filter(parent => parent !== CLAUDE_MAIN_USAGE_PARENT)
@@ -407,6 +432,7 @@ function resetTurnState(turn: TurnState): void {
   turn.subagentTasks?.clear();
   turn.messageIdBySegment?.clear();
   turn.assistantOnlyUsage?.clear();
+  turn.mainAssistantCachePresence = undefined;
   turn.text = '';
   turn.toolUses = 0;
   turn.apiCalls = 0;
@@ -432,7 +458,7 @@ function cacheCreate1hTokensFromUsage(usage: unknown): number | undefined {
   const split = (usage as { cache_creation?: unknown }).cache_creation;
   if (!split || typeof split !== 'object') return undefined;
   const value = (split as { ephemeral_1h_input_tokens?: unknown }).ephemeral_1h_input_tokens;
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function resultUsageToTurnDelta(
@@ -1084,6 +1110,7 @@ function handleSystem(
         : `SDK API request failed: ${sdkError} (${statusLabel}${retryLabel})`,
       sdkError,
       ...(hasAssistantEnvelope ? { agentMeta: previous.agentMeta } : {}),
+      ...(hasAssistantEnvelope && previous.sessionLoginMismatch ? { sessionLoginMismatch: true } : {}),
       modelAccessDenied: hasAssistantEnvelope
         ? previous.modelAccessDenied
         : isModelAccessDenied(msg.error ?? '', msg.error_status ?? undefined),
@@ -1343,6 +1370,33 @@ function recordRootEmittedText(ctx: TranslateContext, text: string, parentToolUs
   ctx.turn.uiEmittedText += text;
 }
 
+const SESSION_LOGIN_REFUSAL = "Nothing was sent: this session can't continue on your current sign-in.";
+const SESSION_LOGIN_GUIDANCE = `${SESSION_LOGIN_REFUSAL} To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session`;
+const SESSION_LOGIN_REFUSALS = new Set([
+  SESSION_LOGIN_REFUSAL,
+  `${SESSION_LOGIN_GUIDANCE}.`,
+  `${SESSION_LOGIN_GUIDANCE}, or run /fork to continue in a copy. The copy sends this session's earlier messages with your current sign-in.`,
+]);
+const SESSION_LOGIN_MESSAGE = 'Claude Code cannot resume this session with the current sign-in. Use the original account or API key, or start a new session.';
+
+function isSessionLoginMismatch(
+  msg: {
+    error?: string; parent_tool_use_id?: string | null;
+    api_error?: unknown; api_error_params?: unknown; apiError?: unknown; apiErrorParams?: unknown;
+  },
+  text: string,
+): boolean {
+  if (msg.error !== 'invalid_request' || msg.parent_tool_use_id != null) return false;
+  const refusal = (msg.api_error_params as { refusal?: unknown } | null | undefined)?.refusal;
+  if (msg.api_error === 'stored_login_refused' && (refusal === 'session_owner' || refusal === 'session_owner_profile')) return true;
+  const params = msg.apiErrorParams;
+  if (msg.apiError !== undefined || params !== undefined) {
+    return msg.apiError === 'stored_login_refused' && typeof params === 'object' && params !== null
+      && 'refusal' in params && params.refusal === 'session_owner_profile';
+  }
+  return SESSION_LOGIN_REFUSALS.has(text);
+}
+
 function handleAssistant(
   msg: {
     message?: {
@@ -1382,6 +1436,15 @@ function handleAssistant(
       .filter(Boolean)
       .join('\n')
       .trim();
+    if (!messageStopIsRefusal && !ctx.turn.pendingRefusal && isSessionLoginMismatch(msg, errorText)) {
+      ctx.turn.pendingApiError = {
+        message: SESSION_LOGIN_MESSAGE,
+        sdkError: msg.error,
+        agentMeta: assistantMeta,
+        sessionLoginMismatch: true,
+      };
+      return;
+    }
     const errorMessage = errorText || `SDK error: ${msg.error}`;
     const errorSignals = extractNonSecretErrorSignals(errorMessage);
     const safetyRefusal =
@@ -1395,6 +1458,7 @@ function handleAssistant(
     const previousApiError: Partial<NonNullable<TurnState['pendingApiError']>> = { ...ctx.turn.pendingApiError };
     delete previousApiError.safetyRefusal;
     delete previousApiError.refusalCategory;
+    delete previousApiError.sessionLoginMismatch;
     ctx.turn.pendingApiError = {
       ...previousApiError,
       message: redactSensitiveText(errorMessage),
@@ -1494,6 +1558,16 @@ function handleAssistant(
         'output_tokens',
         'cache_read_input_tokens',
       ].every((field) => Object.prototype.hasOwnProperty.call(rawAssistantUsage, field));
+      if (!parentToolUseId && assistantRequestId) {
+        const previous = ctx.turn.mainAssistantCachePresence;
+        ctx.turn.mainAssistantCachePresence = {
+          segmentId,
+          read: (previous?.segmentId === segmentId && previous.read)
+            || typeof rawAssistantUsage.cache_read_input_tokens === 'number',
+          create: (previous?.segmentId === segmentId && previous.create)
+            || typeof rawAssistantUsage.cache_creation_input_tokens === 'number',
+        };
+      }
       ctx.tracker.upsertApiCallUsage(
         segmentId,
         {
@@ -1507,7 +1581,7 @@ function handleAssistant(
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: hasCompleteUsageSnapshot,
         },
-        { updateContext: !parentToolUseId },
+        { updateContext: !parentToolUseId, streamPrompt: 'provisional' },
       );
     }
   }
@@ -1813,7 +1887,7 @@ function handleStreamEvent(
         'input_tokens',
         'output_tokens',
         'cache_read_input_tokens',
-      ].every((field) => Object.prototype.hasOwnProperty.call(usage, field));
+      ].every((field) => Number.isFinite(usage[field]) && usage[field]! >= 0);
       const previousOutput = ctx.tracker.getTurnUsage().output;
       ctx.tracker.upsertApiCallUsage(segmentId, {
         id: segmentId,
@@ -1822,10 +1896,10 @@ function handleStreamEvent(
         inputTokens: dIn,
         outputTokens: dOut,
         cacheReadTokens: dCacheRead,
-        cacheCreateTokens: dCacheCreate,
+        cacheCreateTokens: usage.cache_creation_input_tokens ?? undefined,
         ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
         complete: hasCompleteUsageSnapshot,
-      }, { updateContext: !parentToolUseId });
+      }, { updateContext: !parentToolUseId, streamPrompt: hasCompleteUsageSnapshot ? 'final' : 'provisional' });
       if (parentToolUseId) noteClaudeSubagent(ctx.rt.generation);
       else {
         if (ctx.tracker.getTurnUsage().output > previousOutput) {
@@ -1918,7 +1992,7 @@ function handleStreamEvent(
           cacheCreateTokens: dCacheCreate,
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: false,
-        }, { updateContext: !parentToolUseId });
+        }, { updateContext: !parentToolUseId, streamPrompt: 'provisional' });
       }
     }
 
@@ -1940,6 +2014,7 @@ function handleResult(
   msg: {
     stop_reason?: string;
     is_error?: boolean;
+    errors?: string[];
     duration_ms?: number;
     duration_api_ms?: number;
     num_turns?: number;
@@ -1968,6 +2043,15 @@ function handleResult(
       interruptGeneration: ctx.turn.interruptGeneration,
     });
     return;
+  }
+  const sessionLoginMismatch = msg.is_error === true && ctx.turn.pendingApiError?.sessionLoginMismatch
+    && !isSafetyRefusalStopReason(msg.stop_reason);
+  if (sessionLoginMismatch) {
+    msg = {
+      ...msg,
+      ...(msg.result !== undefined ? { result: SESSION_LOGIN_MESSAGE } : {}),
+      ...(msg.errors !== undefined ? { errors: [SESSION_LOGIN_MESSAGE] } : {}),
+    };
   }
   const finalText = (typeof msg.result === 'string' && msg.result.length > 0)
     ? msg.result
@@ -2154,6 +2238,28 @@ function handleResult(
     ctx.turn.apiCalls <= 1 && (msg.num_turns ?? 1) <= 1 &&
     turnUsageSegments.length <= 1 && !ctx.rt.generation.sawSubagent &&
     !ctx.turn.sawCompactBoundary && !isEmptyResponseTurn && !isContextOverflowTurn;
+  const mainSegment = sdkSegments.length === 1 && isMainUsageSegmentId(sdkSegments[0]?.id)
+    ? sdkSegments[0] : undefined;
+  const cachePresence = ctx.turn.mainAssistantCachePresence;
+  let lastApiCacheCompletion: { inputTokens: number; cacheReadTokens: number; cacheCreateTokens: number } | undefined;
+  if (resultCanDescribeParentPrompt && ctx.turn.apiCalls === 0
+    && msg.num_turns === 1 && mainSegment && cachePresence && cachePresence.segmentId === mainSegment.id
+    && msg.usage?.input_tokens === mainSegment.inputTokens
+    && msg.usage?.output_tokens === mainSegment.outputTokens) {
+    const read = msg.usage.cache_read_input_tokens;
+    const create = msg.usage.cache_creation_input_tokens;
+    const lateRead = !cachePresence.read && typeof read === 'number' && Number.isFinite(read) && read >= 0
+      ? read : undefined;
+    const lateCreate = !cachePresence.create && typeof create === 'number' && Number.isFinite(create) && create >= 0
+      ? create : undefined;
+    if (lateRead !== undefined || lateCreate !== undefined) {
+      lastApiCacheCompletion = {
+        inputTokens: mainSegment.inputTokens,
+        cacheReadTokens: lateRead ?? mainSegment.cacheReadTokens ?? 0,
+        cacheCreateTokens: lateCreate ?? mainSegment.cacheCreateTokens ?? 0,
+      };
+    }
+  }
   const endSnapshot = ctx.tracker.endTurn(
     resultUsage
       ? {
@@ -2162,6 +2268,7 @@ function handleResult(
           cacheReadTokens: resultUsage.cacheReadTokens,
           cacheCreateTokens: resultUsage.cacheCreateTokens,
           costUsd: msg.total_cost_usd,
+          lastApiCacheCompletion,
           replaceLastApi: resultCanDescribeParentPrompt
             ? (ctx.turn.apiCalls === 1 || undefined)
             : false,
@@ -2337,7 +2444,19 @@ function handleResult(
       source: 'claude-code',
     });
   }
-  if (msg.is_error && !ctx.turn.interruptRequested) {
+  if (sessionLoginMismatch && !ctx.turn.interruptRequested) {
+    queue.push({
+      type: 'error',
+      data: {
+        message: SESSION_LOGIN_MESSAGE,
+        sdkError: 'invalid_request',
+        reason: CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
+        isTerminal: true,
+      },
+      source: 'claude-code',
+      agentMeta: ctx.turn.pendingApiError?.agentMeta,
+    });
+  } else if (msg.is_error && !ctx.turn.interruptRequested) {
     const pendingApiError = ctx.turn.pendingApiError;
     const rawResult = typeof msg.result === 'string' ? msg.result.trim() : '';
     const resultSignals = extractNonSecretErrorSignals(rawResult);
@@ -2460,10 +2579,16 @@ function handleResult(
               : stripInternalWebCitations(msg.result),
         }
       : msg;
+  const settled = reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage);
   const resultWithUsageSegments = {
     ...safeResult,
     requestUsage: ctx.tracker.getRequestMetering(),
-    ...reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage),
+    ...settled,
+    usageSegments: settled.usageSegments.map(segment => {
+      const origin = segment.id ? origins.get(segment.id) : undefined;
+      const includedInTurnTotal = segmentsMatchResult ? true : sdkOnlyTotal ? !origin : undefined;
+      return tagClaudeUsageSegment(segment, ctx.turn, origin, includedInTurnTotal);
+    }),
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
   };

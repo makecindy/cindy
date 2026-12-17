@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DiffPanelShell } from '@/components/diff-panel/DiffPanelShell';
 import { SettingsView } from '../SettingsView';
+import '../VoiceInputSection';
 import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
 import type { VoiceSpeakerFilterStatus } from '../../../../shared/voiceSpeakerFilter';
 import { getAgentIslandSoundSettings, setAgentIslandEnabled, setAgentIslandSoundSettings } from '@/hooks/useAgentIslandSettings';
@@ -33,6 +34,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 const auth = vi.hoisted(() => ({
   mode: 'local' as 'local' | 'cloud',
+  dataOwnerId: null as string | null,
   user: null as { name: string; membershipKind: 'personal' } | null,
   cloudAccess: 'hidden',
 }));
@@ -40,7 +42,7 @@ vi.mock('@/features/cloud-settings/CloudInstanceAccess', () => ({
   useCloudInstanceAccess: () => auth.cloudAccess,
 }));
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ mode: auth.mode, dataOwnerId: null, user: auth.user }),
+  useAuth: () => ({ mode: auth.mode, dataOwnerId: auth.dataOwnerId, user: auth.user }),
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn().mockResolvedValue(false) }),
@@ -139,9 +141,24 @@ vi.mock('../usage/UsageHistorySection', () => ({ UsageHistorySection: Stub }));
 vi.mock('../ImBotSection', () => ({
   ImBotSection: Stub,
   isImBotSettingsGroup: (value: unknown) => value === 'cindy' || value === 'personal',
+  isImBotSettingsApp: (value: unknown) => typeof value === 'string' && ['wechat', 'feishu', 'telegram', 'slack', 'discord', 'wecom', 'dingtalk', 'x'].includes(value),
 }));
 vi.mock('../PiPackagesSection', () => ({
   PiPackagesSection: () => <p>PI packages</p>,
+}));
+const memoryPanel = vi.hoisted(() => ({ inDetail: false }));
+vi.mock('../MemoryEntriesPanel', () => ({
+  MemoryEntriesPanel: ({ backRef, initialTask }: {
+    backRef: { current: (() => Promise<boolean>) | null };
+    initialTask?: { workingDir: string } | null;
+  }) => {
+    backRef.current = async () => {
+      if (!memoryPanel.inDetail) return false;
+      memoryPanel.inDetail = false;
+      return true;
+    };
+    return <p>Saved memories: {initialTask?.workingDir}</p>;
+  },
 }));
 vi.mock('../HelpSection', () => ({
   HelpSection: ({ onAskHelp }: { onAskHelp: () => void }) => (
@@ -164,7 +181,11 @@ function LocationProbe() {
 }
 
 function renderSettings(entry: string) {
-  return render(
+  return render(settingsTree(entry));
+}
+
+function settingsTree(entry: string) {
+  return (
     <LocaleProvider>
       <WallpaperSettingsProvider>
         <MemoryRouter initialEntries={[entry]}>
@@ -176,7 +197,7 @@ function renderSettings(entry: string) {
           <LocaleControls />
         </MemoryRouter>
       </WallpaperSettingsProvider>
-    </LocaleProvider>,
+    </LocaleProvider>
   );
 }
 
@@ -204,6 +225,7 @@ beforeEach(() => {
   voicePage.real = false;
   providersStub.cachedSmartRoutes = false;
   auth.mode = 'local';
+  auth.dataOwnerId = null;
   auth.user = null;
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal('ResizeObserver', class {
@@ -291,6 +313,54 @@ describe('SettingsView Escape', () => {
         expect(screen.queryAllByRole('option'), query).toHaveLength(visible ? 1 : 0);
       }
     }
+  });
+  it('finds an enabled WeCom card from the initial snapshot after endpoint withdrawal', async () => {
+    auth.mode = 'cloud';
+    const wecom = { url: '', available: false, capabilityPending: false, enabled: true };
+    Object.assign(window.electronAPI, { hookControl: {
+      get: async () => ({ hook: { wecom } }), onStatusChanged: () => () => {},
+    } });
+    await act(async () => { renderSettings('/settings'); });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '企业微信组织' } });
+    expect(screen.getByRole('option').id).toBe('settings-search-result-imBot.cindy.wecom');
+  });
+  it('keeps WeCom search in sync with the current owner and ignores a late initial snapshot', async () => {
+    auth.mode = 'cloud';
+    auth.dataOwnerId = 'first';
+    const hidden = { url: '', available: false, capabilityPending: false, enabled: false };
+    type Snapshot = { wecom?: typeof hidden };
+    let publish!: (hook: Snapshot) => void;
+    let resolveInitial!: (response: { hook: Snapshot }) => void;
+    const unsubscribe = vi.fn();
+    const get = vi.fn<() => Promise<{ hook: Snapshot }>>().mockResolvedValue({ hook: {} })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveInitial = resolve; }));
+    Object.assign(window.electronAPI, { hookControl: {
+      get, onStatusChanged: (notify: typeof publish) => { publish = notify; return unsubscribe; },
+    } });
+    const view = renderSettings('/settings');
+    const search = () => fireEvent.change(screen.getByRole('combobox'), { target: { value: '企业微信组织' } });
+    const result = () => screen.queryByRole('option');
+    search();
+    expect(result()).toBeNull();
+    act(() => publish({ wecom: { ...hidden, url: 'wss://example.test/wecom' } }));
+    await act(async () => resolveInitial({ hook: { wecom: hidden } }));
+    expect(result()).not.toBeNull();
+    fireEvent.click(result()!);
+    await waitFor(() => expect(location()).toContain('section=imBot.cindy.wecom'));
+    search();
+    for (const override of [{ enabled: true }, { available: true }, { capabilityPending: true }]) {
+      act(() => publish({ wecom: hidden }));
+      expect(result()).toBeNull();
+      act(() => publish({ wecom: { ...hidden, ...override } }));
+      expect(result()).not.toBeNull();
+    }
+    expect(get).toHaveBeenCalledTimes(1);
+    auth.dataOwnerId = 'second';
+    await act(async () => view.rerender(settingsTree('/settings')));
+    search();
+    expect(result()).toBeNull();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(2);
   });
   it('updates sound search results when the sound rows are enabled and disabled', async () => {
     await act(async () => { expect(await setAgentIslandEnabled(true)).toBe(true); });
@@ -571,6 +641,23 @@ describe('SettingsView Escape', () => {
     pressEscape();
     expect(location()).toBe('/');
     expect(screen.getByText('Home')).toBeTruthy();
+  });
+
+  it('steps back inside the saved memories page, then to Personalization, before leaving Settings', async () => {
+    memoryPanel.inDetail = true;
+    renderSettings('/settings?tab=personalization&openPanel=memory&memoryTask=%2Frepo');
+    expect(await screen.findByText('Saved memories: /repo')).toBeTruthy();
+
+    pressEscape();
+    await waitFor(() => expect(memoryPanel.inDetail).toBe(false));
+    expect(location()).toBe('/settings?tab=personalization&openPanel=memory&memoryTask=%2Frepo');
+
+    pressEscape();
+    await waitFor(() => expect(location()).toBe('/settings?tab=personalization'));
+    expect(screen.queryByText(/Saved memories/)).toBeNull();
+
+    pressEscape();
+    expect(location()).toBe('/');
   });
 
   it('closes the Help panel before leaving Settings', async () => {

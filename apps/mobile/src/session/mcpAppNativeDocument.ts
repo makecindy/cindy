@@ -7,9 +7,16 @@ import {
   CINDY_VIEW_STATE_SDK_PATH,
   CINDY_VIEW_STATE_REACT_SDK_PATH,
   MCP_APP_RESOURCE_PRESENTED_SCRIPT,
+  pluginAssetType,
   type McpAppDocument,
 } from "@cindy/maker-shared/mcp-apps";
 import native from "../../modules/cindy-html-preview/src/CindyHtmlPreviewModule";
+import type { MobileViewPackage } from './mobileViewPackage';
+
+export function supportsNativeViewPackages(): boolean {
+  return process.env.EXPO_PUBLIC_CINDY_ENABLE_VIEW_PACKAGES === '1' &&
+    !!native?.appHostAvailable && typeof native.startApp === 'function' && typeof native.stop === 'function';
+}
 
 export interface McpAppNativeDocument {
   source: { uri: string };
@@ -180,10 +187,22 @@ export const MCP_APP_STORAGE_BOOTSTRAP = `<!doctype html><meta charset="utf-8"><
 })().catch(()=>{});
 </script>`;
 
+function androidStorageSupportProbe(bridgeKey: string): string {
+  const key = JSON.stringify(bridgeKey).replace(/</g, '\\u003c');
+  return `<script>
+if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') {
+  window.ReactNativeWebView.postMessage(JSON.stringify({
+    key:${key},message:{jsonrpc:'2.0',method:'ui/notifications/sandbox-webview-update-required'}
+  }));
+}
+</script>`;
+}
+
 export async function prepareMcpAppNativeDocument(
   document: McpAppDocument,
   bridgeKey: string,
   isPageSession = false,
+  viewPackage?: MobileViewPackage,
 ): Promise<McpAppNativeDocument> {
   if (!native?.appHostAvailable || !native.startApp) throw new Error("MCP_APP_NATIVE_UPDATE_REQUIRED");
   const server = native;
@@ -229,7 +248,21 @@ export async function prepareMcpAppNativeDocument(
     const sdkSource = typeof document.sdk?.source === "string" ? document.sdk.source : undefined;
     const resource = new File(directory, "0");
     resource.create();
-    const entries: string[][] = [["initialize.html", "2", "text/html"], ["resource.html", "0", "text/html"]];
+    const resourcePath = viewPackage ? '__cindy/assets/' + viewPackage.entry : 'resource.html';
+    const resourceLocation = '/' + resourcePath.split('/').map(encodeURIComponent).join('/');
+    const entries: string[][] = [["initialize.html", "2", "text/html"], [resourcePath, "0", "text/html"]];
+    if (viewPackage) {
+      let index = 6;
+      for (const [name, bytes] of viewPackage.files) {
+        const mime = pluginAssetType(name);
+        if (!mime) throw new Error('MCP_APP_INVALID_VIEW_PACKAGE');
+        const fileName = String(index++);
+        const file = new File(directory, fileName);
+        file.create();
+        file.writeSync(bytes);
+        entries.push(['__cindy/assets/' + name, fileName, mime]);
+      }
+    }
     if (sdkSource !== undefined) {
       const sdk = new File(directory, "3");
       sdk.create();
@@ -246,7 +279,9 @@ export async function prepareMcpAppNativeDocument(
     }
     const bootstrap = new File(directory, "2");
     bootstrap.create();
-    bootstrap.writeSync(MCP_APP_STORAGE_BOOTSTRAP);
+    bootstrap.writeSync(viewPackage
+      ? MCP_APP_STORAGE_BOOTSTRAP.replace("'/resource.html'", JSON.stringify(resourceLocation))
+      : MCP_APP_STORAGE_BOOTSTRAP);
     started.push(resourceToken);
     const resourceUrl = await start(
       root,
@@ -256,7 +291,7 @@ export async function prepareMcpAppNativeDocument(
       entries,
     );
     const html = (await import("@cindy/maker-shared/mcp-app-sdk")).withHostAppSdk(
-      document.html, new URL(HOST_APP_SDK_PATH, resourceUrl).href,
+      viewPackage?.html ?? document.html, new URL(HOST_APP_SDK_PATH, resourceUrl).href,
       addon ? { coreUrl: new URL(CINDY_VIEW_STATE_SDK_PATH, resourceUrl).href, reactUrl: new URL(CINDY_VIEW_STATE_REACT_SDK_PATH, resourceUrl).href } : undefined,
       MCP_APP_FOCUS_SCRIPT + (isPageSession
         ? (document.readyWhen === 'document-load' ? MCP_APP_RESOURCE_PRESENTED_SCRIPT : "")
@@ -266,7 +301,10 @@ export async function prepareMcpAppNativeDocument(
     const resourceOrigin = new URL(resourceUrl).origin;
     const proxy = new File(directory, "1");
     proxy.create();
-    proxy.writeSync(mcpAppSandboxDocument(bridgeKey, resourceUrl));
+    const proxyHtml = mcpAppSandboxDocument(bridgeKey, resourceUrl);
+    proxy.writeSync(Platform.OS === 'android'
+      ? proxyHtml.replace('<body>', `<body>${androidStorageSupportProbe(bridgeKey)}`)
+      : proxyHtml);
     const csp = `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src ${resourceOrigin}; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
     started.push(proxyToken);
     const proxyUrl = await start(root, "proxy.html", proxyToken, csp, [
@@ -282,7 +320,7 @@ export async function prepareMcpAppNativeDocument(
         new URL("/proxy.html", proxyUrl).href,
         resourceUrl,
         new URL("/initialize.html", resourceUrl).href,
-        new URL("/resource.html", resourceUrl).href,
+        new URL(resourceLocation, resourceUrl).href,
       ],
       close,
     };

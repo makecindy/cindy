@@ -1,3 +1,4 @@
+import { isAwayGuardSupportedPlatform } from './awayGuard';
 import type { VoiceInputShortcut } from './voiceInputData';
 
 export interface AppShortcutCombo {
@@ -80,6 +81,7 @@ export const APP_SHORTCUT_IDS = [
   'browser-back',
   'browser-forward',
   'browser-reload',
+  'away-guard',
   'switch-session-1',
   'switch-session-2',
   'switch-session-3',
@@ -406,6 +408,17 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     getDefaultCombos: (platform) => [modCombo('KeyJ', platform)],
   },
   {
+    id: 'away-guard',
+    scope: 'global',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.away-guard.label',
+    descriptionKey: 'settings.shortcuts.items.away-guard.description',
+    rebindable: true,
+    platforms: ['darwin'],
+    yieldsToUserBindings: true,
+    getDefaultCombos: () => [combo('KeyL', { ctrl: true, meta: true })],
+  },
+  {
     id: 'cycle-permission-mode',
     scope: 'composer',
     group: 'composer',
@@ -717,9 +730,11 @@ export function isAppShortcutAvailableOnPlatform(
   id: AppShortcutId,
   platform: string,
   linuxX11 = false,
+  osRelease?: string,
 ): boolean {
   const def = lookupShortcut(id);
   if (!def) return false;
+  if (id === 'away-guard' && osRelease !== undefined && !isAwayGuardSupportedPlatform(platform, osRelease)) return false;
   if (platform === 'linux' && def.linuxX11Only && !linuxX11) return false;
   if (!def.platforms) return true;
   return (def.platforms as readonly string[]).includes(platform);
@@ -757,6 +772,11 @@ function collidesWithNonRebindableDefault(
   return false;
 }
 
+export function appShortcutOverridesOf(file: unknown): unknown {
+  if (!file || typeof file !== 'object' || Array.isArray(file)) return undefined;
+  return 'overrides' in file || 'version' in file ? (file as { overrides?: unknown }).overrides : file;
+}
+
 export function normalizeAppShortcutOverrides(raw: unknown, platform: string): AppShortcutOverrides {
   if (!raw || typeof raw !== 'object') return {};
   const result: AppShortcutOverrides = {};
@@ -786,17 +806,18 @@ export function getEffectiveAppShortcuts(
   platform: string,
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
   linuxX11 = false,
+  osRelease?: string,
 ): Map<AppShortcutId, AppShortcutCombo[]> {
   const definitions = shortcutDefinitionsWithOverrides(overrides);
   const overrideEntries: Array<{ id: AppShortcutId; scope: AppShortcutScope; combo: AppShortcutCombo }> = [];
   for (const def of definitions) {
-    if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
+    if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, osRelease)) continue;
     const override = overrides[def.id];
     if (override) overrideEntries.push({ id: def.id, scope: def.scope, combo: override });
   }
   const result = new Map<AppShortcutId, AppShortcutCombo[]>();
   for (const def of definitions) {
-    if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
+    if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, osRelease)) continue;
     const override = overrides[def.id];
     if (override === null) {
       result.set(def.id, []);
@@ -1237,6 +1258,16 @@ export function voiceInputShortcutToAppShortcutCombo(
   };
 }
 
+export function findVoiceInputOverrideConflict(shortcut: VoiceInputShortcut, overrides: AppShortcutOverrides): AppShortcutId | null {
+  const combo = voiceInputShortcutToAppShortcutCombo(shortcut);
+  if (!combo) return null;
+  for (const def of shortcutDefinitionsWithOverrides(overrides)) {
+    const binding = overrides[def.id];
+    if (binding && appShortcutCombosEqual(binding, combo)) return def.id;
+  }
+  return null;
+}
+
 export function appShortcutCombosEqual(a: AppShortcutCombo, b: AppShortcutCombo): boolean {
   return (
     a.code === b.code &&
@@ -1261,11 +1292,12 @@ function matchesRetainedSessionOverride(
   platform: string,
   linuxX11: boolean,
   comboValue: AppShortcutCombo,
+  osRelease?: string,
 ): boolean {
   const retained = overrides[def.id];
   return Boolean(
     retained &&
-      !isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11) &&
+      !isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, osRelease) &&
       isAppShortcutAvailableOnPlatform(def.id, platform, true) &&
       appShortcutCombosEqual(retained, comboValue),
   );
@@ -1277,17 +1309,18 @@ export function findAppShortcutConflict(
   overrides: AppShortcutOverrides,
   platform: string,
   linuxX11 = false,
+  osRelease?: string,
 ): AppShortcutId | null {
   const selfDef = lookupShortcut(id);
   if (!selfDef) return null;
-  const effective = getEffectiveAppShortcuts(overrides, platform, [], linuxX11);
+  const effective = getEffectiveAppShortcuts(overrides, platform, [], linuxX11, osRelease);
   for (const def of shortcutDefinitionsWithOverrides(overrides)) {
     if (def.id === id) continue;
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
     if (def.yieldsToUserBindings && overrides[def.id] === undefined) continue;
     const combos = effective.get(def.id);
     if (combos?.some((c) => appShortcutCombosEqual(c, comboValue))) return def.id;
-    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue)) return def.id;
+    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue, osRelease)) return def.id;
   }
   return null;
 }
@@ -1299,16 +1332,17 @@ export function findInteractiveAppShortcutConflict(
   platform: string,
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
   linuxX11 = false,
+  osRelease?: string,
 ): AppShortcutId | null {
   const selfDef = lookupShortcut(id);
   if (!selfDef) return null;
-  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11);
+  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11, osRelease);
   for (const def of shortcutDefinitionsWithOverrides(overrides)) {
     if (def.id === id) continue;
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
     const combos = effective.get(def.id);
     if (combos?.some((c) => appShortcutCombosEqual(c, comboValue))) return def.id;
-    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue)) return def.id;
+    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue, osRelease)) return def.id;
   }
   return null;
 }
@@ -1323,18 +1357,19 @@ export function findYieldedAppShortcutReason(
   platform: string,
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
   linuxX11 = false,
+  osRelease?: string,
 ): YieldedAppShortcutReason | null {
   const def = lookupShortcut(id);
   if (!def || !defaultYieldsToUserBindings(def, platform) || overrides[id] !== undefined) return null;
-  if (!isAppShortcutAvailableOnPlatform(id, platform, linuxX11)) return null;
+  if (!isAppShortcutAvailableOnPlatform(id, platform, linuxX11, osRelease)) return null;
   const defaults = def.getDefaultCombos(platform);
   if (defaults.length === 0) return null;
-  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11).get(id) ?? [];
+  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11, osRelease).get(id) ?? [];
   if (effective.length > 0) return null;
   for (const c of defaults) {
     for (const other of shortcutDefinitionsWithOverrides(overrides)) {
       if (other.id === id) continue;
-      if (!isAppShortcutAvailableOnPlatform(other.id, platform, linuxX11)) continue;
+      if (!isAppShortcutAvailableOnPlatform(other.id, platform, linuxX11, osRelease)) continue;
       const otherOverride = overrides[other.id];
       if (
         otherOverride &&

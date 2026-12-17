@@ -56,6 +56,7 @@ describe('useHorizontalSwipeNavigation + SwipeNavigationIndicator', () => {
     act(() => {
       nativeHandler?.({ type: 'scroll-begin' });
       window.dispatchEvent(new WheelEvent('wheel', { deltaX: -25, deltaY: 0, bubbles: true }));
+      vi.advanceTimersByTime(16);
       window.dispatchEvent(new WheelEvent('wheel', { deltaX: -25, deltaY: 0, bubbles: true }));
     });
 
@@ -65,7 +66,10 @@ describe('useHorizontalSwipeNavigation + SwipeNavigationIndicator', () => {
     expect(goBack).not.toHaveBeenCalled();
 
     act(() => {
-      window.dispatchEvent(new WheelEvent('wheel', { deltaX: -40, deltaY: 0, bubbles: true }));
+      vi.advanceTimersByTime(16);
+      window.dispatchEvent(new WheelEvent('wheel', { deltaX: -25, deltaY: 0, bubbles: true }));
+      vi.advanceTimersByTime(16);
+      window.dispatchEvent(new WheelEvent('wheel', { deltaX: -30, deltaY: 0, bubbles: true }));
     });
     expect(screen.getByTestId('swipe-navigation-indicator').getAttribute('data-ready')).toBe('true');
     expect(goBack).not.toHaveBeenCalled();
@@ -75,6 +79,59 @@ describe('useHorizontalSwipeNavigation + SwipeNavigationIndicator', () => {
     });
     expect(goBack).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('swipe-navigation-indicator')).toBeNull();
+  });
+
+  it('cancels swipe navigation when a shortcut or paste fires concurrently', () => {
+    const goBack = vi.fn(() => true);
+    const goForward = vi.fn(() => true);
+    render(<Harness canBack canForward goBack={goBack} goForward={goForward} />);
+
+    act(() => {
+      nativeHandler?.({ type: 'scroll-begin', exact: true });
+      for (let i = 0; i < 4; i += 1) {
+        window.dispatchEvent(new WheelEvent('wheel', { deltaX: -28, deltaY: 0, bubbles: true }));
+        vi.advanceTimersByTime(16);
+      }
+    });
+    expect(screen.getByTestId('swipe-navigation-indicator').getAttribute('data-ready')).toBe('true');
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', metaKey: true, bubbles: true }));
+      window.dispatchEvent(new Event('paste', { bubbles: true }));
+      nativeHandler?.({ type: 'scroll-end', reason: 'end', exact: true });
+      vi.advanceTimersByTime(32);
+    });
+
+    expect(goBack).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('swipe-navigation-indicator')).toBeNull();
+  });
+
+  it('does not trigger host swipe navigation from inside data-swipe-nav-ignore subtrees', () => {
+    const goBack = vi.fn(() => true);
+    const goForward = vi.fn(() => true);
+    render(<Harness canBack canForward goBack={goBack} goForward={goForward} />);
+
+    const browserSlot = document.createElement('div');
+    browserSlot.setAttribute('data-swipe-nav-ignore', '');
+    const overlay = document.createElement('div');
+    browserSlot.appendChild(overlay);
+    document.body.appendChild(browserSlot);
+
+    try {
+      act(() => {
+        nativeHandler?.({ type: 'scroll-begin', exact: true });
+        for (let i = 0; i < 4; i += 1) {
+          overlay.dispatchEvent(new WheelEvent('wheel', { deltaX: -30, deltaY: 0, bubbles: true }));
+          vi.advanceTimersByTime(16);
+        }
+        nativeHandler?.({ type: 'scroll-end', reason: 'end', exact: true });
+        vi.advanceTimersByTime(32);
+      });
+      expect(screen.queryByTestId('swipe-navigation-indicator')).toBeNull();
+      expect(goBack).not.toHaveBeenCalled();
+    } finally {
+      browserSlot.remove();
+    }
   });
 
   it('deduplicates Windows/Linux app-command and mouseup side-button within 120ms', () => {

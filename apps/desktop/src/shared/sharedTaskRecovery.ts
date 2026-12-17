@@ -35,7 +35,7 @@ export function sharedTaskRecoveryFor(message: string, agentDeviceId?: string | 
     case 'REMOTE_AGENT_OFFLINE': return 'offline';
     case 'REMOTE_AGENT_ACCESS_DENIED': return 'denied';
   }
-  if (/\[REMOTE_AGENT_(?:GROUP_USAGE_LIMIT|MEMBER_BUDGET_PAUSED)\]/.test(message)) return undefined;
+  if (/\[REMOTE_AGENT_(?:GROUP_USAGE_LIMIT|MEMBER_BUDGET_PAUSED|MEMBER_TOKEN_LIMIT_PAUSED)\]/.test(message)) return undefined;
   if (isQuotaExhaustedErrorMessage(message)) return 'budget';
   if (!/\[(?:REMOTE_AGENT_(?:UNAVAILABLE|BUSY|PEER_TOO_OLD|GROUP_USAGE_LIMIT|MEMBER_BUDGET_PAUSED|PROVIDER_NOT_ALLOWED)|DEVICE_OFFLINE|TIMEOUT|INVOKE_TIMEOUT|NOT_CONNECTED|DEVICE_UNRESPONSIVE|ACCESS_REVOKED|REMOTE_DISABLED|LINK_CLOSED)\]/.test(message)) return undefined;
   return sharedTaskFailureReason(message);
@@ -168,6 +168,7 @@ export interface ProbeSharedTaskOptions {
   isRestarting?: () => boolean;
   onRecovered?: (wake: () => void) => () => void;
   restartingOfflineBudgetMs?: number;
+  retryOfflineWithoutRestart?: boolean;
   deadlineAt?: number;
   shouldRetryError?: (error: unknown, reason: SharedTaskRecoveryReason) => boolean;
 }
@@ -218,7 +219,8 @@ export async function probeSharedTask<T>(
       signal?.throwIfAborted();
       assertCurrent();
       const reason = sharedTaskFailureReason(error);
-      const offlineBudgetMs = reason === 'offline' && options?.isRestarting?.() === true
+      const offlineBudgetMs = reason === 'offline'
+        && (options?.retryOfflineWithoutRestart === true || options?.isRestarting?.() === true)
         ? (options.restartingOfflineBudgetMs ?? 120_000)
         : 0;
       const effectiveDeadline = reason === 'offline'

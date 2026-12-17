@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { useEffect, useMemo, useRef } from 'react';
 import {
   AGENT_ISLAND_REMOTE_SESSIONS_MAX,
   AGENT_ISLAND_SIDEBAR_VISIBILITY_MAX_SESSIONS,
@@ -7,31 +6,15 @@ import {
   type AgentIslandSidebarVisibilityInput,
 } from '../../../shared/agentIsland';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
-import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
-import { useTaskCreatorIndex, useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
-import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import type { RemoteBot } from '@/features/bots/remoteBotRoster';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
-import { useHiddenProjects } from '@/features/cc-agent/hooks/useHiddenProjects';
-import {
-  getSidebarFilterChangeSnapshot,
-  loadCreators,
-  loadHideAutomations,
-  loadHideIm,
-  loadHideTaskCreated,
-  loadLastActivity,
-  loadProjects,
-  loadVendor,
-  normalizeTaskCreators,
-  subscribeSidebarFilterChanges,
-} from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
-import { projectKeyFromPinnedEntryId } from '@/features/cc-agent/lib/pinnedSidebarOrder';
+import { useSidebarVisibilityContext } from '@/features/cc-agent/hooks/useSidebarVisibilityContext';
 import {
   createSidebarVisibilityMatcher,
+  type SidebarTaskAttentionSignals,
   type SidebarVisibilityContext,
 } from '@/features/cc-agent/lib/sidebarTaskFilters';
-import { useCCSessions } from '@/hooks/useCCSessions';
-import { useTaskListMode } from '@/hooks/useTaskListMode';
+import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { useRemoteProjectSessions } from './remoteProjectsStore';
@@ -95,13 +78,39 @@ export function buildAgentIslandRemoteSessionInputs(
   return inputs;
 }
 
+function rendererOnlyLocalAttentionSignals(
+  attention?: SidebarTaskAttentionSignals,
+): SidebarTaskAttentionSignals | undefined {
+  if (!attention) return undefined;
+  return {
+    ...(attention.orcaLeadAttentionKinds ? { attentionKinds: attention.orcaLeadAttentionKinds } : {}),
+    ...(attention.urgentSessionIds ? { urgentSessionIds: attention.urgentSessionIds } : {}),
+    ...(attention.failedWorktreeSessionIds ? { failedWorktreeSessionIds: attention.failedWorktreeSessionIds } : {}),
+    ...(attention.pendingIssueConfirmSessionIds
+      ? { pendingIssueConfirmSessionIds: attention.pendingIssueConfirmSessionIds }
+      : {}),
+  };
+}
+
 export function buildAgentIslandSidebarVisibilityInput(
   localSessions: readonly Session[],
   context: SidebarVisibilityContext,
   ownerStamp: DataOwnerPushStamp,
 ): AgentIslandSidebarVisibilityInput {
-  const isHidden = createSidebarVisibilityMatcher(context);
+  const localAttention = rendererOnlyLocalAttentionSignals(context.attention);
+  const isHidden = createSidebarVisibilityMatcher({
+    ...context,
+    attention: localAttention,
+  });
+  const isHiddenWithoutTaskCreated = context.rules.hideTaskCreated
+    ? createSidebarVisibilityMatcher({
+      ...context,
+      attention: undefined,
+      rules: { ...context.rules, hideTaskCreated: false },
+    })
+    : null;
   const hiddenSessionIds: string[] = [];
+  const taskCreatedOnlyHiddenSessionIds: string[] = [];
   const knownSessionIds: string[] = [];
   const seen = new Set<string>();
   for (const session of localSessions) {
@@ -112,6 +121,9 @@ export function buildAgentIslandSidebarVisibilityInput(
     knownSessionIds.push(session.id);
     if (isHidden(session)) {
       hiddenSessionIds.push(session.id);
+      if (isHiddenWithoutTaskCreated && !isHiddenWithoutTaskCreated(session)) {
+        taskCreatedOnlyHiddenSessionIds.push(session.id);
+      }
     }
   }
   return {
@@ -119,6 +131,7 @@ export function buildAgentIslandSidebarVisibilityInput(
     ownerGeneration: ownerStamp.ownerGeneration,
     hiddenSessionIds,
     knownSessionIds,
+    ...(taskCreatedOnlyHiddenSessionIds.length > 0 ? { taskCreatedOnlyHiddenSessionIds } : {}),
     fallbackRules: {
       hideAutomations: context.rules.hideAutomations,
       hideIm: context.rules.hideIm === true,
@@ -149,119 +162,16 @@ function remoteActivityInput(activity: RemoteSessionActivity): Pick<
 }
 
 export function useAgentIslandRemoteSessionsSync(): void {
-  const { sessions: localSessions } = useCCSessions({ includeArchived: 'active' });
+  const localSessions = useCCSessionsAllStatuses();
   const remoteSessions = useRemoteProjectSessions();
   const remoteBots = useRemoteBots();
   const selection = useEffectiveSelectedMachineId();
   const activityRevision = useRemoteSessionActivityRevision();
-  const { mode: taskListMode } = useTaskListMode();
-  const filterRevision = useSyncExternalStore(
-    subscribeSidebarFilterChanges,
-    getSidebarFilterChangeSnapshot,
-    getSidebarFilterChangeSnapshot,
+  const allVisibilitySessions = useMemo(
+    () => [...localSessions, ...remoteSessions],
+    [localSessions, remoteSessions],
   );
-  const { hiddenProjectKeys, initialSnapshot } = useHiddenProjects();
-  const ownerStamp = useMemo<DataOwnerPushStamp>(
-    () => ({
-      dataOwnerId: initialSnapshot.dataOwnerId,
-      ownerGeneration: initialSnapshot.ownerGeneration,
-    }),
-    [initialSnapshot.dataOwnerId, initialSnapshot.ownerGeneration],
-  );
-  const [pinnedOrder, setPinnedOrder] = useState<string[]>(() => Array.from(initialSnapshot.pinnedOrder));
-  useEffect(() => {
-    setPinnedOrder(Array.from(initialSnapshot.pinnedOrder));
-  }, [initialSnapshot]);
-  useEffect(() => {
-    const api = window.electronAPI?.sidebarSettings;
-    if (!api?.onPinnedOrderChanged) return;
-    const unsubscribe = api.onPinnedOrderChanged((nextOrder, nextStamp) => {
-      if (
-        nextStamp.dataOwnerId !== ownerStamp.dataOwnerId
-        || nextStamp.ownerGeneration !== ownerStamp.ownerGeneration
-        || !isDataOwnerPushStampCurrent(nextStamp)
-      ) {
-        return;
-      }
-      setPinnedOrder(Array.from(nextOrder));
-    });
-    const latest = api.loadSnapshot?.();
-    if (
-      latest
-      && latest.dataOwnerId === ownerStamp.dataOwnerId
-      && latest.ownerGeneration === ownerStamp.ownerGeneration
-      && isDataOwnerPushStampCurrent(latest)
-    ) {
-      setPinnedOrder(Array.from(latest.pinnedOrder));
-    }
-    return unsubscribe;
-  }, [ownerStamp]);
-
-  const pinnedProjectKeys = useMemo(() => {
-    const keys = new Set<string>();
-    for (const entryId of pinnedOrder) {
-      const projectKey = projectKeyFromPinnedEntryId(entryId);
-      if (projectKey) keys.add(projectKey);
-    }
-    return keys;
-  }, [pinnedOrder]);
-
-  const taskCreatorIndex = useTaskCreatorIndex();
-  const creatorOptions = useTaskCreatorOptions();
-  const teammatesElsewhere = useCompanionCloud().demotedBotIds;
-  const [snoozeTick, setSnoozeTick] = useState(0);
-
-  useEffect(() => {
-    if (taskListMode !== 'inbox') return;
-    const now = Date.now();
-    let earliestWakeAt = Number.POSITIVE_INFINITY;
-    for (const session of [...localSessions, ...remoteSessions]) {
-      if (session.status !== 'active') continue;
-      const until = taskSnoozeUntil(session);
-      if (until > now && until < earliestWakeAt) {
-        earliestWakeAt = until;
-      }
-    }
-    if (!Number.isFinite(earliestWakeAt)) return;
-    const delayMs = Math.min(2_147_483_647, Math.max(50, earliestWakeAt - now + 50));
-    const timer = setTimeout(() => setSnoozeTick((tick) => tick + 1), delayMs);
-    return () => clearTimeout(timer);
-  }, [taskListMode, localSessions, remoteSessions, snoozeTick]);
-
-  const visibilityContext = useMemo<SidebarVisibilityContext>(() => {
-    void filterRevision;
-    void snoozeTick;
-    const ownerId = ownerStamp.dataOwnerId;
-    const localPlatform = window.electronAPI?.platform ?? '';
-    return {
-      rules: {
-        mode: taskListMode,
-        hideAutomations: loadHideAutomations(taskListMode),
-        hideIm: loadHideIm(taskListMode),
-        hideTaskCreated: loadHideTaskCreated(taskListMode),
-        creators: normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions),
-        projects: loadProjects(ownerId, taskListMode),
-        vendor: loadVendor(taskListMode),
-        lastActivity: loadLastActivity(taskListMode),
-      },
-      hiddenProjectKeys,
-      pinnedProjectKeys,
-      taskCreatorIndex,
-      teammatesElsewhere,
-      localPlatform,
-      now: Date.now(),
-    };
-  }, [
-    filterRevision,
-    snoozeTick,
-    ownerStamp.dataOwnerId,
-    taskListMode,
-    creatorOptions,
-    hiddenProjectKeys,
-    pinnedProjectKeys,
-    taskCreatorIndex,
-    teammatesElsewhere,
-  ]);
+  const { visibilityContext, ownerStamp } = useSidebarVisibilityContext(allVisibilitySessions);
 
   const lastRemoteSignatureRef = useRef<string | null>(null);
   const lastVisibilitySignatureRef = useRef<string | null>(null);

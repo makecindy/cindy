@@ -8,6 +8,7 @@ import type { CustomMcpListContext, CustomMcpListResult } from '../../../../shar
 import { beginProvidersRefresh, commitProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import type { ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
 import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
+import { companionWindowBootRoute } from '../companionChatTarget';
 
 vi.mock('@/components/settings/avatarCropImage', () => ({
   loadAvatarSource: async () => ({ bitmap: { close() {} }, size: { width: 800, height: 400 } }),
@@ -78,7 +79,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
   return {
     ...actual,
     useParams: () => mocks.params,
-    useLocation: () => ({ state: mocks.locationState }),
+    useLocation: () => ({ state: mocks.locationState, search: mocks.initialSearch }),
     useNavigate: () => mocks.navigate,
     useSearchParams: () => {
       const [params, setParams] = useState(() => new URLSearchParams(mocks.initialSearch));
@@ -131,7 +132,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     onUnifiedSelect: (selection: unknown) => void;
     pluginEngines?: PluginEnginesPickerProps;
     modelGroups?: ModelGroupsPickerProps;
-  }) => <>{onNavigateToProviders && <button type="button" onClick={onNavigateToProviders}>connect-source</button>}<button data-testid="current-model" onClick={() => onEffortChange('high')}>{modelId}</button>{(['pi', 'codex'] as const).filter((engine) => unifiedAgents.includes(engine)).map((engine) => (
+  }) => <>{onNavigateToProviders && <button type="button" onClick={onNavigateToProviders}>connect-source</button>}<button data-testid="current-model" onClick={() => onEffortChange('high')}>{modelGroups?.config.routes.find((route) => route.id === modelGroups.active?.id)?.name ?? modelId}</button>{(['pi', 'codex'] as const).filter((engine) => unifiedAgents.includes(engine)).map((engine) => (
     <button key={engine} data-testid={engine === 'pi' ? 'model-selector' : 'codex-model-selector'} onClick={() => onUnifiedSelect({ engine, providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false })}>select-{engine}-model</button>
   ))}<button data-testid="remote-model-selector" onClick={() => onUnifiedSelect({ engine: 'codex', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false, agentDevice: { deviceId: 'share:one' } })}>select-remote-model</button>
     {pluginEngines?.onSelectMerged && (
@@ -181,6 +182,8 @@ vi.mock('../voice/CompanionVoiceSettings', () => ({
 }));
 
 import { BotsHomeView, BotSettings } from '../BotsHomeView';
+import { BotSettingsTargetContext } from '../botSettingsTarget';
+import { createRemoteBotSettingsTarget } from '../remoteBotSettingsTarget';
 import { readBotSettingsPatch } from '../../../../main/localDb/ipc/botRemoteSettingsOps';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -545,6 +548,26 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByText('bots.model.followsDefault')).toBeNull();
   });
 
+  it('shows the saved group from the buddy computer and opens that computer’s model settings', async () => {
+    const own = { ...capabilities().modelChain[0]!, model: 'host-model', modelGroup: 'bound-route' };
+    const invoke = vi.fn().mockResolvedValue({ result: { ok: true, value: {
+      modelChain: [], modelGroups: { routes: [{ id: 'bound-route', name: 'B-only group' }] },
+    } }, effects: [] });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const { target } = createRemoteBotSettingsTarget({ deviceId: 'computer B', deviceName: 'B', botId: 'bot-1',
+      ops: new Set(['models.default', 'profile.update']), online: () => true });
+    render(<BotSettingsTargetContext.Provider value={target}>
+      <BotSettings bot={bot({ capabilities: capabilities({ modelChain: [own], modelChainOverride: [own] }) })}
+        initialPage="model" onBack={vi.fn()} onOpenSession={vi.fn()} />
+    </BotSettingsTargetContext.Provider>, { wrapper: ConfirmDialogProvider });
+
+    expect(await within(screen.getByTestId('bot-primary-model-controls')).findByText('B-only group')).toBeTruthy();
+    const defaultsCalls = invoke.mock.calls.filter(([, , args]) => args?.[0]?.input?.op === 'models.default');
+    expect(defaultsCalls.map(([deviceId]) => deviceId)).toEqual(['computer B']);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies&buddyDevice=computer+B');
+  });
+
   it.each(['failed', 'welcome'] as const)('shows only the invitation header and keeps the read-only model page accessible while invitation is %s', async (stage) => {
     mocks.defaultModelChain = capabilities().modelChain;
     renderSettings({ invitation: { stage }, canonicalSessionId: undefined });
@@ -579,6 +602,23 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByTestId('model-selector')).toBeNull();
     expect(createCanonicalSession).not.toHaveBeenCalled();
     expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+  });
+
+  it('preserves a consumed source visit through the actual local window landing redirect', async () => {
+    const existing = bot();
+    mocks.profiles = [existing];
+    mocks.params = { botId: existing.id };
+    const target = '/bots/bot-1?partnerTaskDoneVisit=%22fixture-owner%22';
+    const boot = companionWindowBootRoute(target);
+    expect(boot).toBe(target);
+    mocks.initialSearch = boot!.slice(boot!.indexOf('?'));
+    mocks.locationState = { botDirectEntry: true };
+    mocks.readSession.mockResolvedValue({ id: existing.canonicalSessionId, status: 'active', source: 'bot' });
+    render(<BotsHomeView />);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith(
+      '/bots/bot-1/session/bot-1-chat?partnerTaskDoneVisit=%22fixture-owner%22',
+      { replace: true, state: mocks.locationState },
+    ));
   });
 
   it('preserves the source message jump when opening the canonical buddy task', async () => {
@@ -1211,6 +1251,28 @@ describe('same-Bot capability updates while editing settings', () => {
     expect(mocks.listAgentSkills).toHaveBeenLastCalledWith('codex', expect.anything());
     expect(mocks.listToolsets).toHaveBeenLastCalledWith('/bot/workspace', true, expect.objectContaining({ agentKind: 'codex' }));
     expect((screen.getByRole('switch', { name: /SSE Events/ }) as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it('keeps learned skills visible when the MCP catalog fails and retries the catalog', async () => {
+    mocks.getSession.mockResolvedValue({ agentKind: 'acp', workingDir: '/bot/workspace' });
+    vi.mocked(window.electronAPI.localDb.bots.listSkills).mockResolvedValue([
+      { slug: 'learned-review', name: 'Learned review', description: '', updatedAt: '2026-12-08T00:00:00Z', enabled: true },
+    ]);
+    mocks.listCustomMcpServers.mockRejectedValueOnce(new Error('Invalid MCP catalog context'))
+      .mockResolvedValue({ agentKind: 'pi', engineKind: 'acp', servers: [] });
+    renderSettings({ capabilities: capabilities({ projectMode: true }) });
+    await openCapabilities();
+
+    expect(screen.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Learned review' }).getAttribute('aria-checked')).toBe('true');
+    expect(mocks.listAgentSkills).not.toHaveBeenCalled();
+    expect(mocks.listToolsets).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.retry' })); });
+    expect(mocks.listCustomMcpServers).toHaveBeenCalledTimes(2);
+    expect(mocks.listAgentSkills).toHaveBeenCalledWith('acp', expect.anything());
+    expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+    expect(screen.getByRole('switch', { name: 'Learned review' })).toBeTruthy();
   });
 
   it('loads selectable ACP skills while using the Pi toolset catalog', async () => {

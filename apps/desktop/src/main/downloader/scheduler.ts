@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { DownloadError, type DownloadOptions, type DownloadResult, type Logger } from './types';
 import { computeHash } from './integrity';
-import { assertDownloadUrl, executeOnce, type TransportContext } from './transport';
+import { assertDownloadUrl, DownloadWriteRefused, executeOnce, type TransportContext } from './transport';
 import { DEFAULT_RETRY, withRetry } from './retry';
 import { deletePart, deleteMeta } from './resume';
 
@@ -210,6 +210,7 @@ export class Scheduler {
       });
       task.resolve({
         path: task.opts.targetPath,
+        ...(result.publishedStat && { publishedStat: result.publishedStat }),
         size: result.size,
         sha256: result.sha256,
         fromCache: false,
@@ -217,6 +218,10 @@ export class Scheduler {
         resumedFromBytes: ctx.resumedFromBytes,
       });
     } catch (err) {
+      if (task.opts.assertBeforeWrite && err instanceof DownloadWriteRefused) {
+        task.reject(err.original as Error);
+        return;
+      }
       task.reject(
         timedOut
           ? new DownloadError(

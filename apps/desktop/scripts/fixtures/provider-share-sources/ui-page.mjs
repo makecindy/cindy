@@ -26,6 +26,7 @@ export default {
   },
   cases: {
     'narrow-key-editor': { about: 'Select a provider, edit and save a fixture API key at minimum width', viewport: { width: 360, height: 600 } },
+    'custom-owner-scope': { about: 'Disconnect and delete a custom provider using a payload accepted by the Host contract' },
     'wide-key-editor': { about: 'Keep the provider list beside the editable details at ordinary width' },
     'received-note': { about: 'Edit the second received share and reopen its details with the private note saved' },
     'slow-group': { about: 'Fast member status, then the slow member, then confirmed quota exhaustion in the remote provider detail' },
@@ -50,6 +51,28 @@ export default {
     await page.getByTestId('provider-share-received').waitFor({ state: 'attached' });
   },
   async check(page, ui) {
+    if (ui.case === 'custom-owner-scope') {
+      await page.locator('[data-listed-source="local:fixture-api"]').getByRole('button').last().click();
+      const disconnect = await ui.t('settings.providers.button.disconnect');
+      await page.getByRole('button', { name: disconnect, exact: true }).click();
+      const confirmation = page.getByRole('alertdialog');
+      await confirmation.waitFor();
+      await ui.capture('confirm-disconnect');
+      await confirmation.getByRole('button', { name: disconnect, exact: true }).click();
+      await page.waitForFunction(() => window.providerSourcesFixture.customMutationChecks.length === 1);
+      await page.getByRole('button', { name: await ui.t('settings.providers.detail.moreActionsAria'), exact: true }).click();
+      await page.getByRole('menuitem', { name: await ui.t('settings.providers.custom.deleteAria'), exact: true }).click();
+      await confirmation.waitFor();
+      await ui.capture('confirm-delete');
+      await confirmation.getByRole('button', { name: await ui.t('settings.providers.custom.deleteConfirm.confirm'), exact: true }).click();
+      await page.waitForFunction(() => window.providerSourcesFixture.customMutationChecks.length === 2);
+      const scope = { dataOwnerId: 'fixture-owner', ownerGeneration: 1 };
+      assert.deepEqual(await page.evaluate(() => window.providerSourcesFixture.customMutationChecks), [
+        { action: 'disconnect', scope, error: null },
+        { action: 'delete', scope, error: null },
+      ]);
+      return;
+    }
     if (ui.case.endsWith('-key-editor')) {
       const narrow = ui.case === 'narrow-key-editor';
       const toggle = page.getByRole('button', { name: await ui.t('settings.tabs.providers'), exact: true });
@@ -107,19 +130,25 @@ export default {
       return;
     }
     if (ui.case.startsWith('legacy-upgrade')) {
-      await page.getByRole('button', { name: /^OpenAI/ }).first().click();
+      const shared = ui.case === 'legacy-upgrade-shared';
+      const owned = page.getByTestId('provider-share-owned');
+      const pool = '[data-listed-source="local:openai"]';
+      const firstAlias = '[data-listed-source="local:legacy-openai-one"]';
+      await owned.locator(shared ? firstAlias : pool).waitFor();
+      await page.locator(pool).getByText('OpenAI', { exact: true }).click();
       const accounts = page.getByTestId('subscription-accounts');
       await accounts.getByText('alex@example.com', { exact: true }).first().waitFor();
       await expandAccounts(page);
       await accounts.getByText('work@example.com', { exact: true }).waitFor();
-      const shared = ui.case === 'legacy-upgrade-shared';
-      assert.equal(await page.getByText('Old login one', { exact: true }).count(), shared ? 1 : 0);
-      assert.equal(await page.getByText('Old login two', { exact: true }).count(), 0);
+      assert.equal(await page.locator(firstAlias).count(), shared ? 1 : 0);
+      assert.equal(await page.locator('[data-listed-source="local:legacy-openai-two"]').count(), 0);
       await ui.capture('upgraded-accounts');
       if (shared) {
-        const owned = page.getByTestId('provider-share-owned');
-        await owned.getByText('Old login one', { exact: true }).click();
-        await page.getByTestId('provider-share-entry').waitFor();
+        const title = `Old login one · ${await ui.t('newChat.modelSelector.accountPoolAlias')}`;
+        await owned.locator(firstAlias).getByText(title, { exact: true }).click();
+        const row = page.getByTestId('provider-remote-access');
+        await row.getByText(await ui.t('settings.providers.detail.remoteAccess.followsPool', { pool: 'OpenAI' }), { exact: true }).waitFor();
+        await row.getByTestId('provider-share-entry').waitFor();
         await ui.capture('legacy-share-controls');
       }
       return;

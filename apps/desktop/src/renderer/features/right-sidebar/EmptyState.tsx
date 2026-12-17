@@ -1,3 +1,4 @@
+import { PluginNavIcon } from '@/cindy-brain/PluginNavIcon';
 import { ChevronRight, LoaderCircle } from 'lucide-react';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -37,7 +38,7 @@ export function EmptyState({ menu, selectionOptions }: { menu: TabCreationMenu; 
                   aria-busy={item.busy || undefined}
                   className="group flex w-full items-center gap-2 border-b border-[var(--border-default)] px-1 py-3 text-left transition-colors enabled:hover:bg-[var(--surface-hover)] disabled:opacity-60 [@container(min-width:280px)]:gap-3.5"
                 >
-                  <Icon size={16} className="shrink-0 text-[var(--text-secondary)]" />
+                  <PluginNavIcon fallback={Icon} src={item.navIconDataUrl} staticSrc={item.navIconStaticDataUrl} size={16} className="shrink-0 text-[var(--text-secondary)]" />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate text-14 font-medium leading-5 text-[var(--text-primary)]">{label}</span>
                     {item.descriptionKey && (

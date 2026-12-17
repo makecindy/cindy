@@ -81,20 +81,24 @@ vi.mock('../../task-migration/moveFence.js', async (importOriginal) => ({
   movedTaskRejection: mockState.movedTaskRejection,
 }));
 
-vi.mock('@cindy/mcps', async (importOriginal) => ({
-  resolveLiziMcpSessionContext: (await importOriginal<typeof import('@cindy/mcps')>()).resolveLiziMcpSessionContext,
-  setSessionPathAuthorizer: vi.fn(),
-  createLiziMcpProviders: vi.fn((config: Record<string, unknown>) => {
-    mockState.capturedProvidersConfig = config;
-    return ['cindy_orca', 'cindy_computer', 'cindy_android'].map((name) => (
-      {
-        name,
-        isEnabled: () => true,
-        toClaudeSdkConfig: () => null,
-      }
-    ));
-  }),
-}));
+vi.mock('@cindy/mcps', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@cindy/mcps')>();
+  return {
+    resolveLiziMcpSessionContext: actual.resolveLiziMcpSessionContext,
+    createSendToSessionCreateDeduplicator: actual.createSendToSessionCreateDeduplicator,
+    setSessionPathAuthorizer: vi.fn(),
+    createLiziMcpProviders: vi.fn((config: Record<string, unknown>) => {
+      mockState.capturedProvidersConfig = config;
+      return ['cindy_orca', 'cindy_computer', 'cindy_android'].map((name) => (
+        {
+          name,
+          isEnabled: () => true,
+          toClaudeSdkConfig: () => null,
+        }
+      ));
+    }),
+  };
+});
 
 vi.mock('../computer.desktop.js', () => ({ getComputerMcpDeps: vi.fn(() => ({})) }));
 vi.mock('../android.js', () => ({ getAndroidMcpDeps: vi.fn(() => ({})) }));
@@ -115,9 +119,22 @@ vi.mock('../../maker-ipc/rewind.js', () => ({ commitTaskRewind: vi.fn() }));
 vi.mock('../../im/index.js', () => ({
   feishuIm: mockState.personalFeishu,
   wechatIm: mockState.wechat,
+  getWechatSettingsApi: () => null,
 }));
 
 vi.mock('../../im/shared/botImConnectionRuntime', () => ({
+  SECRET_KEYS_BY_CHANNEL: {},
+  buildBotImConnectionListPayload: () => ({ connections: [] }),
+  removeBotImConnection: vi.fn(),
+  listBotImConnectionGroups: vi.fn(),
+  setBotImConnectionGroupMode: vi.fn(),
+  listBotImDiscordChannels: vi.fn(),
+  setBotImDiscordChannelAccess: vi.fn(),
+  listBotImConnectionLanesForSettings: vi.fn(),
+  resetBotImConnectionLaneForSettings: vi.fn(),
+  findBotImConnectionByIdentity: vi.fn(),
+  assertBotImConnectionAddable: vi.fn(),
+  addBotImConnection: vi.fn(),
   getBotIMessageDirectTarget: (botId: string, route: string) => botId === 'brief-bot' && route === 'dm-route'
     ? { im: { sendDirectDelivery: mockState.directSend }, connection: '123456abcdef', origin: 'http://127.0.0.1:1', chat: 'recipient' } : null,
   getBotFeishuTransport: (botId: string) => {
@@ -176,13 +193,15 @@ import {
   logCollabDispatchFailure,
   resolveCollabDispatchResult,
 } from '../../maker-ipc/collabSendOutcome.js';
-import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
+import { admitTaskAction, TaskActionAuthorizationError, type TaskActionScope } from '../../maker-ipc/taskActionAuthorization.js';
 import { getDeviceId } from '../../authManager.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createDesktopMcpProviders } from '../mcp-providers.js';
 import type { RemoteSessionHandoffResult } from '../sessionHandoffRemote.js';
 import * as sessionMeta from '../../localDb/ipc/sessions.js';
 import * as companionCloud from '../../companion-cloud/runtime.js';
+import { beginChannelToolScope } from '../../im/shared/channelToolScope.js';
+import * as historyCallbacks from '../historyToolCallbacks.js';
 import { createDbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import type { FeishuBotMcpHostDeps, WechatBotMcpHostDeps, XdtHelperMcpDeps } from '@cindy/mcps';
@@ -200,6 +219,25 @@ const botCapabilities = {
   list: vi.fn(async () => ({ ok: true as const, capabilities: [] })),
   select: vi.fn(async () => ({ ok: true as const, joined: true, effective: 'next-turn' as const })),
 };
+
+it.each(['darwin', 'win32', 'linux'])('advertises input handoff only from a capable tool host (%s)', async platform => {
+  const { createXdtHelperMcpServer } = await vi.importActual<typeof import('@cindy/mcps')>('@cindy/mcps');
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const client = new Client({ name: 'handoff-list', version: '1' });
+  try {
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: platform });
+    createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never, invokeRemote: vi.fn() });
+    const deps = mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps;
+    const server = createXdtHelperMcpServer({ inputHandoff: deps.inputHandoff }, { agentKind: 'pi', sessionId: 'task', workingDir: '/work' });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    expect((await client.listTools()).tools.some(tool => tool.name === 'request_input_handoff')).toBe(platform === 'darwin');
+  } finally {
+    Object.defineProperty(process, 'platform', originalPlatform);
+    await client.close();
+  }
+});
 
 it('records the same safe iLink rejection reason in the text result and log', async () => {
   mockState.wechat.sendText.mockRejectedValueOnce(
@@ -389,7 +427,7 @@ function movedDelivery(remoteResults: Record<string, RemoteSessionHandoffResult>
   const deliveries: string[] = [];
   const invokeRemote = vi.fn(async (deviceId: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
     const { action, sessionId } = args[0] as { action?: string; sessionId: string };
-    if (action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1 } };
+    if (action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1 } };
     const address = `${deviceId}::${sessionId}`;
     deliveries.push(address);
     return { ok: true, result: remoteResults[address] };
@@ -450,6 +488,29 @@ describe('collab send outcome semantics', () => {
     await expect(helper.sendToSession!(request)).resolves.toEqual({
       ok: false, errorCode: 'INTERNAL', message: lookalike.message,
     });
+  });
+
+  it('does not forward a dispatch receipt to the new location of a moved dispatcher', async () => {
+    const studio = { ok: true as const, agentKind: 'codex' as const, wakeKind: 'already-active' as const, targetTitle: null, targetLastUserSendAt: null };
+    const { helper, deliveries, send } = movedDelivery({ 'studio::current': studio });
+    mockState.movedTaskRejection.mockReturnValue(movedTask('studio', 'current'));
+    const request = { targetSessionId: 'old-local', message: 'done', dispatcherSessionId: 'caller' };
+    const within = async (receiptRoute: boolean) => {
+      const scope: TaskActionScope = {
+        key: 'dispatch', ownerInput: false, delegated: receiptRoute, assertCurrent: async () => {},
+        dispatchReceipt: { targetSessionId: 'old-local', ...(receiptRoute ? { receiptRoute: true as const } : {}) },
+      };
+      const decision = await admitTaskAction({ sessionId: 'caller', server: 'cindy_helper', tool: 'send_to_session',
+        args: { target_session_id: 'old-local', message: 'done' } }, scope);
+      if (!decision.ok || !decision.run) throw new Error('missing admission');
+      return decision.run(() => helper.sendToSession!(request));
+    };
+    await expect(within(true)).resolves.toMatchObject({ ok: false, errorCode: 'TASK_MOVED',
+      message: expect.stringContaining('was not forwarded'), movedTo: { targetSessionId: 'studio::current' } });
+    expect(deliveries).toEqual([]);
+    await expect(within(false)).resolves.toMatchObject({ ok: true, movedTo: { targetSessionId: 'studio::current' } });
+    expect(deliveries).toEqual(['studio::current']);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('rejects attachments to a moved local alias before forwarding any text', async () => {
@@ -520,6 +581,40 @@ describe('collab send outcome semantics', () => {
       switchHome.mockResolvedValueOnce({ ok: false, code: 'FAILED' });
       expect(await move()).toMatchObject({ ok: false, errorCode: 'FAILED' });
     } finally { active.mockRestore(); }
+  });
+
+  it('requires account input for companion history after an IM lane is released', () => {
+    const createHistory = vi.spyOn(historyCallbacks, 'createHistoryToolCallbacks');
+    const sessionId = 'companion-history-caller';
+    const sessionInstanceId = 'history-instance';
+    mockState.invitationSession = { instanceId: sessionInstanceId, stablePermissionModeState: { mode: 'bypass', generation: 1 } };
+    const attachLane = (requesterIsOwner: boolean) => beginChannelToolScope({
+      sessionId, sessionInstanceId,
+      scope: { channel: 'wechat', botId: 'companion', laneUserId: 'test-user', chatId: 'test-chat',
+        chatKind: 'direct', requesterIsOwner, companion: true },
+    });
+    try {
+      createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+        pluginRegistry: { isEnabled: () => true, getPlugins: () => [] } as never, invokeRemote: vi.fn() });
+      const isBlocked = createHistory.mock.calls[0]?.[0].companionCloud?.isCallerBlocked;
+      expect(isBlocked).toBeTypeOf('function');
+
+      const releaseGuestLane = attachLane(false);
+      try {
+        expect(isBlocked?.(sessionId)).toBe(true);
+      } finally { releaseGuestLane(); }
+
+      mockState.invitationOwner = false;
+      expect(isBlocked?.(sessionId)).toBe(true);
+
+      const releaseOwnerLane = attachLane(true);
+      try {
+        expect(isBlocked?.(sessionId)).toBe(false);
+      } finally { releaseOwnerLane(); }
+
+      mockState.invitationOwner = true;
+      expect(isBlocked?.(sessionId)).toBe(false);
+    } finally { createHistory.mockRestore(); }
   });
 
   it('binds invitations to live task authority regardless of the Agent execution device', async () => {
@@ -1352,5 +1447,79 @@ it('forwards HostKeyAlias from remote SSH pool into isRemoteHostKeyKnown without
   ]);
   for (const item of result.machines?.ssh ?? []) {
     expect('hostKeyAlias' in item).toBe(false);
+  }
+});
+
+it('orca.readReport enforces collab service wrap, restricted-surface check, and account-switch guard', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'read-report-guard-'));
+  const userData = vi.spyOn(userDataPath, 'getUserDataDir').mockReturnValue(root);
+  const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+  try {
+    createDesktopMcpProviders({
+      botCapabilities,
+      getMakerMemoryManager: vi.fn(),
+      lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+      invokeRemote: vi.fn(),
+    });
+    const orca = mockState.capturedProvidersConfig?.orca as {
+      readReport: (params: { leadSessionId: string; reportId: string; offset: number }) => Promise<{
+        ok: boolean;
+        errorCode?: string;
+        page?: Record<string, unknown>;
+      }>;
+    };
+
+    mockState.collabService = null;
+    expect(await orca.readReport({ leadSessionId: 'lead-1', reportId: 'r-1', offset: 0 })).toMatchObject({
+      ok: false,
+      errorCode: 'HOST_NOT_READY',
+    });
+
+    const readReport = vi.fn(async () => ({
+      ok: true as const,
+      page: { report_id: 'r-1', text: 'full', next_offset: null },
+    }));
+    mockState.collabService = { readReport };
+
+    expect(await orca.readReport({ leadSessionId: 'lead-1', reportId: 'r-1', offset: 0 })).toMatchObject({
+      ok: false,
+      errorCode: 'HOST_NOT_READY',
+    });
+    expect(readReport).not.toHaveBeenCalled();
+
+    commitVolatileAppSession('cloud', 'test-owner');
+    setCurrentDbClient(db, 'test-owner');
+    await db.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, source TEXT, remote_host_id TEXT)');
+    await db.exec('CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, archived_at INTEGER)');
+    await db.exec("INSERT INTO sessions VALUES ('lead-1','active','desktop',NULL)");
+
+    expect(await orca.readReport({ leadSessionId: 'unknown-session', reportId: 'r-1', offset: 0 })).toMatchObject({
+      ok: false,
+      errorCode: 'PERMISSION_DENIED',
+    });
+    expect(readReport).not.toHaveBeenCalled();
+
+    expect(await orca.readReport({ leadSessionId: 'lead-1', reportId: 'r-1', offset: 0 })).toEqual({
+      ok: true,
+      page: { report_id: 'r-1', text: 'full', next_offset: null },
+    });
+    expect(readReport).toHaveBeenCalledWith({ leadSessionId: 'lead-1', reportId: 'r-1', offset: 0 });
+
+    readReport.mockImplementationOnce(async () => {
+      clearCurrentDbClient(db);
+      return { ok: true as const, page: { report_id: 'r-1', text: 'stale', next_offset: null } };
+    });
+    expect(await orca.readReport({ leadSessionId: 'lead-1', reportId: 'r-1', offset: 0 })).toMatchObject({
+      ok: false,
+      errorCode: 'HOST_NOT_READY',
+    });
+  } finally {
+    mockState.collabService = null;
+    clearCurrentDbClient(db);
+    await db.dispose();
+    commitVolatileAppSession('signed-out');
+    userData.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

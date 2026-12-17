@@ -15,6 +15,8 @@ import type {
 } from '@cindy/device-link';
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
+import { encodeNativeJsonLine } from '../utils/nativeJson.js';
+import { WindowsEditableClick } from './windowsEditable';
 import { HumanDesktopInput } from './inputOwnership';
 import {
   resolveLinuxInputBinary,
@@ -42,11 +44,15 @@ import { linuxClipboardVersion, linuxSelection } from './linuxClipboard';
 import {
   openWindowsDesktopConnection,
   readWindowsDesktopSupport,
+  resolveWindowsCargoExecutable,
+  windowsCargoTarget,
   type WindowsDesktopConnection,
 } from './windowsHost';
+import { holdSystemLockShortcut } from './systemLockShortcut';
 
 const exec = promisify(execFile);
 const log = createLogger('remote-desktop:input');
+const NATIVE_INPUT_RETRY_WINDOW_MS = 1_000;
 const inputBinaryName = () =>
   process.platform === 'darwin' ? 'cindy-macos-desktop-input' : 'cindy-windows-desktop-input.exe';
 let build: Promise<string> | null = null;
@@ -95,9 +101,13 @@ async function resolveBinary(): Promise<string> {
       digest.update(await fs.readFile(path.join(sourceRoot, 'macos-input-Info.plist')));
     }
     if (process.platform === 'win32') {
+      digest.update(windowsCargoTarget());
       digest.update(await fs.readFile(path.join(sourceRoot, '.cargo', 'config.toml')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'desktop.rs')));
+      digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'mute.rs')));
+      digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'editable.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'privacy.rs')));
+      digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'standby.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'verify.rs')));
       digest.update(
         await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'selection.rs')),
@@ -138,13 +148,17 @@ async function resolveBinary(): Promise<string> {
         await fs.rm(buildDirectory, { recursive: true, force: true });
       }
     } else {
+      const cargoTarget = windowsCargoTarget();
+      const cargo = await resolveWindowsCargoExecutable();
       const manifest = path.join(sourceRoot, 'windows-input', 'Cargo.toml');
       await exec(
-        'cargo',
+        cargo,
         [
           'build',
           '--release',
           '--locked',
+          '--target',
+          cargoTarget,
           '--config',
           path.join(sourceRoot, '.cargo', 'config.toml'),
           '--manifest-path',
@@ -152,9 +166,12 @@ async function resolveBinary(): Promise<string> {
           '--target-dir',
           path.join(directory, 'build'),
         ],
-        { timeout: 180_000 },
+        { timeout: 180_000, windowsHide: true },
       );
-      await fs.copyFile(path.join(directory, 'build', 'release', inputBinaryName()), temporary);
+      await fs.copyFile(
+        path.join(directory, 'build', cargoTarget, 'release', inputBinaryName()),
+        temporary,
+      );
     }
     await fs.rename(temporary, binary);
     return binary;
@@ -167,7 +184,7 @@ async function resolveBinary(): Promise<string> {
 
 export { resolveBinary as resolveDesktopInputBinary };
 
-type DesktopLockState = 'locked' | 'unlocked' | 'unavailable';
+export type DesktopLockState = 'locked' | 'unlocked' | 'unavailable';
 async function probeDesktopLockState(): Promise<DesktopLockState> {
   try {
     const { stdout } = await exec(await resolveBinary(), ['--lock-state'], {
@@ -265,11 +282,14 @@ export async function lockDesktopScreen(
     throw new Error('DESKTOP_LOCK_UNAVAILABLE');
   const binary = await resolveBinary();
   if (signal.aborted || !isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+  const releaseLockShortcut = process.platform === 'darwin' ? holdSystemLockShortcut() : null;
   let stdout = '';
   try {
     ({ stdout } = await exec(binary, ['--lock-screen'], { timeout: 7000, maxBuffer: 1024, signal }));
   } catch (error) {
     stdout = String((error as { stdout?: unknown }).stdout ?? '');
+  } finally {
+    releaseLockShortcut?.();
   }
   if (stdout.trim() === 'locked') return;
   const reason = /^lock-failed ([a-z-]{1,16})$/m.exec(stdout)?.[1] ?? (signal.aborted ? 'aborted' : 'unknown');
@@ -311,18 +331,24 @@ export async function requestDesktopInputPermission(
 }
 
 export class DesktopInputHost {
+  readonly windowsEditable = new WindowsEditableClick(
+    () => this.runtime.resolveBinary(), undefined, undefined,
+    (stage, code) => log.warn('Windows editable query failed', { operation: 'editableClick', stage, code }),
+  );
   private linuxX11: LinuxDesktopInput | null = null;
   private windows: WindowsDesktopConnection | null = null;
   private queuedBytes = 0;
   private writing = Promise.resolve();
   private child: ChildProcessWithoutNullStreams | null = null;
   private activity: HumanDesktopInput | null = null;
-  private acknowledge: ((error?: Error) => void) | null = null;
+  private acknowledge: ((error?: Error, applied?: boolean) => void) | null = null;
   private displayId = '';
+  private followingDisplay = false;
   private generation = 0;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private stopping: Promise<void> = Promise.resolve();
   private privacyPaused = false;
+  private captionArmed = false;
   private x11Geometry: string[] | null = null;
   private x11Layout: string | null = null;
   private linuxPoint: ((x: number, y: number) => { x: number; y: number }) | null = null;
@@ -332,6 +358,7 @@ export class DesktopInputHost {
     private readonly runtime: {
       platform?: NodeJS.Platform;
       openLinuxInput?: typeof openLinuxDesktopInput;
+      readLockState?: () => Promise<DesktopLockState>;
       resolveBinary(): Promise<string>;
       spawn(binary: string, args?: string[]): ChildProcessWithoutNullStreams;
     } = {
@@ -340,6 +367,8 @@ export class DesktopInputHost {
         spawn(binary, args, { stdio: 'pipe', windowsHide: true }),
     },
     private readonly onPointer?: (points: { x: number; y: number }[]) => (() => void) | void,
+    private readonly onWindowDisplay?: (id: string, serial: number) => void,
+    private readonly setRemoteCaptionDrag?: (enabled: boolean, finalPoint?: { x: number; y: number }) => void,
   ) {}
   async start(displayId: string, window?: { windowId: number; pid: number }): Promise<void> {
     this.stop();
@@ -404,25 +433,52 @@ export class DesktopInputHost {
         this.linuxPoint = linuxInputMapping(await linuxMonitors(), displayId);
         if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
       } else this.linuxPoint = null;
-      if (
-        platform === 'win32' &&
-        !this.runtime.platform &&
-        (await readWindowsDesktopSupport()) === 'ready'
-      ) {
+      if (platform === 'win32' && !this.runtime.platform) {
+        const support = await readWindowsDesktopSupport();
         if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-        const connection = await openWindowsDesktopConnection({ mode: 'input' });
-        if (generation !== this.generation) {
-          connection.close();
-          throw new Error('DESKTOP_LEASE_EXPIRED');
+        let lockState: DesktopLockState | undefined;
+        const readLockState = async (): Promise<DesktopLockState> => {
+          if (lockState === undefined)
+            lockState = await (this.runtime.readLockState ?? readDesktopLockState)();
+          return lockState;
+        };
+        let attempts = support === 'unavailable' ? 2 : 1;
+        if (support === 'missing' && (await readLockState()) === 'unlocked') attempts = 0;
+        const retryDeadline = performance.now() + NATIVE_INPUT_RETRY_WINDOW_MS;
+        let failure: unknown;
+        for (let attempt = 0; attempt < attempts; attempt += 1) {
+          if (attempt) {
+            if (performance.now() >= retryDeadline) break;
+            await new Promise((resolve) => setTimeout(resolve, 400));
+          }
+          if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+          try {
+            const connection = await openWindowsDesktopConnection({ mode: 'input' });
+            if (generation !== this.generation) {
+              connection.close();
+              throw new Error('DESKTOP_LEASE_EXPIRED');
+            }
+            this.windows = connection;
+            this.displayId = displayId;
+            this.heartbeat = setInterval(() => this.write([]), 2000);
+            this.privacyPaused = false;
+            return;
+          } catch (error) {
+            if (error instanceof Error && error.message === 'DESKTOP_LEASE_EXPIRED') throw error;
+            failure = error;
+          }
         }
-        this.windows = connection;
-        this.displayId = displayId;
-        this.heartbeat = setInterval(() => this.write([]), 2000);
-        this.privacyPaused = false;
-        return;
+        if (failure) {
+          if ((await readLockState()) !== 'unlocked') {
+            log.warn('Windows lock-screen input needs the system service', failure);
+            throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+          }
+          log.warn('Windows system input service unavailable', failure);
+        }
       }
       const binary = await this.runtime.resolveBinary();
       if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+      const follow = !window && platform === 'darwin' && !!this.onWindowDisplay && screen.getAllDisplays().length > 1;
       const child = window
         ? this.runtime.spawn(binary, ['--window', String(window.windowId), String(window.pid)])
         : this.runtime.spawn(
@@ -431,9 +487,10 @@ export class DesktopInputHost {
               ? ['--x11', ...this.x11Geometry]
               : gnome
                 ? ['--gnome', displayId.slice('gnome:'.length)]
-                : [],
+                : follow ? ['--follow-display'] : [],
           );
       this.child = child;
+      this.followingDisplay = follow;
       this.displayId = displayId;
       this.window = window ? { windowId: window.windowId, pid: window.pid } : null;
       child.stderr.resume();
@@ -444,7 +501,7 @@ export class DesktopInputHost {
         if (this.child === child) this.onFailure();
       });
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('DESKTOP_INPUT_UNAVAILABLE')), 8000);
+        const timer = setTimeout(() => reject(new Error('DESKTOP_INPUT_UNAVAILABLE')), 8_000);
         let text = '';
         const finish = (error?: Error) => {
           clearTimeout(timer);
@@ -478,7 +535,10 @@ export class DesktopInputHost {
           const end = output.indexOf('\n');
           const line = output.slice(0, end).trim();
           output = output.slice(end + 1);
-          if (line === 'ok') this.acknowledge?.();
+          const focus = follow && /^focus (\d+) (\d+)$/.exec(line);
+          if (focus) this.onWindowDisplay?.(focus[2], Number(focus[1]));
+          else if (line === 'unmoved' && follow) this.acknowledge?.(undefined, false);
+          else if (line === 'ok') this.acknowledge?.();
           else {
             this.acknowledge?.(new Error('DESKTOP_INPUT_UNAVAILABLE'));
             this.onFailure();
@@ -493,7 +553,20 @@ export class DesktopInputHost {
       throw error;
     }
   }
-  input(events: DesktopInput[]): void | Promise<boolean> {
+  async switchInput(displayId: string): Promise<boolean> {
+    const child = this.child;
+    if (!child || this.window || this.privacyPaused || !this.followingDisplay) return false;
+    if (!(await this.write([{ kind: 'release' }])) || child !== this.child ||
+        !screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+    this.displayId = displayId;
+    return true;
+  }
+  moveWindowHere(displayId: string): Promise<boolean> {
+    if (!this.child || this.window || this.privacyPaused || !this.followingDisplay || this.displayId !== displayId)
+      return Promise.resolve(false);
+    return this.write([{ kind: 'moveWindowHere', displayId }], this.activity!.begin([]));
+  }
+  input(events: DesktopInput[], sequence?: number): void | Promise<boolean> {
     if (this.privacyPaused) return;
     if ((this.runtime.platform ?? process.platform) === 'linux' && !this.linuxX11) {
       if (!this.child) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
@@ -546,12 +619,20 @@ export class DesktopInputHost {
       const mapped = process.platform === 'win32' ? screen.dipToScreenPoint(point) : point;
       return { ...event, ...mapped };
     });
+    if (process.platform === 'win32') this.windowsEditable.record(this.displayId, events, native);
     return this.write(
-      native,
+      this.followingDisplay && sequence !== undefined
+        ? native.map((event) => ({ ...event, windowSequence: sequence }))
+        : native,
       batch,
       points,
       events.some((event) => event.kind === 'scroll'),
     );
+  }
+  private finishCaptionDrag(point?: { x: number; y: number }): void {
+    if (!this.captionArmed) return;
+    this.captionArmed = false;
+    this.setRemoteCaptionDrag?.(false, point);
   }
   private checkX11Geometry(): void {
     if (
@@ -568,13 +649,14 @@ export class DesktopInputHost {
     wheel = false,
   ): Promise<boolean> {
     const child = this.child;
-    const line = `${JSON.stringify(events)}\n`;
+    const line = encodeNativeJsonLine(events);
     const connection = this.windows;
     const linuxX11 = this.linuxX11;
     const bytes = Buffer.byteLength(line);
     const queueLimit = this.x11Geometry ? 262_144 : 32_768;
     if (this.queuedBytes + bytes > queueLimit || (!linuxX11 && !connection && (!child || child.stdin.destroyed))) {
       batch?.complete();
+      this.finishCaptionDrag();
       this.onFailure();
       return Promise.resolve(false);
     }
@@ -582,6 +664,7 @@ export class DesktopInputHost {
     const generation = this.generation;
     const send = async () => {
       if (generation !== this.generation) return false;
+      let applied = true;
       this.writing = this.writing.then(async () => {
         if (generation !== this.generation) return;
         const settled =
@@ -590,6 +673,23 @@ export class DesktopInputHost {
             : undefined;
         try {
           this.checkX11Geometry();
+          let finalPoint: { x: number; y: number } | undefined;
+          if (this.setRemoteCaptionDrag && (this.runtime.platform ?? process.platform) === 'win32') {
+            for (const event of events as DesktopInput[]) {
+              if (event.kind === 'release') {
+                this.finishCaptionDrag();
+                finalPoint = undefined;
+              } else if (event.kind === 'button' && event.button === 0) {
+                if (event.down) {
+                  this.captionArmed = true;
+                  this.setRemoteCaptionDrag(true);
+                  finalPoint = undefined;
+                } else {
+                  finalPoint = { x: event.x, y: event.y };
+                }
+              }
+            }
+          }
           if (linuxX11) {
             linuxX11.input(events as DesktopInput[]);
             await linuxX11.settled();
@@ -599,7 +699,8 @@ export class DesktopInputHost {
           } else {
             await new Promise<void>((resolve, reject) => {
               const timer = setTimeout(() => finish(new Error('DESKTOP_INPUT_TIMEOUT')), 10_000);
-              const finish = (error?: Error) => {
+              const finish = (error?: Error, success = true) => {
+                applied = success;
                 clearTimeout(timer);
                 if (this.acknowledge === finish) this.acknowledge = null;
                 if (error) reject(error);
@@ -611,16 +712,21 @@ export class DesktopInputHost {
               });
             });
           }
+          if (generation === this.generation && finalPoint)
+            this.finishCaptionDrag(applied ? finalPoint : undefined);
         } finally {
           settled?.();
         }
       });
       await this.writing;
-      return generation === this.generation;
+      return applied && generation === this.generation;
     };
     return (batch ? batch.ready.then(send) : send())
       .catch(() => {
-        if (generation === this.generation) this.onFailure();
+        if (generation === this.generation) {
+          this.finishCaptionDrag();
+          this.onFailure();
+        }
         return false;
       })
       .finally(() => {
@@ -653,7 +759,10 @@ export class DesktopInputHost {
     };
   }
   stop(): void {
+    this.windowsEditable.reset();
     this.generation++;
+    this.finishCaptionDrag();
+    this.followingDisplay = false;
     this.privacyPaused = false;
     this.window = null;
     this.x11Geometry = null;
@@ -932,7 +1041,11 @@ export async function readDesktopSelection(portable = false): Promise<string> {
     )
       throw new Error('INVALID_SELECTION');
     return value.text;
-  } catch {
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 3)
+      throw new Error('DESKTOP_CLIPBOARD_PROTECTED');
+    if (error && typeof error === 'object' && 'code' in error && error.code === 4)
+      throw new Error('CLIPBOARD_TOO_LONG');
     throw new Error('DESKTOP_CLIPBOARD_COPY_FAILED');
   }
 }

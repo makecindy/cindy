@@ -148,6 +148,9 @@ void mountPage({
       };
     }
     if (ctx.case.startsWith('codex-no-usage')) view.accounts[1].usage = undefined;
+    if (ctx.case === 'codex-login-unconfirmed') {
+      view.accounts = [{ ...view.accounts[1], status: 'signed-out', usage: undefined }];
+    }
     if (ctx.case.startsWith('plugin-engine'))
       view = {
         providerId: PLUGIN_PROVIDER,
@@ -169,6 +172,26 @@ void mountPage({
         ],
       };
     let retryCount = 0;
+    if (ctx.case.startsWith('plugin-engine-capacity')) {
+      view.accounts = [{
+        ...view.accounts[0], running: 0, usage: pluginUsage(100, 77),
+        capacity: [{
+          poolKey: 'weekly', windowMinutes: 10_080, status: 'ready',
+          fullUsd: 53, fullTokens: 142_000_000, remainingPercent: 77, remainingUsd: 40.81, remainingTokens: 109_340_000,
+          currentWindowUsd: 12.19, currentWindowTokens: 32_660_000, cacheReadRatio: null,
+          sampleCount: 4, observedDeltaPercent: 23, requiredDeltaPercent: 10, updatedAtMs: now,
+        }],
+      }];
+    }
+    if (ctx.case === 'plugin-engine-quota-timeout') {
+      view.pluginEngine!.canRefreshUsage = true;
+      view.accounts[0].identity = 'studio@example.test';
+      view.accounts[1] = { ...view.accounts[1], identity: 'work@example.test', status: 'ready', usageRefreshTimedOut: true,
+        usage: { plugin: { updatedAt: now - 23 * 60_000, windows: [
+          { label: 'GLM · 5h', remainingPercent: 92, windowMinutes: 300, resetsAt: now + 9_000_000 },
+          { label: 'GLM · Weekly', remainingPercent: 98, windowMinutes: 10_080, resetsAt: now + 4 * 86_400_000 },
+        ] } } };
+    }
     if (ctx.case === 'plugin-engine-retry' || ctx.case === 'plugin-engine-read-only') {
       view.accounts = [{ ...view.accounts[0], status: 'unavailable', running: 0, usage: undefined }];
       view.pluginEngine!.methods = [];
@@ -228,6 +251,8 @@ void mountPage({
             if (++retryCount === 2) view = { ...view, accounts: [{ ...view.accounts[0], status: 'ready' }] };
           }
           if (ctx.case === 'error') throw new Error('Fixture read failure');
+          if (ctx.case === 'plugin-engine-quota-timeout' && command.action === 'read' && command.refreshUsageAccountId)
+            return new Promise<never>(() => {});
           if (ctx.case === 'loading' && command.action === 'read') return new Promise<never>(() => {});
           if (ctx.case === 'provider-auth-preview' && command.action === 'preview')
             return {
@@ -246,6 +271,8 @@ void mountPage({
             throw new Error(
               '[SUBSCRIPTION_CODEX_PROVIDER_AUTH] The active Codex provider does not expose a ChatGPT account',
             );
+          if (ctx.case === 'codex-login-unconfirmed' && command.action === 'login')
+            throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_unconfirmed');
           if (ctx.case === 'identity-unknown' && command.action === 'login')
             throw new Error('[SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN] Account identity is unknown');
           if (command.action === 'configure')

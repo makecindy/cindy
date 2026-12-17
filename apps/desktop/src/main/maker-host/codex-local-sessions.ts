@@ -18,8 +18,10 @@ export function locateChildRollout(storage: { sqliteHome: string; historyHome: s
   return desktopCodexLocalSessions.locateChildRollout(storage, childId);
 }
 
-export async function prepareExternalCodexSessionForResume(threadId: string): Promise<string | undefined> {
-  return desktopCodexLocalSessions.prepareExternalCodexSessionForResume(threadId);
+export async function prepareExternalCodexSessionForResume(
+  threadId: string, subscription?: Parameters<typeof desktopCodexLocalSessions.prepareExternalCodexSessionForResume>[1],
+): Promise<string | undefined> {
+  return desktopCodexLocalSessions.prepareExternalCodexSessionForResume(threadId, subscription);
 }
 
 export function normalizeCodexWindowsPath(value: string): string {

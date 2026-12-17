@@ -954,7 +954,7 @@ describe('provider management on a cloud instance under maintenance', () => {
     save,
     { action: 'manage-group', command: { action: 'delete-if-current', providerId: 'anthropic', expectedConfig: config } },
     ...(['create-link', 'approve', 'reject', 'set-member', 'set-member-note', 'reshare-decide', 'set-run-limits',
-      'reset-run-limits', 'set-visibility', 'set-model-access', 'set-fast-policy'] as const).map(share),
+      'reset-run-limits', 'set-visibility', 'set-model-access', 'set-member-token-limit', 'set-fast-policy'] as const).map(share),
   ] satisfies ProviderManagementRequest[])('refuses $command.action once maintenance has begun, without running it', async (request) => {
     const gate = underMaintenance();
     gate.preparing = true;
@@ -967,7 +967,7 @@ describe('provider management on a cloud instance under maintenance', () => {
     { action: 'manage-group', command: { action: 'get', providerId: 'anthropic' } },
     { action: 'manage-group', command: { action: 'candidates', providerId: 'anthropic' } },
     ...(['owned', 'shared-provider-ids', 'own-usage', 'usage-history', 'get-run-limits', 'get-visibility',
-      'quota-account', 'get-model-access', 'get-fast-policy'] as const).map(share),
+      'quota-account', 'get-model-access', 'get-member-token-limit', 'get-fast-policy'] as const).map(share),
   ] satisfies ProviderManagementRequest[])('still answers $command.action during maintenance', async (request) => {
     const gate = underMaintenance();
     gate.preparing = true;
@@ -1082,4 +1082,41 @@ describe('read actions skip their repair writes when the caller does not allow t
       expect(d.writeGroup).not.toHaveBeenCalled();
     }
   });
+});
+
+it('admits only local plugin group management and checks new remote members before saving', async () => {
+  const providerId = 'acp-plugin:example:engine';
+  const key = 'device:mini:acp-plugin:_root__example:engine';
+  const candidate: ProviderGroupCandidate = { key, kind: 'device', agentDeviceId: 'mini', providerId: 'acp-plugin:_root__example:engine',
+    label: 'Mini', providerName: 'Example' };
+  const config = { strategy: 'order', autoSwitch: true, members: [{ kind: 'local' },
+    { kind: 'device', agentDeviceId: 'mini', providerId: candidate.providerId }] };
+  const command = parseProviderGroupCommand({ action: 'save-if-current', providerId, config, expectedConfig: null });
+  if (command.action !== 'save-if-current') throw new Error('expected a save command');
+  const f = deps([candidate]);
+  await expect(executeProviderGroupCommand(f, command)).resolves.toMatchObject({ providerId, config: { members: [
+    { key: 'local', providerId }, { key, providerId: candidate.providerId },
+  ] } });
+  expect(f.directory.listCandidates).toHaveBeenCalledWith(providerId, null, { fresh: true });
+  const old = deps([{ ...candidate, blocked: 'mismatch' }]);
+  await expect(executeProviderGroupCommand(old, command)).rejects.toThrow('PRECONDITION_FAILED');
+  expect(old.writeGroup).not.toHaveBeenCalled();
+  for (const action of ['account-list', 'remote-view']) {
+    expect(() => parseProviderGroupCommand({ action, providerId, deviceId: 'mini' })).toThrow('UNSUPPORTED_CAPABILITY');
+  }
+  expect(() => parseProviderManagementRequest({ action: 'manage-group', command: { action: 'get', providerId } })).toThrow('UNSUPPORTED_CAPABILITY');
+  await expect(executeProviderGroupCommand(f, { ...command, config: { ...command.config, allowFast: true } })).rejects.toThrow('INVALID_PARAMS');
+});
+
+it('deletes a plugin group with the same compare-and-delete guard as ordinary groups', async () => {
+  const providerId = 'acp-plugin:example:engine';
+  const expectedConfig = { strategy: 'order', autoSwitch: true, members: [{ kind: 'local' }] };
+  const command = parseProviderGroupCommand({ action: 'delete-if-current', providerId, expectedConfig });
+  if (command.action !== 'delete-if-current') throw new Error('expected a delete command');
+  const f = deps([]);
+  f.syncFastPolicy = vi.fn(async () => {});
+  await executeProviderGroupCommand(f, command);
+  expect(f.writeGroup).toHaveBeenCalledWith(providerId, null, expect.objectContaining({ members: [expect.objectContaining({ kind: 'local' })] }));
+  expect(f.syncFastPolicy).not.toHaveBeenCalled();
+  expect(f.pruneBindings).toHaveBeenCalledWith(providerId, null);
 });

@@ -148,6 +148,7 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('.allowBluetoothA2DP');
     expect(iosModule).toContain('ownedSessionMode');
     expect(iosModule).toContain('AVAudioEngineConfigurationChange');
+    expect(iosModule).toMatch(/guard self\.capture\.enqueuePlaybackItemId\([^\n]+\) else \{\s*self\.emitError\("Realtime audio playback failed\.", playbackFailed: true\)\s*self\.stopCaptureLocked\(deactivateImmediately: true\)\s*return false/);
     expect(iosModule).toContain('AVAudioSession.InterruptionType.ended');
     expect(iosModule).toContain('.shouldResume');
     expect(iosModule).toContain('chunkIndexBase');
@@ -175,6 +176,10 @@ describe('mobile native boundary contracts', () => {
       resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlaySceneDelegate.swift'),
       'utf8',
     );
+    const carPlayBootstrap = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlayBootstrap.swift'),
+      'utf8',
+    );
     const carPlayModule = readFileSync(
       resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlayModule.swift'),
       'utf8',
@@ -183,7 +188,108 @@ describe('mobile native boundary contracts', () => {
     expect(carPlayStrings).not.toMatch(/=\s*"[^"]*companions?/i);
     expect(carPlayModule).toContain('AsyncFunction("setTranscript")');
     expect(carPlayModule).toContain('CarPlayTranscriptPayloadRecord');
+    expect(carPlayModule).toContain('CindyCarPlayBootstrap.hasConnectedScene');
+    expect(carPlayModule).toContain('Property("enabled") { Self.isCarPlayEnabled() }');
+    expect(carPlayBootstrap).toContain('connectingSceneSession.role == .carTemplateApplication');
+    expect(carPlayBootstrap).toContain('CindyCarPlaySceneDelegate.self');
+    expect(carPlayBootstrap).toContain('CindyCarPlayUnsupportedSceneDelegate.self');
+    expect(carPlayDelegate).toContain('CindyCarPlayUnsupportedSceneDelegate');
+    expect(carPlayDelegate.match(/CindyCarPlayBootstrap\.markSceneConnected\(\)/g)).toHaveLength(2);
+    expect(carPlayDelegate).toContain('sections: [CPListSection(items: [item])]');
     expect(carPlayDelegate).toContain('Self.liveCallStates.contains(self.state)');
+
+    const usageWidgets = readFileSync(
+      resolve(process.cwd(), 'plugins/usage-widgets/CindyUsageWidgets.swift'),
+      'utf8',
+    );
+    const timelineBlock = usageWidgets.slice(
+      usageWidgets.indexOf('func timeline('),
+      usageWidgets.indexOf('private static func resolveState('),
+    );
+    expect(timelineBlock).toContain('let resolved = Self.resolveState(configuration)');
+    expect(timelineBlock).not.toContain('Self.entry(');
+
+    const watchAudio = readFileSync(
+      resolve(process.cwd(), 'plugins/watch-voice/WatchVoiceAudioEngine.swift'),
+      'utf8',
+    );
+    const removeTapIndex = watchAudio.indexOf('inputNode.removeTap(onBus: 0)');
+    const installTapIndex = watchAudio.indexOf('inputNode.installTap(onBus: 0');
+    expect(removeTapIndex).toBeGreaterThan(-1);
+    expect(installTapIndex).toBeGreaterThan(removeTapIndex);
+    expect(watchAudio).toContain('engine.isRunning,');
+    expect(watchAudio).toContain('engine.attachedNodes.contains(player)');
+    expect(watchAudio).toContain('forName: .AVAudioEngineConfigurationChange');
+
+    const audioCaptureObjC = readFileSync(
+      resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/ios/XdtAudioCapture.m'),
+      'utf8',
+    );
+    expect(audioCaptureObjC).toContain('AudioCaptureExceptionError(NSException *exception)');
+    expect(audioCaptureObjC).toContain('_player.engine != _engine');
+    expect(audioCaptureObjC).toContain('_cuePlayer.engine != _engine');
+    expect(audioCaptureObjC).toContain('if (!marker) return NO;');
+    expect((audioCaptureObjC.match(/@catch \(NSException \*exception\)/g) ?? []).length).toBeGreaterThanOrEqual(8);
+
+    const holdToTalkSpeech = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/HoldToTalkSpeech.swift'),
+      'utf8',
+    );
+    const holdToTalkPodspec = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalk.podspec'),
+      'utf8',
+    );
+    const holdToTalkObjCHeader = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalkObjCException.h'),
+      'utf8',
+    );
+    const holdToTalkObjCImpl = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalkObjCException.m'),
+      'utf8',
+    );
+    expect(holdToTalkPodspec).toContain("s.source_files = '**/*.{h,m,swift}'");
+    expect(holdToTalkPodspec).toContain("'DEFINES_MODULE' => 'YES'");
+    expect(holdToTalkObjCHeader).toContain('+ (BOOL)tryExecute:');
+    expect(holdToTalkObjCImpl).toContain('@catch (NSException *exception)');
+    const holdRemoveTap = holdToTalkSpeech.indexOf('input.removeTap(onBus: 0)');
+    const holdInstallTap = holdToTalkSpeech.indexOf('input.installTap(onBus: 0');
+    expect(holdRemoveTap).toBeGreaterThan(-1);
+    expect(holdInstallTap).toBeGreaterThan(holdRemoveTap);
+    expect(holdToTalkSpeech).toContain('CindyHoldToTalkObjCException.tryExecute');
+
+    const expoUiPatch = readFileSync(
+      resolve(process.cwd(), '../../dependency-patches/@expo__ui@58.0.27.patch'),
+      'utf8',
+    );
+    expect(expoUiPatch).toContain('FormInitialScrollCoordinator');
+    expect(expoUiPatch).toContain('scrollCoordinator.cancel()');
+    expect(expoUiPatch).toContain('!(props?.children ?? []).isEmpty');
+    expect(expoUiPatch).toContain('transaction.animation = nil');
+
+    const expoSharingPatch = readFileSync(
+      resolve(process.cwd(), '../../dependency-patches/expo-sharing@58.0.22.patch'),
+      'utf8',
+    );
+    const workspaceManifest = readFileSync(
+      resolve(process.cwd(), '../../pnpm-workspace.yaml'),
+      'utf8',
+    );
+    expect(workspaceManifest).toContain(
+      'expo-sharing@58.0.22: dependency-patches/expo-sharing@58.0.22.patch',
+    );
+    expect(expoSharingPatch).toContain('resolvePresenterViewController');
+    expect(expoSharingPatch).toContain('UIDevice.current.userInterfaceIdiom == .pad');
+    expect(expoSharingPatch).toContain('viewController.viewIfLoaded?.window != nil');
+    expect(expoSharingPatch).toContain('SceneGeometry.keyWindow()');
+    expect(expoSharingPatch).toContain('sourceBounds.midX');
+    expect(expoSharingPatch).toContain('sourceBounds.maxY');
+
+    const incomingShare = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),
+      'utf8',
+    );
+    expect(incomingShare).toContain('beginBackgroundTask(withName: "CindyIncomingShareLock")');
+    expect(incomingShare).toContain('endBackgroundTask(');
     expect(carPlayDelegate).not.toContain('AVAudioSession.interruptionNotification');
     expect(carPlayDelegate).toContain('isPoppingToRoot');
     expect(carPlayDelegate).toContain('contentStyleDidChange');
@@ -365,7 +471,9 @@ describe('mobile native boundary contracts', () => {
   it('keeps all bottom controls under the native reservation clipping ancestor', () => {
     const source = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const elements = new Map<string, ts.JsxElement>();
+    const statuses: ts.JsxSelfClosingElement[] = [];
     function visit(node: ts.Node) {
+      if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'ComposerActivityStatus') statuses.push(node);
       if (ts.isJsxElement(node)) {
         const id = node.openingElement.attributes.properties.find(prop => ts.isJsxAttribute(prop) && prop.name.getText(source) === 'testID') as ts.JsxAttribute | undefined;
         if (id?.initializer && ts.isStringLiteral(id.initializer)) elements.set(id.initializer.text, node);
@@ -378,9 +486,16 @@ describe('mobile native boundary contracts', () => {
     expect(layer.parent).toBe(viewport);
     expect(layer.openingElement.getText(source)).toContain('ref={bottomOverlayRef}');
     expect(viewport.openingElement.getText(source)).toContain('pointerEvents="box-none"');
-    for (const component of ['SessionComposerPalette', 'ComposerActivityStatus', 'SessionComposerInput']) {
-      expect(viewport.getText(source)).toContain('<' + component);
-    }
+    expect(statuses).toHaveLength(1);
+    expect(ts.findAncestor(statuses[0], ts.isVariableDeclaration)?.name.getText(source)).toBe('renderActivity');
+    const bottom = layer.getText(source);
+    expect(bottom).toContain('<SessionComposerPalette');
+    expect(bottom).toContain('{renderActivity(false)}');
+    expect(bottom).toMatch(/<SessionComposerInput\b[^>]*\brenderActivity=\{splitComposer \? renderActivity : undefined\}/);
+    const header = elements.get('session.composerHeader')!;
+    expect(ts.findAncestor(header, ts.isFunctionDeclaration)?.name?.text).toBe('SessionComposerInput');
+    expect(header.getText(source)).toContain('{renderActivity(');
+    expect(header.getText(source)).toContain('<ComposerPrButton');
   });
   it('connects Metro manifest injection to runtime while keeping dev release routing outside production config', () => {
     const runtime = readFileSync(resolve(process.cwd(), 'src/config/env.ts'), 'utf8');
@@ -451,5 +566,25 @@ describe('persistent native history ownership', () => {
         source.indexOf('</ResidentHomeListProvider>'),
       );
     }
+  });
+});
+
+describe('android on-device speech pipe lifecycle', () => {
+  it('retains pipe read descriptor across async startListening and closes it on listener or cleanup', () => {
+    const source = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-hold-to-talk/android/src/main/java/com/xd/cindy/holdtotalk/CindyHoldToTalkModule.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const startIdx = source.indexOf('createdRecognizer.startListening(intent)');
+    const clearIdx = source.indexOf('readFd = null', startIdx);
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(clearIdx).toBeGreaterThan(startIdx);
+    expect(source.slice(startIdx, clearIdx)).not.toContain('readFd?.close()');
+    expect(source).toContain('readFd = pipe[0]');
+    expect(source).toContain('private fun closeReadEnd()');
+    expect(source).toContain('override fun onReadyForSpeech(params: Bundle?) {\n      closeReadEnd()');
   });
 });

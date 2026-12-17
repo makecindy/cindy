@@ -24,6 +24,11 @@ type EventHandler = (data: unknown) => Promise<unknown> | unknown;
 
 const mocks = {
   options: [] as MockSdkOptions[],
+  wsConfigs: [] as Array<{
+    values: Record<string, unknown>;
+    getWS: () => Record<string, unknown>;
+    updateWs: (patch: Record<string, unknown>) => void;
+  }>,
   start: vi.fn(async () => undefined),
   close: vi.fn(),
   connectionStatus: vi.fn(() => ({ state: 'connected' })),
@@ -52,9 +57,29 @@ vi.doMock('@larksuiteoapi/node-sdk', () => ({
     readonly start = mocks.start;
     readonly close = mocks.close;
     readonly getConnectionStatus = mocks.connectionStatus;
+    readonly wsConfig: {
+      values: Record<string, unknown>;
+      getWS: () => Record<string, unknown>;
+      updateWs: (patch: Record<string, unknown>) => void;
+    };
 
     constructor(options: MockSdkOptions) {
       mocks.options.push(options);
+      const values: Record<string, unknown> = {
+        pingInterval: 120_000,
+        reconnectInterval: 120_000,
+        reconnectNonce: 30_000,
+        reconnectCount: -1,
+        autoReconnect: true,
+      };
+      this.wsConfig = {
+        values,
+        getWS: () => values,
+        updateWs: (patch: Record<string, unknown>) => {
+          Object.assign(values, patch);
+        },
+      };
+      mocks.wsConfigs.push(this.wsConfig);
     }
   },
   EventDispatcher: class {
@@ -105,6 +130,7 @@ function latestClient() {
   if (!options) throw new Error('expected WSClient to be constructed');
   return {
     options,
+    wsConfig: mocks.wsConfigs.at(-1)!,
     logger: options.logger,
     start: mocks.start,
     close: mocks.close,
@@ -114,6 +140,7 @@ function latestClient() {
 beforeEach(async () => {
   await wsClient.stop({ announceOffline: false, reason: 'test-reset' });
   mocks.options.length = 0;
+  mocks.wsConfigs.length = 0;
   mocks.eventHandlers = {};
   vi.clearAllMocks();
   mocks.connectionStatus.mockReturnValue({ state: 'connected' });
@@ -392,6 +419,24 @@ describe('Feishu owner binding updates', () => {
     expect(wsClient.getCurrentStatus()).toBe('connected');
   });
 
+  it('retries closing the original socket when the SDK refuses teardown', async () => {
+    const connecting = wsClient.start(credentials, { announceLifecycle: false });
+    latestClient().options.onReady?.();
+    await expect(connecting).resolves.toBe('connected');
+    const refused = new Error('socket close failed');
+    mocks.close.mockImplementationOnce(() => { throw refused; });
+    const afterTeardown = vi.fn();
+    const options = { announceOffline: false, afterTeardown, clearOwnerBeforeIdle: true };
+    await expect(wsClient.stop(options)).rejects.toBe(refused);
+    expect(mocks.unbindClient).not.toHaveBeenCalled();
+    expect(mocks.clearOwner).not.toHaveBeenCalled();
+    expect(afterTeardown).not.toHaveBeenCalled();
+    await wsClient.stop(options);
+    expect(mocks.close).toHaveBeenCalledTimes(2);
+    expect(afterTeardown).toHaveBeenCalledOnce();
+    expect(wsClient.getCurrentStatus()).toBe('idle');
+  });
+
   it('commits guarded teardown without waiting for the lifecycle notice', async () => {
     mocks.firstAllowed.mockReturnValue('ou_previous_owner');
     const connecting = wsClient.start(credentials, { announceLifecycle: false });
@@ -494,18 +539,39 @@ describe('Feishu owner binding updates', () => {
 });
 
 describe('IM service routing', () => {
-  it('enables the SDK ping watchdog for Feishu connections', async () => {
+  it('enables tightened SDK ping watchdog and bounded timing caps for Feishu connections', async () => {
     const connecting = wsClient.start(credentials, {
       announceLifecycle: false,
     });
     const sdkClient = latestClient();
 
-    expect(sdkClient.options.wsConfig).toEqual({ pingTimeout: 30 });
+    expect(sdkClient.options.wsConfig).toEqual({ pingTimeout: 15 });
+    expect(sdkClient.wsConfig.getWS()).toMatchObject({
+      pingInterval: 30_000,
+      reconnectInterval: 15_000,
+      reconnectNonce: 5_000,
+    });
+
+    sdkClient.wsConfig.updateWs({
+      connectUrl: 'wss://msg-frontier.feishu.cn/ws',
+      pingInterval: 270_000,
+      reconnectInterval: 120_000,
+      reconnectNonce: 30_000,
+      reconnectCount: -1,
+    });
+    expect(sdkClient.wsConfig.getWS()).toMatchObject({
+      connectUrl: 'wss://msg-frontier.feishu.cn/ws',
+      pingInterval: 30_000,
+      reconnectInterval: 15_000,
+      reconnectNonce: 5_000,
+      reconnectCount: -1,
+    });
+
     sdkClient.options.onReady?.();
     await expect(connecting).resolves.toBe('connected');
   });
 
-  it('selects the Lark SDK domain for Lark credentials', async () => {
+  it('selects the Lark SDK domain with bounded WS timings for Lark credentials', async () => {
     const connecting = wsClient.start(
       { ...credentials, service: 'lark' },
       { announceLifecycle: false },
@@ -513,8 +579,69 @@ describe('IM service routing', () => {
     const sdkClient = latestClient();
 
     expect(sdkClient.options.domain).toBe('lark-domain');
-    expect(sdkClient.options.wsConfig).toEqual({ pingTimeout: 30 });
+    expect(sdkClient.options.wsConfig).toEqual({ pingTimeout: 15 });
+    expect(sdkClient.wsConfig.getWS()).toMatchObject({
+      pingInterval: 30_000,
+      reconnectInterval: 15_000,
+      reconnectNonce: 5_000,
+    });
     sdkClient.options.onReady?.();
     await expect(connecting).resolves.toBe('connected');
+  });
+
+  it('clamps Feishu WS timing patches across upper, lower, zero, and malformed bounds', () => {
+    expect(
+      wsClient.clampFeishuWsConfigPatch({
+        pingInterval: 120_000,
+        reconnectInterval: 120_000,
+        reconnectNonce: 30_000,
+        serviceId: '42',
+      }),
+    ).toEqual({
+      pingInterval: 30_000,
+      reconnectInterval: 15_000,
+      reconnectNonce: 5_000,
+      serviceId: '42',
+    });
+
+    expect(
+      wsClient.clampFeishuWsConfigPatch({
+        pingInterval: 25_000,
+        reconnectInterval: 10_000,
+        reconnectNonce: 2_500,
+      }),
+    ).toEqual({
+      pingInterval: 25_000,
+      reconnectInterval: 10_000,
+      reconnectNonce: 2_500,
+    });
+
+    expect(
+      wsClient.clampFeishuWsConfigPatch({
+        pingInterval: 10_000,
+        reconnectInterval: 1_000,
+        reconnectNonce: 0,
+      }),
+    ).toEqual({
+      pingInterval: 20_000,
+      reconnectInterval: 5_000,
+      reconnectNonce: 0,
+    });
+
+    expect(
+      wsClient.clampFeishuWsConfigPatch({
+        pingInterval: Number.NaN,
+        reconnectInterval: 0,
+        reconnectNonce: -1,
+      }),
+    ).toEqual({
+      pingInterval: 30_000,
+      reconnectInterval: 15_000,
+      reconnectNonce: 5_000,
+    });
+
+    expect(wsClient.clampFeishuWsConfigPatch({ autoReconnect: true })).toEqual({
+      autoReconnect: true,
+    });
   });
 });

@@ -2,29 +2,50 @@ import { app } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 
+import { resolveAttachedServiceProfile } from './attachedClientDataCore.js';
+import { recoveryFailure } from './handoverFailureCore.js';
 import { createLogger } from './logger';
+import { atomicWriteFileSync } from './utils/atomicWriteFile.js';
+import { readBoundedFileNoFollowSync } from './utils/readBoundedFile.js';
 
 const log = createLogger('canaryFlagStore');
 
 const FLAG_FILE = 'canary-flag.json';
+const MAX_FLAG_BYTES = 4096;
 
 function getFlagPath(): string {
-  return path.join(app.getPath('userData'), FLAG_FILE);
+  return path.join(resolveAttachedServiceProfile(app.getPath('userData')), FLAG_FILE);
 }
 
 export function read(): boolean {
+  return readState() === true;
+}
+
+export function readState(): boolean | null {
+  let bytes: Buffer | null;
   try {
-    const raw = fs.readFileSync(getFlagPath(), 'utf-8');
-    const parsed = JSON.parse(raw) as { canary?: unknown };
+    bytes = readBoundedFileNoFollowSync(getFlagPath(), MAX_FLAG_BYTES);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT' ? false : null;
+  }
+  if (bytes === null) return null;
+  try {
+    const parsed = JSON.parse(bytes.toString('utf8')) as { canary?: unknown } | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.canary !== 'boolean') return null;
     return parsed.canary === true;
   } catch {
-    return false;
+    return null;
   }
 }
 
 export function write(): void {
   try {
-    fs.writeFileSync(getFlagPath(), JSON.stringify({ canary: true }));
+    const file = getFlagPath();
+    atomicWriteFileSync(file, JSON.stringify({ canary: true }), {
+      beforeWrite: () => {
+        if (getFlagPath() !== file) throw recoveryFailure('DIRECTORY');
+      },
+    });
   } catch (err) {
     log.error('write failed:', err);
   }
@@ -32,8 +53,11 @@ export function write(): void {
 
 export function clear(): void {
   try {
-    fs.unlinkSync(getFlagPath());
+    const file = getFlagPath();
+    if (getFlagPath() !== file) throw recoveryFailure('DIRECTORY');
+    fs.unlinkSync(file);
   } catch {
+    return;
   }
 }
 

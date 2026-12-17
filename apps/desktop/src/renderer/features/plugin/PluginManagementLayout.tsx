@@ -364,7 +364,8 @@ export function CatalogHeading({ title, target, tabs, searching = false, anchor 
   );
   return <>
     <div ref={anchor} aria-hidden="true" />
-    <header className="plugin-catalog-heading wallpaper-sticky-header" data-catalog-region="heading">
+    <header className="plugin-catalog-heading app-wallpaper-surface" data-catalog-region="heading">
+      <span aria-hidden="true" className="plugin-wallpaper-header plugin-wallpaper-scroll-mask pointer-events-none absolute inset-0 z-below" />
       {tabs ? (
         <div className="plugin-catalog-heading-navigation">
           {heading}

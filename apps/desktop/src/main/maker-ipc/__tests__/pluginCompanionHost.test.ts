@@ -25,7 +25,7 @@ vi.mock('../../localDb/ipc/botRemoteResourceProvider.js', () => ({
 vi.mock('../../companion-cloud/homes.js', () => ({
   companionHomes: { isHomeHere: (id: string) => !mocks.away.has(id), snapshot: () => mocks.view },
 }));
-vi.mock('../../companion-cloud/host.js', () => ({
+vi.mock('../../companion-cloud/hostCore.js', () => ({
   readLatestMirrorRows: async (_sessionId: string, limit: number) => mocks.rows.slice(0, limit),
   readMirrorRowsBefore: async (_sessionId: string, cursor: { createdAt: number; id?: string }, limit: number) => {
     const at = mocks.rows.findIndex(row => row.createdAt === cursor.createdAt && row.id === cursor.id);

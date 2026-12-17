@@ -6,6 +6,7 @@ import type {
   TaskMoveBinding,
 } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
+import { isDeviceLinkDirectoryStopped } from '@/features/device-link/deviceLinkDirectoryGuard';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 
 const AUTO_CONTINUE_KEY = 'cindy.taskMove.autoContinue';
@@ -88,6 +89,7 @@ export async function openMovedTask(
   deviceId: string,
   sessionId: string,
 ): Promise<void> {
+  if (await isDeviceLinkDirectoryStopped()) throw new Error('MIGRATION_TARGET_NOT_READY');
   const { devices } = await window.electronAPI.deviceLink.listDevices();
   const device = devices.find((entry) => entry.deviceId === deviceId);
   if (!device?.isSelf) {
@@ -104,14 +106,27 @@ export async function openMovedTask(
   navigate('/cc-agent/' + encodeURIComponent(sessionId));
 }
 
-export function canContinueElsewhere(session: Session): boolean {
+export type TaskMoveElsewhereBlockedReason = 'remote-agent';
+
+function isEligibleBaseForContinueElsewhere(session: Session): boolean {
   return (
     ['desktop', 'shared'].includes(session.source ?? 'desktop') &&
     session.status === 'active' &&
     session.orcaRole !== 'worker' &&
-    !session.agentDeviceId &&
     !session.orcaRemoteLead &&
     !session.remoteHostId &&
     !session.taskMove
   );
+}
+
+export function canContinueElsewhere(session: Session): boolean {
+  return isEligibleBaseForContinueElsewhere(session) && !session.agentDeviceId;
+}
+
+export function continueElsewhereBlockedReason(
+  session: Session,
+): TaskMoveElsewhereBlockedReason | null {
+  return isEligibleBaseForContinueElsewhere(session) && Boolean(session.agentDeviceId)
+    ? 'remote-agent'
+    : null;
 }

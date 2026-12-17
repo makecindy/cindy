@@ -24,9 +24,10 @@ describe('pinned project sidebar integration', () => {
     expect(sidebarSource).toContain('const groupsWithPinnedProjects = useProjectGroups(');
     expect(sidebarSource).toContain('const notHidden = visibleSidebarProjects(');
     expect(sidebarSource).toContain('if (filter.projectsAsSet === null) return notHidden;');
-    expect(sidebarSource).toContain(
-      'sessions: matchingSessions.filter((session) => session.pinnedAt == null)',
-    );
+    expect(sidebarSource).toContain('filterSidebarProjectNodes(unpinnedProjects, {');
+    expect(sidebarSource).toContain('filterSidebarProjectNodes(visibleProjects, {');
+    expect(sidebarSource).toContain('mergeSidebarFocusProjects(');
+    expect(sidebarSource).toContain('projects: focusableProjects,');
   });
 
   it('applies main-process pinned-order broadcasts to every mounted sidebar hook', () => {
@@ -71,7 +72,7 @@ describe('pinned project sidebar integration', () => {
   it('prunes hidden projects from filters in every renderer hook', () => {
     expect(filterHookSource).toContain('const next = removeProjectsFromFilter(');
     expect(filterHookSource).toContain(
-      'removeProjectsFromFilter(prev, hiddenProjectKeys, window.electronAPI.platform)',
+      'removeProjectsFromFilter(prev, hiddenProjectKeys, projectKeyScope)',
     );
   });
 });

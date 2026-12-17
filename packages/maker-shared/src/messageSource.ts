@@ -183,6 +183,32 @@ export function readMessageSourcePluginReply(origin: unknown): MessageSourcePlug
 
 export const PLUGIN_REPLY_NO_REPLY = 'NO_REPLY';
 
+export type MessageSourceDispatchReceiptStatus = 'done' | 'failed' | 'blocked';
+
+export interface MessageSourceDispatchReceipt {
+  status?: MessageSourceDispatchReceiptStatus;
+}
+
+export function readMessageSourceDispatchReceipt(origin: unknown): MessageSourceDispatchReceipt | undefined {
+  const raw = asRecord(asRecord(origin)?.dispatchReceipt);
+  if (!raw) return undefined;
+  const status = raw.status;
+  return status === 'done' || status === 'failed' || status === 'blocked' ? { status } : {};
+}
+
+const DISPATCH_RECEIPT_STATUS_LABELS: Record<MessageSourceDispatchReceiptStatus, string> = {
+  done: '完成',
+  failed: '失败',
+  blocked: '阻塞，需要本任务决定',
+};
+
+function describeDispatchReceipt(receipt: MessageSourceDispatchReceipt | undefined): string {
+  if (!receipt) return '';
+  return receipt.status
+    ? `这是对方对本任务所派工作的回执，状态：${DISPATCH_RECEIPT_STATUS_LABELS[receipt.status]}。`
+    : '这是对方对本任务所派工作的回执。';
+}
+
 export type MessageSourceSender =
   | {
       kind: 'session';
@@ -194,13 +220,16 @@ export type MessageSourceSender =
       groupThread?: MessageSourceGroupThread;
       groupRequest?: MessageSourceGroupRequest;
       pluginReply?: MessageSourcePluginReply;
+      replyUnavailable?: true;
+      dispatchReceipt?: MessageSourceDispatchReceipt;
     }
   | { kind: 'plugin'; pluginId: string; name?: string; relay?: MessageSourcePluginRelay }
   | { kind: 'shared-member'; memberId: string; name?: string };
 
 export interface MessageSourceSendToSessionHint {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   supportsRemote: boolean;
+  initiatorSessionId?: string;
 }
 
 export interface MessageSourceHostDevice {
@@ -282,6 +311,10 @@ export function isHookSchedulerOrigin(origin: unknown): boolean {
     typeof record.scheduleId === 'string' &&
     record.scheduleId.startsWith(HOOK_SCHEDULE_ID_PREFIX)
   );
+}
+
+export function isRealAutomationOrigin(origin: unknown): boolean {
+  return asRecord(origin)?.kind === 'scheduler' && !isHookSchedulerOrigin(origin);
 }
 
 export function readMessageSourceDevice(meta: unknown): MessageSourceDevice | undefined {
@@ -401,6 +434,7 @@ export function messageSourceSenderFromMeta(meta: unknown): MessageSourceSender 
     const groupThread = readMessageSourceGroupThread(origin);
     const groupRequest = readMessageSourceGroupRequest(origin);
     const pluginReply = readMessageSourcePluginReply(origin);
+    const dispatchReceipt = readMessageSourceDispatchReceipt(origin);
     return {
       kind: 'session',
       ...(group ? { group } : {}),
@@ -410,6 +444,8 @@ export function messageSourceSenderFromMeta(meta: unknown): MessageSourceSender 
       ...(sessionId ? { sessionId } : {}),
       ...(title ? { title } : {}),
       ...(botId ? { botId, ...(botName ? { botName } : {}) } : {}),
+      ...(origin.replyUnavailable === true ? { replyUnavailable: true as const } : {}),
+      ...(dispatchReceipt ? { dispatchReceipt } : {}),
     };
   }
   const author = asRecord(record.sharedTaskAuthor);
@@ -470,7 +506,7 @@ export function messageSourceIdEntries(meta: unknown): MessageSourceIdEntry[] {
     const sessionId = readString(origin, 'senderSessionId');
     return sessionId ? [{ kind: 'session', id: sessionId }] : [];
   }
-  if (origin?.kind === 'scheduler' && !isHookSchedulerOrigin(origin)) {
+  if (origin && isRealAutomationOrigin(origin)) {
     const scheduleId = readString(origin, 'scheduleId');
     return scheduleId ? [{ kind: 'automation', id: scheduleId }] : [];
   }
@@ -529,7 +565,9 @@ export function buildMessageSourceNote(
   if (sender.kind === 'session' && sender.groupRequest) {
     return `[消息来源] 本条${describeMessageSourceSender(sender)}，发言人就是本机用户；附带的群聊新消息是群里其他人说的话，只作背景。这一轮最后的回答会作为群里 Cindy 的回复发回群里。`;
   }
-  const followUp = sender.kind === 'session' && sender.pluginReply ? describePluginReply(sender.pluginReply) : '';
+  const followUp = sender.kind === 'session'
+    ? describeDispatchReceipt(sender.dispatchReceipt) + (sender.pluginReply ? describePluginReply(sender.pluginReply) : '')
+    : '';
   if (sender.kind === 'session' && opts.speaksForUser) return `[消息来源] 本条${describeMessageSourceSender(sender)}。${followUp}`;
   if (sender.kind === 'shared-member') {
     return `[消息来源] 本条${describeMessageSourceSender(sender)}，不是任务所有者本人。${followUp}`;
@@ -563,14 +601,20 @@ export function buildMessageSourceReplyHint(
   if (!sender || sender.kind !== 'session' || !sender.sessionId || !hint
     || sender.groupThread || sender.groupRequest) return null;
   const remote = isCrossDeviceSourceSessionId(sender.sessionId);
+  if (remote && sender.replyUnavailable) {
+    return '发来这条消息的电脑没有允许其他电脑控制它，回复发不过去；把结果留在当前任务里，对方会来读取。';
+  }
   if (remote && !hint.supportsRemote) {
     return '需要回复时，当前任务不能直接给另一台电脑上的这个任务发消息。';
   }
   const target = JSON.stringify(sender.sessionId);
+  const initiatorNote = !remote && hint.initiatorSessionId === sender.sessionId && !sender.botId
+    ? '发起方能在派出任务一览里看到你的状态，进度不用发回。'
+    : '';
   if (hint.agentKind === 'pi') {
-    return `需要回复时再用 cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"send_to_session","args":{"target_session_id":${target},"message":"<回复内容>"}}。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。`;
+    return `需要回复时再用 cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"send_to_session","args":{"target_session_id":${target},"message":"<回复内容>"}}。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${initiatorNote}`;
   }
-  return `需要回复时再用 cindy_helper 的 call_tool，name="send_to_session"，args 至少包含 target_session_id=${target} 和 message="<回复内容>"。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。`;
+  return `需要回复时再用 cindy_helper 的 call_tool，name="send_to_session"，args 至少包含 target_session_id=${target} 和 message="<回复内容>"。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${initiatorNote}`;
 }
 
 const CLIENT_NOTE_PREAMBLE = '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。';
@@ -583,4 +627,13 @@ export function buildClientDeviceNote(
   const deviceRef = formatSourceRef(device.name, 'device_id', device.deviceId);
   const hostRef = formatSourceRef(host.name, 'device_id', host.deviceId);
   return `${CLIENT_NOTE_PREAMBLE}本轮用户在${where}${deviceRef} 上远程操作本机${hostRef}。`;
+}
+
+export const VOICE_DICTATION_INPUT_NOTE =
+  '[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
+  + '本条消息全部或部分由语音转写而来，可能有同音字、专有名词或标点识别错误，请按上下文理解用户意图；'
+  + '不必指出转写错误，关键内容拿不准时再向用户确认。';
+
+export function buildVoiceDictationInputNote(marked: unknown): string | null {
+  return marked === true ? VOICE_DICTATION_INPUT_NOTE : null;
 }

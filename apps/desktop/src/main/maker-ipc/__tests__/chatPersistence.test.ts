@@ -1,11 +1,14 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ root: '', owner: { dataOwnerId: 'a', generation: 1 }, pin: vi.fn(), add: vi.fn(), remove: vi.fn() }));
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+const state = vi.hoisted(() => ({ root: '', boundaryPending: false, owner: { dataOwnerId: 'a', generation: 1 }, pin: vi.fn(), add: vi.fn(), remove: vi.fn() }));
+vi.mock('electron', () => ({ app: { isPackaged: true } }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(state.root, state.owner.dataOwnerId, ...parts),
-  getActiveAppSession: () => state.owner, isAppSessionBoundaryPending: () => false,
+  getActiveAppSession: () => state.owner, isAppSessionBoundaryPending: () => state.boundaryPending,
   onAppSessionInvalidated: () => () => {},
 }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.example' }));
@@ -17,15 +20,217 @@ import { chatLocalHistory } from '../chatLocalHistory.js';
 import type { BotGroupDetail } from '../../../shared/botGroupChat.js';
 import { chatSendJournal } from '../chatSendJournal.js';
 import { createChatThreadIndexCache, THREAD_INDEX_CACHE_VERSION, type CachedRoomThreadIndex } from '../chatThreadIndexCache.js';
-import { accessBotGroupOutbox } from '../botGroupOutboxStorage.js';
+import { accessBotGroupOutbox, commandBotGroupOutbox } from '../botGroupOutboxStorage.js';
 import { accessChatDisplayCache } from '../chatDisplayCache.js';
 
 beforeEach(() => {
+  state.boundaryPending = false;
   state.root = mkdtempSync(path.join(tmpdir(), 'cindy-chat-persistence-'));
   state.owner = { dataOwnerId: 'a', generation: 1 };
   state.pin.mockReset().mockResolvedValue(undefined); state.add.mockReset().mockResolvedValue('ref'); state.remove.mockReset().mockResolvedValue(1);
 });
 afterEach(() => rmSync(state.root, { recursive: true, force: true }));
+
+function historyGroup(id: string, content: string): BotGroupDetail {
+  const messages = [{ id: 'message-fixture', groupId: id, role: 'user', content, createdAt: 1, attachments: [] }];
+  return {
+    id, name: 'Room fixture', replyMode: 'all', speakingMode: 'auto', organizerBotId: null,
+    projectDir: null, lastMessage: null, speakingBotIds: [], planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 1,
+    messages: messages as unknown as BotGroupDetail['messages'],
+    members: [], plans: [], hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false },
+  };
+}
+
+describe('room history cache', () => {
+  let writes: number[];
+
+  beforeEach(() => {
+    writes = [];
+    vi.useFakeTimers();
+    const rename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      const bytes = typeof from === 'string' && from.startsWith(state.root + path.sep) && from.endsWith('.tmp')
+        ? fs.statSync(from, { bigint: true }).size : undefined;
+      rename(from, to);
+      if (bytes !== undefined) writes.push(Number(bytes));
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('does not replace the cache file on six identical saves', () => {
+    const history = chatLocalHistory('https://chat.example', () => true);
+    const room = 'same-room';
+    const group = historyGroup(room, '中'.repeat(349_000));
+    history.save(room, group);
+    vi.advanceTimersByTime(500);
+    expect(writes).toEqual([Buffer.byteLength(JSON.stringify({ version: 1, group }))]);
+    writes.length = 0;
+    for (let i = 0; i < 6; i++) {
+      const copy = structuredClone(group);
+      history.save(room, copy);
+      expect(history.read(room)).toBe(copy);
+    }
+    vi.advanceTimersByTime(500);
+    expect({ writes: writes.length, bytes: writes.reduce((total, bytes) => total + bytes, 0) }).toEqual({ writes: 0, bytes: 0 });
+  });
+
+  it('coalesces a burst of eight saves while every snapshot is immediately readable', () => {
+    const history = chatLocalHistory('https://chat.example', () => true);
+    const groups = Array.from({ length: 8 }, (_, i) => historyGroup('burst', `revision-${i}`));
+    for (const group of groups) {
+      history.save(group.id, group);
+      expect(history.read(group.id)).toBe(group);
+    }
+    vi.advanceTimersByTime(500);
+    expect(chatLocalHistory('https://chat.example', () => true).read('burst')).toEqual(groups.at(-1));
+    expect({ writes: writes.length, bytes: writes.reduce((total, bytes) => total + bytes, 0) })
+      .toEqual({ writes: 1, bytes: Buffer.byteLength(JSON.stringify({ version: 1, group: groups.at(-1) })) });
+  });
+
+  it('reads a pending snapshot after its recent entry is evicted', () => {
+    const endpoint = 'https://chat.example';
+    const history = chatLocalHistory(endpoint, () => true);
+    const old = historyGroup('room', 'old');
+    const updated = historyGroup(old.id, 'new');
+    history.save(old.id, old);
+    history.flush();
+    history.save(old.id, updated);
+    for (let i = 0; i < 33; i++) {
+      const other = historyGroup(`other-${i}`, 'different room');
+      history.save(other.id, other);
+    }
+    expect(chatLocalHistory(endpoint, () => true).read(old.id)).toEqual(old);
+    expect(history.read(old.id)).toBe(updated);
+    history.flush();
+    expect(history.read(old.id)).toBe(updated);
+    expect(chatLocalHistory(endpoint, () => true).read(old.id)).toEqual(updated);
+  });
+
+  it('retries the same snapshot after a failed atomic replacement', () => {
+    const endpoint = 'https://chat.example';
+    const history = chatLocalHistory(endpoint, () => true);
+    const old = historyGroup('room', 'old');
+    const updated = historyGroup(old.id, 'new');
+    history.save(old.id, old);
+    history.flush();
+    writes.length = 0;
+    vi.mocked(fs.renameSync).mockImplementationOnce(() => { throw new Error('temporary rename failure'); });
+    history.save(old.id, updated);
+    history.flush();
+    expect(writes).toEqual([]);
+    expect(history.read(old.id)).toBe(updated);
+    expect(chatLocalHistory(endpoint, () => true).read(old.id)).toEqual(old);
+    history.save(old.id, structuredClone(updated));
+    vi.advanceTimersByTime(500);
+    expect(writes).toHaveLength(1);
+    expect(chatLocalHistory(endpoint, () => true).read(old.id)).toEqual(updated);
+    expect(readdirSync(state.root, { recursive: true }).some(file => String(file).endsWith('.tmp'))).toBe(false);
+  });
+
+  it('cancels forgotten snapshots and removes the committed file and its backup', () => {
+    const endpoint = 'https://chat.example';
+    const onForget = vi.fn();
+    const history = chatLocalHistory(endpoint, () => true, onForget);
+    const group = historyGroup('room', 'saved');
+    history.save(group.id, group);
+    history.flush();
+    const file = readdirSync(state.root, { recursive: true }).find(entry => String(entry).endsWith('.json'))!;
+    const stored = path.join(state.root, String(file));
+    fs.copyFileSync(stored, stored + '.bak');
+    const schedule = vi.spyOn(globalThis, 'setTimeout');
+    history.save(group.id, historyGroup(group.id, 'queued'));
+    const staleCommit = schedule.mock.lastCall![0];
+    schedule.mockRestore();
+    writes.length = 0;
+    history.forget(group.id);
+    history.forget(group.id);
+    history.flush();
+    vi.advanceTimersByTime(500);
+    expect(writes).toEqual([26, 26]);
+    expect(onForget).toHaveBeenCalledExactlyOnceWith(group.id);
+    expect(history.read(group.id)).toBeNull();
+    expect(chatLocalHistory(endpoint, () => true).read(group.id)).toBeNull();
+    expect(fs.existsSync(stored + '.bak')).toBe(false);
+    history.save(group.id, group);
+    staleCommit();
+    expect(writes).toEqual([26, 26]);
+    history.flush();
+    expect(chatLocalHistory(endpoint, () => true).read(group.id)).toEqual(group);
+  });
+
+  it('releases room metadata after restoring and evicting forgotten rooms', () => {
+    const history = chatLocalHistory('https://chat.example', () => true);
+    const rooms = Array.from({ length: 96 }, (_, index) => `restored-room-${index}`);
+    const roomIds = new Set(rooms);
+    const roomMaps = new Set<Map<unknown, unknown>>();
+    const set = Map.prototype.set;
+    const record = vi.spyOn(Map.prototype, 'set').mockImplementation(function (this: Map<unknown, unknown>, key, value) {
+      if (typeof key === 'string' && roomIds.has(key)) roomMaps.add(this);
+      return set.call(this, key, value);
+    });
+    try {
+      for (const room of rooms) {
+        const group = historyGroup(room, 'restored');
+        history.save(room, group);
+        history.flush();
+        history.forget(room);
+        expect(history.read(room)).toBeNull();
+        history.save(room, group);
+        history.flush();
+      }
+      const evicted = rooms.slice(0, -32);
+      const maps = [...roomMaps];
+      const retained = evicted.filter(room => maps.some(map => map.has(room)));
+      expect(history.listRooms()).toEqual(rooms.slice(-32));
+      expect(retained).toHaveLength(0);
+    } finally {
+      record.mockRestore();
+      history.dispose();
+    }
+  });
+
+  it('flushes current rooms and discards pending writes on owner change or disposal', () => {
+    const endpoint = 'https://chat.example';
+    const owner = state.owner;
+    const history = chatLocalHistory(endpoint, () => state.owner === owner);
+    const group = historyGroup('room', 'saved');
+    history.save(group.id, group);
+    history.flush();
+    writes.length = 0;
+    history.save(group.id, historyGroup(group.id, 'old owner'));
+    state.owner = { dataOwnerId: 'b', generation: 2 };
+    history.flush();
+    expect(history.read(group.id)).toBeNull();
+    const other = chatLocalHistory(endpoint, () => true);
+    other.save(group.id, group);
+    other.dispose();
+    other.save(group.id, group);
+    other.flush();
+    vi.advanceTimersByTime(500);
+    expect(writes).toEqual([]);
+    expect(other.read(group.id)).toBeNull();
+    expect(chatLocalHistory(endpoint, () => true).read(group.id)).toBeNull();
+    state.owner = owner;
+    expect(chatLocalHistory(endpoint, () => true).read(group.id)).toEqual(group);
+  });
+
+  it('keeps the last accepted snapshot when a save exceeds 8 MiB', () => {
+    const history = chatLocalHistory('https://chat.example', () => true);
+    const cap = 8 * 1024 * 1024;
+    const empty = historyGroup('room', '');
+    const exact = historyGroup(empty.id, 'x'.repeat(cap - Buffer.byteLength(JSON.stringify({ version: 1, group: empty }))));
+    const oversized = historyGroup(empty.id, exact.messages[0].content + 'x');
+    history.save(exact.id, exact);
+    history.save(oversized.id, oversized);
+    expect(history.read(exact.id)).toBe(exact);
+    history.flush();
+    expect(writes).toEqual([cap]);
+  });
+});
 
 it('fences warm room history on forget and owner changes', () => {
   const owner = state.owner;
@@ -54,9 +259,62 @@ it('restores display snapshots, removes them durably and rejects late writes fro
   expect(accessChatDisplayCache({ action: 'read', key: 'companion:bot', owner })).toEqual(value);
   accessChatDisplayCache({ action: 'remove', key: 'companion:bot', owner });
   expect(accessChatDisplayCache({ action: 'read', key: 'companion:bot', owner })).toBeNull();
+  accessChatDisplayCache({ action: 'write', key: 'groups', owner, value });
   state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(() => accessChatDisplayCache({ action: 'read', key: 'groups', owner })).toThrow('OWNER_CHANGED');
   expect(() => accessChatDisplayCache({ action: 'write', key: 'groups', owner, value })).toThrow('OWNER_CHANGED');
   expect(accessChatDisplayCache({ action: 'read', key: 'groups', owner: state.owner })).toBeNull();
+  state.owner = { dataOwnerId: owner.dataOwnerId, generation: 3 };
+  expect(() => accessChatDisplayCache({ action: 'remove', key: 'groups', owner })).toThrow('OWNER_CHANGED');
+  expect(accessChatDisplayCache({ action: 'read', key: 'groups', owner: state.owner })).toEqual(value);
+});
+
+it('rejects another display cache owner even at the same generation', () => {
+  const owner = { ...state.owner, dataOwnerId: 'b' };
+  expect(() => accessChatDisplayCache({ action: 'read', key: 'groups', owner })).toThrow('OWNER_CHANGED');
+});
+
+it('uses the delegated owner generation for client display snapshots while retaining local owner boundaries', () => {
+  let hostOwner = { dataOwnerId: 'a', ownerGeneration: 7 };
+  const readRequestOwner = () => hostOwner;
+  const request = { key: 'groups', owner: { dataOwnerId: 'a', generation: 7 } };
+  accessChatDisplayCache({ ...request, action: 'write', value: 'saved' }, readRequestOwner);
+  expect(accessChatDisplayCache({ ...request, action: 'read' }, readRequestOwner)).toBe('saved');
+  expect(accessChatDisplayCache({ ...request, owner: state.owner, action: 'read' })).toBe('saved');
+  state.boundaryPending = true;
+  expect(() => accessChatDisplayCache({ ...request, action: 'remove' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  state.boundaryPending = false;
+  hostOwner = { dataOwnerId: 'b', ownerGeneration: 7 };
+  expect(() => accessChatDisplayCache({ ...request, action: 'read' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  hostOwner = { dataOwnerId: 'a', ownerGeneration: 7 };
+  hostOwner = { ...hostOwner, ownerGeneration: 8 };
+  expect(() => accessChatDisplayCache({ ...request, action: 'read' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  const currentRequest = { ...request, owner: { dataOwnerId: 'a', generation: 8 } };
+  expect(accessChatDisplayCache({ ...currentRequest, action: 'read' }, readRequestOwner)).toBe('saved');
+  state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(() => accessChatDisplayCache({ ...currentRequest, action: 'write', value: 'replacement' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  state.owner = { dataOwnerId: 'a', generation: 3 };
+  accessChatDisplayCache({ ...currentRequest, action: 'remove' }, readRequestOwner);
+  expect(accessChatDisplayCache({ ...currentRequest, action: 'read' }, readRequestOwner)).toBeNull();
+});
+
+it('holds display cache reads, writes and removal during an account boundary', () => {
+  const request = { key: 'groups', owner: state.owner };
+  accessChatDisplayCache({ ...request, action: 'write', value: 'original' });
+  state.boundaryPending = true;
+  expect(() => accessChatDisplayCache({ ...request, action: 'read' })).toThrow('OWNER_CHANGED');
+  expect(() => accessChatDisplayCache({ ...request, action: 'write', value: 'replacement' })).toThrow('OWNER_CHANGED');
+  expect(() => accessChatDisplayCache({ ...request, action: 'remove' })).toThrow('OWNER_CHANGED');
+  state.boundaryPending = false;
+  expect(accessChatDisplayCache({ ...request, action: 'read' })).toBe('original');
+});
+
+it('limits each serialized display snapshot to 8 MiB and preserves the last accepted value', () => {
+  const request = { key: 'groups', owner: state.owner };
+  const value = 'x'.repeat(8 * 1024 * 1024 - 2);
+  accessChatDisplayCache({ ...request, action: 'write', value });
+  expect(() => accessChatDisplayCache({ ...request, action: 'write', value: value + 'x' })).toThrow('CACHE_TOO_LARGE');
+  expect(accessChatDisplayCache({ ...request, action: 'read' })).toBe(value);
 });
 
 it('replays the frozen intent after restart, compacts its receipt and fences another owner', () => {
@@ -90,6 +348,29 @@ it('restores independent queued messages and holds media until a durable removal
   state.owner = { dataOwnerId: 'b', generation: 2 };
   await expect(accessBotGroupOutbox({ action: 'put', owner, entry })).rejects.toThrow('OUTBOX_OWNER_CHANGED');
   expect(await accessBotGroupOutbox({ action: 'list', owner: state.owner })).toEqual([]);
+});
+
+it('persists a confirmed Host send when Embedded loads a row left pending', async () => {
+  const owner = state.owner;
+  const input = { groupId: '00000000-0000-4000-8000-000000000001', text: 'saved', clientId: 'client-a', mentions: { all: false, botIds: [] } };
+  const pending = { input, createdAt: 1, draft: input.text, signature: 'draft-signature', attachmentScope: input.groupId, after: 0,
+    tracked: [], attachments: [], status: 'sending', files: [], coordinated: true, entryRevision: 1, queueOrdinal: 1,
+    enqueueOperationId: 'enqueue-a', deliveryPending: true };
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  const root = path.join(state.root, owner.dataOwnerId, 'bot-group-outbox');
+  const filename = path.join(root, `${hash(JSON.stringify([input.groupId, input.clientId]))}.json`);
+  mkdirSync(root, { recursive: true });
+  writeFileSync(filename, JSON.stringify(pending));
+  const journal = chatSendJournal('https://chat.example', () => state.owner === owner);
+  journal.confirm(JSON.stringify([input.groupId, input.clientId, null]), hash(JSON.stringify(input)), 'server-message');
+
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const snapshot = await commandBotGroupOutbox(sender, { owner, action: 'snapshot' });
+
+  expect(snapshot.entries).toMatchObject([{ status: 'sent', messageId: 'server-message' }]);
+  const saved = JSON.parse(readFileSync(filename, 'utf8'));
+  expect(saved).toMatchObject({ status: 'sent', messageId: 'server-message', entryRevision: 1, queueOrdinal: 1 });
+  expect(saved).not.toHaveProperty('deliveryPending');
 });
 
 it('restores a companion broadcast unchanged for a lost-receipt retry', async () => {

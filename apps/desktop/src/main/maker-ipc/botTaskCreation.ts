@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
@@ -78,9 +78,9 @@ async function resolveBotTaskCreator(callerSessionId: string): Promise<string | 
     .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
     .where(and(
       eq(botSessionLinks.sessionId, callerSessionId),
-      inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine']),
+      inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine', 'collab']),
       isNull(botSessionLinks.archivedAt),
-      eq(sessions.source, 'bot'),
+      or(eq(sessions.source, 'bot'), eq(botSessionLinks.role, 'collab')),
       eq(sessions.status, 'active'),
       isNull(sessions.remoteHostId),
       eq(botProfiles.status, 'active'),
@@ -91,6 +91,7 @@ async function resolveBotTaskCreator(callerSessionId: string): Promise<string | 
 
 export async function captureBotCreatedTaskResponsibility(callerSessionId?: string,
   options?: { remoteDeviceId: string },
+  check?: () => void,
 ) {
   if (!callerSessionId || isAppSessionBoundaryPending()) return null;
   const scope = activeOwnerScopeKey();
@@ -98,6 +99,7 @@ export async function captureBotCreatedTaskResponsibility(callerSessionId?: stri
   const botId = await resolveBotTaskCreator(callerSessionId);
   if (!botId) return null;
   const assertCurrent = () => {
+    check?.();
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope) throw new Error('OWNER_SCOPE_CHANGED');
   };
   assertCurrent();
@@ -112,6 +114,7 @@ export async function captureBotCreatedTaskResponsibility(callerSessionId?: stri
     }
     assertCurrent();
     await setTaskResponsibility(root, botId, sessionId, true, assertCurrent, { created: true });
+    check?.();
     broadcastBotLinkedProjectsChanged(botId);
     broadcastBotRemoteResourceChanged(botId);
   };
@@ -120,11 +123,13 @@ export async function captureBotCreatedTaskResponsibility(callerSessionId?: stri
 export async function recordBotCollabLeadResponsibility(
   leadBotId: string,
   leadSessionId: string,
+  check?: () => void,
 ): Promise<void> {
   if (!leadBotId || !leadSessionId || isAppSessionBoundaryPending()) return;
   const scope = activeOwnerScopeKey();
   const root = ownerScopedUserDataPath();
   const assertCurrent = () => {
+    check?.();
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope) throw new Error('OWNER_SCOPE_CHANGED');
   };
   assertCurrent();
@@ -134,6 +139,7 @@ export async function recordBotCollabLeadResponsibility(
   }
   assertCurrent();
   await setTaskResponsibility(root, leadBotId, leadSessionId, true, assertCurrent, { created: true });
+  check?.();
   broadcastBotLinkedProjectsChanged(leadBotId);
   broadcastBotRemoteResourceChanged(leadBotId);
 }

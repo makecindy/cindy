@@ -53,6 +53,8 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     stopColdStartRecovery: () => {},
     coldStartAuthInFlight: null,
     readPersistedAuthSession: () => null,
+    hasPotentiallyPersistedAuthCredentials: () => false,
+    notifyRenderer: () => {},
     credentialStoreUnavailable,
     log: { warn: vi.fn() },
     cachedProviders: cached ? providers : null,

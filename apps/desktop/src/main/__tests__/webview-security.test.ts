@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { BrowserWindow, Session, WebContents } from 'electron';
-import { RSB_POPUP_SWIPE_ENABLE_CHANNEL } from '../../shared/navigationGestures';
+import { RSB_NOOPENER_HINT_CHANNEL } from '../../shared/rsbNativePopup';
+import {
+  GUEST_SCROLL_LIFECYCLE_CHANNEL,
+  RSB_POPUP_SWIPE_ENABLE_CHANNEL,
+} from '../../shared/navigationGestures';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const nativeSurfaceMocks = vi.hoisted(() => ({
@@ -226,13 +230,18 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
   });
 
   function makeContents(id: number) {
-    let openHandler: ((details: { url: string; disposition: string }) => unknown) | null = null;
+    let openHandler: ((details: {
+      url: string; disposition: string; features?: string; frameName?: string; postBody?: object;
+    }) => unknown) | null = null;
     const contents = new EventEmitter() as EventEmitter & {
       id: number;
       isDestroyed: () => boolean;
       send: ReturnType<typeof vi.fn>;
       close: ReturnType<typeof vi.fn>;
       setWindowOpenHandler: ReturnType<typeof vi.fn>;
+      getType: () => string;
+      ipc: EventEmitter;
+      mainFrame: object;
       getOpenHandler: () => typeof openHandler;
     };
     contents.id = id;
@@ -242,6 +251,9 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     contents.setWindowOpenHandler = vi.fn((handler) => {
       openHandler = handler;
     });
+    contents.getType = () => 'webview';
+    contents.ipc = new EventEmitter();
+    contents.mainFrame = {};
     contents.getOpenHandler = () => openHandler;
     return contents;
   }
@@ -274,7 +286,46 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
       expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
         command: 'app-shortcut', shortcutId: 'open-terminal',
       });
+      expect(guest.send).toHaveBeenCalledExactlyOnceWith(GUEST_SCROLL_LIFECYCLE_CHANNEL, {
+        type: 'interrupt',
+      });
     } finally {
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('interrupts guest swipe navigation when before-input-event forwards Alt+ArrowLeft back shortcut', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-back-shortcut-'));
+    const store = new AppShortcutStore({ platform: 'darwin', getFilePath: () => join(directory, 'keys.json') });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    const recording = vi.spyOn(appShortcuts, 'isAppShortcutRecordingActive').mockReturnValue(false);
+    try {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+
+      const nonShortcutEvent = { preventDefault: vi.fn() };
+      guest.emit('before-input-event', nonShortcutEvent, {
+        type: 'keyDown', key: 'a', code: 'KeyA', meta: false, control: false, alt: false, shift: false,
+      });
+      expect(nonShortcutEvent.preventDefault).not.toHaveBeenCalled();
+      expect(guest.send).not.toHaveBeenCalled();
+
+      const backEvent = { preventDefault: vi.fn() };
+      guest.emit('before-input-event', backEvent, {
+        type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft', meta: false, control: false, alt: true, shift: false,
+      });
+
+      expect(backEvent.preventDefault).toHaveBeenCalledOnce();
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'go-back',
+      });
+      expect(guest.send).toHaveBeenCalledExactlyOnceWith(GUEST_SCROLL_LIFECYCLE_CHANNEL, {
+        type: 'interrupt',
+      });
+    } finally {
+      recording.mockRestore();
       storeSpy.mockRestore();
       rmSync(directory, { recursive: true, force: true });
     }
@@ -352,6 +403,85 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     }
   });
 
+  it.each(['noopener', 'width=640, NOOPENER = yes', 'noreferrer=1', 'noreferrer,noopener=0', 'width=360 noopener=true'])(
+    'routes %s through a fresh tab before Chromium creates a guest popup',
+    (features) => {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      setRsbPopupOpenerResolver(() => ({ tabId: 'parent', sessionId: 'session' }));
+      const url = 'https://example.com/help';
+      const disposition = 'foreground-tab';
+      expect(guest.getOpenHandler()!({ url, disposition, features })).toEqual({ action: 'deny' });
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_POPUP_CHANNEL, {
+        url, disposition, openerTabId: 'parent', openerSessionId: 'session',
+      });
+      expect(nativeSurfaceMocks.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it('uses an isolated frame hint only for the next matching browser request', () => {
+    const host = makeContents(1);
+    const guest = makeContents(42);
+    installBrowserGuestHandlers(host as never, guest as never);
+    const url = 'https://example.com/other';
+    const request = { url, disposition: 'foreground-tab', frameName: '', features: '' };
+    const open = guest.getOpenHandler()!;
+    const report = (senderFrame = guest.mainFrame, form = false) =>
+      guest.ipc.emit(RSB_NOOPENER_HINT_CHANNEL, { sender: guest, senderFrame }, url, '', form);
+    report({});
+    expect(open(request)).toMatchObject({ action: 'allow' });
+    report();
+    expect(host.send).not.toHaveBeenCalled();
+    expect(open(request)).toEqual({ action: 'deny' });
+    expect(open(request)).toMatchObject({ action: 'allow' });
+    report();
+    expect(open({ ...request, frameName: 'login' })).toMatchObject({ action: 'allow' });
+    report();
+    expect(open({ ...request, url: url + '?code=1' })).toMatchObject({ action: 'allow' });
+    report(guest.mainFrame, true);
+    expect(open({ ...request, url: url + '?code=1' })).toEqual({ action: 'deny' });
+    expect(host.send).toHaveBeenLastCalledWith(RSB_BROWSER_POPUP_CHANNEL, {
+      url: url + '?code=1', disposition: 'foreground-tab',
+    });
+    report();
+    guest.emit('did-start-navigation', {}, 'https://other.example', false, true);
+    expect(open(request)).toMatchObject({ action: 'allow' });
+  });
+
+  it('expires an unused hint without changing a later login popup to the same URL', () => {
+    vi.useFakeTimers();
+    try {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const url = 'https://example.com/signin';
+      guest.ipc.emit(RSB_NOOPENER_HINT_CHANNEL, { sender: guest, senderFrame: guest.mainFrame }, url, '', false);
+      vi.advanceTimersByTime(501);
+      expect(guest.getOpenHandler()!({ url, disposition: 'foreground-tab', frameName: '' })).toMatchObject({
+        action: 'allow',
+      });
+      expect(host.send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves opener popups, POST bodies and the URL allowlist', () => {
+    const host = makeContents(1);
+    const guest = makeContents(42);
+    installBrowserGuestHandlers(host as never, guest as never);
+    const request = { url: 'https://example.com/oauth', disposition: 'foreground-tab', frameName: '' };
+    const open = guest.getOpenHandler()!;
+    for (const features of ['noopener=0', 'noopener=no', 'width=450', 'noopener,noopener=0']) {
+      expect(open({ ...request, features })).toMatchObject({ action: 'allow' });
+    }
+    guest.ipc.emit(RSB_NOOPENER_HINT_CHANNEL, { sender: guest, senderFrame: guest.mainFrame }, request.url, '', true);
+    expect(open({ ...request, postBody: {} })).toMatchObject({ action: 'allow' });
+    expect(open({ ...request, url: 'file:///blocked.txt', features: 'noopener' })).toEqual({ action: 'deny' });
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['direct URL', 'https://accounts.example.com/oauth'],
     ['about:blank', 'about:blank'],
@@ -368,7 +498,7 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
       createWindow: (options: { webContents: WebContents }) => WebContents;
     };
     expect(response.action).toBe('allow');
-    expect(response.outlivesOpener).toBe(false);
+    expect(response.outlivesOpener).toBe(true);
     expect(response.overrideBrowserWindowOptions.webPreferences).toMatchObject({
       sandbox: true,
       nodeIntegration: false,
@@ -385,6 +515,12 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     expect(opener.send).not.toHaveBeenCalledWith(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
     expect(nativeSurfaceMocks.create).toHaveBeenCalledWith(host, popup);
     expect(popup.setWindowOpenHandler).toHaveBeenCalledOnce();
+    const nestedResponse = popup.getOpenHandler()!({
+      url: 'https://accounts.example.com/nested',
+      disposition: 'foreground-tab',
+    }) as { action: string; outlivesOpener: boolean };
+    expect(nestedResponse.action).toBe('allow');
+    expect(nestedResponse.outlivesOpener).toBe(true);
     expect(host.send).toHaveBeenCalledWith(RSB_BROWSER_POPUP_CHANNEL, {
       url,
       disposition: 'foreground-tab',

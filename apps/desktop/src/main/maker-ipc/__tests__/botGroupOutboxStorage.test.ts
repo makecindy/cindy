@@ -7,13 +7,8 @@ import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BotGroupSendInput, BotGroupSendResult } from '../../../shared/botGroupChat.js';
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxExecution, BotGroupOutboxStoredEntry } from '../../../shared/botGroupOutboxStorage.js';
-vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ dataOwnerId: null, generation: 0 }),
-  isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => '', onAppSessionInvalidated: () => () => {} }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {} }) }));
-vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: () => null }));
-vi.mock('../../cindy-media/ledger.js', () => ({}));
 import * as atomic from '../../utils/atomicWriteFile.js';
-import { createBotGroupOutboxStorage } from '../botGroupOutboxStorage.js';
+import { createBotGroupOutboxStorage } from '../botGroupOutboxCore.js';
 import { createBotGroupOutboxIpc } from '../botGroupOutboxIpc.js';
 
 type Storage = ReturnType<typeof createBotGroupOutboxStorage>;
@@ -84,6 +79,62 @@ it('Host policy preserves parent-format legacy rows byte-for-byte and only resub
   await storage.send(sender, legacySending.input as unknown as BotGroupSendInput, execution, success);
   expect(success).toHaveBeenCalledTimes(1);
   expect((await command(storage, sender, { action: 'snapshot' })).entries.find(row => row.input.clientId === 'legacy-sending')).toMatchObject({ status: 'sent' });
+});
+
+it('drops a rejected confirmed settlement in recoverConfirmed instead of projecting sent forever', async () => {
+  const storage = make(undefined, 'preserve');
+  const sender = windowSender().sender;
+  const row = draft('rejected-confirm');
+  await enqueue(storage, sender, row);
+  const execution = await claim(storage, sender, row);
+  let allowConfirm = false;
+  await storage.send(sender, row.input as unknown as BotGroupSendInput, execution, {
+    send: async (_saved, authority) => {
+      authority.acknowledge('msg-stale', () => {
+        if (!allowConfirm) throw new Error('DEFERRED');
+        return false;
+      });
+      boundary = true;
+      return { ok: true, messageId: 'msg-stale' };
+    },
+  });
+  boundary = false;
+  allowConfirm = true;
+  await storage.recoverReceipts();
+  const after = (await command(storage, sender, { action: 'snapshot' })).entries.find(r => r.input.clientId === 'rejected-confirm');
+  expect(after).toMatchObject({ status: 'failed', errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' });
+  const retried = await command(storage, sender, { action: 'retry', groupId: 'room', clientId: 'rejected-confirm', entryRevision: after!.entryRevision! });
+  expect(retried.entry).toMatchObject({ status: 'sending' });
+  expect(retried.entry?.deliveryPending).toBeUndefined();
+});
+
+it('reports an unknown send result and requires manual retry after an embedded handoff', async () => {
+  const storage = make(undefined, 'preserve');
+  const { sender } = windowSender();
+  const row = draft('rejected-before-reply');
+  await enqueue(storage, sender, row);
+  const execution = await claim(storage, sender, row);
+
+  await expect(storage.send(sender, row.input, execution, {
+    send: async (_saved, authority) => {
+      authority.acknowledge('msg-stale', () => false);
+      return { ok: true, messageId: 'msg-stale' };
+    },
+  })).rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+  const snapshot = await command(storage, sender, { action: 'snapshot' });
+  const unconfirmed = { status: 'failed', retryable: true, errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' };
+  expect(snapshot.entries).toMatchObject([unconfirmed]);
+
+  const embedded = make();
+  const { sender: window } = windowSender();
+  expect((await command(embedded, window, { action: 'snapshot' })).entries).toMatchObject([unconfirmed]);
+  await expect(claim(embedded, window, row)).rejects.toThrow('OUTBOX_NOT_CLAIMABLE');
+  const later = draft('later-in-same-room');
+  await enqueue(embedded, window, later);
+  await expect(claim(embedded, window, later)).resolves.toMatchObject({ clientId: later.input.clientId });
+  const retried = await command(embedded, window, { action: 'retry', ...row.input, entryRevision: snapshot.entries[0]!.entryRevision });
+  expect(retried.entry).toMatchObject({ status: 'sending' });
+  await expect(claim(embedded, window, row)).resolves.toMatchObject({ clientId: row.input.clientId });
 });
 
 it('executes the production IPC adapters with actual sender ownership and legacy-send compatibility', async () => {
@@ -408,17 +459,18 @@ it('settlement write failure keeps the head blocked, retries the known result wi
   expect(success).toHaveBeenCalledTimes(1);
 });
 
-it('transport failures retry the original clientId/payload but content refusals do not auto-retry', async () => {
+it.each(['QUOTE_UNAVAILABLE', 'TOPIC_POST_FORBIDDEN'] as const)('transport failures retry the original clientId/payload but %s does not auto-retry', async errorCode => {
   let storage = make(); const sender = windowSender().sender; const row = draft('a');
   await enqueue(storage, sender, row);
   await storage.send(sender, row.input as unknown as BotGroupSendInput, await claim(storage, sender, row), async () => { throw new Error('connection lost'); });
   storage = make();
   const failed = (await command(storage, sender, { action: 'snapshot' })).entries[0]!;
   expect(failed).toMatchObject({ status: 'failed', retryable: true });
-  const refusing = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(async () => ({ ok: false, errorCode: 'QUOTE_UNAVAILABLE', message: 'gone' }));
+  const refusing = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(async () => ({ ok: false, errorCode, message: 'refused' }));
   await storage.send(sender, row.input as unknown as BotGroupSendInput, await claim(storage, sender, row), refusing);
   expect(refusing.mock.calls[0]![0]).toEqual(row.input);
-  expect((await command(storage, sender, { action: 'snapshot' })).entries[0]).toMatchObject({ status: 'failed', retryable: false, quote: null });
+  expect((await command(storage, sender, { action: 'snapshot' })).entries[0]).toMatchObject({ status: 'failed', retryable: false });
+  if (errorCode === 'QUOTE_UNAVAILABLE') expect((await command(storage, sender, { action: 'snapshot' })).entries[0]?.quote).toBeNull();
   await expect(claim(storage, sender, row)).rejects.toThrow('NOT_CLAIMABLE');
 });
 

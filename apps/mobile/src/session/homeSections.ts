@@ -1,11 +1,10 @@
 import { isTeammateOwnInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
-  isSessionProjectNotificationsMuted,
   type ProjectAliasesByDevice,
 } from '@cindy/maker-shared/project-alias-sync';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
 import { getMobileOfflineInboxIntent } from './offlineInboxIntents';
-import { orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
+import { mobileTaskInboxContextSignals } from './teammateWorkspaceTasks';
 import type { HomePinnedSort } from './homeDisplaySettings';
 import { i18n } from '@/i18n';
 import {
@@ -63,7 +62,13 @@ export type HomeTaskRow =
 
 export type HomeRow = HomeTaskRow;
 
-export type HomeSection<Row extends HomeRow = HomeRow> = { data: Row[]; key: string; title: string | null; count?: number };
+export type HomeSection<Row extends HomeRow = HomeRow> = {
+  data: Row[];
+  key: string;
+  title: string | null;
+  count?: number;
+  projectSummary?: string;
+};
 
 export const HOME_MAIN_SECTION_KEY = 'main';
 
@@ -666,6 +671,18 @@ function snoozeLabel(until: number, pendingSync = false): string {
   return pendingSync ? `${base} · ${i18n.t('devices.list.menu.inbox.pendingSync')}` : base;
 }
 
+function workingProjectSummary(rows: readonly HomeRow[]): string | undefined {
+  const names = new Set<string>();
+  for (const row of rows) {
+    if (row.kind !== 'session' || row.source !== 'project') continue;
+    const name = row.projectLabel?.trim();
+    if (!name || names.has(name)) continue;
+    if (names.size === 3) return [...names].join(' · ') + '…';
+    names.add(name);
+  }
+  return names.size ? [...names].join(' · ') : undefined;
+}
+
 export function buildInboxHomeSections(
   home: MobileHomePresentation,
   collapsed: ReadonlySet<string>,
@@ -692,16 +709,13 @@ export function buildInboxHomeSections(
       if (row.kind !== 'session') continue;
       for (const item of row.item.automationGroup?.items ?? [row.item]) {
         const task = item.session;
-        const canonicalDeviceId = (task as RemoteSession).canonicalDeviceId;
         const group = taskInboxSection(task, {
           ...taskInboxSignalsFromRank(sessionPriorityRank(task.id, ctx), naturalPriorityRankForId(task.id, ctx)),
-          following: item.scheduleInfo?.hasActiveFollowUp === true
-            || extraFollowingSessionKeys?.has(orcaLeadSessionKey(task.id, task.deviceLinkDeviceId)) === true
-            || (!!canonicalDeviceId
-              && extraFollowingSessionKeys?.has(orcaLeadSessionKey(task.id, canonicalDeviceId)) === true),
+          ...mobileTaskInboxContextSignals(task as RemoteSession, item.scheduleInfo?.hasActiveFollowUp, {
+            projectAliases, orcaLeadFollowingKeys: extraFollowingSessionKeys,
+          }),
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
           turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
-          projectMuted: isSessionProjectNotificationsMuted(task, projectAliases),
         }, nowMs);
         if (!group) continue;
         if (group === 'inbox' && inboxCompletePreviewIds?.has(task.id)) continue;
@@ -735,6 +749,7 @@ export function buildInboxHomeSections(
       : 0);
     const key = `inbox-${group}`;
     sections.push({ key, title: i18n.t(`devices.list.menu.inbox.${group}`), count: data.length,
+      projectSummary: group === 'working' ? workingProjectSummary(data) : undefined,
       data: collapsed.has(key) ? [] : data });
   }
   return sections;

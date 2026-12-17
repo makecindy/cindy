@@ -13,6 +13,13 @@ beforeAll(async () => {
 });
 
 describe('mobile chatErrorExplain & provider attribution', () => {
+  it('shows the mobile language variant with the plugin name instead of interpreting HTTP status in the text', () => {
+    expect(localizeAgentError('acp-action-required', null, 'HTTP 529. Contact your administrator.', undefined, undefined, {
+      pluginEngineName: 'Example Worker',
+      actionRequired: { userMessages: { zh: '请联系管理员关联组织。' }, action: 'open-plugin-settings' },
+    })).toBe('Example Worker：请联系管理员关联组织。');
+  });
+
   it('resolves external provider names while keeping Cindy AI (xd) generic', () => {
     expect(resolveMobileExternalProviderName({ providerId: 'anthropic' })).toBe('Anthropic');
     expect(resolveMobileExternalProviderName({ providerId: 'openai' })).toBe('OpenAI');
@@ -43,6 +50,9 @@ describe('mobile chatErrorExplain & provider attribution', () => {
       .toContain('模型供应商暂时繁忙');
     expect(resolveMobileErrorExplain({ message: '529 overloaded_error', reason: 'upstream-overload', providerId: 'xd' }, t))
       .toMatchObject({ title: '为什么提示服务繁忙', summary: expect.stringContaining('模型供应商当前计算资源紧张') });
+
+    expect(localizeAgentError('upstream-server-error', null, 'The upstream model service returned a server error.', undefined, undefined, { providerId: 'openai' }))
+      .toBe(i18n.t('session.tail.upstreamServerErrorWithProvider', { provider: 'OpenAI' }));
 
     expect(localizeAgentError('upstream-stream-interrupted', null, 'Response API in-stream error', undefined, undefined, { providerId: 'openai' }))
       .toContain('OpenAI 返回回复时中途中断');

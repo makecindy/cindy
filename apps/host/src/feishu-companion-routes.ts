@@ -16,10 +16,8 @@ export interface FeishuCompanionPorts {
   canRun(id: string): boolean;
   ensureCanonical(id: string, check: () => void): Promise<{ sessionId: string }>;
   primaryRoute(config: Record<string, unknown>): Promise<BotModelRoute | null>;
-  restore(id: string): Promise<unknown>;
 }
-export function hostFeishuCompanionPorts(assembly: () => ReturnType<typeof createHostCompanionAssembly> | null,
-  restore: FeishuCompanionPorts['restore']): FeishuCompanionPorts {
+export function hostFeishuCompanionPorts(assembly: () => ReturnType<typeof createHostCompanionAssembly> | null): FeishuCompanionPorts {
   return {
     canRun: id => assembly()?.runtime()?.canRun(id) === true,
     captureHome: async id => (await assembly()?.runtime()?.captureHome(id)) ?? null,
@@ -30,7 +28,6 @@ export function hostFeishuCompanionPorts(assembly: () => ReturnType<typeof creat
       return local.ensureCanonical(id, check);
     },
     primaryRoute: async config => (await assembly()?.local()?.readEffectiveBotModelChain(config))?.[0] ?? null,
-    restore,
   };
 }
 export function createHostFeishuCompanionRoutes(p: FeishuCompanionPorts & {
@@ -45,7 +42,7 @@ export function createHostFeishuCompanionRoutes(p: FeishuCompanionPorts & {
     const check = () => { p.check(); home.assertCurrent(); };
     check();
     const lanes = createBotChannelLanes({ captureOwner: () => ({ userDataDir: p.root, assertCurrent: check }),
-      primaryRoute: p.primaryRoute, restore: p.restore, created: p.created, onDeletedArchive() {},
+      primaryRoute: p.primaryRoute, created: p.created,
       syncLane: sync.syncBotLanePermission, syncLinked: sync.syncBotLinkedLanePermissions });
     if (create && target.kind === 'channel') {
       const lane = await lanes.ensure({ botId, routeKey: target.routeKey, title: target.title });
@@ -84,7 +81,7 @@ export function createHostFeishuCompanionRoutes(p: FeishuCompanionPorts & {
       };
     },
     async official(botId: string, externalKey: string, subject: string | undefined, provider: string) {
-      if (provider !== 'feishu') throw new Error('COMPANION_UNAVAILABLE');
+      if (!isHostOfficialCompanionProvider(provider)) throw new Error('COMPANION_UNAVAILABLE');
       const lane = officialCompanionLane(provider, externalKey, subject);
       const result = await resolve({ botId, create: true, target: { kind: 'channel', ...lane } });
       if (!result?.ok) throw new Error('COMPANION_UNAVAILABLE');
@@ -97,6 +94,15 @@ export function createHostFeishuCompanionRoutes(p: FeishuCompanionPorts & {
   };
 }
 
-export function isHostFeishuCompanionLane(link: { role: string | null; routeKey: string | null }) {
-  return link.role === 'canonical' || link.role === 'channel' && link.routeKey?.startsWith('im:feishu:') === true;
+export const HOST_OFFICIAL_COMPANION_PROVIDERS = ['feishu', 'wecom'] as const;
+export type HostOfficialCompanionProvider = (typeof HOST_OFFICIAL_COMPANION_PROVIDERS)[number];
+export function isHostOfficialCompanionProvider(provider: string): provider is HostOfficialCompanionProvider {
+  return (HOST_OFFICIAL_COMPANION_PROVIDERS as readonly string[]).includes(provider);
+}
+
+const WECOM_OFFICIAL_LANE = /^im:wecom:official:[0-9a-f]{64}$/;
+export function isHostRunnableCompanionLane(link: { role: string | null; routeKey: string | null }) {
+  if (link.role === 'canonical') return true;
+  if (link.role !== 'channel' || !link.routeKey) return false;
+  return link.routeKey.startsWith('im:feishu:') || WECOM_OFFICIAL_LANE.test(link.routeKey);
 }

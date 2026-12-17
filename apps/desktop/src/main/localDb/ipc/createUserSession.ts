@@ -1,8 +1,8 @@
 import { isAbsolute } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../client/current.js';
 import { sessions } from '../schema.js';
-import { projectForNewTask } from '../../mcp-integrations/projectManagementCore.js';
+import { projectForNewTask, projectForUserTask } from '../../mcp-integrations/projectManagementCore.js';
 import { openSession } from '../sessionOpening.js';
 import { sessionCreateToRow, sessionToCamel, normalizeRemoteHostId } from '../mapper.js';
 import { ensureDialogueWorkspaceDir } from '../dialogueWorkspace.js';
@@ -22,7 +22,10 @@ import { managedWorktreeRoot } from '../../worktree/managedResourcePath.js';
 import { withWorktreeResourceLocks } from '../../worktree/resourceLock.js';
 import { createLogger } from '../../logger.js';
 import { withSessionRouteLock } from '../sessionRouteLock.js';
+import { createWorktreeCreateProgressEmitter } from '../../worktree/createProgressThrottleCore.js';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../worktree/types.js';
+import type { WorktreeProvisioningProgress } from '../../../shared/worktreeProvisioning.js';
+import { isValidWorktreeSparseProfileId } from '../../../shared/worktreeSparseProfile.js';
 
 const log = createLogger('local-db-sessions');
 const inflightLocalPluginWorktreeCreates = new WeakMap<object, Set<string>>();
@@ -37,15 +40,23 @@ function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
 }
 
 export interface UserSessionCreatePorts {
+  review?: { parentId: string; operationId: string; token: string };
+  expectedWorkspaceKind?: 'dialogue' | 'project';
   assertCurrent?: () => void;
   assertBeforeInsert?: () => void;
+  didInsert?: () => void;
   ignoreLocalDraftDefaults?: boolean;
   resolveContextWindow?: (session: ContextWindowSession) => number | null;
   senderId: number;
   userDataDir: string;
   notifyPluginSessionCreated(input: { sessionId: string; workdir?: string }): void;
+  onWorktreeCreateProgress?: (sessionId: string, progress: WorktreeProvisioningProgress) => void;
   localPluginWorktrees?: {
-    create(request: CreateWorktreeReq, assertCurrent: () => void): Promise<CreateWorktreeResp>;
+    create(
+      request: CreateWorktreeReq,
+      assertCurrent: () => void,
+      onProgress?: (progress: WorktreeProvisioningProgress) => void,
+    ): Promise<CreateWorktreeResp>;
     discard(sessionId: string, path: string, canRemove: () => Promise<boolean>): Promise<unknown>;
   };
 }
@@ -149,10 +160,22 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       const request = requireObject(localPluginWorktree, 'localPluginWorktree');
       const name = requireString(request.name, 'worktree.name');
       const sourceBranch = requireString(request.sourceBranch, 'worktree.sourceBranch');
+      const sparseProfile = request.sparseProfile === undefined
+        ? undefined
+        : requireString(request.sparseProfile, 'worktree.sparseProfile');
       if (name.length > 20 || sourceBranch.length > 1024 || sourceBranch.startsWith('-') || sourceBranch.includes('\0')) {
         throwIpcError('INVALID_PARAMS', 'Invalid worktree name or source branch');
       }
-      worktreeRequest = { sessionId: id, baseRepo: explicitWorkingDir, name, sourceBranch };
+      if (sparseProfile !== undefined && !isValidWorktreeSparseProfileId(sparseProfile)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid worktree sparse profile');
+      }
+      worktreeRequest = {
+        sessionId: id,
+        baseRepo: explicitWorkingDir,
+        name,
+        sourceBranch,
+        ...(sparseProfile ? { sparseProfile } : {}),
+      };
     }
     assertRendererSessionSourceAllowed({
       source: bodyObj.source,
@@ -160,11 +183,17 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       remoteHostId: createBody?.remoteHostId,
       userData: ports.userDataDir,
     });
-    const membership = requestedKind === 'project' && !createBody?.remoteHostId
-      ? await projectForNewTask(explicitWorkingDir, createBody?.projectDir)
-      : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
+    const localUserProject = createBody?.workspaceKind === 'project' && !createBody.remoteHostId &&
+      createBody.projectDir === undefined && !ports.review && !createBody.source && !isDeviceLinkInvoke();
+    const membership = localUserProject && explicitWorkingDir
+      ? await projectForUserTask(explicitWorkingDir)
+      : requestedKind === 'project' && !createBody?.remoteHostId
+        ? await projectForNewTask(explicitWorkingDir, createBody?.projectDir)
+        : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
     assertOwner();
     const workspaceKind = membership?.workspaceKind ?? requestedKind;
+    if (ports.expectedWorkspaceKind && ports.expectedWorkspaceKind !== workspaceKind)
+      throwIpcError('PRECONDITION_FAILED', 'Project membership changed before task creation');
     const workingDir =
       workspaceKind === 'dialogue' && !explicitWorkingDir
         ? ensureDialogueWorkspaceDir(id, now)
@@ -210,10 +239,12 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     let insertRow: Awaited<ReturnType<typeof openSession>>['row'];
     let row: typeof sessions.$inferSelect | undefined;
     try {
-      ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner,
+      ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner, assertWritable: ports.assertBeforeInsert ? assertOwner : undefined,
         body: { ...createBody, ...membership, workspaceKind, workingDir },
+        ...(ports.review ? { source: 'review' as const,
+          finalize: () => ({ permissionMode: 'ask' as const, parentSessionId: ports.review!.parentId }) } : {}),
         ...(ports.ignoreLocalDraftDefaults ? { ignoreLocalDraftDefaults: true } : {}),
-        ...(provisional || worktreeRequest ? { deferGitInit: true } : {}),
+        ...(ports.review || provisional || worktreeRequest ? { deferGitInit: true } : {}),
       }, async (prepared, assertCurrent) => {
         if (worktreeRequest && worktrees) {
           const request = worktreeRequest;
@@ -233,7 +264,14 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
             ownerInflight.add(id);
           }, undefined, () => 'createUserSession:reserve');
           try {
-            const result = await worktrees.create(request, assertCurrent);
+            const onProgress = ports.onWorktreeCreateProgress
+              ? createWorktreeCreateProgressEmitter((progress) => {
+                  ports.onWorktreeCreateProgress?.(request.sessionId, progress);
+                })
+              : undefined;
+            const result = await (onProgress
+              ? worktrees.create(request, assertCurrent, onProgress)
+              : worktrees.create(request, assertCurrent));
             if (!result.ok) throwIpcError('PRECONDITION_FAILED', 'Could not create the task worktree');
             const worktreePath = normalizeWorkingDirForStorage(result.meta.path)!;
             const isWorktreeUnclaimed = async () => {
@@ -275,7 +313,19 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
         const insert = async () => {
           assertCurrent();
           ports.assertBeforeInsert?.();
-          await db.insert(sessions).values(prepared).run();
+          const review = ports.review;
+          if (review) {
+            db.transaction(t => {
+              const owned = t.get(sql`SELECT 1 FROM review_start_receipts r JOIN messages m
+                ON m.session_id=r.source_session_id AND m.client_id='review:source-lease:v1' AND m.content=r.original_token
+                WHERE r.source_session_id=${review.parentId} AND r.operation_id=${review.operationId}
+                AND r.owner_scope=${owner!.userId} AND r.original_token=${review.token}
+                AND r.child_id=${id} AND r.phase='card-created'`);
+              if (!owned) throwIpcError('PRECONDITION_FAILED', 'Reviewer reservation changed');
+              t.insert(sessions).values(prepared).run();
+            }, { behavior: 'immediate' });
+          } else await db.insert(sessions).values(prepared).run();
+          ports.didInsert?.();
         };
         if (resource) await withWorktreeMutation([resource], insert);
         else await insert();
@@ -292,7 +342,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       return sessionToCamel({ ...row, messageCount: 0 });
     }
     if (
-      insertRow.workspaceKind === 'project' &&
+      !ports.review && insertRow.workspaceKind === 'project' &&
       insertRow.workingDir &&
       !insertRow.remoteHostId &&
       isRetainableProjectSession(insertRow)

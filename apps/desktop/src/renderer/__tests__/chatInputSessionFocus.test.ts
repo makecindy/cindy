@@ -102,8 +102,9 @@ describe('ChatInput session switch focus contract', () => {
 
   it('enables storageKey refocus for routed session and new-draft views', () => {
     expect(sessionViewSource).toContain(
-      'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
+      'const isPrimarySessionView = routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode);',
     );
+    expect(sessionViewSource).toContain('const ownsRoute = paneFocused && isPrimarySessionView;');
     expect(sessionViewSource).toContain('focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}');
     expect(sessionViewSource).toContain('keyboardShortcutsEnabled={ownsHardwareTaskActions}');
     expect(sessionViewSource).toContain(
@@ -141,16 +142,9 @@ describe('ChatInput session switch focus contract', () => {
     expect(newMakerDraftRouteSource).toContain('focusOnStorageKeyChange');
   });
 
-  it('lets only the route-owned session update the shared project scope', () => {
-    const projectScopeEffect = extractBetween(
-      sessionViewSource,
-      '}, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);',
-      'const pendingSendRef = useRef<{',
-    );
-
-    expect(projectScopeEffect).toContain('if (!ownsRoute) return;');
-    expect(projectScopeEffect).toContain('setLastWorkingDir(session.workingDir);');
-    expect(projectScopeEffect).toContain('setLastWorkingDir(null);');
+  it('passes route ownership and device origin to the local project scope hook', () => {
+    const sessionHooks = extractBetween(sessionViewSource, 'const isRemoteSession =', 'const pendingSendRef = useRef<{');
+    expect(sessionHooks).toContain('useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);');
   });
 
   it('keeps deferred editor mount autofocus at the draft end', () => {
@@ -440,12 +434,13 @@ describe('ChatInput session switch focus contract', () => {
     expect(sendMessageBlock).toContain('return makerChatStore.sendMessage(');
   });
 
-  it('keeps MRU ordering scoped to the installed shortcut row and subscribes to updates', () => {
-    expect(pluginPageSource).toContain(
-      'window.electronAPI.ghosts.onRecentUsageChanged(({ ids }) => {',
+  it('sorts installed items purely by latest timestamp without MRU or unread flags', () => {
+    expect(pluginPageSource).not.toContain('window.electronAPI.ghosts.onRecentUsageChanged');
+    expect(pluginPageSource).toMatch(
+      /sortInstalledForDisplay\(searchedInstalledItems, \{ locale: marketLocale \}\)/,
     );
-    expect(pluginPageSource).toMatch(/sortInstalledForDisplay\(searchedInstalledItems, \{/);
-    expect(pluginPageSource).toContain('recentIds: recentGhostIds');
+    expect(pluginPageSource).not.toContain('recentIds: recentGhostIds');
+    expect(pluginPageSource).not.toContain('unreadAtById');
     expect(pluginPageSource).not.toContain('sortInstalledForDisplay(ghosts');
     expect(pluginPageSource).not.toContain('sortInstalledForDisplay(installedItems');
   });

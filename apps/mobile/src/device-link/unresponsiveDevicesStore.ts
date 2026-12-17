@@ -6,6 +6,7 @@ import {
   createDeviceResponsivenessBreaker,
   type BreakerSendSlot,
   type BreakerSettleOutcome,
+  type ExpediteProbeOptions,
 } from '@cindy/maker-shared/device-responsiveness';
 
 const unresponsive = new Set<string>();
@@ -75,6 +76,13 @@ const breaker = createDeviceResponsivenessBreaker({
 
 export function isDeviceProbeDue(deviceId: string): boolean {
   return breaker.probeDue(deviceId);
+}
+
+export function expediteDeviceResponsivenessProbe(
+  deviceId: string,
+  options?: ExpediteProbeOptions,
+): boolean {
+  return breaker.expediteProbe(deviceId, options);
 }
 
 export const DEVICE_RESPONSIVENESS_PROBE_CHANNEL = 'local-db:sessions:list';

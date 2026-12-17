@@ -1,5 +1,6 @@
 import { scrubProviderShareLabel } from '@cindy/device-link';
-import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
+import type { ProviderView } from '@cindy/model-providers/registry';
+import type { AgentKind, CatalogModel } from '@cindy/model-providers/types';
 import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 import { parseCompanionModelGroups, type CompanionModelGroup } from './companionProfileData';
 import {
@@ -15,76 +16,35 @@ const BRAND_FALLBACK_NAME = new Map<string, string>(
   CONNECTION_BRAND_OPTIONS.map(({ value, label }) => [CONNECTION_BRANDS[value], label]),
 );
 
-function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name'>, logoKind?: string | null): string {
-  if (!route.id.startsWith('auto:')) return route.name;
+function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name' | 'customName'>, logoKind?: string | null): string {
+  if (route.customName || !route.id.startsWith('auto:')) return route.name;
   const fallback = (logoKind && BRAND_FALLBACK_NAME.get(logoKind)) || route.name;
   const cleaned = scrubProviderShareLabel(route.name, [], fallback).replace(COPY_SUFFIX, '').trim();
   return cleaned || fallback;
 }
 
-export const MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
+import { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } from './pluginEngineIdentity';
+export { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } from './pluginEngineIdentity';
 export const MODEL_GROUPS_FILTER_ID = 'model-groups';
 
-export function isMobileSourceRouteProviderId(providerId: string | null | undefined): boolean {
-  return !!providerId && providerId.startsWith(MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX);
-}
-
-export interface HostSourceRouteMember {
-  providerId: string;
-  agentDeviceId?: string;
-  accountId?: string;
-  off?: boolean;
-  sameModelsOnly?: boolean;
-}
-
-export interface HostSourceRoute {
-  id: string;
-  name: string;
-  hidden?: boolean;
-  sources: HostSourceRouteMember[];
-}
-
-export interface HostExpandedCandidate {
-  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
-  providerId: string;
-  model: string;
-  agentDeviceId?: string;
-  accountId?: string;
-  off?: boolean;
-}
-
-export interface HostUserRouteCandidate {
-  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
-  providerId: string;
-  model: string;
-  agentDeviceId?: string;
-  accountId?: string;
-  off?: boolean;
-  mergedRouteId?: string;
-  mergedModel?: string;
-}
-
-export interface HostUserRoute {
-  id: string;
-  name: string;
-  candidates: HostUserRouteCandidate[];
-}
-
-export interface HostExpandedRoute {
-  id: string;
-  name: string;
-  hidden?: boolean;
-  shown?: boolean;
-  parent: { id: string; name: string; model?: string };
-  candidates: HostExpandedCandidate[];
-}
-
-export interface HostModelGroupsPayload {
-  groups: CompanionModelGroup[];
-  sourceRoutes: HostSourceRoute[];
-  expandedRoutes: HostExpandedRoute[];
-  userRoutes?: HostUserRoute[];
-}
+import type {
+  HostExpandedCandidate,
+  HostExpandedRoute,
+  HostModelGroupsPayload,
+  HostSourceRoute,
+  HostSourceRouteMember,
+  HostUserRoute,
+  HostUserRouteCandidate,
+} from './coldStartProjectionTypes';
+export type {
+  HostExpandedCandidate,
+  HostExpandedRoute,
+  HostModelGroupsPayload,
+  HostSourceRoute,
+  HostSourceRouteMember,
+  HostUserRoute,
+  HostUserRouteCandidate,
+} from './coldStartProjectionTypes';
 
 const rec = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -121,6 +81,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
         return [{
           id,
           name,
+          ...(entry.customName === true ? { customName: true } : {}),
           ...(entry.hidden === true ? { hidden: true } : {}),
           sources,
         }];
@@ -204,6 +165,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
 export interface MobileSourceRouteHit {
   route: HostExpandedRoute;
   candidate: HostExpandedCandidate & { agentKind: 'cc' | 'codex' | 'pi' };
+  providerSource: ProviderView['source'];
 }
 
 export interface MobileSourceRouteProviders {
@@ -352,15 +314,16 @@ export function withMobileSourceRouteProviders(
         models[picked.agent]![existingModel.index] = modelEntry;
         existingModel.rank = picked.rank;
       }
+      const hit = { route: child, candidate: picked.candidate, providerSource: picked.member.provider.source };
       const agentHitKey = `${id}\u0000${picked.agent}\u0000${picked.model.id}`;
       if (picked.rank > (hitAgentRank.get(agentHitKey) ?? 0)) {
         hitAgentRank.set(agentHitKey, picked.rank);
-        hitsByAgent.set(agentHitKey, { route: child, candidate: picked.candidate });
+        hitsByAgent.set(agentHitKey, hit);
       }
       const plainHitKey = `${id}\u0000${picked.model.id}`;
       if (picked.rank > (hitPlainRank.get(plainHitKey) ?? 0)) {
         hitPlainRank.set(plainHitKey, picked.rank);
-        hits.set(plainHitKey, { route: child, candidate: picked.candidate });
+        hits.set(plainHitKey, hit);
       }
       byRoute.set(child.id, id);
       routeRepModel.set(child.id, picked.model.id);

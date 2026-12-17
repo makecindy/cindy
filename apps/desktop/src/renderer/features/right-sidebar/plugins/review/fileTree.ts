@@ -59,14 +59,18 @@ interface MutableDirectory {
   files: ReviewFileTreeFileNode[];
 }
 
+function filterReviewDiffsByPath(diffs: readonly FileDiff[], query: string): FileDiff[] {
+  const normalizedQuery = query.trim().toLowerCase().normalize('NFC');
+  return normalizedQuery
+    ? diffs.filter((diff) => diff.path.toLowerCase().normalize('NFC').includes(normalizedQuery))
+    : [...diffs];
+}
+
 export function buildFilteredReviewFileTree(
   diffs: readonly FileDiff[],
   query: string,
 ): { nodes: ReviewFileTreeNode[]; matchedDiffs: FileDiff[] } {
-  const normalizedQuery = query.trim().toLowerCase();
-  const matchedDiffs = normalizedQuery
-    ? diffs.filter((diff) => diff.path.toLowerCase().includes(normalizedQuery))
-    : [...diffs];
+  const matchedDiffs = filterReviewDiffsByPath(diffs, query);
   return {
     nodes: buildReviewFileTree(matchedDiffs),
     matchedDiffs,
@@ -78,10 +82,7 @@ export function filterReviewFileJumpResults(
   query: string,
   limit = REVIEW_FILE_JUMP_RESULT_LIMIT,
 ): { results: ReviewFileJumpResult[]; overflowCount: number; totalMatches: number } {
-  const normalizedQuery = query.trim().toLowerCase();
-  const matchedDiffs = normalizedQuery
-    ? diffs.filter((diff) => diff.path.toLowerCase().includes(normalizedQuery))
-    : [...diffs];
+  const matchedDiffs = filterReviewDiffsByPath(diffs, query);
   const totalMatches = matchedDiffs.length;
   const limited = matchedDiffs.slice(0, limit);
   return {

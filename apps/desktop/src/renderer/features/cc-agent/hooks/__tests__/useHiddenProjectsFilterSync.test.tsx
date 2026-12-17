@@ -5,6 +5,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PROJECTS_KEY, useSidebarFilter } from '../useSidebarFilter';
 import { useHiddenProjects } from '../useHiddenProjects';
+import { useNewMakerWorkspaceVisibility } from '../useNewMakerWorkspaceVisibility';
+import { getDraft, patchDraft, setNewMakerDraftOwner } from '@/state/newMakerDraft';
+import { getLastCreatedTaskWorkspace, rememberCreatedTaskWorkspace, resolveDeviceSwitchWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { getDraft as getComposerDraft, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
+import { NEW_MAKER_DRAFT_KEY } from '../../newMakerDraftKeys';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { restoreSelectedHiddenProject } from '../../lib/sidebarProjectRestore';
@@ -71,6 +76,57 @@ beforeEach(() => {
 });
 
 describe('hidden-project filter synchronization', () => {
+  it('drops only the removed local workspace on first render, reopen and device fallback', () => {
+    Object.assign(window.electronAPI, { platform: 'win32' });
+    const path = 'C:\\Work\\Game';
+    initialHiddenProjectKeys = ['local:c:/work/GAME/'];
+    setNewMakerDraftOwner('owner-a');
+    patchDraft({ workingDir: path, extraDirs: ['C:/extra'] });
+    rememberCreatedTaskWorkspace('owner-a', { workingDir: path, deviceId: null, deviceName: null, remoteHostId: null });
+    localStorage.removeItem('cindy:lastDeviceTaskWorkspace:v1:owner-a');
+    const text = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Unsent message' }] }] };
+    const bot = { type: 'mentionChip', attrs: { kind: 'bot', path: 'buddy' } };
+    const survivingContent = [...text.content[0].content, bot];
+    saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
+      text: { ...text, content: [{ type: 'paragraph', content: [
+        ...survivingContent, { type: 'mentionChip', attrs: { kind: 'file', path: 'src/index.ts' } },
+      ] }] }, attachments: [],
+    });
+
+    for (let open = 0; open < 2; open++) {
+      const view = renderHook(() => useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY));
+      const { savedDraft, visibleWorkingDir } = view.result.current;
+      expect(savedDraft).toMatchObject({ workingDir: null, explicitNoProject: true, extraDirs: [] });
+      expect(getDraft().workingDir).toBeNull();
+      expect(getComposerDraft(NEW_MAKER_DRAFT_KEY)?.text?.content?.[0]?.content).toEqual(survivingContent);
+      const last = getLastCreatedTaskWorkspace('owner-a')!;
+      expect(visibleWorkingDir(last.workingDir, last.deviceId, last.remoteHostId)).toBeNull();
+      const local = resolveDeviceSwitchWorkspace('owner-a', null);
+      expect(visibleWorkingDir(local.workingDir, null, local.remoteHostId)).toBeNull();
+      expect(visibleWorkingDir(path, 'studio')).toBe(path);
+      expect(visibleWorkingDir(path, null, 'ssh')).toBe(path);
+      expect(visibleWorkingDir('C:/Work/Other', null)).toBe('C:/Work/Other');
+      view.unmount();
+    }
+  });
+
+  it('reacts to removal and explicit restoration only within the active owner', () => {
+    setNewMakerDraftOwner('owner-a');
+    patchDraft({ workingDir: '/workspace/a' });
+    const view = renderHook(() => useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY));
+    const publish = (keys: string[], stamp = OWNER_STAMP) => act(() => {
+      for (const listener of hiddenProjectsListeners) listener(keys, stamp);
+    });
+    publish([PROJECT_A], { dataOwnerId: 'owner-b', ownerGeneration: 2 });
+    expect(getDraft().workingDir).toBe('/workspace/a');
+    publish([PROJECT_A]);
+    expect(view.result.current.savedDraft.workingDir).toBeNull();
+    publish([]);
+    act(() => patchDraft({ workingDir: '/workspace/a' }));
+    expect(view.result.current.savedDraft.workingDir).toBe('/workspace/a');
+    view.unmount();
+  });
+
   it('prunes the hidden project in every mounted renderer without toggling it back', () => {
     window.localStorage.setItem(PROJECTS_KEY, JSON.stringify([PROJECT_A, PROJECT_B]));
     const firstWindow = renderHook(() => useSyncedSidebarFilter());

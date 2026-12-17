@@ -506,5 +506,63 @@ Please help me optimize this function.`;
       expect(unattributedCat.estimatedTokens).toBeGreaterThan(0);
       expect(result.totalBasisTokens).toBe(reportedContextTokens);
     });
+
+    it('treats non-resumed agent_switch as active context boundary and preserves persisted handoffTokens after trimming', () => {
+      const messages: ContextBreakdownMessageRow[] = [
+        {
+          id: 'pre-switch',
+          clientId: 'client-pre',
+          role: 'user',
+          content: 'A'.repeat(40_000),
+          createdAt: 100,
+        },
+        {
+          id: 'switch-fresh',
+          clientId: 'client-switch-fresh',
+          role: 'agent_switch',
+          content: JSON.stringify({
+            fromAgentKind: 'cc',
+            toAgentKind: 'codex',
+            resumed: false,
+            handoff: 'shortened preview',
+            handoffTokens: 12_500,
+          }),
+          createdAt: 200,
+        },
+        {
+          id: 'switch-resumed',
+          clientId: 'client-switch-resumed',
+          role: 'agent_switch',
+          content: JSON.stringify({
+            fromAgentKind: 'codex',
+            toAgentKind: 'cc',
+            resumed: true,
+            handoff: 'delta',
+          }),
+          createdAt: 250,
+        },
+        {
+          id: 'post-switch',
+          clientId: 'client-post',
+          role: 'user',
+          content: 'Continue after switch',
+          createdAt: 300,
+        },
+      ];
+
+      const result = computeContextBreakdown({
+        sessionId: 'session-agent-switch',
+        reportedContextTokens: 0,
+        reportedContextWindow: 200_000,
+        messages,
+      });
+
+      expect(result.hasContextRebuild).toBe(true);
+      expect(result.messageCount).toBe(1);
+      expect(result.topItems.some((item) => item.clientId === 'client-pre')).toBe(false);
+      expect(result.topItems.some((item) => item.clientId === 'client-post')).toBe(true);
+      const unattributedCat = result.categories.find((c) => c.key === 'unattributed')!;
+      expect(unattributedCat.estimatedTokens).toBe(12_500);
+    });
   });
 });

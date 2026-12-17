@@ -12,7 +12,7 @@ import { notificationKeyPayload, delegationPayload, MAX_GRANT_LIFETIME_MS, type 
 import { AgentNetClient, createDelegationApprover, submitJoin, uploadEncryptedMedia, openEncryptedMedia } from '@cindy/agent-net-relay/client';
 import { DeviceLinkClient, PROTOCOL_VERSION, issueRelayDeviceCert, sharedTaskHostPeer, providerShareHostPeer,
   sharedTaskGuestPeer, providerShareGuestPeer, isSharedTaskAttachment, buildAttachmentOssRef, type Envelope, type InvokePayload } from '@cindy/device-link';
-import { createProviderShareApi, createSharedTaskApi } from '@cindy/device-link';
+import { authorizeSharedTaskOperation, createProviderShareApi, createSharedTaskApi, probeSharedTaskHost } from '@cindy/device-link';
 import { AgentNetSharingClient } from '../sharingClient.js';
 import { AgentNetSharingTransport } from '../sharingTransport.js';
 import { grantAgentNetSharingExecutor, revokeAgentNetSharingExecutor, checkAgentNetSharingExecutor } from '../sharingExecutors.js';
@@ -397,10 +397,11 @@ it('binds inbound src and enforces target remote-control preference without trus
 });
 
 it.each([
-  { kind: 'shared-task', ownerOffline: false, purpose: 'revokes only that guest' },
-  { kind: 'provider-share', ownerOffline: false, purpose: 'revokes only that guest' },
-  { kind: 'provider-share', ownerOffline: true, purpose: 'connects to the executor after the owner disconnects' },
-] as const)('carries $kind requests with host-signed member scope and $purpose', async ({ kind, ownerOffline }) => {
+  { kind: 'shared-task', ownerOffline: false, matchingId: false, purpose: 'revokes only that guest' },
+  { kind: 'shared-task', ownerOffline: false, matchingId: true, purpose: 'reads history with matching device IDs' },
+  { kind: 'provider-share', ownerOffline: false, matchingId: false, purpose: 'revokes only that guest' },
+  { kind: 'provider-share', ownerOffline: true, matchingId: false, purpose: 'connects to the executor after the owner disconnects' },
+] as const)('carries $kind requests with host-signed member scope and $purpose', async ({ kind, ownerOffline, matchingId }) => {
   const pair = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const issuer = 'https://auth.example.test';
   const keys = createLocalJWKSet({ keys: [{ ...pair.publicKey.export({ format: 'jwk' }), kid: 'unit-auth', alg: 'RS256' }] });
@@ -408,7 +409,7 @@ it.each([
   sharing.providers.identityCards = { async verify() { return { displayName: 'Unit identity', avatarUrl: null, region: 'global' }; },
     async inspect() { throw new Error('No cross-region fixture'); } };
   const f = await network(false, undefined, true, true, sharing); serve(f.host);
-  const guest = generateIdentity('external-guest');
+  const guest = generateIdentity(matchingId ? 'a-host' : 'external-guest');
   let guestOwnSocket: AgentNetWorkerSocket | undefined;
   if (kind === 'shared-task') {
     const dataDir = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-guest-own-'));
@@ -507,7 +508,8 @@ it.each([
   expect(await visitor.invoke(peer, { channel: 'test:echo', args: ['guest recovered without host restart'] }))
     .toMatchObject({ ok: true, result: 'guest recovered without host restart' });
   expect(await neighbor).toMatchObject({ ok: true, result: 'neighbor during guest restart' });
-  expect(f.sockets.filter(socket => socket.deviceId === 'a-host')).toEqual([hostSocketBeforeRestart]);
+  expect(f.sockets).toHaveLength(4);
+  expect(f.sockets.slice(0, 2).find(socket => socket.deviceId === 'a-host')).toBe(hostSocketBeforeRestart);
   expect(f.host.getStatus()).toBe('online');
   const hostSocket = f.sockets.find(socket => socket.deviceId === 'a-host')!;
   const guestPeer = kind === 'shared-task' ? sharedTaskGuestPeer(resourceId, memberId, guest.deviceId)
@@ -519,8 +521,17 @@ it.each([
   const hostKeys: string[] = [], visitorPushes: unknown[] = [];
   hostSocket.useSessions!({ laneFor: () => 'normal', delegatedOnly: true, handlers: (key) => { hostKeys.push(key); return {
     onOpen: (id) => { hostSocket.session!(key)!.accept(id, { appVersion: 'host' }); },
-    onRequest: (request) => {
+    onRequest: async (request) => {
       const session = hostSocket.session!(key)!;
+      if (kind === 'shared-task' && request.channel === 'local-db:sessions:get') {
+        const detail = await hostTasks.get(resourceId);
+        const decision = authorizeSharedTaskOperation(detail, { accountId: 'guest-account', deviceId: guest.deviceId },
+          String(request.args[0]), 'history.read');
+        session.respond(request.id, decision.allowed
+          ? { ok: true, result: { id: detail.sessionId, title: detail.title } }
+          : { ok: false, error: { code: 'FORBIDDEN', message: decision.reason } });
+        return;
+      }
       session.push('test:event', request.args[0]);
       session.respond(request.id, { ok: true, result: request.args[0] });
     },
@@ -534,6 +545,16 @@ it.each([
   await expect(visiting.open(openPayload, 5000)).resolves.toEqual({ appVersion: 'host' });
   await expect(visiting.request('test:echo', ['session scoped secret'], { timeoutMs: 5000 })).resolves.toEqual({ ok: true, result: 'session scoped secret' });
   await vi.waitFor(() => expect(visitorPushes).toEqual([['test:event', 'session scoped secret']]));
+  if (kind === 'shared-task') {
+    await expect(probeSharedTaskHost(peer, { isCurrent: () => true,
+      get: id => createSharedTaskApi(adapter(guestBusiness)).get(id),
+      openLink: () => visiting.open(openPayload, 5000),
+      invoke: (channel, args) => visiting.request(channel, args, { timeoutMs: 5000 }),
+    })).resolves.toEqual({ ok: true, result: { id: 'unit-session', title: 'Unit shared task' } });
+    await expect(visiting.request('local-db:sessions:get', ['other-session'], { timeoutMs: 5000 }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    expect(hostSocket.scopedPeerTarget(sharedTaskGuestPeer(resourceId, 'other-member', guest.deviceId))).toBeNull();
+  }
   await expect(hostSocket.session!(guestPeer)!.request('test:echo', ['reverse control'], { timeoutMs: 2000 }))
     .resolves.toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
   expect(hostSocket.session!('b-controller')).toBeNull(); expect(memberSocket.session!('a-host')).toBeNull();
@@ -966,6 +987,50 @@ it('keeps a device id superseded for sharing a transport key known through the w
   await vi.waitFor(() => expect(socket.knowsPeer('b-controller')).toBe(true));
   expect([socket.supports('b-controller'), socket.knowsPeer('c-controller-renamed'), socket.certificateFor('b-controller')]).toEqual([false, true, undefined]);
 });
+it('reconnects an official worker with the same credential after repeated HTTP upgrade refusals', async () => {
+  const f = await network(false);
+  f.host.stop();
+  const refusingRelay = new WebSocketServer({ host: '127.0.0.1', port: 0, verifyClient: () => false });
+  cleanup.push(() => new Promise<void>(resolve => refusingRelay.close(() => resolve())));
+  await once(refusingRelay, 'listening');
+  const refusalUrl = 'ws://127.0.0.1:' + (refusingRelay.address() as AddressInfo).port;
+  const attempts: number[] = [];
+  let hostSocket!: AgentNetWorkerSocket;
+  let live!: WebSocket;
+  f.a.transport.createWebSocket = (url, options) => {
+    attempts.push(performance.now());
+    const reject = attempts.length === 2 || attempts.length === 3;
+    live = new WebSocket(reject ? refusalUrl : url, options);
+    return live;
+  };
+  const host = new DeviceLinkClient({
+    getWsUrl: () => 'ws://local-node.invalid', getToken: async () => 'local-node-marker',
+    getHello: () => ({ deviceName: 'Host', platform: 'test', appVersion: 'test', remoteControlEnabled: true, busy: false }),
+    createWebSocket: async () => {
+      hostSocket = await AgentNetWorkerSocket.open({ workerFile: new URL('../../dist/node-worker.mjs', import.meta.url),
+        client: f.a, userId: f.bootstrap.ownerCertificate.subject, module: f.module, udp: false,
+        bindAddress: '127.0.0.1', lanDiscovery: false, verifyUpgradeRefusal: true });
+      return hostSocket;
+    },
+    timing: { reconnectBaseMs: 250, reconnectMaxMs: 2000 },
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+  });
+  cleanup.push(() => host.stop());
+  serve(host);
+  host.start();
+  await host.waitUntilOnline(3000);
+  await vi.waitFor(() => expect(hostSocket.pathTo('b-controller')).toBe('relay'), { timeout: 3000 });
+  await expect(f.controller.openLink('a-host', openPayload), 'host reachable before restart').resolves.toMatchObject({ appVersion: 'test' });
+  expect(await f.controller.invoke('a-host', { channel: 'test:echo', args: ['before'] })).toMatchObject({ ok: true, result: 'before' });
+  live.close(1012, 'service restart');
+  await vi.waitFor(() => expect(attempts).toHaveLength(4), { timeout: 6000 });
+  await host.waitUntilOnline(3000);
+  await vi.waitFor(() => expect(hostSocket.pathTo('b-controller')).toBe('relay'), { timeout: 3000 });
+  expect(attempts[2] - attempts[1]).toBeGreaterThanOrEqual(170);
+  expect(attempts[3] - attempts[2]).toBeGreaterThanOrEqual(345);
+  await expect(f.controller.openLink('a-host', openPayload), 'host reachable after restart').resolves.toMatchObject({ appVersion: 'test' });
+  expect(await f.controller.invoke('a-host', { channel: 'test:echo', args: ['recovered'] })).toMatchObject({ ok: true, result: 'recovered' });
+});
 it('applies a member revocation immediately, rejects its cached restart and keeps another peer usable', async () => {
   const f = await network(false); serve(f.host);
   const identity = generateIdentity('c-controller');
@@ -984,6 +1049,9 @@ it('applies a member revocation immediately, rejects its cached restart and keep
   expect(f.host.getStatus()).toBe('online');
   await expect(AgentNetSocket.open({ client: f.b, userId: f.bootstrap.ownerCertificate.subject, module: f.module,
     udp: false, cachedDirectory, directoryExpiresAt: Date.now() + 1000 })).rejects.toThrow('AGENT_NET_UPGRADE_401');
+  await expect(AgentNetWorkerSocket.open({ workerFile: new URL('../../dist/node-worker.mjs', import.meta.url),
+    client: f.b, module: f.module, userId: f.bootstrap.ownerCertificate.subject, udp: false, cachedDirectory,
+    verifyUpgradeRefusal: true })).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
 });
 it('keeps one usable encrypted connection after both endpoints dial at the same time', async () => {
   const f = await network(false); f.host.stop(); f.controller.stop();

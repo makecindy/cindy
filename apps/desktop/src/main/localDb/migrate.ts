@@ -13,7 +13,7 @@ import {
 import {
   hashMigrationFile,
   listPendingMigrations,
-  readSchemaVersion,
+  readMigrationStartVersion,
   runMigrationReplay,
 } from './migrationRunner';
 import {
@@ -25,6 +25,7 @@ import {
   hasDbMigrationStartupProgressListeners,
 } from './dbMigrationStartupState';
 import { getMigrationRuntimeConfig } from './migrationRuntime';
+import { pinFirstBetaBackup } from './betaBackupPin';
 
 const log = createLogger('migrate');
 
@@ -61,7 +62,7 @@ export async function runMigrations(
     throw new Error(`drizzle 目录不存在：${drizzleDir}`);
   }
 
-  const currentVersion = readSchemaVersion(db);
+  const currentVersion = readMigrationStartVersion(db);
   const pending = listPendingMigrations(drizzleDir, currentVersion);
   log.info(
     JSON.stringify({
@@ -100,7 +101,9 @@ export async function runMigrations(
   try {
     const diskHint = prepareBackupDiskSpace(dbFilePath);
 
+    let backupError: unknown;
     const backupResult = await backupDb(db, dbFilePath, {
+      onFailure: error => { backupError = error; },
       onProgress: ({ totalPages, remainingPages }) => {
         if (totalPages <= 0) return;
         const completedPages = Math.max(0, totalPages - remainingPages);
@@ -114,9 +117,16 @@ export async function runMigrations(
     });
     assertConnectionAvailable?.();
     if (backupResult === null) {
-      throw new Error(`schema migration 前的备份失败，阻断启动${diskHint}`);
+      const failure = new Error(`schema migration 前的备份失败，阻断启动${diskHint}`, { cause: backupError });
+      if (backupError instanceof Error && 'code' in backupError) {
+        Object.assign(failure, { code: backupError.code });
+      }
+      throw failure;
     }
     const backupPath = typeof backupResult === 'string' ? backupResult : null;
+    if (currentVersion >= 0 && backupPath && backupPath !== 'NO_DB_TO_BACKUP') {
+      pinFirstBetaBackup(dbFilePath, backupPath);
+    }
     log.info(
       JSON.stringify({
         event: 'localDb.migrate.backup',
@@ -137,10 +147,20 @@ export async function runMigrations(
 
     let appliedCount = 0;
     try {
-      const apply = () =>
+      db.transaction(() => {
+        const lockedVersion = readMigrationStartVersion(db);
+        if (lockedVersion !== currentVersion) {
+          throw new Error(`schema version changed before migration (${currentVersion} → ${lockedVersion}); restart to replan`);
+        }
+        const lockedPending = listPendingMigrations(drizzleDir, lockedVersion);
+        if (lockedPending.length !== pending.length || lockedPending.some((m, i) =>
+          m.fileName !== pending[i].fileName || m.tsScriptPath !== pending[i].tsScriptPath)) {
+          throw new Error('pending migrations changed before migration; restart to replan');
+        }
         runMigrationReplay(db, {
           drizzleDir,
-          currentVersion,
+          currentVersion: lockedVersion,
+          pending: lockedPending,
           onMigrationStart: (m) => {
             log.info(
               JSON.stringify({
@@ -177,27 +197,20 @@ export async function runMigrations(
                   failure.error instanceof Error ? failure.error.message : String(failure.error),
               }),
             );
+            throw failure.error;
           },
         });
-      if (currentVersion < 110) {
-        db.transaction(() => {
-          apply();
-          initializeTaskTagPresets(db);
-        })();
-      } else {
-        apply();
-      }
+        if (currentVersion < 110) initializeTaskTagPresets(db);
+      }).immediate();
     } catch (err) {
       log.error(
         JSON.stringify({
           event: 'localDb.migrate.apply.failed',
+          code: err instanceof Error && 'code' in err ? err.code : undefined,
           message: err instanceof Error ? err.message : String(err),
           backupPath,
         }),
       );
-      if (backupPath) {
-        restoreDbFromBackup(db, dbFilePath, backupPath, err);
-      }
       throw err;
     }
 
@@ -269,41 +282,4 @@ export function pruneMigrationBackupsToBudget(dbFilePath: string): string[] {
     maxCount: MAX_ISO_BACKUPS,
     maxTotalBytes: isoBackupTotalBudgetBytes(estimateDbSizeBytes(dbFilePath)),
   });
-}
-
-function restoreDbFromBackup(
-  db: Database.Database,
-  dbFilePath: string,
-  backupPath: string,
-  originalErr: unknown,
-): void {
-  try {
-    db.close();
-  } catch (closeErr) {
-    log.warn('[localDb] migrate rollback: db.close() failed', closeErr);
-  }
-  try {
-    fs.copyFileSync(backupPath, dbFilePath);
-    log.warn(
-      JSON.stringify({
-        event: 'migrate_rollback.ok',
-        backupPath,
-        dbFilePath,
-        originalErr: String(originalErr),
-      }),
-    );
-  } catch (copyErr) {
-    log.error(
-      JSON.stringify({
-        event: 'error.migrate_rollback_copy_failed',
-        backupPath,
-        dbFilePath,
-        originalErr: String(originalErr),
-        copyErr: String(copyErr),
-      }),
-    );
-    throw new Error(
-      `schema migration 失败后的备份回滚也失败：${String(copyErr)}（原始错误：${String(originalErr)}）`,
-    );
-  }
 }

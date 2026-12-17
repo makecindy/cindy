@@ -1,18 +1,21 @@
 import { PROJECT_ARCHIVE_CHANNEL } from '../../shared/projectArchive.js';
 import { isPluginObserveTaskStatus, parseSessionStatusIds, SESSION_STATUS_PROJECTION } from '../../shared/pluginObserve.js';
-import { DL_HISTORY_QUERY_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
+import { DL_HISTORY_QUERY_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, TASK_ACTIVITY_SNAPSHOT, topicForPush } from '@cindy/device-link';
 import { isBotDeletionReceipt } from '../localDb/ipc/botRemoteSettingsResource.js';
 import { TEAMMATES_REMOTE_COLLECTION_ID } from '../localDb/ipc/botRemoteResourceProjection.js';
 import { currentDbRpcAdmissionClass, type DbRpcAdmissionClass } from '../localDb/client/rpcAdmission.js';
 
 export type RemoteBotSessionAccess = 'ordinary' | 'visible' | 'hidden' | 'background' | 'missing';
 
+const PR_REFS_LIST_ALL_CHANNEL = 'git-context:pr-refs:list-all';
+const REMOTE_PR_REFS_MAX_BYTES = 1024 * 1024;
+
 const BACKGROUND_EXCLUDED_LIST_CHANNELS = new Set([
   PROJECT_ARCHIVE_CHANNEL,
   'local-db:sessions:list',
   'maker:list-active',
 ]);
-export type RemoteSessionLookupKind = 'session' | 'bot' | typeof SESSION_STATUS_PROJECTION;
+export type RemoteSessionLookupKind = 'session' | 'active-session' | 'bot' | typeof SESSION_STATUS_PROJECTION;
 type Lookup = (sessionId: string, kind?: RemoteSessionLookupKind) => Promise<RemoteBotSessionAccess>;
 export type RemoteBotSessionBatchLookup = (ids: readonly string[], kind: RemoteSessionLookupKind) => Promise<ReadonlyMap<string, RemoteBotSessionAccess>>;
 let lookup: Lookup | null = null;
@@ -28,7 +31,7 @@ interface PushAccessRound {
   readonly ids: Set<string>;
   readonly result: Promise<ReadonlyMap<string, Promise<RemoteBotSessionAccess>>>;
 }
-const pendingPushAccess = new Map<DbRpcAdmissionClass, PushAccessRound>();
+const pendingPushAccess = new Map<`${DbRpcAdmissionClass}:${RemoteSessionLookupKind}`, PushAccessRound>();
 
 function readSessionAccess(
   single: Lookup, batch: RemoteBotSessionBatchLookup | null, ids: readonly string[], kind: RemoteSessionLookupKind = 'session',
@@ -49,15 +52,15 @@ function readSessionAccess(
   return access;
 }
 
-function readPushSessionAccess(single: Lookup, ids: readonly string[]): Promise<RemoteBotSessionAccess[]> {
-  const admission = currentDbRpcAdmissionClass();
+function readPushSessionAccess(single: Lookup, ids: readonly string[], kind: RemoteSessionLookupKind = 'session'): Promise<RemoteBotSessionAccess[]> {
+  const admission = `${currentDbRpcAdmissionClass()}:${kind}` as const;
   let round = pendingPushAccess.get(admission);
   if (!round) {
     const roundIds = new Set<string>();
     const activeBatch = batchLookup;
     let start!: () => void;
     const result = new Promise<void>((resolve) => { start = resolve; })
-      .then(() => readSessionAccess(single, activeBatch, [...roundIds]));
+      .then(() => readSessionAccess(single, activeBatch, [...roundIds], kind));
     const created: PushAccessRound = { ids: roundIds, result };
     round = created;
     pendingPushAccess.set(admission, created);
@@ -99,6 +102,10 @@ function sessionIds(value: unknown): string[] {
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
 }
 
+function readSingleAccess(single: Lookup, id: string, kind: RemoteSessionLookupKind): Promise<RemoteBotSessionAccess> {
+  return readPushSessionAccess(single, [id], kind).then((rows) => rows[0] ?? 'hidden');
+}
+
 export async function assertRemoteBotInvocationAllowed(args: unknown[], channel = '', response?: unknown): Promise<void> {
   if (channel === 'local-db:bots:dm-thread:list' || channel === 'local-db:bots:dm-thread:ensure') {
     const body = record(args[0]);
@@ -111,16 +118,41 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
       throw new Error('[INVALID_PARAMS] Invalid private topic root');
     }
     if (!lookup) throw new Error('[HOST_NOT_READY] Topic visibility is not ready');
-    if (await lookup(botId, 'bot') !== 'visible' || await lookup(rootSessionId, 'session') === 'hidden') {
+    const [botAccess, rootAccess] = await Promise.all([
+      readSingleAccess(lookup, botId, 'bot'),
+      readSingleAccess(lookup, rootSessionId, 'session'),
+    ]);
+    if (botAccess !== 'visible' || rootAccess === 'hidden') {
       throw new Error('[NOT_FOUND] Topic does not exist');
     }
     return;
   }
   if (channel === DL_HISTORY_QUERY_CHANNEL) {
     if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
-    const ids = record(record(args[0])?.args)?.session_ids;
+    const request = record(args[0]);
+    const query = record(request?.args);
+    const ids = query?.session_ids;
     if (ids !== undefined && (!Array.isArray(ids) || ids.length > 50 || ids.some((id) => typeof id !== 'string' || !id || id.length > 512))) {
       throw new Error('[INVALID_PARAMS] Invalid history session IDs');
+    }
+    if (request?.tool === 'list_tasks') {
+      const teammateId = query?.teammate_id;
+      if (teammateId !== undefined) {
+        if (typeof teammateId !== 'string' || !teammateId || teammateId.length > 256) {
+          throw new Error('[INVALID_PARAMS] Invalid history teammate ID');
+        }
+        if (await readSingleAccess(lookup, teammateId, 'bot') === 'hidden') throw new Error('[NOT_FOUND] History page is no longer available');
+      }
+      const originId = query?.origin_session_id;
+      if (originId !== undefined) {
+        if (typeof originId !== 'string' || !originId || originId.length > 512) {
+          throw new Error('[INVALID_PARAMS] Invalid history origin session ID');
+        }
+        if (!originId.includes('::')) {
+          const access = await readSingleAccess(lookup, originId, 'session');
+          if (access === 'hidden' || access === 'background') throw new Error('[NOT_FOUND] History page is no longer available');
+        }
+      }
     }
     return;
   }
@@ -129,7 +161,7 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
     if (typeof id !== 'string' || !id.trim() || id.length > 512) {
       throw new Error('[INVALID_PARAMS] Invalid review source session ID');
     }
-    if (lookup && await lookup(id.trim(), 'session') === 'hidden') {
+    if (lookup && await readSingleAccess(lookup, id.trim(), 'session') === 'hidden') {
       throw new Error('[NOT_FOUND] Session does not exist');
     }
     return;
@@ -139,7 +171,7 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
     if (typeof id !== 'string' || !id.trim() || id.length > 256) {
       throw new Error('[INVALID_PARAMS] Invalid review session ID');
     }
-    if (lookup && await lookup(id, 'session') === 'hidden') {
+    if (lookup && await readSingleAccess(lookup, id, 'session') === 'hidden') {
       throw new Error('[NOT_FOUND] Session does not exist');
     }
     return;
@@ -156,8 +188,10 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
       throw new Error('[INVALID_PARAMS] Invalid task tag session IDs');
     }
     if (lookup && Array.isArray(targets)) {
-      for (const id of new Set(targets.map((id: string) => id.trim()))) {
-        if (await lookup(id, 'session') === 'hidden') throw new Error('[NOT_FOUND] Session does not exist');
+      const uniqueTargets = [...new Set(targets.map((id: string) => id.trim()))];
+      const accesses = await readPushSessionAccess(lookup, uniqueTargets, 'session');
+      if (accesses.some((access) => access === 'hidden')) {
+        throw new Error('[NOT_FOUND] Session does not exist');
       }
     }
     return;
@@ -165,25 +199,35 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
   if (!lookup) return;
   if (channel === 'maker:bot-direct-message-thread:get') {
     const viewerBotId = args[1];
-    if (typeof viewerBotId !== 'string' || await lookup(viewerBotId, 'bot') !== 'visible') {
+    if (typeof viewerBotId !== 'string' || await readSingleAccess(lookup, viewerBotId, 'bot') !== 'visible') {
       throw new Error('[NOT_FOUND] Resource does not exist');
     }
     return;
   }
-  const ids = new Set(args.flatMap((arg, index) => [
+  const ids = [...new Set(args.flatMap((arg, index) => [
     ...(index === 0 && typeof arg === 'string' ? [arg] : []), ...sessionIds(arg),
-  ]));
-  for (const id of ids) {
-    if (
-      (await lookup(id, channel.startsWith('local-db:bots:') ? 'bot' : 'session')) === 'hidden') throw new Error('[NOT_FOUND] Session does not exist');
+  ]))];
+  if (ids.length > 0) {
+    const kind: RemoteSessionLookupKind = channel.startsWith('local-db:bots:') ? 'bot' : 'session';
+    const accesses = await readPushSessionAccess(lookup, ids, kind);
+    if (accesses.some((access) => access === 'hidden')) {
+      throw new Error('[NOT_FOUND] Session does not exist');
+    }
   }
+  const botRefIds: string[] = [];
   for (const arg of args) {
     const row = record(arg);
     const ref = record(row?.ref) ?? record(row?.resourceRef);
     if (ref?.kind !== 'bot' || typeof ref.id !== 'string') continue;
     if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL && ref.collectionId === TEAMMATES_REMOTE_COLLECTION_ID
       && isBotDeletionReceipt(response, ref.id)) continue;
-    if (await lookup(ref.id, 'bot') === 'hidden') throw new Error('[NOT_FOUND] Resource does not exist');
+    botRefIds.push(ref.id);
+  }
+  if (botRefIds.length > 0) {
+    const accesses = await readPushSessionAccess(lookup, [...new Set(botRefIds)], 'bot');
+    if (accesses.some((access) => access === 'hidden')) {
+      throw new Error('[NOT_FOUND] Resource does not exist');
+    }
   }
 }
 
@@ -207,6 +251,31 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
     });
     return { ...row, results };
   }
+  if (channel === PR_REFS_LIST_ALL_CHANNEL) {
+    if (!Array.isArray(value)) return value;
+    if (!lookup) throw new Error('[HOST_NOT_READY] Task visibility is not ready');
+    const sessionOf = (item: unknown) => {
+      const id = record(item)?.sessionId;
+      return typeof id === 'string' && id ? id : null;
+    };
+    const ids = [...new Set(value.map(sessionOf).filter((id): id is string => id !== null))];
+    if (!ids.length) return [];
+    const access = batchLookup
+      ? await batchLookup(ids, 'session')
+      : new Map(await Promise.all(ids.map(async id => [id, await lookup!(id, 'session')] as const)));
+    const encoder = new TextEncoder();
+    const bounded: unknown[] = [];
+    let bytes = 2;
+    for (const item of value) {
+      const id = sessionOf(item);
+      const status = id === null ? undefined : access.get(id);
+      if (status !== 'ordinary' && status !== 'visible') continue;
+      bytes += encoder.encode(JSON.stringify(item)).length + 1;
+      if (bytes > REMOTE_PR_REFS_MAX_BYTES) break;
+      bounded.push(item);
+    }
+    return bounded;
+  }
   if (channel === DL_HISTORY_QUERY_CHANNEL) {
     if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
     const row = record(value);
@@ -219,6 +288,38 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
       await assertHistoryReferences([row.teammateId], 'bot');
       await assertHistoryReferences(row.relationships.map(item => record(item)?.sessionId), 'session');
       return value;
+    }
+    if (Array.isArray(row.tasks)) {
+      if (typeof row.teammate_id === 'string') {
+        await assertHistoryReferences([row.teammate_id], 'bot');
+      }
+      const recent = Array.isArray(row.recentInView) ? row.recentInView : null;
+      const taskRows = [...row.tasks, ...(recent ?? [])].map(record);
+      await assertHistoryReferences(taskRows.map(item => item?.id), 'session', false);
+      const botIds = [...new Set(taskRows.flatMap(item => [item?.ownerBotId, record(item?.companion)?.id])
+        .filter((id): id is string => typeof id === 'string'))];
+      if (!botIds.length) return value;
+      const visible = batchLookup
+        ? await batchLookup(botIds, 'bot')
+        : new Map(await Promise.all(botIds.map(async id => [id, await lookup!(id, 'bot')] as const)));
+      const projectTask = (item: unknown) => {
+        const { ownerBotId, companion, ...task } = record(item)!;
+        const companionRef = record(companion);
+        const companionId = companionRef?.id;
+        const canShowCompanion = typeof companionId === 'string' && visible.get(companionId) === 'visible';
+        if (!canShowCompanion && companionRef && (
+          companionRef.role !== 'collab' || task.kind === 'companion'
+            || (typeof companionRef.name === 'string' && task.title === companionRef.name.trim().slice(0, 100))
+        )) {
+          throw new Error('[NOT_FOUND] History page is no longer available');
+        }
+        return {
+          ...task,
+          ...(typeof ownerBotId === 'string' && visible.get(ownerBotId) === 'visible' ? { ownerBotId } : {}),
+          ...(canShowCompanion ? { companion } : {}),
+        };
+      };
+      return { ...row, tasks: row.tasks.map(projectTask), ...(recent ? { recentInView: recent.map(projectTask) } : {}) };
     }
     const listing = Array.isArray(row.sessions);
     if (!listing && !Array.isArray(row.hits)) throw new Error('[INVALID_PARAMS] Invalid history result');
@@ -289,6 +390,8 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
   const activeLookup = lookup;
   const activeBatchLookup = batchLookup;
   const excludeBackground = BACKGROUND_EXCLUDED_LIST_CHANNELS.has(channel);
+  const lookupKind = (kind: 'session' | 'bot'): RemoteSessionLookupKind =>
+    kind === 'session' && excludeBackground ? 'active-session' : kind;
   const excluded = (access: RemoteBotSessionAccess) =>
     access === 'hidden' || (excludeBackground && access === 'background');
   const identity = (item: unknown) => {
@@ -316,10 +419,10 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
   const project = async (item: unknown) => {
     const key = identity(item);
     if (!key) return item;
-    if (excluded(await activeLookup(key.id, key.kind))) return null;
+    if (excluded(await activeLookup(key.id, lookupKind(key.kind)))) return null;
     const refs = key.kind === 'session' ? localOriginRefs(item) : null;
     if (!refs) return item;
-    if (excluded(await activeLookup(refs.sessionId, 'session'))) return omitCreatedBySession(item);
+    if (excluded(await activeLookup(refs.sessionId, lookupKind('session')))) return omitCreatedBySession(item);
     if (excludeBackground && refs.botId && await activeLookup(refs.botId, 'bot') === 'hidden') {
       return omitCreatedBySession(item);
     }
@@ -340,10 +443,10 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
       ])];
       if (!ids.length) continue;
       if (activeBatchLookup) {
-        accessByKind.set(kind, await activeBatchLookup(ids, kind));
+        accessByKind.set(kind, await activeBatchLookup(ids, lookupKind(kind)));
       } else {
         const access = new Map<string, RemoteBotSessionAccess>();
-        for (const id of ids) access.set(id, await activeLookup(id, kind));
+        for (const id of ids) access.set(id, await activeLookup(id, lookupKind(kind)));
         accessByKind.set(kind, access);
       }
     }
@@ -367,15 +470,16 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
   return projected;
 }
 
-async function assertHistoryReferences(ids: unknown[], kind: 'session' | 'bot'): Promise<void> {
+async function assertHistoryReferences(ids: unknown[], kind: 'session' | 'bot', allowBackground = true): Promise<void> {
   if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
   if (ids.length > 1000 || ids.some(id => typeof id !== 'string' || !id || id.length > 512))
     throw new Error('[INVALID_PARAMS] Invalid history result');
   const unique = [...new Set(ids as string[])];
   const access = batchLookup ? await batchLookup(unique, kind)
     : new Map(await Promise.all(unique.map(async id => [id, await lookup!(id, kind)] as const)));
-  if (unique.some(id => kind === 'bot' ? access.get(id) !== 'visible'
-    : !['ordinary', 'visible', 'background'].includes(access.get(id) ?? 'hidden')))
+  const allowed: RemoteBotSessionAccess[] = kind === 'bot' ? ['visible'] : ['ordinary', 'visible'];
+  if (kind === 'session' && allowBackground) allowed.push('background');
+  if (unique.some(id => !allowed.includes(access.get(id) ?? 'hidden')))
     throw new Error('[NOT_FOUND] History page is no longer available');
 }
 
@@ -384,7 +488,7 @@ export async function projectRemoteBotPush(value: unknown, channel = ''): Promis
     const selected = record(record(value)?.selected);
     if (!selected) return value;
     if (!lookup || typeof selected.sessionId !== 'string') return { unavailable: true };
-    const [access] = await readPushSessionAccess(lookup, [selected.sessionId]);
+    const [access] = await readPushSessionAccess(lookup, [selected.sessionId], 'active-session');
     return access === 'ordinary' || access === 'visible' || access === 'background' ? value : { unavailable: true };
   }
   const activeLookup = lookup;
@@ -409,7 +513,8 @@ export async function projectRemoteBotPush(value: unknown, channel = ''): Promis
     ? [...primaryIds, pushOrigin.sessionId]
     : primaryIds;
   if (!lookupIds.length) return value;
-  const statuses = await readPushSessionAccess(activeLookup, lookupIds);
+  const statuses = await readPushSessionAccess(activeLookup, lookupIds,
+    topicForPush(channel, value) === 'sessions' ? 'active-session' : 'session');
   const statusById = new Map(lookupIds.map((id, index) => [id, statuses[index] ?? 'hidden'] as const));
   for (const id of primaryIds) {
     const status = statusById.get(id) ?? 'hidden';

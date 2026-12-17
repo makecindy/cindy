@@ -24,6 +24,7 @@ import { useAgentCapabilities, type ModelDescriptor } from '@/hooks/useAgentCapa
 import { useProviders } from '@/hooks/useProviders';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
+import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { VendorIcon, agentKindToVendor } from '@/components/sidebar/VendorIcon';
 import { ModelRouteSelectorContent } from '@/components/new-chat/ModelRouteSelector';
@@ -1126,14 +1127,17 @@ export function ModelEffortChip({
     },
     [disabled, discovery, hostDeviceId, readPluginEngineCatalogue],
   );
-  const catalogDeviceId = (agentDeviceId || hostDeviceId) || undefined;
-  const pickerAgents = useModelPickerAgents(agentKind, catalogDeviceId);
-  const caps = useAgentCapabilities(agentKind, catalogDeviceId);
+  const followsSessionModel = followModel?.active || usesBoundSessionModel({ followSession, model: modelValue });
+  const catalogDeviceId = modelCatalogKey(agentDeviceId || hostDeviceId || undefined, hostDeviceId ?? undefined);
+  const skipClosedRemoteCatalog = !open && !!catalogDeviceId && followsSessionModel;
+  const skipClosedRemoteProviders = skipClosedRemoteCatalog && (!!followModel?.active || !providerId.trim());
+  const pickerAgents = useModelPickerAgents(agentKind, catalogDeviceId, open);
+  const caps = useAgentCapabilities(skipClosedRemoteCatalog ? null : agentKind, catalogDeviceId);
   const localProviders = useProviders();
-  const remoteProviders = useDeviceProviders(catalogDeviceId);
+  const remoteProviders = useDeviceProviders(skipClosedRemoteProviders ? undefined : catalogDeviceId);
   const { providers } = catalogDeviceId ? remoteProviders : localProviders;
   const routeDevices = useModelRouteDevices({
-    controlledDeviceId: null,
+    controlledDeviceId: hostOnly ? undefined : hostDeviceId ?? null,
     leadAgentDeviceId: agentDeviceId,
   });
   const agentDeviceName = agentDeviceId
@@ -1154,7 +1158,6 @@ export function ModelEffortChip({
     providerId,
     effort: effortValue,
   });
-  const followsSessionModel = followModel?.active || usesBoundSessionModel({ followSession, model: modelValue });
   const effectiveId = followsSessionModel ? '' : modelValue;
   const effectiveProviderId = providerId || null;
   const current = models.find((m) => m.id === effectiveId);
@@ -1265,7 +1268,7 @@ export function ModelEffortChip({
         <ModelRouteSelectorContent
           purpose="task-config"
           deviceId={hostDeviceId || undefined}
-          hostOnly={hostOnly}
+          hostOnly={hostOnly || (!!hostDeviceId && !routeDevices.catalogHostDeviceId)}
           agentDeviceId={agentDeviceId || null}
           fastModeConfigurable={['codex', 'pi']}
           {...(modelGroups ? { modelGroups } : {})}

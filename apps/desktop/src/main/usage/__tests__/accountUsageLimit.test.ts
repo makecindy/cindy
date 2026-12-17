@@ -27,6 +27,7 @@ import {
   codexAccountUsageLimit,
   readAccountUsageLimit,
   readRemoteAccountUsageLimit,
+  readRemotePoolUsageLimit,
   sessionUsesOtherMachineAccount,
   subscriptionFamilyOf,
   subscriptionPoolAccountUsageLimit,
@@ -90,6 +91,31 @@ describe('sessionUsesOtherMachineAccount', () => {
     expect(mocks.claude).not.toHaveBeenCalled();
   });
 
+  it('reads remote pool usage without a session scope for Claude and Codex pools', async () => {
+    const now = Date.now();
+    const soonReset = Math.floor(now / 1000) + 2200;
+    const invoke = vi.fn(async (_device: string, channel: string) => ({
+      ok: true,
+      result: channel === 'maker:usage:claude-subscription'
+        ? { providerId: 'anthropic', fiveHour: { utilization: 100, resetsAt: soonReset }, sevenDay: null, scoped: [] }
+        : {
+            providerId: 'openai',
+            appServerBuckets: {
+              codex: { limitId: 'codex', limitName: null, updatedAt: now, primary: { usedPercent: 100, resetsAt: soonReset, windowMinutes: 300 }, secondary: null },
+            },
+            webSnapshot: null,
+          },
+    }));
+    expect(await readRemotePoolUsageLimit({
+      deviceId: 'mini', providerId: 'anthropic', family: 'claude', agentKind: 'claude-code', modelId: 'claude-fable-5-2',
+    }, invoke)).toEqual({ limited: true, resetAtMs: soonReset * 1000 });
+    expect(invoke).toHaveBeenCalledWith('mini', 'maker:usage:claude-subscription', ['anthropic', true]);
+    expect(await readRemotePoolUsageLimit({
+      deviceId: 'mini', providerId: 'openai', family: 'codex', agentKind: 'pi', modelId: 'chatgpt/gpt-6',
+    }, invoke)).toEqual({ limited: true, resetAtMs: soonReset * 1000 });
+    expect(invoke).toHaveBeenCalledWith('mini', 'maker:usage:account', ['codex', 'openai']);
+  });
+
   it('SSH 远程工作区与远程 Agent(含分享来的供应商)都用另一台机器的账号', () => {
     expect(sessionUsesOtherMachineAccount({ remoteHostId: 'host-1' })).toBe(true);
     expect(sessionUsesOtherMachineAccount({ agentDeviceId: 'device-agent' })).toBe(true);
@@ -109,7 +135,7 @@ describe('sessionUsesOtherMachineAccount', () => {
     expect(read('../../goal-host/index.ts')).toContain(
       'if (row?.agentDeviceId && !row.remoteHostId) return null;',
     );
-    expect(read('../../localDb/ipc/sessions.ts')).toContain(
+    expect(read('../../localDb/sessionBatchReads.ts')).toContain(
       'agentDeviceId: sessions.agentDeviceId,',
     );
   });

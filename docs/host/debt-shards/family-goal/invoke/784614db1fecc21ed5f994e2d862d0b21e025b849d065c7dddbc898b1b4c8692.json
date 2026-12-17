@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:goal:resume",
+  "row": "| `maker:goal:resume` | invoke | contract | — | 0 | `maker-ipc/goal.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

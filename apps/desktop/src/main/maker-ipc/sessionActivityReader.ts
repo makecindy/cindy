@@ -12,6 +12,7 @@ export interface SessionActivityReaderDeps {
     sessionId: string,
     clearedAt: number | null,
   ): Promise<SessionTerminalHint | undefined>;
+  isTurnRunning?(sessionId: string): Promise<boolean> | boolean;
 }
 
 export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
@@ -46,10 +47,13 @@ export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
     const row = await deps.getPersistedFacts(sessionId);
     if (!row) return projectSessionActivity({ sessionId, source: 'fallback' });
 
-    const terminal = await deps.getLatestTerminal(sessionId, row.clearedAt);
+    const [terminal, turnRunning] = await Promise.all([
+      deps.getLatestTerminal(sessionId, row.clearedAt),
+      deps.isTurnRunning?.(sessionId) ?? false,
+    ]);
     const visibilityBoundary = Math.max(row.endedAt ?? 0, row.clearedAt ?? 0);
     const deleted = row.status === 'deleted';
-    const interrupted = !deleted && row.startedAt !== null && row.startedAt > visibilityBoundary;
+    const interrupted = !deleted && !turnRunning && row.startedAt !== null && row.startedAt > visibilityBoundary;
     const completed =
       !deleted
       && row.endedAt !== null
@@ -62,6 +66,7 @@ export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
       recordStatus: row.status,
       title: row.title,
       source: 'persisted',
+      running: turnRunning,
       terminal: failed ? 'error' : completed ? 'completed' : null,
       startedAtMs: row.startedAt,
       lastActivityAtMs: terminal?.createdAt ?? (interrupted ? row.startedAt : row.endedAt ?? row.startedAt),

@@ -6,7 +6,9 @@ import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { RemoteDaemonBridgeClient } from '../../../../../remote-daemon/src/bridgeClient.js';
 import { RemoteDaemonServer } from '../../../../../remote-daemon/src/edge/daemonServer.js';
 import { computeDirectorySha256, VersionedDaemonStore } from '../../../../../remote-daemon/src/upgrade/versionedStore.js';
-import { spawnDetachedCurrentDaemon } from '../../../../../remote-daemon/src/service/serviceManager.js';
+import {
+  installPlatformService, migrateWindowsDaemonTask, spawnDetachedCurrentDaemon, uninstallPlatformService, type ServiceCommandRunner,
+} from '../../../../../remote-daemon/src/service/serviceManager.js';
 import { stageRemoteDaemonExtraResource } from '../../../../forge-remote-daemon.js';
 import { createDeviceLinkSettingsStore, type DeviceLinkSettingsStorePorts } from '../../device-link/settings-store.js';
 
@@ -21,14 +23,24 @@ async function writeBundleFixture(root: string, includeNative = true) {
   await fs.mkdir(native, { recursive: true });
   await fs.writeFile(path.join(sourceDir, 'daemon.mjs'), '// v0.2.0\n');
   await fs.writeFile(path.join(sourceDir, 'version.json'), JSON.stringify({ version, ...target }));
+  await fs.writeFile(path.join(sourceDir, 'core.wasm'), 'wasm');
   if (includeNative) {
     const media = process.platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
     const capture = process.platform === 'win32' ? 'cindy-windows-desktop-input.exe'
       : process.platform === 'darwin' ? 'cindy-macos-h264-capture' : 'cindy-linux-desktop-capture';
+    await fs.writeFile(path.join(native, process.platform === 'win32' ? 'node.exe' : 'node'), 'runtime');
     await fs.writeFile(path.join(native, media), 'media');
+    if (process.platform === 'win32') await fs.writeFile(path.join(native, 'cindy-remote-launcher.exe'), 'launcher');
     await fs.writeFile(path.join(native, capture), 'capture');
     if (process.platform === 'darwin') {
       await fs.writeFile(path.join(native, 'cindy-macos-desktop-input'), 'input');
+      await fs.writeFile(path.join(native, 'cindy-recovery-key'), 'key');
+      await fs.writeFile(path.join(native, 'cindy-remote-desktop-menu'), 'menu');
+      const contents = path.join(sourceDir, 'CindyRemoteDaemon.app/Contents');
+      await fs.mkdir(path.join(contents, 'MacOS'), { recursive: true });
+      await fs.writeFile(path.join(contents, 'MacOS/CindyRemoteDaemon'), 'launcher');
+      await fs.cp(native, path.join(contents, 'Resources/tools/remote-desktop'), { recursive: true });
+      await fs.writeFile(path.join(contents, 'Resources/core.wasm'), 'wasm');
     }
   }
   const sha256 = await computeDirectorySha256(sourceDir);
@@ -57,6 +69,9 @@ vi.mock('../../logger.js', () => ({
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(),
   spawnDetachedCurrentDaemon: vi.fn(),
+  installPlatformService: vi.fn(),
+  uninstallPlatformService: vi.fn(),
+  migrateWindowsDaemonTask: vi.fn(async () => {}),
 }));
 
 describe('Desktop remote-daemon-bridge lifecycle', () => {
@@ -77,6 +92,82 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     if (daemon) await daemon.close();
     daemon = null;
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('discovers the desktop build without an explicit path and falls back if the scoped build is incomplete', async () => {
+    const { resolveBundledRemoteDaemonRelease } = await import('../index.desktop.js');
+    const { CURRENT_CINDY_REGION } = await import('../../../shared/brandRegion.js');
+    const base = path.join(tmpRoot, 'remote-daemon', 'dist', 'release');
+    const legacy = await writeBundleFixture(base);
+    if (process.platform === 'darwin') {
+      const bundle = CURRENT_CINDY_REGION === 'cn' ? 'com.xd.cindycn.remote-daemon' : 'com.xd.cindy.remote-daemon';
+      const scoped = await writeBundleFixture(path.join(base, `darwin-${process.arch}`, bundle));
+      expect(await resolveBundledRemoteDaemonRelease()).toEqual(scoped);
+      await fs.unlink(path.join(scoped.sourceDir, 'daemon.mjs'));
+    }
+    expect(await resolveBundledRemoteDaemonRelease()).toEqual(legacy);
+  });
+
+  it.runIf(process.platform === 'darwin')('keeps probing the standby bridge without reinstalling a throttled job and honors disable after recovery', async () => {
+    const { startDesktopStandby } = await import('../standby.js');
+    const mod = await import('../index.desktop.js');
+    const manager = await vi.importActual<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(
+      '../../../../../remote-daemon/src/service/serviceManager.js',
+    );
+    const release = await writeBundleFixture(path.join(tmpRoot, 'remote-daemon', 'dist', 'release'));
+    const rootDir = path.join(mockedUserDataDir, 'remote-desktop-service');
+    const installed = await manager.installPlatformService({
+      daemonRoot: rootDir, release, registerWithOs: false, homeDir: tmpRoot, nodeExecutable: process.execPath,
+    });
+    const commands: string[][] = [];
+    const node = await fs.realpath(process.execPath);
+    const runCommand: ServiceCommandRunner = async (file, args) => {
+      commands.push([file, ...args]);
+      const stdout = [
+        '\tpath = ' + installed.spec.unitPath, '\tprogram = ' + node,
+        '\tstate = spawn scheduled', '\tminimum runtime = 60', '\truns = ' + commands.length, '\tlast exit code = 23',
+      ].join('\n');
+      return { stdout, stderr: '' };
+    };
+    const isolated = { homeDir: tmpRoot, runCommand, getUid: () => 501 };
+    vi.mocked(installPlatformService).mockImplementation(options => manager.installPlatformService({ ...options, ...isolated }));
+    vi.mocked(uninstallPlatformService).mockImplementation(options => manager.uninstallPlatformService({ ...options, ...isolated }));
+    const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] };
+    let change = () => {};
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const stop = startDesktopStandby({
+      profile: mockedUserDataDir, installDir: tmpRoot, serviceName: 'cindy', scope: () => 'owner',
+      settings: () => settings, config: async () => null, loadIce: async () => ({ kind: 'stun' }),
+      onActivity: vi.fn(), onChange: listener => { change = listener; return () => {}; },
+    });
+    try {
+      vi.advanceTimersByTime(30_000);
+      await vi.waitFor(() => expect(commands).toHaveLength(4));
+      const target = 'gui/501/app.cindy.remote-daemon';
+      expect(commands).toEqual(Array(4).fill(['launchctl', 'print', target]));
+      expect(mod.getActiveRemoteDaemonBridge()?.isConnected ?? false).toBe(false);
+      daemon = new RemoteDaemonServer({
+        rootDir, version: release.version,
+        adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => true },
+      });
+      await daemon.start();
+      change();
+      await vi.waitFor(() => expect(mod.getActiveRemoteDaemonBridge()?.isDesktopStandby).toBe(true));
+      const attached = mod.getActiveRemoteDaemonBridge();
+      vi.advanceTimersByTime(20_000);
+      settings.remoteDesktopEnabled = false;
+      change();
+      await vi.waitFor(() => expect(commands.at(-1)).toEqual(['launchctl', 'bootout', target]));
+      expect(commands).toHaveLength(5);
+      expect(attached?.isConnected).toBe(false);
+      expect(attached?.isDesktopStandby).toBe(false);
+      await expect(fs.access(installed.spec.unitPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      stop();
+      vi.useRealTimers();
+      vi.mocked(installPlatformService).mockReset();
+      vi.mocked(uninstallPlatformService).mockReset();
+    }
   });
 
   it('starts one detached supervisor and attaches both callers when cold starts overlap', async () => {
@@ -206,6 +297,27 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     expect(await mod.restoreViewerResumeAfterUpgrade('owner-dash')).toBeNull();
   });
 
+  it.runIf(process.platform === 'win32')('updates the task after attaching to an existing standby without launching a second supervisor', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'running');
+    const bundledRelease = await writeBundleFixture(tmpRoot);
+    daemon = new RemoteDaemonServer({
+      rootDir, version: bundledRelease.version,
+      adapter: { platform: 'win32', listDisplays: async () => [], canControl: async () => false },
+    });
+    await daemon.start();
+    const authorized = () => true;
+    expect(await mod.ensureAndAttachIndependentRemoteDaemon({
+      rootDir, bundledRelease, authorized, desktopStandby: true, registerService: true, serviceName: 'cindycn',
+      onInvoke: async () => null,
+    })).toBe(true);
+    expect(migrateWindowsDaemonTask).toHaveBeenCalledWith({
+      daemonRoot: rootDir, brandSlug: 'cindycn', release: bundledRelease, authorized,
+    });
+    expect(spawnDetachedCurrentDaemon).not.toHaveBeenCalled();
+    expect(mod.getActiveRemoteDaemonBridge()?.isConnected).toBe(true);
+  });
+
   it('reattaches to a restarted daemon and sends current settings without restarting Desktop', async () => {
     const mod = await import('../index.desktop.js');
     const rootDir = path.join(tmpRoot, 'daemon');
@@ -288,6 +400,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     const ports: DeviceLinkSettingsStorePorts = {
       getUserDataDir: () => mockedUserDataDir,
       withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      preserveUnreadable: false,
     };
     const attachedSettings = createDeviceLinkSettingsStore(ports);
     const standbySettings = createDeviceLinkSettingsStore(ports);
@@ -456,6 +569,23 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         expect(edgeStates.some((s) => s.mode === 'delegated-relay' && s.connected)).toBe(true);
       });
 
+      const client = mod.getActiveRemoteDaemonBridge()!;
+      const legacyRevoke = vi.spyOn(client, 'revokeEdge');
+      const revoke = vi.spyOn(client, 'revokeEdgeAndWait');
+      const conflict = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 409 }));
+      try {
+        await mod.revokeRemoteDaemonEdge('account-switch');
+        expect(conflict).toHaveBeenCalledOnce();
+        expect(mod.getRemoteDaemonEdgeState()?.connected).toBe(true);
+        revoke.mockRejectedValueOnce(new Error('transport closed'));
+        await mod.revokeRemoteDaemonEdge('logout');
+        expect(legacyRevoke).not.toHaveBeenCalled();
+        expect(mod.getRemoteDaemonEdgeState()?.connected).toBe(true);
+      } finally {
+        conflict.mockRestore();
+        revoke.mockRestore();
+        legacyRevoke.mockRestore();
+      }
       await mod.revokeRemoteDaemonEdge('logout');
       await vi.waitFor(() => {
         expect(daemon?.getStatus().deviceLinkConnected).toBe(false);
