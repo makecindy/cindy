@@ -29,6 +29,22 @@ function cloud(prefs: Array<{ key: string; value: unknown }>, room: unknown[] = 
 const profilePref = { key: 'companion.profile.v1', value: { name: 'Mia', description: 'helper', soul: 'I am Mia', systemPrompt: 'custom', user: 'Owner likes tea' } };
 
 describe('materializeCompanion', () => {
+  it.each([
+    ['cindy-default', null, 'cindy://avatar/preset/cindy'],
+    ['cindy-default', '🦊', '🦊'],
+    ['bot_mia', null, null],
+  ] as const)('restores the avatar of %s with cloud avatar %s during takeover', async (externalId, avatar, expected) => {
+    const local = fakeLocal();
+    const restore = () => materializeCompanion({
+      api: cloud([profilePref]).api, state: memoryState().state, host: local.host,
+      actor: { ...actor, externalId, avatar }, roomId: async () => ROOM,
+    });
+    await restore();
+    await restore();
+    expect(local.host.createProfile).toHaveBeenCalledWith(expect.objectContaining({ avatar: expected }), expect.anything());
+    expect(local.host.updateProfile).toHaveBeenCalledWith(expect.objectContaining({ avatar: expected }), expect.anything());
+  });
+
   it.each([false, true])('recovers a failed takeover with an imported oversized skill (project=%s)', async project => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-takeover-'));
     const sourceDir = path.join(dir, 'source');
