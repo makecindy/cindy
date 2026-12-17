@@ -2,19 +2,21 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import type { WindowsEditableFailure } from '../../../desktop/src/main/remote-desktop/windowsEditable.js';
-import type { WindowsSupervisorSyncFailure } from '../service/windowsNodeRuntime.js';
+import type { WindowsRuntimeSyncFailure } from '../service/windowsNodeRuntime.js';
 import type { WindowsMuteFailure } from './windowsMute.js';
 
 type WindowsDiagnosticFailure = {
   hostMute: WindowsMuteFailure;
   editableClick: WindowsEditableFailure;
-  supervisorSync: WindowsSupervisorSyncFailure;
+  supervisorSync: WindowsRuntimeSyncFailure;
+  nodeRuntime: WindowsRuntimeSyncFailure;
 };
 
 const LOG_FILES: Record<keyof WindowsDiagnosticFailure, string> = {
   hostMute: 'host-mute.log',
   editableClick: 'editable-click.log',
   supervisorSync: 'supervisor-sync.log',
+  nodeRuntime: 'node-runtime.log',
 };
 
 export function createWindowsDiagnosticLog<K extends keyof WindowsDiagnosticFailure>(
@@ -27,6 +29,12 @@ export function createWindowsDiagnosticLog<K extends keyof WindowsDiagnosticFail
   return ((...[stage, code]: Parameters<WindowsDiagnosticFailure[K]>) => {
     const line = JSON.stringify({ level: 'warn', operation, stage, code }) + '\n';
     pending = pending.then(async () => {
+      const dir = await fs.lstat(logsDir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+      });
+      if (!dir) await fs.mkdir(logsDir, { recursive: true, mode: 0o700 });
+      else if (!dir.isDirectory()) return;
       const info = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error;
         return undefined;
@@ -36,5 +44,6 @@ export function createWindowsDiagnosticLog<K extends keyof WindowsDiagnosticFail
       if (rotate) await fs.rename(file, file + '.1');
       await fs.appendFile(file, line, { mode: 0o600, flag: !info || rotate ? 'ax' : 'a' });
     }).catch(() => undefined);
+    return pending;
   }) as WindowsDiagnosticFailure[K];
 }

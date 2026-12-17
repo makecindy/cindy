@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWindowsDiagnosticLog } from '../platform/windowsDiagnostics.js';
 import { superviseDaemon } from '../service/supervisor.js';
 import {
-  classifyWindowsSupervisorSyncError,
+  classifyWindowsRuntimeSyncError,
   prepareWindowsNodeRuntime,
   syncWindowsDaemonSupervisor,
   WINDOWS_DAEMON_NODE,
@@ -249,12 +249,50 @@ describe('Windows managed supervisor sync', () => {
       ]);
     });
 
-    expect(classifyWindowsSupervisorSyncError(Object.assign(new Error('busy'), { code: 'EBUSY' }))).toBe('BUSY');
-    expect(classifyWindowsSupervisorSyncError(Object.assign(new Error('missing'), { code: 'ENOENT' }))).toBe('NOT_FOUND');
-    expect(classifyWindowsSupervisorSyncError(new Error('unexpected'))).toBe('IO_ERROR');
+    expect(classifyWindowsRuntimeSyncError(Object.assign(new Error('busy'), { code: 'EBUSY' }))).toBe('BUSY');
+    expect(classifyWindowsRuntimeSyncError(Object.assign(new Error('missing'), { code: 'ENOENT' }))).toBe('NOT_FOUND');
+    expect(classifyWindowsRuntimeSyncError(new Error('unexpected'))).toBe('IO_ERROR');
   });
 
-  it.runIf(process.platform === 'win32')('rolls back when a newly activated Windows release has an invalid node binary', async () => {
+  it('flushes bounded allowlisted diagnostics on node runtime failure before rejecting', async () => {
+    const release = await activate('0.1.191', 'new');
+    const logFile = path.join(store.paths.logsDir, 'node-runtime.log');
+    const report = createWindowsDiagnosticLog(store.paths.logsDir, 'nodeRuntime');
+
+    expect(await prepareWindowsNodeRuntime(store, '0.1.191', { onFailure: report }))
+      .toBe(path.join(store.paths.stateDir, WINDOWS_DAEMON_NODE));
+    await expect(fs.stat(logFile)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await fs.writeFile(path.join(store.paths.stateDir, WINDOWS_DAEMON_NODE), 'old');
+    vi.spyOn(fs, 'copyFile').mockImplementationOnce(async (_, file) => {
+      await fs.writeFile(file, 'corrupted');
+    });
+    await expect(prepareWindowsNodeRuntime(store, '0.1.191', { onFailure: report }))
+      .rejects.toThrow('REMOTE_DAEMON_NODE_DIGEST_MISMATCH');
+
+    vi.spyOn(fs, 'rename').mockRejectedValue(
+      Object.assign(new Error('EBUSY: C:\\Users\\secret\\daemon-node.exe'), { code: 'EBUSY' }),
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const failure = prepareWindowsNodeRuntime(store, '0.1.191', { onFailure: report })
+        .catch((error) => error);
+      await vi.runAllTimersAsync();
+      expect(await failure).toMatchObject({ code: 'EBUSY' });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const content = await fs.readFile(logFile, 'utf8');
+    expect(content).not.toContain('secret');
+    expect(content.trim().split('\n')).toEqual([
+      '{"level":"warn","operation":"nodeRuntime","stage":"copy","code":"DIGEST_MISMATCH"}',
+      '{"level":"warn","operation":"nodeRuntime","stage":"replace","code":"BUSY"}',
+    ]);
+    expect(release.expectedSha256).toBe(await computeDirectorySha256(release.activeDir));
+  });
+
+  it.runIf(process.platform === 'win32')('rolls back and persists controlled diagnostics when a newly activated Windows release has an invalid node binary', async () => {
     const marker = path.join(root, 'ran.txt');
     const goodScript = `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, process.execPath);\n`;
     await activate('0.1.190', null, goodScript);
@@ -264,5 +302,10 @@ describe('Windows managed supervisor sync', () => {
     expect(code).toBe(0);
     expect(await store.readActiveVersion()).toBe('0.1.190');
     expect(await fs.readFile(marker, 'utf8')).toBe(process.execPath);
+    const logContent = await fs.readFile(path.join(store.paths.logsDir, 'node-runtime.log'), 'utf8');
+    expect(logContent.trim().split('\n')).toEqual([
+      '{"level":"warn","operation":"nodeRuntime","stage":"validate","code":"FILE_INVALID"}',
+      '{"level":"warn","operation":"nodeRuntime","stage":"validate","code":"FILE_INVALID"}',
+    ]);
   });
 });

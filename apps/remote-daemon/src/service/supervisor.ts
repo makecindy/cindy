@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { isPathInsideDirectory, versionDirectoryFor } from '../paths.js';
+import { createWindowsDiagnosticLog } from '../platform/windowsDiagnostics.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
 import { prepareWindowsNodeRuntime } from './windowsNodeRuntime.js';
 
@@ -20,6 +21,7 @@ export async function superviseDaemon(options: {
     throw new Error('REMOTE_DAEMON_SERVICE_ENTRY_OUTSIDE_CURRENT');
   }
 
+  const reportNodeRuntime = createWindowsDiagnosticLog(store.paths.logsDir, 'nodeRuntime');
   let stopping = false;
   let child: ChildProcess | undefined;
   const stop = () => {
@@ -46,12 +48,9 @@ export async function superviseDaemon(options: {
       let node: string;
       if (process.platform === 'win32' && !appBundleExecutable) {
         try {
-          node = (await prepareWindowsNodeRuntime(store, version)) ?? process.execPath;
+          node = (await prepareWindowsNodeRuntime(store, version, { onFailure: reportNodeRuntime })) ?? process.execPath;
         } catch (error) {
           if (stopping) break;
-          process.stderr.write(
-            '[cindy-remote-daemon] startup failed: ' + (error instanceof Error ? error.message : String(error)) + '\n',
-          );
           const after = await store.readUpgradeRecord();
           if (after.pendingCommitVersion === version) continue;
           throw error;
