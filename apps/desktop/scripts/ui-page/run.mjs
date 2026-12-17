@@ -223,6 +223,12 @@ function overviewColumnsFor(row) {
   return { isCompare: false, cols: row.viewportWidth && row.viewportWidth <= 800 ? 3 : 2 };
 }
 
+export function overviewCaptureScale(height, pixelRatio, electronPlatform) {
+  const useClip = electronPlatform === 'win32' || (electronPlatform === 'darwin' && pixelRatio === 1);
+  const tooTall = height * (useClip ? 2 : pixelRatio) > 15000;
+  return useClip ? { clipScale: tooTall ? 1 : 2 } : { scale: tooTall ? 'css' : 'device' };
+}
+
 export function chunkOverviewRows(rows, maxVisualRows = OVERVIEW_ROWS) {
   const chunks = [];
   let current = [];
@@ -1006,23 +1012,22 @@ export async function runPlan(plan, options, externalSignal) {
               Array.from(document.images).map((img) => img.decode().catch(() => {})),
             );
           });
-          const screenshotScale = await page.evaluate((offscreenWindows) =>
-            document.documentElement.scrollHeight * (offscreenWindows ? 2 : window.devicePixelRatio) > 15000
-              ? 'css'
-              : 'device',
-            !!app && process.platform === 'win32',
-          );
+          const { width, height, pixelRatio } = await page.evaluate(() => ({
+            width: window.innerWidth,
+            height: document.documentElement.scrollHeight,
+            pixelRatio: window.devicePixelRatio,
+          }));
+          const { clipScale, scale } = overviewCaptureScale(height, pixelRatio, app ? process.platform : undefined);
           const file = path.join(evidence, `overview${suffix}.png`);
-          if (app && process.platform === 'win32') {
-            const size = await page.evaluate(() => ({ width: window.innerWidth, height: document.documentElement.scrollHeight }));
+          if (clipScale) {
             const cdp = await context.newCDPSession(page);
             const capture = await cdp.send('Page.captureScreenshot', {
               format: 'png', captureBeyondViewport: true,
-              clip: { x: 0, y: 0, ...size, scale: screenshotScale === 'css' ? 1 : 2 },
+              clip: { x: 0, y: 0, width, height, scale: clipScale },
             });
             await writeFile(file, Buffer.from(capture.data, 'base64'));
             await cdp.detach();
-          } else await page.screenshot({ path: file, fullPage: true, scale: screenshotScale });
+          } else await page.screenshot({ path: file, fullPage: true, scale });
           summary.overviews.push(file);
         }
         summary.overview = summary.overviews[0] ?? null;
