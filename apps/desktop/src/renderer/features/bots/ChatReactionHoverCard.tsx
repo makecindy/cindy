@@ -138,7 +138,7 @@ export function ChatReactionHoverCard({ hover, button, emoji, count, names, retu
             {remaining > 0 && <div className="text-11 text-[var(--text-secondary)]">{t(key('reactorsShown'), { count: returned })}</div>}
           </div>
         </div>
-        <div ref={hover.list} tabIndex={-1} className="h-28 min-h-0 overflow-y-auto overscroll-contain break-words text-12 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--focus-ring)]">
+        <div ref={hover.list} tabIndex={-1} className="h-28 min-h-0 overflow-y-auto overscroll-contain break-words text-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
           {body}
         </div>
         {remaining > 0 && <div className="shrink-0 border-t border-[var(--border-default)] pt-2 text-11 text-[var(--text-secondary)]">
