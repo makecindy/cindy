@@ -4,6 +4,7 @@ description: "用 Cindy AI、订阅账号、API Key 或本机服务发出第一�
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
@@ -22,8 +23,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "apps/desktop/src/renderer/components/settings/UserPromptSection.tsx"
   - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
-verified: 2026-12-16
-verifiedRevision: 7d549a6d8579481cb701e05902be329dbdab9229
+verified: 2026-12-17
+verifiedRevision: 3821b1d8363380e42856e08e05921b27655591c4
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -34,6 +35,12 @@ verifiedRevision: 7d549a6d8579481cb701e05902be329dbdab9229
 - **本机或自托管服务**：先启动模型服务并加载模型。在向导里选择检测到的服务，或点 **没找到？添加自定义**，填写服务实际提供的接口地址和模型 ID。
 
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
+
+## 在已有任务中切换模型
+
+在输入框旁打开模型选择器，点左侧的 **全部**。默认列表按供应商列出模型，推荐的模型也保留在各自的供应商下。
+
+点顶部的星光图标打开 **推荐**，查看当前模型和使用相同引擎的其他模型。点右侧的眼睛图标可隐藏 **推荐** 标签页，再点一次可恢复。Cindy 会在这台电脑上记住你的选择。
 
 ## 在本机连接 OpenAI 订阅时遇到问题
 

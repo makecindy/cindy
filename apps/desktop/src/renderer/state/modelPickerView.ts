@@ -12,11 +12,12 @@ export type RememberedRail =
   | { kind: 'provider'; providerId: string };
 
 export interface ModelPickerViewMemory {
+  showRecommendedTab: boolean;
   rail: RememberedRail | null;
   subs: Readonly<Record<string, string>>;
 }
 
-const EMPTY: ModelPickerViewMemory = { rail: null, subs: {} };
+const EMPTY: ModelPickerViewMemory = { showRecommendedTab: true, rail: null, subs: {} };
 
 function storageKey(): string {
   const owner = getDataOwnerGeneration().dataOwnerId;
@@ -34,13 +35,13 @@ function sanitizeRail(value: unknown): RememberedRail | null {
 
 export function readModelPickerView(): ModelPickerViewMemory {
   try {
-    const raw = JSON.parse(window.localStorage.getItem(storageKey()) ?? 'null') as { rail?: unknown; subs?: unknown } | null;
+    const raw = JSON.parse(window.localStorage.getItem(storageKey()) ?? 'null') as { showRecommendedTab?: unknown; rail?: unknown; subs?: unknown } | null;
     if (!raw || typeof raw !== 'object') return EMPTY;
     const subs = raw.subs && typeof raw.subs === 'object' && !Array.isArray(raw.subs)
       ? Object.fromEntries(Object.entries(raw.subs as Record<string, unknown>)
           .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== '').slice(-SUBS_LIMIT))
       : {};
-    return { rail: sanitizeRail(raw.rail), subs };
+    return { showRecommendedTab: raw.showRecommendedTab !== false, rail: sanitizeRail(raw.rail), subs };
   } catch {
     return EMPTY;
   }
@@ -50,6 +51,10 @@ function write(next: ModelPickerViewMemory): void {
   try {
     window.localStorage.setItem(storageKey(), JSON.stringify(next));
   } catch { }
+}
+
+export function rememberRecommendedTab(showRecommendedTab: boolean): void {
+  write({ ...readModelPickerView(), showRecommendedTab });
 }
 
 export function rememberModelPickerRail(rail: unknown): void {

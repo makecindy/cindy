@@ -17629,6 +17629,8 @@
         "railFavorites": "珍藏",
         "railRecent": "近用",
         "railAll": "盡",
+        "showRecommendedTab": "顯薦頁",
+        "hideRecommendedTab": "隱薦頁",
         "brandTabs": "依廠家而擇",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "方讀彼機之模型…",

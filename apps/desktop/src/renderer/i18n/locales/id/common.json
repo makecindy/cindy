@@ -17698,6 +17698,8 @@
         "railFavorites": "Favorit",
         "railRecent": "Terbaru",
         "railAll": "Semua",
+        "showRecommendedTab": "Tampilkan tab Disarankan",
+        "hideRecommendedTab": "Sembunyikan tab Disarankan",
         "brandTabs": "Filter berdasarkan pembuat",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Memuat model dari komputer itu…",

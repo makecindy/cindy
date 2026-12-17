@@ -59,9 +59,11 @@ import { localizedBrandName, localizedModelName, matchesModelName, modelBrand } 
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { favoritesSyncFailureI18nKey } from './favoritesSyncFailure';
-import { Check, ChevronRight, History, LayoutGrid, Loader2, Sparkles, Star, TriangleAlert } from 'lucide-react';
+import { Check, ChevronRight, Eye, EyeOff, History, LayoutGrid, Loader2, Sparkles, Star, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
+import { Tip } from '@/components/ui/tooltip';
+import { readModelPickerView, rememberRecommendedTab } from '@/state/modelPickerView';
 import { SearchInput } from '@/components/ui/search-input';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -159,6 +161,7 @@ const RAIL_ALL: UnifiedRailFilter = { kind: 'all' };
 const BRAND_ALL = ':all';
 const ALL_CELL_KEY = 'all';
 const ALL_SUB_ALL = ':all';
+const ALL_SUB_RECOMMENDED = ':recommended';
 const ALL_SUB_RECENT = ':recent';
 const ALL_SUB_FAVORITES = ':favorites';
 const ROUTE_CELL: UnifiedRailFilter = { kind: 'model-groups' };
@@ -664,17 +667,14 @@ function UnifiedModelPanelContent({
     ?? (isSourceRouteProviderId(selected.providerId) && liveAgentKind ? liveAgentKind : null)
     ?? sessionAgent
     ?? liveAgentKind;
-  const keepModel =
+  const keepModel = useMemo(() =>
     scope === 'session' && liveEngineAgent
       ? {
           providerId: selected.providerId,
           modelId: selected.modelId,
           agent: liveEngineAgent,
         }
-      : null;
-  const keepModelKey = keepModel
-    ? `${keepModel.providerId ?? ''}::${keepModel.modelId}::${keepModel.agent}`
-    : '';
+      : null, [scope, liveEngineAgent, selected.providerId, selected.modelId]);
   const entryOptions = (): Parameters<typeof unifiedModelEntries>[0] => ({
         providers,
         ...(!preferenceStore && (modelMemory?.editMany || configurationEnabled === false) ? { aliasPreferences: (providerId: string, agent: AgentKind, modelId: string) => ({
@@ -699,7 +699,7 @@ function UnifiedModelPanelContent({
   });
   const entries = useMemo(
     () => (deferCatalog ? [] : unifiedModelEntries(entryOptions())),
-    [deferCatalog, providers, agentsKey, scope, sourceVersion, keepModelKey, includePaymentRequired, enginePrefsVersion, memoryVersion, modelMemory, selectionPolicy, configurationEnabled, priceOf, preferenceStore, getEngineOverride],
+    [deferCatalog, providers, agentsKey, scope, sourceVersion, keepModel, includePaymentRequired, enginePrefsVersion, memoryVersion, modelMemory, selectionPolicy, configurationEnabled, priceOf, preferenceStore, getEngineOverride],
   );
 
   const userHiddenProviderIds = useMemo(
@@ -810,11 +810,15 @@ function UnifiedModelPanelContent({
   );
   const effectiveRail = remoteRail ?? (query.trim() || !railListed ? RAIL_ALL : rail);
   const remoteListPending = remoteRail !== null && !remoteSources?.ready;
+  const [showRecommendedTab, setShowRecommendedTab] = useState(() => readModelPickerView().showRecommendedTab);
+  const canRecommend = !!keepModel && !catalogNotice;
+  const hasRecommendedTab = canRecommend && showRecommendedTab;
   const hasAllRecentTab = selectionPolicy !== 'official' && !deviceId;
   const hasAllFavoritesTab = selectionPolicy !== 'official';
-  const allCellOpen = effectiveRail.kind === 'all' && !query.trim() && (hasAllRecentTab || hasAllFavoritesTab);
+  const allCellOpen = effectiveRail.kind === 'all' && !query.trim() && (canRecommend || hasAllRecentTab || hasAllFavoritesTab);
   const pickedAllSub = subPicks[ALL_CELL_KEY];
   const allSub = !allCellOpen ? null
+    : pickedAllSub === ALL_SUB_RECOMMENDED && hasRecommendedTab ? ALL_SUB_RECOMMENDED
     : pickedAllSub === ALL_SUB_RECENT && hasAllRecentTab ? ALL_SUB_RECENT
       : pickedAllSub === ALL_SUB_FAVORITES && hasAllFavoritesTab ? ALL_SUB_FAVORITES
         : ALL_SUB_ALL;
@@ -836,12 +840,14 @@ function UnifiedModelPanelContent({
       ? { kind: 'provider', providerId: routeSub }
       : selectedMergedPluginEngine
         ? { kind: 'plugin-engine', providerId: selectedMergedPluginEngine.providerId }
-        : allSub === ALL_SUB_RECENT
-          ? { kind: 'recent' }
-          : allSub === ALL_SUB_FAVORITES
-            ? { kind: 'favorites' }
-            : effectiveRail),
-    [routeSub, selectedMergedPluginEngine, allSub, effectiveRail],
+        : allSub === ALL_SUB_RECOMMENDED && keepModel
+          ? { kind: 'recommended', ...keepModel }
+          : allSub === ALL_SUB_RECENT
+            ? { kind: 'recent' }
+            : allSub === ALL_SUB_FAVORITES
+              ? { kind: 'favorites' }
+              : effectiveRail),
+    [routeSub, selectedMergedPluginEngine, allSub, keepModel, effectiveRail],
   );
   const routeAllEntries = useMemo(
     () => (routeSub === ROUTE_ALL ? entries.filter((entry) => isSourceRouteProviderId(entry.providerId)) : null),
@@ -1095,14 +1101,6 @@ function UnifiedModelPanelContent({
     [defaultPluginModelLabel],
   );
 
-  const liveRecommendation = scope === 'session' && liveEngineAgent
-    ? { agent: liveEngineAgent, providerId: selected.providerId, modelId: selected.modelId }
-    : null;
-  const recommendationKey = liveRecommendation
-    ? `${liveRecommendation.agent}\n${liveRecommendation.providerId ?? ''}\n${liveRecommendation.modelId}`
-    : '';
-  const recommendation = useMemo(() => liveRecommendation, [recommendationKey]);
-
   const listedSections = useMemo(
     () =>
       deferCatalog ? [] : routeAllEntries ? buildUnifiedListSections({
@@ -1148,9 +1146,8 @@ function UnifiedModelPanelContent({
         ...(foldedProviderIds?.size ? { listHiddenProviderIds: foldedProviderIds } : {}),
         ...(resolvableEntries !== entries ? { resolveEntries: resolvableEntries } : {}),
         ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
-        ...(recommendation ? { recommendation } : {}),
       }),
-    [deferCatalog, entries, boundPluginEntries, providers, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, resolveBoundPluginFavorite, matchesPluginFavorite, query, listRail, routeAllEntries, routeAllResolvableEntries, routeAllPluginFavorite, effectiveEngineOf, providerOrder, catalogProviderOrder, t, recommendation, foldedProviderIds],
+    [deferCatalog, entries, boundPluginEntries, providers, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, resolveBoundPluginFavorite, matchesPluginFavorite, query, listRail, routeAllEntries, routeAllResolvableEntries, routeAllPluginFavorite, effectiveEngineOf, providerOrder, catalogProviderOrder, t, foldedProviderIds],
   );
   const hiddenSections = useMemo(
     () =>
@@ -1207,13 +1204,14 @@ function UnifiedModelPanelContent({
   }, []);
   const allTabs = useMemo<PickerSubTab[] | null>(() => (allSub === null ? null : [
     { key: ALL_SUB_ALL, label: t('newChat.modelSelector.unified.railAll'), icon: <LayoutGrid size={15} /> },
+    ...(hasRecommendedTab ? [{ key: ALL_SUB_RECOMMENDED, label: t('newChat.modelSelector.unified.recommended'), icon: <Sparkles size={15} /> }] : []),
     ...(hasAllRecentTab ? [{ key: ALL_SUB_RECENT, label: t('newChat.modelSelector.unified.railRecent'), icon: <History size={15} /> }] : []),
     ...(hasAllFavoritesTab ? [{
       key: ALL_SUB_FAVORITES,
       label: t('newChat.modelSelector.unified.railFavorites'),
       icon: <Star size={15} fill={allSub === ALL_SUB_FAVORITES ? 'currentColor' : 'none'} />,
     }] : []),
-  ]), [allSub, hasAllRecentTab, hasAllFavoritesTab, t]);
+  ]), [allSub, hasRecommendedTab, hasAllRecentTab, hasAllFavoritesTab, t]);
   const routeTabs = useMemo<PickerSubTab[] | null>(() => (routeSub === null ? null : [
     { key: ROUTE_ALL, label: t('newChat.modelSelector.unified.railAll'), icon: <LayoutGrid size={15} /> },
     ...(hasUserRoutes ? [{ key: ROUTE_GROUPS, label: t('modelGroups.picker.autoTab'), icon: <Sparkles size={15} /> }] : []),
@@ -1813,6 +1811,7 @@ function UnifiedModelPanelContent({
 
   const showsSourceRow =
     listRail.kind === 'all' ||
+    listRail.kind === 'recommended' ||
     listRail.kind === 'recent' ||
     listRail.kind === 'favorites' ||
     routeSub === ROUTE_ALL;
@@ -2418,14 +2417,39 @@ function UnifiedModelPanelContent({
 
   const pinnedSubTabs = deferCatalog ? null
     : allTabs && allSub !== null && !remoteListPending ? (
-      <PickerSubTabs
-        tabs={allTabs}
-        active={allSub}
-        onSelect={(sub) => pickBrand(ALL_CELL_KEY, sub)}
-        disabled={interactionDisabled}
-        label={t('newChat.modelSelector.unified.railAll')}
-        className="px-2.5 py-2"
-      />
+      <div className="flex items-center">
+        <div className="min-w-0 flex-1">
+          <PickerSubTabs
+            tabs={allTabs}
+            active={allSub}
+            onSelect={(sub) => pickBrand(ALL_CELL_KEY, sub)}
+            disabled={interactionDisabled}
+            label={t('newChat.modelSelector.unified.railAll')}
+            className="px-2.5 py-2"
+          />
+        </div>
+        {canRecommend && (
+          <Tip text={showRecommendedTab ? t('newChat.modelSelector.unified.hideRecommendedTab') : t('newChat.modelSelector.unified.showRecommendedTab')} side="bottom">
+            <Button
+              type="button"
+              size="sm"
+              tone="quiet"
+              className="mr-2 w-7 shrink-0 px-0"
+              role="switch"
+              aria-label={t('newChat.modelSelector.unified.showRecommendedTab')}
+              aria-checked={showRecommendedTab}
+              disabled={interactionDisabled}
+              onClick={() => {
+                if (allSub === ALL_SUB_RECOMMENDED) pickBrand(ALL_CELL_KEY, ALL_SUB_ALL);
+                setShowRecommendedTab(!showRecommendedTab);
+                rememberRecommendedTab(!showRecommendedTab);
+              }}
+            >
+              {showRecommendedTab ? <Eye size={15} /> : <EyeOff size={15} />}
+            </Button>
+          </Tip>
+        )}
+      </div>
     ) : brandTabs && brandRailKey && !remoteListPending && !catalogNotice ? (
       <PickerSubTabs
         tabs={brandTabs}

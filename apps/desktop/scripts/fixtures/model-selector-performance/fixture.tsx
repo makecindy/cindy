@@ -25,7 +25,7 @@ function providers(count: number, keyboard = false, remote = false): ProviderVie
   });
 }
 
-const sources = new Map([20, 79, 200, 600, 2000].map(count => [count, providers(count)]));
+const sources = new Map([4, 20, 79, 200, 600, 2000].map(count => [count, providers(count)]));
 const keyboardSources = providers(200, true);
 const offlineDevice = { deviceId: 'fixture-offline', name: 'Offline desktop' };
 const ready = { status: 'ready' as const, refresh: () => {} };
@@ -142,6 +142,7 @@ void mountPage({
     if (ctx.data.compactionSwitch) return <CompactionSwitchFixture />; const device = ctx.data.device === undefined ? null : studio(ctx.data.device === 'long'); return <main className="flex h-screen items-end justify-end p-8">
     <div data-perf-trigger>
       <ModelSelector purpose="chat" modelId={ctx.data.offlineFavorites ? 'missing-model' : ctx.data.keyboard ? 'openai-model-78' : 'openai-model-0'} currentProviderId="openai"
+        actualRoute={ctx.data.recommendations === true}
         vendorKey={ctx.data.offlineFavorites ? 'codex' : undefined}
         effort="medium" onModelChange={() => {}} onEffortChange={() => {}}
         useMorphPopover={!ctx.data.readable}
