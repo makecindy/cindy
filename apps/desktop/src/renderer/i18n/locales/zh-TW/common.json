@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "剩餘 {{remaining}} / {{total}} credits"
     },
+    "minimax": {
+      "title": "MiniMax 方案餘量",
+      "currentWindow": "目前時段",
+      "thirdPartyTitle": "第三方方案餘量"
+    },
     "mimo": {
       "usage": "查看 MiMo Token Plan 用量",
       "period": "目前週期",
@@ -1330,6 +1335,7 @@
     "live": "即時畫面",
     "controlling": "正在控制",
     "viewOnly": "僅檢視",
+    "encryptionRequired": "無法建立加密連線。請確認兩台裝置上的 Cindy 都已登入並在線上，然後重試。",
     "upgrade": "請升級電腦端 Cindy 後使用遠端桌面。",
     "disabled": "請在電腦端的設定 → 遠端控制中開啟遠端桌面。",
     "busy": "其他裝置或 Agent 正在操作電腦。請先停止其他裝置的操作，或等待 Agent 操作結束。",
@@ -1445,6 +1451,10 @@
     "privacyScreen": "連線時開啟隱私畫面",
     "privacyScreenHint": "遠端控制時遮住這台電腦的螢幕。有人在電腦前點按或按鍵時，會先詢問是否中斷連線。",
     "privacyActive": "隱私畫面已開啟。有人在電腦前點按或按鍵時，會先詢問是否中斷連線。",
+    "privacyStarting": "正在開啟隱私畫面",
+    "privacyStartFailed": "無法確認所有螢幕都已遮蔽，已停止連線。請檢查遠端電腦的版本和權限。",
+    "privacyStartTimeout": "等待隱私畫面確認逾時，已停止連線。",
+    "connectWithoutPrivacy": "關閉隱私畫面並連線",
     "privacyFailed": "未能開啟隱私畫面，電腦螢幕可能仍可見。",
     "privacyPermissionRequired": "未能開啟隱私畫面，電腦螢幕可能仍可見。如果被控電腦是 Mac，請在那台電腦上檢查執行中的 Cindy 是否有控制權限。",
     "hostMute": "被控端靜音",
@@ -1550,7 +1560,7 @@
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 設定已儲存，但 Cindy 重新整理失敗。請重新載入 SSH 設定。",
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy 無法安全管理此 SSH 設定。請重新載入，並確認 Cindy 所有權標記存在且主機別名唯一。",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy 無法安全重現此主機的部分 SSH 設定規則。終端 SSH 仍可能成功；請檢查 Match、條件式 Include、IdentityAgent、IdentitiesOnly 與公開金鑰設定。",
-    "SSH_AGENT_UNAVAILABLE": "本機 SSH 金鑰代理程式（ssh-agent）無法使用。請確認代理程式已啟動，並用 ssh-add -l 檢查所需金鑰是否已載入；可在「管理金鑰」中查看疑難排解指引。",
+    "SSH_AGENT_UNAVAILABLE": "本機 SSH 金鑰代理程式（ssh-agent）無法使用。請確認代理程式已啟動，並用 ssh-add -l 檢查所需金鑰是否已載入；可在「管理金鑰」中查看疑難排解指引。如使用未加密的 IdentityFile，也可在首次宣告該別名的實際 SSH 設定檔（~/.ssh/config 或 Include 引入的檔案，如 ~/.ssh/cindy.conf）中明確開啟私鑰直連並點擊「重新讀取 ~/.ssh/config」。",
     "SSH_HOST_PREFS_WRITE_FAILED": "主機仍已儲存，但顯示名稱或 Agent Proxy 設定未能儲存。請檢查本機儲存權限後再試。",
     "REMOTE_WORKDIR_INVALID": "遠端專案目錄無效，請重新選擇專案目錄。",
     "REMOTE_WORKDIR_NOT_FOUND": "遠端專案目錄不存在，請重新選擇專案目錄。",
@@ -2208,7 +2218,8 @@
       "agentError": {
         "environmentUnset": "IdentityAgent 引用的環境變數未在 Cindy 中設定。請為 Cindy 設定該變數，或修正 SSH 設定中的 IdentityAgent",
         "endpointEmpty": "IdentityAgent 解析後的端點為空。請修正 SSH 設定中的 IdentityAgent",
-        "endpointUnavailable": "IdentityAgent 設定的 SSH 金鑰代理程式端點無法使用。請檢查該端點及其代理程式；預設 ssh-agent 可能使用不同端點"
+        "endpointUnavailable": "IdentityAgent 設定的 SSH 金鑰代理程式端點無法使用。請檢查該端點及其代理程式；預設 ssh-agent 可能使用不同端點",
+        "defaultUnavailable": "本機 SSH 金鑰代理程式（ssh-agent）無法使用。請確認代理程式已啟動，並用 ssh-add -l 檢查所需金鑰是否已載入；可在「管理金鑰」中查看疑難排解指引。若同意由 Cindy 將未加密私鑰讀入處理程序記憶體用於簽章，可編輯首次宣告該別名的實際 SSH 設定檔（~/.ssh/config 或 Include 引入的檔案，如 ~/.ssh/cindy.conf；不要在 Include 後附加同名主機區塊），在該主機區塊內將已有驗證標記（如 {{agentMarker}}）替換為 {{marker}}，沒有標記時再單獨加入 {{marker}}（保留同一區塊內的 IdentityFile），再點擊「重新讀取 ~/.ssh/config」（直連僅支援未加密私鑰）。"
       },
       "configWarning": "部分 SSH 設定規則 Cindy 無法解析，主機列表或連線資訊可能與終端 SSH 不一致。",
       "configDiagnostic": {
@@ -2443,6 +2454,9 @@
         "addFailed": "新增機器失敗",
         "addConflict": "新增期間 SSH 設定發生變化。請重新載入設定、檢查該主機項目後再試。",
         "connectFailed": "連線失敗",
+        "connectTimeout": "無法建立到 {{target}} 的 TCP 連線。請檢查主機與連接埠、防火牆或安全群組規則，以及本機出口位址是否被伺服器封鎖。",
+        "handshakeTimeout": "已建立到 {{target}} 的 TCP 連線，但 SSH 握手沒有完成。請檢查該連接埠上的 SSH 服務是否在執行、是否過載。",
+        "authTimeout": "TCP 與 SSH 握手都已完成，但到 {{target}} 的認證未在逾時內結束。請檢查本機 ssh-agent 是否在等待確認或缺少金鑰，以及伺服器端認證（如 LDAP、兩步驗證）是否回應緩慢。",
         "disconnectFailed": "斷開失敗",
         "removeFailed": "移除失敗",
         "autoConnectFailed": "儲存自動連線設定失敗",
@@ -5413,6 +5427,7 @@
         "manualModel": "模型 ID（無法自動取得時填寫）",
         "modelTypeAutomatic": "自動辨識",
         "manualModelTypeHint": "相同 ID 可更新類型；自動辨識會恢復目錄中的類型。",
+        "realtimeHttpsRequired": "此 HTTP 位址不是迴路位址，無法用於即時語音。請輸入供應商提供的 HTTPS 位址。",
         "mediaOnlyTestHint": "此連線僅含非對話模型。可取得模型列表檢查目錄存取，此處不驗證模型呼叫。",
         "manualAdd": "手動新增模型",
         "manualId": "模型 ID",
@@ -8811,12 +8826,14 @@
         "fullAccessConfirm": {
           "title": "讓「{{name}}」以完全存取執行？",
           "description": "之後在這個群組新建的任務都會直接執行、不再逐項確認，群組裡任何人 @ 機器人都一樣。群組內容由成員控制，請確認群組成員都可信。",
+          "dmDescription": "之後在此機器人的任何私聊中新建的任務都會使用「完全存取」，不再逐項確認。",
           "confirm": "改為完全存取",
           "cancel": "取消"
         },
         "widerConfirm": {
           "title": "放寬「{{name}}」的權限？",
           "description": "之後在這個群組新建的任務會從「{{current}}」變成「{{next}}」，群組裡任何人 @ 機器人都一樣。群組內容由成員控制，請確認群組成員都可信。",
+          "dmDescription": "之後在此機器人的任何私聊中新建的任務，權限會從「{{current}}」變更為「{{next}}」。",
           "confirm": "仍然變更",
           "cancel": "取消"
         },
@@ -14175,6 +14192,8 @@
         "stop": "停止",
         "stopping": "正在停止…",
         "queued": "等待開始…",
+        "replyTo": "回覆 {{person}}",
+        "replyingTo": "正在回覆 {{person}}",
         "stopMine": "停止我發起的",
         "stopAll": "全部停止",
         "stopAllHint": "包括其他人發起的"
@@ -14553,7 +14572,6 @@
         "modelFallback": "這台電腦上沒有選定的模型，這次改用 {{model}} 回覆。",
         "modelFallbackUnnamed": "這台電腦上沒有選定的模型，這次改用本機可用的模型回覆。",
         "earlierOmitted": "（更早的訊息略去）",
-        "actingFor": "{{name}} · 替 {{person}}",
         "checkout": {
           "preparing": "（Cindy）這個群組的專案 {{repo}} 正在下載到這台電腦的目前目錄，幾分鐘內會好。下載完成前目錄可能是空的：只是閒談、提問就直接回答；要用到程式碼時，等目錄裡出現專案檔案再做。",
           "gitMissing": "（Cindy）這個群的專案 {{repo}} 還沒下載到這台電腦：這台電腦還沒有安裝 git。{{guide}}裝好後再 @Cindy，Cindy 會自動下載專案並在裡面工作。",
@@ -17359,6 +17377,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "允許此視窗在這個遠端專案中瀏覽和建立資料夾嗎？",
+      "allowWindow": "允許存取",
       "title": "新增遠端專案",
       "hint": "選擇一臺已連線的遠端主機或遠端裝置，並選擇此專案的資料夾。",
       "host": "遠端主機 / 裝置",
@@ -17791,6 +17811,11 @@
       "cancel": "取消"
     },
     "pendingQueue": {
+      "steerWaiting": "正在等待插話確認…",
+      "steerDelivered": "已插話",
+      "steerTurn": "訊息已作為新一輪送出",
+      "steerQueued": "訊息仍在排隊，尚未確認插話。無需重複傳送。",
+      "steerUnconfirmed": "插話未獲確認，請查看訊息狀態。",
       "waitingForDevice": "尚未傳送，待另一台電腦重新連線後傳送",
       "stopping": "停止處理中",
       "queued": "排隊中",
@@ -18853,7 +18878,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "最近一段生成速度，不含工具執行與等待。",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "本輪未快取的輸入與全部輸出總和，不含快取讀寫。"
     },
     "shareImage": {
       "entry": "分享為圖片",
@@ -18894,6 +18920,7 @@
       "acpModelNotOffered": "上次啟動時，插件引擎未提供所選模型。",
       "turnPolicyUnsupported": "目前的引擎不支援此對話所需的逐則權限確認。請改用其他引擎（如 Codex），再從原對話傳送訊息。",
       "chooseAnotherModel": "換個模型",
+      "imageOmitted": "圖片「{{name}}」已損毀，已略過。文字已保留，如有需要可改傳其他圖片。",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",
       "retryTitle": "重新傳送最後一則訊息",
@@ -18924,6 +18951,8 @@
       "accountBoundaryPending": "Cindy 正在切換帳號狀態，暫時無法開始這個任務。稍等片刻後點「重試」；如果一直出現，請重新啟動 Cindy。",
       "codexThreadStale": "Codex 驗證模式已切換，目前任務無法繼續 —— 請新建任務以套用。",
       "codexStartupAuthBlocked": "模型來源缺少授權，Codex 無法啟動。原訊息尚未送出。請在為此任務提供模型的電腦或服務上恢復授權，然後重試。",
+      "codexFallbackMetadataStale": "無法啟動這個任務：Codex 版本與本機 {{appName}} 期望的不一致。",
+      "codexFallbackMetadataStaleRecovery": "請把本機 {{appName}} 和 Codex 更新到最新版後點「重試」。如果仍然失敗，請把這則錯誤回報給 {{appName}} 團隊。",
       "codexTaskLoginDisconnected": "此任務使用的 Codex 登入已中斷。請重新登入 ChatGPT，然後重試。",
       "codexSharedAuthLinkUnavailable": "本機的 Codex 已經登入，但這個任務讀不到那份登入：指向它的連結建立不出來（Windows 上通常是一般權限建立不了）。請確認這台電腦上的 {{appName}} 有權限建立連結（Windows 上可以用系統管理員身分執行一次，或開啟開發人員模式），然後點「重試」。也可以點「重新登入 ChatGPT」，讓 Cindy 用自己的一份登入來跑這個任務。",
       "codexResumeNotReady": "Codex 暫時無法恢復這個任務，請稍後重試",
@@ -19120,6 +19149,8 @@
         "gone": "恢復分支已不存在，無法在產品內恢復",
         "noWorktree": "該任務沒有可恢復的 worktree",
         "referencesUnverified": "無法確認其他任務是否仍在使用此 worktree",
+        "inUse": "另一個任務仍在使用此 worktree",
+        "stateChanged": "此 worktree 在儲存後有了變更，為避免覆寫內容已保持原狀",
         "gitError": "Git 無法重建該 worktree",
         "unknown": "未知錯誤"
       },
@@ -19662,6 +19693,7 @@
       "prAlreadyInHeader": "已在頂欄",
       "prAddedToHeader": "已加入頂欄，狀態會跟著任務走",
       "prAssociatedNotInHeader": "已關聯，未在頂欄",
+      "prSaved": "已儲存關聯",
       "prSavedNotInHeader": "已儲存關聯；頂欄前三項已滿，可在任務頂欄的 PR 管理中固定它",
       "linkCopied": "連結已複製",
       "viewSourceFile": "檢視原始碼",
@@ -21490,7 +21522,7 @@
           "pin": "固定至頂列",
           "unpin": "取消固定",
           "pinLimit": "最多固定 3 個 PR",
-          "reorderHint": "按 Alt+↑/↓ 在已固定或未固定群組內調整順序。",
+          "reorderHint": "拖曳可在已固定或未固定群組內調整順序。",
           "dragHandle": "拖曳排序 {{repo}} {{numberLabel}}",
           "remove": "移除 PR",
           "errors": {
@@ -22073,6 +22105,7 @@
         "menu": "提升為專案自動化",
         "noWorkingDir": "沒有工作目錄的自動化無法提升",
         "pluginEngine": "插件引擎只在這台電腦上可用，無法提升為專案自動化",
+        "script": "專案自動化不支援「僅執行指令碼」模式",
         "success": "已提升為專案自動化"
       },
       "editProject": {
@@ -27535,6 +27568,7 @@
     "loginSignedInElsewhere": "命令列仍登入著另一個帳號，重新登入不會切換帳號。請先在命令列裡登出，再點「重新登入」；單獨新增的帳號可以移出後重新新增。",
     "unassigned": "帳號待分配",
     "boundUnavailable": "帳號已無法使用",
+    "codexLoginUnconfirmed": "無法確認 Codex 的 ChatGPT 登入狀態。請檢查 Codex 是否使用 ChatGPT 帳號登入，然後重試。",
     "providerManagedAuth": "Codex 目前的供應商未提供 ChatGPT 帳號資訊。請在新增供應商時選擇「$t(subscriptionAccounts.signIn.anotherAccount)」，使用獨立目錄。",
     "signIn": {
       "checking": "正在偵測本機帳號…",
@@ -27653,7 +27687,9 @@
       "cancel": "取消",
       "undo": "復原",
       "close": "關閉",
-      "moveList": "要移動的任務",
+      "ratioMoves": "按比例調整 · {{count}}",
+      "disabledMoves": "從停用來源移出 · {{count}}",
+      "rangeSources": "所選天數內的來源分布",
       "pendingList": "待換的任務",
       "waiting": "等待下一則訊息",
       "taskCount_other": "{{count}} 個",

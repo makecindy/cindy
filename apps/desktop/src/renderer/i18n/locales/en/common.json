@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} credits remaining"
     },
+    "minimax": {
+      "title": "MiniMax plan quota",
+      "currentWindow": "Current window",
+      "thirdPartyTitle": "Third-party plan quota"
+    },
     "mimo": {
       "usage": "View MiMo Token Plan usage",
       "period": "Current cycle",
@@ -1342,6 +1347,7 @@
     "live": "Live",
     "controlling": "Controlling",
     "viewOnly": "View only",
+    "encryptionRequired": "Couldn’t establish an encrypted connection. Make sure Cindy is signed in and online on both devices, then try again.",
     "upgrade": "Update Cindy on the computer to use remote desktop.",
     "disabled": "On the computer, enable remote desktop in Settings → Remote Connection.",
     "busy": "Another device or Agent is using the computer. Stop controlling it from the other device or wait for the Agent to finish.",
@@ -1457,6 +1463,10 @@
     "privacyScreen": "Privacy screen while connected",
     "privacyScreenHint": "Covers this computer’s screen during remote control. If someone clicks or presses a key at the computer, it asks before disconnecting.",
     "privacyActive": "Privacy screen is on. If someone clicks or presses a key at the computer, it asks before disconnecting.",
+    "privacyStarting": "Turning on the privacy screen",
+    "privacyStartFailed": "Could not confirm that all screens were covered. The connection stopped. Check the remote computer’s version and permissions.",
+    "privacyStartTimeout": "The connection stopped because privacy screen confirmation timed out.",
+    "connectWithoutPrivacy": "Turn off the privacy screen and connect",
     "privacyFailed": "Couldn’t turn on the privacy screen. The computer’s screen may still be visible.",
     "privacyPermissionRequired": "Couldn’t turn on the privacy screen. The computer’s screen may still be visible. If the host is a Mac, check the running Cindy app’s control permission on that Mac.",
     "hostMute": "Mute controlled computer",
@@ -1567,7 +1577,7 @@
     "SSH_CONFIG_RELOAD_REQUIRED": "The SSH config was saved, but Cindy could not refresh it. Reload the SSH configuration.",
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy cannot safely manage this SSH configuration. Reload it, then verify the Cindy ownership marker and that the host alias is unique.",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy cannot safely reproduce some SSH configuration rules for this host. Terminal SSH may still work; review Match, conditional Include, IdentityAgent, IdentitiesOnly, and public-key settings.",
-    "SSH_AGENT_UNAVAILABLE": "The local SSH key agent (ssh-agent) is unavailable. Check that it is running and that ssh-add -l lists the required key. See Manage keys for troubleshooting.",
+    "SSH_AGENT_UNAVAILABLE": "The local SSH key agent (ssh-agent) is unavailable. Check that it is running and that ssh-add -l lists the required key, or see Manage keys for troubleshooting. For an unencrypted IdentityFile, you can also opt into direct key authentication in the SSH config file that first declares that alias (~/.ssh/config or an Include file such as ~/.ssh/cindy.conf) and click Reload ~/.ssh/config.",
     "SSH_HOST_PREFS_WRITE_FAILED": "The host is still saved, but its display name or Agent Proxy settings could not be saved. Check local storage permissions and try again.",
     "RIGHT_SIDEBAR_TOO_MANY_TABS": "This session has reached its tab limit. Close some tabs first",
     "RIGHT_SIDEBAR_STATE_TOO_LARGE": "Tab content is too large to add",
@@ -2246,7 +2256,8 @@
       "agentError": {
         "environmentUnset": "The environment variable referenced by IdentityAgent is not set for Cindy. Set it or correct IdentityAgent in your SSH config.",
         "endpointEmpty": "IdentityAgent resolves to an empty endpoint. Correct IdentityAgent in your SSH config.",
-        "endpointUnavailable": "The SSH key agent endpoint configured by IdentityAgent is unavailable. Check that endpoint and its agent; the default ssh-agent may use a different endpoint."
+        "endpointUnavailable": "The SSH key agent endpoint configured by IdentityAgent is unavailable. Check that endpoint and its agent; the default ssh-agent may use a different endpoint.",
+        "defaultUnavailable": "The local SSH key agent (ssh-agent) is unavailable. Check that it is running and that ssh-add -l lists the required key, or see Manage keys for troubleshooting. If you want Cindy to read an unencrypted private key into process memory for signing instead, edit the actual SSH config file that first declares that alias (~/.ssh/config or an Include file such as ~/.ssh/cindy.conf; do not append a duplicate Host block after Include): replace any existing auth marker (such as {{agentMarker}}) with {{marker}} — or add {{marker}} on its own line if none is present — inside that first declaration (keeping its IdentityFile), then click Reload ~/.ssh/config. Direct key mode supports unencrypted private keys only."
       },
       "configWarning": "Cindy cannot evaluate some SSH configuration rules. The host list or connection details may differ from terminal SSH.",
       "configDiagnostic": {
@@ -2481,6 +2492,9 @@
         "addFailed": "Failed to add machine",
         "addConflict": "The SSH configuration changed while adding this machine. Reload it, review the host entry, and try again.",
         "connectFailed": "Connection failed",
+        "connectTimeout": "Could not reach {{target}} over TCP. Check the host and port, firewall or security group rules, and whether this computer's address is blocked by the server.",
+        "handshakeTimeout": "TCP to {{target}} is open, but the SSH handshake did not complete. Check that the SSH service on that port is running and not overloaded.",
+        "authTimeout": "TCP and the SSH handshake succeeded, but authentication with {{target}} did not finish in time. Check whether the local SSH agent is waiting for a confirmation or lacks the key, and whether server-side authentication (for example LDAP or 2FA) is responding slowly.",
         "disconnectFailed": "Disconnect failed",
         "removeFailed": "Remove failed",
         "autoConnectFailed": "Failed to save auto-connect setting",
@@ -5475,6 +5489,7 @@
         "manualModel": "Model IDs (if discovery is unavailable)",
         "modelTypeAutomatic": "Detect Automatically",
         "manualModelTypeHint": "Use the same ID to update its type. Automatic detection restores the catalog type.",
+        "realtimeHttpsRequired": "This HTTP address isn’t a loopback address, so it can’t be used for realtime voice. Enter your provider’s HTTPS URL.",
         "mediaOnlyTestHint": "This connection has only non-chat models. Fetch the model list to check catalog access; model execution is not tested here.",
         "manualAdd": "Add a model manually",
         "manualId": "Model ID",
@@ -8872,12 +8887,14 @@
         "fullAccessConfirm": {
           "title": "Use Full access in {{name}}?",
           "description": "New sessions in this group will run without per-step confirmation, no matter who @mentions the bot. Group messages are controlled by its members, so only do this if you trust everyone in the group.",
+          "dmDescription": "New sessions in any direct message with this bot will use Full access and run without per-step confirmation.",
           "confirm": "Use Full access",
           "cancel": "Cancel"
         },
         "widerConfirm": {
           "title": "Loosen permissions in {{name}}?",
           "description": "New sessions in this group will go from {{current}} to {{next}}, no matter who @mentions the bot. Group messages are controlled by its members, so only do this if you trust everyone in the group.",
+          "dmDescription": "New sessions in any direct message with this bot will switch from {{current}} to {{next}}.",
           "confirm": "Change anyway",
           "cancel": "Cancel"
         },
@@ -14243,6 +14260,8 @@
         "stop": "Stop",
         "stopping": "Stopping…",
         "queued": "Waiting to start…",
+        "replyTo": "Reply to {{person}}",
+        "replyingTo": "Replying to {{person}}",
         "stopMine": "Stop Mine",
         "stopAll": "Stop All",
         "stopAllHint": "Includes other people’s requests"
@@ -14621,7 +14640,6 @@
         "modelFallback": "The selected model isn't on this computer, so this reply uses {{model}}.",
         "modelFallbackUnnamed": "The selected model isn't on this computer, so this reply uses a model available here.",
         "earlierOmitted": "(Earlier messages omitted)",
-        "actingFor": "{{name}} · for {{person}}",
         "checkout": {
           "preparing": "(Cindy) The group's project {{repo}} is being downloaded into this folder on this computer and should be ready within a few minutes. Until then the folder may be empty: answer right away when it is just a conversation; when the work needs the code, wait until the project's files are here.",
           "gitMissing": "(Cindy) The group's project {{repo}} is not on this computer yet: git is not installed here. {{guide}} Once it is installed, @Cindy again and Cindy will download the project and work in it.",
@@ -17443,6 +17461,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Allow this window to browse and create folders in this remote project?",
+      "allowWindow": "Allow access",
       "title": "Add remote project",
       "hint": "Pick a connected remote host or controllable device, then choose this project's folder.",
       "host": "Remote host / device",
@@ -17875,6 +17895,11 @@
       "cancel": "Cancel"
     },
     "pendingQueue": {
+      "steerWaiting": "Waiting for confirmation…",
+      "steerDelivered": "Message added to the current turn",
+      "steerTurn": "Message sent as a new turn",
+      "steerQueued": "Still queued. No need to send again.",
+      "steerUnconfirmed": "Could not confirm delivery. Check the message status.",
       "waitingForDevice": "Not sent · Will send when the other computer reconnects",
       "stopping": "Stopping…",
       "queued": "Queued",
@@ -18953,7 +18978,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Latest generation interval. Excludes tools and waits.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Uncached input plus all output this turn. Cache reads and writes are excluded."
     },
     "shareImage": {
       "entry": "Share as Image",
@@ -18995,6 +19021,7 @@
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
       "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
       "chooseAnotherModel": "Choose another model",
+      "imageOmitted": "Skipped “{{name}}” because the image is damaged. Your text was kept. Send a replacement image if needed.",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",
@@ -19025,6 +19052,8 @@
       "accountBoundaryPending": "Cindy is still switching account state, so this session can't start yet. Wait a moment, then press Retry. If this keeps happening, restart Cindy.",
       "codexThreadStale": "Codex auth mode changed — this session can't continue. Start a new session to apply it.",
       "codexStartupAuthBlocked": "Codex couldn’t start because the model source needs authorization. Your message hasn’t been sent. Restore access on the computer or service that provides this session’s model, then retry.",
+      "codexFallbackMetadataStale": "Couldn’t start this session: the Codex version doesn’t match what this {{appName}} build expects.",
+      "codexFallbackMetadataStaleRecovery": "Update {{appName}} and Codex to the latest version, then select Retry. If it still fails, share this error with the {{appName}} team.",
       "codexTaskLoginDisconnected": "The Codex login used by this session was disconnected. Sign in to ChatGPT again, then retry.",
       "codexSharedAuthLinkUnavailable": "Codex on this computer is signed in, but this session can’t reach that login: the link to it can’t be created (on Windows a standard account usually can’t create it). Make sure {{appName}} on this computer may create that link (on Windows, run it once as administrator or turn on developer mode), then click “Retry”. You can also click “Sign In to ChatGPT Again” so Cindy uses a sign-in of its own for this session.",
       "codexResumeNotReady": "Codex can't resume this session right now. Try again in a little while.",
@@ -19221,6 +19250,8 @@
         "gone": "The restore branch no longer exists, so it cannot be restored in the app",
         "noWorktree": "This session has no restorable worktree",
         "referencesUnverified": "Could not verify whether another session still uses this worktree",
+        "inUse": "Another session is still using this worktree",
+        "stateChanged": "The worktree changed after it was saved, so it was left untouched to avoid overwriting anything",
         "gitError": "Git could not recreate this worktree",
         "unknown": "Unknown error"
       },
@@ -19763,6 +19794,7 @@
       "prAlreadyInHeader": "Already in Header",
       "prAddedToHeader": "Added to the header — status follows this session.",
       "prAssociatedNotInHeader": "Linked, not in Header",
+      "prSaved": "Link saved.",
       "prSavedNotInHeader": "Link saved. The header is full; pin this PR in the session header’s PR manager.",
       "linkCopied": "Link copied",
       "viewSourceFile": "View source",
@@ -21624,7 +21656,7 @@
           "pin": "Pin to Header",
           "unpin": "Unpin PR",
           "pinLimit": "Pin up to 3 PRs",
-          "reorderHint": "Use Alt+↑/↓ to reorder within the pinned or unpinned group.",
+          "reorderHint": "Drag to reorder within the pinned or unpinned group.",
           "dragHandle": "Drag to reorder {{repo}} {{numberLabel}}",
           "remove": "Remove PR",
           "errors": {
@@ -22207,6 +22239,7 @@
         "menu": "Promote to project automation",
         "noWorkingDir": "Can’t promote an automation without a working directory",
         "pluginEngine": "Plugin engines only run on this computer, so this automation can’t become a project automation",
+        "script": "Project automations don’t support “Script only” mode",
         "success": "Promoted to project automation"
       },
       "editProject": {
@@ -27692,6 +27725,7 @@
     "loginSignedInElsewhere": "The command line is still signed in to another account, so signing in again won't switch it. Sign out in the command line first, then choose Sign in again. For an account you added separately, remove it and add it again.",
     "unassigned": "Account not assigned",
     "boundUnavailable": "Account unavailable",
+    "codexLoginUnconfirmed": "Couldn’t verify your ChatGPT sign-in. Check that you signed in to Codex with a ChatGPT account, then try again.",
     "providerManagedAuth": "The current Codex provider does not expose a ChatGPT account. When adding the provider, choose “$t(subscriptionAccounts.signIn.anotherAccount)” to use a separate folder.",
     "signIn": {
       "checking": "Checking local account…",
@@ -27816,7 +27850,9 @@
       "cancel": "Cancel",
       "undo": "Undo alignment",
       "close": "Close",
-      "moveList": "Sessions to move",
+      "ratioMoves": "Moves to match the ratio · {{count}}",
+      "disabledMoves": "Moves from disabled sources · {{count}}",
+      "rangeSources": "Sources in the selected range",
       "pendingList": "Sessions waiting to switch",
       "waiting": "Waiting for the next message",
       "taskCount_one": "{{count}} session",

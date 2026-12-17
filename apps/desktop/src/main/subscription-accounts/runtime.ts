@@ -2626,14 +2626,7 @@ export async function readBoundSubscriptionBelowReserve(
   return facts.limited || (facts.minWindowLeft != null ? facts.minWindowLeft <= reservePercent : undefined);
 }
 
-export function readSubscriptionAccountBlockReason(
-  provider: SubscriptionProvider,
-  accountId: string,
-  model: string | undefined,
-  agent?: AgentKind,
-): 'unusable' | 'plan-exhausted' | null {
-  const api = provider === 'openai' ? apiKeyPoolMember(accountId) : undefined;
-  if (api) return isOpenAiGroupAccountUnavailable(api.connectionId, agent ?? (model?.startsWith('chatgpt/') ? 'pi' : 'codex')) ? 'unusable' : null;
+function runtimeWithSwitchableSibling(provider: SubscriptionProvider, accountId: string): OwnerRuntime | null {
   const pool = readPool(provider);
   if (!pool || disconnectedFor(pool, provider, accountId)) return null;
   if (!pool.accounts.some((account) => account.id === accountId && !account.paused)) return null;
@@ -2642,7 +2635,19 @@ export function readSubscriptionAccountBlockReason(
   const keys = provider === 'openai'
     ? apiKeyPoolMembers(accountProviderId(provider, accountId)).filter((member) => !member.paused)
     : [];
-  if (accountProfileGroups(state, provider, [...siblings, ...keys]).length < 2) return null;
+  return accountProfileGroups(state, provider, [...siblings, ...keys]).length < 2 ? null : state;
+}
+
+export function readSubscriptionAccountBlockReason(
+  provider: SubscriptionProvider,
+  accountId: string,
+  model: string | undefined,
+  agent?: AgentKind,
+): 'unusable' | 'plan-exhausted' | null {
+  const api = provider === 'openai' ? apiKeyPoolMember(accountId) : undefined;
+  if (api) return isOpenAiGroupAccountUnavailable(api.connectionId, agent ?? (model?.startsWith('chatgpt/') ? 'pi' : 'codex')) ? 'unusable' : null;
+  const state = runtimeWithSwitchableSibling(provider, accountId);
+  if (!state) return null;
   if (accountCooling(state, provider, accountId, model)) return 'unusable';
   const info = state.cache.get(keyOf(provider, accountId));
   if (!info || info.unavailable) return null;
@@ -2655,6 +2660,14 @@ export function readSubscriptionAccountBlockReason(
     Date.now(), provider === 'openai' ? 'codex' : 'claude-code').limited;
   if (!limited) return null;
   return provider === 'openai' ? 'plan-exhausted' : 'unusable';
+}
+
+export function prepareClaudeUsageRefreshForFailover(accountId: string): (() => Promise<void>) | undefined {
+  const state = runtimeWithSwitchableSibling('anthropic', accountId);
+  if (!state) return undefined;
+  const usage = state.cache.get(keyOf('anthropic', accountId))?.usage?.claudeUsage;
+  if (providerGroupUsageSnapshot(usage, Date.now())) return undefined;
+  return async () => { await snapshot(state, 'anthropic', accountId); };
 }
 
 export function readSubscriptionAccountBlocked(

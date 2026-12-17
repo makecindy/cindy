@@ -1922,7 +1922,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       const replaceOldPath = networkPathChanged;
       networkPathChanged = false;
       if (urgent || replaceOldPath) resetMobileAgentNetMediaRoutes();
-      if (agentNetEnabled && (urgent || replaceOldPath)) notifyMobileAgentNetNetworkChanged({ routeChanged: replaceOldPath });
+      const notifyAgentNet = replaceOldPath ? primaryEncrypted || agentNetEnabled : urgent && agentNetEnabled;
+      if (notifyAgentNet) notifyMobileAgentNetNetworkChanged({ routeChanged: replaceOldPath });
       if (replaceOldPath) sessionUpgrade?.noteNetworkChanged();
       if (replaceOldPath && client.getStatus() === 'online') {
         client.restartConnections('network-path-changed', { keepPrimary: primaryEncrypted });

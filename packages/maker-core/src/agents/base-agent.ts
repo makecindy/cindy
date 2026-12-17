@@ -630,6 +630,7 @@ export interface AgentDeps {
   resolvePiManagedPackageResources?: (options?: {
     snapshotRoot?: string;
     startupTraceId?: string;
+    palettePreview?: boolean;
   }) => Promise<{
     extensions: string[];
     skills: Array<{ path: string; name: string; description?: string }>;
@@ -1634,6 +1635,10 @@ export interface AgentSessionHandle {
 
   getCloseDiagnostics?(): Record<string, string | number | boolean | null> | undefined;
 
+  readCurrentContext?(): {
+    routeGeneration: string;
+    sample?: { usedTokens: number; sampledAt: number; contextWindow?: number };
+  };
   getUsageSnapshot(): UsageSnapshot;
   getPendingTurnUsage?(): Record<string, unknown> | undefined;
   isCompactingDeliveredReply?(): boolean;

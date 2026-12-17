@@ -1167,6 +1167,8 @@
       "gone": "Branch pemulihan tidak lagi ada sehingga tidak dapat dipulihkan di aplikasi",
       "noWorktree": "Tugas ini tidak memiliki worktree yang dapat dipulihkan",
       "referencesUnverified": "Tidak dapat memastikan apakah tugas lain masih menggunakan worktree ini",
+      "inUse": "Tugas lain masih menggunakan worktree ini",
+      "stateChanged": "Worktree ini berubah setelah disimpan, jadi dibiarkan apa adanya agar tidak ada yang tertimpa",
       "gitError": "Git tidak dapat membuat ulang worktree ini",
       "unknown": "Kesalahan tidak diketahui"
     },

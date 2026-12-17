@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "Tersisa {{remaining}} / {{total}} kredit"
     },
+    "minimax": {
+      "title": "Kuota paket MiniMax",
+      "currentWindow": "Periode saat ini",
+      "thirdPartyTitle": "Kuota paket pihak ketiga"
+    },
     "mimo": {
       "usage": "Lihat penggunaan MiMo Token Plan",
       "period": "Siklus saat ini",
@@ -1342,6 +1347,7 @@
     "live": "Gambar langsung",
     "controlling": "Mengendalikan",
     "viewOnly": "Hanya lihat",
+    "encryptionRequired": "Koneksi terenkripsi gagal dibuat. Pastikan Anda sudah masuk ke Cindy dan kedua perangkat online, lalu coba lagi.",
     "upgrade": "Perbarui Cindy di komputer untuk memakai desktop jarak jauh.",
     "disabled": "Di komputer, aktifkan desktop jarak jauh di “Pengaturan → Koneksi jarak jauh”.",
     "busy": "Perangkat lain atau Agent sedang mengoperasikan komputer. Hentikan operasi dari perangkat lain dulu, atau tunggu Agent selesai.",
@@ -1457,6 +1463,10 @@
     "privacyScreen": "Penutup layar saat terhubung",
     "privacyScreenHint": "Menutup layar komputer ini selama kontrol jarak jauh. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyActive": "Penutup layar aktif. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
+    "privacyStarting": "Menyalakan penutup layar",
+    "privacyStartFailed": "Tidak dapat memastikan semua layar tertutup. Koneksi dihentikan. Periksa versi dan izin komputer jarak jauh.",
+    "privacyStartTimeout": "Waktu konfirmasi penutup layar habis. Koneksi dihentikan.",
+    "connectWithoutPrivacy": "Matikan penutup layar dan hubungkan",
     "privacyFailed": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat.",
     "privacyPermissionRequired": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat. Jika komputer yang dikendalikan adalah Mac, periksa izin kontrol untuk aplikasi Cindy yang sedang berjalan di Mac tersebut.",
     "hostMute": "Bisukan komputer yang dikendalikan",
@@ -1567,7 +1577,7 @@
     "SSH_CONFIG_RELOAD_REQUIRED": "Konfigurasi SSH tersimpan, tetapi Cindy gagal menyegarkannya. Muat ulang konfigurasi SSH.",
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy tidak bisa mengelola konfigurasi SSH ini dengan aman. Muat ulang, lalu pastikan penanda kepemilikan Cindy ada dan alias host unik.",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy tidak bisa mereproduksi sebagian aturan konfigurasi SSH untuk host ini dengan aman. SSH lewat terminal mungkin masih bisa; periksa Match, Include bersyarat, IdentityAgent, IdentitiesOnly, dan pengaturan kunci publik.",
-    "SSH_AGENT_UNAVAILABLE": "Agen kunci SSH lokal (ssh-Agent) tidak tersedia. Pastikan agen sudah berjalan dan periksa dengan ssh-add -l apakah kunci yang diperlukan sudah dimuat; panduan penanganan ada di “Kelola kunci”.",
+    "SSH_AGENT_UNAVAILABLE": "Agen kunci SSH lokal (ssh-agent) tidak tersedia. Pastikan agen sudah berjalan dan periksa dengan ssh-add -l apakah kunci yang diperlukan sudah dimuat; panduan penanganan ada di “Kelola kunci”. Untuk IdentityFile tanpa enkripsi, kamu juga dapat mengaktifkan autentikasi kunci langsung secara eksplisit di file konfigurasi SSH yang pertama kali mendeklarasikan alias tersebut (~/.ssh/config atau file Include seperti ~/.ssh/cindy.conf) lalu klik Muat ulang ~/.ssh/config.",
     "SSH_HOST_PREFS_WRITE_FAILED": "Host tetap tersimpan, tetapi nama tampilan atau pengaturan Agent Proxy gagal disimpan. Periksa izin penyimpanan lokal lalu coba lagi.",
     "RIGHT_SIDEBAR_TOO_MANY_TABS": "Tugas ini sudah mencapai batas jumlah tab. Tutup beberapa tab dulu",
     "RIGHT_SIDEBAR_STATE_TOO_LARGE": "Isi tab terlalu besar untuk ditambahkan",
@@ -2243,7 +2253,8 @@
       "agentError": {
         "environmentUnset": "Variabel lingkungan yang dirujuk IdentityAgent belum diatur untuk Cindy. Atur variabel itu untuk Cindy, atau perbaiki IdentityAgent di konfigurasi SSH.",
         "endpointEmpty": "Endpoint hasil resolusi IdentityAgent kosong. Perbaiki IdentityAgent di konfigurasi SSH.",
-        "endpointUnavailable": "Endpoint agen kunci SSH yang diatur IdentityAgent tidak tersedia. Periksa endpoint dan agennya; ssh-Agent default bisa memakai endpoint berbeda."
+        "endpointUnavailable": "Endpoint agen kunci SSH yang diatur IdentityAgent tidak tersedia. Periksa endpoint dan agennya; ssh-Agent default bisa memakai endpoint berbeda.",
+        "defaultUnavailable": "Agen kunci SSH lokal (ssh-agent) tidak tersedia. Pastikan agen sudah berjalan dan periksa dengan ssh-add -l apakah kunci yang diperlukan sudah dimuat; panduan penanganan ada di “Kelola kunci”. Jika kamu menyetujui Cindy membaca kunci privat tanpa enkripsi ke memori proses untuk penandatanganan, edit file konfigurasi SSH sebenarnya yang pertama kali mendeklarasikan alias tersebut (~/.ssh/config atau file Include seperti ~/.ssh/cindy.conf; jangan menambahkan blok Host duplikat setelah Include): ganti penanda autentikasi yang sudah ada (seperti {{agentMarker}}) dengan {{marker}} — atau tambahkan {{marker}} pada baris tersendiri jika belum ada — di deklarasi pertama itu (tetap pertahankan IdentityFile), lalu klik Muat ulang ~/.ssh/config. Mode kunci langsung hanya mendukung kunci privat tanpa enkripsi."
       },
       "configWarning": "Cindy tidak dapat mengevaluasi sebagian aturan konfigurasi SSH. Daftar host atau detail koneksi mungkin berbeda dari SSH di terminal.",
       "configDiagnostic": {
@@ -2478,6 +2489,9 @@
         "addFailed": "Gagal menambah komputer",
         "addConflict": "Konfigurasi SSH berubah ketika menambahkan komputer ini. Muat ulang konfigurasi, periksa entri host, lalu coba lagi.",
         "connectFailed": "Koneksi gagal",
+        "connectTimeout": "Tidak dapat terhubung ke {{target}} lewat TCP. Periksa host dan port, aturan firewall atau grup keamanan, serta apakah alamat komputer ini diblokir oleh server.",
+        "handshakeTimeout": "TCP ke {{target}} sudah terbuka, tetapi handshake SSH tidak selesai. Periksa apakah layanan SSH pada port itu berjalan dan tidak kelebihan beban.",
+        "authTimeout": "TCP dan handshake SSH berhasil, tetapi autentikasi ke {{target}} tidak selesai tepat waktu. Periksa apakah ssh-agent lokal menunggu konfirmasi atau tidak memiliki kuncinya, serta apakah autentikasi di server (misalnya LDAP atau 2FA) lambat merespons.",
         "disconnectFailed": "Gagal memutuskan sambungan",
         "removeFailed": "Gagal menghapus",
         "autoConnectFailed": "Gagal menyimpan pengaturan sambung otomatis",
@@ -5461,6 +5475,7 @@
         "manualModel": "Model ID (isi jika tidak bisa dideteksi otomatis)",
         "modelTypeAutomatic": "Deteksi otomatis",
         "manualModelTypeHint": "ID yang sama bisa dipakai untuk memperbarui tipenya. Deteksi otomatis memulihkan tipe dari katalog.",
+        "realtimeHttpsRequired": "Alamat HTTP ini bukan alamat loopback, jadi tidak dapat digunakan untuk suara real-time. Masukkan URL HTTPS dari penyedia Anda.",
         "mediaOnlyTestHint": "Koneksi ini hanya berisi model non-obrolan. Ambil daftar model untuk memeriksa akses katalog; eksekusi model tidak diuji di sini.",
         "manualAdd": "Tambah model secara manual",
         "manualId": "Model ID",
@@ -8858,12 +8873,14 @@
         "fullAccessConfirm": {
           "title": "Pakai Akses penuh di {{name}}?",
           "description": "Tugas baru di grup ini berjalan tanpa konfirmasi tiap langkah, siapa pun yang @menyebut bot. Pesan grup dikendalikan anggotanya, jadi lakukan ini hanya jika kamu memercayai semua anggota grup.",
+          "dmDescription": "Tugas baru dalam percakapan pribadi mana pun dengan bot ini akan memakai Akses penuh dan berjalan tanpa konfirmasi tiap langkah.",
           "confirm": "Pakai Akses penuh",
           "cancel": "Batal"
         },
         "widerConfirm": {
           "title": "Longgarkan izin di {{name}}?",
           "description": "Tugas baru di grup ini akan berubah dari {{current}} menjadi {{next}}, siapa pun yang @menyebut bot. Pesan grup dikendalikan anggotanya, jadi lakukan ini hanya jika kamu memercayai semua anggota grup.",
+          "dmDescription": "Izin tugas baru dalam percakapan pribadi mana pun dengan bot ini akan berubah dari {{current}} menjadi {{next}}.",
           "confirm": "Tetap ubah",
           "cancel": "Batal"
         },
@@ -14228,6 +14245,8 @@
         "stop": "Hentikan",
         "stopping": "Menghentikan…",
         "queued": "Menunggu dimulai…",
+        "replyTo": "Balasan untuk {{person}}",
+        "replyingTo": "Membalas {{person}}",
         "stopMine": "Hentikan yang kamu mulai",
         "stopAll": "Hentikan semua",
         "stopAllHint": "Termasuk permintaan orang lain"
@@ -14606,7 +14625,6 @@
         "modelFallback": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai {{model}}.",
         "modelFallbackUnnamed": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai model yang tersedia di sini.",
         "earlierOmitted": "(Pesan sebelumnya tidak ditampilkan)",
-        "actingFor": "{{name}} · untuk {{person}}",
         "checkout": {
           "preparing": "(Cindy) Proyek grup {{repo}} sedang diunduh ke folder ini di komputer ini dan biasanya selesai dalam beberapa menit. Sebelum selesai, folder bisa kosong: jawab langsung jika hanya obrolan atau pertanyaan; kalau butuh kodenya, tunggu sampai berkas proyek muncul di folder ini.",
           "gitMissing": "(Cindy) Proyek grup {{repo}} belum ada di komputer ini: git belum terpasang di sini. {{guide}} Setelah terpasang, @Cindy lagi dan Cindy akan mengunduh proyeknya lalu bekerja di dalamnya.",
@@ -17427,6 +17445,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Izinkan jendela ini menelusuri dan membuat folder di proyek jarak jauh ini?",
+      "allowWindow": "Izinkan akses",
       "title": "Tambahkan proyek jarak jauh",
       "hint": "Pilih host jarak jauh atau perangkat terhubung, lalu pilih folder proyek ini.",
       "host": "Host jarak jauh / perangkat",
@@ -17859,6 +17879,11 @@
       "cancel": "Batal"
     },
     "pendingQueue": {
+      "steerWaiting": "Menunggu konfirmasi…",
+      "steerDelivered": "Pesan disisipkan ke giliran saat ini",
+      "steerTurn": "Pesan dikirim sebagai giliran baru",
+      "steerQueued": "Pesan masih dalam antrean. Penyisipan belum dikonfirmasi. Tidak perlu mengirim ulang.",
+      "steerUnconfirmed": "Penyisipan pesan belum dikonfirmasi. Periksa status pesan.",
       "waitingForDevice": "Belum terkirim · Akan dikirim saat komputer lain tersambung lagi",
       "stopping": "Menghentikan…",
       "queued": "Dalam antrean",
@@ -18937,7 +18962,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Kecepatan pembuatan terbaru. Tidak termasuk eksekusi alat dan waktu tunggu.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Input yang tidak di-cache ditambah seluruh output pada giliran ini. Tidak termasuk pembacaan dan penulisan cache."
     },
     "shareImage": {
       "entry": "Bagikan sebagai gambar",
@@ -18979,6 +19005,7 @@
       "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
       "turnPolicyUnsupported": "Mesin ini tidak mendukung konfirmasi izin per pesan yang diperlukan obrolan ini. Pilih mesin lain seperti Codex, lalu kirim ulang dari obrolan asal.",
       "chooseAnotherModel": "Pilih model lain",
+      "imageOmitted": "Gambar “{{name}}” dilewati karena rusak. Teks Anda tetap disertakan. Kirim gambar lain jika perlu.",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
       "retryTitle": "Kirim ulang pesan terakhir",
@@ -19009,6 +19036,8 @@
       "accountBoundaryPending": "Cindy sedang mengganti status akun, jadi tugas ini belum bisa dimulai. Tunggu sebentar lalu klik “Coba lagi”; jika terus terjadi, mulai ulang Cindy.",
       "codexThreadStale": "Mode autentikasi Codex berubah: tugas ini tidak bisa dilanjutkan. Buat tugas baru untuk menerapkannya.",
       "codexStartupAuthBlocked": "Codex tidak dapat dimulai karena sumber model memerlukan otorisasi. Pesan Anda belum terkirim. Pulihkan akses pada komputer atau layanan yang menyediakan model untuk tugas ini, lalu coba lagi.",
+      "codexFallbackMetadataStale": "Tidak dapat memulai tugas ini: versi Codex tidak cocok dengan yang diharapkan build {{appName}} ini.",
+      "codexFallbackMetadataStaleRecovery": "Perbarui {{appName}} dan Codex ke versi terbaru, lalu pilih Coba lagi. Jika masih gagal, laporkan kesalahan ini ke tim {{appName}}.",
       "codexTaskLoginDisconnected": "Login Codex yang dipakai tugas ini terputus. Masuk lagi ke ChatGPT, lalu coba lagi.",
       "codexSharedAuthLinkUnavailable": "Codex di komputer ini sudah login, tetapi tugas ini tidak dapat membaca login tersebut: tautan ke sana tidak bisa dibuat (di Windows biasanya karena izin biasa). Pastikan {{appName}} di komputer ini memiliki izin membuat tautan (di Windows bisa dijalankan sekali sebagai administrator atau aktifkan developer mode), lalu klik 'Coba lagi'. Anda juga bisa klik 'Login ulang ChatGPT' agar Cindy memakai login-nya sendiri untuk menjalankan tugas ini.",
       "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini sekarang. Coba lagi sebentar lagi",
@@ -19205,6 +19234,8 @@
         "gone": "Branch pemulihan sudah tidak ada, jadi tidak bisa dipulihkan di aplikasi",
         "noWorktree": "Tugas ini tidak punya worktree yang bisa dipulihkan",
         "referencesUnverified": "Tidak dapat memastikan apakah tugas lain masih menggunakan worktree ini",
+        "inUse": "Tugas lain masih menggunakan worktree ini",
+        "stateChanged": "Worktree ini berubah setelah disimpan, jadi dibiarkan apa adanya agar tidak ada yang tertimpa",
         "gitError": "Git tidak bisa membuat ulang worktree ini",
         "unknown": "Error tidak dikenal"
       },
@@ -19747,6 +19778,7 @@
       "prAlreadyInHeader": "Sudah ada di header",
       "prAddedToHeader": "Ditambahkan ke header — status mengikuti tugas ini.",
       "prAssociatedNotInHeader": "Tertaut, tidak ada di header",
+      "prSaved": "Tautan disimpan.",
       "prSavedNotInHeader": "Tautan disimpan. Header sudah penuh; sematkan PR ini di pengelola PR pada header tugas.",
       "linkCopied": "Tautan disalin",
       "viewSourceFile": "Lihat kode sumber",
@@ -21589,7 +21621,7 @@
           "pin": "Sematkan ke header",
           "unpin": "Lepas sematan",
           "pinLimit": "Sematkan maksimal 3 PR",
-          "reorderHint": "Tekan Alt+↑/↓ untuk mengatur urutan dalam grup tersemat atau tidak tersemat.",
+          "reorderHint": "Seret untuk mengatur urutan dalam grup tersemat atau tidak tersemat.",
           "dragHandle": "Seret untuk mengubah urutan {{repo}} {{numberLabel}}",
           "remove": "Hapus PR",
           "errors": {
@@ -22176,6 +22208,7 @@
         "menu": "Jadikan otomasi proyek",
         "noWorkingDir": "Otomasi tanpa direktori kerja tidak bisa dijadikan otomasi proyek",
         "pluginEngine": "Mesin plugin hanya berjalan di komputer ini, jadi otomatisasi ini tidak bisa menjadi otomatisasi proyek",
+        "script": "Otomasi proyek tidak mendukung mode “Hanya skrip”",
         "success": "Dijadikan otomasi proyek"
       },
       "editProject": {
@@ -27652,6 +27685,7 @@
     "loginSignedInElsewhere": "Command line masih masuk ke akun lain, jadi masuk lagi tidak akan menggantikannya. Keluar dulu di command line, lalu pilih Masuk lagi. Untuk akun yang kamu tambahkan terpisah, hapus lalu tambahkan lagi.",
     "unassigned": "Akun belum ditetapkan",
     "boundUnavailable": "Akun tidak tersedia",
+    "codexLoginUnconfirmed": "Login ChatGPT di Codex tidak dapat dikonfirmasi. Pastikan Anda masuk ke Codex dengan akun ChatGPT, lalu coba lagi.",
     "providerManagedAuth": "Penyedia Codex saat ini tidak menyediakan info akun ChatGPT. Saat menambahkan penyedia, pilih “$t(subscriptionAccounts.signIn.anotherAccount)” agar memakai folder terpisah.",
     "signIn": {
       "checking": "Memeriksa akun di komputer ini…",
@@ -27770,7 +27804,9 @@
       "cancel": "Batal",
       "undo": "Urungkan penyelarasan",
       "close": "Tutup",
-      "moveList": "Tugas yang akan dipindahkan",
+      "ratioMoves": "Pemindahan untuk menyesuaikan rasio · {{count}}",
+      "disabledMoves": "Pemindahan dari sumber yang dinonaktifkan · {{count}}",
+      "rangeSources": "Sumber dalam rentang yang dipilih",
       "pendingList": "Tugas yang menunggu perpindahan",
       "waiting": "Menunggu pesan berikutnya",
       "taskCount_other": "{{count}} tugas",

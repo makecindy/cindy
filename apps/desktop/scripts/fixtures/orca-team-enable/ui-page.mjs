@@ -138,10 +138,15 @@ export default {
       const existing = canvas.locator('[data-existing-team-member]');
       const allCards = canvas.locator('[data-existing-team-member], button[data-team-action][aria-pressed]');
       const existingLabel = await ui.t('orca.teamView.alreadyOnTeam');
-      await existing.getByText(existingLabel, { exact: true }).first().waitFor();
+      const existingBadges = ui.role === 'before'
+        ? existing.getByText(existingLabel, { exact: true })
+        : existing.getByRole('img', { name: existingLabel, exact: true });
+      await existingBadges.first().waitFor();
+      assert.equal(await existingBadges.count(), 2);
       assert.equal(await existing.count(), 2);
       assert.equal(await allCards.count(), 2);
-      const existingNames = await existing.locator('span.text-13 > span[title]').allTextContents();
+      const existingNameNodes = existing.locator('span.text-13 span[title]');
+      const existingNames = await existingNameNodes.allTextContents();
       assert.deepEqual(existingNames, ['开发', '调研']);
       assert.equal(await existing.getByRole('button').count(), 2);
       assert.equal(await dialog.getByRole('dialog', { name: await ui.t('orca.teamView.addMember') }).count(), 0);
@@ -202,7 +207,7 @@ export default {
       await dialog.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel'), exact: true }).waitFor();
       assert.equal(await existing.count(), 2);
       assert.equal(await allCards.count(), 4);
-      assert.deepEqual(await existing.locator('span.text-13 > span[title]').allTextContents(), existingNames);
+      assert.deepEqual(await existingNameNodes.allTextContents(), existingNames);
       if (ui.case === 'append-plan' || ui.case === 'append-favorite') {
         for (const key of ['save', 'saveNew', 'saved', 'saveChanges']) {
           const name = await ui.t(`orca.teamView.favorites.${key}`);
