@@ -90,6 +90,7 @@ import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/c
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
 import { deliverHostPluginPush } from '../../desktop/src/main/hostPluginPushDelivery.ts';
+import { deliverHostComposerDraftPush, isHostComposerDraftPush } from '../../desktop/src/main/hostComposerDraftPush.ts';
 import { mutateHostComposerDraft, pinHostComposerDraftProfile, resetHostComposerDraftsCacheForTest } from './agent/composer-drafts.ts';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.ts';
 import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, botDirectMessageThreads, botDirectMessages, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
@@ -279,10 +280,12 @@ test('a Host draft edit reaches every desktop window and linked controller only 
     owner: () => getActiveDataOwnerPushStamp(),
     onConnectionState: state => { connected = state.status === 'connected'; },
     broadcast: payload => broadcasts.push(payload),
-    onPluginPush: (channel, payload, ownerStamp) => deliverHostPluginPush({
-      channel, payload, ownerStamp, windows, isTrusted: () => true,
-      activeOwner: getActiveDataOwnerPushStamp(), boundaryPending: false,
-    }),
+    onPluginPush: (channel, payload, ownerStamp) => isHostComposerDraftPush(channel)
+      ? deliverHostComposerDraftPush(payload, ownerStamp, windows, () => true, getActiveDataOwnerPushStamp)
+      : deliverHostPluginPush({
+        channel, payload, ownerStamp, windows, isTrusted: () => true,
+        activeOwner: getActiveDataOwnerPushStamp(), boundaryPending: false,
+      }),
   });
   t.after(async () => {
     stop();

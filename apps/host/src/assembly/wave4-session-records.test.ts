@@ -7,7 +7,6 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
-import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -15,7 +14,7 @@ import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sql
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { publishHostComposerDraftChanges, subscribeHostComposerDraftChanges } from '../agent/composer-drafts.js';
+import { subscribeHostComposerDraftChanges } from '../agent/composer-drafts.js';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import { createEventHub } from '../events.mjs';
@@ -25,7 +24,6 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
-import { requiresNativeOwnerEvent } from './native-owner-events.js';
 import { wave4SessionRecords } from './wave4-session-records.js';
 import { hostAssemblySources } from './wiring/index.js';
 import { batchTwoSources } from './wiring/services.js';
@@ -33,8 +31,6 @@ import { batchTwoSources } from './wiring/services.js';
 const entries = HOST_IPC_FAMILIES['wave4-session-records'];
 const list = 'maker:composer-draft:list', mutate = 'maker:composer-draft:mutate';
 const lifetime = 'internal:document-lifetime';
-
-const draftPush = (event: Record<string, any>) => event.type === 'plugin_push' && event.channel === COMPOSER_DRAFT_CHANGED_CHANNEL;
 
 async function fixture(context: TestContext) {
   const t = lifoCleanup(context);
@@ -95,10 +91,8 @@ async function fixture(context: TestContext) {
     log: (record: { outcome: string }) => { if (record.outcome === 'result_mismatch') mismatches.push(record); },
     assertWritable: authority.assertWritable, bindings: wave4SessionRecords.bind(assembly) });
   const token = randomUUID();
-  const hub = createEventHub();
-  t.after(publishHostComposerDraftChanges(hub.publish));
-  const server = createHostServer({ token, instanceId, ipcRoute: route, events: hub, isOwnerReady: () => true,
-    requiresNativeOwnerEvent, readSessionOwnerStamp: readOwner, connectController(caller: string, send: () => boolean) {
+  const server = createHostServer({ token, instanceId, ipcRoute: route, events: createEventHub(), isOwnerReady: () => true,
+    readSessionOwnerStamp: readOwner, connectController(caller: string, send: () => boolean) {
       const stop = confirmations.connect(caller, send), register = stop.registerDocument;
       return Object.assign(stop, { registerDocument: (id: string, deliver: () => boolean) => register(id, owner, deliver) });
     } });
@@ -118,44 +112,19 @@ async function fixture(context: TestContext) {
     assert.equal((await post(list, { args: [] })).status, 403);
     assert.equal((await route.handle({ channel: list, caller: 'device', headers, body: { args: [], owner } })).status, 403);
     const ready = Promise.withResolvers<void>();
-    const events: Record<string, any>[] = [];
-    const firstDraft = Promise.withResolvers<void>();
     const stream = startHostEventStream({ confirmations: true,
       open: (query, signal) => fetch(url + '/events' + query, { headers, signal }), onError: ready.reject,
-      onEvent(event) {
-        events.push(event);
-        if (draftPush(event)) firstDraft.resolve();
-      },
-      onState(s) { if (s.status === 'connected') ready.resolve(); } });
+      onEvent() {}, onState(s) { if (s.status === 'connected') ready.resolve(); } });
     t.after(() => stream.stop());
     await ready.promise;
     const opened = await post(lifetime, { operation: 'open', born: Date.now() });
     assert.equal(opened.status, 200);
     const ticket = (await opened.json()).result;
-    return { ticket, post, events, firstDraft: firstDraft.promise, call: (channel: string, args: unknown[], signal?: AbortSignal) =>
+    return { ticket, post, call: (channel: string, args: unknown[], signal?: AbortSignal) =>
       post(channel, { args, documentTicket: ticket }, signal),
       retire: () => post(lifetime, { operation: 'retire', ticket }) };
   }
-  async function replay(as: { dataOwnerId: string | null; ownerGeneration: number }, cursor?: { runtime: string; seq: number }) {
-    const query = new URLSearchParams({ protocol: '2', ...(cursor && { since: String(cursor.seq), runtime: cursor.runtime }) });
-    const response = await fetch(url + '/events?' + query, { headers: { authorization: 'Bearer ' + token,
-      'x-cindy-host-instance': instanceId, 'x-cindy-host-owner': as.dataOwnerId ?? '',
-      'x-cindy-host-owner-generation': String(as.ownerGeneration) } });
-    assert.equal(response.status, 200);
-    const reader = response.body!.getReader(), decoder = new TextDecoder();
-    let text = '';
-    while (!text.includes('"phase":"ready"')) {
-      const { value, done } = await reader.read();
-      assert.equal(done, false);
-      text += decoder.decode(value, { stream: true });
-    }
-    await reader.cancel();
-    const frames = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
-    const start = frames.find(frame => frame.type === 'host_stream' && frame.phase === 'start');
-    return { text, cursor: { runtime: start.runtime as string, seq: start.seq as number },
-      events: frames.filter(frame => frame.type !== 'host_stream') };
-  }
-  return { t, state, window, replay, owner, file: path.join(dir, 'composer-drafts.json') };
+  return { t, state, window, file: path.join(dir, 'composer-drafts.json') };
 }
 
 const edit = (text: string) => ({ op: 'setText', sessionKey: 'test-session', text, baseRevision: 0, updatedAt: Date.now() });
@@ -209,32 +178,4 @@ test('aborted draft delivery keeps the single committed revision and rejects the
   assert.notEqual((await a.call(list, [])).status, 200);
   commitVolatileAppSession('cloud', 'fixture', true);
   assert.notEqual((await a.call(list, [])).status, 200);
-});
-
-test('a draft typed in one window updates the other window of the account and stays hidden from the next account', { timeout: 10_000 }, async context => {
-  const f = await fixture(context);
-  const a = await f.window(), b = await f.window();
-  const { cursor } = await f.replay(f.owner);
-  const typed = await a.call(mutate, [edit('typed in window A')]);
-  assert.equal(typed.status, 200, await typed.text());
-  await b.firstDraft;
-  const delivered = b.events.filter(draftPush);
-  assert.equal(delivered.length, 1);
-  assert.deepEqual(delivered[0].ownerStamp, f.owner);
-  assert.equal(delivered[0].payload.op, 'setText');
-  assert.equal(delivered[0].payload.sessionKey, 'test-session');
-  assert.equal(delivered[0].payload.draft.text, 'typed in window A');
-  assert.equal(delivered[0].payload.revision, (await b.call(list, []).then(r => r.json())).result.drafts[0].revision);
-  await a.firstDraft;
-  const sameAccount = await f.replay(f.owner, cursor);
-  assert.deepEqual(sameAccount.events.filter(draftPush).map(event => event.payload.draft.text), ['typed in window A']);
-  commitVolatileAppSession('cloud', 'successor', true);
-  const successor = getActiveDataOwnerPushStamp();
-  assert.notEqual(successor.dataOwnerId, f.owner.dataOwnerId);
-  const nextAccount = await f.replay(successor, cursor);
-  assert.equal(nextAccount.text.includes('typed in window A'), false);
-  assert.deepEqual(nextAccount.events.filter(draftPush), []);
-  assert.ok(nextAccount.events.some(event => event.type === 'host_event_hidden'
-    && event.seq === sameAccount.events.find(draftPush)?.seq));
-  commitVolatileAppSession('cloud', 'fixture', true);
 });

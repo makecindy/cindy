@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { deliverHostPluginPush, deliverHostPreferencePush, deliverHostSkillhubRefresh, type HostPluginPushWindow } from '../hostPluginPushDelivery';
 
@@ -131,26 +130,6 @@ describe('deliverHostPluginPush', () => {
     expect(deliver(windows, event)).toBe(1);
     expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
     expect(windows[1].webContents.send).not.toHaveBeenCalled();
-  });
-
-  it('hands a Host draft change with its owner stamp to every trusted window only on the producing generation', () => {
-    const windows = [windowFixture(true), windowFixture(true), windowFixture(false)];
-    const draft = { channel: COMPOSER_DRAFT_CHANGED_CHANNEL, payload: {
-      sessionKey: '__new__', op: 'setText', revision: 3, updatedAt: 1,
-      draft: { sessionKey: '__new__', text: 'typed in window A', attachments: [], revision: 3, updatedAt: 1 },
-    } };
-
-    expect(deliver(windows, { ...draft, ownerStamp: undefined })).toBe(0);
-    expect(deliver(windows, { ...draft, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
-    expect(deliver(windows, { ...draft, ownerStamp: { ...activeOwner, dataOwnerId: 'account-b' } })).toBe(0);
-    expect(deliver(windows, { ...draft, boundaryPending: true })).toBe(0);
-    expect(deliver(windows, { ...draft, activeOwner: { dataOwnerId: null, ownerGeneration: 7 } as never,
-      ownerStamp: { dataOwnerId: null, ownerGeneration: 7 } })).toBe(0);
-    expect(deliver(windows, draft)).toBe(2);
-    for (const window of windows.slice(0, 2)) {
-      expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(draft.channel, draft.payload, activeOwner);
-    }
-    expect(windows[2].webContents.send).not.toHaveBeenCalled();
   });
 });
 
