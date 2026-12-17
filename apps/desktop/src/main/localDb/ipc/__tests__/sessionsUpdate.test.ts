@@ -14,7 +14,7 @@ import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../../shared/worktreeProvisioning';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -2859,12 +2859,19 @@ describe('local-db:sessions:set-pinned-card-summaries', () => {
   });
 });
 
-it.each(['codex', 'cursor'])('keeps new tasks with the exact %s import after a list refresh', async source => {
+it.each([
+  { source: 'codex', alias: false },
+  { source: 'cursor', alias: false },
+  { source: 'codex', alias: true },
+  { source: 'cursor', alias: true },
+])('keeps new tasks with the exact $source import after a list refresh (alias=$alias)', async ({ source, alias }) => {
   const db = h.sqlite!;
   const parent = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
-  const workingDir = parent + '/example';
-  await mkdir(workingDir);
-  await writeFile(workingDir + '/notes.txt', 'original');
+  const target = parent + '/example';
+  await mkdir(target);
+  const workingDir = alias ? parent + '/linked' : target;
+  if (alias) await symlink(target, workingDir, process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(target + '/notes.txt', 'original');
   const session = {
     id: 'history', title: 'History', workingDir, workspaceKind: 'project', agentKind: 'codex',
     model: 'fixture', createdAt: 1, updatedAt: 2, userSendAt: 2,
@@ -2878,6 +2885,7 @@ it.each(['codex', 'cursor'])('keeps new tasks with the exact %s import after a l
   runSessionImportTransaction(db, { action: 'commit', sessionId: session.id, now: 4, unhide: true, status: 'ready' });
   if (source === 'cursor') db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(parent);
   const before = db.prepare('SELECT * FROM sessions WHERE id = ?').get(session.id);
+  expect(await readNewTaskWorkspaceKind(workingDir)).toBe('project');
   const task = { workingDir, workspaceKind: 'project', model: 'fixture', agentKind: 'codex' };
   for (const id of ['first', 'second']) {
     await invokeCreate({ ...task, id });
@@ -2885,9 +2893,11 @@ it.each(['codex', 'cursor'])('keeps new tasks with the exact %s import after a l
       .toEqual({ workspace_kind: 'project', project_dir: workingDir, working_dir: workingDir });
   }
   const refreshed = await h.handlers.get('local-db:sessions:list')!({}, 20, 'active');
-  expect(refreshed).toEqual(expect.arrayContaining(['history', 'first', 'second'].map(id =>
-    expect.objectContaining({ id, workingDir, workspaceKind: 'project' }))));
-  expect(await readNewTaskWorkspaceKind(workingDir)).toBe('project');
+  expect(refreshed).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'history', workingDir, workspaceKind: 'project' }),
+    ...['first', 'second'].map(id =>
+      expect.objectContaining({ id, workingDir, projectDir: workingDir, workspaceKind: 'project' })),
+  ]));
   expect(await projectForNewTask(workingDir)).toMatchObject({ projectDir: source === 'cursor' ? parent : null });
   const saved = path.join(parent, 'saved.sqlite');
   await db.backup(saved);
@@ -2904,6 +2914,22 @@ it.each(['codex', 'cursor'])('keeps new tasks with the exact %s import after a l
   await invokeCreate({ ...task, id: 'temporary', workspaceKind: 'dialogue' });
   expect(db.prepare('SELECT workspace_kind, project_dir FROM sessions WHERE id = ?').get('temporary'))
     .toEqual({ workspace_kind: 'dialogue', project_dir: null });
+});
+
+it.each(['logical', 'physical'])('excludes a managed worktree in the %s path of an imported alias', async side => {
+  const db = h.sqlite!;
+  const root = realpathSync(h.userDataDir!);
+  const managed = path.join(root, '.cindy-worktrees', 'task');
+  const ordinary = path.join(root, 'example');
+  const target = side === 'physical' ? managed : ordinary;
+  const link = side === 'logical' ? managed : ordinary;
+  await mkdir(target, { recursive: true });
+  await mkdir(path.dirname(link), { recursive: true });
+  await symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const workingDir = normalizeWorkingDirForStorage(link)!;
+  db.prepare("UPDATE sessions SET working_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'").run(workingDir);
+  runSessionImportTransaction(db, { action: 'adopt', sessionId: 'codex-local', source: 'codex', sourceSessionId: 'legacy', now: 1 });
+  expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
 });
 
 it('only infers visible, ready local imports and respects exact registration and explicit opt-out', async () => {

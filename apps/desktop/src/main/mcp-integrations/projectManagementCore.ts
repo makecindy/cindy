@@ -126,6 +126,8 @@ async function requireRegisteredProject(
 }
 
 async function hasImportedProject(context: LocalProjectContext, directory: string) {
+  const logical = validateLocalProjectDirectory(directory);
+  if (!logical.ok || !workingDirEquals(logical.workingDir, directory)) return false;
   const [match] = await context.client.drizzle
     .select({ id: sessions.id })
     .from(sessions)
@@ -166,7 +168,7 @@ async function nearestVisibleProject(
       if (!hidden.has(identity(candidate))) {
         const checked = await validateExistingLocalProjectDirectory(candidate).catch(() => null);
         context.assertCurrent();
-        if (checked?.ok && (match || workingDirEquals(checked.workingDir, candidate))) return candidate;
+        if (checked?.ok) return candidate;
       }
     }
     const parent = path.dirname(directory);
