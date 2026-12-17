@@ -289,7 +289,7 @@ import {
   type SideChatCloseConfirmKind,
   type SideChatCloseOutcome,
 } from '@/session/sideChatClose';
-import { SideChatsSheet } from '@/session/SideChatsSheet';
+import { SideChatsSheet, verifiedOfflineSideChatsDeviceId } from '@/session/SideChatsSheet';
 import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
 import { buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '@/session/mobileHistoryRender';
@@ -990,6 +990,7 @@ import {
   sessionMetaWriteQueue,
   sessionPendingWrites,
   type RemoteSessionRunStatus,
+  useRemoteDeviceDirectory,
   useRemoteSessionDetail,
   useSessionGoalStatus,
   useSessionInputProjection,
@@ -2460,6 +2461,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setCodexResetRetryKey(null);
   }
   const isDeviceAccessRevoked = !!deviceId && revokedDevices.has(deviceId);
+  const sideChatDeviceDirectory = useRemoteDeviceDirectory();
+  const sideChatOfflineCacheDeviceId = !isScopedPeer(deviceId) ? verifiedOfflineSideChatsDeviceId(
+    deviceId, currentSession?.deviceLinkDeviceId, sideChatDeviceDirectory, isDeviceAccessRevoked,
+  ) : undefined;
   const isSharedTaskAccessRevoked = isDeviceAccessRevoked && isSharedTaskPeer(deviceId);
   const isDeviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
   const connectionError = resolveEffectiveConnectionError(
@@ -13643,8 +13648,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ) : null
             }</MountOnFirstOpen>
         {currentSession ? (
-            <SideChatsSheet key={`${deviceId}:${sessionId}`} visible={sideChatsOpen}
-          session={currentSession} cachedParent={sideChatParent} maker={maker} remoteAvailable={remoteHistoryAvailable} onClose={() => setSideChatsOpen(false)}
+            <SideChatsSheet key={`${deviceId}:${sessionId}`} visible={sideChatsOpen && !isDeviceAccessRevoked}
+          session={currentSession} cachedParent={sideChatParent} maker={maker} remoteAvailable={remoteHistoryAvailable}
+          offlineCacheDeviceId={sideChatOfflineCacheDeviceId} onClose={() => setSideChatsOpen(false)}
           onCreate={parent => createSideChat(undefined, undefined, parent)} readPending={readSideChatDrafts} onSelect={openSideChat}
           onCloseSideChat={closeSideChatSession} />
           ) : null}
