@@ -232,13 +232,16 @@ export function createRemoteSessionHandoff(deps: {
     };
     const capabilityProbeFailure = (code: string, message: string) => {
       const failure = transportFailure(code, message);
-      return creation && failure.errorCode === 'DELIVERY_UNKNOWN'
+      if (failure.errorCode !== 'DELIVERY_UNKNOWN') return failure;
+      return creation
         ? { ok: false as const, errorCode: 'REMOTE_UNAVAILABLE' as const, message: 'Could not check the destination capability. No creation request was sent.' }
-        : failure;
+        : transportFailure('NOT_CONNECTED', '');
     };
+    let checkingCapability = true;
     try {
       const support = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL,
         [{ action: 'task-action-capability', sessionId: target.sessionId }], { preSend: assertCurrent });
+      checkingCapability = false;
       if (!support.ok) return capabilityProbeFailure(support.error.code, support.error.message);
       const capability = support.result as {
         taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown;
@@ -319,7 +322,7 @@ export function createRemoteSessionHandoff(deps: {
         releaseReceipt();
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
       }
-      if (creation && !mutationStarted) {
+      if (checkingCapability || (creation && !mutationStarted)) {
         return error instanceof DeviceLinkError ? capabilityProbeFailure(error.code, error.message)
           : capabilityProbeFailure('IPC_ERROR', error instanceof Error ? error.message : '');
       }

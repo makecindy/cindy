@@ -65,6 +65,8 @@ export interface PlatformDesktopAdapter {
   canControl(): Promise<boolean>;
   readFrame?(displayId: string, cursorOverlay?: boolean): Promise<string | RemoteDesktopCursorFrame | null>;
   startInput?(displayId: string, onFailure?: () => void): Promise<void>;
+  editableAvailable?(): Promise<boolean>;
+  editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
   injectInput?(events: DesktopInput[]): void | Promise<boolean>;
   stopInput?(): void;
   releaseInput?(): Promise<void>;
@@ -209,6 +211,8 @@ export class RemoteDesktopService {
         hostMute: (enabled) => this.adapter.hostMute!.set(enabled),
         stopHostMute: () => this.adapter.hostMute!.set(false),
       } : {}),
+      editableAvailable: this.adapter.editableAvailable,
+      editableAt: this.adapter.editableAt,
       startInput: async (displayId) => {
         if (!this.adapter.startInput) return;
         await this.adapter.startInput(displayId, () => {

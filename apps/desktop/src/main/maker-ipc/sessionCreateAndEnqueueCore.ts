@@ -341,10 +341,12 @@ function buildCreateSessionPayload(
     workingDir?: string;
     projectDir?: string;
     deferRuntimeStart?: boolean;
+    modelGroup?: string;
   } = {},
 ): Record<string, unknown> {
   const workingDir = overrides.workingDir ?? request.workingDir;
   const projectDir = overrides.projectDir ?? request.projectDir;
+  const modelGroup = asNonEmptyString(overrides.modelGroup);
   return {
     id: request.id,
     agentKind: request.agentKind,
@@ -357,6 +359,7 @@ function buildCreateSessionPayload(
     ...(request.displayReasoning ? { displayReasoning: request.displayReasoning } : {}),
     ...(request.permissionMode ? { permissionMode: request.permissionMode } : {}),
     ...(request.providerId ? { providerId: request.providerId } : {}),
+    ...(modelGroup ? { modelGroup } : {}),
     ...(request.planMode !== undefined ? { planMode: request.planMode } : {}),
     ...(request.fastMode !== undefined ? { fastMode: request.fastMode } : {}),
     ...(request.extraDirs ? { extraDirs: request.extraDirs } : {}),
@@ -831,6 +834,10 @@ export async function runSessionCreateAndEnqueue(
     if (!asNonEmptyString(request.model)) {
       throwIpcError('INVALID_PARAMS', 'Model is required');
     }
+    const routedModelGroup =
+      resolvedModelRoute?.outcome === 'routed'
+        ? asNonEmptyString(request.modelRoute?.routeId)
+        : undefined;
 
     if (!request.agentDeviceId && request.agentKind !== 'acp' && ports.checkProviderAuth) {
       const verdict = await ports.checkProviderAuth(request.agentKind, request);
@@ -872,6 +879,7 @@ export async function runSessionCreateAndEnqueue(
             workingDir: finalWorkDir,
             projectDir: finalProjectDir,
             deferRuntimeStart: true,
+            ...(routedModelGroup ? { modelGroup: routedModelGroup } : {}),
           }),
         );
         ports.assertOwnerCurrent();
@@ -937,6 +945,7 @@ export async function runSessionCreateAndEnqueue(
             workingDir: finalWorkDir,
             projectDir: finalProjectDir,
             deferRuntimeStart: true,
+            ...(routedModelGroup ? { modelGroup: routedModelGroup } : {}),
           }),
         );
         ports.assertOwnerCurrent();
@@ -952,6 +961,7 @@ export async function runSessionCreateAndEnqueue(
             workingDir: finalWorkDir,
             projectDir: finalProjectDir,
             deferRuntimeStart: request.workspaceKind === 'dialogue',
+            ...(routedModelGroup ? { modelGroup: routedModelGroup } : {}),
           }),
         );
         ports.assertOwnerCurrent();

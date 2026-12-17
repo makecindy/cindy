@@ -78,7 +78,7 @@ async function profileFingerprint(dir) {
   return records.sort();
 }
 
-async function fixture(t, { encrypted = false, beforeAuthenticate, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, taskFixture, managementFixture, ipcDiagnostics = false } = {}) {
+async function fixture(t, { encrypted = false, beforeAuthenticate, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, taskFixture, managementFixture, ipcDiagnostics = false, readUiLocale } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pool-'));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir);
@@ -253,7 +253,7 @@ async function fixture(t, { encrypted = false, beforeAuthenticate, onRemoteExec,
   const url = `127.0.0.1:${server.address().port}`;
   const proxy = createHostIpcProxy({
     baseUrl: `http://${url}`, token: TOKEN, instanceId: INSTANCE,
-    readOwner: () => OWNER, applyAuthState() {},
+    readOwner: () => OWNER, readUiLocale, applyAuthState() {},
     fetch: onInstallResponse && (async (input, init) => {
       const response = await fetch(input, init);
       if (new URL(input).pathname === hostIpcPath(INSTALL_ENTRY.channel)) {
@@ -277,7 +277,7 @@ async function fixture(t, { encrypted = false, beforeAuthenticate, onRemoteExec,
       await fs.mkdir(path.dirname(knownHosts), { recursive: true });
       await fs.writeFile(knownHosts, JSON.stringify({ [pin]: fingerprint }));
     },
-    connect: () => proxy.invoke(sshEntry('connect'), [{ id: 'fixture' }]),
+    connect: (id = 'fixture') => proxy.invoke(sshEntry('connect'), [{ id }]),
     disconnect: () => proxy.invoke(sshEntry('disconnect'), [{ id: 'fixture' }]),
     async attachWindow(answer, { registered = true, replyScope = value => value, supportsConfirmation = true } = {}) {
       const registrationId = 'fixture-desktop-registration';
@@ -409,6 +409,98 @@ test('unavailable ssh-agent preserves SSH_AGENT_UNAVAILABLE over Host HTTP IPC',
   ].join('\n'));
   await assert.rejects(f.connect(), { code: 'SSH_AGENT_UNAVAILABLE' });
   await assert.rejects(f.installCodex(), { code: 'SSH_AGENT_UNAVAILABLE' });
+  assert.equal(f.connects.length, 0);
+});
+
+test('Host keeps explicit IdentityAgent recovery distinct in the connecting Desktop locale', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { readUiLocale: () => 'zh-CN' });
+  await fs.writeFile(f.config, [
+    'Host fixture',
+    '  HostName 127.0.0.1',
+    `  Port ${f.port}`,
+    '  User fixture',
+    '  IdentityAgent $CINDY_UNSET_SSH_AGENT_FIXTURE',
+    '',
+  ].join('\n'));
+  await assert.rejects(f.connect(), error => {
+    assert.equal(error.code, 'SSH_AGENT_UNAVAILABLE');
+    assert.match(error.message, /IdentityAgent/);
+    assert.match(error.message, /环境变量/);
+    assert.doesNotMatch(error.message, /# xdt-maker:auth=key/);
+    assert.doesNotMatch(error.message, /CINDY_UNSET_SSH_AGENT_FIXTURE/);
+    return true;
+  });
+  const lastError = f.pool.get('fixture').snapshot().lastError;
+  assert.match(lastError, /环境变量/);
+  assert.doesNotMatch(lastError, /# xdt-maker:auth=key/);
+});
+
+async function unavailableDefaultAgent(t, ids, readUiLocale) {
+  const f = await fixture(t, { readUiLocale });
+  await fs.writeFile(`${f.keyPath}.pub`, `${CLIENT_KEY.public}\n`, { mode: 0o644 });
+  await fs.writeFile(f.config, ids.map(id => [
+    `Host ${id}`,
+    '  HostName 127.0.0.1',
+    `  Port ${f.port}`,
+    '  User fixture',
+    `  IdentityFile "${f.keyPath.split(path.sep).join('/')}"`,
+    '  IdentitiesOnly yes',
+    '',
+  ].join('\n')).join(''));
+  const previous = process.env.SSH_AUTH_SOCK;
+  process.env.SSH_AUTH_SOCK = path.join(path.dirname(f.config), 'missing-agent.sock');
+  t.after(() => {
+    if (previous === undefined) delete process.env.SSH_AUTH_SOCK;
+    else process.env.SSH_AUTH_SOCK = previous;
+  });
+  t.mock.method(ssh2.Client.prototype, 'connect', function (options) {
+    assert.ok(options.agent);
+    assert.ok(!options.privateKey);
+    queueMicrotask(() => this.emit('error', Object.assign(new Error('agent unavailable'), { level: 'agent' })));
+    return this;
+  });
+  return f;
+}
+
+test('Host gives default agent recovery guidance without a Desktop locale', { timeout: 20_000 }, async t => {
+  const f = await unavailableDefaultAgent(t, ['fixture']);
+  await assert.rejects(f.connect(), error => {
+    assert.equal(error.code, 'SSH_AGENT_UNAVAILABLE');
+    assert.match(error.message, /# xdt-maker:auth=agent/);
+    assert.match(error.message, /# xdt-maker:auth=key/);
+    assert.match(error.message, /IdentityFile/);
+    assert.match(error.message, /~\/\.ssh\/config/);
+    assert.match(error.message, /~\/\.ssh\/cindy\.conf/);
+    assert.match(error.message, /Include/);
+    assert.doesNotMatch(error.message, /\{\{[^}]+\}\}/);
+    assert.doesNotMatch(error.message, /CINDY_UNSET_SSH_AGENT_FIXTURE|\$SSH_AUTH_SOCK|missing-agent\.sock/);
+    assert.equal(error.message.includes(f.keyPath), false);
+    assert.equal(error.message, `[SSH_AGENT_UNAVAILABLE] ${f.pool.get('fixture').snapshot().lastError}`);
+    return true;
+  });
+  assert.equal(f.connects.length, 0);
+});
+
+test('Host isolates concurrent Desktop languages in SSH agent errors and status events', { timeout: 20_000 }, async t => {
+  const ids = ['fixture-zh', 'fixture-ja', 'fixture-unknown'];
+  const locales = ['zh-CN', 'ja', 'unsupported-locale'];
+  const f = await unavailableDefaultAgent(t, ids, () => locales.shift());
+  const snapshots = new Map();
+  const stopObserving = f.pool.directory.onStatus(snapshot => snapshots.set(snapshot.config.id, snapshot));
+  t.after(stopObserving);
+  const replies = await Promise.allSettled(ids.map(id => f.connect(id)));
+  for (const [i, reply] of replies.entries()) {
+    assert.equal(reply.status, 'rejected');
+    assert.equal(reply.reason.code, 'SSH_AGENT_UNAVAILABLE');
+    const message = reply.reason.message;
+    assert.match(message, /# xdt-maker:auth=key/);
+    assert.doesNotMatch(message, /\{\{[^}]+\}\}/);
+    assert.equal(message, `[SSH_AGENT_UNAVAILABLE] ${f.pool.get(ids[i]).snapshot().lastError}`);
+    assert.equal(message, `[SSH_AGENT_UNAVAILABLE] ${snapshots.get(ids[i]).lastError}`);
+  }
+  assert.match(replies[0].reason.message, /本机 SSH 密钥代理/);
+  assert.match(replies[1].reason.message, /このコンピューターの SSH 鍵エージェント/);
+  assert.notEqual(replies[0].reason.message, replies[1].reason.message);
   assert.equal(f.connects.length, 0);
 });
 

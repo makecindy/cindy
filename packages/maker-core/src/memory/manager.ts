@@ -28,6 +28,62 @@ import type { Logger } from '../interfaces/logger.js';
 export type SqliteFactory = (filePath: string) => Database.Database;
 
 const REVIEW_ONE_SHOT_OPTS = { maxTokens: 800, timeoutMs: 60_000 } as const;
+const REVIEW_DUMP_MAX_CHARS = 48_000;
+const REVIEW_PREVIEW_MIN_CHARS = 2_048;
+const REVIEW_SEPARATOR = '\n\n---\n\n';
+const TRUNCATION_NOTICE = '\n\n_(entry truncated due to review size budget)_';
+
+function omissionNotice(count: number): string {
+  if (!count) return '';
+  return `${REVIEW_SEPARATOR}_(${count} ${count === 1 ? 'entry' : 'entries'} omitted due to review size budget)_`;
+}
+
+function reviewPreview(entry: string, limit: number): string {
+  if (entry.length <= limit) return entry;
+  let end = limit - TRUNCATION_NOTICE.length;
+  const last = entry.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return entry.slice(0, end) + TRUNCATION_NOTICE;
+}
+
+function buildReviewDump(entries: readonly string[]) {
+  const total = entries.reduce((sum, entry) => sum + entry.length, (entries.length - 1) * REVIEW_SEPARATOR.length);
+  if (total <= REVIEW_DUMP_MAX_CHARS) {
+    return { count: entries.length, summary: entries.join(REVIEW_SEPARATOR) };
+  }
+
+  const newestBudget = Math.min(entries[0].length, REVIEW_PREVIEW_MIN_CHARS);
+  const selected = new Map([[0, entries[0]]]);
+  let remaining = REVIEW_DUMP_MAX_CHARS - newestBudget;
+  const shortestFirst = [...entries.keys()].slice(1).sort((a, b) => entries[a].length - entries[b].length);
+  for (const i of shortestFirst) {
+    const cost = REVIEW_SEPARATOR.length + entries[i].length;
+    const omitted = entries.length - selected.size - 1;
+    if (cost + omissionNotice(omitted).length > remaining) break;
+    selected.set(i, entries[i]);
+    remaining -= cost;
+  }
+
+  const omitted = entries.length - selected.size;
+  const available = newestBudget + remaining;
+  const newestLimit = available - omissionNotice(omitted).length;
+  if (entries[0].length > newestLimit) {
+    selected.set(0, reviewPreview(entries[0], newestLimit));
+  } else if (omitted > 0) {
+    const limit = available - entries[0].length - REVIEW_SEPARATOR.length - omissionNotice(omitted - 1).length;
+    if (limit >= REVIEW_PREVIEW_MIN_CHARS) {
+      const i = entries.findIndex((_, index) => !selected.has(index));
+      selected.set(i, reviewPreview(entries[i], limit));
+    }
+  }
+
+  const chunks = [...selected.keys()].sort((a, b) => a - b).map(i => selected.get(i)!);
+  return {
+    count: chunks.length,
+    summary: chunks.join(REVIEW_SEPARATOR) + omissionNotice(entries.length - chunks.length),
+  };
+}
+
 export interface MakerMemoryManagerDeps {
   basePath: string;
   resolveBasePath?: () => string | null;
@@ -1132,34 +1188,16 @@ export class MakerMemoryManager {
     }
     this.assertScopeUnchanged(scopeAtEntry);
 
-    const REVIEW_DUMP_MAX_CHARS = 48_000;
-    const TRUNCATION_NOTICE = '\n\n_(entry truncated due to review size budget)_';
-    const sorted = [...records].sort((a, b) => b.frontmatter.updatedAt.localeCompare(a.frontmatter.updatedAt));
-    const chunks: string[] = [];
-    let usedChars = 0;
-    for (const r of sorted) {
-      const entry = `### ${r.filename} (scope: ${r.scope})\n- title: ${r.frontmatter.title}\n- description: ${r.frontmatter.description}\n- updatedAt: ${r.frontmatter.updatedAt}\n\n${r.body}`;
-      const sepLen = chunks.length > 0 ? 7 : 0;
-      if (usedChars + sepLen + entry.length > REVIEW_DUMP_MAX_CHARS) {
-        if (chunks.length === 0) {
-          const allowed = Math.max(0, REVIEW_DUMP_MAX_CHARS - TRUNCATION_NOTICE.length);
-          chunks.push(entry.slice(0, allowed) + TRUNCATION_NOTICE);
-          usedChars = chunks[0].length;
-        }
-        break;
-      }
-      chunks.push(entry);
-      usedChars += sepLen + entry.length;
-    }
-    const omitted = sorted.length - chunks.length;
-    const summary = chunks.join('\n\n---\n\n')
-      + (omitted > 0 ? `\n\n---\n\n_(${omitted} older entries omitted due to review size budget)_` : '');
+    const entries = records
+      .sort((a, b) => b.frontmatter.updatedAt.localeCompare(a.frontmatter.updatedAt))
+      .map(r => `### ${r.filename} (scope: ${r.scope})\n- title: ${r.frontmatter.title}\n- description: ${r.frontmatter.description}\n- updatedAt: ${r.frontmatter.updatedAt}\n\n${r.body}`);
+    const { count, summary } = buildReviewDump(entries);
     const prompt = [
       'You are reviewing a memory store for consistency.',
       'For each potential issue, classify as: contradiction / outdated / duplicate / fine.',
       'Output a concise plan (<= 200 words) listing which files to delete or merge and why.',
       '',
-      `Memory dump (${chunks.length}/${records.length} entries):`,
+      `Memory dump (${count}/${records.length} entries):`,
       '',
       summary,
     ].join('\n');

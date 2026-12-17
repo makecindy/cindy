@@ -376,6 +376,8 @@
     "loadingOriginal": "Originalbild wird geladen…",
     "sourceMissing": "Das Quellbild fehlt auf diesem Computer. Importiere die Originaldatei erneut.",
     "deviceOffline": "Der Computer ist nicht verbunden. Verbinde ihn erneut und versuche es noch einmal.",
+    "agentNetUnavailable": "Prüfe, ob Agent-Net auf deinem Smartphone und Computer aktiviert ist. Verbinde beide erneut und versuche es noch einmal.",
+    "checkAgentNet": "Agent-Net prüfen",
     "cancelAnnotation": "Anmerkungen abbrechen",
     "cancel": "Abbrechen",
     "undoLastStroke": "Letzten Strich rückgängig machen",

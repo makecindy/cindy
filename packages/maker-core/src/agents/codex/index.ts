@@ -4604,6 +4604,14 @@ assertRouteCurrent();
     let lastModelContextWindow: number | null = null;
     const usageHandleId = randomUUID();
     let usageExecutionGeneration = 0;
+    let contextRoute = randomUUID();
+    let invalidatedContextTurn: string | null = null;
+    let contextSample: { turnId: string; usedTokens: number; sampledAt: number; contextWindow?: number } | undefined;
+    const invalidateContextRoute = () => {
+      invalidatedContextTurn = currentTurnId;
+      contextRoute = randomUUID();
+      contextSample = undefined;
+    };
     let codexUsageReceiptSeq = 0;
     const settledTurnSegmentIds = new Set<string>();
     const acceptedUsageTotalByThread = new Map<
@@ -4616,6 +4624,7 @@ assertRouteCurrent();
     >();
     const resetAcceptedUsageCursors = (reason: string): void => {
       usageExecutionGeneration += 1;
+      invalidateContextRoute();
       acceptedUsageTotalByThread.clear();
       descendantUsageStateByThread.clear();
       log.info('resetting Codex usage cursors for a new app-server execution generation', {
@@ -12511,6 +12520,17 @@ assertRouteCurrent();
             modelConfirmed,
             priceVariant,
           }));
+          if (isTurnInFlight && currentTurnId === params.turnId && currentTurnId !== invalidatedContextTurn && !manualCompact) {
+            contextSample = Number.isSafeInteger(last.inputTokens) && last.inputTokens > 0
+              ? {
+                  turnId: params.turnId,
+                  usedTokens: last.inputTokens,
+                  sampledAt: Date.now(),
+                  ...(typeof reportedWindow === 'number' && Number.isSafeInteger(reportedWindow) && reportedWindow > 0
+                    ? { contextWindow: reportedWindow } : {}),
+                }
+              : undefined;
+          }
           const hadRequestThisTurn = usageTracker.getCacheStats().turn.apiCalls > 0;
           const previousContextTokens = usageTracker.snapshot().contextTokens;
           for (const seg of acceptedSegments) {
@@ -14421,6 +14441,14 @@ assertRouteCurrent();
         };
       },
 
+      readCurrentContext() {
+        const routeGeneration = contextRoute;
+        if (!contextSample || !isTurnInFlight || manualCompact || contextSample.turnId !== currentTurnId) {
+          return { routeGeneration };
+        }
+        const { usedTokens, sampledAt, contextWindow } = contextSample;
+        return { routeGeneration, sample: { usedTokens, sampledAt, contextWindow } };
+      },
       getUsageSnapshot(): UsageSnapshot {
         return liveUsageSnapshot();
       },
@@ -14443,6 +14471,7 @@ assertRouteCurrent();
         if (setOpts?.contextWindowBudget !== undefined) {
           mutableContextWindowBudget = setOpts.contextWindowBudget;
         }
+        invalidateContextRoute();
         const requiresRebuild = await modelSwitchRequiresRebuild(newModel, setOpts);
         if (manualCompact) throw new Error('Cannot switch models while Codex is compacting');
         if (requiresRebuild) {
