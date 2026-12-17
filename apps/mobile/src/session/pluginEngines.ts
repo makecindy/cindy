@@ -1741,13 +1741,15 @@ export function loadControlledPluginEngines(
           && checkActive()
         ) {
           scheduleTrailingRead(`controlled:${key}`, () => {
-            if (
-              isOwnerAndRelayCurrent()
-              && checkActive()
-              && !hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)
-            ) {
-              void loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
-            }
+            enqueueControlledRetry(`catalog:${key}`, async () => {
+              if (
+                isOwnerAndRelayCurrent()
+                && checkActive()
+                && !hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)
+              ) {
+                await loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
+              }
+            });
           });
         }
       }

@@ -1295,6 +1295,46 @@ it('queues a trailing read when a join lands on an in-flight controlled read tha
   }
 });
 
+it('bounds joined trailing catalogue rereads through the retry queue', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-joined-trailing-queue');
+  const gates: Array<() => void> = [];
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const firstRejects: Array<(error: Error) => void> = [];
+    const invoked = new Set<string>();
+    const invoke = vi.fn((deviceId: string) => {
+      if (!invoked.has(deviceId)) {
+        invoked.add(deviceId);
+        return new Promise((_resolve, reject) => { firstRejects.push(reject); });
+      }
+      return new Promise((resolve) => { gates.push(() => resolve(offered)); });
+    }) as unknown as RemoteInvoke;
+    const routeCount = CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY + 2;
+    const loads: Promise<void>[] = [];
+    for (let index = 0; index < routeCount; index += 1) {
+      const host = `host-joined-${index}`;
+      const options = { force: true, isActive: () => true };
+      loads.push(loadControlledPluginEngines(host, 'studio', invoke, options));
+      loads.push(loadControlledPluginEngines(host, 'studio', invoke, options));
+    }
+    expect(invoke).toHaveBeenCalledTimes(routeCount);
+    firstRejects.forEach((reject) =>
+      reject(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' })));
+    await Promise.all(loads);
+    await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+    expect(gates).toHaveLength(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+    gates.splice(0).forEach((release) => release());
+    for (let index = 0; index < 20; index += 1) await Promise.resolve();
+    expect(gates).toHaveLength(routeCount - CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+  } finally {
+    setMobileAuthOwner(null);
+    gates.splice(0).forEach((release) => release());
+    for (let index = 0; index < 20; index += 1) await Promise.resolve();
+    vi.useRealTimers();
+  }
+});
+
 it('retries a controlled catalogue read that failed after answering an invalidation', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('acct-post-backoff-retry');
