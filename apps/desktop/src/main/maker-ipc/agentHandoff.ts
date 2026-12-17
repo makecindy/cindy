@@ -24,6 +24,7 @@ import {
 } from '@cindy/maker-shared/message-source';
 
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
+import { TOOL_RESULT_PERSIST_CONTENT_LIMIT, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../shared/toolResultPersistCap.js';
 
 export type DbAgentKind = 'cc' | 'codex' | 'pi';
 
@@ -210,6 +211,7 @@ const SYNTHETIC_TRIGGER_PREFIX = '[UI_ACTION_TRIGGER]';
 const CHANGED_FILES_CAP = 20;
 const COMMANDS_CAP = 10;
 const COMMAND_LINE_CAP = 120;
+const TRUNCATION_SUFFIX = '…(truncated)';
 
 const FILE_EDIT_TOOL_NAMES_LOWER = new Set([
   'edit',
@@ -233,17 +235,22 @@ const COMMAND_TOOL_NAMES_LOWER = new Set([
   'run_command',
 ]);
 
+function sliceWholeCodePoints(text: string, start: number, end = text.length): string {
+  const splitsPair = (at: number) => (text.codePointAt(at - 1) ?? 0) > 0xffff;
+  return text.slice(splitsPair(start) ? start + 1 : start, splitsPair(end) ? end - 1 : end);
+}
+
 function truncate(text: string, cap: number): string {
   if (text.length <= cap) return text;
-  return `${text.slice(0, cap)}…(truncated)`;
+  return sliceWholeCodePoints(text, 0, cap) + TRUNCATION_SUFFIX;
 }
 
 function excerpt(text: string, cap: number, marker = '\n…(middle omitted)…\n'): string {
   if (text.length <= cap) return text;
-  if (cap <= marker.length) return text.slice(0, cap);
+  if (cap <= marker.length) return sliceWholeCodePoints(text, 0, cap);
   const head = Math.ceil((cap - marker.length) / 2);
   const tail = cap - marker.length - head;
-  return text.slice(0, head) + marker + (tail > 0 ? text.slice(-tail) : '');
+  return sliceWholeCodePoints(text, 0, head) + marker + sliceWholeCodePoints(text, text.length - tail);
 }
 
 function oneLine(text: string): string {
@@ -304,7 +311,7 @@ function attachmentRef(value: unknown, kind: 'image' | 'file') {
       .replace(/[\[\]]/g, '')
       .trim();
     if (!normalized) return undefined;
-    if (normalized.length > limit) return tooLong ?? `${normalized.slice(0, Math.max(0, limit - '…(truncated)'.length))}…(truncated)`;
+    if (normalized.length > limit) return tooLong ?? truncate(normalized, Math.max(0, limit - TRUNCATION_SUFFIX.length));
     return normalized;
   };
   const name = ['originalName', 'name', 'fileName']
@@ -642,23 +649,62 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
   };
 }
 
+function readTruncatedToolResult(text: string): { value: unknown; footer: string } | undefined {
+  if (!text.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX) ||
+      text.length < TOOL_RESULT_PERSIST_CONTENT_LIMIT - 1 || text.length > TOOL_RESULT_PERSIST_CONTENT_LIMIT) return;
+  const body = text.slice(0, -TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.length);
+  const prefix = body.replace(/\n\n\[tool result diagnostics: [^\n]*\]$/, '');
+  const closers: string[] = [];
+  let end = 0;
+  let quote = '';
+  let previous = '';
+  const tokens = /"(?:[^"\\]|\\(?:u[\da-fA-F]{4}|["\\/bfnrt]))*("?)|[{}[\],:]|[^\s"{}[\],:]+/g;
+  for (const match of prefix.matchAll(tokens)) {
+    const token = match[0];
+    const next = match.index + token.length;
+    if (match[1] === '' && !/^(?:\\(?:u[\da-fA-F]{0,3})?)?$/.test(prefix.slice(next))) return;
+    if (next === prefix.length && /^[tfn\d-]/.test(token)) {
+      try { JSON.parse(token); } catch { break; }
+    }
+    const key = closers.at(-1) === '}' && (previous === '{' || previous === ',');
+    if (token === '{' || token === '[') closers.push(token === '{' ? '}' : ']');
+    if ((token === '}' || token === ']') && closers.pop() !== token) return;
+    if (token !== ',' && token !== ':' && !(key && token.startsWith('"'))) {
+      end = next;
+      quote = match[1] === '' ? '"' : '';
+    }
+    previous = token;
+    if (match[1] === '') break;
+  }
+  if (!end) return;
+  try {
+    return {
+      value: JSON.parse(prefix.slice(0, end) + quote + closers.reverse().join('')),
+      footer: text.slice(prefix.length),
+    };
+  } catch { return; }
+}
+
 function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recovery'): string {
   const serializeInput = mode === 'input';
-  const fallbackText = (text: string): string => {
-    const stripped = withoutImageData(text);
-    return mode === 'acp-recovery' ? withoutAudioData(stripped) : stripped;
-  };
   let value = content;
+  let footer = '';
   if (typeof content === 'string' && !serializeInput) {
-    if (!/^[{\[]/.test(content.trimStart())) return fallbackText(content);
-    try { value = JSON.parse(content); } catch { return fallbackText(content); }
+    if (!/^[{\[]/.test(content.trimStart())) return withoutImageData(content);
+    try { value = JSON.parse(content); } catch {
+      const truncated = mode === 'acp-recovery' && readTruncatedToolResult(content);
+      if (!truncated) return withoutImageData(content);
+      ({ value, footer } = truncated);
+    }
   }
   let omittedMedia = false;
+  let omittedAudio = false;
   try {
     const serialized = JSON.stringify(value, (_key, item: unknown) => {
       const block = asRecord(item);
       if (mode === 'acp-recovery' && block?.type === 'audio' && typeof block.data === 'string' &&
           typeof block.mimeType === 'string' && block.mimeType.startsWith('audio/')) {
+        omittedAudio = true;
         omittedMedia = true;
         return { ...block, data: '[audio omitted]' };
       }
@@ -674,7 +720,8 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
       }
       return item;
     }) ?? '';
-    return !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized;
+    if (footer && !omittedAudio && typeof content === 'string') return withoutImageData(content);
+    return !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized + footer;
   } catch { return '(result could not be replayed)'; }
 }
 
@@ -684,15 +731,6 @@ function withoutImageData(text: string): string {
     { headerPattern: /^image\/[\w.+-]+$/, payloadMode: 'loose' },
     () => '[image omitted]',
   );
-}
-
-function withoutAudioData(text: string): string {
-  const redact = (block: string): string => /"mimeType"\s*:\s*"audio\/[\w.+-]+"/.test(block)
-    ? block.replace(/("data"\s*:\s*")[^"\r\n]*(?:"|(?=[\r\n]|$))/, '$1[audio omitted]"')
-    : block;
-  return text
-    .replace(/\{[^{}]*"type"\s*:\s*"audio"[^{}]*\}/g, redact)
-    .replace(/\{[^{}]*"type"\s*:\s*"audio"[^{}]*$/, redact);
 }
 
 function imContextForHandoff(message: HandoffSourceMessage): string[] {
@@ -1705,14 +1743,15 @@ function buildHandoffWithReplayUser(
     byteLimit,
   );
 
+  const handoff = built.handoff.toWellFormed();
   return {
-    handoff: built.handoff,
+    handoff,
     handoffCoverage: built.handoffCoverage,
     effectiveMode,
     parkedDowngradedToFresh,
     workLedgerCount,
-    handoffTokens: estimateHandoffTokens(built.handoff),
-    handoffBytes: utf8Bytes(built.handoff),
+    handoffTokens: estimateHandoffTokens(handoff),
+    handoffBytes: utf8Bytes(handoff),
   };
 }
 
@@ -1848,10 +1887,10 @@ const HANDOFF_PREVIEW_JSON_BYTES = 6 * 1024;
 const HANDOFF_PREVIEW_MARKER = '\n…(preview shortened)…\n';
 
 export function handoffPreviewText(handoff: string): string {
-  const preview = excerpt(handoff, HANDOFF_PREVIEW_CHARS, HANDOFF_PREVIEW_MARKER);
+  const preview = excerpt(handoff, HANDOFF_PREVIEW_CHARS, HANDOFF_PREVIEW_MARKER).toWellFormed();
   if (Buffer.byteLength(JSON.stringify(preview)) <= HANDOFF_PREVIEW_JSON_BYTES) return preview;
   const escapedBudget = Math.floor((HANDOFF_PREVIEW_JSON_BYTES - 2) / 6);
-  return excerpt(handoff, escapedBudget, HANDOFF_PREVIEW_MARKER);
+  return excerpt(handoff, escapedBudget, HANDOFF_PREVIEW_MARKER).toWellFormed();
 }
 
 export function projectHandoffPreview(value: unknown): unknown {
@@ -2131,7 +2170,7 @@ export function prependHandoffToUserMessage(
   message: HandoffWireMessage,
   handoff: string,
 ): HandoffWireMessage {
-  return prependNoteToWireUserMessage(message, handoff);
+  return prependNoteToWireUserMessage(message, handoff.toWellFormed());
 }
 
 function appendNoteToWireUserMessage(
@@ -2189,7 +2228,7 @@ export function attachHandoffToUserMessage(
     return { wire: message, attached: false };
   }
   if (preservesLeadingSlashCommand(message, agentKind)) {
-    return { wire: appendNoteToWireUserMessage(message, handoff), attached: true };
+    return { wire: appendNoteToWireUserMessage(message, handoff.toWellFormed()), attached: true };
   }
   return { wire: prependHandoffToUserMessage(message, handoff), attached: true };
 }
@@ -2244,8 +2283,10 @@ export function createAgentHandoffPendingRegistry(
       return pending.get(sessionId)?.cleanSafetyRebuild === true;
     },
     async peek(sessionId, retryClientId) {
-      const forInput = (entry: Entry) =>
-        retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
+      const forInput = (entry: Entry) => {
+        const text = retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
+        return text?.toWellFormed() ?? null;
+      };
       let entry = pending.get(sessionId);
       const gen = genOf(sessionId);
       if (!entry) {

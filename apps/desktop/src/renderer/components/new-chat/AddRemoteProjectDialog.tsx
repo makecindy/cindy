@@ -45,6 +45,11 @@ function withinProject(root: string | null, path: string) {
   return path.slice(1).split('/').every(part => part && part !== '.' && part !== '..');
 }
 
+function traversesListedSymlink(entries: readonly BrowseEntry[], path: string) {
+  return entries.some(entry => entry.kind === 'symlink' &&
+    (path === entry.childPath || path.startsWith(entry.childPath + '/')));
+}
+
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -205,13 +210,23 @@ export function AddRemoteProjectDialog({
   }, []);
 
   const refreshList = useCallback(
-    async (browseApi: RemoteBrowseAdapter, targetPath: string, root = authorizedRoot) => {
+    async (browseApi: RemoteBrowseAdapter, targetPath: string, {
+      root = authorizedRoot, fromInput = false,
+    }: { root?: string | null; fromInput?: boolean } = {}) => {
       if (browseApi.selectProject && !withinProject(root, targetPath)) return;
       const mySeq = ++requestSeqRef.current;
       const isCurrent = () => mySeq === requestSeqRef.current && currentBrowseRef.current.open
         && currentBrowseRef.current.adapter === browseApi;
       setLoadingList(true);
       try {
+        if (fromInput && browseApi.selectProject && targetPath !== root) {
+          const stat = await browseApi.statPath(targetPath);
+          if (!isCurrent()) return;
+          if (stat.kind !== 'dir' || stat.resolvedPath !== targetPath) {
+            toast.error(t('newChat.addRemoteProject.toast.listFailed'));
+            return;
+          }
+        }
         let res = await browseApi.listDir(targetPath);
         if (!isCurrent()) return;
         setParent(browseApi.selectProject && res.resolvedPath === root ? null : res.parent);
@@ -286,6 +301,15 @@ export function AddRemoteProjectDialog({
     void refreshList(adapter, '~');
   }, [open, mode, adapter, refreshList]);
 
+  function refreshFromInput() {
+    if (!adapter) return;
+    if (adapter.selectProject && traversesListedSymlink(entries, path)) {
+      toast.error(t('newChat.addRemoteProject.toast.listFailed'));
+      return;
+    }
+    void refreshList(adapter, path, { fromInput: true });
+  }
+
   const handleEntryClick = useCallback((entry: BrowseEntry) => {
     setPath(entry.childPath);
   }, []);
@@ -314,7 +338,8 @@ export function AddRemoteProjectDialog({
       return;
     }
     if (choosingRoot && !existingProjects.some(project => project.path === dir)) return;
-    if (adapter.selectProject && !choosingRoot && !withinProject(authorizedRoot, dir)) {
+    if (adapter.selectProject && !choosingRoot &&
+        (!withinProject(authorizedRoot, dir) || traversesListedSymlink(entries, dir))) {
       toast.error(t('newChat.addRemoteProject.toast.addFailed'));
       return;
     }
@@ -332,7 +357,7 @@ export function AddRemoteProjectDialog({
       if (choosingRoot && mode === 'browse') {
         setAuthorizedRoot(dir);
         setPath(dir);
-        await refreshList(adapter, dir, dir);
+        await refreshList(adapter, dir, { root: dir });
         return;
       }
       let finalPath = stat.resolvedPath;
@@ -390,7 +415,7 @@ export function AddRemoteProjectDialog({
       setBusy(false);
     }
   }, [selectedTarget, adapter, path, confirm, onProjectAdded, onOpenChange, t, errorText, existingOnly,
-    choosingRoot, existingProjects, authorizedRoot, mode, refreshList, resetRoot]);
+    choosingRoot, existingProjects, authorizedRoot, entries, mode, refreshList, resetRoot]);
 
   const noTargets = targets.length === 0;
   const emptyIsPiSshFiltered = false;
@@ -612,9 +637,7 @@ export function AddRemoteProjectDialog({
                           value={path}
                           onChange={(e) => setPath(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.nativeEvent.isComposing && adapter) {
-                              void refreshList(adapter, path);
-                            }
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) refreshFromInput();
                           }}
                           disabled={busy}
                           placeholder={authorizedRoot ?? '~/projects/my-repo'}
@@ -627,7 +650,7 @@ export function AddRemoteProjectDialog({
                         />
                         <button
                           type="button"
-                          onClick={() => adapter && void refreshList(adapter, path)}
+                          onClick={refreshFromInput}
                           disabled={busy || loadingList}
                           title={t('newChat.addRemoteProject.refresh')}
                           className={cn(
@@ -664,18 +687,19 @@ export function AddRemoteProjectDialog({
                       ) : (
                         entries.map((entry) => {
                           const selected = isEntrySelected(entry);
+                          const blocked = !!adapter?.selectProject && entry.kind === 'symlink';
                           return (
                             <button
                               key={entry.childPath}
                               type="button"
                               onClick={() => handleEntryClick(entry)}
                               onDoubleClick={() => handleEntryDouble(entry)}
-                              title={t('newChat.addRemoteProject.doubleClickHint')}
-                              disabled={busy}
+                              title={blocked ? undefined : t('newChat.addRemoteProject.doubleClickHint')}
+                              disabled={busy || blocked}
                               className={cn(
                                 'flex w-full items-center gap-2 px-3 py-2 text-left text-13 transition-colors',
-                                !selected && 'hover:bg-[var(--surface-chip)]',
-                                busy && 'cursor-not-allowed opacity-60',
+                                !selected && !blocked && 'hover:bg-[var(--surface-chip)]',
+                                (busy || blocked) && 'cursor-not-allowed opacity-60',
                               )}
                               style={{
                                 color: 'var(--text-primary)',

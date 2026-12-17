@@ -532,7 +532,14 @@ export class ExecutorWorkspace {
   private roots: string[];
   private extraDirs: string[];
   private aliases: ExecutorPathAlias[];
-  private derived?: { aliases: ExecutorPathAlias[]; toLocal?: ExecutorPathAlias[]; prefixes?: readonly string[]; toAgent?: ExecutorPathAlias[] };
+  private derived?: {
+    aliases: ExecutorPathAlias[];
+    toLocal?: ExecutorPathAlias[];
+    prefixes?: readonly string[];
+    toAgent?: ExecutorPathAlias[];
+    preparedProjection?: { canonicalKey: string; projection: ExecutorAgentProjection };
+    preparingProjection?: Promise<ExecutorAgentProjection>;
+  };
   private virtualRoot?: string;
   private virtualRoots: string[] = [];
 
@@ -697,23 +704,44 @@ export class ExecutorWorkspace {
 
   async prepareAgentProjection(): Promise<ExecutorAgentProjection> {
     if (!this.virtualRoot) return { toAgentPath: (text) => text, mapTextForAgent: (text) => text, mapOutputForAgent: (data) => data };
+    const derived = this.derivedAliases();
+    if (derived.preparingProjection) return derived.preparingProjection;
     const aliases = this.aliases;
-    const targets = [...new Set(aliases.map((alias) => alias.to))];
-    const canonical = new Map(await Promise.all(targets.map(async (target) => {
-      const paths = [realPathOrAncestorAsync(target)];
-      if (process.platform === 'win32') paths.push(realPathOrAncestorAsync(target, portableRealpathAsync));
-      return [target, await Promise.all(paths)] as const;
-    })));
-    const projectedAliases = this.agentAliases(aliases, canonical);
-    const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ from: alias.from, to }))]);
-    const project = (text: string, context: PathTextContext = 'text') =>
-      projectPathText(text, projectedAliases, context, (mapped) => fs.existsSync(this.localPathFromAgent(mapped, aliases) ?? mapped),
-        { continuesName: this.continuesName });
-    return {
-      toAgentPath: (input) => this.pathToAgent(input, pathAliases),
-      mapTextForAgent: project,
-      mapOutputForAgent: (data) => projectUtf8Output(data, project),
-    };
+    const preparing = (async (): Promise<ExecutorAgentProjection> => {
+      const targets = [...new Set(aliases.map((alias) => alias.to))];
+      const resolvedEntries = await Promise.all(targets.map(async (target) => {
+        const paths = [realPathOrAncestorAsync(target)];
+        if (process.platform === 'win32') paths.push(realPathOrAncestorAsync(target, portableRealpathAsync));
+        return [target, await Promise.all(paths)] as const;
+      }));
+      const canonicalKey = resolvedEntries
+        .map(([target, paths]) => `${target}\0${paths.join('\u0001')}`)
+        .join('\u0002');
+      if (this.derived === derived && derived.preparedProjection?.canonicalKey === canonicalKey) {
+        return derived.preparedProjection.projection;
+      }
+      const canonical = new Map(resolvedEntries);
+      const projectedAliases = this.agentAliases(aliases, canonical);
+      const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ from: alias.from, to }))]);
+      const project = (text: string, context: PathTextContext = 'text') =>
+        projectPathText(text, projectedAliases, context, (mapped) => fs.existsSync(this.localPathFromAgent(mapped, aliases) ?? mapped),
+          { continuesName: this.continuesName });
+      const projection: ExecutorAgentProjection = {
+        toAgentPath: (input) => this.pathToAgent(input, pathAliases),
+        mapTextForAgent: project,
+        mapOutputForAgent: (data) => projectUtf8Output(data, project),
+      };
+      if (this.derived === derived) {
+        derived.preparedProjection = { canonicalKey, projection };
+      }
+      return projection;
+    })();
+    derived.preparingProjection = preparing;
+    try {
+      return await preparing;
+    } finally {
+      if (derived.preparingProjection === preparing) derived.preparingProjection = undefined;
+    }
   }
 
   private agentAliases(aliases: readonly ExecutorPathAlias[] = this.aliases, canonical?: ReadonlyMap<string, readonly string[]>): ExecutorPathAlias[] {
@@ -733,14 +761,15 @@ export class ExecutorWorkspace {
 
   private buildAgentAliases(aliases: readonly ExecutorPathAlias[], canonical?: ReadonlyMap<string, readonly string[]>): ExecutorPathAlias[] {
     const seen = new Set<string>();
+    const isWin32 = process.platform === 'win32';
+    const temporary = isWin32 ? os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '') : '';
     return aliases.flatMap((alias) => {
       const targets = [alias.to, ...(canonical ? canonical.get(alias.to)! : [realPathOrAncestor(alias.to)])];
       return targets.flatMap((target) => {
         const real = target.replace(/\\/g, '/');
         const entries: ExecutorPathAlias[] = [{ from: real, to: alias.from }];
         if (/^[A-Za-z]:\//.test(real)) entries.push({ from: '/' + real[0].toLowerCase() + real.slice(2), to: alias.from });
-        if (process.platform === 'win32') {
-          const temporary = os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '');
+        if (isWin32) {
           const relative = stripAliasPrefix(real, temporary);
           if (relative !== null) entries.push({ from: '/tmp' + (relative ? '/' + relative : ''), to: alias.from });
         }

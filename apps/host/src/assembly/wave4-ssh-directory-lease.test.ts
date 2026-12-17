@@ -622,7 +622,8 @@ async function createDraftAssemblyFixture(context: TestContext) {
   const assembly = createHostAssemblyContext(sources);
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === 'wave4-ssh');
   const bindings = assembleHostFamilies(manifest, assembly)['wave4-ssh'];
-  assert.equal(entries.length, 10);
+  assert.equal(entries.length, 11);
+  assert.ok(entries.some(item => item.channel === 'ssh-access:request'));
   assert.ok(entries.some(item => item.channel === SSH_DRAFT_GIT_CHANNEL));
   for (const channel of SSH_DIRECTORY_LEASE_CHANNELS) {
     assert.equal(entries.find(item => item.channel === channel)?.documentScope, 'connection');

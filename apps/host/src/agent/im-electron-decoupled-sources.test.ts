@@ -217,12 +217,19 @@ for (const mode of ['hold', 'account', 'lease', 'retire']) {
   });
 }
 
+function matchesWechatSettings(ownerRoot: string, candidate: unknown): boolean {
+  if (typeof candidate !== 'string' || path.basename(candidate) !== 'wechat-channel.json') return false;
+  const owner = fs.statSync(ownerRoot, { bigint: true });
+  const directory = fs.statSync(path.dirname(candidate), { bigint: true });
+  return directory.dev === owner.dev && directory.ino === owner.ino;
+}
+
 test('hold after WeChat settings rename still delivers the bound companion', async t => {
   const { invoke, state, ownerRoot } = domestic(t);
   const rename = fs.renameSync;
   t.mock.method(fs, 'renameSync', (from: string, to: string) => {
     rename(from, to);
-    if (to === path.join(ownerRoot, 'wechat-channel.json')) state.hold++;
+    if (matchesWechatSettings(ownerRoot, to)) state.hold++;
   });
   const result = await invoke('wechatBot:set-companion', ['bot']);
   assert.equal(state.hold, 1);
@@ -472,7 +479,7 @@ for (const operation of ['reset', 'switch', 'directory']) {
     const before = read(file);
     let failures = 0;
     t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof read>) => {
-      if (args[0] === file && !failures) {
+      if (!failures && matchesWechatSettings(ownerRoot, args[0])) {
         failures++;
         throw Object.assign(Error('read error'), { code: 'EIO' });
       }

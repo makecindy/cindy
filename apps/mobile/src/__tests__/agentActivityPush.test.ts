@@ -469,6 +469,49 @@ it.each(["stale", "rotated", "cooldown"])("retains a deferred activity refresh t
   } finally { sync.dispose(); vi.useRealTimers(); }
 });
 
+it.each(["active", "background"])("retries the first live iOS registration without another native event while %s", async state => {
+  vi.useFakeTimers();
+  fixture.appState.currentState = state;
+  fixture.native.getPushRegistration.mockResolvedValue({
+    ...registration(), activityId: "live", updateToken: "initial", isStale: false,
+  });
+  fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+  const opts = options();
+  const sync = startActivityPushSync(opts);
+  try {
+    await sync.sync();
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(false);
+    fixture.native.getPushRegistration.mockResolvedValue({
+      ...registration(), activityId: "live", updateToken: "latest", isStale: false,
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[1][1]!.body as string).updateToken).toBe("latest");
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
+it("limits a failed initial registration to one deferred attempt after lock", async () => {
+  vi.useFakeTimers();
+  fixture.appState.currentState = "background";
+  fixture.native.getPushRegistration.mockResolvedValue({
+    ...registration(), activityId: "live", updateToken: "initial",
+  });
+  fetchMock.mockResolvedValue(new Response(null, { status: 503, headers: { "Retry-After": "5" } }));
+  const sync = startActivityPushSync(options());
+  try {
+    await sync.sync();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
 it("delivers one deferred native token change after lock and resumes on foreground", async () => {
   vi.useFakeTimers();
   const sync = startActivityPushSync(options());

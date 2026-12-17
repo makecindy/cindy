@@ -25,6 +25,8 @@ import { createDownloadProgressReporter } from '../downloader/progressReporter.j
 import type { DownloadProgress } from '../../shared/downloadProgress.js';
 import {
   adaptComputerDriverArgs,
+  ComputerContractError,
+  HostWindowInputRefusal,
   selectAdvertisedComputerDriverArgs,
   type ComputerDriverToolSchema,
 } from './computer-contract.js';
@@ -2245,6 +2247,9 @@ function applyDriverSessionArgs(
   if (!DRIVER_SESSION_ARG_TOOL_NAMES.has(name)) return args;
   const result = { ...args };
   const schema = schemas.get(name);
+  if (name === 'drag' && isMacHostWindow(args) && !Object.hasOwn(schema?.properties ?? {}, 'delivery_mode')) {
+    throw new ComputerContractError('The driver cannot guarantee foreground delivery for a host window drag. No input was sent.');
+  }
   const keys = name === 'get_agent_cursor_state'
     ? ['cursor_id', ...(schema?.properties && 'session' in schema.properties ? ['session'] : [])]
     : name === 'move_cursor' ? ['cursor_id', 'session'] : ['session'];
@@ -3967,6 +3972,10 @@ function assertNoRecentUserInput(name: ComputerMcpToolName, args: Record<string,
   );
 }
 
+function isMacHostWindow(args: Record<string, unknown>): boolean {
+  return process.platform === 'darwin' && args.pid === process.pid;
+}
+
 function hasNoInputSinceDesktopCapture(startedAt: number): boolean {
   try {
     const idleSeconds = powerMonitor.getSystemIdleTime();
@@ -3986,6 +3995,12 @@ async function callComputerDriverTool(
   const targetError = computerPointerTargetError(name, args);
   if (targetError) throw new ComputerDriverError(targetError, 'INVALID_ARGS');
   if (getComputerTool(name)?.readOnly !== true) ports.assertInputAvailable?.();
+  if (isMacHostWindow(args) && (
+    (name === 'drag' && args.delivery_mode !== 'foreground') ||
+    (name === 'move_cursor' && args.window_id !== undefined)
+  )) {
+    throw new HostWindowInputRefusal();
+  }
   const sessionId = readSessionIdFromContext(context);
   const revision = desktopInputRevision();
   let observations = sessionId ? inputObservations.get(sessionId) : undefined;

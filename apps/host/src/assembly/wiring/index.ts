@@ -8,6 +8,7 @@ import { wireImConnections, type ImConnectionsServices } from './im-connections.
 import { wireIm, type ImServices } from './im.js';
 import { wirePluginOperations, type PluginOperationsServices } from './plugin-operations.js';
 import { wirePlugins, type PluginsServices } from './plugins.js';
+import { wirePrivacyConsent, type PrivacyConsentServices } from './privacy-consent.js';
 import { wireProfileModels, type ProfileModelsServices } from './profile-models.js';
 import { wireRemoteSsh, type RemoteSshServices } from './remote-ssh.js';
 import { wireSessionMutations, type SessionMutationsServices } from './session-mutations.js';
@@ -41,6 +42,7 @@ type HostWiringServices =
   & GroupChatServices
   & ImServices
   & PluginsServices
+  & PrivacyConsentServices
   & ProfileModelsServices
   & RemoteSshServices
   & SessionsServices
@@ -88,6 +90,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
     ...wirePluginOperations(ports),
+    ...wirePrivacyConsent(ports),
     ...wireSessionMutations(ports),
     ...wireSessionRecords(ports),
     ...wireWave4AccountSafety(ports),

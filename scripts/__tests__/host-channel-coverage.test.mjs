@@ -231,11 +231,12 @@ test('local window and device settings keep their real owner', () => {
   assert.equal(owner({ channel: 'maker:issues:snapshot-mine', file: main('maker-ipc/my-issues.ts') }), 'A');
 });
 
-test('completed companion and draft device invokes require a bound provider and the complete argument list', () => {
+test('completed companion, review and draft device invokes require a bound provider and the complete argument list', () => {
   const companion = ['caps', 'targets', 'hand-over', 'flush'].map(name => `maker:companion-cloud:${name}`);
   const draft = 'maker:composer-draft:get';
-  const rows = [...companion, draft].map(channel => {
-    const registration = { channel, kind: 'invoke', file: main('maker-ipc/register.ts') };
+  const review = 'git-review:remote-op';
+  const rows = [...companion, draft, review].map(channel => {
+    const registration = { channel, kind: 'invoke', file: main(channel === review ? 'git-review/device-op.ts' : 'maker-ipc/register.ts') };
     const classification = classify(registration, contract);
     assert.equal(classification.sub, 'device-link', channel);
     assert.equal(isDebt(classification), false);
@@ -246,11 +247,22 @@ test('completed companion and draft device invokes require a bound provider and 
     assert.notEqual(owner({ channel: neighbor, file: main('maker-ipc/register.ts') }), 'C:device-link');
   }
 
+  assert.notEqual(owner({ channel: review, file: main('maker-ipc/register.ts') }), 'C:device-link');
+  assert.notEqual(owner({ channel: review + '-next', file: main('git-review/device-op.ts') }), 'C:device-link');
   assert.deepEqual(verifyDeviceInvokes(rows), []);
   for (const [file, before, after, affected] of [
     ['main.ts', 'companionControl: {', 'removedControl: {', companion],
     ['device-link.ts', 'handler(undefined, ...args)', 'handler(undefined)', companion],
     ['agent/companion-runtime.ts', 'active.transfer(botId, target, options)', 'active.transfer(botId, target)', ['maker:companion-cloud:hand-over']],
+    ['device-link.ts', 'dispatch.wireInboundDispatch(reviewTransport)', 'dispatch.wireInboundDispatch(historyQuery.transport)', [review]],
+    ['device-link.ts', 'registry, transport: historyQuery.transport', 'registry: other, transport: historyQuery.transport', [review]],
+    ['assembly/wiring/worktrees.ts', 'wireGitReviewSource(ports)', 'wireGitReviewSource(other)', [review]],
+    ['assembly/device-git-review.ts', 'target.prepare()', 'unverified()', [review]],
+    ['assembly/device-git-review.ts', 'registry.register(GIT_REVIEW_REMOTE_OP_CHANNEL, review.invoke)', 'registry.register(GIT_REVIEW_REMOTE_OP_CHANNEL, other)', [review]],
+    ['agent/deviceReviewTransportCore.ts', 'entry.request.assertInvocation()', 'noop()', [review]],
+    ['agent/deviceReviewTransportCore.ts', 'receipt.valid()', 'true', [review]],
+    ['agent/deviceReviewTransportCore.ts', '{ isAuthorized, revokedPayload: denied }', 'guard', [review]],
+    ['assembly/git-review-commands-stage5.ts', 'isGitReviewReadOp(args?.op)', 'true', [review]],
     ['agent/composer-drafts.ts', 'store.get(sessionKey, true)', 'store.get(sessionKey)', [draft]],
     ['device-link.ts', 'getHostComposerDraft(sessionKey)', 'getHostComposerDraft(undefined)', [draft]],
   ]) {
