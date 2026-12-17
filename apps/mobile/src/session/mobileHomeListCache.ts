@@ -139,8 +139,8 @@ function claimLegacyHomeListScope(userId: string, scopeKey: string): Promise<boo
   const claim = legacyScopeClaimQueue.then(async () => {
     if (scopeKey === userId) return true;
     const legacyKey = legacyStorageKeyForUser(userId, scopeKey);
-    const raw = await AsyncStorage.getItem(legacyKey).catch(() => null);
-    if (!raw) return true;
+    const raw = await AsyncStorage.getItem(legacyKey);
+    if (raw === null) return true;
     let saved: unknown;
     try {
       saved = JSON.parse(raw) as unknown;
@@ -150,8 +150,8 @@ function claimLegacyHomeListScope(userId: string, scopeKey: string): Promise<boo
     if (!isRecord(saved) || saved.version !== 1 || !Array.isArray(saved.devices)) return false;
     const owner = homeListScopeOwner(scopeKey);
     if (typeof saved.scopeOwner === 'string') return saved.scopeOwner === owner;
-    await AsyncStorage.setItem(legacyKey, JSON.stringify({ ...saved, scopeOwner: owner })).catch(() => undefined);
-    const claimed = await AsyncStorage.getItem(legacyKey).catch(() => null);
+    await AsyncStorage.setItem(legacyKey, JSON.stringify({ ...saved, scopeOwner: owner }));
+    const claimed = await AsyncStorage.getItem(legacyKey);
     const parsed = claimed ? parseCachedHomeListState(claimed, owner) : null;
     return parsed !== null;
   });
@@ -167,16 +167,24 @@ async function readCachedHomeListStateFromStorage(userId: string, scopeKey = use
   if (!userId.trim()) return empty;
   const scopedKey = storageKeyForUser(userId, scopeKey);
   const scopeOwner = scopeKey === userId ? undefined : homeListScopeOwner(scopeKey);
-  const scopedRaw = await AsyncStorage.getItem(scopedKey).catch(() => null);
-  if (scopedRaw) return parseCachedHomeListState(scopedRaw, scopeOwner) ?? empty;
+  const scopedRaw = await AsyncStorage.getItem(scopedKey);
+  if (scopedRaw !== null) return parseCachedHomeListState(scopedRaw, scopeOwner) ?? empty;
   if (scopedKey === legacyStorageKeyForUser(userId, scopeKey)) return empty;
   if (!await claimLegacyHomeListScope(userId, scopeKey)) return empty;
-  const legacyRaw = await AsyncStorage.getItem(legacyStorageKeyForUser(userId, scopeKey)).catch(() => null);
-  if (!legacyRaw) return empty;
+  const legacyRaw = await AsyncStorage.getItem(legacyStorageKeyForUser(userId, scopeKey));
+  if (legacyRaw === null) return empty;
   const state = parseCachedHomeListState(legacyRaw, scopeOwner);
   if (!state) return empty;
-  await AsyncStorage.setItem(scopedKey, legacyRaw).catch(() => undefined);
+  await AsyncStorage.setItem(scopedKey, legacyRaw);
   return state;
+}
+
+async function readCachedHomeListStateSafely(userId: string, scopeKey = userId): Promise<CachedHomeListState> {
+  try {
+    return await readCachedHomeListStateFromStorage(userId, scopeKey);
+  } catch {
+    return { devices: [], displayOrder: null };
+  }
 }
 
 export function prefetchCachedHomeListState(userId: string, scopeKey = userId): void {
@@ -185,7 +193,7 @@ export function prefetchCachedHomeListState(userId: string, scopeKey = userId): 
   const key = JSON.stringify([trimmed, scopeKey]);
   if (prefetchedHomeList?.key === key) return;
   const epoch = writeEpoch;
-  const promise = readCachedHomeListStateFromStorage(trimmed, scopeKey).then((state) => {
+  const promise = readCachedHomeListStateSafely(trimmed, scopeKey).then((state) => {
     if (epoch !== writeEpoch && prefetchedHomeList?.promise === promise) {
       prefetchedHomeList = null;
     }
@@ -204,7 +212,7 @@ export async function getCachedHomeListState(userId: string, scopeKey = userId):
     read = prefetchedHomeList.promise;
     prefetchedHomeList = null;
   } else {
-    read = readCachedHomeListStateFromStorage(userId, scopeKey);
+    read = readCachedHomeListStateSafely(userId, scopeKey);
   }
   const state = await read;
   const deletions = getHomeDeviceDeletions(scopeKey);
@@ -332,7 +340,7 @@ async function writeHomeListSnapshot(
   deletionsAtWriteStart: ReadonlyMap<string, symbol>,
 ): Promise<void> {
   if (!userId.trim()) return;
-  if (scopeKey !== userId) await claimLegacyHomeListScope(userId, scopeKey);
+  if (scopeKey !== userId) await claimLegacyHomeListScope(userId, scopeKey).catch(() => false);
   const storageKey = storageKeyForUser(userId, scopeKey);
   const ownerKey = JSON.stringify([userId, scopeKey]);
   const epoch = writeEpoch;
