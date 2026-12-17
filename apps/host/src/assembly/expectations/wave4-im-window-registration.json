@@ -1,6 +1,1 @@
-{
-  "nativeOwnerPush": [
-    "maker:hook-control:shared-prefs-changed",
-    "maker:hook-control:workspace-provider-source-changed"
-  ]
-}
+{}

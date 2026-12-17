@@ -1,4 +1,3 @@
-import { isCompanionShadowed } from '../../../desktop/src/main/companion-cloud/homes.js';
 import {
   createImWindowRegistrationCore,
   type ImWindowRegistrationChannel,
@@ -13,8 +12,6 @@ export type Wave4ImWindowRegistrationServices = Pick<
   | 'admission'
   | 'captureDocument'
   | 'captureOfficialIm'
-  | 'eventHub'
-  | 'hostLog'
   | 'ownerBoundary'
   | 'profileDir'
   | 'profileHolds'
@@ -36,22 +33,17 @@ export function createWave4ImWindowRegistrationSource(ports: Wave4ImWindowRegist
       holdGeneration: () => ports.taskWriteAdmission.profileHoldGeneration(),
       telegram: () => ports.telegram,
       officialConnection: () => ports.captureOfficialIm(),
-      isCompanionShadowed,
       captureDocument: (request, lease) =>
         lease && ports.targetedConfirmations
           ? ports.targetedConfirmations.captureDocument(request, ports.readSessionOwnerStamp, lease)
           : ports.captureDocument(request),
       sendToDocument: () => ports.targetedConfirmations?.sendToDocument,
-      publish: event => {
-        ports.eventHub.publish(event);
-      },
       subscribeHold: typeof ports.profileHolds?.subscribe === 'function'
         ? listener => ports.profileHolds.subscribe(listener)
         : undefined,
       subscribeOwnerStop: typeof ports.ownerBoundary?.onStop === 'function'
         ? listener => ports.ownerBoundary.onStop(listener)
         : undefined,
-      log: ports.hostLog,
     });
   }
   return {

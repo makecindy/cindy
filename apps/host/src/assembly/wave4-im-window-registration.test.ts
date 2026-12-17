@@ -47,8 +47,6 @@ import {
   assertTrustedOfficialActionSender,
   openHostOfficialProviderAction,
 } from '../../../desktop/src/main/im/hostOfficialActionOpen.ts';
-import { getHostWorkspacePrefsStore } from '../../../desktop/src/main/hook-control/workspacePrefsStore.ts';
-import { getHostWorkspaceProviderSourceStore, listWorkspaceProviderSources } from '../../../desktop/src/main/hook-control/workspaceProviderSourceStore.ts';
 import { setHostClientMode } from '../../../desktop/src/main/host-client-mode.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -56,7 +54,7 @@ import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sql
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { HOOK_CONTROL_EVENT, HOOK_CONTROL_INVOKE, HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES } from '../../../desktop/src/shared/hookControlIpc.ts';
+import { HOOK_CONTROL_INVOKE } from '../../../desktop/src/shared/hookControlIpc.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.ts';
 import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
@@ -766,6 +764,14 @@ test('Feishu registration flows through real production Host->SSE->Desktop->fram
   let cursorA = streamA.receivedEvents.length;
   let cursorB = streamB.receivedEvents.length;
 
+  assert.deepEqual(
+    ENTRIES.map(e => e.channel),
+    [
+      'feishuBot:registration-begin',
+      'feishuBot:registration-cancel',
+      'maker:hook-control:provider-open-action',
+    ],
+  );
   const begun = await deliveryA.invokeBegin(
     { sender: senderA, senderFrame: frameA },
     { id: docA.document, signal: docASignal.signal },
@@ -776,7 +782,7 @@ test('Feishu registration flows through real production Host->SSE->Desktop->fram
   assert.equal(f.holdListenerCount(), 1);
   assert.equal(f.ownerStopListenerCount(), 1);
 
-  await docA.run(HOOK_CONTROL_INVOKE.SHARED_PREFS_GET);
+  await docA.run(HOOK_CONTROL_INVOKE.PROVIDER_OPEN_ACTION, { provider: 'telegram', action: 'provider' });
   assert.equal(f.holdListenerCount(), 1);
   assert.equal(f.ownerStopListenerCount(), 1);
 
@@ -910,440 +916,87 @@ test('provider-open-action resolves strict allowlisted URLs and opens only via t
   assert.equal((missingApp.error as { code?: string })?.code, 'INVALID_PARAMS');
 });
 
-test('all remaining official hook-control settings, behavior, shared prefs, and provider sources enforce atomic writes, hold, and recovery', async t => {
+test('Feishu registration and provider-open-action enforce hold, recovery, owner stop, and document retirement', async t => {
   const f = await createProductionFixture(t);
   assert.equal(f.holdListenerCount(), 0);
   assert.equal(f.ownerStopListenerCount(), 0);
   const streamA = await f.connectWindowStream();
-  const docA = await streamA.openDocument('official-settings-doc');
+  const streamB = await f.connectWindowStream();
+  const docA = await streamA.openDocument('window-hold-doc-a');
+  const docB = await streamB.openDocument('window-hold-doc-b');
 
   const businessStart = performance.now();
 
-  const lifecycle = await docA.run(HOOK_CONTROL_INVOKE.SET_LIFECYCLE_ANNOUNCEMENT, { enabled: false });
-  assert.equal((lifecycle.hook as { lifecycleAnnouncement: boolean }).lifecycleAnnouncement, false);
-  assert.ok(f.pushes.some(p => p.type === 'plugin_push' && p.channel === HOOK_CONTROL_EVENT.STATUS_CHANGED));
+  const started = await docA.run('feishuBot:registration-begin', { service: 'feishu' });
+  assert.equal(started.ok, true);
+  const runId1 = started.runId as number;
 
-  const comms = await docA.run(HOOK_CONTROL_INVOKE.SET_SLACK_COMMUNICATIONS, { teamId: TEAM_ID, enabled: true });
-  const bindings = (comms.hook as { bindings: Array<{ teamId: string; communicationsEnabled?: boolean }> }).bindings;
-  assert.equal(bindings.find(b => b.teamId === TEAM_ID)?.communicationsEnabled, true);
-
-  const xSet = await docA.run(HOOK_CONTROL_INVOKE.SET_X_COMPANION, { botId: 'x-bot-1', expectedBotId: null });
-  assert.equal((xSet.hook as { x: { companionBotId?: string | null } }).x.companionBotId, 'x-bot-1');
-
-  const xConflict = await docA.call(HOOK_CONTROL_INVOKE.SET_X_COMPANION, { botId: 'x-bot-2', expectedBotId: null });
-  assert.equal(xConflict.ok, false);
-  assert.equal((xConflict.error as { code?: string })?.code, 'PRECONDITION_FAILED');
-
-  const xMissing = await docA.call(HOOK_CONTROL_INVOKE.SET_X_COMPANION, { botId: 'nonexistent-bot', expectedBotId: 'x-bot-1' });
-  assert.equal(xMissing.ok, false);
-  assert.equal((xMissing.error as { code?: string })?.code, 'INVALID_PARAMS');
-
-  const behBefore = await docA.run(HOOK_CONTROL_INVOKE.TELEGRAM_BEHAVIOR_GET, { bindingId: TG_BINDING_ID });
-  assert.equal((behBefore.behavior as { emojiReactions: string }).emojiReactions, 'minimal');
-
-  const behAfter = await docA.run(HOOK_CONTROL_INVOKE.TELEGRAM_BEHAVIOR_SET, {
-    bindingId: TG_BINDING_ID,
-    patch: { emojiReactions: 'expressive', replyQuoteGroup: 'all' },
-  });
-  assert.equal((behAfter.behavior as { emojiReactions: string; replyQuoteGroup: string }).emojiReactions, 'expressive');
-  assert.equal((behAfter.behavior as { replyQuoteGroup: string }).replyQuoteGroup, 'all');
-
-  const grpAct = await docA.run(HOOK_CONTROL_INVOKE.TELEGRAM_GROUP_ACTIVATION_SET, {
-    bindingId: TG_BINDING_ID,
-    chatId: '-100123456789',
-    mode: 'always',
-  });
-  assert.equal((grpAct.behavior as { groupActivation: Record<string, string> }).groupActivation['-100123456789'], 'always');
-
-  const badChatId = await docA.call(HOOK_CONTROL_INVOKE.TELEGRAM_GROUP_ACTIVATION_SET, {
-    bindingId: TG_BINDING_ID,
-    chatId: 'not-numeric',
-    mode: 'always',
-  });
-  assert.equal(badChatId.ok, false);
-  assert.equal((badChatId.error as { code?: string })?.code, 'INVALID_PARAMS');
-
-  const prefsInitial = await docA.run(HOOK_CONTROL_INVOKE.SHARED_PREFS_GET);
-  assert.deepEqual((prefsInitial.prefs as { prefs: unknown[] }).prefs, []);
-
-  const prefsWritten = await docA.run(HOOK_CONTROL_INVOKE.SHARED_PREFS_SET, {
-    workspace: 'chat',
-    patch: { model: 'gpt-5', effort: 'high', agentKind: 'codex', permissionMode: 'default' },
-  });
-  assert.equal((prefsWritten.prefs as { prefs: Array<{ workspace: string; model: string | null }> }).prefs[0]?.model, 'gpt-5');
-  assert.ok(f.pushes.some(p => p.type === 'plugin_push' && p.channel === HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED));
-
-  const srcInitial = await docA.run(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_GET);
-  assert.deepEqual(srcInitial.entries, []);
-
-  const srcSet = await docA.run(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_SET, {
-    channel: 'shared',
-    teamId: null,
-    workspace: 'chat',
-    providerId: 'openai',
-    agentDeviceId: 'dev-remote-1',
-    modelGroup: 'group-a',
-  });
-  assert.equal((srcSet.entries as Array<{ providerId: string; agentDeviceId?: string }>).length, 1);
-  assert.equal((srcSet.entries as Array<{ agentDeviceId?: string }>)[0]?.agentDeviceId, 'dev-remote-1');
-  assert.ok(f.pushes.some(p => p.type === 'plugin_push' && p.channel === HOOK_CONTROL_EVENT.WORKSPACE_PROVIDER_SOURCE_CHANGED));
-
-  const srcReplaced = await docA.run(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_SET, {
-    channel: 'shared',
-    teamId: null,
-    workspace: 'chat',
-    providerId: 'anthropic',
-    agentDeviceId: null,
-    modelGroup: null,
-  });
-  const replacedEntry = (srcReplaced.entries as Array<{ providerId: string; agentDeviceId?: string; modelGroup?: string }>)[0]!;
-  assert.equal(replacedEntry.providerId, 'anthropic');
-  assert.equal(replacedEntry.agentDeviceId, undefined);
-  assert.equal(replacedEntry.modelGroup, undefined);
-
+  const eventsBeforeHold = streamA.receivedEvents.length;
   f.setHold(true);
-  const heldWrite = await docA.call(HOOK_CONTROL_INVOKE.SHARED_PREFS_SET, {
-    workspace: 'chat',
-    patch: { model: 'blocked-during-hold' },
-  });
-  assert.equal(heldWrite.ok, false);
 
-  const heldFeishu = await docA.call('feishuBot:registration-begin', { service: 'feishu' });
-  assert.equal(heldFeishu.ok, false);
+  const heldBegin = await docA.call('feishuBot:registration-begin', { service: 'feishu' });
+  assert.equal(heldBegin.ok, false);
+  const heldOpen = await docA.call(HOOK_CONTROL_INVOKE.PROVIDER_OPEN_ACTION, { provider: 'telegram', action: 'provider' });
+  assert.equal(heldOpen.ok, false);
 
+  f.feishuSim.emitStatus(runId1, { status: 'pending', runId: runId1 });
   f.setHold(false);
-  const recoveredWrite = await docA.run(HOOK_CONTROL_INVOKE.SHARED_PREFS_SET, {
-    workspace: 'chat',
-    patch: { model: 'gpt-5-recovered' },
-  });
-  assert.equal((recoveredWrite.prefs as { prefs: Array<{ model: string | null }> }).prefs[0]?.model, 'gpt-5-recovered');
+  f.feishuSim.emitStatus(runId1, { status: 'success', runId: runId1, appId: FEISHU_APP_ID, ownerOpenId: 'ou_stale_after_hold', verdict: 'connected' });
 
-  const recoveredFeishu = await docA.run('feishuBot:registration-begin', { service: 'feishu' });
-  assert.equal(recoveredFeishu.ok, true);
-  assert.equal((await docA.run('feishuBot:registration-cancel', { runId: recoveredFeishu.runId })).ok, true);
+  const recoveredOpen = await docA.run(HOOK_CONTROL_INVOKE.PROVIDER_OPEN_ACTION, { provider: 'telegram', action: 'provider' });
+  assert.equal(recoveredOpen.url, TG_BOT_URL);
 
-  const businessElapsedMs = Number((performance.now() - businessStart).toFixed(3));
-  console.log(`[slow-fs business] seed=${process.env.CINDY_TEST_SLOW_FS_SEED ?? 'off'} businessElapsedMs=${businessElapsedMs}`);
-});
-
-test('queued shared-prefs and provider-source writes reject across a full hold cycle while post-commit-only hold still delivers', { timeout: 30000 }, async t => {
-  const f = await createProductionFixture(t);
-  const stream = await f.connectWindowStream();
-  const a = await stream.openDocument('queued-prefs-a');
-  const b = await stream.openDocument('queued-prefs-b');
-  const prefs = getHostWorkspacePrefsStore();
-  const sourceStore = getHostWorkspaceProviderSourceStore();
-  const origPrefsCommit = prefs.commitAtomic;
-  const origSourceCommit = sourceStore.commitAtomic;
-  const chPrefs = HOOK_CONTROL_INVOKE.SHARED_PREFS_SET;
-  const chSource = HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_SET;
-  const prevPrefsBinding = f.bindings[chPrefs];
-  const prevSourceBinding = f.bindings[chSource];
-
-  const businessStart = performance.now();
-  try {
-    const allow1 = Promise.withResolvers<void>();
-    let waiting1 = false;
-    let calls1 = 0;
-    f.bindings[chPrefs] = (...args) => { calls1 += 1; return prevPrefsBinding(...args); };
-    prefs.commitAtomic = async (...args) => {
-      if (!waiting1) {
-        waiting1 = true;
-        await allow1.promise;
-      }
-      return origPrefsCommit.apply(prefs, args);
-    };
-    const write1 = a.call(chPrefs, { workspace: 'chat', patch: { model: 'first-old' } });
-    await until(() => waiting1, 'first prefs write waiting at commit');
-    const write2 = b.call(chPrefs, { workspace: 'chat', patch: { model: 'second-old' } });
-    await until(() => calls1 === 2, 'both prefs writes entered production binding');
-    f.setHold(true);
-    f.setHold(false);
-    allow1.resolve();
-    const replies1 = await Promise.all([write1, write2]);
-    const after1 = await b.run(HOOK_CONTROL_INVOKE.SHARED_PREFS_GET);
-    assert.equal(replies1[0].ok, false);
-    assert.equal(replies1[1].ok, false);
-    assert.deepEqual((after1.prefs as { prefs: unknown[] }).prefs, []);
-    assert.equal(f.pushes.some(p => p.channel === HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED), false);
-    const fresh1 = await b.run(chPrefs, { workspace: 'chat', patch: { model: 'fresh' } });
-    assert.equal((fresh1.prefs as { prefs: Array<{ model: string | null }> }).prefs[0]?.model, 'fresh');
-
-    const pushesBeforeCross1 = f.pushes.length;
-    const allow2 = Promise.withResolvers<void>();
-    let waiting2 = false;
-    let crossCalls1 = 0;
-    f.bindings[chPrefs] = (...args) => { crossCalls1 += 1; return prevPrefsBinding(...args); };
-    f.bindings[chSource] = (...args) => { crossCalls1 += 1; return prevSourceBinding(...args); };
-    prefs.commitAtomic = async (...args) => {
-      if (!waiting2) {
-        waiting2 = true;
-        await allow2.promise;
-      }
-      return origPrefsCommit.apply(prefs, args);
-    };
-    const crossPref1 = a.call(chPrefs, { workspace: 'chat', patch: { model: 'stale-cross-pref' } });
-    await until(() => waiting2, 'prefs write waiting before cross-queued source write');
-    const crossSrc1 = b.call(chSource, { channel: 'telegram', teamId: null, workspace: 'cross-ws', providerId: 'stale-prov' });
-    await until(() => crossCalls1 === 2, 'cross-queued source write entered production binding');
-    f.setHold(true);
-    f.setHold(false);
-    allow2.resolve();
-    const crossReplies1 = await Promise.all([crossPref1, crossSrc1]);
-    assert.equal(crossReplies1[0].ok, false);
-    assert.equal(crossReplies1[1].ok, false);
-    assert.equal(((await b.run(HOOK_CONTROL_INVOKE.SHARED_PREFS_GET)).prefs as { prefs: Array<{ model: string | null }> }).prefs[0]?.model, 'fresh');
-    assert.deepEqual((await b.run(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_GET)).entries, []);
-    assert.equal(
-      f.pushes.slice(pushesBeforeCross1).some(p =>
-        p.channel === HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED || p.channel === HOOK_CONTROL_EVENT.WORKSPACE_PROVIDER_SOURCE_CHANGED,
-      ),
-      false,
-    );
-    prefs.commitAtomic = origPrefsCommit;
-    const freshSource = await b.run(chSource, { channel: 'telegram', teamId: null, workspace: 'cross-ws', providerId: 'fresh-prov' });
-    assert.deepEqual(freshSource.entries, [{ channel: 'telegram', teamId: null, workspace: 'cross-ws', providerId: 'fresh-prov' }]);
-
-    const pushesBeforeCross2 = f.pushes.length;
-    const allow3 = Promise.withResolvers<void>();
-    let waiting3 = false;
-    let crossCalls2 = 0;
-    f.bindings[chPrefs] = (...args) => { crossCalls2 += 1; return prevPrefsBinding(...args); };
-    f.bindings[chSource] = (...args) => { crossCalls2 += 1; return prevSourceBinding(...args); };
-    sourceStore.commitAtomic = async (...args) => {
-      if (!waiting3) {
-        waiting3 = true;
-        await allow3.promise;
-      }
-      return origSourceCommit.apply(sourceStore, args);
-    };
-    const srcLead = a.call(chSource, { channel: 'telegram', teamId: null, workspace: 'ws-src-1', providerId: 'stale-src-1' });
-    await until(() => waiting3, 'provider-source write waiting at commit');
-    const prefFollower = b.call(chPrefs, { workspace: 'chat', patch: { model: 'stale-after-src' } });
-    const srcFollower = b.call(chSource, { channel: 'telegram', teamId: null, workspace: 'ws-src-2', providerId: 'stale-src-2' });
-    await until(() => crossCalls2 === 3, 'all queued source and prefs writes entered production binding');
-    f.setHold(true);
-    f.setHold(false);
-    allow3.resolve();
-    const crossReplies2 = await Promise.all([srcLead, prefFollower, srcFollower]);
-    assert.equal(crossReplies2[0].ok, false);
-    assert.equal(crossReplies2[1].ok, false);
-    assert.equal(crossReplies2[2].ok, false);
-    assert.equal(((await b.run(HOOK_CONTROL_INVOKE.SHARED_PREFS_GET)).prefs as { prefs: Array<{ model: string | null }> }).prefs[0]?.model, 'fresh');
-    assert.deepEqual((await b.run(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_GET)).entries, [
-      { channel: 'telegram', teamId: null, workspace: 'cross-ws', providerId: 'fresh-prov' },
-    ]);
-    assert.equal(
-      f.pushes.slice(pushesBeforeCross2).some(p =>
-        p.channel === HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED || p.channel === HOOK_CONTROL_EVENT.WORKSPACE_PROVIDER_SOURCE_CHANGED,
-      ),
-      false,
-    );
-
-    sourceStore.commitAtomic = origSourceCommit;
-    f.bindings[chPrefs] = prevPrefsBinding;
-    f.bindings[chSource] = prevSourceBinding;
-
-    let trippedPrefsHold = false;
-    const pushesBeforePostHoldPrefs = f.pushes.length;
-    prefs.commitAtomic = async (...args) => {
-      const receipt = await origPrefsCommit.apply(prefs, args);
-      if (!trippedPrefsHold) {
-        trippedPrefsHold = true;
-        f.setHold(true);
-      }
-      return receipt;
-    };
-    const postHoldPrefs = await b.call(chPrefs, { workspace: 'chat', patch: { model: 'committed-before-hold' } });
-    assert.equal(postHoldPrefs.ok, true);
-    assert.equal(((postHoldPrefs.result as { prefs: { prefs: Array<{ model: string | null }> } }).prefs.prefs[0])?.model, 'committed-before-hold');
-    assert.equal(f.pushes.slice(pushesBeforePostHoldPrefs).some(p => p.channel === HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED), true);
-    prefs.commitAtomic = origPrefsCommit;
-    f.setHold(false);
-
-    let trippedSourceHold = false;
-    const pushesBeforePostHoldSource = f.pushes.length;
-    sourceStore.commitAtomic = async (...args) => {
-      const receipt = await origSourceCommit.apply(sourceStore, args);
-      if (!trippedSourceHold) {
-        trippedSourceHold = true;
-        f.setHold(true);
-      }
-      return receipt;
-    };
-    const postHoldSource = await b.call(chSource, { channel: 'telegram', teamId: null, workspace: 'post-hold-ws', providerId: 'post-hold-prov' });
-    assert.equal(postHoldSource.ok, true);
-    assert.ok((postHoldSource.result as { entries: Array<{ workspace: string; providerId: string }> }).entries.some(
-      e => e.workspace === 'post-hold-ws' && e.providerId === 'post-hold-prov',
-    ));
-    assert.equal(f.pushes.slice(pushesBeforePostHoldSource).some(p => p.channel === HOOK_CONTROL_EVENT.WORKSPACE_PROVIDER_SOURCE_CHANGED), true);
-    sourceStore.commitAtomic = origSourceCommit;
-    f.setHold(false);
-
-    const c = await stream.openDocument('queued-prefs-c');
-    let retiredAfterCommit = false;
-    const pushesBeforePostRetire = f.pushes.length;
-    prefs.commitAtomic = async (...args) => {
-      const receipt = await origPrefsCommit.apply(prefs, args);
-      if (!retiredAfterCommit) {
-        retiredAfterCommit = true;
-        await c.retire();
-      }
-      return receipt;
-    };
-    const postRetirePrefs = await c.call(chPrefs, { workspace: 'chat', patch: { model: 'committed-before-retire' } });
-    assert.equal(postRetirePrefs.ok, false);
-    assert.equal(f.pushes.slice(pushesBeforePostRetire).some(p => p.channel === HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED), false);
-    prefs.commitAtomic = origPrefsCommit;
-  } finally {
-    prefs.commitAtomic = origPrefsCommit;
-    sourceStore.commitAtomic = origSourceCommit;
-    f.bindings[chPrefs] = prevPrefsBinding;
-    f.bindings[chSource] = prevSourceBinding;
-  }
-
-  const businessElapsedMs = Number((performance.now() - businessStart).toFixed(3));
-  console.log(`[slow-fs queued-hold] seed=${process.env.CINDY_TEST_SLOW_FS_SEED ?? 'off'} businessElapsedMs=${businessElapsedMs}`);
-});
-
-test('workspace-provider-source-set computes cap, replacement without stale optional fields, and deletion inside commitAtomic lock preserving concurrent workspaces', { timeout: 30000 }, async t => {
-  const f = await createProductionFixture(t);
-  const stream = await f.connectWindowStream();
-  const a = await stream.openDocument('provider-project-1');
-  const store = getHostWorkspaceProviderSourceStore();
-  const original = store.commitAtomic;
-  const businessStart = performance.now();
-
-  const runUnderContention = async (
-    firstMutation: Parameters<typeof store.commitAtomic>[0],
-    hostPayload: Record<string, unknown>,
-  ) => {
-    const release = Promise.withResolvers<void>();
-    let locked = false;
-    let requested = false;
-    const busy = original.call(store, firstMutation, {
-      beforePublish: async () => {
-        locked = true;
-        await release.promise;
-      },
-    });
-    try {
-      await until(() => locked, 'first writer holds the real source-store lock');
-      store.commitAtomic = (...args) => {
-        const next = original.apply(store, args);
-        requested = true;
-        return next;
-      };
-      const write = a.call(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_SET, hostPayload);
-      await until(() => requested, 'host update waiting in commitAtomic');
-      release.resolve();
-      const before = await busy;
-      const response = await write;
-      return { before, response, after: listWorkspaceProviderSources() };
-    } finally {
-      release.resolve();
-      await busy.catch(() => undefined);
-      store.commitAtomic = original;
-    }
-  };
-
-  const earlier = { channel: 'telegram', workspace: 'earlier', teamId: null, providerId: 'first' } as const;
-  const other = { channel: 'telegram', workspace: 'later', teamId: null, providerId: 'second' } as const;
-  const step1 = await runUnderContention(
-    now => ({ set: { entries: [...now.value.entries, earlier] } }),
-    other,
-  );
-  assert.deepEqual(step1.before.value.entries, [earlier]);
-  assert.equal(step1.response.ok, true);
-  assert.ok(step1.after.some(x => x.workspace === earlier.workspace && x.providerId === earlier.providerId));
-  assert.ok(step1.after.some(x => x.workspace === other.workspace && x.providerId === other.providerId));
-
-  const targetWithOptionals = {
-    channel: 'telegram' as const,
-    workspace: 'replace-ws',
-    teamId: 'T1',
-    providerId: 'openai',
-    agentDeviceId: 'dev-old-1',
-    modelGroup: 'group-old',
-  };
-  const unrelatedWithOptionals = {
-    channel: 'slack' as const,
-    workspace: 'keep-ws',
-    teamId: 'T9',
-    providerId: 'keep-prov',
-    agentDeviceId: 'dev-keep-9',
-    modelGroup: 'group-keep',
-  };
-  const step2 = await runUnderContention(
-    now => ({ set: { entries: [...now.value.entries, targetWithOptionals, unrelatedWithOptionals] } }),
-    {
-      channel: 'telegram',
-      workspace: 'replace-ws',
-      teamId: 'T1',
-      providerId: 'anthropic',
-      agentDeviceId: null,
-      modelGroup: null,
-    },
-  );
-  assert.equal(step2.response.ok, true);
-  const replaced = step2.after.find(x => x.channel === 'telegram' && x.teamId === 'T1' && x.workspace === 'replace-ws');
-  assert.deepEqual(replaced, { channel: 'telegram', teamId: 'T1', workspace: 'replace-ws', providerId: 'anthropic' });
-  assert.equal('agentDeviceId' in replaced!, false);
-  assert.equal('modelGroup' in replaced!, false);
-  const kept = step2.after.find(x => x.channel === 'slack' && x.teamId === 'T9' && x.workspace === 'keep-ws');
-  assert.deepEqual(kept, unrelatedWithOptionals);
-  assert.ok(step2.after.some(x => x.workspace === earlier.workspace && x.providerId === earlier.providerId));
-  assert.ok(step2.after.some(x => x.workspace === other.workspace && x.providerId === other.providerId));
-
-  const concurrentAdded = { channel: 'feishu' as const, workspace: 'concurrent-add', teamId: null, providerId: 'feishu-prov' };
-  const step3 = await runUnderContention(
-    now => ({ set: { entries: [...now.value.entries, concurrentAdded] } }),
-    { channel: 'telegram', workspace: 'replace-ws', teamId: 'T1', providerId: null },
-  );
-  assert.equal(step3.response.ok, true);
-  assert.equal(step3.after.some(x => x.workspace === 'replace-ws'), false);
-  assert.ok(step3.after.some(x => x.workspace === concurrentAdded.workspace && x.providerId === concurrentAdded.providerId));
-  assert.ok(step3.after.some(x => x.workspace === earlier.workspace && x.providerId === earlier.providerId));
-  assert.ok(step3.after.some(x => x.workspace === other.workspace && x.providerId === other.providerId));
-  assert.ok(step3.after.some(x => x.workspace === unrelatedWithOptionals.workspace && x.providerId === unrelatedWithOptionals.providerId));
-
-  const step4 = await runUnderContention(
-    now => {
-      const padded = [...now.value.entries];
-      let idx = 0;
-      while (padded.length < HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES) {
-        padded.push({ channel: 'telegram', teamId: null, workspace: `cap-${idx}`, providerId: `p-${idx}` });
-        idx += 1;
-      }
-      return { set: { entries: padded } };
-    },
-    { channel: 'telegram', teamId: null, workspace: 'overflow-ws', providerId: 'overflow-prov' },
-  );
-  assert.equal(step4.response.ok, false);
-  assert.equal((step4.response.error as { code?: string })?.code, 'INVALID_PARAMS');
-  assert.equal(step4.after.length, HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES);
-  assert.equal(step4.after.some(x => x.workspace === 'overflow-ws'), false);
-
-  const replaceAtCap = await a.run(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_SET, {
-    channel: 'telegram',
-    teamId: null,
-    workspace: 'cap-0',
-    providerId: 'p-0-replaced',
-  });
-  assert.equal((replaceAtCap.entries as unknown[]).length, HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES);
+  const recoveredBegin = await docA.run('feishuBot:registration-begin', { service: 'lark' });
+  assert.equal(recoveredBegin.ok, true);
+  const runId2 = recoveredBegin.runId as number;
+  assert.notEqual(runId2, runId1);
   assert.equal(
-    (replaceAtCap.entries as Array<{ workspace: string; providerId: string }>).find(x => x.workspace === 'cap-0')?.providerId,
-    'p-0-replaced',
+    streamA.receivedEvents.slice(eventsBeforeHold).some(e => {
+      const p = e.payload as { value?: { runId?: number } } | undefined;
+      return e.type === 'plugin_push' && e.channel === 'feishuBot:registration-status' && p?.value?.runId === runId1;
+    }),
+    false,
   );
 
-  const deleteAtCap = await a.run(HOOK_CONTROL_INVOKE.WORKSPACE_PROVIDER_SOURCE_SET, {
-    channel: 'telegram',
-    teamId: null,
-    workspace: 'cap-0',
-    providerId: null,
-  });
-  assert.equal((deleteAtCap.entries as unknown[]).length, HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES - 1);
+  f.triggerOwnerStop();
+  const afterStopCancel = await docA.call('feishuBot:registration-cancel', { runId: runId2 });
+  assert.equal(afterStopCancel.ok, false);
+  assert.equal((afterStopCancel.error as { code?: string })?.code, 'PERMISSION_DENIED');
+
+  const docC = await streamA.openDocument('window-hold-doc-c');
+  const begunC = await docC.run('feishuBot:registration-begin', { service: 'feishu' });
+  assert.equal(begunC.ok, true);
+  const runId3 = begunC.runId as number;
+  const eventsBeforeRetire = streamA.receivedEvents.length;
+  await docC.retire();
+  f.feishuSim.emitStatus(runId3, { status: 'success', runId: runId3, appId: FEISHU_APP_ID, ownerOpenId: 'ou_retired_doc', verdict: 'connected' });
+
+  const docD = await streamA.openDocument('window-hold-doc-d');
+  const begunD = await docD.run('feishuBot:registration-begin', { service: 'feishu' });
+  assert.equal(begunD.ok, true);
+  const runId4 = begunD.runId as number;
+  f.feishuSim.emitStatus(runId4, { status: 'expired', runId: runId4, error: 'code expired' });
+  await until(() => streamA.receivedEvents.some(e => {
+    const p = e.payload as { value?: { status?: string; runId?: number } } | undefined;
+    return e.type === 'plugin_push' && e.channel === 'feishuBot:registration-status' && p?.value?.status === 'expired' && p?.value?.runId === runId4;
+  }));
+  assert.equal(
+    streamA.receivedEvents.slice(eventsBeforeRetire).some(e => {
+      const p = e.payload as { value?: { runId?: number } } | undefined;
+      return e.type === 'plugin_push' && e.channel === 'feishuBot:registration-status' && p?.value?.runId === runId3;
+    }),
+    false,
+  );
+  assert.equal(
+    streamB.receivedEvents.some(e => e.type === 'plugin_push' && e.channel === 'feishuBot:registration-status'),
+    false,
+  );
+  assert.equal(
+    (await docD.call(HOOK_CONTROL_INVOKE.PROVIDER_OPEN_ACTION, { provider: 'feishu', action: 'provider', scopeId: FEISHU_APP_ID })).ok,
+    true,
+  );
 
   const businessElapsedMs = Number((performance.now() - businessStart).toFixed(3));
-  console.log(`[slow-fs source-lock] seed=${process.env.CINDY_TEST_SLOW_FS_SEED ?? 'off'} businessElapsedMs=${businessElapsedMs}`);
+  const slowFsState = (globalThis as Record<symbol, { seed: number; min: number; max: number; first: number[] } | undefined>)[Symbol.for('cindy.testSlowFs')];
+  t.diagnostic(`[slow-fs window-reg] seed=${slowFsState?.seed ?? 'off'} waits=${slowFsState?.first.length ?? 0} businessElapsedMs=${businessElapsedMs}`);
 });

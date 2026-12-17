@@ -1,15 +1,5 @@
 {
   "feishuBot:registration-begin": "6908c542b3c2ce3f",
   "feishuBot:registration-cancel": "bd87dd68f898429b",
-  "maker:hook-control:provider-open-action": "390fd59519361751",
-  "maker:hook-control:set-lifecycle-announcement": "447cb9be6502ad32",
-  "maker:hook-control:set-slack-communications": "36e07cc9b26e7c9f",
-  "maker:hook-control:set-x-companion": "112ddd0a1debb1a6",
-  "maker:hook-control:shared-prefs-get": "ba54893e081e1e2f",
-  "maker:hook-control:shared-prefs-set": "4bc256a489246d2d",
-  "maker:hook-control:telegram-behavior-get": "8953dbaf1800c723",
-  "maker:hook-control:telegram-behavior-set": "5102c117e8527ec4",
-  "maker:hook-control:telegram-group-activation-set": "f391d4d3e1d58863",
-  "maker:hook-control:workspace-provider-source-get": "fe1409fee0552077",
-  "maker:hook-control:workspace-provider-source-set": "8969c682e068a565"
+  "maker:hook-control:provider-open-action": "390fd59519361751"
 }

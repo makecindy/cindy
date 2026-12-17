@@ -1,6 +1,0 @@
-{
-  "kind": "invoke",
-  "channel": "maker:hook-control:workspace-provider-source-get",
-  "row": "| `maker:hook-control:workspace-provider-source-get` | invoke | contract | — | 0 | `hook-control/ipc.ts` 等 2 个文件 |",
-  "retiredDebt": true
-}

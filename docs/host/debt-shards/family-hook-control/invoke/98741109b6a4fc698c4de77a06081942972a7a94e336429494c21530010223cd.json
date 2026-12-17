@@ -1,6 +1,0 @@
-{
-  "kind": "invoke",
-  "channel": "maker:hook-control:set-slack-communications",
-  "row": "| `maker:hook-control:set-slack-communications` | invoke | contract | — | 0 | `hook-control/ipc.ts` 等 2 个文件 |",
-  "retiredDebt": true
-}

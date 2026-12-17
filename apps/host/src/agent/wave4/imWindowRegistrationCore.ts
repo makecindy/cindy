@@ -1,4 +1,3 @@
-import { eq } from 'drizzle-orm';
 import {
   matchesHostIpcOwnerStamp,
   type HostIpcHandlerContext,
@@ -9,29 +8,9 @@ import {
   isAppSessionBoundaryPending,
 } from '../../../../desktop/src/main/appSessionState.js';
 import { feishuBotUrlOrNull } from '../../../../desktop/src/main/hook-control/feishuDeepLink.js';
-import { setLifecycleAnnouncementFromIpc } from '../../../../desktop/src/main/hook-control/lifecycleAnnouncementIpc.js';
-import {
-  captureOfficialManager,
-  throwHookPrefsError,
-} from '../../../../desktop/src/main/hook-control/officialBindingControlCore.js';
-import {
-  changeCompanionBinding,
-  requireNeutralProvider,
-} from '../../../../desktop/src/main/hook-control/officialSettingsCore.js';
+import { captureOfficialManager } from '../../../../desktop/src/main/hook-control/officialBindingControlCore.js';
+import { requireNeutralProvider } from '../../../../desktop/src/main/hook-control/officialSettingsCore.js';
 import { providerActionUrlFromIpc } from '../../../../desktop/src/main/hook-control/providerActionUrlIpc.js';
-import { listSharedProjectPrefs } from '../../../../desktop/src/main/hook-control/sharedProjectPrefs.js';
-import { setSlackCommunicationsFromIpc } from '../../../../desktop/src/main/hook-control/slackCommunicationsIpc.js';
-import {
-  SHARED_PREF_EDITED,
-  commitHostWorkspacePrefs,
-  getHostWorkspacePrefsStore,
-} from '../../../../desktop/src/main/hook-control/workspacePrefsStore.js';
-import {
-  getHostWorkspaceProviderSourceStore,
-  listWorkspaceProviderSources,
-  type HookProviderChannel,
-  type WorkspaceProviderSourceEntry,
-} from '../../../../desktop/src/main/hook-control/workspaceProviderSourceStore.js';
 import {
   isOfficialActionKind,
   isOfficialActionOpenProvider,
@@ -39,23 +18,12 @@ import {
   type OfficialActionOpenProvider,
 } from '../../../../desktop/src/main/im/hostOfficialActionOpen.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
-import { botProfiles } from '../../../../desktop/src/main/localDb/schema.js';
 import {
-  requireNullableString,
   requireObject,
   requireString,
   throwIpcError,
 } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import {
-  HOOK_CONTROL_EVENT,
-  HOOK_WORKSPACE_ALIAS_RE,
-  HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES,
-  type HookPrefsPatch,
-  type ProviderOpenAction,
-  type SharedProjectPrefsView,
-  type SlackHookView,
-  type TelegramHookBehaviorPatch,
-} from '../../../../desktop/src/shared/hookControlIpc.js';
+import type { ProviderOpenAction } from '../../../../desktop/src/shared/hookControlIpc.js';
 import { captureDomainAdmission, type DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 import type { createHostOfficialTelegramConnection } from '../../official-telegram-connection.js';
@@ -66,24 +34,12 @@ export const IM_WINDOW_REGISTRATION_CHANNELS = [
   'feishuBot:registration-begin',
   'feishuBot:registration-cancel',
   'maker:hook-control:provider-open-action',
-  'maker:hook-control:set-lifecycle-announcement',
-  'maker:hook-control:set-slack-communications',
-  'maker:hook-control:set-x-companion',
-  'maker:hook-control:shared-prefs-get',
-  'maker:hook-control:shared-prefs-set',
-  'maker:hook-control:telegram-behavior-get',
-  'maker:hook-control:telegram-behavior-set',
-  'maker:hook-control:telegram-group-activation-set',
-  'maker:hook-control:workspace-provider-source-get',
-  'maker:hook-control:workspace-provider-source-set',
 ] as const;
 
 export type ImWindowRegistrationChannel = (typeof IM_WINDOW_REGISTRATION_CHANNELS)[number];
 
 const FEISHU_STATUSES = new Set(['pending', 'success', 'expired', 'cancelled', 'error']);
 const FEISHU_VERDICTS = new Set(['connected', 'conflict', 'error', 'pending']);
-const PROVIDER_SOURCE_CHANNELS = new Set<HookProviderChannel>(['slack', 'telegram', 'x', 'feishu', 'shared']);
-const REMOTE_DEVICE_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 type Check = () => void;
 type LeaseWithDelivery = DomainAdmissionLease & { assertDeliveryCurrent?(): void };
@@ -101,18 +57,10 @@ export interface ImWindowRegistrationPorts {
   holdGeneration(): number;
   telegram(): TelegramRuntime | null;
   officialConnection(): OfficialConnection | null;
-  isCompanionShadowed(id: string): boolean;
   captureDocument(request: HostIpcHandlerContext, lease?: { assertCurrent(): void }): RequestDocumentScope | null;
   sendToDocument(): SendToDocument | undefined;
-  publish(event: {
-    readonly type: 'plugin_push';
-    readonly channel: string;
-    readonly payload: unknown;
-    readonly ownerStamp: HostIpcOwnerStamp;
-  }): void;
   subscribeHold?(listener: () => void): () => void;
   subscribeOwnerStop?(listener: () => void): () => void;
-  log: { info(msg: string, meta?: unknown): void; warn(msg: string, meta?: unknown): void };
 }
 
 export interface ImWindowRegistrationOverrides {
@@ -192,96 +140,6 @@ function parseOptionalRunId(raw: unknown): number | undefined {
   return runId;
 }
 
-function parseWorkspacePrefsWrite(payload: unknown): { workspace: string; patch: HookPrefsPatch } {
-  const p = requireObject(payload);
-  const workspace = requireString(p.workspace, 'workspace');
-  if (!HOOK_WORKSPACE_ALIAS_RE.test(workspace)) {
-    throwIpcError('INVALID_PARAMS', 'workspace must match the alias format');
-  }
-  const rawPatch = requireObject(p.patch);
-  const patch: HookPrefsPatch = {};
-  for (const field of ['model', 'effort', 'agentKind', 'permissionMode'] as const) {
-    const value = rawPatch[field];
-    if (value === undefined) continue;
-    if (value !== null && typeof value !== 'string') {
-      throwIpcError('INVALID_PARAMS', `${field} must be a string or null`);
-    }
-    if (typeof value === 'string' && value.length > 128) {
-      throwIpcError('INVALID_PARAMS', `${field} too long`);
-    }
-    patch[field] = value as string | null;
-  }
-  return { workspace, patch };
-}
-
-function parseTelegramBehaviorPatch(payload: unknown): { bindingId: string; patch: TelegramHookBehaviorPatch } {
-  const request = requireObject(payload);
-  const bindingId = requireString(request.bindingId, 'bindingId');
-  const raw = requireObject(request.patch);
-  const patch: TelegramHookBehaviorPatch = {};
-  if (raw.emojiReactions !== undefined) {
-    if (raw.emojiReactions !== 'off' && raw.emojiReactions !== 'minimal' && raw.emojiReactions !== 'expressive') {
-      throwIpcError('INVALID_PARAMS', 'emojiReactions is invalid');
-    }
-    patch.emojiReactions = raw.emojiReactions;
-  }
-  if (raw.replyQuoteDm !== undefined) {
-    if (raw.replyQuoteDm !== 'off' && raw.replyQuoteDm !== 'first') {
-      throwIpcError('INVALID_PARAMS', 'replyQuoteDm is invalid');
-    }
-    patch.replyQuoteDm = raw.replyQuoteDm;
-  }
-  if (raw.replyQuoteGroup !== undefined) {
-    if (raw.replyQuoteGroup !== 'off' && raw.replyQuoteGroup !== 'first' && raw.replyQuoteGroup !== 'all') {
-      throwIpcError('INVALID_PARAMS', 'replyQuoteGroup is invalid');
-    }
-    patch.replyQuoteGroup = raw.replyQuoteGroup;
-  }
-  if (Object.keys(patch).length === 0) {
-    throwIpcError('INVALID_PARAMS', 'behavior patch must not be empty');
-  }
-  return { bindingId, patch };
-}
-
-function parseWorkspaceProviderSourceWrite(payload: unknown) {
-  const p = requireObject(payload);
-  const rawChannel = requireString(p.channel, 'channel');
-  if (!PROVIDER_SOURCE_CHANNELS.has(rawChannel as HookProviderChannel)) {
-    throwIpcError('INVALID_PARAMS', 'channel must be slack, telegram, x, feishu or shared');
-  }
-  const channel = rawChannel as HookProviderChannel;
-  const workspace = requireString(p.workspace, 'workspace');
-  if (!HOOK_WORKSPACE_ALIAS_RE.test(workspace)) {
-    throwIpcError('INVALID_PARAMS', 'workspace must match the alias format');
-  }
-  const teamId = p.teamId === undefined || p.teamId === null ? null : requireString(p.teamId, 'teamId');
-  if (teamId !== null && teamId.length > 64) {
-    throwIpcError('INVALID_PARAMS', 'teamId too long');
-  }
-  const providerId = p.providerId === undefined || p.providerId === null ? null : requireString(p.providerId, 'providerId');
-  if (providerId !== null && providerId.length > 128) {
-    throwIpcError('INVALID_PARAMS', 'providerId too long');
-  }
-  const agentDeviceId = p.agentDeviceId == null ? null : requireString(p.agentDeviceId, 'agentDeviceId');
-  if (agentDeviceId && (!REMOTE_DEVICE_ID_RE.test(agentDeviceId) || !providerId)) {
-    throwIpcError('INVALID_PARAMS', 'remote provider route invalid');
-  }
-  const modelGroup = p.modelGroup == null ? null : requireString(p.modelGroup, 'modelGroup');
-  if (modelGroup && (modelGroup.length > 128 || !providerId)) {
-    throwIpcError('INVALID_PARAMS', 'workspace modelGroup invalid');
-  }
-  return { channel, teamId, workspace, providerId, agentDeviceId, modelGroup };
-}
-
-function sameSourceKey(
-  entry: WorkspaceProviderSourceEntry,
-  channel: HookProviderChannel,
-  teamId: string | null,
-  workspace: string,
-): boolean {
-  return entry.channel === channel && entry.teamId === teamId && entry.workspace === workspace;
-}
-
 function resolveOfficialActionUrl(
   manager: ReturnType<OfficialConnection['officialSettings']>['manager'],
   payload: unknown,
@@ -359,7 +217,6 @@ export function createImWindowRegistrationCore(
 ) {
   let feishuSession: FeishuOwnerSession | null = null;
   const officialQueues = new WeakMap<OfficialConnection, Promise<void>>();
-  let prefsQueue = Promise.resolve();
   let disposed = false;
 
   function finishFeishuRun(session: FeishuOwnerSession, run: ActiveFeishuRun, silent: boolean): void {
@@ -706,44 +563,15 @@ export function createImWindowRegistrationCore(
     });
   }
 
-  function enqueuePrefs<T>(work: () => Promise<T>): Promise<T> {
-    const next = prefsQueue.then(work);
-    prefsQueue = next.then(() => undefined, () => undefined);
-    return next;
-  }
-
-  function runPrefs<T>(
-    request: HostIpcHandlerContext,
-    mode: 'read' | 'write',
-    work: (ctx: ReturnType<typeof captureRequestContext>) => Promise<T> | T,
-  ): Promise<T> {
-    const ctx = captureRequestContext(request);
-    if (mode === 'write') ctx.write();
-    else ctx.deliver();
-    return enqueuePrefs(async () => {
-      if (mode === 'write') ctx.write();
-      else ctx.deliver();
-      const result = await work(ctx);
-      ctx.deliver();
-      return result;
-    });
-  }
-
   function runOfficial<T>(
     request: HostIpcHandlerContext,
-    mode: 'read' | 'write',
     work: (
       ctx: ReturnType<typeof captureRequestContext>,
       official: ReturnType<OfficialConnection['officialSettings']>,
-      admit: Check,
-      deliver: Check,
-      withWriter: <R>(action: () => R) => R,
-      publishStatus: (view: SlackHookView) => void,
     ) => Promise<T> | T,
   ): Promise<T> {
     const ctx = captureRequestContext(request);
-    if (mode === 'write') ctx.write();
-    else ctx.deliver();
+    ctx.write();
     const connection = ports.officialConnection();
     if (!connection) throwIpcError('HOOK_NOT_CONNECTED', 'Official IM connection is unavailable');
     const original = connection.officialSettings();
@@ -758,26 +586,10 @@ export function createImWindowRegistrationCore(
       original.assertCurrent();
       if (connection.officialSettings().store !== store) unavailable('Official IM settings changed');
     });
-    const withWriter = <R>(action: () => R): R => {
-      if (mode === 'write') admit();
-      else deliver();
-      if (!store.withWriteAdmission) return action();
-      return store.withWriteAdmission(mode === 'write' ? admit : () => unavailable('Read operation cannot write'), action);
-    };
-    const publishStatus = (view: SlackHookView) => {
-      if (!isValid(deliver)) return;
-      ports.publish({
-        type: 'plugin_push',
-        channel: HOOK_CONTROL_EVENT.STATUS_CHANGED,
-        payload: view,
-        ownerStamp: ctx.owner,
-      });
-    };
     request.registerReplyCheck?.(() => isValid(deliver));
     return enqueueOfficial(connection, async () => {
-      if (mode === 'write') admit();
-      else deliver();
-      const result = await work(ctx, original, admit, deliver, withWriter, publishStatus);
+      admit();
+      const result = await work(ctx, original);
       deliver();
       return result;
     });
@@ -792,172 +604,7 @@ export function createImWindowRegistrationCore(
           case 'feishuBot:registration-cancel':
             return await runFeishuCancel(request, args);
           case 'maker:hook-control:provider-open-action':
-            return await runOfficial(request, 'write', (_ctx, { manager }) => resolveOfficialActionUrl(manager, args[0]));
-          case 'maker:hook-control:set-lifecycle-announcement':
-            return await runOfficial(request, 'write', (_ctx, { manager }, _admit, _deliver, withWriter, publishStatus) => {
-              const p = requireObject(args[0]);
-              if (typeof p.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be boolean');
-              const result = withWriter(() => setLifecycleAnnouncementFromIpc(manager, p.enabled as boolean, ports.log));
-              publishStatus(result.hook);
-              return result;
-            });
-          case 'maker:hook-control:set-slack-communications':
-            return await runOfficial(request, 'write', async (_ctx, { manager }, _admit, deliver, _withWriter, publishStatus) => {
-              const result = await setSlackCommunicationsFromIpc(manager, args[0]);
-              deliver();
-              publishStatus(result.hook);
-              return result;
-            });
-          case 'maker:hook-control:set-x-companion':
-            return await runOfficial(request, 'write', async (ctx, { store, manager }, admit, _deliver, withWriter, publishStatus) => {
-              const p = requireObject(args[0]);
-              const botId = requireNullableString(p.botId, 'botId');
-              const expectedBotId = requireNullableString(p.expectedBotId, 'expectedBotId');
-              const scopedStore = {
-                get: () => withWriter(() => store.get()),
-                setProviderDefaultWorkspace: store.setProviderDefaultWorkspace.bind(store),
-                setCompanionBotId: (...rest: Parameters<typeof store.setCompanionBotId>) => withWriter(() => store.setCompanionBotId(...rest)),
-                setXCompanionBotId: (id: string | null) => withWriter(() => store.setXCompanionBotId(id)),
-              };
-              const hook = await changeCompanionBinding({
-                requireAvailable: admit,
-                captureAccount: () => admit,
-                instances: () => ({ store: scopedStore, manager }),
-                async requireCompanion(id) {
-                  if (!ctx.db) throwIpcError('PRECONDITION_FAILED', 'Account database unavailable');
-                  const [row] = await ctx.db.client.drizzle.select({ status: botProfiles.status }).from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
-                  admit();
-                  if (row?.status !== 'active' || ports.isCompanionShadowed(id)) {
-                    throwIpcError('INVALID_PARAMS', 'Companion is unavailable');
-                  }
-                },
-                broadcast: publishStatus,
-              }, { provider: 'x', botId, expectedBotId });
-              return { hook };
-            });
-          case 'maker:hook-control:telegram-behavior-get':
-            return await runOfficial(request, 'read', async (_ctx, { manager }) => {
-              const bindingId = requireString(requireObject(args[0]).bindingId, 'bindingId');
-              try {
-                return { behavior: await manager.getTelegramBehavior(bindingId) };
-              } catch (err) {
-                throwHookPrefsError(err);
-              }
-            });
-          case 'maker:hook-control:telegram-behavior-set':
-            return await runOfficial(request, 'write', async (_ctx, { manager }) => {
-              const { bindingId, patch } = parseTelegramBehaviorPatch(args[0]);
-              try {
-                return { behavior: await manager.setTelegramBehavior(bindingId, patch) };
-              } catch (err) {
-                throwHookPrefsError(err);
-              }
-            });
-          case 'maker:hook-control:telegram-group-activation-set':
-            return await runOfficial(request, 'write', async (_ctx, { manager }) => {
-              const p = requireObject(args[0]);
-              const bindingId = requireString(p.bindingId, 'bindingId');
-              const chatId = requireString(p.chatId, 'chatId');
-              if (chatId.length > 32 || !/^-?[0-9]+$/.test(chatId)) {
-                throwIpcError('INVALID_PARAMS', 'chatId is invalid');
-              }
-              if (p.mode !== 'mention' && p.mode !== 'always') {
-                throwIpcError('INVALID_PARAMS', 'mode must be mention or always');
-              }
-              try {
-                return { behavior: await manager.setTelegramGroupActivation(bindingId, chatId, p.mode) };
-              } catch (err) {
-                throwHookPrefsError(err);
-              }
-            });
-          case 'maker:hook-control:shared-prefs-get':
-            return await runPrefs(request, 'read', () => ({
-              prefs: { prefs: listSharedProjectPrefs() } satisfies SharedProjectPrefsView,
-            }));
-          case 'maker:hook-control:shared-prefs-set':
-            return await runPrefs(request, 'write', async ctx => {
-              const parsed = parseWorkspacePrefsWrite(args[0]);
-              const committed = await commitHostWorkspacePrefs([{
-                channel: 'shared',
-                teamId: null,
-                workspace: parsed.workspace,
-                patch: parsed.patch,
-              }], { assertWritable: ctx.write });
-              ctx.deliver();
-              const view: SharedProjectPrefsView = {
-                prefs: committed.value.entries
-                  .filter(e => e.channel === 'shared')
-                  .map(e => ({
-                    workspace: e.workspace,
-                    model: e.model,
-                    effort: e.effort,
-                    agentKind: e.agentKind,
-                    permissionMode: e.permissionMode,
-                    teamId: e.teamId,
-                  }))
-                  .filter(row => row.model !== null || row.effort !== null || row.agentKind !== null || row.permissionMode !== null),
-              };
-              if (isValid(ctx.deliver)) {
-                ports.publish({
-                  type: 'plugin_push',
-                  channel: HOOK_CONTROL_EVENT.SHARED_PREFS_CHANGED,
-                  payload: view,
-                  ownerStamp: ctx.owner,
-                });
-              }
-              return { prefs: view };
-            });
-          case 'maker:hook-control:workspace-provider-source-get':
-            return await runPrefs(request, 'read', () => ({ entries: listWorkspaceProviderSources() }));
-          case 'maker:hook-control:workspace-provider-source-set':
-            return await runPrefs(request, 'write', async ctx => {
-              const parsed = parseWorkspaceProviderSourceWrite(args[0]);
-              const trimmedGroup = typeof parsed.modelGroup === 'string' && parsed.modelGroup.trim() ? parsed.modelGroup.trim() : null;
-              const committed = await getHostWorkspaceProviderSourceStore().commitAtomic(current => {
-                const existing = current.value.entries;
-                const isReplace = existing.some(e => sameSourceKey(e, parsed.channel, parsed.teamId, parsed.workspace));
-                if (parsed.providerId !== null && !isReplace && existing.length >= HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES) {
-                  throwIpcError('INVALID_PARAMS', 'too many workspace provider source entries');
-                }
-                const rest = existing.filter(e => !sameSourceKey(e, parsed.channel, parsed.teamId, parsed.workspace));
-                const next: WorkspaceProviderSourceEntry[] = parsed.providerId === null
-                  ? rest
-                  : [
-                      ...rest,
-                      {
-                        channel: parsed.channel,
-                        teamId: parsed.teamId,
-                        workspace: parsed.workspace,
-                        providerId: parsed.providerId,
-                        ...(parsed.agentDeviceId ? { agentDeviceId: parsed.agentDeviceId } : {}),
-                        ...(trimmedGroup ? { modelGroup: trimmedGroup } : {}),
-                      },
-                    ];
-                return { set: { entries: next } };
-              }, { assertWritable: ctx.write });
-              if (parsed.channel === 'shared') {
-                await getHostWorkspacePrefsStore().commitAtomic(current => {
-                  const pending = (['slack', 'telegram', 'x', 'feishu'] as const).some(ch => current.value.sharedAdopted?.[ch] !== true);
-                  const nextOrigin = pending ? SHARED_PREF_EDITED : null;
-                  if ((current.value.sharedOrigin?.[parsed.workspace] ?? null) === nextOrigin) return {};
-                  const sharedOrigin = { ...(current.value.sharedOrigin ?? {}) };
-                  if (nextOrigin === null) delete sharedOrigin[parsed.workspace];
-                  else sharedOrigin[parsed.workspace] = nextOrigin;
-                  return Object.keys(sharedOrigin).length === 0 ? { clear: ['sharedOrigin'] } : { set: { sharedOrigin } };
-                }, { assertWritable: ctx.write });
-              }
-              ctx.deliver();
-              const entries = committed.value.entries;
-              if (isValid(ctx.deliver)) {
-                ports.publish({
-                  type: 'plugin_push',
-                  channel: HOOK_CONTROL_EVENT.WORKSPACE_PROVIDER_SOURCE_CHANGED,
-                  payload: entries,
-                  ownerStamp: ctx.owner,
-                });
-              }
-              return { entries };
-            });
+            return await runOfficial(request, (_ctx, { manager }) => resolveOfficialActionUrl(manager, args[0]));
           default:
             throwIpcError('UNSUPPORTED_CAPABILITY', `Unsupported IM window channel: ${String(channel)}`);
         }
