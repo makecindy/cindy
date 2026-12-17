@@ -116,7 +116,7 @@ import {
 } from '../../maker-ipc/planReconcile';
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
 import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
-import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
+import { captureImAccountGeneration, isImAccountGenerationCurrent, type ImAccountGeneration } from '../accountBoundary';
 import { guestImQuestionOrigin, telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
 import { ChannelReplyUnavailableError, isRelayedChannelTurnSource, type ChannelReplyRequest, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
 import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
@@ -234,6 +234,7 @@ import {
 import { adoptStagedInboundFiles } from './inboundFileStaging';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
 import { needsAskMultiCard } from './interactionCardModel';
+import { completedImTurnTokens } from './completedTurnTokens.js';
 
 function askMultiExtras(req: InteractionRequest) {
   if (req.kind !== 'ask_user_question' || !needsAskMultiCard(req)) return undefined;
@@ -260,6 +261,7 @@ interface TurnState {
   imInputGeneration?: number;
   questionRespondentId?: string;
   stopRequested?: boolean;
+  replyUsageTurn?: { botId: string; generation: number; account: ImAccountGeneration };
   permissionWait?: AbortController;
   userId: string;
   scopeKey?: string;
@@ -2318,6 +2320,13 @@ export function createTurnRunner(
         },
         beforeProviderStart: async () => {
           const noticeSession = state.makerSession;
+          const scope = item.channelToolScope;
+          if (adapter.replyUsage && scope?.channel === 'feishu' && scope.chatKind === 'group' && !item.turn.notificationReply) {
+            const account = captureImAccountGeneration();
+            if (account !== null) item.turn.replyUsageTurn = {
+              botId: scope.botId, generation: noticeSession.getTurnGeneration(), account,
+            };
+          }
           const noticeScope = item.turn.scopeKey;
           bindRuntimeRecoveryNotice(noticeSession, async (text) => {
             if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
@@ -3631,8 +3640,12 @@ export function createTurnRunner(
         case 'tool_result_full':
           return handleToolResultFullEvent(state, turn, event);
         case 'done':
-          if (isTurnContinuationBoundaryEvent(event)) return;
+          if (isTurnContinuationBoundaryEvent(event)) {
+            if (completionMatchesUsageTurn(state, turn, event)) turn.replyUsageTurn = undefined;
+            return;
+          }
           if ((event.data as { silentStop?: boolean } | null)?.silentStop === true) {
+            turn.replyUsageTurn = undefined;
             return handleSilentStopDone(state, userId);
           }
           return handleTurnDoneAsync(state, userId, event);
@@ -5529,6 +5542,13 @@ export function createTurnRunner(
     }
   }
 
+  function completionMatchesUsageTurn(state: SessionState, turn: TurnState, event: AgentEvent): boolean {
+    const usage = turn.replyUsageTurn;
+    return usage !== undefined && isImAccountGenerationCurrent(usage.account) &&
+      event.turnOrigin?.kind === 'user' && event.turnOrigin.surface === 'im' &&
+      event.sessionInstanceId === state.makerSession.instanceId && event.sessionTurnGeneration === usage.generation;
+  }
+
   async function handleTurnDoneAsync(
     state: SessionState,
     userId: string,
@@ -5572,10 +5592,19 @@ export function createTurnRunner(
       planSnapshot && (planOnly || aborted) && (!structuredPlan || !turn.streamingHandle)
         ? planSnapshot
         : null;
-    const finalView =
+    let finalView =
       planMarkdownFallback
         ? [renderPlanMarkdown(planMarkdownFallback), rawFinalView].filter(Boolean).join('\n\n')
         : rawFinalView;
+    const usageTurn = turn.replyUsageTurn;
+    if (usageTurn && completion && finalView.trim() && !turn.streamingOutputInvalidated &&
+        turn.terminalKind === 'done' && !aborted && turn.overloadRetryCount === 0 &&
+        !turn.hadInTurnOverloadRetry && sessionStates.get(state.makerSession.id) === state &&
+        completionMatchesUsageTurn(state, turn, completion)) {
+      const tokens = completedImTurnTokens(completion);
+      const footer = tokens === undefined ? undefined : adapter.replyUsage?.footer(usageTurn.botId, userId, tokens);
+      if (footer) finalView = `${finalView.trimEnd()}\n\n${footer}`;
+    }
     if (turn.streamingOutputInvalidated) {
     } else if (output.kind === 'rich-card' && output.commitFinal && turn.userMessageId) {
       turn.streamingHandle?.close();
@@ -5623,18 +5652,17 @@ export function createTurnRunner(
       }
     } else {
       try {
-        const fallbackText = finalView;
         if (turn.commitChunkedFinal) {
           await turn.commitChunkedFinal({
             userId,
-            text: fallbackText,
+            text: finalView,
             terminal: turn.terminalKind,
             threadTs: turn.scopeKey,
             ...(turn.mediaAbsPaths.length > 0 ? { mediaAbsPaths: turn.mediaAbsPaths } : {}),
           });
         } else {
-          if (fallbackText.trim()) {
-            await output.im.sendText(userId, fallbackText, { threadTs: turn.scopeKey });
+          if (finalView.trim()) {
+            await output.im.sendText(userId, finalView, { threadTs: turn.scopeKey });
           }
           await sendTurnMediaFiles(turn);
         }
