@@ -54,8 +54,6 @@
     "reset": "Restaurar padrão"
   },
   "appearance": {
-    "chatSnow": "Neve nas conversas",
-    "chatSnowSaveFailed": "Não foi possível salvar a configuração de neve. Tente novamente.",
     "title": "Aparência",
     "modeLabel": "Modo de aparência",
     "options": {

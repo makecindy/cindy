@@ -4,7 +4,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { modelGroupCandidateKey, type ModelGroupCandidate, type ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import { createPendingAgentSwitchRegistry } from '../../maker-ipc/sessionAgentSwitchHandler.js';
+import { createOrcaInterAgentDispatcher } from '../../maker-ipc/orcaInterAgentDispatcher.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting.js';
+import { createModelGroupAlignmentRuntime } from '../alignmentSessionCore.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 import { readModelGroupsConfigForSelected } from '../store.js';
 import {
@@ -20,7 +22,8 @@ vi.mock('../store.js', async importOriginal => ({
   ...await importOriginal<typeof import('../store.js')>(),
   readModelGroupsConfigForSelected: vi.fn(() => config),
 }));
-vi.mock('../../ownerContext.js', () => ({
+vi.mock(import('../../ownerContext.js'), async importOriginal => ({
+  ...await importOriginal(),
   activeDataOwnerId: () => 'fixture-owner',
   isOwnerBoundaryPending: () => false,
   ownerScopedPath: () => owner.file,
@@ -44,7 +47,7 @@ function prepare(sessionId = 'session', boundSelection: Parameters<typeof bindMo
   expect(setModelGroupAlignment([{ sessionId, from: binding, alignment }])).toBe(true);
 }
 
-function beforeSend(quotaAvailable: boolean, failedSwitch = false, remoteHostId?: string, targetWindow = 128_000, targetAcceptsImage = true, source = row.source) {
+function beforeSend(quotaAvailable: boolean, failedSwitch = false, remoteHostId?: string, targetWindow = 128_000, targetAcceptsImage = true, source = row.source, sourceAcceptsImage = true) {
   const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async () => {
     if (failedSwitch) throw new Error('target unavailable during apply');
     return { effectiveProviderId: to.providerId };
@@ -58,7 +61,7 @@ function beforeSend(quotaAvailable: boolean, failedSwitch = false, remoteHostId?
       config: () => config,
       now: () => now,
       candidateFacts: async route => route.candidates.map(candidate => ({
-        available: true, modelName: candidate.model, sourceName: candidate.providerId, acceptsImage: candidate.providerId === to.providerId ? targetAcceptsImage : true,
+        available: true, modelName: candidate.model, sourceName: candidate.providerId, acceptsImage: candidate.providerId === to.providerId ? targetAcceptsImage : sourceAcceptsImage,
         contextWindow: candidate.providerId === to.providerId ? targetWindow : 128_000,
         windows: candidate.providerId === to.providerId && !quotaAvailable ? [
           { usedPercent: 100, resetAtMs: now + 3600_000, windowMs: 24 * 3600_000 },
@@ -112,6 +115,86 @@ describe('persisted alignment', () => {
     }), expect.any(String));
   });
 
+  it.each(['alignment', 'image-input'] as const)('dispatches to the selected provider on the resident worker after %s', async cause => {
+    if (cause === 'alignment') prepare();
+    else expect(bindModelGroupSession('session', selection, fromKey, now - 10)).toBe(true);
+    const routing = beforeSend(true, false, undefined, 128_000, true, row.source, cause !== 'image-input');
+    const send = vi.fn(async () => {
+      expect(readModelGroupSessionBinding('session')).toMatchObject({ pickedKey: targetKey });
+      expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+      return { accepted: true } as const;
+    });
+    const live = { id: 'session', agentKind: 'codex' as const, send, isTurnRunning: () => false };
+    const dispatcher = createOrcaInterAgentDispatcher({
+      planOrcaRosterNote: async () => null,
+      createId: () => 'assignment',
+      getSessionMeta: async () => ({}),
+      getSessionRowSnapshot: async () => ({ status: 'active', title: 'Worker', userSendAt: null }),
+      getLiveSession: () => live,
+      hasSendToSessionLock: () => false,
+      shouldQueueNewTurn: () => false,
+      validateImageAttachments: async () => ({ ok: true, images: [{
+        path: '/fixture.png', name: 'fixture.png', ext: 'png', size: 10, mimeType: 'image/png',
+      }] }),
+      prepareLiveModelGroupRoute: async (_id, hasImages) => {
+        expect(await routing.run({ hasImages, bootstrapAfterSwitch: true })).toMatchObject({
+          switched: true, decision: { cause },
+        });
+      },
+      buildCreateOptsForQueuedSession: vi.fn(),
+      enqueueQueuedMessage: vi.fn(),
+      reserveNextQueuedMessage: vi.fn(),
+      sendToSessionInternal: vi.fn(),
+      createDbMessage: vi.fn(),
+      beginDirectTurnChangeSet: vi.fn(),
+      abortDirectTurnChangeSet: vi.fn(),
+      resolveWorkerSenderLabel: async (_id, fallback) => fallback,
+      isSessionRunningError: () => false,
+    });
+    await expect(dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'session', rawContent: 'Next assignment', source: 'lead', senderLabel: 'Lead',
+      meta: { source: 'orca', context: 'alignment' },
+      ...(cause === 'image-input' ? { imagePaths: ['/fixture.png'] } : {}),
+    })).resolves.toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(routing.applySameEngineRoute).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+    if (cause === 'alignment') expect(readModelGroupSessionBinding('session')?.alignedAt).toBeGreaterThan(0);
+  });
+
+  it.each([
+    { savedFastMode: false, movable: true },
+    { savedFastMode: true, movable: false },
+  ])('plans moves only for a no-op saved schedule baseline (%j)', async ({ savedFastMode, movable }) => {
+    const id = 'scheduled-task';
+    expect(bindModelGroupSession(id, selection, fromKey, now - 10)).toBe(true);
+    expect(bindModelGroupSession('control', selection, fromKey, now - 10)).toBe(true);
+    owner.rows = [{
+      ...row, id, title: id, lastActivityAt: now, activeTurnStartedAt: null,
+      contextTokens: 12, contextWindow: 128_000, remoteHostId: null, pendingChoice: null,
+      effort: 'high', fastMode: false, permissionMode: 'ask',
+      scheduledBaseline: JSON.stringify({
+        ...from, scopeId: 'saved', agentDeviceId: null, effort: 'high', fastMode: savedFastMode, permissionMode: 'ask',
+      }),
+    }, {
+      ...row, id: 'control', title: 'control', lastActivityAt: now, activeTurnStartedAt: null,
+      contextTokens: 12, contextWindow: 128_000, remoteHostId: null, pendingChoice: null,
+      effort: 'high', fastMode: false, permissionMode: 'ask',
+      scheduledBaseline: JSON.stringify({
+        ...from, scopeId: 'control-saved', agentDeviceId: null, effort: 'high', fastMode: true, permissionMode: 'ask',
+      }),
+    }];
+    const runtime = createModelGroupAlignmentRuntime({
+      scope: () => 'fixture-owner', profileHeld: () => false, now: () => now, refresh: async () => {},
+      running: () => new Set(),
+      candidateFacts: async route => route.candidates.map(candidate => ({
+        available: true, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000, windows: null,
+      })),
+    });
+    const plan = await runtime.plan(selection.id);
+    expect(plan.moves.map(move => move.sessionId)).toEqual(movable ? [id] : []);
+    expect(plan.blocked).toEqual(movable ? [] : ['pending']);
+  });
+
   it('keeps a merged source in the distribution when only its last member is off', async () => {
     const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
     const parent = { id: 'combined', name: 'Combined', model: from.model };
@@ -145,6 +228,129 @@ describe('persisted alignment', () => {
     expect(plan.sources.map(source => [source.actual, source.target])).toEqual([[1, 1], [1, 1]]);
   });
 
+  it('plans and applies moves from local tasks to remote and shared sources, including a running task', async () => {
+    const remote = { ...to, agentDeviceId: 'same-account-mac', weight: 1 };
+    const share = { ...to, agentDeviceId: 'share:fixture', weight: 1 };
+    const local = { ...from, weight: 1 };
+    const mixedConfig: ModelGroupsConfig = { routes: [{ ...config.routes[0]!, candidates: [local, remote, share] }] };
+    vi.mocked(readModelGroupsConfigForSelected).mockReturnValueOnce(mixedConfig).mockReturnValueOnce(mixedConfig);
+    const tasks = [
+      { id: 'idle', candidate: local }, { id: 'running', candidate: local }, { id: 'stays', candidate: local },
+      { id: 'already-remote', candidate: remote }, { id: 'foreign', candidate: share, remoteHostId: 'foreign-host' },
+      { id: 'local-on-share', candidate: share }, { id: 'local-on-remote', candidate: remote },
+      { id: 'also-local', candidate: local }, { id: 'idle-two', candidate: local }, { id: 'running-two', candidate: local },
+    ];
+    owner.rows = tasks.map(({ id, candidate, remoteHostId }) => ({
+      ...row, ...candidate, id, title: id, remoteHostId, agentDeviceId: candidate.agentDeviceId ?? null,
+      lastActivityAt: now - 1, lastTurnEndedAt: now - 1, activeTurnStartedAt: null,
+      contextTokens: id.startsWith('idle') ? 10 : 100, contextWindow: 128_000, pendingChoice: null, scheduledBaseline: null,
+    }));
+    for (const { id, candidate } of tasks) expect(bindModelGroupSession(id, selection, modelGroupCandidateKey(candidate), now - 10)).toBe(true);
+    const candidateFacts = async (route: ModelGroupsConfig['routes'][number]) => route.candidates.map(candidate => ({
+      available: true, modelName: candidate.model, sourceName: candidate.agentDeviceId ?? candidate.providerId,
+      contextWindow: 128_000, windows: null,
+    }));
+    const runtime = createModelGroupAlignmentRuntime({
+      scope: () => 'fixture-owner', profileHeld: () => false, now: () => now, refresh: async () => {},
+      running: () => new Set(['running', 'running-two', 'stays', 'also-local']), candidateFacts,
+    });
+    const plan = await runtime.plan(selection.id);
+    expect(plan).toMatchObject({ total: 9, details: { otherComputers: 1, targetRatio: [1, 1, 1] } });
+    expect(plan.sources.map(source => [source.actual, source.projected])).toEqual([[6, 3], [2, 3], [1, 3]]);
+    expect(plan.moves.map(move => move.sessionId).slice(0, 2)).toEqual(['idle', 'idle-two']);
+    expect(plan.details.proposed.at(-1)?.running).toBe(true);
+    expect(plan.details.proposed.map(task => task.destination?.agentDeviceId))
+      .toEqual(expect.arrayContaining(['same-account-mac', 'share:fixture']));
+    expect(new Set(plan.moves.map(move => move.targetKey))).toEqual(new Set([modelGroupCandidateKey(remote), modelGroupCandidateKey(share)]));
+    await expect(runtime.apply(selection.id, plan.planId)).resolves.toMatchObject({ pending: 3 });
+    expect(readModelGroupSessionBinding('foreign')?.alignment).toBeUndefined();
+    for (const move of plan.moves) {
+      const projected = {
+        binding: readModelGroupSessionBinding(move.sessionId), config: mixedConfig,
+        current: { ...local, agentDeviceId: null }, readTaskAccount: () => undefined,
+      };
+      expect(projectModelGroupSessionBinding(projected)?.alignmentTarget).toBeUndefined();
+      expect(projectModelGroupSessionBinding({ ...projected, includeRemoteAlignmentTarget: true })?.alignmentTarget)
+        .toMatchObject({ agentDeviceId: move.targetKey === modelGroupCandidateKey(remote) ? remote.agentDeviceId : share.agentDeviceId });
+    }
+    const performCrossSwitch = vi.fn<RunModelGroupBeforeSendPorts['performCrossSwitch']>(async () => ({ switched: true }));
+    const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>();
+    for (const move of plan.moves) {
+      const result = await runModelGroupBeforeSend({
+        readSession: async () => ({ ...row, contextTokens: 10, contextWindow: 128_000 }),
+        evaluateTurnRouting: (id, current, turn) => evaluateModelGroupBeforeSend({
+          readBinding: readModelGroupBindingForDispatch, config: () => mixedConfig, now: () => now, candidateFacts,
+        }, id, current, turn),
+        applySameEngineRoute, performCrossSwitch, commitRoutePick: vi.fn(), writeSwitchNote: vi.fn(async () => {}),
+      }, move.sessionId);
+      expect(result).toMatchObject({ switched: true, decision: { cause: 'alignment', crossLocation: true } });
+    }
+    expect(performCrossSwitch.mock.calls.map(([input]) => input.agentDeviceId)).toEqual(expect.arrayContaining(['same-account-mac', 'share:fixture']));
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'peer-mac', 'share:fixture'])('moves old and scheduled tasks off a closed source (%s) without expiring', async agentDeviceId => {
+    const { MODEL_GROUP_ALIGNMENT_WINDOW_MS, modelGroupAlignmentExpired } = await import('../alignmentCore.js');
+    const retired = { ...from, agentDeviceId, off: true };
+    const active = { ...to, weight: 1 };
+    const closedConfig: ModelGroupsConfig = { routes: [{ ...config.routes[0]!, candidates: [retired, active] }] };
+    vi.mocked(readModelGroupsConfigForSelected).mockReturnValueOnce(closedConfig).mockReturnValueOnce(closedConfig);
+    const prior = { ...retired, agentDeviceId: agentDeviceId ?? null };
+    const baseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', model: prior.model, providerId: prior.providerId,
+      agentDeviceId: prior.agentDeviceId, effort: null, fastMode: false,
+    });
+    const oldActivity = now - 8 * MODEL_GROUP_ALIGNMENT_WINDOW_MS;
+    for (const id of ['running-old', 'scheduled-old', 'older-open']) {
+      expect(bindModelGroupSession(id, selection, modelGroupCandidateKey(id === 'older-open' ? active : retired), now - 10)).toBe(true);
+    }
+    owner.rows = [
+      { ...prior, id: 'running-old', activeTurnStartedAt: now - 1 },
+      { ...active, agentDeviceId: null, id: 'scheduled-old', scheduledBaseline: baseline },
+      { ...active, agentDeviceId: null, id: 'older-open' },
+    ].map(task => ({ title: task.id, source: 'desktop', lastActivityAt: oldActivity, lastTurnEndedAt: oldActivity,
+      contextWindow: 128_000, contextTokens: 10, remoteHostId: null, pendingChoice: null, ...task }));
+    const candidateFacts = async (route: ModelGroupsConfig['routes'][number]) => route.candidates.map(candidate => ({
+      available: true, windows: null, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000,
+    }));
+    const runtime = createModelGroupAlignmentRuntime({
+      scope: () => 'fixture-owner', profileHeld: () => false, now: () => now, refresh: async () => {},
+      running: () => new Set(['running-old']), candidateFacts,
+    });
+    const plan = await runtime.plan(selection.id, '3');
+    expect(plan.total).toBe(2);
+    expect(plan.details.older).toBe(1);
+    expect(plan.details.retiringSources).toEqual([{ key: plan.moves[0]?.from, count: 2 }]);
+    expect(plan.details.sources.map(source => source.projected)).toEqual([0, 0]);
+    expect(plan.details.proposed.map(task => task.fromDisabledSource)).toEqual([true, true]);
+    expect(plan.moves.map(move => move.sessionId)).toEqual(['scheduled-old', 'running-old']);
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const applySameEngineRoute = vi.fn(async () => ({ effectiveProviderId: active.providerId }));
+    let routingTime = now;
+    let lastTurnEndedAt = oldActivity;
+    const sendPorts: RunModelGroupBeforeSendPorts = {
+      readSession: async () => ({ ...prior, source: 'desktop', lastTurnEndedAt, contextTokens: 10, contextWindow: 128_000 }),
+      evaluateTurnRouting: (id, current, turn) => evaluateModelGroupBeforeSend({
+        readBinding: readModelGroupBindingForDispatch, config: () => closedConfig, now: () => routingTime, candidateFacts,
+      }, id, current, turn),
+      performCrossSwitch, applySameEngineRoute, commitRoutePick: vi.fn(),
+    };
+    const currentTurn = await runModelGroupBeforeSend(sendPorts, 'running-old');
+    expect(currentTurn).toMatchObject({ switched: false });
+    await expect(runtime.apply(selection.id, plan.planId, '3')).resolves.toMatchObject({ pending: 2 });
+    const pending = readModelGroupSessionBinding('running-old')!;
+    expect(pending.pickedKey).toBe(modelGroupCandidateKey(retired));
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    lastTurnEndedAt = now;
+    routingTime += 30 * MODEL_GROUP_ALIGNMENT_WINDOW_MS;
+    expect(modelGroupAlignmentExpired(pending.alignment!, routingTime)).toBe(false);
+    const result = await runModelGroupBeforeSend(sendPorts, 'running-old');
+    expect(result).toMatchObject({ switched: true, decision: { cause: 'alignment', target: { providerId: active.providerId } } });
+    expect(readModelGroupSessionBinding('running-old')).toMatchObject({ pickedKey: modelGroupCandidateKey(active) });
+    expect(readModelGroupSessionBinding('running-old')?.alignment).toBeUndefined();
+  });
+
   it('expires old pending moves, preserves recent moves and counts recent tasks on other computers separately', async () => {
     const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
     const { MODEL_GROUP_ALIGNMENT_WINDOW_MS } = await import('../alignmentCore.js');
@@ -156,7 +362,7 @@ describe('persisted alignment', () => {
     }
     const entry = (id: string, lastActivityAt: number, agentDeviceId: string | null = null) => ({
       ...row, id, title: id, lastActivityAt, lastTurnEndedAt: null, activeTurnStartedAt: null, contextTokens: 12,
-      contextWindow: 128_000, remoteHostId: null, pendingChoice: null, scheduledBaseline: null, agentDeviceId,
+      contextWindow: 128_000, remoteHostId: agentDeviceId ? 'another-host' : null, pendingChoice: null, scheduledBaseline: null, agentDeviceId,
     });
     owner.rows = [
       entry('expired', cutoff), entry('recent', cutoff + 1),
@@ -177,6 +383,47 @@ describe('persisted alignment', () => {
     expect(await current.readModelGroupBindingForDispatch('expired')).toMatchObject({ undoneAlignmentId: alignment.id });
     expect(await current.readModelGroupBindingForDispatch('recent')).toMatchObject({ alignment });
   });
+
+  it.each([['1', 31, 53], ['7', 39, 56]] as const)(
+    'keeps both %s-day groups stable after applying the whole plan', async (activityWindow, activeCount, moveCount) => {
+      const { MODEL_GROUP_ALIGNMENT_WINDOW_MS: day } = await import('../alignmentCore.js');
+      const retired: ModelGroupCandidate = { ...from, providerId: 'disabled', off: true };
+      const remote: ModelGroupCandidate = { ...to, agentDeviceId: 'fixture-mbp', weight: 1 };
+      const route = { ...config.routes[0]!, candidates: [{ ...from, weight: 2 }, remote, retired] };
+      const settings = vi.mocked(readModelGroupsConfigForSelected);
+      settings.mockReturnValueOnce({ routes: [route] }).mockReturnValueOnce({ routes: [route] }).mockReturnValueOnce({ routes: [route] });
+      const makeRow = (id: string, candidate: ModelGroupCandidate, age: number) => {
+        const lastActivityAt = now - age * day;
+        expect(bindModelGroupSession(id, selection, modelGroupCandidateKey(candidate), lastActivityAt)).toBe(true);
+        return { ...row, ...candidate, id, title: id, lastActivityAt, contextTokens: 10, contextWindow: 128_000 };
+      };
+      owner.rows = [
+        ...Array.from({ length: 39 }, (_, i) => makeRow(`active-${i}`, from, i < 31 ? .5 : i < 35 ? 2 : 5)),
+        ...Array.from({ length: 43 }, (_, i) => makeRow(`retiring-${i}`, retired, i === 0 ? .5 : i < 26 ? 5 : 8)),
+      ];
+      const runtime = createModelGroupAlignmentRuntime({
+        scope: () => 'fixture-owner', profileHeld: () => false, now: () => now, refresh: async () => {},
+        running: () => new Set(),
+        candidateFacts: async effective => effective.candidates.map(candidate => ({
+          available: true, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000, windows: null,
+        })),
+      });
+      const plan = await runtime.plan(selection.id, activityWindow);
+      expect(plan.moves).toHaveLength(moveCount);
+      await expect(runtime.apply(selection.id, plan.planId, activityWindow)).resolves.toMatchObject({ pending: moveCount });
+      const next = await runtime.plan(selection.id, activityWindow);
+      expect(next.moves).toEqual([]);
+      expect(next.blocked).toEqual([]);
+      expect(next.details.pending).toHaveLength(moveCount);
+      const retiredSource = next.details.sources.find(source => source.retiring)!.key;
+      expect(plan.details.proposed.filter(task => task.fromDisabledSource)).toHaveLength(43);
+      expect(next.details.pending.filter(task => task.fromDisabledSource).map(task => task.source)).toEqual(Array(43).fill(retiredSource));
+      expect(next.details.pending.filter(task => !task.fromDisabledSource).map(task => task.source))
+        .toEqual(Array(moveCount - 43).fill(next.details.sources[0]!.key));
+      expect(next.details.sources.map(source => source.actual)).toEqual([activeCount, 0, 43]);
+      expect(next.details.sources.find(source => source.retiring)?.projected).toBe(0);
+    },
+  );
 
   it.each(['1', '3', '7'] as const)('uses the %s-day activity range and keeps applied moves until their own expiry', async activityWindow => {
     const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
@@ -213,6 +460,8 @@ describe('persisted alignment', () => {
     const expiry = now + Number(activityWindow) * day;
     const withPending = await runtime.plan(selection.id);
     expect(withPending.details.pending.map(task => task.sessionId).sort()).toEqual(ids.toSorted());
+    expect(withPending.details.pending.map(task => task.source)).toEqual(Array(ids.length).fill(one.details.sources[0]!.key));
+    expect(withPending.details.pending.some(task => task.fromDisabledSource)).toBe(false);
     expect(readModelGroupSessionBinding(ids[0])?.alignment).toMatchObject({ expiresAt: expiry });
     time = expiry - 1;
     expect(await runtime.pending(selection.id)).toHaveLength(ids.length);

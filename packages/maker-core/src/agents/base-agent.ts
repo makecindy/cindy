@@ -630,6 +630,7 @@ export interface AgentDeps {
   resolvePiManagedPackageResources?: (options?: {
     snapshotRoot?: string;
     startupTraceId?: string;
+    palettePreview?: boolean;
   }) => Promise<{
     extensions: string[];
     skills: Array<{ path: string; name: string; description?: string }>;
@@ -864,6 +865,7 @@ export interface AgentDeps {
   ) => Promise<T>;
   registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean) => () => void;
   registerCodexMcpThreadContext?: (args: CodexMcpThreadContextArgs) => void;
+  registerCodexDescendantMcpProbe?: (args: { threadId: string; sessionInstanceId: string; workingDir: string; probe: () => Promise<boolean> }) => void;
   resolveDisabledBuiltinPluginIds?: (workingDir: string) => string[];
   prepareCodexMcpToolCancellation?: (
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'threadId'> & { sessionInstanceId: string },
@@ -924,6 +926,9 @@ export interface AgentDeps {
   getMcpToolApprovalEvidence?: (context: McpToolApprovalContext) => unknown;
 
   prepareCodexResumeSession?: (threadId: string, context?: { codexHome: string; providerId?: string; sourceCodexHome?: string }) => Promise<string | void>;
+  isCurrentCodexImport?: (input: {
+    sessionId: string; threadId: string; providerId: string; rolloutPath: string;
+  }) => Promise<boolean>;
   getCodexServerCompactionPreference?: () => boolean | null;
   recordCodexThreadLocation?: (threadId: string, codexHome: string, rolloutPath?: string) => Promise<void>;
   resolveCodexThreadStorage?: (threadId: string, options?: { readOnly?: boolean; skipLegacyDiscovery?: boolean }) => Promise<{ historyHome: string; sqliteHome: string; rolloutPath?: string } | undefined>;
@@ -1321,6 +1326,7 @@ export interface StartSessionOptions {
   ghostRosterSnapshot?: string;
   reviewMode?: true;
   readOnlyTools?: true;
+  restoreWorktreeTools?: true;
   imProjectQuery?: {
     requested: boolean;
     allowGroupHistory?: boolean;
@@ -1632,6 +1638,10 @@ export interface AgentSessionHandle {
 
   getCloseDiagnostics?(): Record<string, string | number | boolean | null> | undefined;
 
+  readCurrentContext?(): {
+    routeGeneration: string;
+    sample?: { usedTokens: number; sampledAt: number; contextWindow?: number };
+  };
   getUsageSnapshot(): UsageSnapshot;
   getPendingTurnUsage?(): Record<string, unknown> | undefined;
   isCompactingDeliveredReply?(): boolean;

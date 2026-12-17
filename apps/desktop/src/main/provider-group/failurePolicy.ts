@@ -1,8 +1,10 @@
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
-import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
+import { AcpActionRequiredError, AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import {
+  ACP_ACTION_REQUIRED_REASON,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   isProviderSafetyRefusalError,
+  isAcpSourceUnavailableError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   readProviderBillingCode,
   REQUEST_BUDGET_EXCEEDED_REASON,
@@ -33,6 +35,7 @@ export type ProviderGroupFailureDecision =
 
 export type ProviderGroupStayReason =
   | 'no-signal'
+  | 'action-required'
   | 'context'
   | 'invalid-request'
   | 'session-login-mismatch'
@@ -191,6 +194,9 @@ function errorCodeOf(message: string): string | null {
 
 export function providerGroupFailureSignals(error: unknown): InterruptedTurnErrorSignals {
   if (error instanceof Error) {
+    if (error instanceof AcpActionRequiredError || error.cause instanceof AcpActionRequiredError) {
+      return { reason: ACP_ACTION_REQUIRED_REASON };
+    }
     const code = (error as { code?: unknown }).code;
     const message = error.message || (typeof code === 'string' ? `[${code}]` : '');
     const detail = error as Error & InterruptedTurnErrorSignals;
@@ -225,6 +231,7 @@ export function decideProviderGroupFailure(
   phase: ProviderGroupFailurePhase,
 ): ProviderGroupFailureDecision {
   if (!signals) return { action: 'stay', why: 'no-signal' };
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return { action: 'stay', why: 'action-required' };
   const message = typeof signals.message === 'string' ? signals.message : '';
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (!message && !reason && !signals.sdkError && signals.errorStatus === undefined
@@ -259,7 +266,7 @@ export function decideProviderGroupFailure(
 
   if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
   if (isProviderSpendLimitError(signals)) return switchTo('usage-limit', null);
-  if (reason === 'acp-auth-required') return switchTo('auth', null);
+  if (reason === 'acp-auth-required' || isAcpSourceUnavailableError(message, reason)) return switchTo('auth', null);
   if (classifyTurnOverload(signals)) return switchTo('overload', null);
   if (classifyTurnUsageLimit(signals)) return switchTo('usage-limit', null);
   if (
@@ -317,13 +324,14 @@ export function describeProviderGroupFailure(
   signals: InterruptedTurnErrorSignals | null | undefined,
   decision: ProviderGroupFailureDecision,
 ): Record<string, unknown> {
-  const message = typeof signals?.message === 'string' ? signals.message : '';
+  const code = signals?.reason !== ACP_ACTION_REQUIRED_REASON && typeof signals?.message === 'string'
+    ? errorCodeOf(signals.message) : null;
   return {
     action: decision.action,
     ...(decision.action === 'switch'
       ? { cause: decision.cause, ...(decision.connection ? { connection: decision.connection } : {}), cool: decision.cool }
       : { why: decision.why }),
-    ...(errorCodeOf(message) ? { code: errorCodeOf(message) } : {}),
+    ...(code ? { code } : {}),
     ...(signals?.reason ? { reason: signals.reason } : {}),
     ...(signals?.sdkError ? { sdkError: signals.sdkError } : {}),
     ...(signals?.errorStatus !== undefined ? { errorStatus: signals.errorStatus } : {}),

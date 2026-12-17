@@ -10,8 +10,14 @@ import {
 } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
-import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, MetadataSnapshotExpiry, readProviderMetadataContinuity, isProviderAccessDeniedError,
-  type ProviderMetadataContinuity } from '@cindy/device-link';
+import {
+  CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
+  MetadataSnapshotExpiry,
+  REMOTE_CATALOG_FRESH_MS,
+  readProviderMetadataContinuity,
+  isProviderAccessDeniedError,
+  type ProviderMetadataContinuity,
+} from '@cindy/device-link';
 import {
   clearRemoteDeviceProviderModelsAutoRefreshUnsupported,
   resetRemoteDeviceProviderModelsAutoRefresh,
@@ -46,6 +52,7 @@ export interface DeviceProvidersPayload {
 
 const EMPTY_PAYLOAD: DeviceProvidersPayload = { providers: [] };
 const cache = new Map<string, DeviceProvidersPayload>();
+const lastCheckedAt = new WeakMap<DeviceProvidersPayload, number>();
 const displayCache = new Map<string, DeviceProvidersPayload>();
 const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const subscriptionFetchedAt = new Map<string, number>();
@@ -214,10 +221,14 @@ export function subscribeDeviceProviders(
   };
 }
 
-async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPayload> {
+async function fetchDeviceProviders(deviceId: string, revalidate = false): Promise<DeviceProvidersPayload> {
   const cached = getCachedDeviceProviders(deviceId);
-  if (cached) return cached;
+  if (cached) {
+    const age = Date.now() - (lastCheckedAt.get(cached) ?? 0);
+    if (!revalidate || (age >= 0 && age < REMOTE_CATALOG_FRESH_MS)) return cached;
+  }
   if (isModelCatalogTargetDisconnected(deviceId)) {
+    if (cached) return cached;
     notifyDeviceProviders(deviceId, { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE, unsupported: false });
     throw new Error(MODEL_CATALOG_TARGET_OFFLINE);
   }
@@ -237,15 +248,20 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
       throw new Error(modelCatalogTransportErrorMessage(status === 'ready' ? 'not-connected' : status));
     }
     const refreshedCache = getCachedDeviceProviders(deviceId);
-    if (refreshedCache) return refreshedCache;
+    if (refreshedCache && refreshedCache !== cached) return refreshedCache;
     const activeInflight = inflight.get(deviceId);
     if (activeInflight) return activeInflight;
     if (!isCurrent()) {
       throw new Error(modelCatalogTransportErrorMessage(status === 'ready' ? 'not-connected' : status));
     }
     if (status !== 'ready') {
+      if (refreshedCache && (status === 'unavailable' || status === 'not-connected')) {
+        lastCheckedAt.set(refreshedCache, Date.now());
+        return refreshedCache;
+      }
       const message = modelCatalogTransportErrorMessage(status);
-      notifyDeviceProviders(deviceId, { status: 'error', error: message, unsupported: false });
+      if (refreshedCache) evictDeviceProviders(deviceId, { keepIdle: true });
+      else notifyDeviceProviders(deviceId, { status: 'error', error: message, unsupported: false });
       throw new Error(message);
     }
   }
@@ -290,6 +306,7 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
           displayCache.delete(deviceId);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
+        lastCheckedAt.set(payload, Date.now());
         cache.set(deviceId, payload);
         displayCache.set(deviceId, payload);
         if (deviceId.startsWith('share:') && payload.providers.some(provider => !!provider.subscriptionFastPolicy))
@@ -309,6 +326,9 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
           cache.delete(deviceId);
           displayCache.delete(deviceId);
           if (isProviderAccessDeniedError(e)) expiry.forget(deviceId);
+        } else if (cached && getCachedDeviceProviders(deviceId) === cached) {
+          lastCheckedAt.set(cached, Date.now());
+          return cached;
         }
         notifyDeviceProviders(deviceId, {
           status: 'error',
@@ -453,9 +473,12 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
   };
 }
 
-export async function prefetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPayload | null> {
+export async function prefetchDeviceProviders(
+  deviceId: string,
+  options?: { revalidate?: boolean },
+): Promise<DeviceProvidersPayload | null> {
   try {
-    return await fetchDeviceProviders(deviceId);
+    return await fetchDeviceProviders(deviceId, options?.revalidate);
   } catch (err) {
     log.debug('prefetchDeviceProviders failed (non-fatal)', {
       deviceId,

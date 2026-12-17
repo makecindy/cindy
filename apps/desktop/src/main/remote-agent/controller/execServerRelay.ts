@@ -101,7 +101,7 @@ function execServerInvocation(argv: unknown): { command: string; shell?: Catastr
     for (let i = 1; i < parts.length; i += 1) {
       const part = parts[i];
       if (!part.startsWith('/')) break;
-      if (/^\/[ck]$/i.test(part)) {
+      if (/^\/\/?[ckr]$/i.test(part)) {
         if (i + 1 < parts.length) {
           const rest = parts.slice(i + 1);
           return { command: rest.length === 1 ? rest[0] : joinExecServerArgv(rest), shell: 'cmd' };
