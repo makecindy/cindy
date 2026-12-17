@@ -10,9 +10,8 @@ import { clearSessionProvider, setSessionProvider } from '../../maker-host/sessi
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import { createPendingAgentSwitchRegistry } from '../sessionAgentSwitchHandler.js';
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
-import { clearSessionRuntimeControlState, peekSessionRouteChange } from '../sessionRuntimeControl.js';
-import { createHandleSetModel, piModelSelectionUnderLockOptions, type SessionRuntimeSelectionPorts } from '../sessionRuntimeSelectionApply.js';
-import { createCanApplyAutomaticRuntimeSelection } from '../sessionRuntimeSelectionLanding.js';
+import { clearSessionRuntimeControlState } from '../sessionRuntimeControl.js';
+import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../sessionRuntimeSelectionApply.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 
 const limits = vi.hoisted(() => ({ target: 272_000 as number | null }));
@@ -90,6 +89,7 @@ async function selectPoolModel(
   const resolveWindow = vi.fn(budget.resolveConfiguredContextWindow);
   const closeSession = vi.fn();
   const choices = testModelChoiceStore(() => 'fixture-owner');
+  const { createCanApplyAutomaticRuntimeSelection } = await import('../sessionRuntimeSelectionLanding.js');
   const pendingSwitches = createPendingAgentSwitchRegistry(choices);
   const select = createHandleSetModel(() => ({
     maker: { getSession: () => active, getSessionMeta: async () => row, closeSession },
@@ -131,6 +131,8 @@ describe('Pi model changes under the session lock', () => {
     { options: { refreshPiConfiguration: true, source: 'agent' }, by: 'agent', reason: 'pi-config-refresh' },
     { options: {}, by: 'user', reason: 'explicit' },
   ] as const)('records the committed route for $by', async ({ options, by, reason }) => {
+    const { piModelSelectionUnderLockOptions } = await import('../sessionRuntimeSelectionApply.js');
+    const { peekSessionRouteChange } = await import('../sessionRuntimeControl.js');
     const { select, row, live } = await selectPoolModel('hot');
     const previousRoute = { model: current, providerId: 'openai' };
     const result = await select(row.id, target, 'openai', undefined, undefined,

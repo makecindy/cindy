@@ -252,11 +252,15 @@ function scheduledBuiltinAgentKind(kind: EngineKind | undefined): AgentKind | un
   return kind;
 }
 
+function hasScheduledRouteOverride(schedule: Schedule): boolean {
+  return !!(schedule.model?.trim() || schedule.providerId?.trim());
+}
+
 function scheduledPiModelSelectionOptions(schedule: Schedule): PiModelSelectionOptions {
   return {
     refreshPiConfiguration: true,
     source: 'agent',
-    applyingUnattendedSelection: !!(schedule.model?.trim() || schedule.providerId?.trim()),
+    applyingUnattendedSelection: hasScheduledRouteOverride(schedule),
     routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' },
   };
 }
