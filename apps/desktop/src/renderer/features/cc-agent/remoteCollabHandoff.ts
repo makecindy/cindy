@@ -54,9 +54,14 @@ async function readWorkerCreationCapabilities(
 
 export async function assertRemoteWorkerCreationSupported(
   deviceId: string,
-  options: WorkerProjectOptions & Pick<EnableOrcaOptions, 'modelGroup'>,
+  options: WorkerProjectOptions & Pick<EnableOrcaOptions, 'modelGroup' | 'agentDeviceId' | 'workerPermissionMode'>,
+  remoteFirstTeam = false,
 ): Promise<boolean> {
   const projectRequested = hasWorkerProjectFields(options) || options.workerDialogue === true;
+  if (remoteFirstTeam) {
+    await readRemoteCollabCapabilities(deviceId, { ...options, workerAgent: 'claude-code' });
+    return true;
+  }
   if (!projectRequested && !options.modelGroup) return false;
   const raw = await readWorkerCreationCapabilities(deviceId, 'claude-code', projectRequested);
   if (projectRequested) assertWorkerProjectCapability(raw, options.workerDialogue === true);
@@ -165,9 +170,14 @@ async function prepareRemoteCollabEnable(p: RemoteCollabEnableParams) {
   return { options, deferDelegateTask, supportsDeferredAssignment };
 }
 
-export async function requestRemoteCollabForSession(p: RemoteCollabEnableParams, beforeWrite: (supportsDeferredAssignment: boolean) => void) {
+export async function requestRemoteCollabForSession(
+  p: RemoteCollabEnableParams,
+  beforeWrite: (supportsDeferredAssignment: boolean) => void | Promise<void>,
+  confirmWrite?: () => void,
+) {
   const { options, supportsDeferredAssignment } = await prepareRemoteCollabEnable(p);
-  beforeWrite(supportsDeferredAssignment);
+  await beforeWrite(supportsDeferredAssignment);
+  confirmWrite?.();
   return makerApiForDevice(p.deviceId).enableOrca(p.leadSessionId, options);
 }
 
