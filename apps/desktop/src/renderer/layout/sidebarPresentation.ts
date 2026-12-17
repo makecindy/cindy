@@ -112,6 +112,7 @@ export function useSidebarPresentation(
   const lastReadySession = useRef(sessionKey);
   const beforeGap = useRef<{ ownsWidth: boolean; sessionKey: string } | null>(null);
   const generation = useRef(0);
+  const stopActiveWait = useRef<(() => void) | null>(null);
   const frame = useRef<number | null>(null);
   const latest = useRef(presentation);
   latest.current = presentation;
@@ -193,7 +194,9 @@ export function useSidebarPresentation(
       active = false;
       listener.abort();
       if (pollFrame !== null) cancelAnimationFrame(pollFrame);
+      if (stopActiveWait.current === stopWaiting) stopActiveWait.current = null;
     };
+    stopActiveWait.current = stopWaiting;
     const settle = (observed: number) => {
       if (!active) return;
       if (id !== generation.current) {
@@ -266,6 +269,9 @@ export function useSidebarPresentation(
   }, [collapsed, expansionScope, ready]);
 
   useLayoutEffect(() => () => {
+    generation.current += 1;
+    stopActiveWait.current?.();
+    stopActiveWait.current = null;
     previous.current = null;
     previousUserToggle.current = userToggle;
     everReady.current = false;

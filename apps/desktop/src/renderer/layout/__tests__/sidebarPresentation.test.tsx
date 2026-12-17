@@ -534,3 +534,20 @@ it('marks a background program open passive only when the pane was really closed
   expect(passiveRevealOnBackgroundOpen({ ...open, userInitiated: true, wasCollapsed: true })).toBe(false);
   expect(passiveRevealOnBackgroundOpen({ visibility: 'close', userInitiated: false, wasCollapsed: false })).toBe(false);
 });
+
+it('aborts the active resize waiter when the layout unmounts', async () => {
+  window.electronAPI = { windowSidebarExpansion: vi.fn(() => new Promise<number>(() => {})) } as never;
+  const addSpy = vi.spyOn(window, 'addEventListener');
+  const { rerender, unmount } = renderHook(
+    ({ collapsed }) => useSidebarPresentation(root, collapsed, true, width),
+    { initialProps: { collapsed: true } },
+  );
+  rerender({ collapsed: false });
+  const call = (addSpy.mock.calls as unknown as Array<[string, EventListener, { signal?: AbortSignal }?]>)
+    .find(([type]) => type === 'resize');
+  expect(call?.[2]?.signal?.aborted).toBe(false);
+  vi.mocked(window.cancelAnimationFrame).mockClear();
+  unmount();
+  expect(call?.[2]?.signal?.aborted).toBe(true);
+  expect(window.cancelAnimationFrame).toHaveBeenCalled();
+});
