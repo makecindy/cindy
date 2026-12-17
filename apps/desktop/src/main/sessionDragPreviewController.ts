@@ -18,7 +18,7 @@ export interface SessionDragPreviewWindowLike {
   setOpacity(opacity: number): void;
   showInactive(): void;
   hide(): void;
-  close(): void;
+  destroy(): void;
 }
 
 export interface SessionDragPreviewControllerDeps {
@@ -51,6 +51,10 @@ const DEFAULT_MAX_DURATION_MS = 30_000;
 export class SessionDragPreviewController {
   private active: ActiveSessionDrag | null = null;
   private nextToken = 1;
+  private readonly pendingDestroyTimers = new Map<
+    SessionDragPreviewWindowLike,
+    ReturnType<typeof setTimeout>
+  >();
 
   constructor(private readonly deps: SessionDragPreviewControllerDeps) {}
 
@@ -70,8 +74,14 @@ export class SessionDragPreviewController {
       timer: null,
     };
     this.active = active;
-    this.preparePreview(active, palette);
+    try {
+      this.preparePreview(active, palette);
+    } catch (error) {
+      if (this.active === active) this.active = null;
+      throw error;
+    }
     this.tick(active);
+    if (this.active !== active) return null;
     active.timer = setInterval(
       () => this.tick(active),
       this.deps.intervalMs ?? DEFAULT_INTERVAL_MS,
@@ -84,6 +94,18 @@ export class SessionDragPreviewController {
     return this.stop();
   }
 
+  dispose(): void {
+    this.stop(undefined, true);
+    for (const [preview, timer] of this.pendingDestroyTimers) {
+      clearTimeout(timer);
+      if (!preview.isDestroyed()) {
+        preview.setOpacity(0);
+        preview.destroy();
+      }
+    }
+    this.pendingDestroyTimers.clear();
+  }
+
   isActive(): boolean {
     return this.active !== null;
   }
@@ -93,8 +115,16 @@ export class SessionDragPreviewController {
     return this.stop(this.active.owner);
   }
 
+  private cancelPendingDestroy(preview: SessionDragPreviewWindowLike): void {
+    const timer = this.pendingDestroyTimers.get(preview);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.pendingDestroyTimers.delete(preview);
+  }
+
   private preparePreview(active: ActiveSessionDrag, palette: SessionDragPreviewPalette): void {
     const preview = this.deps.createPreviewWindow(active.label, palette);
+    this.cancelPendingDestroy(preview);
     active.preview = preview;
     void preview.ready.then(() => {
       if (this.active !== active || preview.isDestroyed()) return;
@@ -139,21 +169,36 @@ export class SessionDragPreviewController {
     }
   }
 
-  private stop(owner?: object): boolean {
+  private stop(owner?: object, immediate = false): boolean {
     if (owner !== undefined && this.active?.owner !== owner) return false;
     const active = this.active;
     this.active = null;
     if (!active) return false;
-    this.deps.onStopped?.(active.token);
-    if (active.timer) clearInterval(active.timer);
+    if (active.timer) {
+      clearInterval(active.timer);
+      active.timer = null;
+    }
+    active.previewVisible = false;
     const preview = active.preview;
-    if (preview && !preview.isDestroyed()) {
-      preview.hide();
-      setTimeout(() => {
-        if (this.active?.preview === preview || preview.isDestroyed()) return;
-        preview.setOpacity(0);
-        preview.close();
-      }, 0);
+    try {
+      if (preview && !preview.isDestroyed()) {
+        preview.hide();
+        this.cancelPendingDestroy(preview);
+        if (immediate) {
+          preview.setOpacity(0);
+          preview.destroy();
+        } else {
+          const timer = setTimeout(() => {
+            this.pendingDestroyTimers.delete(preview);
+            if (this.active?.preview === preview || preview.isDestroyed()) return;
+            preview.setOpacity(0);
+            preview.destroy();
+          }, 0);
+          this.pendingDestroyTimers.set(preview, timer);
+        }
+      }
+    } finally {
+      this.deps.onStopped?.(active.token);
     }
     return true;
   }

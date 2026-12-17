@@ -13,20 +13,24 @@ const PALETTE: SessionDragPreviewPalette = {
 };
 
 function createPreviewWindow(): SessionDragPreviewWindowLike & {
+  isDestroyed: ReturnType<typeof vi.fn<() => boolean>>;
   setPosition: ReturnType<typeof vi.fn>;
   setOpacity: ReturnType<typeof vi.fn>;
   showInactive: ReturnType<typeof vi.fn>;
   hide: ReturnType<typeof vi.fn>;
-  close: ReturnType<typeof vi.fn>;
+  destroy: ReturnType<typeof vi.fn>;
 } {
+  let destroyed = false;
   return {
     ready: Promise.resolve(),
-    isDestroyed: vi.fn(() => false),
+    isDestroyed: vi.fn(() => destroyed),
     setPosition: vi.fn(),
     setOpacity: vi.fn(),
     showInactive: vi.fn(),
     hide: vi.fn(),
-    close: vi.fn(),
+    destroy: vi.fn(() => {
+      destroyed = true;
+    }),
   };
 }
 
@@ -96,10 +100,10 @@ describe('SessionDragPreviewController', () => {
     controller.end(owner);
     expect(preview.hide).toHaveBeenCalled();
     expect(preview.setOpacity).not.toHaveBeenCalled();
-    expect(preview.close).not.toHaveBeenCalled();
+    expect(preview.destroy).not.toHaveBeenCalled();
     vi.runOnlyPendingTimers();
     expect(preview.setOpacity).toHaveBeenCalledWith(0);
-    expect(preview.close).toHaveBeenCalledOnce();
+    expect(preview.destroy).toHaveBeenCalledOnce();
     expect(controller.isActive()).toBe(false);
   });
 
@@ -204,5 +208,140 @@ describe('SessionDragPreviewController', () => {
 
     expect(controller.isActive()).toBe(false);
     expect(onStopped).toHaveBeenCalledWith(token);
+  });
+
+  it('does not show a stopped preview when ready resolves after end', async () => {
+    const owner = {};
+    let resolveReady!: () => void;
+    const preview = {
+      ...createPreviewWindow(),
+      ready: new Promise<void>((resolve) => {
+        resolveReady = resolve;
+      }),
+    };
+    const controller = new SessionDragPreviewController({
+      screen: {
+        getCursorScreenPoint: () => ({ x: 900, y: 700 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }),
+      },
+      getAppWindowBounds: () => [],
+      createPreviewWindow: () => preview,
+    });
+
+    controller.begin(owner, '任务 A', PALETTE);
+    controller.end(owner);
+    resolveReady();
+    await Promise.resolve();
+
+    expect(preview.showInactive).not.toHaveBeenCalled();
+    vi.runOnlyPendingTimers();
+    expect(preview.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('destroys the superseded preview on rapid back-to-back drags from the same owner', () => {
+    const owner = {};
+    const firstPreview = createPreviewWindow();
+    const secondPreview = createPreviewWindow();
+    const controller = new SessionDragPreviewController({
+      screen: {
+        getCursorScreenPoint: () => ({ x: 900, y: 700 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }),
+      },
+      getAppWindowBounds: () => [],
+      createPreviewWindow: vi.fn().mockReturnValueOnce(firstPreview).mockReturnValue(secondPreview),
+    });
+
+    controller.begin(owner, '任务 A', PALETTE);
+    controller.begin(owner, '任务 B', PALETTE);
+    vi.advanceTimersByTime(0);
+
+    expect(firstPreview.hide).toHaveBeenCalledOnce();
+    expect(firstPreview.destroy).toHaveBeenCalledOnce();
+    expect(secondPreview.destroy).not.toHaveBeenCalled();
+
+    controller.end(owner);
+    vi.advanceTimersByTime(0);
+    expect(secondPreview.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('synchronously destroys both active and pending previews on dispose', () => {
+    const owner = {};
+    const firstPreview = createPreviewWindow();
+    const secondPreview = createPreviewWindow();
+    const controller = new SessionDragPreviewController({
+      screen: {
+        getCursorScreenPoint: () => ({ x: 900, y: 700 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }),
+      },
+      getAppWindowBounds: () => [],
+      createPreviewWindow: vi.fn().mockReturnValueOnce(firstPreview).mockReturnValue(secondPreview),
+    });
+
+    controller.begin(owner, '任务 A', PALETTE);
+    controller.end(owner);
+    controller.begin(owner, '任务 B', PALETTE);
+    expect(firstPreview.destroy).not.toHaveBeenCalled();
+    expect(secondPreview.destroy).not.toHaveBeenCalled();
+
+    controller.dispose();
+
+    expect(firstPreview.setOpacity).toHaveBeenCalledWith(0);
+    expect(firstPreview.destroy).toHaveBeenCalledOnce();
+    expect(secondPreview.hide).toHaveBeenCalledOnce();
+    expect(secondPreview.setOpacity).toHaveBeenCalledWith(0);
+    expect(secondPreview.destroy).toHaveBeenCalledOnce();
+    expect(controller.isActive()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not leak a polling interval when initial tick stops immediately', () => {
+    const owner = {};
+    const preview = createPreviewWindow();
+    preview.isDestroyed.mockReturnValue(true);
+    const onStopped = vi.fn();
+    const controller = new SessionDragPreviewController({
+      screen: {
+        getCursorScreenPoint: () => ({ x: 900, y: 700 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }),
+      },
+      getAppWindowBounds: () => [],
+      createPreviewWindow: () => preview,
+      onStopped,
+    });
+
+    const token = controller.begin(owner, '任务 A', PALETTE);
+
+    expect(token).toBeNull();
+    expect(controller.isActive()).toBe(false);
+    expect(onStopped).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('resets active state when createPreviewWindow throws synchronously', () => {
+    const owner = {};
+    const other = {};
+    const fallbackPreview = createPreviewWindow();
+    const createPreviewWindowFn = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error('boom');
+      })
+      .mockReturnValue(fallbackPreview);
+    const controller = new SessionDragPreviewController({
+      screen: {
+        getCursorScreenPoint: () => ({ x: 200, y: 200 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }),
+      },
+      getAppWindowBounds: () => [{ x: 0, y: 0, width: 800, height: 600 }],
+      createPreviewWindow: createPreviewWindowFn,
+    });
+
+    expect(() => controller.begin(owner, '任务 A', PALETTE)).toThrow('boom');
+    expect(controller.isActive()).toBe(false);
+
+    const token = controller.begin(other, '任务 B', PALETTE);
+    expect(token).not.toBeNull();
+    expect(controller.isActive()).toBe(true);
+    controller.dispose();
   });
 });

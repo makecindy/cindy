@@ -13,7 +13,10 @@ const PREVIEW_WIDTH = 320;
 const PREVIEW_HEIGHT = 68;
 const log = createLogger('session-drag-preview/window');
 
-function createSessionDragPreviewWindow(label: string, palette: SessionDragPreviewPalette) {
+export function createSessionDragPreviewWindow(
+  label: string,
+  palette: SessionDragPreviewPalette,
+) {
   const preview = new BrowserWindow({
     width: PREVIEW_WIDTH,
     height: PREVIEW_HEIGHT,
@@ -24,7 +27,6 @@ function createSessionDragPreviewWindow(label: string, palette: SessionDragPrevi
     movable: false,
     minimizable: false,
     maximizable: false,
-    closable: false,
     focusable: false,
     hasShadow: false,
     skipTaskbar: process.platform !== 'darwin',
@@ -42,9 +44,10 @@ function createSessionDragPreviewWindow(label: string, palette: SessionDragPrevi
       navigateOnDragDrop: false,
     },
   });
-  preview.setIgnoreMouseEvents(true, { forward: true });
+  preview.setIgnoreMouseEvents(true);
   preview.setAlwaysOnTop(true, 'floating', 1);
 
+  let closing = false;
   let resolveReady: () => void = () => undefined;
   const ready = new Promise<void>((resolve) => {
     resolveReady = resolve;
@@ -58,9 +61,11 @@ function createSessionDragPreviewWindow(label: string, palette: SessionDragPrevi
       )}`,
     )
     .catch((error: unknown) => {
-      log.warn('session drag preview failed to load', {
-        errorName: error instanceof Error ? error.name : typeof error,
-      });
+      if (!closing && !preview.isDestroyed()) {
+        log.warn('session drag preview failed to load', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }
       resolveReady();
     });
 
@@ -71,12 +76,44 @@ function createSessionDragPreviewWindow(label: string, palette: SessionDragPrevi
     setOpacity: (opacity: number) => preview.setOpacity(opacity),
     showInactive: () => preview.showInactive(),
     hide: () => preview.hide(),
-    close: () => preview.close(),
+    destroy: () => {
+      closing = true;
+      resolveReady();
+      if (!preview.isDestroyed()) {
+        preview.setIgnoreMouseEvents(false);
+        preview.destroy();
+      }
+    },
   };
 }
 
 let nativeReleaseHost: SessionDragReleaseNativeHost | null = null;
+let detachOwnerLifecycle: (() => void) | null = null;
 const nativeOpenCoordinator = new SessionDragNativeOpenCoordinator<BrowserWindow>();
+
+function clearOwnerLifecycle(): void {
+  detachOwnerLifecycle?.();
+  detachOwnerLifecycle = null;
+}
+
+function watchOwnerLifecycle(sourceWindow: BrowserWindow, token: number): boolean {
+  clearOwnerLifecycle();
+  if (sourceWindow.isDestroyed()) {
+    controller.endByToken(token);
+    return false;
+  }
+  const onOwnerClosed = () => {
+    controller.endByToken(token);
+  };
+  sourceWindow.once('closed', onOwnerClosed);
+  detachOwnerLifecycle = () => {
+    if (!sourceWindow.isDestroyed()) {
+      sourceWindow.removeListener('closed', onOwnerClosed);
+    }
+  };
+  return true;
+}
+
 const controller = new SessionDragPreviewController({
   screen,
   getAppWindowBounds: () =>
@@ -85,6 +122,7 @@ const controller = new SessionDragPreviewController({
       .map((win) => win.getBounds()),
   createPreviewWindow: createSessionDragPreviewWindow,
   onStopped: (token) => {
+    clearOwnerLifecycle();
     nativeOpenCoordinator.stop(token);
     nativeReleaseHost?.disarm();
   },
@@ -107,8 +145,9 @@ export function beginSessionDragPreview(
   deviceId: string | null | undefined,
   palette: SessionDragPreviewPalette,
 ): void {
+  if (sourceWindow.isDestroyed()) return;
   const token = controller.begin(sourceWindow, label, palette);
-  if (token !== null) {
+  if (token !== null && watchOwnerLifecycle(sourceWindow, token)) {
     nativeOpenCoordinator.begin(token, sourceWindow, sessionId, deviceId);
     void nativeReleaseHost?.arm(token);
   }
@@ -123,7 +162,11 @@ export function beginSidebarTabDragPreview(
   label: string,
   palette: SessionDragPreviewPalette,
 ): void {
-  controller.begin(sourceWindow, label, palette);
+  if (sourceWindow.isDestroyed()) return;
+  const token = controller.begin(sourceWindow, label, palette);
+  if (token !== null) {
+    watchOwnerLifecycle(sourceWindow, token);
+  }
 }
 
 export function endSidebarTabDragPreview(sourceWindow: BrowserWindow): void {
@@ -143,6 +186,6 @@ export function prewarmSessionDragReleaseHelper(): void {
 }
 
 export function disposeSessionDragPreview(): void {
-  controller.end();
+  controller.dispose();
   nativeReleaseHost?.dispose();
 }
