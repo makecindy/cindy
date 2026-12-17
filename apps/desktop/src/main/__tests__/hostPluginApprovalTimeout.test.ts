@@ -25,9 +25,13 @@ it.each(['ghosts:request-task-approval', 'ghosts:request-ui-approval'])(
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       void decision.promise.then(resolve);
     });
+    let negotiations = 0;
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-      if (url.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
-        entries: [{ channel, fingerprint: hostIpcFingerprint(entry) }] });
+      if (url.endsWith('ipc-manifest')) {
+        negotiations++;
+        return Response.json({ protocol: 1, instanceId: 'host',
+          entries: [{ channel, fingerprint: hostIpcFingerprint(entry) }] });
+      }
       if (url.endsWith(hostIpcPath(channel))) {
         await wait(init.signal!);
         return Response.json({ ok: true, result });
@@ -55,6 +59,13 @@ it.each(['ghosts:request-task-approval', 'ghosts:request-ui-approval'])(
       await vi.advanceTimersByTimeAsync(entry.timeoutMs!);
       await expired;
       expect(transport).toHaveBeenCalledTimes(2);
+      const beforeFailure = negotiations;
+      transport.mockRejectedValueOnce(Object.assign(new Error(), { code: 'ECONNREFUSED' }));
+      await expect(invoke()).rejects.toMatchObject({ code: 'CONNECTION_FAILED' });
+      expect(transport).toHaveBeenCalledTimes(3);
+      transport.mockRejectedValueOnce(Object.assign(new Error(), { code: 'ECONNRESET' }));
+      await expect(invoke()).rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+      expect(negotiations).toBe(beforeFailure + 1);
     } finally {
       document.abort();
     }
