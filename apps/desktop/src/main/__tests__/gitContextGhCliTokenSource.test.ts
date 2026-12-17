@@ -241,6 +241,38 @@ describe('createGhCliTokenSource', () => {
     expect(ghLogWarn).toHaveBeenCalledTimes(2);
   });
 
+  it('零退出但账号状态失败时记录受控诊断并节流，不泄露原始 JSON', async () => {
+    ghLogWarn.mockClear();
+    let now = 0;
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(
+          null,
+          JSON.stringify({
+            hosts: {
+              'github.com': [
+                { login: 'me', state: 'success', active: true },
+                { login: 'work', state: 'error' },
+              ],
+            },
+          }),
+          '',
+        ),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false, now: () => now });
+
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    expect(ghLogWarn.mock.calls[0][0]).toBe('gh auth account list failed');
+    expect(ghLogWarn.mock.calls[0][1]).toEqual({ stage: 'parse', reason: 'account-error' });
+    expect(JSON.stringify(ghLogWarn.mock.calls[0])).not.toContain('work');
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    now = 61_000;
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+    expect(ghLogWarn).toHaveBeenCalledTimes(2);
+  });
+
   it('账号列表读取失败记录受控诊断并节流，不泄露原始错误', async () => {
     ghLogWarn.mockClear();
     let now = 0;

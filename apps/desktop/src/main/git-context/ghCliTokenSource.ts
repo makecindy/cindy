@@ -74,15 +74,21 @@ export interface GhCliLoginList {
   activeLogin?: string;
 }
 
-function parseLogins(stdout: string): GhCliLoginList | null {
+interface ParsedLogins {
+  list: GhCliLoginList | null;
+  failure: string | null;
+}
+
+function parseLogins(stdout: string): ParsedLogins {
   try {
     const { hosts } = JSON.parse(stdout) as { hosts?: unknown };
-    if (!hosts || typeof hosts !== 'object') return null;
+    if (!hosts || typeof hosts !== 'object') return { list: null, failure: 'invalid-json' };
     const entries = (hosts as Record<string, unknown>)['github.com'];
-    if (entries === undefined) return { logins: [], complete: true };
-    if (!Array.isArray(entries)) return null;
+    if (entries === undefined) return { list: { logins: [], complete: true }, failure: null };
+    if (!Array.isArray(entries)) return { list: null, failure: 'invalid-json' };
     const logins: string[] = [];
     let complete = true;
+    let failure: string | null = null;
     let activeLogin: string | undefined;
     for (const entry of entries) {
       const { login, state, active } = (entry ?? {}) as {
@@ -92,18 +98,23 @@ function parseLogins(stdout: string): GhCliLoginList | null {
       };
       if (state !== 'success') {
         complete = false;
+        failure ??= state === 'error' ? 'account-error' : state === 'timeout' ? 'account-timeout' : 'account-unavailable';
         continue;
       }
       if (typeof login !== 'string' || !LOGIN_RE.test(login)) {
         complete = false;
+        failure ??= 'invalid-login';
         continue;
       }
       logins.push(login);
       if (active === true) activeLogin = login;
     }
-    return activeLogin === undefined ? { logins, complete } : { logins, complete, activeLogin };
+    return {
+      list: activeLogin === undefined ? { logins, complete } : { logins, complete, activeLogin },
+      failure,
+    };
   } catch {
-    return null;
+    return { list: null, failure: 'invalid-json' };
   }
 }
 
@@ -133,8 +144,7 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
   let lastTokenFailureLoggedAt = -Infinity;
   let lastLoginListFailureLoggedAt = -Infinity;
 
-  function noteLoginFailure(operation: string, stage: 'exec' | 'spawn', err: unknown): void {
-    const reason = err instanceof Error ? classifyExecError(err) : 'gh-exec-failed';
+  function noteLoginFailure(operation: string, stage: 'exec' | 'spawn' | 'parse', reason: string): void {
     log.warn(operation, { stage, reason });
   }
 
@@ -142,14 +152,23 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
     const at = now();
     if (at - lastTokenFailureLoggedAt < 60_000) return;
     lastTokenFailureLoggedAt = at;
-    noteLoginFailure('gh auth token read failed', stage, err);
+    const reason = err instanceof Error ? classifyExecError(err) : 'gh-exec-failed';
+    noteLoginFailure('gh auth token read failed', stage, reason);
   }
 
   function noteLoginListFailure(stage: 'exec' | 'spawn', err: unknown): void {
     const at = now();
     if (at - lastLoginListFailureLoggedAt < 60_000) return;
     lastLoginListFailureLoggedAt = at;
-    noteLoginFailure('gh auth account list failed', stage, err);
+    const reason = err instanceof Error ? classifyExecError(err) : 'gh-exec-failed';
+    noteLoginFailure('gh auth account list failed', stage, reason);
+  }
+
+  function noteLoginListParseFailure(reason: string): void {
+    const at = now();
+    if (at - lastLoginListFailureLoggedAt < 60_000) return;
+    lastLoginListFailureLoggedAt = at;
+    noteLoginFailure('gh auth account list failed', 'parse', reason);
   }
 
   function resolveGhBinary(): string {
@@ -215,7 +234,9 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
               resolve(classifyExecError(err) === 'gh-missing' ? { logins: [], complete: true } : null);
               return;
             }
-            resolve(parseLogins(stdout));
+            const parsed = parseLogins(stdout);
+            if (parsed.failure) noteLoginListParseFailure(parsed.failure);
+            resolve(parsed.list);
           },
         );
       } catch (err) {
