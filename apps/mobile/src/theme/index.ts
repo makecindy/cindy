@@ -10,6 +10,7 @@ export {
   motionDuration,
   motionEasing,
   palettes,
+  quotePreview,
   radius,
   spacing,
   textStyles,
