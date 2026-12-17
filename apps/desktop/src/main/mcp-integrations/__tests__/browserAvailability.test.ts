@@ -31,6 +31,7 @@ it('rejects failed runtime status but reports a successful probe with no executa
   const loader = createUserRecipeLoader(() => dir);
   const runtime = createBrowserRuntime({
     tempDir: () => dir,
+    customBrowserStore: null,
     deviceName: () => 'Test',
     settings: createBrowserBackendSettingsStore(() => dir),
     recipes: { ...loader, ...createUserRecipeWriter({ userRecipesDir: loader.userRecipesDir, openPath: vi.fn() }) },
