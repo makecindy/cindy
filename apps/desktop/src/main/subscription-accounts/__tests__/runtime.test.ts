@@ -39,6 +39,7 @@ const h = vi.hoisted(() => ({
   read: vi.fn(),
   rpc: vi.fn(),
   tokens: vi.fn(),
+  accountWarn: vi.fn<Logger['warn']>(),
   usage: vi.fn(),
   modelCacheRead: vi.fn(),
   savedModelFiles: new Map<string, string>(),
@@ -78,6 +79,23 @@ const h = vi.hoisted(() => ({
   mkdir: vi.fn(),
   hardenCredentialDir: vi.fn(async () => {}),
 }));
+vi.mock(import('../../maker-host/logger-adapter.js'), async importOriginal => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    desktopMakerLogger: {
+      ...actual.desktopMakerLogger,
+      child: (scope: string) => {
+        const logger = actual.desktopMakerLogger.child(scope);
+        if (scope !== 'subscription-accounts') return logger;
+        return { ...logger, warn: (...args: Parameters<Logger['warn']>) => {
+          h.accountWarn(...args);
+          logger.warn(...args);
+        } };
+      },
+    },
+  };
+});
 vi.mock('../placement.js', () => {
   type Kind = 'openai' | 'anthropic';
   const owner = (kind: string, id: string) => h.apiMembers.find(member => member.id === id)?.providerId
@@ -422,7 +440,7 @@ import {
   refreshCodexSubscriptionAccountAfterReset,
   hasRestoredPooledCodexQuota,
 } from '../runtime.js';
-import { AccountServiceUnreachableError } from '../accountServiceError.js';
+import { AccountServiceUnreachableError, runCodexAccountReadRetry } from '../accountServiceError.js';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity.js';
 import { createCodexRateLimitResetService } from '../../usage/codexRateLimitReset.js';
 import { CodexResetAutoUse, DEFAULT_CODEX_RESET_AUTO_USE } from '../../usage/codexResetAutoUse.js';
@@ -10803,6 +10821,42 @@ describe('unreachable account service', () => {
       await Promise.all([...sessions.values()].map(session => session.close()));
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    { failure: 'missing file', error: Object.assign(new Error('fixture missing path'), { code: 'ENOENT' }), code: undefined },
+    { failure: 'permission denied', error: Object.assign(new Error('fixture private path'), { code: 'EACCES' }),
+      code: 'CODEX_RETRY_CREDENTIAL_PERMISSION_DENIED' },
+    { failure: 'invalid JSON', error: new SyntaxError('fixture private file contents'),
+      code: 'CODEX_RETRY_CREDENTIAL_JSON_INVALID' },
+  ])('diagnoses Codex retry credential read failure: $failure', async ({ error, code }) => {
+    const nativeKey = 'task:retry-credential-diagnostic';
+    const email = 'first@example.test';
+    const chatgptAccountId = 'first-account';
+    const identity = {
+      owner: h.owner, providerId: 'openai', accountId: 'second', nativeKey,
+      accountKey: codexAccountDisplayKey(email, chatgptAccountId)!,
+    };
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.bindings.set(nativeKey, { providerId: 'openai', accountId: 'second' });
+    h.read.mockResolvedValue({ authenticated: true, identity: email });
+    h.tokens.mockResolvedValue({ identity: email, chatgptAccountId, canDispatch: () => true });
+    await refreshSubscriptionPool('openai', true);
+    const acquire = () => acquireSubscriptionAccount('openai', undefined, [nativeKey], false, { resuming: true });
+    const live = await acquire();
+    const publicError = '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The original Codex account requires login';
+    h.tokens.mockClear().mockRejectedValue(error);
+    h.accountWarn.mockClear();
+    try {
+      expect(live?.revalidateCodexAccountReadRetry).toBeTypeOf('function');
+      await expect(live!.revalidateCodexAccountReadRetry!(identity)).rejects.toThrow(publicError);
+    } finally {
+      live?.release();
+    }
+
+    await expect(runCodexAccountReadRetry(identity, acquire)).rejects.toThrow(publicError);
+    expect(h.tokens).toHaveBeenCalledTimes(2);
+    expect(h.accountWarn.mock.calls).toEqual(code ? [['Codex retry credential check failed', { code }]] : []);
   });
 
   it('releases a Codex retry lease when credentials become stale after registration', async () => {

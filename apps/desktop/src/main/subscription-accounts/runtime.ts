@@ -161,6 +161,7 @@ const log = desktopMakerLogger.child('subscription-accounts');
 const LONG_LIVED_TOKEN_LIFETIME_MS = 365 * 86_400_000;
 const ACCOUNT_SNAPSHOT_TTL_MS = 30_000;
 const ACCOUNT_SNAPSHOT_FAILURE_TTL_MS = 3_000;
+const CODEX_RETRY_CREDENTIAL_LOG_INTERVAL_MS = 60_000;
 type CodexSelectionQuota = 'read' | 'recent' | 'known';
 const CODEX_SELECTION_RECENT_QUOTA_MS = 5 * 60_000;
 const SLOW_ACCOUNT_SELECTION_LOG_MS = 500;
@@ -272,6 +273,7 @@ interface OwnerRuntime {
   tokenChecks: Map<string, symbol>;
   tokenMutationEpoch: Map<string, number>;
   storedLoginReadSeq: number;
+  codexRetryCredentialLogAt: Map<string, number>;
   claudeUsageThrottle: Map<string, {
     identity: string | undefined;
     backoffMs: number;
@@ -404,6 +406,7 @@ function currentRuntime(): OwnerRuntime {
       tokenChecks: new Map(),
       tokenMutationEpoch: new Map(),
       storedLoginReadSeq: 0,
+      codexRetryCredentialLogAt: new Map(),
       claudeUsageThrottle: new Map(),
       quotaCooling: loadCooling(),
       quotaCoolingLoadedAt: Date.now(),
@@ -3592,7 +3595,19 @@ export async function acquireSubscriptionAccount(
   let accountReadMs = 0;
   let modelReadMs = 0;
   const readRetryCredentialGuard = async (id: string, accountKey: string) => {
-    const tokens = await readNativeCodexTokens(directoryFor(provider, id)).catch(() => null);
+    const tokens = await readNativeCodexTokens(directoryFor(provider, id)).catch((error: unknown) => {
+      const errno = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+      if (errno === 'ENOENT' || !isCurrentRuntime(state)) return null;
+      const code = errno === 'EACCES' || errno === 'EPERM' ? 'CODEX_RETRY_CREDENTIAL_PERMISSION_DENIED'
+        : error instanceof SyntaxError ? 'CODEX_RETRY_CREDENTIAL_JSON_INVALID' : 'CODEX_RETRY_CREDENTIAL_READ_FAILED';
+      const now = performance.now();
+      const previous = state.codexRetryCredentialLogAt.get(code);
+      if (previous === undefined || now - previous >= CODEX_RETRY_CREDENTIAL_LOG_INTERVAL_MS) {
+        state.codexRetryCredentialLogAt.set(code, now);
+        log.warn('Codex retry credential check failed', { code });
+      }
+      return null;
+    });
     if (tokens?.identity && codexAccountDisplayKey(tokens.identity, tokens.chatgptAccountId) === accountKey) {
       return tokens.canDispatch;
     }
