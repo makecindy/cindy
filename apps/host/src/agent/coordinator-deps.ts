@@ -3,9 +3,11 @@ import { resolveAgentSessionReadHint, type AgentSessionReadHint } from '@cindy/m
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
+import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-ipc/schedulerQueuedPreparation.ts';
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
@@ -299,6 +301,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         quietArchive: item.quietArchiveOnSilentComplete,
         preserveExistingForAutoResume: item.autoResume === true,
       });
+      if (item.silent !== true && item.autoResume !== true) void recordSessionTurnInboxPolicy(id, null);
       const recoverySourceId = ctx.scheduleBridge().recoverySourceClientId(id, item);
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
       await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);
@@ -309,6 +312,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (owner) ctx.afterSnapshot(id, () => ctx.attachmentOwnership.markDurable(id, to, owner));
     },
     onDiscardedQueuedMessage: (id, item, opts) => {
+      if (item.peerInbox && !opts?.mergedInto && !opts?.admissionFailed) {
+        discardPeerInboxQueuedInput(id, item.peerInbox, item.clientId);
+      }
       if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
         ctx.sealDiscardedInput(id, item);
       }

@@ -73,6 +73,7 @@ import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROU
 import { MAKER_MEMORY_REMOTE_ACTION } from '@cindy/maker-shared/maker-memory-remote';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
+import { registerDeviceGitReview } from './assembly/device-git-review.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
@@ -154,7 +155,7 @@ import {
   getHostComposerDraft,
   listHostComposerDrafts,
   mutateHostComposerDraft,
-  subscribeHostComposerDraftChanges,
+  publishHostComposerDraftChanges,
 } from './agent/composer-drafts.js';
 import { getNewMakerWorktreeBranchPreference, applyNewMakerWorktreeBranchPreference } from './agent/worktree-branch-preferences.js';
 import { captureHostTaskWriteAdmission } from './agent/provisional-session-commit.js';
@@ -2530,7 +2531,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertSameAccountHistoryAccess();
     return historyQuery.query(request);
   });
-  const unbind = dispatch.wireInboundDispatch(historyQuery.transport);
+  const reviewTransport = registerDeviceGitReview({
+    registry, transport: historyQuery.transport, deps, dispatch, access, controllerAllowed,
+    readDeviceLinkSettings: settings.readDeviceLinkSettings,
+    current: () => current() && botBoundary.hasRemoteBotSessionLookup(),
+  });
+  const unbind = dispatch.wireInboundDispatch(reviewTransport);
   const offlineControllers = new Map<string, { connection: PeerLinks; connectionEpoch: number; linkGeneration: number }>();
   function noteControllerOffline(deviceId: string, change?: DeviceLinkPeerRouteStateChanged) {
     const connection = client.connectionFor(deviceId);
@@ -2693,6 +2699,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
           emit(event.channel, event.payload);
         }
+        if (event.channel === COMPOSER_DRAFT_CHANGED_CHANNEL && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
+          emit(COMPOSER_DRAFT_CHANGED_CHANNEL, event.payload);
+        }
         if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify', PLUGIN_ENGINES_CHANGED_CHANNEL].includes(event.channel))
           emit(event.channel, event.payload);
         if (pluginManagement && event.channel === 'ghosts:changed')
@@ -2721,9 +2731,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         break;
       case 'new_maker_defaults_changed':
         emit(MAKER_PUSH.NEW_MAKER_DRAFT_CHANGED, event.defaults);
-        break;
-      case 'composer_draft_changed':
-        emit(COMPOSER_DRAFT_CHANGED_CHANNEL, event.event);
         break;
       case 'new_maker_worktree_branch_changed':
         emit('maker:new-maker-worktree-branch:changed', event.snapshot);
@@ -2854,9 +2861,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   };
   const offSettings = settings.onDeviceLinkSettingChanged(sync);
-  const offComposerDrafts = subscribeHostComposerDraftChanges((event) => {
-    deps.publish?.({ type: 'composer_draft_changed', event });
-  });
+  const offComposerDrafts = publishHostComposerDraftChanges(event => deps.publish?.(event));
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();
   void sshAccess?.activate();

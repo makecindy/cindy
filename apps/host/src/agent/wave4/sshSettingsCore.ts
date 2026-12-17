@@ -44,6 +44,7 @@ function matchesInput(config: HostConfig, input: HostConfig) {
 async function snapshot(files: ReturnType<typeof sshDirectoryPaths>, id: string) {
   const revisions = new Map<string, string | null>();
   const includes: Guard[] = [];
+  let publishedNewManagedFile = false;
   function observePath(file: string) {
     if (revisions.has(file)) return;
     if (revisions.size + includes.length >= 256) changed();
@@ -56,7 +57,10 @@ async function snapshot(files: ReturnType<typeof sshDirectoryPaths>, id: string)
     observeIncludeMatches(_root, _pattern, matches, reread) {
       if (revisions.size + includes.length >= 256) changed();
       includes.push(() => {
-        const current = reread();
+        const observed = reread();
+        const current = publishedNewManagedFile && observed.length === matches.length + 1
+          ? observed.filter(name => name !== files.managedConfig)
+          : observed;
         if (current.length !== matches.length || matches.some((name, i) => name !== current[i])) changed();
       });
     },
@@ -84,6 +88,7 @@ async function snapshot(files: ReturnType<typeof sshDirectoryPaths>, id: string)
       }
       if (!readFileSync(files.managedConfig).equals(Buffer.from(content))) changed();
       verifyManaged();
+      publishedNewManagedFile = previous === null;
     };
   }
   function verify() {

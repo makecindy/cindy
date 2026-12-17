@@ -18,6 +18,9 @@ export function sanitizePendingManualModelChoice(raw: unknown): PendingAgentSwit
     targetAgentKind, targetAgentDeviceId, model,
     providerId,
     ...(value.sameAgentSelection === true ? { sameAgentSelection: true } : {}),
+    ...(targetAgentDeviceId === null && targetAgentKind === 'codex' && providerId === 'openai'
+      && value.sameAgentSelection === true && value.reselectBuiltinCodexSource === true
+      ? { reselectBuiltinCodexSource: true } : {}),
     ...(targetAgentDeviceId === null && id(value.blockedLocalInputClientId)
       ? { blockedLocalInputClientId: value.blockedLocalInputClientId } : {}),
     ...(id(effort) ? { effort } : {}),

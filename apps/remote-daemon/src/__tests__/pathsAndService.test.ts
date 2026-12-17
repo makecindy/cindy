@@ -76,7 +76,8 @@ describe('remote-daemon paths and install boundaries', () => {
       nodeExecutable: '/usr/local/bin/node',
     });
     expect(mac.unitPath).toBe('/Users/tester/Library/LaunchAgents/app.cindy.remote-daemon.plist');
-    expect(mac.content).toContain('<key>KeepAlive</key>');
+    expect(mac.content).toMatch(/<key>KeepAlive<\/key>\s*<true\/>/);
+    expect(mac.content).toMatch(/<key>ThrottleInterval<\/key>\s*<integer>60<\/integer>/);
     expect(mac.content).toContain('/remote-daemon/state/supervisor.mjs');
 
     const linux = buildPlatformServiceSpec({

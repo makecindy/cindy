@@ -14,7 +14,8 @@ type Store = Awaited<ReturnType<typeof createCredentialStore>>;
 type AccountAuth = Parameters<typeof batchAccount>[3];
 type CompanionDeviceLister = {
   listCompanionDevices: BatchTwoInput['listCompanionDevices'];
-} & Partial<NonNullable<ReturnType<NonNullable<BatchOneInput['deviceLink']>>>>;
+} & Partial<import('../agent/wave4/setupMigrationCore.js').SetupLink>
+  & Partial<NonNullable<ReturnType<NonNullable<BatchOneInput['deviceLink']>>>>;
 
 export interface Wave4WiringDeps {
   currentDeviceId(): string | null | undefined;
@@ -93,6 +94,11 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         members: input.members,
         appPath: path.dirname(input.layout.drizzleDir),
         plugins: input.plugins,
+        setupLink() {
+          const link = input.deviceLink();
+          return input.current() && link?.captureRemoteAgentAccess && link.invokeRemoteWorker
+            ? link as import('../agent/wave4/setupMigrationCore.js').SetupLink : null;
+        },
         listCompanionDevices: () => {
           const link = input.deviceLink();
           if (!input.current() || !link) throwIpcError('PRECONDITION_FAILED', 'Device link unavailable');

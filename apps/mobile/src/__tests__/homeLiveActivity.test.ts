@@ -19,7 +19,8 @@ import {
 import { createAgentActivitySync, type AgentActivityRetention } from '@/widgets/agentActivitySync';
 
 function activityWrite(json: string, id = json, workerQuestion = false) {
-  return { json, identity: { scopeKey: 'scope', row: { id, deviceLinkDeviceId: 'desktop' }, workerQuestion } };
+  const status = json === 'completed' ? 'completed' : json === 'waiting' ? 'attention' : 'running';
+  return { json, status, identity: { scopeKey: 'scope', row: { id, deviceLinkDeviceId: 'desktop' }, workerQuestion } } as const;
 }
 
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {

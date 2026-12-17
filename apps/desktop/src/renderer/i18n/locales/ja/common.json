@@ -2244,6 +2244,7 @@
       "footnote": "Phase A は SSH 接続管理のみ。リモートでのエージェント実行は今後のアップデートで対応します。",
       "viaAuth": "{{label}} で認証",
       "managedAliasConflict": "この SSH エイリアスは、Cindy が管理する設定と外部の設定の両方で定義されています。接続情報は読み取り専用で、この画面からホストを削除できません。",
+      "clientModeHint": "クライアントモードではホストを追加、編集、削除できません。",
       "readOnlyFromSshConfig": "接続情報は SSH 設定から読み込まれています",
       "importedAgentHint": "このコンピューターの SSH 鍵エージェント（ssh-agent）で認証します。ターミナルの ssh で接続できても、エージェントが利用可能とは限りません。",
       "agentError": {
@@ -7923,6 +7924,8 @@
           "unlink": "WeCom の連携を解除",
           "unlinkConfirmTitle": "WeCom（組織）の連携を解除しますか？",
           "unlinkConfirmDescription": "WeCom からこのデバイスへメッセージを送れなくなります。ローカルプロジェクトとほかのチャネルには影響しません。",
+          "pluginLabel": "自分のドキュメント・カレンダー · WeCom プラグイン",
+          "pluginOpen": "開く",
           "status": {
             "checking": "サーバーの対応状況を確認中…",
             "unavailable": "このサーバーでは利用できません",
@@ -13744,6 +13747,7 @@
       "showLess": "閉じる",
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のタスク",
+      "activeTasksHint": "結果を見てもタスクは完了しません。",
       "unread": "未読の結果",
       "outputs": "成果物",
       "outputMeta": "{{time}} · {{task}}",
@@ -14719,6 +14723,10 @@
         "reactionCount": "{{emoji}} · {{count}} 件のリアクション",
         "reactionTotal": "{{emoji}} · {{count}} 件のリアクション",
         "reactionWho": "{{emoji}} · {{count}} 件のリアクション：{{names}}",
+        "reactionPeople_other": "{{count}} 人がリアクション",
+        "reactorsShown_other": "{{count}} 人を表示",
+        "reactorsRemaining_other": "ほか {{count}} 人",
+        "reactorsLoadFailed": "名前を読み込めませんでした",
         "reactorSelf": "あなた",
         "reactorFormer": "{{name}}（現在はグループにいません）",
         "reactorsUnavailable_one": "ほか {{count}} 人のメンバー情報は表示できません",
@@ -15990,6 +15998,7 @@
       "needsYou": "対応待ち",
       "inProgress": "進行中",
       "openInMain": "メイン画面で開く",
+      "canContinue": "続行可能",
       "prevTask": "前のタスク",
       "nextTask": "次のタスク",
       "summaryNeedsYou_other": "対応待ち {{count}} 件",
@@ -20141,7 +20150,9 @@
       "connectionAdded": "「{{label}}」の接続先を追加しました"
     },
     "ghostPreview": {
-      "opened": "プレビューページを開きました"
+      "opened": "プレビューページを開きました",
+      "remoteExpiredTitle": "このプレビューは期限切れです",
+      "remoteExpiredBody": "チャットに戻り、プラグインカードのボタンをもう一度クリックしてください。"
     },
     "sideChat": {
       "returnMain": "メインタスクに戻る",
@@ -20229,6 +20240,7 @@
       "limitedUntil": "このタスクで使用しているサブスクリプションアカウントが利用上限に達しました。リセット予定：{{resetAt}}。リセット後に再試行するか、別のモデル接続先を選んでください。",
       "loginRequired": "このタスクで使用しているサブスクリプションアカウントへの再ログインが必要です。タスクを実行しているコンピューターで再ログインしてから、再試行してください。",
       "verificationRequired": "このタスクで使用している Google アカウントの確認が必要です。ブラウザでそのアカウントで Google にログインして確認を完了してから、再試行してください。モデルプロバイダーの設定で別のアカウントに切り替えることもできます。",
+      "sourceUnavailable": "現在のモデルの提供元は利用できません。別の提供元を選ぶか、後でもう一度お試しください。",
       "licenseRequired": "このタスクで使用している Google アカウントには、このサービスのライセンスがありません。職場や学校のアカウントの場合は、管理者にライセンスの割り当てを依頼してください。個人アカウントの場合は、Antigravity を最新バージョンに更新して再ログインしてから、再試行してください。モデルプロバイダーの設定で別のアカウントに切り替えることもできます。",
       "signingIn": "このタスクで使用しているサブスクリプションアカウントにログイン中です。完了後に再試行してください。",
       "unavailable": "このタスクに割り当てられたサブスクリプションアカウントは、このリクエストに使用できません。実行先のコンピューターでモデルプロバイダーのアカウント設定を確認するか、別のモデル接続先を選んでください。",
@@ -24504,6 +24516,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "キャンバスに戻る",
       "appendTitle": "チームメンバーを追加",
       "alreadyOnTeam": "チームに参加済み",
       "existingCount_other": "参加済み {{count}} 人",
@@ -24520,7 +24533,9 @@
       "companionModel": "仲間のモデル",
       "acpEngine": "ACP",
       "companionBadge": "仲間",
-      "fillInitialTask": "よく使う初期タスクを入力：{{task}}",
+      "fillInitialTask": "よく使うタスクを入力",
+      "appendInitialTask": "よく使うタスクを追記",
+      "inheritedRoleSettings": "このチームの前回の設定を使用",
       "waitForLead": "初期タスクのないメンバーは、Lead からの指示を待ちます。",
       "closeAddMember": "メンバー追加を閉じる",
       "addMemberHint": "役割を選んでメンバーを追加し、右側で設定を調整します。",
@@ -27704,26 +27719,50 @@
   },
   "modelGroups": {
     "alignment": {
-      "activityTitle": "新しい設定に合わせてタスクを調整",
+      "activityTitle": "ソースを調整",
       "activityWindow": "タスクを使った期間",
       "activityDays_other": "{{count}}日",
       "entry_other": "新しい設定で調整できるタスク：{{count}} 件 · 表示",
-      "title_other": "新しい設定に合わせて {{count}} 件のタスクを調整",
-      "applyDescription": "適用後、各タスクは次のメッセージからソースを切り替えます。キャッシュの期限が切れたタスクや短い会話を優先します。実行中のタスクは後回しにし、現在のターンの終了後に切り替えます。無効なソースのタスクは期間にかかわらず対象です。",
+      "applyDescription": "変更は各タスクの次のメッセージで適用されます。実行中の処理は現在のターンを完了します。",
       "plannedTarget": "適用後 → {{target}}",
-      "pendingEntry_other": "切り替え待ち {{count}} 件 · 表示",
+      "pendingEntry_other": "切り替え予約済み {{count}} 件 · 表示",
       "otherComputers_other": "他のコンピューターで作成したタスク {{count}} 件を除く。",
       "pendingTitle": "切り替え待ち",
-      "pendingDescription_other": "切り替え待ち {{count}} 件 · 各タスクの次のメッセージで切り替わります",
+      "pendingDescription_other": "予約済みの切り替えは {{count}} 件です。各タスクの次のメッセージまで元のソースに表示されます。",
       "error": "配分を更新できませんでした。最新のプランを確認して、もう一度お試しください。",
       "apply": "調整を適用",
       "cancel": "キャンセル",
       "undo": "調整を取り消す",
       "close": "閉じる",
-      "ratioMoves": "比率に合わせて移動 · {{count}}",
-      "disabledMoves": "無効なソースから移動 · {{count}}",
-      "rangeSources": "選択期間内のソース",
-      "pendingList": "切り替え待ちのタスク",
+      "pendingList": "切り替え予約済み · {{count}}",
+      "queuedOut": "現在 {{actual}} · {{count}} 件を移出予定",
+      "queuedIn": "現在 {{actual}} · {{count}} 件を受入予定",
+      "queueUnchanged": "現在 {{actual}} · 変更なし",
+      "appliedBadge": "適用済み",
+      "newMoves": "新たに適用する移動 · {{count}}",
+      "applySuccess": "{{count}} 件のタスクの切り替えを予約しました。それぞれ次のメッセージで切り替わります。",
+      "ratioTab": "比率を調整",
+      "retiringTab": "無効なソースから移動",
+      "recentLabel": "最近の利用",
+      "disabledBadge": "無効",
+      "noMoves": "調整する移動はありません。",
+      "expandTasks": "残り {{count}} 件を表示",
+      "collapseTasks": "折りたたむ",
+      "nextTarget": "次のターン：{{target}}",
+      "destinationCount": "{{name}}（{{count}} 件）",
+      "destinationPair": "{{first}} と {{second}}",
+      "footerCounts": "比率調整 {{ratio}} · 無効なソースから {{retiring}}",
+      "applyAll": "{{count}} 件すべて適用",
+      "ratioSummary": "目標 {{ratio}} · 合計 {{count}} 件",
+      "retiringSummary": "期間制限なし · {{count}} 件を比率 {{ratio}} で {{destinations}} へ移動",
+      "retiringSummaryApplied": "期間制限なし · {{count}} 件を比率 {{ratio}} で {{destinations}} へ移動予約済み",
+      "retiringSummaryMixed": "期間制限なし · 新規または予約済みの {{count}} 件は {{destinations}} へ移動",
+      "retiringNoTarget": "期間制限なし · 移動できるタスクはありません。",
+      "ratioList": "比率を調整するタスク",
+      "retiringList": "移動するタスク",
+      "ratioHint": "キャッシュ期限切れと短い履歴を優先",
+      "retiringHint": "最近の利用比率とは別に計算",
+      "pendingHeading": "切り替え予約済み",
       "waiting": "次のメッセージを待機中",
       "taskCount_other": "{{count}} 件",
       "unchangedSources_other": "ほかの {{count}} 件のソースは変更なし",
@@ -28573,5 +28612,137 @@
     "routeBrowserXvfbHint": "この仮想ディスプレイでヘッドレスブラウザを実行するには DISPLAY {{display}} を使用してください。",
     "routeBrowserMissing": "実行中の Cindy 管理ブラウザが見つかりません。先にブラウザ自動化を開始してください。",
     "permissionRequired": "フォーカスを奪わずにウィンドウを移動するには、システム設定でアクセシビリティ権限を許可してください。"
+  },
+  "peerInbox": {
+    "messageSource": "{{name}} さんの Cindy から",
+    "messageSourceUnnamed": "Cindy メッセージ",
+    "title": "メッセージ",
+    "taskTitle": "{{name}} からのメッセージ",
+    "bell": {
+      "new": "新着メッセージあり"
+    },
+    "list": {
+      "open": "未処理",
+      "done": "処理済み",
+      "emptyTitle": "メッセージはまだありません",
+      "emptyHint": "同僚や友だちの Cindy から届いたメッセージがここに表示されます。"
+    },
+    "summary": {
+      "ask": "受信後はあなたが判断",
+      "scheduled": "{{n}} 分ごとに処理",
+      "now": "受信後すぐに処理"
+    },
+    "status": {
+      "recalled": "送信者が取り消しました",
+      "working": "Cindy が処理中",
+      "requested": "まもなく処理を開始",
+      "requestedOn": "{{device}} での処理待ち",
+      "failed": "処理できませんでした。あなたの判断待ち",
+      "capped": "この 1 時間の上限に達しました。あなたの判断待ち",
+      "ask": "あなたの判断待ち",
+      "scheduled": "次の定期処理待ち",
+      "now": "処理待ち",
+      "replied": "返信済み",
+      "noReply": "処理済み（返信不要）",
+      "manual": "処理済みにしました"
+    },
+    "request": {
+      "status": "友だち追加のリクエスト",
+      "body": "{{name}} さんが友だち追加をリクエストしています。承認すると、相手の Cindy からメッセージが届くようになります。",
+      "accept": "承認",
+      "decline": "拒否"
+    },
+    "detail": {
+      "mine": "自分の Cindy",
+      "handle": "Cindy に任せる",
+      "handleOn": "{{device}} で処理",
+      "markDone": "処理済みにする",
+      "markOpen": "未処理に戻す",
+      "openTask": "タスクを開く",
+      "recalled": "このメッセージは送信者が取り消しました。"
+    },
+    "note": {
+      "person": "Cindy に任せると、{{name}} さんのタスクで処理します。",
+      "message": "Cindy に任せると、このメッセージ用に新しいタスクを開きます。"
+    },
+    "arrival": {
+      "label": "受信後",
+      "ask": "自分で判断",
+      "scheduled": "定期的に処理",
+      "now": "すぐに処理",
+      "default": "既定に従う（{{value}}）"
+    },
+    "settings": {
+      "title": "メッセージ設定",
+      "receive": "メッセージを受信",
+      "modeLabel": "受信したメッセージの受け方",
+      "device": "処理するパソコン",
+      "thisDevice": "このパソコン",
+      "otherDevice": "別のパソコン",
+      "useThis": "このパソコンに変更",
+      "every": "間隔",
+      "minutes": "{{n}} 分",
+      "cap": "1 人あたりの自動処理上限",
+      "capValue": "1 時間に {{n}} 回",
+      "hint": "処理するのはこのパソコンだけで、変更は手動でのみ行えます。受信後の動作は相手ごとに設定できます。"
+    },
+    "mode": {
+      "person": "相手ごとに 1 つのタスク",
+      "personHint": "相手ごとにタスクを 1 つ開き、以降のメッセージもそこに入ります",
+      "message": "メッセージごとに 1 つのタスク",
+      "messageHint": "メッセージごとに個別のタスクを開きます"
+    },
+    "welcome": {
+      "title": "メッセージをオンにする",
+      "body": "オンにすると、同僚や友だちの Cindy からメッセージが届くようになります。届いたメッセージはあなたの判断を待ち、処理するのはこのパソコンだけです。",
+      "enable": "オンにする",
+      "hint": "あとでメッセージ画面の上部から変更できます。"
+    },
+    "unavailable": {
+      "title": "現在メッセージを利用できません",
+      "body": "Cindy アカウントにログインし、ネットワーク接続を確認してからもう一度お試しください。"
+    },
+    "people": {
+      "title": "連絡先",
+      "add": "追加",
+      "search": "同僚を検索",
+      "friends": "友だち",
+      "pending": "相手の承認待ち",
+      "colleagues": "同僚",
+      "emptyTitle": "連絡できる相手がまだいません",
+      "emptyHint": "名刺コードを相手に送るか、相手の名刺コードを貼り付けて追加します。",
+      "receiving": "受信オン",
+      "notReceiving": "まだ受信をオンにしていません",
+      "send": "Cindy にメッセージを送らせる",
+      "remove": "友だちを削除",
+      "removeConfirm": "削除を確定",
+      "recent": "最近のやり取り",
+      "noRecent": "やり取りはまだありません",
+      "back": "メッセージに戻る",
+      "sendDraft": "{{name}} さんに Cindy メッセージを送って："
+    },
+    "add": {
+      "myCode": "自分の名刺コード",
+      "copy": "コピー",
+      "copied": "コピーしました",
+      "theirCode": "相手の名刺コード",
+      "find": "検索",
+      "request": "リクエストを送信",
+      "requested": "リクエスト済み。相手の承認待ち",
+      "already": "すでにメッセージを送り合えます",
+      "self": "これはあなた自身の名刺コードです",
+      "notFound": "この名刺コードは見つかりません",
+      "hint": "このコードを相手に送ってください。相手がリクエストしたら、メッセージで承認します。"
+    },
+    "error": {
+      "UNAVAILABLE": "現在メッセージを利用できません",
+      "RATE_LIMITED": "操作が多すぎます。しばらくしてからお試しください",
+      "NOT_FOUND": "この項目はもうありません",
+      "CONFLICT": "すでに処理されています",
+      "NOT_HANDLING_DEVICE": "このパソコンはメッセージを処理するパソコンではありません",
+      "DEVICE_REQUIRED": "このパソコンではまだメッセージを処理できません",
+      "OFFLINE": "接続できません。しばらくしてからお試しください",
+      "FAILED": "うまくいきませんでした。しばらくしてからお試しください"
+    }
   }
 }
