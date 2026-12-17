@@ -605,7 +605,10 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       effects.terminalEffects(updated, patch.status, ownerScope, dbClient, !!options.preserveFiles, options.beforeWrite);
       const snoozePatch = patch.snoozedUntil !== undefined || patch.status !== undefined
         ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {};
-      const archivePatch = patch.status !== undefined ? { archivedAt: updated.archivedAt } : {};
+      const archivePatch = patch.status !== undefined ? {
+        archivedAt: updated.archivedAt,
+        ...(patch.status === 'active' && { lastTurnInboxPolicy: updated.lastTurnInboxPolicy }),
+      } : {};
       const { inboxHandled, ...fieldPatch } = patch;
       const handledPatch = inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {};
       const broadcastPatch =

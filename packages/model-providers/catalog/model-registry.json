@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-14T08:50:51.310Z",
+  "updatedAt": "2026-12-16T21:49:59.000Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -2952,6 +2952,33 @@
       "nativeApi": "anthropic-messages",
       "modelRef": "minimax/minimax-m4",
       "sortOrder": 108
+    },
+    {
+      "id": "minimax/minimax-m4-highspeed",
+      "name": "MiniMax M4 Highspeed",
+      "sortOrder": 109,
+      "routes": [
+        {
+          "providerId": "minimax-cn",
+          "modelId": "MiniMax-M4-Highspeed",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "cn"
+        },
+        {
+          "providerId": "minimax-global",
+          "modelId": "MiniMax-M4-Highspeed",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "minimax/minimax-m4-highspeed"
     },
     {
       "id": "minimax/minimax-m3.1-flash",
@@ -22359,6 +22386,65 @@
                 "kind": "provider-official",
                 "url": "https://platform.minimax.io/docs/pricing/overview",
                 "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "minimax/minimax-m4-highspeed",
+      "aliases": [
+        "MiniMax-M4-Highspeed"
+      ],
+      "defaults": {
+        "name": "MiniMax M4 Highspeed",
+        "group": "china",
+        "contextWindow": 1000000,
+        "supportsImageInput": true,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "max",
+        "officialDocs": "https://platform.minimax.io/docs/api-reference/text-anthropic-api"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "cn",
+          "prices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 10,
+              "outputPerMtok": 40,
+              "cacheReadPerMtok": 0.6,
+              "effectiveFrom": "2026-12-16",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.minimaxi.com/docs/pricing/overview",
+                "verifiedAt": "2026-12-16"
+              }
+            }
+          ]
+        },
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.6,
+              "outputPerMtok": 6.2,
+              "cacheReadPerMtok": 0.1,
+              "effectiveFrom": "2026-12-16",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.minimax.io/docs/pricing/overview",
+                "verifiedAt": "2026-12-16"
               }
             }
           ]

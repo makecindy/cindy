@@ -78,6 +78,10 @@ vi.mock('@cindy/maker-shared/mcp-app-controller', async importOriginal => {
   };
 });
 import { McpAppCard } from '../McpAppCard';
+import { GhostWebviewBody } from '@/cindy-brain/ghostPanelBody';
+import { GhostPanelGuestRegistry } from '../../../../main/cindy-brain/ghostPanelGuestRegistry';
+import { validateGhostManifest } from '../../../../shared/ghost';
+import releasedMixedManifest from '../../../../main/cindy-brain/__tests__/fixtures/view-baseline-v0.1.135/ghost.json';
 import { desktopMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { useProportionalWidth } from '@/hooks/useProportionalWidth';
@@ -1243,6 +1247,137 @@ it.each(['unmount', 'failure-retry', 'disconnected', 'rejected-move', 'no-move-a
   },
 );
 
+it.each(['legacy first', 'View first', 'legacy crash', 'hide and restore', 'window close', 'plugin revocation', 'account switch'])('isolates a mixed plugin’s surfaces when closing %s', async ending => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const parsed = validateGhostManifest(releasedMixedManifest);
+  if (!parsed.ok) throw new Error(parsed.reason);
+  const manifest = parsed.manifest;
+  const registry = new GhostPanelGuestRegistry();
+  const panelScope = 'task:panel-task';
+  const release = vi.fn((id: string, token: string, scope: string) =>
+    Promise.resolve({ released: registry.release(id, token, 1, scope) }));
+  let deliver!: (payload: unknown) => void;
+  let finishClose!: () => void;
+  const closeFinished = new Promise<void>(resolve => { finishClose = resolve; });
+  const changeWindowHidden = (hidden: boolean) => act(async () => {
+    state.windowHiddenListeners.forEach(listener => listener(hidden));
+  });
+  vi.stubGlobal('electronAPI', {
+    maker: { mcpApps: vi.fn(async () => ({})),
+      onMcpAppComposerAttachment: (callback: typeof deliver) => { deliver = callback; return () => {}; },
+    },
+    onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+      state.windowHiddenListeners.add(listener);
+      return () => state.windowHiddenListeners.delete(listener);
+    },
+    ghosts: {
+      acquirePanelSlot: (id: string, requestId: string, scope: string) => registry.acquire(id, { requestId, ownerId: 1, scope }),
+      releasePanelSlot: release,
+    },
+  });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const ghost = { manifest, dir: '/released-plugin', approval: { state: 'approved' as const, revision: '00000000-0000-4000-8000-000000000135' } };
+  const render = (panel: boolean, card: boolean) => act(async () => root.render(<>
+    {panel && <GhostWebviewBody ghost={ghost} html={manifest.settingsHtml} query="session=panel-task" />}
+    {card && <McpAppCard sessionId="mixed-view-task" clientId="released" title={manifest.name} plugin={{ name: manifest.name }} />}
+  </>));
+  setDataOwnerGeneration('mixed-original');
+  try {
+    await render(true, true);
+    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    const frame = container.querySelector('iframe');
+    const webview = container.querySelector('webview');
+    const token = registry.activeToken(manifest.id, panelScope);
+    expect(frame).not.toBeNull();
+    expect(webview?.getAttribute('src')).toContain('session=panel-task');
+    expect(token).not.toBeNull();
+
+    const controller = state.controllers[0];
+    const delivery = (name: string) => act(async () => deliver({ sessionId: 'mixed-view-task', viewId: 'view-1', attachment: {
+      id: name, mcpAppResourceKey: name, name, path: '/staged/' + name,
+      ext: '.txt', size: 1, category: 'text', mimeType: 'text/plain',
+    } }));
+    if (ending === 'hide and restore') {
+      await act(async () => {
+        controller.message({ method: 'ui/notifications/initialized' });
+        controller.message({ method: 'ui/notifications/sandbox-result-delivered' });
+        controller.message({ method: 'ui/notifications/size-changed', params: { height: 400 } });
+      });
+      await changeWindowHidden(true);
+      expect(controller.suspend).toHaveBeenCalledExactlyOnceWith(true);
+      expect(container.querySelector('iframe')).toBe(frame);
+      expect(container.querySelector('webview')).toBe(webview);
+      expect(registry.activeToken(manifest.id, panelScope)).toBe(token);
+      await changeWindowHidden(false);
+      expect(state.controllers).toHaveLength(1);
+      expect(controller.open).toHaveBeenCalledOnce();
+      expect(controller.close).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+    } else if (ending === 'window close') {
+      registry.releaseOwner(1);
+      await render(false, false);
+      expect(container.querySelector('webview, iframe')).toBeNull();
+      expect(controller.close).toHaveBeenCalledOnce();
+    } else if (ending === 'plugin revocation') {
+      await act(async () => controller.fail(new Error('MCP_PLUGIN_UNAVAILABLE')));
+      expect(container.textContent).toContain('mcpApps.pluginRevoked');
+      expect(container.querySelector('iframe')).toBeNull();
+      expect(container.querySelector('webview')).toBe(webview);
+      await render(false, false);
+      expect(registry.activeToken(manifest.id, panelScope)).toBeNull();
+    } else if (ending === 'account switch') {
+      controller.close.mockReturnValueOnce(closeFinished);
+      await render(false, false);
+      setDataOwnerGeneration('mixed-next');
+      await delivery('stale.txt');
+      expect(getDraft('mixed-view-task')?.attachments ?? []).toEqual([]);
+      expect(getDraft('panel-task')?.attachments ?? []).toEqual([]);
+      expect(registry.activeToken(manifest.id, panelScope)).toBeNull();
+      await act(async () => { finishClose(); await closeFinished; });
+    } else if (ending === 'View first') {
+      await render(true, false);
+      expect(container.querySelector('iframe')).toBeNull();
+      expect(container.querySelector('webview')).toBe(webview);
+      expect(registry.activeToken(manifest.id, panelScope)).toBe(token);
+      expect(release).not.toHaveBeenCalled();
+      expect(controller.close).toHaveBeenCalledOnce();
+    } else {
+      if (ending === 'legacy crash') await act(async () => webview!.dispatchEvent(new Event('render-process-gone')));
+      else await render(false, true);
+      expect(container.querySelector('webview')).toBeNull();
+      expect(container.querySelector('iframe')).toBe(frame);
+      expect(release).toHaveBeenCalledExactlyOnceWith(manifest.id, token, panelScope);
+      expect(registry.activeToken(manifest.id, panelScope)).toBeNull();
+      expect(controller.open).toHaveBeenCalledOnce();
+      expect(controller.close).not.toHaveBeenCalled();
+      await delivery('view.txt');
+      expect(getDraft('mixed-view-task')?.attachments.map(file => file.name)).toEqual(['view.txt']);
+      expect(getDraft('panel-task')?.attachments ?? []).toEqual([]);
+    }
+    await render(false, false);
+    expect(release).toHaveBeenCalledExactlyOnceWith(manifest.id, token, panelScope);
+    expect(controller.close).toHaveBeenCalledOnce();
+    expect(registry.hasActiveHolderForInstance(manifest.id)).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    registry.dispose();
+    finishClose();
+    clearDraft('mixed-view-task');
+    setDataOwnerGeneration(null);
+  }
+});
+
 it('keeps a composer delivery that crosses card teardown', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -1389,6 +1524,9 @@ it('keeps a local iframe through a short offscreen interval and resumes it witho
     expect(controller.resume).toHaveBeenCalledOnce();
     expect(contextSource.read).toHaveBeenCalledOnce();
     expect(controller.context).toHaveBeenLastCalledWith(expect.objectContaining({ cindy: { version: 2 } }));
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(controller.close).not.toHaveBeenCalled();
+    expect(container.querySelector('iframe')).toBe(frame);
     await act(async () => callback([{ isIntersecting: false }]));
     await act(() => vi.advanceTimersByTimeAsync(4_999));
     expect(controller.close).not.toHaveBeenCalled();
@@ -1452,15 +1590,17 @@ it('closes a local iframe after five seconds offscreen and rebuilds after return
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-it('keeps at most two local offscreen views and evicts the oldest first', async () => {
+it('shares two offscreen slots between plugin and custom MCP cards and evicts the oldest first', async () => {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
   vi.stubGlobal('IntersectionObserver', class { constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {} observe(element: Element) { state.intersections.set(element, this.callback); } disconnect() {} });
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('electronAPI', { maker: { mcpApps: vi.fn(() => new Promise(() => {})) } });
   const container = document.createElement('div'); document.body.appendChild(container); const root = createRoot(container);
   try {
-    await act(async () => root.render(<>{[0, 1, 2].map(index => <McpAppCard key={index} sessionId="evict-task" clientId={`evict-${index}`} title="App" />)}</>));
+    await act(async () => root.render(<>{[0, 1, 2].map(index => <McpAppCard key={index} sessionId="evict-task" clientId={`evict-${index}`} title="App"
+        {...(index === 1 ? { plugin: { name: 'Plugin' } } : { customMcp: { name: 'Reports' } })} />)}</>));
     const callbacks = [...state.intersections.values()];
     await act(async () => callbacks.forEach(callback => callback([{ isIntersecting: true }])));
     const controllers = [...state.controllers];
@@ -1939,6 +2079,105 @@ it('binds the pet surface after handshake and only trusts movement from its own 
     expect(petSurface.visibility).toHaveBeenCalledWith(false);
   } finally { await act(async () => root.unmount()); container.remove(); }
   expect(disconnect).toHaveBeenCalledOnce();
+});
+
+it('records the current counterexample when a plugin card scrolls away before its window minimizes', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const mcpApps = vi.fn(() => new Promise(() => {}));
+  vi.stubGlobal('electronAPI', {
+    maker: { mcpApps },
+    onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+      state.windowHiddenListeners.add(listener);
+      return () => { state.windowHiddenListeners.delete(listener); };
+    },
+  });
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<McpAppCard sessionId="task" clientId="card" title="Form" plugin={{ name: 'Form' }} />));
+    const intersect = [...state.intersections.values()][0];
+    await act(async () => intersect([{ isIntersecting: true }]));
+    const controller = state.controllers[0];
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      controller.message({ method: 'ui/notifications/sandbox-result-delivered' });
+      controller.message({ method: 'ui/notifications/size-changed', params: { height: 400 } });
+    });
+    const frame = container.querySelector('iframe')!;
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    await act(async () => intersect([{ isIntersecting: false }]));
+    await act(async () => state.windowHiddenListeners.forEach(listener => listener(true)));
+    expect(controller.suspend.mock.calls).toEqual([[false]]);
+    expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-window-paused', paused: true }, expect.any(String));
+    await act(() => vi.advanceTimersByTimeAsync(4_999));
+    expect(controller.close).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(controller.close).toHaveBeenCalledOnce();
+    expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-close-retained' }, expect.any(String));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it('accepts the legacy proxy handshake only from the mounted frame and sends resource data before queued RPC', async () => {
+  vi.useFakeTimers();
+  state.realController = true;
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const html = '<p>Legacy proxy</p>';
+  const queued = { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { content: [] } };
+  let firstPoll = true;
+  const mcpApps = vi.fn(async (_session: string, input: { op: string }) => {
+    if (input.op === 'open') return { viewId: 'legacy', prefersBorder: true, html };
+    if (input.op === 'poll') {
+      if (!firstPoll) return new Promise(() => {});
+      firstPoll = false;
+      return [{ seq: 1, message: queued }];
+    }
+    return {};
+  });
+  vi.stubGlobal('electronAPI', { maker: { mcpApps } });
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<McpAppCard title="Form" sessionId="task" clientId="legacy" />));
+    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    const guest = container.querySelector('iframe')!.contentWindow!;
+    const post = vi.spyOn(guest, 'postMessage').mockImplementation(() => {});
+    const ready = (source: Window) => window.dispatchEvent(new MessageEvent('message', {
+      source, origin: 'null', data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready', params: {} },
+    }));
+    await act(async () => { ready(window); });
+    expect(post).not.toHaveBeenCalled();
+    await act(async () => { ready(guest); ready(guest); });
+    expect(post.mock.calls).toEqual([
+      [{ jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params: {
+        html, resourceUrl: 'cindy-mcp-app://legacy-view/resource',
+      } }, '*'],
+      [queued, '*'],
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    container.remove();
+  }
 });
 
 it('keeps a saved manual sidebar height and restores the plugin’s one-time measurement on reset', async () => {

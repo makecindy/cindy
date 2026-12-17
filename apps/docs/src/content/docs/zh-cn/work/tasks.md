@@ -13,12 +13,16 @@ sources:
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
+  - "apps/mobile/src/session/InlineQueueSection.tsx"
+  - "apps/mobile/src/session/AutoContinueNotice.tsx"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/src/session/WorktreeBranchSheet.ios.tsx"
   - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
+  - "apps/mobile/src/session/offlineInboxIntents.ts"
+  - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
@@ -36,9 +40,10 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-15
-verifiedRevision: 4e6908bf8ef72c1bcb8684f218e185ad2238ef0a
+verified: 2026-12-17
+verifiedRevision: ab1e34e6c46692c9de048db11803c9aa4e8edba0
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -52,11 +57,15 @@ verifiedRevision: 4e6908bf8ef72c1bcb8684f218e185ad2238ef0a
 - **按需创建** 适合先查代码。Cindy 会记住任务开始时所选分支的提交，只读查询这次提交。让 Cindy 编辑、编译或测试时，它会把同一版代码检出到独立工作区，在原任务里继续。主目录里的未提交修改不会带进来。
 - **立即创建** 适合一开始就要开发，或要在输入框中用 `@` 挑选副本里的文件。选择稀疏检出配置后，创建副本时仍会使用这份配置。
 
+本机 Claude Code 从只读快照创建隔离副本前，会先请你确认。如果快照限制了外部仓库查询，切换到自动模式仍会保留快照。你可以在原任务里说“请申请创建隔离副本，继续刚才的查询”。确认创建后，Cindy 会检出同一提交并继续。命令和联网请求仍按当前权限处理。拒绝创建会保留只读状态。如果 GitHub 查询不可用，请检查 cindy-github 插件是否已安装、启用并获得授权。
+
 桌面和手机会在当前客户端记住项目选择。远程操作时，不同电脑上的同名项目分别保存。没有设置过的远程项目沿用执行电脑的默认值。仓库以往准备较慢时，菜单会推荐按需创建。按需查询支持执行电脑上的 Claude Code、Codex 和 Pi。使用其他引擎或执行端不支持时，开启隔离的任务会先准备副本。准备失败时，检查磁盘空间和项目目录后重新发送消息。
 
 打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
 
 普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。
+
+手机与电脑断开连接时，你仍可在收件箱里点 **完成**。重连后，如果电脑上的任务有新进展，Cindy 会保留任务，在列表底部短暂提示。多个任务有新进展时，提示会显示总数。查看最新内容后，仍想结束任务时再点一次 **完成**。
 
 桌面新建任务页的分支红点也会因本地分支较多而出现。**直接清理**只列出 worktree，因此列表可能为空。选择七天内不再提醒，只会隐藏当前仓库的红点。
 
@@ -76,17 +85,27 @@ verifiedRevision: 4e6908bf8ef72c1bcb8684f218e185ad2238ef0a
 
 在电脑或手机上打开同一个任务，直接从任务界面发送消息时，Cindy 会先为仍处于只读查询阶段的 Git 项目准备独立工作区。仅打开任务不会触发创建。
 
-开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
+开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息或为任务切换引擎时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
 
 ## 在同一任务里切换模型
 
 在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
 
+手机上遇到模型额度用完时，如果卡片显示自动继续时间，可以等到该时间，也可以点 **取消自动继续** 停止本次等待。点卡片标题查看错误详情、手动重试或打开诊断。
+
+要换模型，点 **切换模型**，选择可用的模型，再点 **重试发送**。只打开选择器不会重发消息。如果卡片直接给出可切换的模型，点对应按钮会切换并尝试继续。
+
+在手机上，切换智能路由失败时，可以留在选择器里展开错误详情，查看各个来源不可用的原因。自动继续期间，如果后续消息已暂停，点 **继续发送队列** 可以恢复排队消息的发送。
+
+- 新建任务或发送失败时，按提示重试、换模型或返回编辑。已保留的消息可以从更多菜单删除。如果还在确认是否送达，先重新确认，避免重复发送。
+- 输入 `/` 或 `@` 时，列表只加载了一部分也可以选择已有选项。点 **重试** 可重新加载。附件预览失败时，先按提示检查电脑连接、文件位置或访问权限，再重试取回。
+- 自动化报错时，点 **查看自动化** 核对最近的运行记录。如果上一次点 **立即运行** 后没有收到回执，确认任务没有启动后再试，以免重复执行。
+
 如果 Claude Code 提示当前登录无法继续任务，请在运行任务的电脑上切回创建任务时用的账号或 API 密钥，再重试。如果任务是换过电脑后才出现提示，也可以在桌面端点**换回**按钮，回到原来的电脑继续。要保留当前登录，请点**用当前账号在副本里继续**，确认后副本会用当前账号发送此前的对话，原任务不变；也可以新建任务。Cindy 不会把这条消息自动转发给其他账号。
 
 ## 恢复已归档任务的 worktree
 
-打开已归档的任务，在回收提示中点 **恢复 worktree**。如果提示无法核实其他任务是否仍在使用此 worktree，恢复会暂停，归档时保存的草稿仍在快照中。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
+打开已归档的任务，在回收提示中点 **恢复 worktree**。如果另一个任务仍在使用此 worktree，或无法核实是否有任务在用，恢复会暂停，归档时保存的草稿仍在快照中。如果 worktree 文件夹在保存快照后有了变化，Cindy 会保持原样、不覆盖其中内容，并在提示中说明。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
 
 ## 回到之前的一轮提问
 

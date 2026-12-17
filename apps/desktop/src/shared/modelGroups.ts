@@ -95,7 +95,7 @@ export interface ModelGroupAlignmentPlanView {
   planId: string;
   total: number;
   unassigned: number;
-  sources: { key: string; actual: number; target: number | null; projected: number }[];
+  sources: { key: string; actual: number; target: number | null; projected: number; retiring?: true }[];
   aligned: boolean | null;
   moves: { sessionId: string; title: string; from: string; to: string; targetKey: string }[];
   blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'pending')[];
@@ -113,8 +113,10 @@ export interface ModelGroupAlignmentTaskView {
   activeAt: number;
   running: boolean;
   providerId?: string;
+  source?: string;
   destination?: { source: string; model: string; providerId?: string; agentDeviceId?: string; accountId?: string };
   reasons?: ModelGroupAlignmentMoveReason[];
+  fromDisabledSource?: true;
   stayReason?: ModelGroupAlignmentStayReason;
 }
 
@@ -128,7 +130,7 @@ export interface ModelGroupAlignmentDetails {
   proposed: ModelGroupAlignmentTaskView[];
   unchanged: ModelGroupAlignmentTaskView[];
   unchangedCounts: { reason: ModelGroupAlignmentStayReason; count: number }[];
-  sources: { key: string; actual: number; projected: number; target: number | null }[];
+  sources: ModelGroupAlignmentPlanView['sources'];
 }
 
 export interface ModelGroupAlignmentPendingView {

@@ -29,7 +29,7 @@ import { isImSubagentEvent } from './agentEventScope';
 import { isExpiredPermissionDecision, type SharedPermission } from '../../maker-ipc/sharedPermission';
 import { permissionExpiredText, presentSharedPermissionCard } from './permissionPresentation';
 import { describeInteractionSource } from './interactionSource';
-import { hasSessionPermissionUpdates, SESSION_UNAVAILABLE_CODES, type MakerSessionCloseReason } from '@cindy/maker-core';
+import { SESSION_UNAVAILABLE_CODES, type MakerSessionCloseReason } from '@cindy/maker-core';
 
 function groupApprovalOwnerDmOptions(sourceMessageId?: string) {
   return {
@@ -123,9 +123,11 @@ import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.j
 import {
   cancelPending,
   registerPending,
-  registerPendingExternal,
   rejectAllPending,
 } from './pendingInteractions';
+import { publishMigratedCard, resolveMigratedFailure } from './migratedInteractionCard';
+import { resolveMigratedTextInteraction } from './textInteractionSettlement';
+import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionActions';
 import { checkChannelDestructiveToolCall, withGuestMemoryConfirmation } from './channelToolPolicy';
 import {
   SharedMemoryScrubBlockedError,
@@ -231,7 +233,7 @@ import {
 } from './permissionModeControl';
 import { adoptStagedInboundFiles } from './inboundFileStaging';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
-import { needsAskMultiCard } from './interactionCardModel';
+import { isAlwaysAllowPermissionDecision, needsAskMultiCard } from './interactionCardModel';
 
 function askMultiExtras(req: InteractionRequest) {
   if (req.kind !== 'ask_user_question' || !needsAskMultiCard(req)) return undefined;
@@ -307,6 +309,7 @@ interface TurnState {
   queueMode: 'internal' | 'external';
   followAuthRoute: ImDefaultRoute | null;
   deferAuthToModelGroup?: boolean;
+  preWireSourceSwitchNotice?: string | null;
   terminalPromise: Promise<ImTurnTerminal>;
   resolveTerminal: ((terminal: ImTurnTerminal) => void) | null;
 }
@@ -1088,6 +1091,7 @@ export function createTurnRunner(
       if (!isCurrent()) return { kind: 'rejected', reason: 'aborted' };
       return rejectBeforeWiring(args, target, err, source, isCurrent);
     };
+    let preWireSourceSwitchNotice: string | null = null;
     if (coldCompanion && deps.companion?.prepareSend) {
       if (!isCurrent()) return rejectCancelled();
       preWireTurns.add(preWireTurn);
@@ -1108,9 +1112,10 @@ export function createTurnRunner(
             isCurrent,
           });
           if (!isCurrent()) return rejectCancelled();
-          if (recovery === 'switched') {
+          if (recovery.kind === 'switched') {
+            preWireSourceSwitchNotice = recovery.notice;
             blocked = null;
-          } else if (recovery === 'account-switched') {
+          } else if (recovery.kind === 'account-switched') {
             try {
               blocked = await deps.companion.prepareSend(target.row.id);
             } catch (retryErr) {
@@ -1120,7 +1125,8 @@ export function createTurnRunner(
                 allowAccountSwitch: false,
                 isCurrent,
               });
-              if (botFallbackRecovery === 'switched') {
+              if (botFallbackRecovery.kind === 'switched') {
+                preWireSourceSwitchNotice = botFallbackRecovery.notice;
                 blocked = null;
               } else {
                 prepError = retryErr;
@@ -1192,19 +1198,21 @@ export function createTurnRunner(
               allowAccountSwitch: true,
             });
             if (!isCurrent()) return rejectCancelled();
-            if (recovery === 'none') throw err;
+            if (recovery.kind === 'none') throw err;
+            if (recovery.kind === 'switched') preWireSourceSwitchNotice = recovery.notice;
             try {
               await acquirePreWireLock(!target.attached && !target.notificationReply && !target.botOwned);
             } catch (retryErr) {
               if (isImAccountScopeClosedError(retryErr)) throw retryErr;
-              if (recovery === 'account-switched') {
+              if (recovery.kind === 'account-switched') {
                 const botFallbackRecovery = await tryColdPreDispatchRecovery(id, retryErr, {
                   hasImages: turnHasImages,
                   isCurrent,
                   allowAccountSwitch: false,
                 });
                 if (!isCurrent()) return rejectCancelled();
-                if (botFallbackRecovery === 'switched') {
+                if (botFallbackRecovery.kind === 'switched') {
+                  preWireSourceSwitchNotice = botFallbackRecovery.notice;
                   await acquirePreWireLock(!target.attached && !target.notificationReply && !target.botOwned);
                 } else {
                   throw retryErr;
@@ -1224,7 +1232,13 @@ export function createTurnRunner(
         }
       }
       return await dispatchPreparedAgentTurn(args, cold ? { ...target, authChecked: false } : target, {
-        checkNew, row: refreshed, release: releaseOnce, reacquire: () => acquirePreWireLock(false), isCurrent, finish: finishPreWire,
+        checkNew,
+        row: refreshed,
+        sourceSwitchNotice: preWireSourceSwitchNotice,
+        release: releaseOnce,
+        reacquire: () => acquirePreWireLock(false),
+        isCurrent,
+        finish: finishPreWire,
       });
     } finally {
       finishPreWire();
@@ -1235,7 +1249,15 @@ export function createTurnRunner(
   async function dispatchPreparedAgentTurn(
     args: Parameters<typeof dispatchAgentTurnInternal>[0],
     target: RouteTarget,
-    preWire: { checkNew?: () => void; row?: ImSessionRow; release(): void; reacquire(): Promise<void>; isCurrent(): boolean; finish(): void },
+    preWire: {
+      checkNew?: () => void;
+      row?: ImSessionRow;
+      sourceSwitchNotice?: string | null;
+      release(): void;
+      reacquire(): Promise<void>;
+      isCurrent(): boolean;
+      finish(): void;
+    },
   ): Promise<ImTurnDispatch> {
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
     const guestCapped = deps.personalGuests !== undefined && args.requesterIsOwner !== true
@@ -1250,6 +1272,7 @@ export function createTurnRunner(
     let followTarget: ImDefaultRoute | null | undefined = null;
     let deferAuthToModelGroup = false;
     let preWireFallbackAttempts = 0;
+    let preWireSourceSwitchNotice: string | null = preWire.sourceSwitchNotice ?? null;
     const abortBeforeWiring = async (turn?: TurnState): Promise<ImTurnDispatch> => {
       preWire.release();
       if (turn) await completeTurnCallbackAfterAck(turn);
@@ -1305,6 +1328,7 @@ export function createTurnRunner(
       if (!preWire.isCurrent()) return null;
       if (!refreshed) throw createSessionUnavailableError('SESSION_CLOSED', 'Session closed during startup recovery');
       preWireFallbackAttempts += 1;
+      preWireSourceSwitchNotice = formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause);
       return refreshed;
     };
     if (!preWire.isCurrent()) return abortBeforeWiring();
@@ -1574,6 +1598,7 @@ export function createTurnRunner(
 
     preWire.release();
     if (!preWire.isCurrent()) return abortBeforeWiring(turn);
+    turn.preWireSourceSwitchNotice = preWireSourceSwitchNotice;
     await repoTouchUserSent(row.id);
 
     const startBackgroundTask =
@@ -2007,7 +2032,7 @@ export function createTurnRunner(
       releaseTurnInteractionRoute(item.turn, 'overload_retry');
       item.turn.releaseHeadlessSetupTurn?.();
       item.turn.releaseHeadlessSetupTurn = null;
-      showRecoveryNotice(item.turn, formatChannelSourceSwitchNotice(
+      updateStartupSourceSwitchNotice(item.turn, formatChannelSourceSwitchNotice(
         decision.turnPolicyUnsupported ? undefined : fallbackResult.sourceSwitch, decision.cause,
       ));
       const idx = state.queue.indexOf(item.turn);
@@ -2422,6 +2447,7 @@ export function createTurnRunner(
         },
       }));
       if (sendResult.accepted) {
+        flushPreWireSourceSwitchNotice(state, item);
         autoReviewSend.markSeededIfAccepted?.();
       }
       if (pendingHandoff && sendResult.accepted) {
@@ -2464,7 +2490,9 @@ export function createTurnRunner(
           fromStartupFailure: true,
         });
         if (decision.action !== 'switch-model-group') return false;
-        showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, startupErrData));
+        if (!item.turn.preWireSourceSwitchNotice) {
+          showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, startupErrData));
+        }
         return switchBeforeDispatch(decision);
       };
       if (!outcome.dispatched) {
@@ -2670,7 +2698,9 @@ export function createTurnRunner(
             })
           : { action: 'stop' as const };
         if (decision.action === 'switch-model-group' && deps.tryModelGroupOverloadFallback) {
-          showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
+          if (!item.turn.preWireSourceSwitchNotice) {
+            showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
+          }
           if (await switchBeforeDispatch(decision)) {
             return await dispatchQueuedSend(state, userId, item);
           }
@@ -3295,7 +3325,7 @@ export function createTurnRunner(
       sharedPermission?: SharedPermission;
       requestId: string;
       request: InteractionRequest;
-      resolve: (decision: InteractionDecision) => void;
+      resolve: MigratedDecisionResolver;
     },
     userId: string,
     localSessionId: string,
@@ -3314,23 +3344,15 @@ export function createTurnRunner(
     if (!richIm) {
       try {
         if (adapter.handleTextInteraction) {
-          resolve(await adapter.handleTextInteraction(userId, req));
+          await resolveMigratedTextInteraction(adapter.handleTextInteraction, userId, req, resolve);
         } else {
           const kind = req.kind as InteractionDecision['kind'];
-          resolve(
-            kind === 'ask_user_question'
-              ? { kind, answers: {} }
-              : { kind, behavior: 'deny', reason: 'rich_output_not_supported' },
-          );
+          resolveMigratedFailure(kind, 'rich_output_not_supported', resolve);
         }
       } catch (err) {
         const kind = req.kind as InteractionDecision['kind'];
         const msg = err instanceof Error ? err.message : String(err);
-        resolve(
-          kind === 'ask_user_question'
-            ? { kind, answers: {} }
-            : { kind, behavior: 'deny', reason: `text interaction failed: ${msg}` },
-        );
+        resolveMigratedFailure(kind, `text interaction failed: ${msg}`, resolve);
       }
       return;
     }
@@ -3354,84 +3376,35 @@ export function createTurnRunner(
     }
     if (!spec) {
       const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: 'no_card' },
-      );
+      resolveMigratedFailure(kind, 'no_card', resolve);
       return;
     }
 
     const migratedSourceMessageId =
       sessionStates.get(localSessionId)?.queue[0]?.userMessageId ?? undefined;
-    let messageId: string;
-    try {
-      const result = await richIm.sendInteractiveCard(userId, spec, {
-        threadTs: scopeKey,
-        ...(req.kind === 'permission'
-          ? groupApprovalOwnerDmOptions(migratedSourceMessageId)
-          : {}),
-      });
-      messageId = result.messageId;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.error(`publishMigrated sendInteractiveCard failed: ${msg}`);
-      const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: `card send failed: ${msg}` },
-      );
-      return;
-    }
-
-    try {
-      if (
-        req.kind === 'permission' &&
-        userId.startsWith('g/') &&
-        adapter.ui.cards.permission.dmRoutedNotice
-      ) {
-        try {
-          const notice = adapter.ui.cards.permission.dmRoutedNotice;
-          const text = typeof notice === 'function' ? notice(req.toolName) : notice;
-          await im.sendText(userId, text, {
-            threadTs: scopeKey,
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
+    await publishMigratedCard(req.requestId, req.kind, resolve,
+      () => richIm.sendInteractiveCard(userId, spec, { threadTs: scopeKey,
+        ...(req.kind === 'permission' ? groupApprovalOwnerDmOptions(migratedSourceMessageId) : {}) }),
+      { owner: pendingOwner, ...(req.kind === 'permission'
+        ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } } : askMultiExtras(req)) },
+      message => log.error(message), async () => {
+        if (
+          req.kind === 'permission' &&
+          userId.startsWith('g/') &&
+          adapter.ui.cards.permission.dmRoutedNotice
+        ) {
+          try {
+            const notice = adapter.ui.cards.permission.dmRoutedNotice;
+            const text = typeof notice === 'function' ? notice(req.toolName) : notice;
+            await im.sendText(userId, text, {
+              threadTs: scopeKey,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
+          }
         }
-      }
-      registerPendingExternal(
-        req.requestId,
-        req.kind as InteractionDecision['kind'],
-        messageId,
-        resolve,
-        (err) => {
-          const kind = req.kind as InteractionDecision['kind'];
-          resolve(
-            kind === 'ask_user_question'
-              ? { kind, answers: {} }
-              : { kind, behavior: 'deny', reason: err.message },
-          );
-        },
-        {
-          owner: pendingOwner,
-          ...(req.kind === 'permission'
-            ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } }
-            : askMultiExtras(req)),
-        },
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.error(`publishMigrated registerPendingExternal failed: ${msg}`);
-      const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: `register failed: ${msg}` },
-      );
-    }
+      });
   }
 
   async function composeOrGenerateTitle(
@@ -3854,10 +3827,31 @@ export function createTurnRunner(
     void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
   }
 
-  function showRecoveryNotice(turn: TurnState, notice: string): void {
-    if (!setActivityNotice(turn.presenter.activity, notice)) return;
+  function showRecoveryNotice(turn: TurnState, notice: string, isCurrent?: () => boolean): void {
+    if (isCurrent?.() === false || !setActivityNotice(turn.presenter.activity, notice)) return;
     ensureActivityTicker(turn);
-    void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
+    void ensureStreamingHandle(turn).then((h) => {
+      if (!turn.done && isCurrent?.() !== false) replaceTurnStream(h, turn);
+    });
+  }
+
+  function updateStartupSourceSwitchNotice(turn: TurnState, notice: string): void {
+    if (turn.preWireSourceSwitchNotice) {
+      turn.preWireSourceSwitchNotice = notice;
+    } else {
+      showRecoveryNotice(turn, notice);
+    }
+  }
+
+  function flushPreWireSourceSwitchNotice(state: SessionState, { rowId, turn }: QueuedSend): void {
+    const notice = turn.preWireSourceSwitchNotice;
+    if (!notice) return;
+    turn.preWireSourceSwitchNotice = null;
+    const recoveryGeneration = turn.overloadRetryGeneration;
+    const isCurrent = () => sessionStates.get(rowId) === state && !state.disposalIntent
+      && state.queue[0] === turn && !turn.done && !turn.stopRequested
+      && turn.overloadRetryGeneration === recoveryGeneration;
+    showRecoveryNotice(turn, notice, isCurrent);
   }
 
   function handleRetryNoticeEvent(turn: TurnState, event: AgentEvent): void {
@@ -4689,8 +4683,8 @@ export function createTurnRunner(
     sessionId: string,
     err: unknown,
     opts: { hasImages: boolean; allowAccountSwitch: boolean; isCurrent?: () => boolean },
-  ): Promise<'switched' | 'account-switched' | 'none'> {
-    if (opts.isCurrent?.() === false || readAcpStartupActionRequired(err) || !isPreDispatchFallbackCandidateError(err)) return 'none';
+  ): Promise<{ kind: 'switched'; notice: string } | { kind: 'account-switched' } | { kind: 'none' }> {
+    if (opts.isCurrent?.() === false || readAcpStartupActionRequired(err) || !isPreDispatchFallbackCandidateError(err)) return { kind: 'none' };
     const allowPoolSwitch = opts.allowAccountSwitch && isPreDispatchAccountSwitchError(err);
     const [modelGroupAutoSwitch, botFallback, canSwitchAccount] = await Promise.all([
       deps.canUseModelGroupOverloadFallback
@@ -4703,7 +4697,7 @@ export function createTurnRunner(
         ? deps.canSwitchAccount(sessionId).catch(() => false)
         : Promise.resolve(false),
     ]);
-    if (opts.isCurrent?.() === false) return 'none';
+    if (opts.isCurrent?.() === false) return { kind: 'none' };
     if (modelGroupAutoSwitch && deps.tryModelGroupOverloadFallback) {
       const decision = decideChannelFallbackRecovery({
         errorData: err,
@@ -4727,7 +4721,12 @@ export function createTurnRunner(
             allowBotFallback: decision.allowBotFallback,
             isCurrent: opts.isCurrent,
           });
-          if (fallbackResult.outcome === 'switched') return 'switched';
+          if (fallbackResult.outcome === 'switched') {
+            return {
+              kind: 'switched',
+              notice: formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause),
+            };
+          }
         } catch (fallbackErr) {
           if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
           log.warn(
@@ -4735,12 +4734,12 @@ export function createTurnRunner(
           );
         }
       }
-      return 'none';
+      return { kind: 'none' };
     }
     if (canSwitchAccount && deps.prepareUnhealthySession) {
       try {
         const switched = await deps.prepareUnhealthySession(sessionId);
-        if (switched) return 'account-switched';
+        if (switched) return { kind: 'account-switched' };
       } catch (accountErr) {
         if (isImAccountScopeClosedError(accountErr)) throw accountErr;
         log.warn(
@@ -4748,7 +4747,7 @@ export function createTurnRunner(
         );
       }
     }
-    if (opts.isCurrent?.() === false) return 'none';
+    if (opts.isCurrent?.() === false) return { kind: 'none' };
     if (botFallback && deps.tryModelGroupOverloadFallback) {
       const decision = decideChannelFallbackRecovery({
         errorData: err,
@@ -4772,7 +4771,12 @@ export function createTurnRunner(
             allowBotFallback: true,
             isCurrent: opts.isCurrent,
           });
-          if (fallbackResult.outcome === 'switched') return 'switched';
+          if (fallbackResult.outcome === 'switched') {
+            return {
+              kind: 'switched',
+              notice: formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause),
+            };
+          }
         } catch (fallbackErr) {
           if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
           log.warn(
@@ -4781,7 +4785,7 @@ export function createTurnRunner(
         }
       }
     }
-    return 'none';
+    return { kind: 'none' };
   }
 
   function hashLogSessionId(sessionId: string): string {
@@ -4977,6 +4981,7 @@ export function createTurnRunner(
     fromStartupFailure = false,
   ): Promise<void> {
     const rowId = state.makerSession.id;
+    turn.preWireSourceSwitchNotice = null;
     turn.overloadRetryPending = true;
     turn.overloadRetryGeneration += 1;
     const generation = turn.overloadRetryGeneration;
@@ -5923,7 +5928,7 @@ export function createTurnRunner(
           resolved: (decision) => cards.buildResolvedPermissionCard(
             { title: permissionSpec.title ?? '', body: permissionSpec.body },
             decision.kind === 'permission' && decision.behavior === 'allow'
-              ? hasSessionPermissionUpdates(decision) ? permissionUi.resolvedAllowAlways : permissionUi.resolvedAllowOnce
+              ? isAlwaysAllowPermissionDecision(decision) ? permissionUi.resolvedAllowAlways : permissionUi.resolvedAllowOnce
               : isExpiredPermissionDecision(decision) ? permissionExpiredText() : permissionUi.resolvedDeny,
           ),
           update: (messageId, card) => output.im.updateInteractiveCard(messageId, card),

@@ -383,26 +383,32 @@ export class RsbWindowController {
       return 'routed';
     }
     const hostSessionId = commandHostSessionId(command);
+    const remotePreview = command.type === 'open-web-browser' && command.pluginPreview?.remoteCard !== undefined;
+    const canDispatch = () => this.canDispatchCommand(command) && (!remotePreview ||
+      (this.lastReportedContext?.available === true && this.lastReportedContext.sessionId === hostSessionId));
+    if (remotePreview && !canDispatch()) return 'stale-context';
     if (!allowOpen) {
       const windowReady =
         this.winRef &&
         !this.winRef.isDestroyed() &&
         this.presentationReady &&
         this.visible;
-      if (windowReady && this.canDispatchCommand(command)) {
+      if (windowReady && canDispatch()) {
+        if (remotePreview) this.submitHostContext();
         this.deps.sendToWindow(this.winRef!, this.deps.commandChannel, command);
         return 'routed';
       }
+      if (remotePreview) return 'stale-context';
       this.enqueueDeferredCommand(command);
       return 'queued';
     }
-    const adopted = this.adoptHostSession(hostSessionId);
+    const adopted = remotePreview ? undefined : this.adoptHostSession(hostSessionId);
     if (adopted) await adopted;
     if (!this.stillOwnsHost(hostSessionId)) {
       this.enqueueDeferredCommand(command);
       return 'queued';
     }
-    if (!this.canDispatchCommand(command)) {
+    if (!canDispatch()) {
       this.enqueueDeferredCommand(command);
       if (allowOpen && hostSessionId && this.pinnedSessionId === hostSessionId) {
         if (!this.isOpen() || !this.presentationReady) {
@@ -420,6 +426,7 @@ export class RsbWindowController {
 
     if (allowOpen && (!this.isOpen() || !this.presentationReady)) {
       const holdPin =
+        !remotePreview &&
         Boolean(hostSessionId) &&
         this.lastContext?.available &&
         this.lastContext.sessionId === hostSessionId &&
@@ -430,14 +437,14 @@ export class RsbWindowController {
       } catch (err) {
         if (holdPin && this.pinnedSessionId === hostSessionId) this.clearPinnedSession();
         if (!this.deps.settings.read().detached) return 'attached';
-        if (!this.canDispatchCommand(command)) return 'stale-context';
+        if (!canDispatch()) return 'stale-context';
         throw err;
       }
       if (holdPin && this.pinnedSessionId === hostSessionId) this.clearPinnedSession();
     }
 
     if (!this.deps.settings.read().detached) return 'attached';
-    if (!this.canDispatchCommand(command)) return 'stale-context';
+    if (!canDispatch() || (remotePreview && !this.visible)) return 'stale-context';
     const windowReady = this.winRef && !this.winRef.isDestroyed() && this.presentationReady;
     if (!windowReady) {
       if (!allowOpen) {
@@ -449,6 +456,7 @@ export class RsbWindowController {
 
     const win = this.winRef;
     if (!win || win.isDestroyed()) return 'stale-context';
+    if (remotePreview) this.submitHostContext();
     this.deps.sendToWindow(win, this.deps.commandChannel, command);
     return 'routed';
   }
