@@ -615,8 +615,7 @@ function install(state: State, route: Route): void {
             state.transportBackoff.delete(key);
             schedule();
           } catch (error) {
-            if (ended || state.live.get(key) !== live || state.connections.get(key) !== scoped) return;
-            const status = mobileSharingStatusOf(error);
+            if (state.live.get(key) !== live || state.connections.get(key) !== scoped) return;
             const now = Date.now();
             const currentBackoff = state.transportBackoff.get(key);
             const mergedServerRetryAt = Math.max(currentBackoff?.serverRetryAt ?? 0, mobileSharingRetryAtOf(error) ?? 0);
@@ -628,6 +627,8 @@ function install(state: State, route: Route): void {
                 ...(currentBackoff?.parked ? { parked: true } : {}),
               });
             }
+            if (ended) return;
+            const status = mobileSharingStatusOf(error);
             const serverWait = mergedServerRetryAt > now ? mergedServerRetryAt - now : 0;
             if (status === 400 || status === 403 || status === 404) {
               renewRejectedFailures += 1;
