@@ -140,3 +140,16 @@ it('keeps muted-project tasks out of Pending while preserving Working, Waiting, 
   expect(taskInboxSection({ snoozedUntil: new Date(now + 1000).toISOString() }, muted, now)).toBe('snoozed');
   expect(taskInboxSection({ status: 'archived' }, muted, now)).toBe('archived');
 });
+
+it('keeps a silently completed task out of Pending from its persisted last-turn policy once live activity is gone', () => {
+  const now = Date.parse('2026-12-17T03:00:00Z');
+  const idle = { running: false, waiting: false };
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'silent' }, idle, now)).toBeNull();
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'silent' }, { ...idle, unread: true }, now)).toBeNull();
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'silent' }, { ...idle, turnInboxPolicy: 'notify', unread: true }, now)).toBe('inbox');
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'silent' }, { ...idle, waiting: true }, now)).toBe('inbox');
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'silent' }, { ...idle, running: true }, now)).toBe('working');
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'notify' }, { ...idle, projectMuted: true, unread: true }, now)).toBe('inbox');
+  expect(taskInboxSection({ lastTurnInboxPolicy: null }, idle, now)).toBe('inbox');
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'bogus' as never }, idle, now)).toBe('inbox');
+});
