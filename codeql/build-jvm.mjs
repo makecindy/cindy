@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -43,6 +44,23 @@ export function compilationPlan(files) {
   return { tasks: [...tasks], fixtures, java };
 }
 
+export function compileKotlinFixtures({ fixtures, androidJar, output, run }) {
+  const version = '2.3.21';
+  const sha256 = 'a8cfc1d62cd4d0de4d04f42575e40135bd620588c17d568a20eb9c7c259af14f';
+  const archive = join(output, 'kotlin-compiler.zip');
+  const url = `https://github.com/JetBrains/kotlin/releases/download/v${version}/kotlin-compiler-${version}.zip`;
+  run('curl', ['--disable', '--fail', '--silent', '--show-error', '--location', '--proto', '=https',
+    '--retry', '2', '--max-time', '180', '--output', archive, url]);
+  if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== sha256) {
+    throw new Error('Kotlin compiler SHA-256 mismatch');
+  }
+  run('unzip', ['-q', archive, '-d', output]);
+  const compiler = join(output, 'kotlinc', 'bin', 'kotlinc');
+  for (const [name, files] of fixtures) {
+    run(compiler, [...files, '-cp', androidJar, '-d', join(output, name)]);
+  }
+}
+
 function build() {
   const android = join(mobile, 'android');
   if (process.env.CI !== 'true' || existsSync(android)) throw new Error('Use a fresh CI checkout for CodeQL');
@@ -59,9 +77,7 @@ function build() {
   const env = { ...process.env, EXPO_NO_DOTENV: '1', EXPO_NO_TELEMETRY: '1', NODE_ENV: 'development' };
   const run = (command, args, cwd = root) => execFileSync(command, args, { cwd, env, stdio: 'inherit' });
   run('javac', ['-d', output, ...java]);
-  for (const [name, files] of fixtures) {
-    run('kotlinc', [...files, '-cp', join(platforms, platform, 'android.jar'), '-d', join(output, name)]);
-  }
+  compileKotlinFixtures({ fixtures, androidJar: join(platforms, platform, 'android.jar'), output, run });
   const { packageManager } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const pnpm = ['exec', '--yes', '--package=' + packageManager.split('+')[0], '--', 'pnpm'];
   run('npm', [...pnpm, '--filter', 'mobile...', 'install', '--frozen-lockfile', '--ignore-scripts']);
