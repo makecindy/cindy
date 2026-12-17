@@ -310,7 +310,6 @@ export async function collectOutboundAttachments(
   const implicitPaths = new Set<string>();
   const sentFileAbsPaths = new Set<string>();
   const sentMediaPaths = new Set<string>();
-  // Windows: the same file can arrive as C:/a/b.mp4 (xdt-file) or C:\a\b.mp4 (resolved media link).
   const mediaKey = (p: string): string => process.platform === 'win32' ? path.resolve(p).toLowerCase() : p;
   const isTelegramVideo = (p: string) => deps.provider === 'telegram' && guessMime(p).startsWith('video/');
   const shouldAttachLink = (url: string) => deps.provider === 'x' || isTelegramVideo(url);
