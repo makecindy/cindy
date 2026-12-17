@@ -2553,6 +2553,13 @@
         "sampleAssistant": "善，且與君一同理清思緒。",
         "hint": "深淺模式下自調明暗，以保文字清晰。僅存於此裝置。"
       },
+      "answersOnly": {
+        "label": "繁簡之度",
+        "hint": "擇對話所現多寡。惟存於此器。",
+        "minimal": "極簡",
+        "standard": "標準",
+        "detailed": "詳錄"
+      },
       "chatLayout": {
         "label": "對談布置",
         "standard": "常式",

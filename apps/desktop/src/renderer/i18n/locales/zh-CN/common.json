@@ -2553,6 +2553,13 @@
         "sampleAssistant": "好的，我们一起把想法梳理清楚。",
         "hint": "深浅模式下自动调整明暗，保证文字清晰。仅保存在此设备。"
       },
+      "answersOnly": {
+        "label": "界面密度",
+        "hint": "调整对话时间线显示多少内容。仅保存在此设备。",
+        "minimal": "极简",
+        "standard": "标准",
+        "detailed": "详细"
+      },
       "chatLayout": {
         "label": "对话布局",
         "standard": "标准",

@@ -2591,6 +2591,13 @@
         "sampleAssistant": "Klar, lass uns deine Ideen gemeinsam durchgehen.",
         "hint": "Passt sich an den hellen und dunklen Modus an, damit der Text lesbar bleibt. Wird nur auf diesem Gerät gespeichert."
       },
+      "answersOnly": {
+        "label": "Anzeigedichte",
+        "hint": "Wie viel des Chat-Verlaufs angezeigt wird. Nur auf diesem Gerät gespeichert.",
+        "minimal": "Minimal",
+        "standard": "Standard",
+        "detailed": "Detailliert"
+      },
       "chatLayout": {
         "label": "Chat-Layout",
         "standard": "Standard",

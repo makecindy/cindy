@@ -2639,6 +2639,13 @@
         "sampleAssistant": "Claro, trabajemos juntos en tus ideas.",
         "hint": "Se ajusta al modo claro y oscuro para que el texto siga siendo legible. Guardado solo en este dispositivo."
       },
+      "answersOnly": {
+        "label": "Densidad de visualización",
+        "hint": "Cuánto del historial del chat se muestra. Solo se guarda en este dispositivo.",
+        "minimal": "Mínima",
+        "standard": "Estándar",
+        "detailed": "Detallada"
+      },
       "chatLayout": {
         "label": "Diseño del chat",
         "standard": "Estándar",

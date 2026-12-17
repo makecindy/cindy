@@ -1,0 +1,190 @@
+import { describe, expect, it } from 'vitest';
+import { projectAnswersOnly } from '../components/chat/answersOnlyProjection';
+import type { MessageRenderItem, RenderItem } from '../components/chat/messageWorkGroups';
+import type { ChatMessage } from '../lib/makerChatStore';
+
+function row(clientId: string, role: ChatMessage['role'], fields: Partial<ChatMessage> = {}): MessageRenderItem {
+  return { type: 'message', key: clientId, message: { clientId, role, content: clientId, ...fields } };
+}
+
+const question = row('question', 'user');
+const reply = row('reply', 'assistant', { replyToClientId: 'question', turnCompleted: true });
+const internal = row('internal', 'user', { automationOrigin: { kind: 'session' } });
+const receipt = row('receipt', 'assistant', { replyToClientId: 'internal', turnCompleted: true });
+
+describe('answers-only timeline', () => {
+  it('removes seven letters, their responses and work rows without replacing them with placeholders', () => {
+    const items: RenderItem[] = [question, reply];
+    for (let i = 0; i < 7; i++) {
+      items.push(
+        row('task-' + i, 'user', { automationOrigin: { kind: 'session' } }),
+        { type: 'work_group', key: 'group-' + i, children: [], isStreaming: false },
+        row('receipt-' + i, 'assistant', { turnCompleted: true }),
+      );
+    }
+    expect(projectAnswersOnly(items, false)).toEqual([question, reply]);
+    expect(items).toHaveLength(23);
+  });
+
+  it('keeps real steers and the final answer when a machine reply arrives during a user turn', () => {
+    const steer = row('steer', 'user', { delivery: 'steer' });
+    const machine = { ...internal, message: { ...internal.message, delivery: 'steer' as const } };
+    const result = projectAnswersOnly([question, machine, steer, receipt, reply], false);
+    expect(result).toEqual([question, steer, reply]);
+  });
+
+  it('does not hide a human interruption and its answer inside a background turn', () => {
+    const steer = row('steer', 'user', { delivery: 'steer' });
+    const answer = row('answer', 'assistant', { replyToClientId: 'steer', assistantPhase: 'final_answer' });
+    expect(projectAnswersOnly([internal, steer, receipt, answer], false)).toEqual([steer, answer]);
+  });
+
+  it('does not leak queued letters or progress into a streaming answer', () => {
+    const answer = row('answer', 'assistant', { assistantPhase: 'final_answer', isStreaming: true });
+    const queued = { ...question, pending: true as const };
+    const items: RenderItem[] = [
+      row('in progress', 'assistant', { assistantPhase: 'commentary' }),
+      row('reasoning', 'thinking'),
+      row('partial', 'assistant', { isStreaming: true }),
+      answer,
+      { ...internal, pending: true },
+      queued,
+    ];
+    expect(projectAnswersOnly(items, true)).toEqual([answer, queued]);
+  });
+
+  it('restores a final linked to the original task after a human steers that turn', () => {
+    const steer = row('steer', 'user', { delivery: 'steer' });
+    const final = row('final', 'assistant', { replyToClientId: 'internal', assistantPhase: 'final_answer' });
+    expect(projectAnswersOnly([internal, steer, final], false)).toEqual([steer, final]);
+    expect(projectAnswersOnly([internal, final], false)).toEqual([]);
+    const direct = row('direct', 'assistant', { replyToClientId: 'steer', turnCompleted: true });
+    expect(projectAnswersOnly([internal, steer, final, direct], false)).toEqual([steer, direct]);
+  });
+
+  it('keeps confirmations during internal turns and preserves text resembling an internal label', () => {
+    const confirmation = row('confirm', 'ask_user', { askUserStatus: 'pending' });
+    const human = row('human', 'user', { content: '[scheduler]' });
+    const scheduled = row('schedule', 'user', { automationOrigin: { kind: 'scheduler' } });
+    expect(projectAnswersOnly([scheduled, confirmation, receipt, human], false)).toEqual([confirmation, human]);
+  });
+
+  it('uses the last unmarked answer for older completed history and leaves the live tail unresolved', () => {
+    const history = row('history', 'assistant');
+    const items = [question, row('progress', 'assistant'), history, internal, receipt, row('latest', 'user')];
+    expect(projectAnswersOnly([...items, row('live', 'assistant')], true)).toEqual([question, history, items.at(-1)]);
+  });
+
+  it('keeps an unmarked answer before later confirmations and queued questions', () => {
+    const answer = row('answer', 'assistant');
+    const confirmation = row('confirm', 'ask_user', { askUserStatus: 'pending' });
+    const queued = { ...row('next', 'user'), pending: true as const };
+    const items = [question, answer, confirmation, queued];
+    expect(projectAnswersOnly(items, false)).toEqual(items);
+    expect(projectAnswersOnly(items, true)).toEqual([question, confirmation, queued]);
+  });
+
+  it('leaves the original assistant metadata intact when hiding task attachments', () => {
+    const botStartedTasks = [{ sessionId: 'task', title: 'task', created: true }];
+    const answer = row('answer', 'assistant', { turnCompleted: true, botStartedTasks });
+    expect(projectAnswersOnly([question, answer], false)).toEqual([question, row('answer', 'assistant', { turnCompleted: true })]);
+    expect(answer.message.botStartedTasks).toBe(botStartedTasks);
+  });
+});
+
+describe('standard density timeline', () => {
+  it('hides machine letters and receipts but keeps work rows and personal turns', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const workRow = { type: 'work_group', key: 'group-0', children: [], isStreaming: false } as const as RenderItem;
+    const items: RenderItem[] = [question, reply, internal, workRow, receipt];
+    expect(projectDensityStandard(items, false)).toEqual([question, reply, workRow]);
+  });
+
+  it('keeps confirmations, risk prompts and personal steers in machine turns', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const confirmation = row('confirm', 'ask_user', { askUserStatus: 'pending' });
+    const steer = row('steer', 'user', { delivery: 'steer' });
+    const answer = row('answer', 'assistant', { replyToClientId: 'steer', assistantPhase: 'final_answer' });
+    expect(projectDensityStandard([internal, confirmation, steer, answer, receipt], false)).toEqual(
+      [confirmation, steer, answer],
+    );
+  });
+
+  it('keeps everything except machine-turn assistant bubbles in detailed-equivalent input', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const personal = row('p-reply', 'assistant', { replyToClientId: 'question' });
+    const items: RenderItem[] = [question, personal];
+    expect(projectDensityStandard(items, true)).toEqual(items);
+  });
+});
+
+describe('density tiers vs codex review findings', () => {
+  it('keeps the personal final answer when a machine steer is injected into a user turn', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const machineSteer = row('machine-steer', 'user', { automationOrigin: { kind: 'session' }, delivery: 'steer' });
+    const final = row('final', 'assistant', { replyToClientId: 'machine-steer', assistantPhase: 'final_answer' });
+    expect(projectAnswersOnly([question, machineSteer, final], false)).toEqual([question, final]);
+  });
+
+  it('does not let the injected machine steer receipt bubble surface as a reply', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const machineSteer = row('machine-steer', 'user', { automationOrigin: { kind: 'session' }, delivery: 'steer' });
+    const noise = row('noise', 'assistant', { replyToClientId: 'machine-steer', assistantPhase: 'commentary' });
+    expect(projectAnswersOnly([question, machineSteer, noise, reply], false)).toEqual([question, reply]);
+  });
+
+  it('keeps generated deliverables and interactive app cards of personal turns', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const files = { type: 'generated_files', key: 'gen-1', files: [], turnStartMs: 1, turnEndMs: 2, turnSealed: true } as const as RenderItem;
+    const appCard = row('app', 'assistant', { systemCardType: 'mcp-app', turnCompleted: true });
+    const result = projectAnswersOnly([question, reply, files, appCard], false);
+    expect(result).toEqual([question, reply, files, appCard]);
+  });
+
+  it('hides deliverable rows produced inside machine turns', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const files = { type: 'generated_files', key: 'gen-1', files: [], turnStartMs: 1, turnEndMs: 2, turnSealed: true } as const as RenderItem;
+    expect(projectAnswersOnly([internal, receipt, files], false)).toEqual([]);
+  });
+});
+
+describe('queue and streaming edge cases across densities', () => {
+  it('minimal: machine receipts never flash while the final answer is still streaming', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const streaming = row('live', 'assistant', { replyToClientId: 'question', assistantPhase: 'final_answer', isStreaming: true });
+    const items: RenderItem[] = [question, internal, receipt, streaming];
+    expect(projectAnswersOnly(items, true)).toEqual([question, streaming]);
+  });
+
+  it('minimal: reload of a finished history keeps the same rows as the live tail', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const items: RenderItem[] = [question, reply, internal, receipt];
+    // History reload is the non-streaming pass over the same rows.
+    expect(projectAnswersOnly(items, false)).toEqual([question, reply]);
+    expect(projectAnswersOnly(items, true)).toEqual([question, reply]);
+  });
+
+  it('standard: consecutive human follow-ups and steers keep their full thread', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const followUp = row('follow', 'user');
+    const followReply = row('follow-reply', 'assistant', { replyToClientId: 'follow', turnCompleted: true });
+    const items: RenderItem[] = [question, reply, followUp, followReply];
+    expect(projectDensityStandard(items, false)).toEqual(items);
+  });
+
+  it('minimal: consecutive human questions and machine letters interleaved keep only the human thread', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const q2 = row('q2', 'user');
+    const a2 = row('a2', 'assistant', { replyToClientId: 'q2', assistantPhase: 'final_answer' });
+    const items: RenderItem[] = [question, reply, internal, receipt, q2, a2, internal, receipt];
+    expect(projectAnswersOnly(items, false)).toEqual([question, reply, q2, a2]);
+  });
+
+  it('detailed tier is the untouched timeline by construction', async () => {
+    const { projectDensityStandard, projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const items: RenderItem[] = [question, reply, internal, receipt];
+    // detailed never enters either projection — this pins the minimal/standard difference.
+    expect(projectDensityStandard(items, false)).not.toEqual(items);
+    expect(projectAnswersOnly(items, false)).not.toEqual(items);
+  });
+});

@@ -2591,6 +2591,13 @@
         "sampleAssistant": "Sure, let’s work through your ideas together.",
         "hint": "Adjusts for light and dark mode so text stays readable. Saved on this device only."
       },
+      "answersOnly": {
+        "label": "Display density",
+        "hint": "How much of the chat timeline to show. Saved on this device only.",
+        "minimal": "Minimal",
+        "standard": "Standard",
+        "detailed": "Detailed"
+      },
       "chatLayout": {
         "label": "Chat layout",
         "standard": "Standard",

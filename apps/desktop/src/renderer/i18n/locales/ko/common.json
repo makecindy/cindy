@@ -2553,6 +2553,13 @@
         "sampleAssistant": "좋아요, 함께 아이디어를 정리해 봐요.",
         "hint": "라이트·다크 모드에 맞춰 밝기가 자동 조정됩니다. 이 기기에만 저장됩니다."
       },
+      "answersOnly": {
+        "label": "표시 밀도",
+        "hint": "채팅 타임라인을 얼마나 표시할지 설정합니다. 이 기기에만 저장됩니다.",
+        "minimal": "최소",
+        "standard": "표준",
+        "detailed": "자세히"
+      },
       "chatLayout": {
         "label": "채팅 레이아웃",
         "standard": "표준",

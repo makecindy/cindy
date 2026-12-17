@@ -2,6 +2,7 @@ import { useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ChatBubble } from '@/components/chat/ChatBubble';
+import { setDisplayDensity, useDisplayDensity } from '@/components/chat/useAnswersOnly';
 import { ComposerCard } from '@/components/new-chat/ComposerCard';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsBlock, SettingsRow } from '@/components/ui/settings-rows';
@@ -42,6 +43,30 @@ function ChatLayoutPreview({ width }: { width: number }) {
   );
 }
 
+export function AnswersOnlySetting() {
+  const { t } = useTranslation();
+  const density = useDisplayDensity();
+  const setting = appearanceSettings.answersOnly;
+  const title = t(setting.titleKey);
+  return (
+    <SettingsRow
+      id={appearanceSettings.answersOnly.targetId}
+      className="cindy-segmented-row"
+      wrap
+      title={title}
+      trailing={
+        <SegmentedControl
+          data-setting-id={setting.id}
+          aria-label={title}
+          value={density}
+          onValueChange={(value) => setDisplayDensity(value as 'minimal' | 'standard' | 'detailed')}
+          options={(setting.options ?? []).map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
+        />
+      }
+    />
+  );
+}
+
 export function ChatLayoutSettings() {
   const { t } = useTranslation();
   const { mode, width, savedWidth, setMode, setWidth, preview } = useChatLayoutPreference();
@@ -61,6 +86,7 @@ export function ChatLayoutSettings() {
 
   return (
     <>
+      <AnswersOnlySetting />
       <SettingsRow
         id={appearanceSettings.chatLayout.targetId}
         className="cindy-segmented-row"

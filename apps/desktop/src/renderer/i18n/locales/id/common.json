@@ -2588,6 +2588,13 @@
         "sampleAssistant": "Baik, ayo susun idenya bersama.",
         "hint": "Menyesuaikan terang-gelap untuk mode terang dan gelap agar teks tetap jelas. Hanya disimpan di perangkat ini."
       },
+      "answersOnly": {
+        "label": "Kepadatan tampilan",
+        "hint": "Seberapa banyak linimasa chat yang ditampilkan. Hanya disimpan di perangkat ini.",
+        "minimal": "Minimal",
+        "standard": "Standar",
+        "detailed": "Detail"
+      },
       "chatLayout": {
         "label": "Tata letak obrolan",
         "standard": "Standar",
