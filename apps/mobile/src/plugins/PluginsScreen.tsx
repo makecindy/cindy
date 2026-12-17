@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   BackHandler,
   Image,
   Keyboard,
@@ -313,8 +314,8 @@ function PluginDirectory() {
     const timer = setTimeout(() => setSettingsNotice(""), 4000);
     return () => clearTimeout(timer);
   }, [settingsNotice]);
-  const pageBack = useRef<(() => void) | null>(null);
-  const registerBack = useCallback((handler: (() => void) | null) => {
+  const pageBack = useRef<(() => boolean) | null>(null);
+  const registerBack = useCallback((handler: (() => boolean) | null) => {
     pageBack.current = handler;
   }, []);
   const goBack = useCallback(() => {
@@ -1233,6 +1234,26 @@ function PluginDirectory() {
         <Text style={styles.preview}>{t("plugins.selectPlugin")}</Text>
       </View>
     );
+  const widePluginBackKey =
+    Platform.OS === "android" && wide && focused && selected?.surface &&
+    !detailOpen && !readmeOpen && !settingsOpen && !taskPicker &&
+    devicePicker === null && !checksOpen && !promptDialog &&
+    !market.confirmation && !decidingCheck
+      ? JSON.stringify([selected.row.key, selected.surface])
+      : null;
+  const widePluginBackScope = useMemo(() => widePluginBackKey ? Symbol() : null, [widePluginBackKey]);
+  const currentWidePluginBackScope = useRef(widePluginBackScope);
+  currentWidePluginBackScope.current = widePluginBackScope;
+  useEffect(() => {
+    if (!widePluginBackScope) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () =>
+      currentWidePluginBackScope.current === widePluginBackScope &&
+      AppState.currentState === "active" &&
+      liveSelection.current.online &&
+      pageBack.current?.() === true,
+    );
+    return () => listener.remove();
+  }, [widePluginBackScope]);
   return (
     <SafeAreaView edges={simpleScreenSafeAreaEdges()} style={styles.root}>
       <SimpleStackHeader
