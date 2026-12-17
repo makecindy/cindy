@@ -327,6 +327,7 @@ export interface BotGroupTimelineItemProps {
   locale: string;
   shareScope: string;
   sharing: boolean;
+  ownBubble?: boolean;
   showActions?: boolean;
   reactionGroupId?: string;
   attachmentGroupId?: string;
@@ -607,6 +608,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const hasText = message.content.trim().length > 0;
   const hasAttachments = (message.attachments?.length ?? 0) > 0;
   const self = message.authorKind === 'user' && message.isSelf !== false;
+  const ownBubble = self && props.ownBubble !== false;
   const hasReadMark = hasBotGroupReadMark(message);
   const readReceiptMessageId = props.readReceiptMessageId ?? (hasReadMark ? message.id : undefined);
   const readReceiptRead = props.readReceiptMessageId !== undefined ? props.readReceiptRead : (hasReadMark ? message.readByOthers : undefined);
@@ -632,14 +634,29 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       }
     : undefined;
   const share = message.threadShare;
+  const inlineEdit = !thread && !topicCard && self && !share ? props.edit : undefined;
+  const isPlanCard = message.kind === 'plan';
+  const hasTaskEntries = !share && ((message.liveTasks?.length ?? 0) > 0 || Boolean(message.liveTask) || (message.process?.startedTasks?.length ?? 0) > 0);
+  const threadInBubble = !thread && !topicCard && !isPlanCard && (
+    self
+      ? !share && !inlineEdit && (hasText || hasAttachments || hasTaskEntries)
+      : true
+  );
   const threadPreview = !topicCard && !message.pending && props.onOpenThread && (message.replyCount ?? 0) > 0 ? (
-    <BotGroupThreadPreview message={message} members={members} active={props.threadActive}
-      onOpen={() => props.onOpenThread!(message.id)} />
+    <BotGroupThreadPreview
+      message={message}
+      members={members}
+      active={props.threadActive}
+      variant={threadInBubble ? 'in-bubble' : 'default'}
+      tone={self ? 'user' : 'assistant'}
+      onOpen={() => props.onOpenThread!(message.id)}
+    />
   ) : null;
   const inlineFailure = !message.pending && !message.deleted && props.runtimeFailures?.length ? (
     <BotGroupInlineFailureNote members={members} failures={props.runtimeFailures} align={self && !thread && !topicCard ? 'end' : 'start'} />
   ) : null;
-  const threadOrFailureRow = threadPreview && inlineFailure ? (
+  const outerThreadPreview = threadInBubble ? null : threadPreview;
+  const threadOrFailureRow = outerThreadPreview && inlineFailure ? (
     <div
       data-testid="bot-group-thread-failure-row"
       className={cn(
@@ -647,10 +664,10 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         self && !thread ? 'w-full justify-between' : 'justify-start',
       )}
     >
-      {threadPreview}
+      {outerThreadPreview}
       {inlineFailure}
     </div>
-  ) : (threadPreview ?? inlineFailure);
+  ) : (outerThreadPreview ?? inlineFailure);
   const shareBody = share ? <>
     <p className="flex select-none items-center gap-1 text-12 text-[var(--text-tertiary)]">
       <CornerDownRight size={12} aria-hidden />{sending ? t('bots.groupChat.timeline.sending') : botGroupThreadShareLabel(share, t)}</p>
@@ -716,7 +733,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     </span>
   );
 
-  const taskEntries = !share && ((message.liveTasks?.length ?? 0) > 0 || message.liveTask || (message.process?.startedTasks?.length ?? 0) > 0) ? (
+  const taskEntries = hasTaskEntries ? (
     <BotGroupMessageTasks
       liveTasks={message.liveTasks?.length ? message.liveTasks : message.liveTask ? [message.liveTask] : undefined}
       process={message.process}
@@ -726,7 +743,23 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   ) : null;
 
   if (message.kind === 'message' && self && !thread && !topicCard) {
-    const inlineEdit = !share ? props.edit : undefined;
+    const selfContentBody = (
+      <>
+        {quote}
+        {message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
+        {hasText ? <BotGroupMessageText authorKind={message.authorKind} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} readTail={hasReadMark && !hasAttachments && !showEdited} /> : null}
+        <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
+        {taskEntries}
+        {showEdited ? (
+          <div className={cn('flex items-center justify-end', hasReadMark && '-mt-1 h-6 pr-4')}>
+            <span data-testid="bot-group-edited-mark" className="select-none text-11 leading-none text-[var(--text-tertiary)]">
+              {t('bots.groupChat.server.edit.edited')}
+            </span>
+          </div>
+        ) : hasReadMark && hasAttachments ? <ReadTailRow /> : null}
+        {readMark}
+      </>
+    );
     return (
       <Row {...rowProps} block={continued ? 'continued' : 'author'}>
         {props.inlineDate && timed ? (
@@ -760,37 +793,33 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             sending && message.outbox?.status !== 'failed' && 'opacity-60',
           )}>
             {exportHeader}
-            <div data-reaction-anchor="" className={cn("relative flex min-w-0 max-w-full flex-col items-end gap-1.5", (threadPreview || inlineEdit) && "self-stretch")}>
+            <div data-reaction-anchor="" className={cn("relative flex min-w-0 max-w-full flex-col items-end gap-1.5", (outerThreadPreview || inlineEdit) && "self-stretch")}>
               {share ? <div data-group-locate-part="" className="relative flex w-full min-w-0 max-w-full flex-col items-end gap-1.5">{quote}{shareBody}{actions}</div> : null}
               {inlineEdit ? (
                 <div className="flex w-full min-w-0 max-w-full flex-col">
                   <BotGroupMessageEditBox
                     edit={inlineEdit}
                     quote={quote}
+                    ownBubble={ownBubble}
                     attachments={hasAttachments ? <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} /> : undefined}
                   />
                 </div>
               ) : null}
               {!share && !inlineEdit && (hasText || hasAttachments || taskEntries) ? (
-                <div className={cn("flex min-w-0 max-w-full flex-col", threadPreview ? "w-full" : "w-fit")}>
+                <div className={cn("flex min-w-0 max-w-full flex-col", outerThreadPreview ? "w-full" : "w-fit")}>
                   <div className="relative min-w-0 max-w-full">
-                    <ChatBubble ref={mentionTarget} data-group-locate-part="" speaker="user"
+                    <ChatBubble ref={mentionTarget} data-group-locate-part="" speaker="user" own={ownBubble}
                       data-testid="bot-group-self-bubble"
-                      className="flex flex-col gap-2"
+                      className={cn('flex flex-col', threadInBubble && threadPreview ? 'gap-0' : 'gap-2')}
                     >
-                      {quote}
-                      {message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
-                      {hasText ? <BotGroupMessageText authorKind={message.authorKind} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} readTail={hasReadMark && !hasAttachments && !showEdited} /> : null}
-                      <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
-                      {taskEntries}
-                      {showEdited ? (
-                        <div className={cn('flex items-center justify-end', hasReadMark && '-mt-1 h-6 pr-4')}>
-                          <span data-testid="bot-group-edited-mark" className="select-none text-11 leading-none text-[var(--text-tertiary)]">
-                            {t('bots.groupChat.server.edit.edited')}
-                          </span>
-                        </div>
-                      ) : hasReadMark && hasAttachments ? <ReadTailRow /> : null}
-                      {readMark}
+                      {threadInBubble && threadPreview ? (
+                        <>
+                          <div className="bot-group-bubble-body relative flex flex-col gap-2">
+                            {selfContentBody}
+                          </div>
+                          {threadPreview}
+                        </>
+                      ) : selfContentBody}
                     </ChatBubble>
                     {actions}
                   </div>
@@ -859,7 +888,6 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       </Row>
     );
   }
-  const isPlanCard = message.kind === 'plan';
   const authorMemberId = isPlanCard ? props.plan?.organizerBotId : message.authorBotId;
   const authorMember = authorMemberId ? members.find(member => member.botId === authorMemberId) : undefined;
   const canMentionAuthor = !sharing && Boolean(props.onMentionMember) && canMentionBotGroupMember(authorMember, {
@@ -1152,6 +1180,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                 )}
                 {!thread ? actions : null}
                 {!thread ? reactions : null}
+                {threadInBubble && threadPreview}
               </ChatBubble>
             )}
             {thread && !inlineThreadEdit ? reactions : null}

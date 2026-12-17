@@ -2,8 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  forgetGrant, grantPath, readGrant, removedScopePath, stopRequestPath, turnAuthorizationId, type RecoveryGrant,
+  forgetGrant, grantPath, markDeviceRemoved, readGrant, removedScopePath, stopRequestPath, turnAuthorizationId, type RecoveryGrant,
 } from '../../../../remote-daemon/src/credentials/recovery.js';
+import { rememberWindowsStandby, windowsStandbyRemoved } from '../../../../remote-daemon/src/service/windowsStandby.js';
+import { MacStandbyRecovery } from '../../../../remote-daemon/src/service/macStandby.js';
 import { uninstallPlatformService } from '../../../../remote-daemon/src/service/serviceManager.js';
 import type { RemoteDaemonEdgeConfig, RemoteDaemonSettings } from '../../../../remote-daemon/src/protocol.js';
 import {
@@ -52,6 +54,7 @@ export function startDesktopStandby(options: {
   let revision = 0;
   let queue = Promise.resolve();
   let lastRefresh = 0;
+  let macRecovery: MacStandbyRecovery | undefined;
   let lastGrant = readGrant(rootDir);
   let revokedPeers = new Set(options.settings().revokedControllers);
   const disable = async () => {
@@ -63,6 +66,7 @@ export function startDesktopStandby(options: {
     }
     await uninstallPlatformService({ daemonRoot: rootDir, brandSlug: options.serviceName });
     lastRefresh = 0;
+    macRecovery = undefined;
   };
   const reconcile = (changed = false) => {
     if (stopped) return;
@@ -94,19 +98,33 @@ export function startDesktopStandby(options: {
     queue = queue.then(async () => {
       if (revoked) await disable();
       if (!current || !authorized()) return;
+      const attached = getActiveRemoteDaemonBridge()?.isDesktopStandby;
+      if (!attached && lastGrant) {
+        const removed = await windowsStandbyRemoved(rootDir, lastGrant);
+        if (!authorized()) return;
+        if (removed) {
+          markDeviceRemoved(rootDir, lastGrant);
+          lastGrant = null;
+          revision++;
+          void options.revokeTurn?.();
+          return;
+        }
+      }
       if (!lastGrant) {
         const grant: RecoveryGrant = { id: randomUUID(), scope: current, installDir: options.installDir, serviceName: options.serviceName };
         fs.mkdirSync(state, { recursive: true, mode: 0o700 });
         fs.writeFileSync(grantPath(rootDir), JSON.stringify(grant), { flag: 'wx', mode: 0o600 });
         lastGrant = grant;
       }
-      const attached = getActiveRemoteDaemonBridge()?.isDesktopStandby;
       if (!attached && !await ensureAndAttachIndependentRemoteDaemon({
         rootDir, desktopStandby: true, registerService: true, serviceName: options.serviceName,
+        macStandby: process.platform === 'darwin' ? { recovery: macRecovery ??= new MacStandbyRecovery(), authorized } : undefined,
         authorized, getSettings: options.settings, loadDesktopVideoIce: options.loadIce,
         onRemoteDesktopChanged: options.onActivity,
         onInvoke: async () => { throw new Error('DESKTOP_ONLY'); },
       })) return;
+      macRecovery = undefined;
+      if (!attached && authorized()) rememberWindowsStandby(rootDir, lastGrant);
       if (attached && !changed && Date.now() - lastRefresh < 60000) return;
       const client = getActiveRemoteDaemonBridge();
       const config = await options.config();

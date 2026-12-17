@@ -737,7 +737,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
     repairUsed.clear();
     runningRecipes.clear();
   });
-  let backendScope = deps.getBackendScope?.();
+  let backendScope: ReturnType<NonNullable<BrowserMcpDeps['getBackendScope']>> | undefined;
   function syncBackendScope() {
     const next = deps.getBackendScope?.();
     if (next?.lifecycle !== backendScope?.lifecycle || next?.backend !== backendScope?.backend) {

@@ -42,7 +42,7 @@ describe('custom auxiliary chain does not hit the session agent', () => {
     const source = readFileSync(path.join(root, 'voice-input/index.ts'), 'utf8');
     expect(source).toContain('const auxiliaryChainSnapshot = getEffectiveAuxiliaryModelChainSnapshot();');
     expect(source.match(/assertVoiceInputOwnerScopeCurrent\(ownerScopeKey, auxiliaryChainSnapshot\)/g)?.length).toBe(3);
-    expect(source).toMatch(/beforeDispatch:\s*\(\)\s*=>\s*\{\s*if\s*\(admission\.cancelled\)\s*throw new Error\('voice input cancelled'\);\s*assertVoiceInputOwnerScopeCurrent\(ownerScopeKey\);\s*\}/);
+    expect(source).toMatch(/beforeDispatch:\s*\(\)\s*=>\s*\{\s*if\s*\(admission\.cancelled\)\s*throw new Error\('voice input cancelled'\);\s*if\s*\(hybridAsr\?\.getStatus\(\)\.cloudFailed\)\s*throw new Error\('cloud voice service unavailable'\);\s*assertVoiceInputOwnerScopeCurrent\(ownerScopeKey\);\s*\}/);
   });
 
   it('dictionary learning uses the same owner and chain dispatch guard', () => {

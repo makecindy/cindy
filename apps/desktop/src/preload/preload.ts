@@ -1,4 +1,5 @@
 import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
+import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
@@ -1392,7 +1393,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   appDisplayVersion: appDisplayVersionInfo.display,
   appDisplayVersionDetail: appDisplayVersionInfo.detail,
   getDeviceId: (): Promise<string> => ipcRenderer.invoke('get-device-id'),
-  windowSidebarExpansion: (width: number, shrink?: number, adopt?: boolean): Promise<number> => ipcRenderer.invoke('window-sidebar-expansion', width, shrink, adopt),
+  windowSidebarExpansion: (width: number, shrink?: number, adopt?: boolean, scope?: 'default' | 'partner' | 'group', scopeOnly?: boolean): Promise<number> => ipcRenderer.invoke('window-sidebar-expansion', width, shrink, adopt, scope, scopeOnly),
   onSidebarWindowUserResize: (callback: () => void) => {
     const listener = () => callback();
     ipcRenderer.on('window-sidebar-user-resize', listener);
@@ -3008,6 +3009,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       payload: import('../shared/botImConnection').BotImConnectionAddInput,
     ): Promise<import('../shared/botImConnection').BotImConnectionAddResult> =>
       ipcRenderer.invoke('botImConnection:add', payload),
+    bindPlugin: (
+      payload: import('../shared/botImConnection').BotImPluginBindInput,
+    ): Promise<import('../shared/botImConnection').BotImConnectionListPayload> =>
+      ipcRenderer.invoke('botImConnection:add', payload),
     remove: (payload: {
       id: string;
     }): Promise<import('../shared/botImConnection').BotImConnectionRemoveResult> =>
@@ -3446,6 +3451,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('update-harness-relaunch', kind, preparedVersion),
   probeBetaChannel: (): Promise<{ available: boolean }> =>
     ipcRenderer.invoke('update-channel-probe-beta'),
+  betaRecovery: (action: BetaRecoveryAction): Promise<BetaRecoveryResult> =>
+    ipcRenderer.invoke('update-beta-recovery', action),
   setUpdateRelaunchTheme: (theme: 'light' | 'dark'): void => {
     ipcRenderer.send('update-set-relaunch-theme', theme);
   },
@@ -5836,10 +5843,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     statRemotePath: (
       id: string,
       path: string,
+      intent?: 'select-project',
     ): Promise<{
       kind: 'dir' | 'file' | 'missing';
       resolvedPath: string;
-    }> => ipcRenderer.invoke('maker:remote-ssh:stat-remote-path', { id, path }),
+    }> => ipcRenderer.invoke('maker:remote-ssh:stat-remote-path',
+      intent === 'select-project' && process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) ? { id, path, intent } : { id, path }),
 
     mkdirPRemote: (
       id: string,
@@ -6030,7 +6039,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setLifecycleAnnouncement: (enabled: boolean): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-lifecycle-announcement', { enabled }),
     setProviderEnabled: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
       enabled: boolean,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-enabled', { provider, enabled }),
@@ -6039,13 +6048,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setXCompanion: (botId: string | null, expectedBotId: string | null): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-x-companion', { botId, expectedBotId }),
     setProviderCompanion: (
-      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x',
+      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x' | 'wecom',
       botId: string | null,
       expectedBotId: string | null,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-companion', { provider, botId, expectedBotId }),
     setProviderDefaultWorkspace: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
       alias: string | null,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-default-workspace', { provider, alias }),
@@ -6060,16 +6069,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:hook-control:revoke-team', { teamId }),
     cancelPendingBind: (): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:cancel-pending-bind'),
-    providerBindStart: (provider: 'telegram' | 'x' | 'feishu' | 'discord', scopeId?: string): Promise<{ hook: unknown }> =>
+    providerBindStart: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom', scopeId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-start', { provider, ...(scopeId ? { scopeId } : {}) }),
-    providerBindCancel: (provider: 'telegram' | 'x' | 'feishu' | 'discord'): Promise<{ hook: unknown }> =>
+    providerBindCancel: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom'): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-cancel', { provider }),
-    providerBindSelect: (provider: 'telegram' | 'x' | 'feishu' | 'discord', bindingId?: string): Promise<{ hook: unknown }> =>
+    providerBindSelect: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom', bindingId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-select', { provider, ...(bindingId === undefined ? {} : { bindingId }) }),
-    providerBindRevoke: (provider: 'telegram' | 'x' | 'feishu' | 'discord', bindingId?: string): Promise<{ hook: unknown }> =>
+    providerBindRevoke: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom', bindingId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-revoke', { provider, ...(bindingId === undefined ? {} : { bindingId }) }),
     openProviderAction: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
       action: 'connect' | 'provider' | 'add-to-group',
       scopeId?: string,
     ): Promise<{ ok: true }> =>
@@ -7782,7 +7791,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         : ipcRenderer.invoke('maker:review:start', input),
     listAgentCommands: (
       agentKind: 'claude-code' | 'codex' | 'pi',
-      params: { sessionId?: string; allowManagedPiPackagePreview?: boolean } = {},
+      params: {
+        sessionId?: string;
+        allowManagedPiPackagePreview?: boolean;
+        forceReload?: boolean;
+      } = {},
     ): Promise<{
       success: boolean;
       error?: string;
@@ -7963,6 +7976,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       leadSessionId: string,
       opts: {
         modelGroup?: string;
+        routeTaskEffort?: string | null;
         workerAgent: 'claude-code' | 'codex';
         delegateTask?: string;
         role?: string;

@@ -354,6 +354,9 @@ describe('mobile native boundary contracts', () => {
     );
 
     expect(source).toContain('Constant("keyboardRecovery") { true }');
+    expect(source).toContain('Constant("interruptedKeyboardRecovery") { true }');
+    expect(source).toContain('private var softwareKeyboardExpected = false');
+    expect(source).toContain('if frame.height != 0 { softwareKeyboardExpected = false }');
     expect(source).toContain('UIResponder.keyboardWillHideNotification');
     expect(source).toContain('UIResponder.keyboardDidHideNotification');
     expect(source).toContain('pending.append(contentsOf: controller.children)');
@@ -368,6 +371,7 @@ describe('mobile native boundary contracts', () => {
     expect(source).toContain('recoverKeyboardIfNeeded()');
     expect(source).toContain('if !editor.isScrollEnabled && editor.contentOffset != .zero');
     expect(nativeInputSource).toContain('nativeKeyboardRecoveryAvailable');
+    expect(nativeInputSource).toContain('interruptedKeyboardRecovery');
     expect(nativeInputSource).toContain('useIosKeyboardFocusRecovery');
   });
 
@@ -566,5 +570,25 @@ describe('persistent native history ownership', () => {
         source.indexOf('</ResidentHomeListProvider>'),
       );
     }
+  });
+});
+
+describe('android on-device speech pipe lifecycle', () => {
+  it('retains pipe read descriptor across async startListening and closes it on listener or cleanup', () => {
+    const source = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-hold-to-talk/android/src/main/java/com/xd/cindy/holdtotalk/CindyHoldToTalkModule.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const startIdx = source.indexOf('createdRecognizer.startListening(intent)');
+    const clearIdx = source.indexOf('readFd = null', startIdx);
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(clearIdx).toBeGreaterThan(startIdx);
+    expect(source.slice(startIdx, clearIdx)).not.toContain('readFd?.close()');
+    expect(source).toContain('readFd = pipe[0]');
+    expect(source).toContain('private fun closeReadEnd()');
+    expect(source).toContain('override fun onReadyForSpeech(params: Bundle?) {\n      closeReadEnd()');
   });
 });

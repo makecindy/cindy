@@ -5,6 +5,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import Database from 'better-sqlite3';
 import type { assemblePluginInteractions } from '../../assembly/plugin-interactions-stage5.js';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
+import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { withGhostInstallLock } from '../../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
 import { assertLibraryFileVersion, assertLibraryMetaOwner, type LibraryBindingRecord, type LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import type { GhostLibrarySlot } from '../../../../desktop/src/main/cindy-brain/librarySlot.js';
@@ -18,7 +19,7 @@ import type { createHostPluginRuntime } from '../runtime.js';
 import { installedGhostStoragePart, isGhostInstanceId, isPluginInstanceKey } from '../../../../desktop/src/shared/pluginIdentity.js';
 import { isValidGhostId, type GhostLibraryOverview } from '../../../../desktop/src/shared/ghost.js';
 import {
-  attachLegacy, inspectLibrary, legacyOffer, libraryPaths, physicalId, pinDirectory, requireLibrary,
+  attachLegacy, inspectLibrary, legacyOffer, LegacyLibraryMetadataError, libraryPaths, physicalId, pinDirectory, requireLibrary,
   type LegacyOffer, type OriginalLibraryTarget,
 } from './libraryRecovery.js';
 
@@ -183,7 +184,11 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
       if ((read || attach) && id !== manifestId && original.supported) {
         const status = ports.bareOffer(original);
         offer = attach ? await legacyOffer(store, original, bindings, status)
-          : await legacyOffer(store, original, bindings, status).catch(error => { ports.warn(error); return null; });
+          : await legacyOffer(store, original, bindings, status).catch(error => {
+            if (!(error instanceof LegacyLibraryMetadataError)) throw error;
+            ports.warn(error);
+            return null;
+          });
         if (offer && offer !== 'in-use') guards.push(pinDirectory(offer.root));
       }
       const verifySelection = () => { for (const guard of guards) guard(); };
@@ -397,12 +402,30 @@ function readBareOffer(base: string, id: string, namespace: string | null) {
   return fs.lstatSync(path.join(base, 'cindy-brain', id), { bigint: true, throwIfNoEntry: false }) ? 'in-use' : 'available';
 }
 
-export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unknown, assertOriginal: Guard) {
+type LibraryOverviewWarn = (message: string, fields: { diagnosticCode: string }) => void;
+const libraryOverviewLog = createLogger('host-plugin-library');
+const LEGACY_LIBRARY_WARNING_INTERVAL_MS = 60_000;
+let lastLegacyLibraryWarningAt: number | undefined;
+
+function warnLegacyLibraryMetadata(warn: LibraryOverviewWarn): void {
+  const now = Date.now();
+  if (lastLegacyLibraryWarningAt !== undefined && now >= lastLegacyLibraryWarningAt &&
+      now - lastLegacyLibraryWarningAt < LEGACY_LIBRARY_WARNING_INTERVAL_MS) return;
+  lastLegacyLibraryWarningAt = now;
+  warn('plugin library overview suppressed legacy metadata', { diagnosticCode: 'LEGACY_LIBRARY_METADATA_INVALID' });
+}
+
+export function captureLibraryOverview(
+  plugins: ReadOnlyPlugins,
+  instance: unknown,
+  assertOriginal: Guard,
+  warn: LibraryOverviewWarn = libraryOverviewLog.warn,
+) {
   assertOriginal();
   requireLibrary(isGhostInstanceId(instance) && isPluginInstanceKey(instance));
   const { library, manager, dispatcher, archiveServices: { bindingStore }, ownerId, profileDir } = plugins;
   const ghost = plugins.getGhostReadOnly(instance);
-  requireLibrary(dispatcher && ghost?.enabled && ghost.approval.state === 'approved' && ghost.approval.revision
+  requireLibrary(dispatcher && ghost?.approval.state === 'approved' && ghost.approval.revision
     && installedGhostStoragePart(ghost) === instance && isValidGhostId(ghost.manifest.id));
   const target = { id: instance, manifestId: ghost.manifest.id, revision: ghost.approval.revision,
     supported: ghost.manifest.library === true };
@@ -418,13 +441,13 @@ export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unkno
       plugins.archiveServices.bindingStore === bindingStore && plugins.ownerId === ownerId && plugins.profileDir === profileDir);
     for (const pin of pins) pin();
     bindingStore.assertLocation(paths.bindingFile, instance, paths.defaultRoot(instance));
-    requireLibrary(manager.isReadOnlyRosterTargetCurrent(ghost));
+    requireLibrary(manager.isReadOnlyRosterTargetCurrent(ghost, true));
   };
   let completed: View | undefined;
   const check = () => {
     current();
     const live = plugins.getGhostReadOnly(instance);
-    requireLibrary(live?.enabled && live.approval.state === 'approved' && live.approval.revision === target.revision &&
+    requireLibrary(live?.approval.state === 'approved' && live.approval.revision === target.revision &&
       live.manifest.id === target.manifestId && live.namespace === ghost.namespace && installedGhostStoragePart(live) === instance &&
       bareOffer() === occupancy);
     if (completed) {
@@ -449,7 +472,11 @@ export function captureLibraryOverview(plugins: ReadOnlyPlugins, instance: unkno
         : await bindingStore.resolveSnapshotRoot(instance, record);
       current();
       if (resolved.root) pins.push(pinDirectory(resolved.root));
-      const offer = snapshot.ids.length ? null : await legacyOffer(bindingStore, target, bindings, occupancy);
+      const offer = snapshot.ids.length ? null : await legacyOffer(bindingStore, target, bindings, occupancy).catch(error => {
+        if (!(error instanceof LegacyLibraryMetadataError)) throw error;
+        warnLegacyLibraryMetadata(warn);
+        return null;
+      });
       if (offer && offer !== 'in-use') pins.push(pinDirectory(offer.root));
       current();
       const result = await overview(library, target, resolved.root, record?.root ?? null, offer,

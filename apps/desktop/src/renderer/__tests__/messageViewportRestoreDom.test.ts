@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Provider as TooltipProvider } from '@radix-ui/react-tooltip';
 import ts from 'typescript';
-import { act, fireEvent } from '@testing-library/react';
+import { act, fireEvent, renderHook } from '@testing-library/react';
 import { createElement, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
@@ -24,6 +24,9 @@ import * as messageViewport from '../components/chat/useMessageViewport';
 import { findRenderItemElement, measureRestoredScrollGeometry, viewportAnchorCorrection } from '../components/chat/messageViewportCompensation';
 import { ConfirmDialogProvider } from '../components/ui/confirm-dialog-provider';
 import { makerChatStore, type ChatMessage, type HistoryChatMessage } from '../lib/makerChatStore';
+import { useSessionMessageNavigation } from '../features/cc-agent/hooks/useSessionMessageNavigation';
+import { requestChatTaskFocus } from '../features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
+import * as transport from '../lib/makerTransport';
 import * as makerChatModule from '../lib/makerChatStore';
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { clearSessionScroll, invalidateSessionScrollBookmark, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
@@ -298,9 +301,13 @@ describe('MessageStream follow-latest lifecycle', () => {
     searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'historyVisibleAfter'> = {}) {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
-    const renderStream = (messages: ChatMessage[], historyReadSource = initialReadSource) => {
+    const renderStream = (messages: ChatMessage[], historyReadSource = initialReadSource,
+      navigation?: ReturnType<typeof useSessionMessageNavigation>) => {
       const stream = createElement(MessageStream, {
-        ...searchProps, historyReadSource, sessionId, messages, focusMessageClientId, workingDir: '', historyLoaded: true,
+        ...searchProps, historyReadSource, sessionId, messages, workingDir: '', historyLoaded: true,
+        readingLocation: navigation ? navigation.readingLocation : searchProps.readingLocation,
+        focusMessageClientId: navigation?.focusedMessageTarget?.clientId ?? focusMessageClientId,
+        focusMessageRequestId: navigation?.focusedMessageTarget?.requestId,
       });
       root.render(createElement(MemoryRouter, null,
         createElement(ConfirmDialogProvider, { children: createElement(TooltipProvider, null, stream) }),
@@ -398,6 +405,58 @@ describe('MessageStream follow-latest lifecycle', () => {
       mounted.dispose();
       history.mockRestore();
       focus.mockRestore();
+    }
+  });
+
+  it('switches from a historical section to the same session’s sidebar hit before focusing it', async () => {
+    const sessionId = 'sidebar-hit-while-reading';
+    const target = { ...older, id: 'stored-old', createdAt: new Date(1).toISOString() };
+    const latest = { ...recent, id: 'stored-tail', createdAt: new Date(1200).toISOString() };
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async before => ({ version: 1, items: projectHistoryView(before ? [target] : [latest], false, true),
+        nextCursor: null, hasMore: false }),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const row = { ...target, sessionId, role: 'user' as const, agentMeta: null, toolUseId: null };
+    const around = vi.spyOn(transport, 'aroundMessagesByClientIdFor').mockResolvedValue([
+      row, { ...row, id: 'next', clientId: 'next' },
+    ]);
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    const snapshot = vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue({
+      ...makerChatStore.getSnapshot(sessionId), messages: [latest],
+    });
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    const mounted = mountStream(sessionId, undefined, 'outline', [latest], { onResumeTimeline: vi.fn() });
+    const { result, unmount } = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, false));
+    try {
+      await act(async () => { requestChatTaskFocus(sessionId, target.clientId, 'history-search'); });
+      act(() => mounted.renderStream([latest], 'outline', result.current));
+      const previous = result.current.readingLocation?.section;
+      expect(previous?.isActive()).toBe(true);
+      expect(mounted.viewport.querySelector('[data-history-gap]')).not.toBeNull();
+      expect(mounted.viewport.querySelector('[data-message-client-id="recent"]')).toBeNull();
+      const consumed = vi.fn();
+      const jump = { kind: 'conversation-search' as const, sessionId, messageId: latest.id, messageClientId: latest.clientId };
+      act(() => { result.current.jumpToSearchHit(jump, consumed); });
+      act(() => mounted.renderStream([latest], 'outline', result.current));
+      expect(consumed).toHaveBeenCalledTimes(1);
+      expect(previous?.isActive()).toBe(false);
+      expect(mounted.viewport.querySelector('[data-history-gap]')).toBeNull();
+      const visible = mounted.viewport.querySelector('[data-message-client-id="recent"]');
+      expect(visible).not.toBeNull();
+      expect(focus.mock.calls.at(-1)?.[0].getTarget()).toBe(visible);
+      const count = focus.mock.calls.length;
+      act(() => { result.current.jumpToSearchHit(jump, consumed); });
+      act(() => mounted.renderStream([latest], 'outline', result.current));
+      expect(focus).toHaveBeenCalledTimes(count + 1);
+    } finally {
+      unmount();
+      mounted.dispose();
+      focus.mockRestore();
+      snapshot.mockRestore();
+      history.mockRestore();
+      around.mockRestore();
     }
   });
 
@@ -557,6 +616,73 @@ describe('MessageStream follow-latest lifecycle', () => {
       expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
     } finally {
       view.dispose();
+    }
+  });
+
+  const leadReply: ChatMessage = { clientId: 'lead', role: 'assistant', content: 'Report', turnCompleted: true };
+
+  function mountLead(sessionId: string, reply = leadReply) {
+    const view = mountStream(sessionId, undefined, 'raw', [reply]);
+    const { viewport } = view;
+    const row = viewport.querySelector<HTMLElement>(`[data-render-item-key="msg-${reply.clientId}"]`)!;
+    let replyTop = 1050;
+    row.getBoundingClientRect = () => new DOMRect(0, replyTop - viewport.scrollTop, 420, 750);
+    view.notifyResize();
+    fireEvent.scroll(viewport);
+    return { ...view, row, shrinkEarlierRow(pixels: number) {
+      replyTop -= pixels;
+      view.resizeContent(viewport.scrollHeight - pixels);
+    } };
+  }
+
+  it.each(['same', 'new'])('restores the manual bottom only for the previously read reply (%s)', (turn) => {
+    const sessionId = `reopen-lead-at-bottom-${turn}`;
+    const first = mountLead(sessionId);
+    try {
+      const { viewport } = first;
+      expect(first.row.getBoundingClientRect().top).toBe(16);
+      fireEvent.wheel(viewport, { deltaY: 900 });
+      viewport.scrollTop = viewport.scrollHeight;
+      fireEvent.scroll(viewport);
+      act(() => first.root.render(null));
+      expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
+
+      const reopened = mountLead(sessionId, turn === 'same' ? leadReply : { ...leadReply, clientId: 'next' });
+      try {
+        const tail = reopened.viewport;
+        if (turn === 'same') {
+          expect(tail.scrollTop).toBe(tail.scrollHeight - tail.clientHeight);
+          reopened.resizeContent(3300);
+          act(() => reopened.renderStream([leadReply, older, { ...leadReply, clientId: 'next' }, recent]));
+          expect(tail.scrollTop).toBe(tail.scrollHeight - tail.clientHeight);
+        } else {
+          expect(reopened.row.getBoundingClientRect().top).toBe(16);
+        }
+      } finally {
+        reopened.dispose();
+      }
+    } finally {
+      first.dispose();
+    }
+  });
+
+  it.each(['layout', 'scroll'] as const)('follows later lead turns only after passive movement (%s)', (cause) => {
+    vi.useFakeTimers();
+    const view = mountLead(`lead-turn-${cause}`);
+    const { viewport } = view;
+    try {
+      act(() => vi.advanceTimersToNextFrame());
+      expect(view.row.getBoundingClientRect().top).toBe(16);
+      if (cause === 'layout') view.shrinkEarlierRow(45);
+      viewport.scrollTop -= 45;
+      fireEvent.scroll(viewport);
+      const readingPosition = viewport.scrollTop;
+      view.resizeContent(3300);
+      act(() => view.renderStream([leadReply, older, { ...leadReply, clientId: 'next' }, recent]));
+      expect(viewport.scrollTop).toBe(cause === 'layout' ? viewport.scrollHeight - viewport.clientHeight : readingPosition);
+    } finally {
+      view.dispose();
+      vi.useRealTimers();
     }
   });
 

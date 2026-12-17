@@ -1,8 +1,13 @@
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { VitePlugin } from '@electron-forge/plugin-vite';
+import { getConfig as getForgePreloadConfig } from '@electron-forge/plugin-vite/dist/config/vite.preload.config.js';
+import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { cindyRuntimeSourcePlugin } from '../../cindy-runtime-source';
 import {
   VITE_CONCURRENCY_ENV,
   cloneViteConfigValue,
@@ -203,6 +208,135 @@ describe('forge-ci-vite', () => {
     }
     expect(configs[3].build?.rollupOptions?.external).toContain('better-sqlite3');
     expect(configs[0].build?.rollupOptions?.external).not.toContain('better-sqlite3');
+  });
+
+  it.each([false, true])('loads the same Node entry, CommonJS dependency and lazy module (isProd=%s)', async (isProd) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot, 'main-')));
+    const entry = path.join(root, 'entry.ts');
+    const lazy = path.join(root, 'lazy.ts');
+    const identity = path.join(root, 'cindy-make', 'runtimeVersion.ts');
+    const dep = path.join(root, 'node_modules', 'fixture-commonjs');
+    fs.mkdirSync(path.dirname(identity));
+    fs.mkdirSync(dep, { recursive: true });
+    fs.writeFileSync(path.join(dep, 'package.json'), JSON.stringify({ name: 'fixture-commonjs', main: 'index.js' }));
+    fs.writeFileSync(path.join(dep, 'index.js'), 'module.exports = { value: 40 };');
+    fs.writeFileSync(identity, 'export const source = import.meta.env.CINDY_RUNTIME_SOURCE;');
+    fs.writeFileSync(entry, [
+      'import dependency from "fixture-commonjs";',
+      'export { source } from "./cindy-make/runtimeVersion.js";',
+      'export const url: string = import.meta.url;',
+      'export const load = async () => dependency.value + (await import("./lazy.js")).value;',
+    ].join('\n'));
+    fs.writeFileSync(lazy, 'export const value = 2;');
+    const engines = [];
+    let source = { commit: 'a'.repeat(40), dirty: false };
+    const plugin = serializeCiVitePackaging(
+      new VitePlugin({ build: [{ target: 'main', entry, config: 'main.ts' }], renderer: [] }),
+      false,
+      {
+        loadConfig: async () => ({
+          config: {
+            root,
+            logLevel: 'silent',
+            plugins: [
+              cindyRuntimeSourcePlugin(root, !isProd, () => source),
+              {
+                name: 'record-engine',
+                buildStart() { engines.push(this.meta.rolldownVersion); },
+              },
+            ],
+          },
+        }),
+      },
+    );
+    plugin.setDirectories(root);
+    plugin.isProd = isProd;
+    const output = path.join(root, '.vite', 'build', 'entry.js');
+    const requireEntry = createRequire(import.meta.url);
+    const checkEntry = async (value) => {
+      delete requireEntry.cache[output];
+      const main = requireEntry(output);
+      expect(main.url).toBe(pathToFileURL(output).href);
+      expect(main.source).toEqual(source);
+      await expect(main.load()).resolves.toBe(value);
+    };
+    try {
+      const [task] = await plugin.build({ newListr: (tasks) => tasks });
+      await task.task({}, {});
+      expect(engines).toEqual([isProd ? undefined : expect.any(String)]);
+      expect(plugin.watchers).toHaveLength(isProd ? 0 : 1);
+      await checkEntry(42);
+      if (isProd) return;
+      const [watcher] = plugin.watchers;
+      const edit = async (code) => {
+        const next = createDeferred();
+        const handle = (event) => {
+          if (event.code === 'ERROR' || event.code === 'BUNDLE_END') next.resolve(event.code);
+        };
+        watcher.on('event', handle);
+        try {
+          fs.writeFileSync(lazy, code);
+          return await next.promise;
+        } finally {
+          watcher.off('event', handle);
+        }
+      };
+      source = { ...source, dirty: true };
+      expect(await edit('export const value = 3;')).toBe('BUNDLE_END');
+      await checkEntry(43);
+      expect(await edit('export const value = ;')).toBe('ERROR');
+      source = { commit: 'b'.repeat(40), dirty: false };
+      expect(await edit('export const value = 4;')).toBe('BUNDLE_END');
+      await checkEntry(44);
+    } finally {
+      await Promise.all(plugin.watchers.map((watcher) => watcher.close()));
+      delete requireEntry.cache[output];
+    }
+  });
+
+  it('packages the Beta probe with runtime SQLite even when the build host omits it from builtinModules', async () => {
+    const root = fileURLToPath(new URL('../../', import.meta.url));
+    const config = getForgePreloadConfig({
+      command: 'build',
+      mode: 'production',
+      root,
+      forgeConfigSelf: { entry: path.join(root, 'src/main/localDb/betaProbeProcess.ts') },
+    });
+    const { rollupOptions } = config.build;
+    rollupOptions.external = rollupOptions.external.filter((id) => id !== 'node:sqlite');
+    const { output } = await build({
+      ...config,
+      configFile: path.join(root, 'vite.db-slimming-worker.config.ts'),
+      logLevel: 'silent',
+      build: { ...config.build, write: false },
+    });
+    expect(output.find((chunk) => chunk.isEntry)).toMatchObject({
+      fileName: 'betaProbeProcess.js',
+      imports: expect.arrayContaining(['node:sqlite']),
+    });
+  });
+
+  it.each([false, true])('keeps the Forge builder for preloads, renderers and packaging (isProd=%s)', async (isProd) => {
+    const plugin = serializeCiVitePackaging(
+      new VitePlugin({
+        build: [
+          { target: 'main', entry: 'entry.ts', config: 'main.ts' },
+          { target: 'preload', entry: 'preload.ts', config: 'preload.ts' },
+        ],
+        renderer: [{ name: 'window', config: 'renderer.ts' }],
+      }),
+      false,
+      { loadConfig: async () => ({ config: {} }) },
+    );
+    plugin.setDirectories(tempRoot);
+    plugin.isProd = isProd;
+    const [main, preload] = await plugin.configGenerator.getBuildConfigs();
+    const [renderer] = await plugin.configGenerator.getRendererConfig();
+    expect(typeof main.forgeViteBuild).toBe(isProd ? 'undefined' : 'function');
+    expect(preload.forgeViteBuild).toBeUndefined();
+    expect(renderer.forgeViteBuild).toBeUndefined();
+    expect(preload.build.rollupOptions.output.inlineDynamicImports).toBe(true);
+    expect(main.build.watch).toEqual(isProd ? null : {});
   });
 
   it('enforces bounded concurrency across pooled prePackage tasks and honors CINDY_VITE_CONCURRENCY', async () => {

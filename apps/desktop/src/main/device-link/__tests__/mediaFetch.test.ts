@@ -21,7 +21,7 @@ vi.mock('../remoteControlAccess.js', () => ({
     return () => { access.revoke = () => {}; };
   },
 }));
-import { withAgentNetMediaTarget } from '../agentNetMediaRouting.js';
+import { agentNetMediaDestination, installAgentNetMediaBackend, withAgentNetMediaTarget } from '../agentNetMediaRouting.js';
 const uploadLocalFile = vi.hoisted(() => vi.fn());
 vi.mock('../mediaTransfer.desktop.js', async () => ({
   uploadLocalFile, removeRemote,
@@ -1078,6 +1078,129 @@ describe('fetchLocalMediaToOss — baseDir / maxBytes 服务端强制约束', ()
     expect(nonReusable.ossKey).toBe('oss/non-reusable-mp4');
     expect(uploadLocalFile).toHaveBeenCalledTimes(2);
   });
+  it('falls back to percent-decoded path on ENOENT (e.g. Application%20Support) while blocking sensitive decoded paths and preserving literal %20 files', async () => {
+    const encoded = path.resolve('/Users/test/Library/Application%20Support/CindyGlobal/preview.png');
+    const decoded = path.resolve('/Users/test/Library/Application Support/CindyGlobal/preview.png');
+    realpathMock.mockImplementation(async (p: string) => {
+      if (p === encoded) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      if (p === decoded) return decoded;
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
+
+    const resolved = await resolveAuthorizedMedia({
+      url: `xdt-file://local/?path=${encodeURIComponent(encoded)}`,
+    });
+    expect(resolved.absPath).toBe(decoded);
+    expect(resolved.uploadExtHint).toBe('.png');
+
+    const encodedSsh = path.join(os.homedir(), '%2essh', 'id_rsa.png');
+    const decodedSsh = path.join(os.homedir(), '.ssh', 'id_rsa.png');
+    realpathMock.mockClear();
+    realpathMock.mockImplementation(async (p: string) => {
+      if (p === encodedSsh) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return p;
+    });
+    await expect(
+      resolveAuthorizedMedia({ url: `xdt-file://local/?path=${encodeURIComponent(encodedSsh)}` }),
+    ).rejects.toThrow(/敏感目录/);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(encodedSsh);
+    expect(realpathMock).not.toHaveBeenCalledWith(decodedSsh);
+
+    const literal = path.resolve('/tmp/report%20final.png');
+    realpathMock.mockClear();
+    realpathMock.mockImplementation(async (p: string) => p);
+    const literalRes = await resolveAuthorizedMedia({
+      url: `xdt-file://local/?path=${encodeURIComponent(literal)}`,
+    });
+    expect(literalRes.absPath).toBe(literal);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(literal);
+  });
+});
+
+describe('local reads for a requester without an encrypted relay recipient', () => {
+  const url = 'xdt-image://sess/chat.png';
+  const thumb = Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPVP8 tiny');
+  const relay = { scope: null as string | null, ownerChanged: false, scopeLookups: 0 };
+  const invoke = (arg: unknown) => withAgentNetMediaTarget('phone', () => fetchLocalMediaToOss(arg));
+  beforeEach(() => {
+    Object.assign(relay, { scope: null, ownerChanged: false, scopeLookups: 0 });
+    installAgentNetMediaBackend({
+      guard: () => () => { if (relay.ownerChanged) throw new Error('AGENT_NET_OWNER_CHANGED'); },
+      available: () => relay.scope !== null,
+      cacheScope: () => {
+        agentNetMediaDestination();
+        relay.scopeLookups++;
+        if (relay.scope === null) throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+        return relay.scope;
+      },
+      upload: async () => null, open: async () => new Response(), remove: async () => {},
+    });
+    imageResolve.mockReturnValue({ absPath: '/cache/chat.png', mimeType: 'image/png' });
+    __testing.setThumbnailRenderer(async () => thumb);
+  });
+  afterEach(() => installAgentNetMediaBackend(null));
+
+  it('returns authorized inline thumbnails and local prepares before resolving a relay recipient', async () => {
+    const inlineThumb = { ossKey: '', mimeType: 'image/webp', size: thumb.byteLength, inlineBase64: thumb.toString('base64') };
+    expect(await invoke({ url, thumbnail: true })).toEqual(inlineThumb);
+    expect(await invoke({ url, prepareOnly: true, thumbnail: true })).toEqual(inlineThumb);
+    const prepared = await invoke({ url, prepareOnly: true });
+    expect(prepared).toMatchObject({ ossKey: '', size: 42, mimeType: 'image/png', inlineBase64: Buffer.alloc(42, 7).toString('base64') });
+    expect(prepared.version).toMatch(/^[a-f0-9]{64}$/);
+    expect(await invoke({ url, prepareOnly: true, metadataOnly: true })).toMatchObject({ ossKey: '', transferRequired: true, version: prepared.version });
+    expect(relay.scopeLookups).toBe(0);
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
+  it('still requires the relay recipient before any upload cache lookup, upload or file export', async () => {
+    await expect(invoke({ url })).rejects.toThrow('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+    __testing.setThumbnailRenderer(async () => null);
+    await expect(invoke({ url, thumbnail: true })).rejects.toThrow('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+    const fileUrl = 'xdt-file://open?path=' + encodeURIComponent(path.resolve('work/clip.mp4'));
+    statMock.mockResolvedValue({ isFile: () => true, size: 64 * 1024 * 1024, mtimeMs: 1000 });
+    const metadata = await invoke({ url: fileUrl, prepareOnly: true, metadataOnly: true });
+    expect(metadata.supportsFileExport).toBe(true);
+    await expect(invoke({ url: fileUrl, fileExport: { action: 'start', version: metadata.version } }))
+      .rejects.toThrow('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps upload cache entries isolated by relay recipient and cancels exports when it changes', async () => {
+    relay.scope = 'relay-a';
+    uploadLocalFile.mockResolvedValueOnce({ key: 'for-a', size: 42, contentType: 'image/png' })
+      .mockResolvedValueOnce({ key: 'for-b', size: 42, contentType: 'image/png' });
+    expect((await invoke({ url })).ossKey).toBe('for-a');
+    relay.scope = 'relay-b';
+    expect((await invoke({ url })).ossKey).toBe('for-b');
+    relay.scope = 'relay-a';
+    expect((await invoke({ url })).ossKey).toBe('for-a');
+    expect(uploadLocalFile).toHaveBeenCalledTimes(2);
+
+    const fileUrl = 'xdt-file://open?path=' + encodeURIComponent(path.resolve('work/clip.mp4'));
+    const size = 64 * 1024 * 1024;
+    statMock.mockResolvedValue({ isFile: () => true, size, mtimeMs: 1000 });
+    uploadLocalFile.mockResolvedValueOnce({ key: 'exported', size, contentType: 'video/mp4' });
+    const metadata = await invoke({ url: fileUrl, prepareOnly: true, metadataOnly: true });
+    const job = await invoke({ url: fileUrl, fileExport: { action: 'start', version: metadata.version } });
+    await vi.waitFor(() => expect(uploadLocalFile).toHaveBeenCalledTimes(3));
+    relay.scope = 'relay-b';
+    await expect(invoke({ fileExport: { action: 'status', transferId: job.transferId } })).rejects.toThrow('ACCESS_REVOKED');
+    expect(removeRemote).toHaveBeenCalledExactlyOnceWith('exported', expect.any(Function));
+  });
+
+  it('rechecks the Agent-Net owner and file authorization before inline reads', async () => {
+    imageResolve.mockImplementationOnce(() => { relay.ownerChanged = true; return { absPath: '/cache/chat.png', mimeType: 'image/png' }; });
+    await expect(invoke({ url, thumbnail: true })).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
+    relay.ownerChanged = false;
+    imageResolve.mockImplementationOnce(() => { relay.ownerChanged = true; return { absPath: '/cache/chat.png', mimeType: 'image/png' }; });
+    await expect(invoke({ url, prepareOnly: true })).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
+    relay.ownerChanged = false;
+    const sensitive = 'xdt-file://local/?path=' + encodeURIComponent(path.join(os.homedir(), '.ssh', 'id_rsa.png'));
+    await expect(invoke({ url: sensitive, thumbnail: true })).rejects.toThrow(/敏感目录/);
+    await expect(invoke({ url: sensitive, prepareOnly: true })).rejects.toThrow(/敏感目录/);
+    expect(openMock).not.toHaveBeenCalled();
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
 });
 
 describe('__testing.isInsideRealDir', () => {
@@ -1087,5 +1210,61 @@ describe('__testing.isInsideRealDir', () => {
     expect(inside(path.resolve('/a/b'), path.resolve('/a/b'))).toBe(true);
     expect(inside(path.resolve('/a/c.png'), path.resolve('/a/b'))).toBe(false);
     expect(inside(path.resolve('/a/bb/c.png'), path.resolve('/a/b'))).toBe(false);
+  });
+});
+
+describe('same-account media first response and versioned playback', () => {
+  const url = 'xdt-file://open?path=' + encodeURIComponent(path.resolve('work/video.mp4'));
+  const prepare = { url, prepareOnly: true, metadataOnly: true };
+  const size = 3 * 1024 * 1024;
+  const invoke = (arg: object, peer = 'phone') => withAgentNetMediaTarget(peer, () => fetchLocalMediaToOss({ ...prepare, ...arg }));
+  beforeEach(() => {
+    statMock.mockResolvedValue({ isFile: () => true, size, mtimeMs: 1000 });
+  });
+
+  it('piggybacks only the requested prefix and honors the exact byte interval', async () => {
+    const read = vi.fn(async (bytes: Buffer, offset: number, length: number, start: number) => {
+      bytes.fill(start % 251, offset, offset + length);
+      return { bytesRead: length };
+    });
+    const close = vi.fn();
+    openMock.mockImplementation(async () => ({ stat: statMock, read, close }));
+    const old = await invoke({});
+    expect(old.playbackBase64).toBeUndefined();
+    const first = await invoke({ mediaStart: 'video' });
+    expect(first).toMatchObject({ transferRequired: true, version: old.version, size, playbackOffset: 0 });
+    expect(Buffer.from(first.playbackBase64!, 'base64').length).toBe(128 * 1024);
+    const start = size - 13;
+    const tail = await invoke({ playbackRange: { start, end: size - 1, version: first.version } });
+    expect(tail.playbackOffset).toBe(start);
+    expect(Buffer.from(tail.playbackBase64!, 'base64')).toEqual(Buffer.alloc(13, start % 251));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledTimes(3);
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects out-of-bounds ranges, oversized responses and version changes before or during reads', async () => {
+    const { version } = await invoke({});
+    for (const playbackRange of [
+      { start: -1, end: 5, version }, { start: size - 1, end: size, version },
+      { start: 0, end: 256 * 1024, version }, { start: 0, end: 1, version: 'a'.repeat(64) },
+    ]) await expect(invoke({ playbackRange })).rejects.toThrow(/FILE_PEER_(RANGE|CHANGED)/);
+    openMock.mockImplementationOnce(async () => ({
+      stat: vi.fn().mockResolvedValueOnce({ isFile: () => true, size, mtimeMs: 1000 })
+        .mockResolvedValueOnce({ isFile: () => true, size, mtimeMs: 2000 }),
+      read: async () => ({ bytesRead: 12 }), close: vi.fn(),
+    }));
+    await expect(invoke({ playbackRange: { start: 0, end: 11, version } })).rejects.toThrow('FILE_PEER_CHANGED');
+  });
+
+  it.each([112997, 152225, 386181, 508321, 524288])('sends a %i-byte image once and keeps validation and shared scope metadata-only', async bytes => {
+    const request = { url: url.replace('mp4', 'png'), mediaStart: 'image' };
+    statMock.mockResolvedValue({ isFile: () => true, size: bytes, mtimeMs: 1000 });
+    const image = await invoke(request);
+    expect(Buffer.from(image.inlineBase64!, 'base64').equals(Buffer.alloc(bytes, 7))).toBe(true);
+    expect((await invoke({ url: request.url })).inlineBase64).toBeUndefined();
+    expect((await invoke(request, sharedTaskHostPeer('task', 'peer'))).inlineBase64).toBeUndefined();
+    statMock.mockResolvedValue({ isFile: () => true, size: 524289, mtimeMs: 1000 });
+    expect(await invoke(request)).toMatchObject({ transferRequired: true });
   });
 });

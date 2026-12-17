@@ -77,6 +77,9 @@ const deviceInvokes = [
   ['maker:orca:remote-worker:caps',
     '设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。',
     'apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
+  ['maker:orca:remote-worker:worktree:v1',
+    '仅同账号设备互联。桌面执行端处理自有 worktree，Node Host 明确拒绝且不声明该能力。',
+    'apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts、apps/host/src/device-link.ts'],
   ['maker:orca:remote-worker:release',
     '结束运行时向成员设备释放；Host receiver 处理 release。',
     'apps/host/src/device-link.ts:1145、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
@@ -231,6 +234,9 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(methodBody('bindRemoteWorkerBridge'), 'createOrcaRemoteWorkerBridge')
     && call(methodBody('handleRemoteWorkerBridge'), 'remoteWorkerBridge.handle')
     && call(registered(device, 'registry.register', bridge), 'orca.handleRemoteWorkerBridge'));
+  add('maker:orca:remote-worker:worktree:v1',
+    call(registered(device, 'registry.register', 'maker:orca:remote-worker:worktree:v1'), 'throwIpcError',
+      ([code]) => code?.text === 'UNSUPPORTED_CAPABILITY'));
   const injectedWorker = property(options, 'remoteWorker')?.initializer;
   const handoff = first(device, n => ts.isIfStatement(n) && n.expression.getText() === 'handoff')?.thenStatement;
   const worker = first(handoff, n => ts.isIfStatement(n) && n.expression.getText() === 'bindWorker')?.thenStatement;
@@ -243,7 +249,7 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(injectedWorker, 'createHostRemoteWorker') && variable(device, 'bindWorker')?.getText() === 'deps.remoteWorker'
     && call(variable(receiver, 'receiver'), 'bindWorker') && call(receiver, 'receiver[method]')) {
     const workerHost = fn(file('apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts'), 'createOrcaRemoteWorkerHost');
-    const returned = first(workerHost?.body, n => ts.isReturnStatement(n))?.expression;
+    const returned = workerHost?.body?.statements.find(ts.isReturnStatement)?.expression;
     const hostReceiver = first(fn(file('apps/host/src/agent/orca-remote-worker.ts'), 'createHostRemoteWorker')?.body,
       n => ts.isReturnStatement(n) && n.expression && ts.isCallExpression(n.expression)
         && n.expression.expression.getText() === 'createOrcaRemoteWorkerHost');

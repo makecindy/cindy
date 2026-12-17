@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { answerLocalAgentConfirmation } from './settingsCore.js';
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron';
 import type { LocalAgentConfirmation } from '../../shared/localAgent.js';
@@ -31,9 +32,9 @@ export async function confirmLocalAgent(copy: Copy, signal?: AbortSignal): Promi
     tracked.add(contents);
     const cancel = () => bridge.cancelRequester(contents.id);
     parent.on('close', cancel);
-    contents.once('destroyed', cancel);
-    contents.on('render-process-gone', cancel);
-    contents.on('did-start-navigation', (_event, _url, _sameDocument, mainFrame) => {
+    onceWebContentsEvent(contents, 'destroyed', cancel);
+    onWebContentsEvent(contents, 'render-process-gone', cancel);
+    onWebContentsEvent(contents, 'did-start-navigation', (_event, _url, _sameDocument, mainFrame) => {
       if (mainFrame) cancel();
     });
   }

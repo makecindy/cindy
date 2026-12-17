@@ -17,6 +17,7 @@ import {
   assertTaskActionCurrent,
   captureTaskActionDeliveryGuard,
   copyLocalTaskActionDeliveryBaseline,
+  readTaskActionDispatchReceipt,
   type TaskActionDeliveryGuard,
 } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { buildSessionCreatedBy } from '../../../desktop/src/shared/sessionOrigin.js';
@@ -47,6 +48,7 @@ export function createHostGroupTaskTool(ports: {
     silent,
     idempotencyKey: _idempotencyKey,
     signal,
+    onLocalSessionAllocationChanged,
     filePaths: _filePaths,
     expiresAtMs: _expiresAtMs,
     ...options
@@ -62,6 +64,7 @@ export function createHostGroupTaskTool(ports: {
     const returningResult = !input && Boolean(target && ports.isTaskCardOpener(dispatcherSessionId, target));
     if (!input && !returningResult) return unavailable;
     const taskAction = captureTaskActionDeliveryGuard();
+    const dispatchReceipt = readTaskActionDispatchReceipt(target, dispatcherSessionId);
     const proof = input ? await ports.authority.authorizeOwnerAction(dispatcherSessionId, input).catch(() => null) : null;
     if (input && !proof) return unavailable;
     const assertGroupCurrent = () => {
@@ -134,6 +137,7 @@ export function createHostGroupTaskTool(ports: {
           messageClientId: senderMessageClientId,
         }) ?? undefined,
         ...(signal ? { signal } : {}),
+        ...(onLocalSessionAllocationChanged ? { onLocalSessionAllocationChanged } : {}),
       });
       if (!result.ok) {
         const errorCode =
@@ -160,10 +164,12 @@ export function createHostGroupTaskTool(ports: {
     try {
       const delivery: SessionHandoffSendParams = {
         targetSessionId: id, ...forwarded, clientId: randomUUID(),
+        ...(created ? { handoffFirstInput: true as const } : {}),
         ...(target && requestedDelivery === 'steer' ? { delivery: 'steer' as const } : {}),
         origin: { kind: 'session', senderSessionId: dispatcherSessionId, senderSessionTitle: source.title, displayText: message,
           ...(senderMessageClientId ? { senderMessageClientId } : {}),
-          ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}) },
+          ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}),
+          ...(dispatchReceipt ? { dispatchReceipt } : {}) },
         taskActionDeliveryGuard: guard, resumeWithStoredPermissionMode: true,
         ...(silent === true
           ? {

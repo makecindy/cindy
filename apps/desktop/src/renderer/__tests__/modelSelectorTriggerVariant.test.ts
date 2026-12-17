@@ -601,6 +601,44 @@ describe('resolveRemoteModelListStatus', () => {
       }),
     ).toBe('ready');
   });
+
+  it('keeps multi-agent remote pickers ready when optional pi is unregistered', () => {
+    const piUnregistered = {
+      capabilities: null,
+      loading: false,
+      error: "[MAKER_NOT_FOUND] Agent 'pi' is not registered (available: claude-code, codex)",
+    };
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: null,
+        cc: ready,
+        codex: ready,
+        pi: piUnregistered,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('ready');
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: 'pi',
+        cc: ready,
+        codex: ready,
+        pi: piUnregistered,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('error');
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: null,
+        cc: ready,
+        codex: ready,
+        pi: failed,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('error');
+  });
 });
 
 function measurePanesAt(width: number): () => void {
@@ -1308,7 +1346,6 @@ describe('ModelSelector trigger variants', () => {
       act(() => notifyComposerResize?.());
       expect(within(trigger()).getByText('超高')).toBeTruthy();
 
-      Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 72 });
       providersRef.providers = [
         {
           id: 'anthropic',
@@ -1335,6 +1372,7 @@ describe('ModelSelector trigger variants', () => {
       const fastProps = { ...props, fastMode: true };
       view.rerender(React.createElement(ModelSelector, fastProps));
       expect(trigger().querySelector('.lucide-zap')).not.toBeNull();
+      Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 72 });
       act(() => notifyComposerResize?.());
       expect(within(trigger()).queryByText('超高')).toBeNull();
       Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 128 });

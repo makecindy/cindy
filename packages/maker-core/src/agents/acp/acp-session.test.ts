@@ -22,6 +22,7 @@ import { AcpLineDecoder, AcpLineTooLongError, type AcpLineTransport, type AcpTra
 import {
   ACP_IN_TURN_TEXT_IDLE_MS,
   AcpAccountError,
+  AcpActionRequiredError,
   AcpAuthRequiredError,
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
@@ -1018,6 +1019,67 @@ describe('AcpSession turns', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  const disabledServiceNotice = [
+    '⚠ This service has been disabled in this account for violation of Terms of Service.',
+    'Please submit an appeal to continue using this product.',
+    'Submit Appeal: https://antigravity.google.com/appeal',
+  ].join('\n');
+  const agyProvider = 'acp-plugin:cindy-antigravity-acp:agy';
+
+  it('keeps a split Antigravity service notice out of live and final assistant text across idle flushes', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent, { providerId: agyProvider + ':account:demo' });
+      await session.send({ type: 'user', content: 'hello' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const notice = disabledServiceNotice.replace('⚠', '⚠️').replaceAll('\n', '\r\n');
+      for (const text of ['⚠', notice.slice(1, 45), notice.slice(45)]) {
+        agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text } });
+        await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
+        expect(events.filter(event => event.type === 'text')).toEqual([]);
+      }
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
+        type: 'error',
+        data: { isTerminal: true, reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' },
+      }));
+      expect(events.some(event => event.type === 'text' || event.type === 'done')).toBe(false);
+      expect(JSON.stringify(events)).not.toContain('antigravity.google.com/appeal');
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['notice only', agyProvider, [[disabledServiceNotice]], 'error'],
+    ['quoted in a reply', agyProvider, [['Example:\n', disabledServiceNotice]], 'done'],
+    ['after a separate answer', agyProvider, [['Example:'], [disabledServiceNotice]], 'done'],
+    ['answer continues', agyProvider, [[disabledServiceNotice, '\nHere is what it means.']], 'done'],
+    ['separate follow-up', agyProvider, [[disabledServiceNotice], ['More context']], 'done'],
+    ['incomplete notice', agyProvider, [[disabledServiceNotice.split('\n')[0]!]], 'done'],
+    ['other engine', 'acp-plugin:demo:other', [[disabledServiceNotice]], 'done'],
+  ] as const)('checks the full response before classifying a disabled service (%s)', async (_label, providerId, messages, terminal) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { providerId });
+    await session.send({ type: 'user', content: 'hello' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    for (const [index, chunks] of messages.entries()) {
+      for (const text of chunks) {
+        agent.update({ sessionUpdate: 'agent_message_chunk', messageId: String(index), content: { type: 'text', text } });
+      }
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminal));
+    const expected = terminal === 'done' ? messages.flat().join('') : '';
+    const textEvents = events.filter(event => event.type === 'text').map(event => event.data as { text: string; isFinal: boolean });
+    for (const isFinal of [false, true]) {
+      expect(textEvents.filter(event => event.isFinal === isFinal).map(event => event.text).join('')).toBe(expected);
+    }
+    await session.close();
   });
 
   it('refreshes a running tool when only its ACP kind or locations arrive', async () => {
@@ -2055,7 +2117,12 @@ describe('AcpSession per-turn permission gate', () => {
     await expect(session.send({ type: 'user', content: 'from the group' }, policyTurn)).rejects.toMatchObject({
       code: 'TURN_PERMISSION_POLICY_UNSUPPORTED', agentKind: 'acp', permissionMode: 'ask',
     });
-    await session.send({ type: 'user', content: 'welcome' }, { toolsDisabled: true });
+    expect(() => session.validateSendOptions({ toolsDisabled: true })).toThrow(TurnPermissionPolicyUnsupportedError);
+    await expect(session.send({ type: 'user', content: 'guest input' }, { toolsDisabled: true })).rejects.toMatchObject({
+      code: 'TURN_PERMISSION_POLICY_UNSUPPORTED', agentKind: 'acp', permissionMode: 'ask',
+    });
+    expect(agent.prompts).toHaveLength(0);
+    await session.send({ type: 'user', content: 'welcome' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
     expect(agent.prompts[0]!.params).not.toHaveProperty('_meta');
     expect(agent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: 'welcome' }]);
@@ -2295,6 +2362,110 @@ describe('AcpSession stop and failure', () => {
     await handle.close();
   });
 
+  it('uses bounded user-facing text over the legacy login code at session creation', async () => {
+    const warn = vi.fn();
+    const agent = createFakeAgent({
+      handlers: {
+        'session/new': () => {
+          throw Object.assign(new Error('Hidden startup diagnostic'), {
+            code: -32000,
+            data: { _meta: { cindy: {
+              kind: 'action-required',
+              userMessage: '核\u0000对' + '🧪'.repeat(310),
+              userMessages: { 'en-us': 'Review your connection', en_US: 'Invalid', ja: '\u0007', fr: 42 },
+              action: 'unknown-action',
+            } } },
+          });
+        },
+      },
+    });
+    const error = await open(agent, { logger: { ...silentLogger, warn } }).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(AcpActionRequiredError);
+    expect((error as AcpActionRequiredError).actionRequired).toEqual({
+      kind: 'action-required',
+      userMessage: '核 对' + '🧪'.repeat(297),
+      userMessages: { 'en-US': 'Review your connection' },
+    });
+    expect(warn.mock.calls).toEqual([['acp: action required', {
+      kind: 'action-required', action: undefined, hasUserMessages: true,
+    }]]);
+  });
+
+  it.each([undefined, '\u0000\u0007'])('keeps the prompt fallback for an absent or empty user message (%s)', async (userMessage) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error('Ordinary failure'), {
+      code: -32603, data: { _meta: { cindy: { kind: 'action-required', userMessage } } },
+    }));
+    await vi.waitFor(() => expect(events.at(-1)?.data).toMatchObject({
+      reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): Ordinary failure',
+    }));
+    await session.close();
+  });
+
+  it('delivers the action and translations from prompt without logging plugin prose', async () => {
+    const warn = vi.fn();
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { logger: { ...silentLogger, warn } });
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error('Hidden turn diagnostic'), {
+      code: -32000,
+      data: { _meta: { cindy: {
+        kind: 'action-required',
+        userMessage: 'Review settings. token=fixture-secret-123',
+        action: 'open-plugin-settings',
+        userMessages: { ja: '設定を確認してください' },
+      } } },
+    }));
+    await vi.waitFor(() => expect(events.at(-1)?.data).toMatchObject({
+      reason: 'acp-action-required',
+      message: 'Review settings. token=[REDACTED]',
+      actionRequired: { action: 'open-plugin-settings', userMessages: { ja: '設定を確認してください' } },
+    }));
+    expect(warn.mock.calls).toEqual([['acp: action required', {
+      kind: 'action-required', action: 'open-plugin-settings', hasUserMessages: true,
+    }]]);
+    await session.close();
+  });
+
+  const inputOverflow = 'INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1110505.';
+
+  const overflow = { reason: 'context-overflow', usageLimit: false };
+  const failed = { reason: 'acp-request-failed' };
+
+  it.each([
+    [inputOverflow, overflow],
+    ['The input token count exceeds the maximum number of tokens allowed (1048576).', overflow],
+    ['upstream: input token count exceeds the maximum number of tokens allowed (1024).', overflow],
+    ['INVALID_ARGUMENT (code 400): invalid tool arguments', failed],
+    ['INVALID_ARGUMENT (code 400): The output token count exceeds the maximum number of tokens allowed (8192).', failed],
+    ['INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed per minute.', failed],
+    ['The input token count exceeds the maximum number of tokens allowed (1024) per minute.', failed],
+    [inputOverflow.replace('1110505', '1048576'), failed],
+    [inputOverflow.replace('1110505', '1024'), failed],
+    [inputOverflow.replace('1110505', '9007199254740992'), failed],
+    [inputOverflow.replace('(1048576)', '(0)'), failed],
+    [`request inline media budget exceeded: ${inputOverflow}`, { ...failed, sdkError: 'invalid_request', usageLimit: false }],
+  ] as const)('classifies one terminal ACP prompt failure without retrying: %s', async (message, expected) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true,
+      ...expected,
+      message: `ACP session/prompt failed (-32603): ${message}`,
+    });
+    expect(events.filter(event => event.type === 'error')).toHaveLength(1);
+    expect(agent.prompts).toHaveLength(1);
+    await session.close();
+  });
+
   it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -2314,6 +2485,11 @@ describe('AcpSession stop and failure', () => {
   });
 
   it.each([
+    {
+      kind: 'usage-limit',
+      message: inputOverflow,
+      expected: { reason: 'acp-usage-limit', message: inputOverflow, usageLimit: true },
+    },
     {
       kind: 'usage-limit',
       resetsAt: 1_900_000_000_000,
@@ -2417,6 +2593,30 @@ describe('AcpSession stop and failure', () => {
     }
   });
 
+  it('attributes a quota failure after a successful turn to the connected ACP source', async () => {
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { providerId });
+    try {
+      await session.send({ type: 'user', content: 'first' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+      await session.send({ type: 'user', content: 'next' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.prompts[1]!.settle.reject(Object.assign(new Error('Individual quota reached.'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'usage-limit', resetsAt: 1_900_000_000_000 } } },
+      }));
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+      expect(events.at(-1)?.data).toMatchObject({
+        reason: 'acp-usage-limit', providerId, usageResetAt: 1_900_000_000_000,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
   it('close() ends a running turn, closes the agent session and waits for the endpoint', async () => {
     const agent = createFakeAgent({
       agentCapabilities: { sessionCapabilities: { close: {} } },
@@ -2460,8 +2660,15 @@ describe('AcpSession model and effort', () => {
   });
 
   it('switches model through set_config_option and adopts the state the agent returns', async () => {
-    const switched = configOptions.map((option) => option.id === 'model' ? { ...option, currentValue: 'v4-pro' } : option);
-    const agent = createFakeAgent({ configOptions, handlers: { 'session/set_config_option': () => ({ configOptions: switched }) } });
+    const agent = createFakeAgent({
+      configOptions,
+      handlers: {
+        'session/set_config_option': (params) => ({
+          configOptions: configOptions.map((option) =>
+            option.id === params.configId ? { ...option, currentValue: String(params.value) } : option),
+        }),
+      },
+    });
     const { session } = await open(agent);
     const changes: string[] = [];
     session.onCapabilitiesChange((caps) => changes.push(caps.availableModels.find((model) => model.efforts.length > 0)?.id ?? ''));
@@ -2469,6 +2676,35 @@ describe('AcpSession model and effort', () => {
     expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-pro' } });
     expect(session.model).toBe('v4-pro');
     expect(changes).toEqual(['v4-pro']);
+    await session.setModel('default');
+    expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-flash' } });
+    expect(session.model).toBe('v4-flash');
+    const updatedModels = [
+      { value: 'v4-pro', name: 'V4 Pro' },
+      { value: 'v4-next', name: 'V4 Next' },
+    ];
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: 'v4-pro', options: updatedModels } : option),
+    });
+    const sentBeforeUpdatedDefault = agent.sent.length;
+    await session.setModel('default');
+    expect(session.model).toBe('v4-pro');
+    expect(agent.sent).toHaveLength(sentBeforeUpdatedDefault);
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: 'v4-removed', options: updatedModels } : option),
+    });
+    await session.setModel('default');
+    expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-pro' } });
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: '', options: [] } : option),
+    });
+    await session.setModel('default');
     await expect(session.setModel('gpt-x')).rejects.toThrow('does not offer');
   });
 

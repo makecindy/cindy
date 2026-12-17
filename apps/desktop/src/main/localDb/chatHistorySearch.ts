@@ -252,6 +252,7 @@ export async function prepareChatHistorySearch(
       hasMore: nextOffset !== null,
       poolSize: pool.length,
       poolCapped,
+      ...(pageBudget && offset === 0 ? { candidateMessageIds: pool.map(row => row.messageId) } : {}),
     };
   };
 }

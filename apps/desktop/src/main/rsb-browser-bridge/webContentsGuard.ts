@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { WebContents } from 'electron';
 
 export type GuardedWebContentsEvent = 'destroyed' | 'render-process-gone';
@@ -16,29 +17,6 @@ export interface RunWebContentsOpGuardOptions {
   timeoutMs: number;
   signal?: AbortSignal;
   additionalDestroyedTargets?: readonly GuardedWebContentsTarget[];
-}
-
-function attachOnce(
-  target: GuardedWebContentsTarget,
-  event: GuardedWebContentsEvent,
-  listener: () => void,
-): () => void {
-  const onceFn = target.once as
-    | ((ev: GuardedWebContentsEvent, fn: () => void) => unknown)
-    | undefined;
-  if (typeof onceFn !== 'function') return () => undefined;
-  onceFn.call(target, event, listener);
-  return () => {
-    try {
-      const removeFn = (target.removeListener ?? target.off) as
-        | ((ev: GuardedWebContentsEvent, fn: () => void) => unknown)
-        | undefined;
-      if (typeof removeFn === 'function') {
-        removeFn.call(target, event, listener);
-      }
-    } catch {
-    }
-  };
 }
 
 export async function runWebContentsOpWithGuard<T>(
@@ -84,18 +62,18 @@ export async function runWebContentsOpWithGuard<T>(
     }
 
     cleanups.push(
-      attachOnce(wc, 'destroyed', () =>
+      onceWebContentsEvent(wc, 'destroyed', () =>
         fail(new Error(`${opts.label} aborted: webContents destroyed`)),
       ),
     );
     cleanups.push(
-      attachOnce(wc, 'render-process-gone', () =>
+      onceWebContentsEvent(wc, 'render-process-gone', () =>
         fail(new Error(`${opts.label} aborted: render process gone`)),
       ),
     );
     for (const extra of opts.additionalDestroyedTargets ?? []) {
       cleanups.push(
-        attachOnce(extra, 'destroyed', () =>
+        onceWebContentsEvent(extra, 'destroyed', () =>
           fail(new Error(`${opts.label} aborted: host webContents destroyed`)),
         ),
       );

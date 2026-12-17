@@ -859,6 +859,12 @@ export function isCrossRegionProviderShareTarget(peerKey: string): boolean {
   return peer?.role === 'host' && isCrossRegionShare(peer.shareId);
 }
 
+export function canCancelCrossRegionInvokeBeforeWrite(peerKey: string): boolean {
+  const peer = parseProviderSharePeer(peerKey);
+  const client = peer?.role === 'host' ? stateForShare(peer.shareId)?.client : null;
+  return !!client?.isLinkReady(peerKey) && !client.needsLinkRecovery(peerKey);
+}
+
 export async function renewCrossRegionProviderShareLink(peerKey: string): Promise<void> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
@@ -909,7 +915,7 @@ function crossRegionClientStopped(client: DeviceLinkClient | null): boolean {
 }
 
 export async function crossRegionInvoke(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: ProviderMetadataReadOptions & { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true }): Promise<InvokeResultPayload> {
+  options?: ProviderMetadataReadOptions & { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -932,7 +938,7 @@ export async function crossRegionInvoke(peerKey: string, channel: string, args: 
 }
 
 async function crossRegionInvokeLive(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;

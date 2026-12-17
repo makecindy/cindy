@@ -276,6 +276,8 @@ describe('desktop Claude read-only allowlist', () => {
       'mcp__cindy_telegram_bot__get_chat',
       'mcp__cindy_feishu_bot__get_chat',
       'mcp__cindy_feishu_bot__get_message',
+      'mcp__cindy_group_history__search',
+      'mcp__cindy_group_history__get_images',
     ]);
   });
 
@@ -497,6 +499,27 @@ describe('desktop MCP approval policy', () => {
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_docs' })).toBe('prompt');
   });
 
+  it('auto-approves only the two read-only group history tools', () => {
+    for (const toolName of ['search', 'get_images']) {
+      expect(
+        getDesktopMcpToolApprovalPolicy({
+          serverName: 'cindy_group_history',
+          toolName,
+          toolParams: { query: '语音识别', limit: 5 },
+        }),
+      ).toBe('auto-approve');
+    }
+
+    expect(
+      getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_group_history',
+        toolName: 'save',
+        toolParams: {},
+      }),
+    ).toBe('prompt');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_group_history' })).toBe('prompt');
+  });
+
   it('auto-approves only explicitly reviewed builtin servers', () => {
     for (const serverName of [
       'cindy_android',
@@ -703,6 +726,57 @@ describe('helper task workspace and SkillHub publication authorization', () => {
       const expected = ['request', 'cancel'].includes(action) ? 'prompt-each-time' : 'auto-approve';
       expect(policy('teammate_workspace_migration', args)).toBe(expected);
       expect(policy('call_tool', { name: 'teammate_workspace_migration', args })).toBe(expected);
+    }
+  });
+
+  it('requires per-call confirmation for teammate deletion and all teammate management writes while allowing reads', () => {
+    for (const name of ['delete_teammate', 'create_teammate']) {
+      const args = { teammate_id: 'bot-grok', confirm_name: 'Grok', name: 'Grok' };
+      expect(policy(name, args)).toBe('prompt-each-time');
+      expect(policy('call_tool', { name, args })).toBe('prompt-each-time');
+    }
+    const readCases: Array<[string, Record<string, unknown>]> = [
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'project_repository' } }],
+      ['manage_teammate_profile', { teammate_id: 'b1', operation: { action: 'get' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'list_capabilities', kind: 'mcp' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'list_skills' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'read_skill', slug: 'brief' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'list_projects' } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'list' } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'read', filename: 'user_a.md' } }],
+      ['manage_teammate_voice', { teammate_id: 'b1', operation: { action: 'inspect' } }],
+      ['manage_teammate_voice', { teammate_id: 'b1', operation: { action: 'voices', route: { modelId: 'tts' } } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list_groups', connection_id: 'c1' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list_discord_channels', connection_id: 'c1' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'list_lanes', connection_id: 'c1' } }],
+    ];
+    for (const [name, args] of readCases) {
+      expect(policy(name, args)).toBe('auto-approve');
+      expect(policy('call_tool', { name, args })).toBe('auto-approve');
+    }
+    const writeCases: Array<[string, Record<string, unknown>]> = [
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'pause' } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'resume' } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'restart' } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'set_cloud_sync', enabled: false } }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'project_repository', retry: true } }],
+      ['manage_teammate_profile', { teammate_id: 'b1', operation: { action: 'update', expected_version: 1, name: 'X' } }],
+      ['manage_teammate_profile', { teammate_id: 'b1' }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'set_capability', kind: 'mcp', id: 'gh', joined: true } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'set_skill_enabled', slug: 's1', enabled: false } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'delete_skill', slug: 's1' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'set_project', project_id: 'a'.repeat(64), linked: true } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'update', filename: 'user_a.md', title: 'T', body: 'B', expected_updated_at: '1' } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'delete', filename: 'user_a.md', expected_updated_at: '1' } }],
+      ['manage_teammate_voice', { teammate_id: 'b1', operation: { action: 'apply', revision: 'a'.repeat(64), sentence_playback: true } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'remove_connection', connection_id: 'c1' } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'set_wechat_companion', assigned: true } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'set_x_companion', assigned: false } }],
+    ];
+    for (const [name, args] of writeCases) {
+      expect(policy(name, args)).toBe('prompt-each-time');
+      expect(policy('call_tool', { name, args })).toBe('prompt-each-time');
     }
   });
 

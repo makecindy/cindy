@@ -18,6 +18,8 @@ use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::RTCDataChannel;
+use webrtc::ice::mdns::MulticastDnsMode;
+use webrtc::ice::network_type::NetworkType;
 use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::ice_transport::ice_gatherer_state::RTCIceGathererState;
 use webrtc::ice_transport::ice_server::RTCIceServer;
@@ -57,6 +59,78 @@ async fn send_h264_child_cmd(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>, cmd: u
 async fn request_video_keyframe(encoder: &Mutex<H264Encoder>, capture_keyframe: &AtomicBool) {
     encoder.lock().await.request_keyframe();
     capture_keyframe.store(true, Ordering::SeqCst);
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Default)]
+struct WindowsFrameDelivery {
+    last_sent: Option<u64>,
+    failures: u32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl WindowsFrameDelivery {
+    fn should_skip(&self, hash: u64, force_keyframe: bool) -> bool {
+        !force_keyframe && self.last_sent == Some(hash)
+    }
+
+    fn record(
+        &mut self,
+        hash: u64,
+        outcome: WindowsFrameOutcome,
+        requested: bool,
+        keyframe: &AtomicBool,
+    ) -> Option<&'static str> {
+        let reason = match outcome {
+            WindowsFrameOutcome::Sent => {
+                self.last_sent = Some(hash);
+                self.failures = 0;
+                return None;
+            }
+            WindowsFrameOutcome::Skipped => {
+                if requested {
+                    keyframe.store(true, Ordering::SeqCst);
+                }
+                return None;
+            }
+            WindowsFrameOutcome::EncodeFailed => "windows-encode-failed",
+            WindowsFrameOutcome::WriteFailed => "windows-write-failed",
+        };
+        keyframe.store(true, Ordering::SeqCst);
+        self.failures += 1;
+        (self.failures >= 10).then_some(reason)
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+enum WindowsFrameOutcome {
+    Sent,
+    Skipped,
+    EncodeFailed,
+    WriteFailed,
+}
+
+#[cfg(any(target_os = "windows", test))]
+async fn write_windows_frame(
+    track: &TrackLocalStaticSample,
+    encoded: Option<Vec<u8>>,
+    duration: Duration,
+) -> WindowsFrameOutcome {
+    let Some(nal) = encoded else {
+        return WindowsFrameOutcome::EncodeFailed;
+    };
+    if nal.is_empty() {
+        return WindowsFrameOutcome::Skipped;
+    }
+    let sample = Sample {
+        data: Bytes::from(nal),
+        duration,
+        ..Default::default()
+    };
+    match track.write_sample(&sample).await {
+        Ok(()) => WindowsFrameOutcome::Sent,
+        Err(_) => WindowsFrameOutcome::WriteFailed,
+    }
 }
 
 struct ActiveSession {
@@ -102,7 +176,122 @@ impl ActiveSession {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IceMode {
+    Normal,
+    LoopbackOnly,
+}
+
+impl IceMode {
+    fn current() -> Self {
+        if cfg!(test) || std::env::var("CINDY_REMOTE_MEDIA_LOOPBACK_ONLY").as_deref() == Ok("1") {
+            Self::LoopbackOnly
+        } else {
+            Self::Normal
+        }
+    }
+
+    fn settings(self) -> SettingEngine {
+        let mut engine = SettingEngine::default();
+        if self == Self::LoopbackOnly {
+            engine.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
+            engine.set_network_types(vec![NetworkType::Udp4]);
+            engine.set_include_loopback_candidate(true);
+            engine.set_ip_filter(Box::new(|ip| ip == std::net::Ipv4Addr::LOCALHOST));
+        } else if std::env::var("CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE").as_deref() == Ok("1") {
+            engine.set_include_loopback_candidate(true);
+        }
+        engine
+    }
+
+    fn offer(
+        self,
+        sdp: String,
+        servers: &[IceServerConfig],
+        relay_only: bool,
+    ) -> Result<RTCSessionDescription> {
+        if self == Self::LoopbackOnly && (relay_only || !servers.is_empty()) {
+            return Err(anyhow!("loopback ICE does not allow servers or relay"));
+        }
+        let offer = RTCSessionDescription::offer(sdp).context("parse remote offer SDP")?;
+        if self == Self::LoopbackOnly {
+            validate_loopback_sdp(&offer)?;
+        }
+        Ok(offer)
+    }
+
+    fn validate_trickle(self, candidates: &[IceCandidateWire]) -> Result<()> {
+        if self == Self::LoopbackOnly {
+            for candidate in candidates {
+                let raw = candidate.candidate.as_str();
+                if !raw.is_empty()
+                    && !loopback_candidate(raw.strip_prefix("candidate:").unwrap_or(raw))
+                {
+                    return Err(anyhow!("invalid loopback ICE candidate"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn loopback_candidate(raw: &str) -> bool {
+    let fields: Vec<_> = raw.split_whitespace().collect();
+    let [_, "1" | "2", transport, priority, "127.0.0.1", port, "typ", "host", extensions @ ..] =
+        fields.as_slice()
+    else {
+        return false;
+    };
+    !raw.contains(['\r', '\n'])
+        && transport.eq_ignore_ascii_case("udp")
+        && priority.parse::<u32>().is_ok()
+        && port.parse::<u16>().is_ok_and(|p| p != 0)
+        && extensions.chunks(2).all(|pair| {
+            matches!(pair, ["generation" | "ufrag" | "network-id" | "network-cost", _])
+        })
+}
+
+fn validate_loopback_sdp(description: &RTCSessionDescription) -> Result<()> {
+    let parsed = description.unmarshal().context("parse loopback SDP")?;
+    let local_or_placeholder = |addr: &str| matches!(addr, "127.0.0.1" | "0.0.0.0");
+    if parsed.origin.address_type != "IP4" || !local_or_placeholder(&parsed.origin.unicast_address) {
+        return Err(anyhow!("invalid loopback SDP origin"));
+    }
+    let sections = std::iter::once((&parsed.connection_information, &parsed.attributes)).chain(
+        parsed.media_descriptions.iter().map(|m| (&m.connection_information, &m.attributes)),
+    );
+    for (connection, attributes) in sections {
+        if let Some(c) = connection {
+            if c.address_type != "IP4"
+                || !c.address.as_ref().is_some_and(|a| local_or_placeholder(&a.address))
+            {
+                return Err(anyhow!("invalid loopback SDP connection"));
+            }
+        }
+        for attr in attributes {
+            let value = attr.value.as_deref().unwrap_or_default();
+            let valid = match attr.key.as_str() {
+                "candidate" => loopback_candidate(value),
+                "remote-candidates" => false,
+                "rtcp" => match value.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    [port] => port.parse::<u16>().is_ok(),
+                    [port, "IN", "IP4", addr] => {
+                        port.parse::<u16>().is_ok() && local_or_placeholder(addr)
+                    }
+                    _ => false,
+                },
+                _ => true,
+            };
+            if !valid {
+                return Err(anyhow!("invalid loopback SDP target"));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct MediaHost {
+    ice_mode: IceMode,
     events_tx: mpsc::UnboundedSender<HostEvent>,
     failure_tx: mpsc::UnboundedSender<MediaFailure>,
     active: Option<ActiveSession>,
@@ -132,6 +321,7 @@ impl MediaHost {
         failure_tx: mpsc::UnboundedSender<MediaFailure>,
     ) -> Self {
         Self {
+            ice_mode: IceMode::current(),
             events_tx,
             failure_tx,
             active: None,
@@ -183,6 +373,7 @@ impl MediaHost {
             previous.shutdown().await;
         }
 
+        let offer = self.ice_mode.offer(sdp, &ice_servers, relay_only)?;
         let mut media_engine = MediaEngine::default();
         media_engine
             .register_default_codecs()
@@ -192,17 +383,10 @@ impl MediaHost {
         registry = register_default_interceptors(registry, &mut media_engine)
             .context("register default interceptors")?;
 
-        let mut setting_engine = SettingEngine::default();
-        if cfg!(test)
-            || std::env::var("CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE").as_deref() == Ok("1")
-        {
-            setting_engine.set_include_loopback_candidate(true);
-        }
-
         let api = APIBuilder::new()
             .with_media_engine(media_engine)
             .with_interceptor_registry(registry)
-            .with_setting_engine(setting_engine)
+            .with_setting_engine(self.ice_mode.settings())
             .build();
 
         let rtc_ice_servers: Vec<RTCIceServer> = ice_servers
@@ -656,7 +840,6 @@ impl MediaHost {
         }
 
         let answer_result: Result<String> = async {
-            let offer = RTCSessionDescription::offer(sdp).context("parse remote offer SDP")?;
             pc.set_remote_description(offer)
                 .await
                 .context("set remote description")?;
@@ -863,7 +1046,7 @@ impl MediaHost {
                                     return;
                                 }
                             };
-                            let mut last_hash: Option<u64> = None;
+                            let mut delivery = WindowsFrameDelivery::default();
                             let mut consecutive_errors: u32 = 0;
                             while !stopped_ref.load(Ordering::SeqCst) {
                                 let is_bg = bg_ref.load(Ordering::SeqCst);
@@ -887,11 +1070,10 @@ impl MediaHost {
                                         let force_kf = kf_ref.swap(false, Ordering::SeqCst);
                                         let (rgb, hash) =
                                             crate::windows_capture::bgra_to_rgb24_and_hash(&frame.bgra);
-                                        if !force_kf && last_hash == Some(hash) {
+                                        if delivery.should_skip(hash, force_kf) {
                                             tokio::time::sleep(frame_dur).await;
                                             continue;
                                         }
-                                        last_hash = Some(hash);
                                         let enc_clone = Arc::clone(&enc_ref);
                                         let w = frame.width as usize;
                                         let h = frame.height as usize;
@@ -905,16 +1087,10 @@ impl MediaHost {
                                         .await
                                         .ok()
                                         .and_then(|r| r.ok());
-                                        if let Some(nal) = encoded {
-                                            if !nal.is_empty() {
-                                                let _ = track_ref
-                                                    .write_sample(&Sample {
-                                                        data: Bytes::from(nal),
-                                                        duration: frame_dur,
-                                                        ..Default::default()
-                                                    })
-                                                    .await;
-                                            }
+                                        let outcome = write_windows_frame(&track_ref, encoded, frame_dur).await;
+                                        if let Some(reason) = delivery.record(hash, outcome, force_kf, &kf_ref) {
+                                            fail_session(&failure_tx, &stopped_ref, reason);
+                                            break;
                                         }
                                     }
                                     _ => {
@@ -978,6 +1154,7 @@ impl MediaHost {
             return Err(anyhow!("DESKTOP_VIDEO_STOPPED"));
         }
 
+        self.ice_mode.validate_trickle(&candidates)?;
         {
             let mut seen = session.seen_remote_candidates.lock().await;
             for cand in candidates {
@@ -1179,6 +1356,172 @@ mod tests {
     use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
     use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
 
+    const HOST: &str = "1 1 udp 2130706431 127.0.0.1 51000 typ host";
+
+    fn wire(candidate: &str) -> IceCandidateWire {
+        IceCandidateWire {
+            candidate: candidate.into(),
+            sdp_mid: None,
+            sdp_m_line_index: None,
+            username_fragment: None,
+        }
+    }
+
+    fn description(session: &str, media: &str) -> String {
+        format!(
+            "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n{session}m=video 9 UDP/TLS/RTP/SAVPF 96\r\n{media}"
+        )
+    }
+
+    #[test]
+    fn loopback_accepts_host_sdp_and_trickle_end_without_candidates() {
+        let mode = IceMode::current();
+        assert!(mode == IceMode::LoopbackOnly);
+        let media = format!(
+            "c=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\na=candidate:{HOST}\r\na=end-of-candidates\r\n"
+        );
+        mode.offer(description("", &media), &[], false).unwrap();
+        mode.offer(description("", ""), &[], false).unwrap();
+        mode.validate_trickle(&[
+            wire(HOST),
+            wire("candidate:2 2 UDP 123 127.0.0.1 51111 typ host generation 0 ufrag abc"),
+            wire(""),
+        ])
+        .unwrap();
+    }
+
+    #[test]
+    fn loopback_rejects_unsafe_targets_in_session_media_and_trickle_batches() {
+        let mode = IceMode::current();
+        for bad in [
+            "1 1 udp 1 127.0.0.2 9 typ host",
+            "1 1 udp 1 ::1 9 typ host",
+            "1 1 udp 1 0.0.0.0 9 typ host",
+            "1 1 udp 1 192.0.2.1 9 typ host",
+            "1 1 udp 1 host.local 9 typ host",
+            "1 1 tcp 1 127.0.0.1 9 typ host",
+            "1 1 udp 1 127.0.0.1 9 typ relay",
+            "1 1 udp 1 127.0.0.1 9 typ srflx",
+            "1 1 udp 1 127.0.0.1 9 typ host raddr 192.0.2.1 rport 9",
+            "1 1 udp 1 127.0.0.1 0 typ host",
+            "malformed",
+        ] {
+            let line = format!("a=candidate:{bad}\r\n");
+            for sdp in [description(&line, ""), description("", &line)] {
+                assert!(mode.offer(sdp, &[], false).is_err());
+            }
+            assert!(mode.validate_trickle(&[wire(bad)]).is_err());
+            assert!(mode
+                .validate_trickle(&[wire(HOST), wire(&format!("candidate:{bad}"))])
+                .is_err());
+        }
+        for line in [
+            "c=IN IP4 192.0.2.1\r\n",
+            "a=rtcp:9 IN IP4 192.0.2.1\r\n",
+            "a=remote-candidates:1 192.0.2.1 9\r\n",
+            "a=inactive\r\na=candidate:1 1 udp 1 192.0.2.1 9 typ host\r\n",
+        ] {
+            assert!(mode.offer(description("", line), &[], false).is_err());
+        }
+    }
+
+    #[test]
+    fn loopback_rejects_relay_and_servers_without_restricting_normal_signaling() {
+        let mode = IceMode::current();
+        let remote = "1 1 udp 1 192.0.2.1 9 typ relay";
+        let sdp = description("", &format!("a=candidate:{remote}\r\n"));
+        assert!(mode.offer(description("", ""), &[], true).is_err());
+        for url in ["stun:example.invalid", "turn:example.invalid"] {
+            let servers = [IceServerConfig {
+                urls: crate::protocol::IceUrls::Single(url.into()),
+                username: None,
+                credential: None,
+            }];
+            assert!(mode.offer(description("", ""), &servers, false).is_err());
+            IceMode::Normal.offer(sdp.clone(), &servers, true).unwrap();
+        }
+        IceMode::Normal.validate_trickle(&[wire(remote)]).unwrap();
+    }
+
+    async fn assert_loopback_gathering(pc: &RTCPeerConnection) {
+        use webrtc::ice::candidate::CandidateType;
+        use webrtc::ice_transport::ice_gathering_state::RTCIceGatheringState;
+        use webrtc::stats::StatsReportType;
+
+        assert_eq!(pc.ice_gathering_state(), RTCIceGatheringState::Complete);
+        let mut count = 0;
+        for report in pc.get_stats().await.reports.values() {
+            if let StatsReportType::LocalCandidate(candidate) = report {
+                assert!(candidate.ip == "127.0.0.1");
+                assert_eq!(candidate.network_type, NetworkType::Udp4);
+                assert_eq!(candidate.candidate_type, CandidateType::Host);
+                assert_ne!(candidate.port, 0);
+                count += 1;
+            }
+        }
+        assert!(count > 0, "ICE gathered no local candidates");
+    }
+
+    #[test]
+    fn windows_static_frame_retries_a_lost_keyframe_until_written() {
+        use WindowsFrameOutcome::*;
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        assert_eq!(delivery.record(7, Sent, true, &keyframe), None);
+        assert!(delivery.should_skip(7, false));
+        assert!(!delivery.should_skip(7, true));
+        assert_eq!(delivery.record(7, Skipped, true, &keyframe), None);
+        assert!(!delivery.should_skip(7, keyframe.swap(false, Ordering::SeqCst)));
+        assert_eq!(delivery.record(8, WriteFailed, false, &keyframe), None);
+        assert!(keyframe.swap(false, Ordering::SeqCst));
+        assert!(!delivery.should_skip(8, false));
+        keyframe.store(true, Ordering::SeqCst);
+        assert_eq!(delivery.record(8, Skipped, false, &keyframe), None);
+        assert!(keyframe.load(Ordering::SeqCst));
+        assert_eq!(delivery.record(8, Sent, true, &keyframe), None);
+        assert!(keyframe.load(Ordering::SeqCst));
+        assert!(delivery.should_skip(8, false));
+    }
+
+    #[tokio::test]
+    async fn windows_rate_control_skips_retry_changed_static_content_without_forcing_idr() {
+        let track = TrackLocalStaticSample::new(
+            RTCRtpCodecCapability::default(),
+            "video".into(),
+            "test".into(),
+        );
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        assert_eq!(delivery.record(1, WindowsFrameOutcome::Sent, true, &keyframe), None);
+        for _ in 0..60 {
+            assert!(!delivery.should_skip(2, false));
+            let outcome = write_windows_frame(&track, Some(Vec::new()), Duration::ZERO).await;
+            assert_eq!(delivery.record(2, outcome, false, &keyframe), None);
+            assert!(!keyframe.load(Ordering::SeqCst));
+            assert!(delivery.should_skip(1, false));
+        }
+    }
+
+    #[test]
+    fn windows_delivery_stops_after_ten_failures_without_a_successful_write() {
+        use WindowsFrameOutcome::*;
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        for _ in 0..9 {
+            assert_eq!(delivery.record(1, EncodeFailed, false, &keyframe), None);
+            assert!(keyframe.swap(false, Ordering::SeqCst));
+        }
+        assert_eq!(delivery.record(1, Sent, true, &keyframe), None);
+        for _ in 0..9 {
+            assert_eq!(delivery.record(2, WriteFailed, false, &keyframe), None);
+            assert_eq!(delivery.record(2, Skipped, true, &keyframe), None);
+        }
+        assert_eq!(
+            delivery.record(2, WriteFailed, true, &keyframe),
+            Some("windows-write-failed")
+        );
+    }
+
     #[tokio::test]
     async fn loopback_webrtc_h264_video_and_input_datachannel_end_to_end() {
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
@@ -1189,12 +1532,10 @@ mod tests {
         viewer_me.register_default_codecs().unwrap();
         let mut viewer_reg = Registry::new();
         viewer_reg = register_default_interceptors(viewer_reg, &mut viewer_me).unwrap();
-        let mut viewer_se = SettingEngine::default();
-        viewer_se.set_include_loopback_candidate(true);
         let viewer_api = APIBuilder::new()
             .with_media_engine(viewer_me)
             .with_interceptor_registry(viewer_reg)
-            .with_setting_engine(viewer_se)
+            .with_setting_engine(IceMode::current().settings())
             .build();
         let viewer_pc = Arc::new(
             viewer_api
@@ -1275,7 +1616,10 @@ mod tests {
         let offer = viewer_pc.create_offer(None).await.unwrap();
         let mut gather = viewer_pc.gathering_complete_promise().await;
         viewer_pc.set_local_description(offer).await.unwrap();
-        let _ = tokio::time::timeout(Duration::from_secs(3), gather.recv()).await;
+        tokio::time::timeout(Duration::from_secs(3), gather.recv())
+            .await
+            .expect("viewer ICE gathering timed out");
+        assert_loopback_gathering(&viewer_pc).await;
         let offer_sdp = viewer_pc.local_description().await.unwrap().sdp;
 
         let answer_sdp = host
@@ -1308,15 +1652,15 @@ mod tests {
             .expect("answer contains m=audio section");
         assert!(
             audio_section.contains("a=inactive"),
-            "requested but unsupported audio must be answered as a=inactive, got: {audio_section}"
+            "requested but unsupported audio must be answered as a=inactive"
         );
 
         let capture_keyframe = Arc::clone(&host.active.as_ref().unwrap().keyframe_needed);
         capture_keyframe.store(false, Ordering::SeqCst);
-        viewer_pc
-            .set_remote_description(RTCSessionDescription::answer(answer_sdp).unwrap())
-            .await
-            .unwrap();
+        assert_loopback_gathering(&host.active.as_ref().unwrap().pc).await;
+        let answer = RTCSessionDescription::answer(answer_sdp).unwrap();
+        validate_loopback_sdp(&answer).unwrap();
+        viewer_pc.set_remote_description(answer).await.unwrap();
 
         tokio::time::timeout(Duration::from_secs(8), async {
             while let Some(event) = events_rx.recv().await {

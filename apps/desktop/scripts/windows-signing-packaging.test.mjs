@@ -34,6 +34,7 @@ function createFakePackagedDir() {
     'Cindy.exe',
     'resources/cindy-updater.exe',
     'resources/remote-daemon/release/native/cindy-remote-media.exe',
+    'resources/remote-daemon/release/native/cindy-remote-launcher.exe',
     'resources/remote-daemon/release/native/cindy-windows-desktop-input.exe',
     'resources/remote-daemon/release/native/cindy-windows-desktop-host.exe',
     'resources/agent-net/cindy-agent-net.node',

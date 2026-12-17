@@ -256,6 +256,27 @@ describe('projectTaskInboxView', () => {
     expect(res.counts).toMatchObject({ inbox: 0, working: 1 });
   });
 
+  it('keeps a settled silent turn out of Pending from the persisted policy after live activity is lost', async () => {
+    const res = await projectTaskInboxView(
+      [
+        makeRow('silent-after-restart', { lastTurnInboxPolicy: 'silent' }),
+        makeRow('silent-then-notify', { lastTurnInboxPolicy: 'silent' }),
+        makeRow('ordinary', { lastTurnInboxPolicy: null }),
+      ],
+      { view: 'all' },
+      {
+        now: () => NOW,
+        readActivity: async (id) => idleActivity(id, id === 'silent-then-notify'
+          ? { phase: 'completed', attention: true, turnInboxPolicy: 'notify' }
+          : {}),
+      },
+    );
+    const sections = new Map(res.tasks.map((task) => [task.id, task.section]));
+    expect(sections.get('silent-after-restart')).toBeNull();
+    expect(sections.get('silent-then-notify')).toBe('inbox');
+    expect(sections.get('ordinary')).toBe('inbox');
+  });
+
   it('surfaces a teammate routine in inbox when filtered by teammateId', async () => {
     const routine = makeRow('teammate-routine', {
       source: 'bot',

@@ -53,6 +53,23 @@ function parse(result: XdtHelperToolResult) {
 }
 
 describe('send_to_session tool', () => {
+  it('accepts a receipt status only on a local reply and rejects other routes before delivery', async () => {
+    const { registry, sendToSession } = setup();
+    for (const args of [
+      { message: 'done', receipt_status: 'done' },
+      { message: 'done', receipt_status: 'done', target_session_id: 'remote::' + UUID },
+      { message: 'done', receipt_status: 'done', target_session_id: 'cindy://session/shared?device=scoped' },
+    ]) {
+      expect(parse(await registry.call('send_to_session', args))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+    expect(sendToSession).not.toHaveBeenCalled();
+    for (const target of [UUID, 'local::' + UUID]) {
+      expect(parse(await registry.call('send_to_session', { message: 'blocked', receipt_status: 'blocked', target_session_id: target })).ok).toBe(true);
+    }
+    expect(sendToSession).toHaveBeenCalledTimes(2);
+    expect(parse(await registry.call('send_to_session', { message: 'x', receipt_status: 'maybe', target_session_id: UUID })).ok).toBe(false);
+    expect(sendToSession).toHaveBeenCalledTimes(2);
+  });
   it('passes an absolute deadline to a local receiver and rejects unsupported routes', async () => {
     const { registry, sendToSession } = setup();
     const args = { message: 'fresh', expires_at: '2026-12-01T10:00:00+08:00' };
@@ -299,6 +316,7 @@ describe('send_to_session tool', () => {
       dispatcherSessionId: 'disp-1',
       title: 'issue #1',
       useWorktree: undefined,
+      onLocalSessionAllocationChanged: expect.any(Function),
     });
     expect(res.isError).toBeUndefined();
     expect(parse(res)).toEqual({
@@ -505,6 +523,7 @@ describe('send_to_session tool', () => {
       model: 'gpt-5.6-sol',
       effort: 'xhigh',
       fast: false,
+      onLocalSessionAllocationChanged: expect.any(Function),
     });
     expect(parse(res)).toMatchObject({
       ok: true,
