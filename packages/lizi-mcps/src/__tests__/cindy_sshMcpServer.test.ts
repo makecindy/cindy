@@ -437,6 +437,35 @@ describe('ssh_exec', () => {
     }
   });
 
+  it('includes explicit # xdt-maker:auth=key opt-in recovery guidance for SSH_AGENT_UNAVAILABLE', async () => {
+    const { pool } = makeFakePool([snapshot({ id: 'st' })]);
+    const { deps } = makeDeps(pool, {
+      ensureReady: async () => {
+        throw new Error('[SSH_AGENT_UNAVAILABLE] OpenSSH agent named pipe not available');
+      },
+    });
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
+      host: 'st',
+      command: 'echo NO_AGENT_OK',
+    });
+    expect(isError).toBe(true);
+    expect(payload.errorCode).toBe('SSH_AGENT_UNAVAILABLE');
+    const hint = String((payload.data as Record<string, unknown>).hint);
+    expect(hint).toContain('ssh-agent');
+    expect(hint).toContain('ssh-add');
+    expect(hint).toContain('~/.ssh/config');
+    expect(hint).toContain('~/.ssh/cindy.conf');
+    expect(hint).toContain('Include');
+    expect(hint).toContain('不要在 Include 后追加同名 Host 块');
+    expect(hint).toContain('# xdt-maker:auth=agent');
+    expect(hint).toContain('# xdt-maker:auth=key');
+    expect(hint).toContain('替换');
+    expect(hint).toContain('IdentityFile');
+    expect(hint).toContain('重新读取 ~/.ssh/config');
+    expect(hint).toContain('进程内存');
+    expect(hint).toContain('未加密');
+  });
+
   it('redacts local credential paths from ensureReady errors', async () => {
     const identityFile = '/Users/alice/.ssh/client-prod';
     const host = snapshot({ id: 'web-1', identityFile });

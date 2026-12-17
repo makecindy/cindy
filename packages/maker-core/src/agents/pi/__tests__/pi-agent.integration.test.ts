@@ -19,6 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PiAgent } from '../index.js';
+import { Maker } from '../../../maker.js';
+import type { SessionMeta, SessionStorage } from '../../../interfaces/session-storage.js';
 import { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { PiRpcProcess } from '../rpc-client.js';
 import * as sessionJsonlScan from '../session-jsonl-scan.js';
@@ -2670,6 +2672,103 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }
     },
   );
+
+  it('restores writable tools through authorized checkout and keeps native history and ordinary selections', { timeout: 60_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-worktree-resume-'));
+    const rows = new Map<string, SessionMeta>();
+    const storage: SessionStorage = {
+      async create(meta) { const row = { ...meta, createdAt: 1, updatedAt: 1 }; rows.set(row.id, row); return row; },
+      async get(id) { return rows.get(id) ?? null; },
+      async list() { return [...rows.values()]; },
+      async update(id, patch) { const row = { ...rows.get(id)!, ...patch }; rows.set(id, row); return row; },
+      async compareAndClearSdkSessionId(id, expected) {
+        const row = rows.get(id);
+        if (!row || row.sdkSessionId !== expected) return false;
+        row.sdkSessionId = undefined;
+        return true;
+      },
+      async delete(id) { rows.delete(id); },
+    };
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    const read = vi.fn(async () => 'pinned snapshot contents');
+    const activate = vi.fn(async () => { writeFileSync(path.join(root, 'README.md'), 'pinned snapshot contents'); });
+    const query = { requested: false, invoke: vi.fn(async () => 'synthetic query'),
+      snapshot: { commit: 'a'.repeat(40), read, activate, activated: false } };
+    const maker = new Maker({ agents: { pi: new PiAgent(deps) }, storage, logger: noopLogger,
+      lifecycleHooks: { prepareStartOptions: (_, options) => {
+        if (!query.snapshot.activated) { options.readOnlyTools = true; options.imProjectQuery = query; }
+      } },
+    });
+    let cold: AgentSessionHandle | undefined;
+    try {
+      const session = await maker.createSession({ id: 'checkout-tools', agentKind: 'pi', workingDir: root,
+        model: 'pi-test-model', permissionMode: 'bypassPermissions' });
+      const send = async (text: string) => {
+        const before = seenRequests.length;
+        const done = new Promise<void>((resolve, reject) => {
+          const stop = session.onEvent(event => {
+            if (event.type === 'error') { stop(); reject(new Error('Synthetic checkout turn failed')); }
+            if (event.type === 'done' && event.turnContinuationId === undefined) { stop(); resolve(); }
+          });
+        });
+        await session.send(text);
+        await done;
+        return seenRequests.slice(before).map(request => JSON.parse(request.body) as {
+          tools: Array<{ name: string }>; messages: unknown;
+        });
+      };
+      scriptedResponses.push(anthropicToolUseBody('cindy_project_query', {
+        operation: 'snapshot_read', arguments_json: '{"path":"README.md"}',
+      }), anthropicStreamBody('snapshot inspected'));
+      const pending = await send('Inspect pinned snapshot');
+      expect(read).toHaveBeenCalledOnce();
+      expect(activate).not.toHaveBeenCalled();
+      for (const name of ['bash', 'edit', 'write']) expect(pending[0].tools.map(tool => tool.name)).not.toContain(name);
+      const nativeFile = rows.get(session.id)!.sdkSessionId!;
+      const transcriptBefore = readFileSync(nativeFile, 'utf8');
+      scriptedResponses.push(anthropicToolUseBody('cindy_request_worktree', {}),
+        anthropicStreamBody('checkout requested'), anthropicStreamBody('checkout continued'));
+      const converted = await send('Apply the change');
+      expect(activate).toHaveBeenCalledOnce();
+      expect(rows.get(session.id)!.sdkSessionId).toBe(nativeFile);
+      expect(converted.at(-1)!.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(readFileSync(nativeFile, 'utf8').startsWith(transcriptBefore)).toBe(true);
+      expect(JSON.stringify(converted.at(-1)!.messages)).toContain('Inspect pinned snapshot');
+      scriptedResponses.push(anthropicToolUseBody('write', { path: 'result.txt', content: 'synthetic checkout write' }),
+        anthropicStreamBody('write complete'));
+      const hot = await send('Ordinary hot continuation');
+      expect(hot[0].tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(readFileSync(path.join(root, 'result.txt'), 'utf8')).toBe('synthetic checkout write');
+      await maker.shutdown();
+      const agent = new PiAgent(deps);
+      const options = { sessionId: 'checkout-tools', workingDir: root, model: 'pi-test-model',
+        permissionMode: 'bypassPermissions' as const, resumeSessionId: nativeFile };
+      const coldSend = async (text: string) => {
+        const before = seenRequests.length;
+        const done = (async () => { for await (const event of cold!.events()) if (event.type === 'done') break; })();
+        await cold!.send({ type: 'user', content: text });
+        await done;
+        return JSON.parse(seenRequests[before]!.body) as { tools: Array<{ name: string }>; messages: unknown };
+      };
+      cold = await agent.startSession(options);
+      const restored = await coldSend('Ordinary cold continuation');
+      expect(restored.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['bash', 'edit', 'write']));
+      expect(JSON.stringify(restored.messages)).toContain('Inspect pinned snapshot');
+      await cold.callNativeToolCatalog!('setActiveTools', [['read']]);
+      expect((await coldSend('Keep only my selected read tool')).tools.map(tool => tool.name)).toEqual(['read']);
+      await cold.close();
+      cold = await agent.startSession(options);
+      const reduced = (await coldSend('Resume my reduced selection')).tools.map(tool => tool.name);
+      expect(reduced.filter(name => ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'].includes(name))).toEqual(['read']);
+    } finally {
+      await cold?.close();
+      await maker.shutdown();
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it.each(['snapshot', 'startup'] as const)(
     'runs one read-only plan turn from %s, then restores ordinary tools',
