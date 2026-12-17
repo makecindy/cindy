@@ -2532,7 +2532,7 @@ export function getGhostManager(): GhostManager {
       },
       sourcesForInstance: (record, receipt) => {
         try {
-          const snapshot = getPluginMarketLedger().createListingLookup();
+          const snapshot = getPluginMarketLedger().createListingLookup({ trackCurrent: false });
           const lookup = snapshot.lookup({ ghostId: record.ghostId, namespace: record.namespace });
           const subject = resolveDefaultInstallSubject(getActiveAppSession());
           return {
@@ -4608,7 +4608,7 @@ function observePluginUsageForegroundInput(): void {
   sampleEnabledPluginsOnForegroundInput(async current => {
     const ghosts = await listAvailableGhostsAsync();
     if (!current()) return { identities: [], complete: false };
-    const ledger = getPluginMarketLedger().createListingLookup();
+    const ledger = getPluginMarketLedger().createListingLookup({ trackCurrent: false });
     return collectEnabledPluginUsageSample(ghosts, ledger.lookup, pluginUsageServerRoot());
   });
 }

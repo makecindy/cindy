@@ -4019,7 +4019,67 @@ function ModelSelectorContentView({
 
 const TAIL_RETRY_WIDTH_DELTA = 16;
 
-function useTailCollapse(
+export interface TriggerTailResetKeyInput {
+  dense: boolean;
+  compactToolbar: boolean;
+  ultraCompactToolbar: boolean;
+  engineIconOnly: boolean;
+  showSourceWarning: boolean;
+  showingPlaceholder: boolean;
+  isBudget: boolean;
+  language: string;
+  displayedEngineMarkVendor: string | null | undefined;
+  modelId: string;
+  modelLabelContent: string;
+  effort: string | null | undefined;
+  triggerFastOn: boolean | string;
+  fallbackBadge: string | null | undefined;
+  triggerEngineProviderId: string | null | undefined;
+  triggerEngineName: string | null | undefined;
+  triggerEngineModelId: string | null | undefined;
+  triggerEngineModelLabel: string | null | undefined;
+  triggerEngineEffort: string | null | undefined;
+  triggerEngineEffortLabel: string | null | undefined;
+  triggerEnginePending: boolean;
+  activePluginModelName: string | null | undefined;
+  shownModelGroupRowName: string | null | undefined;
+  agentName: string | null | undefined;
+  managedCustomCompactModelName: string | null | undefined;
+  shownModelGroupEffortLabel: string | null | undefined;
+}
+
+export function buildTriggerTailResetKey(input: TriggerTailResetKeyInput): string {
+  return [
+    input.dense ? '1' : '0',
+    input.compactToolbar ? '1' : '0',
+    input.ultraCompactToolbar ? '1' : '0',
+    input.engineIconOnly ? '1' : '0',
+    input.showSourceWarning ? '1' : '0',
+    input.showingPlaceholder ? '1' : '0',
+    input.isBudget ? '1' : '0',
+    input.language,
+    input.displayedEngineMarkVendor ?? '',
+    input.modelId,
+    input.modelLabelContent,
+    input.effort ?? '',
+    String(input.triggerFastOn),
+    input.fallbackBadge ?? '',
+    input.triggerEngineProviderId ?? '',
+    input.triggerEngineName ?? '',
+    input.triggerEngineModelId ?? '',
+    input.triggerEngineModelLabel ?? '',
+    input.triggerEngineEffort ?? '',
+    input.triggerEngineEffortLabel ?? '',
+    input.triggerEnginePending ? '1' : '0',
+    input.activePluginModelName ?? '',
+    input.shownModelGroupRowName ?? '',
+    input.agentName ?? '',
+    input.managedCustomCompactModelName ?? '',
+    input.shownModelGroupEffortLabel ?? '',
+  ].join('|');
+}
+
+export function useTailCollapse(
   enabled: boolean,
   composerRef: { readonly current: HTMLElement | null } | undefined,
   labelRef: { current: HTMLElement | null },
@@ -4027,19 +4087,29 @@ function useTailCollapse(
 ): boolean {
   const [collapsed, setCollapsedState] = useState(false);
   const collapsedRef = useRef(false);
+  const lastResetKeyRef = useRef(resetKey);
   const setCollapsed = useCallback((next: boolean) => {
     if (collapsedRef.current === next) return;
     collapsedRef.current = next;
     setCollapsedState(next);
   }, []);
-  useEffect(() => {
-    if (enabled) setCollapsed(false);
-  }, [enabled, resetKey, setCollapsed]);
   useLayoutEffect(() => {
-    if (!enabled || collapsed) return;
+    if (!enabled) {
+      lastResetKeyRef.current = resetKey;
+      setCollapsed(false);
+      return;
+    }
+    if (lastResetKeyRef.current !== resetKey) {
+      lastResetKeyRef.current = resetKey;
+      if (collapsed) {
+        setCollapsed(false);
+        return;
+      }
+    }
+    if (collapsed) return;
     const label = labelRef.current;
     if (label && label.scrollWidth > label.clientWidth + 1) setCollapsed(true);
-  });
+  }, [enabled, collapsed, resetKey, labelRef, setCollapsed]);
   useEffect(() => {
     const composer = composerRef?.current;
     if (!enabled || !composer || typeof ResizeObserver === 'undefined') return;
@@ -5035,7 +5105,34 @@ export function ModelSelector({
     showTriggerTail && !isFieldTrigger,
     composerRef,
     pillLabelRef,
-    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${displayedEngineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}|${managedCustomCompactModelName ?? ''}|${shownModelGroupEffortLabel ?? ''}`,
+    buildTriggerTailResetKey({
+      dense,
+      compactToolbar,
+      ultraCompactToolbar,
+      engineIconOnly,
+      showSourceWarning,
+      showingPlaceholder,
+      isBudget,
+      language: resolvedTranslationLanguage(i18n),
+      displayedEngineMarkVendor,
+      modelId,
+      modelLabelContent,
+      effort,
+      triggerFastOn,
+      fallbackBadge: fallbackOption?.badge,
+      triggerEngineProviderId: triggerEngine?.engine?.providerId,
+      triggerEngineName: triggerEngine?.name,
+      triggerEngineModelId: triggerEngine?.modelId,
+      triggerEngineModelLabel,
+      triggerEngineEffort: triggerEngine?.effort,
+      triggerEngineEffortLabel,
+      triggerEnginePending: Boolean(triggerEngine?.pending),
+      activePluginModelName: activePluginModel?.name,
+      shownModelGroupRowName: shownModelGroupRow?.name,
+      agentName,
+      managedCustomCompactModelName,
+      shownModelGroupEffortLabel,
+    }),
   );
   const showTriggerTailContent = showTriggerTail && !collapseTriggerTail;
   const engineMarkLabel = engineIconOnly && engineMarkOption
