@@ -21902,7 +21902,7 @@
           "pin": "Fixar no cabeçalho",
           "unpin": "Desafixar PR",
           "pinLimit": "Fixar até 3 PRs",
-          "reorderHint": "Use Alt+↑/↓ para reordenar dentro do grupo de fixados ou não fixados.",
+          "reorderHint": "Arraste para reordenar dentro do grupo de fixados ou não fixados.",
           "dragHandle": "Arraste para reordenar {{repo}} {{numberLabel}}",
           "remove": "Remover PR",
           "errors": {

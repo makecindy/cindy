@@ -21512,7 +21512,7 @@
           "pin": "固定到顶栏",
           "unpin": "取消固定",
           "pinLimit": "最多固定 3 个 PR",
-          "reorderHint": "按 Alt+↑/↓ 在已固定或未固定组内调整顺序。",
+          "reorderHint": "拖动可在已固定或未固定组内调整顺序。",
           "dragHandle": "拖动排序 {{repo}} {{numberLabel}}",
           "remove": "移除 PR",
           "errors": {

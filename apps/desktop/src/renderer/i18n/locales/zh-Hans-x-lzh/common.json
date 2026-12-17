@@ -21512,7 +21512,7 @@
           "pin": "固于顶列",
           "unpin": "解固",
           "pinLimit": "至多固 3 个 PR",
-          "reorderHint": "按 Alt+↑/↓ 于已固或未固之组内调序。",
+          "reorderHint": "曳之，可于已固或未固之组内调序。",
           "dragHandle": "拖而排序 {{repo}} {{numberLabel}}",
           "remove": "除 PR",
           "errors": {
