@@ -941,7 +941,7 @@ function FilePreviewPage({
   } else if (avKind) {
     if (!active && !retainPlayer) return null;
     content = (
-      <AvPreviewPage active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
+      <AvPreviewPage key={item.mtimeMs} active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
     );
   } else if (item.thumb === 'doc' ||
     richTextKindOf(item.relPath) === "diagram"

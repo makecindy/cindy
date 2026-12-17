@@ -200,6 +200,41 @@ afterEach(() => {
 });
 
 describe('AvPreviewPage iOS WebM transcoding and retry lifecycle', () => {
+  it.each([11, 22])('keeps preview playback on the listed file revision (mtime=%s)', async mtimeMs => {
+    type Listing = Array<{ name: string; relPath: string; type: string; size: number; mtimeMs: number }>;
+    let finishListing!: (entries: Listing) => void;
+    state.listDir.mockImplementation(() => new Promise<Listing>(resolve => { finishListing = resolve; }));
+    const releaseOld = vi.fn();
+    const releaseNew = vi.fn();
+    const urlOld = 'file:///fixtures/cached.mp4';
+    const urlNew = 'file:///fixtures/current.mp4';
+    state.exportRemoteFile
+      .mockResolvedValueOnce({ url: urlOld, mimeType: 'video/mp4', protectLocalFile: () => releaseOld })
+      .mockResolvedValueOnce({ url: urlNew, mimeType: 'video/mp4', protectLocalFile: () => releaseNew });
+
+    const videoUrl = () => host.querySelector('[data-testid="filePreview.nativePlayer"]')?.getAttribute('data-url');
+    await act(async () => root.render(<Screen />));
+    expect(videoUrl()).toBe(urlOld);
+    expect(state.exportRemoteFile).toHaveBeenCalledTimes(1);
+    expect(state.exportRemoteFile.mock.calls[0].slice(1)).toEqual(['/repo', state.params.relPath, 11]);
+    expect(releaseOld).not.toHaveBeenCalled();
+
+    await act(async () => finishListing([{
+      name: 'drizzle-cross.webm', relPath: state.params.relPath!, type: 'file', size: 120_000, mtimeMs,
+    }]));
+    if (mtimeMs === 11) {
+      expect(videoUrl()).toBe(urlOld);
+      expect(state.exportRemoteFile).toHaveBeenCalledTimes(1);
+      expect(releaseOld).not.toHaveBeenCalled();
+    } else {
+      expect(videoUrl()).toBe(urlNew);
+      expect(state.exportRemoteFile).toHaveBeenCalledTimes(2);
+      expect(state.exportRemoteFile.mock.calls[1].slice(1)).toEqual(['/repo', state.params.relPath, 22]);
+      expect(releaseOld).toHaveBeenCalledOnce();
+      expect(releaseNew).not.toHaveBeenCalled();
+    }
+  });
+
   it('requests playback and mp4 compat on iOS, retries playback without re-fetching, and releases protected source on unmount', async () => {
     const release = vi.fn();
     state.exportRemoteFile.mockResolvedValue({
