@@ -15,6 +15,7 @@ import { withSendToSessionLock } from '../../../../desktop/src/main/maker-ipc/se
 import { openForkDatabase } from '../../test-support/fork-receipt-fixture.js';
 import { createHostSessionReader } from '../companion-assembly.js';
 import { admitHostProfile } from '../handover-admission.js';
+import { createRequestDocumentRegistry } from '../../assembly/request-document.js';
 import { createTurnExecutor } from '../turn-executor.mjs';
 import { createRestoreWorkspace } from './restoreWorkspace.js';
 import { createSessionHistoryWrites, type SessionHistoryWriteEngine } from './sessionHistoryWriteCore.js';
@@ -207,7 +208,7 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
     }
   };
   return {
-    f, state, maker, executor, original, repo, events, change, rewound, ctx,
+    f, state, maker, executor, original, repo, events, change, rewound, ctx, writes, lease,
     navigate: (request?: object) => writes('maker:navigate-session-tree', ['source', 'entry', { summarize: true }], call(request)),
     rewind: (options: object = { allowFileRestore: false }, request?: object) =>
       writes('maker:rewind:commit', ['source', 'q', options], call(request)),
@@ -251,6 +252,73 @@ test('navigation of a running task never restores it and publishes the visible r
   assert.ok(f.events.every(event => event.sessionId === 'source'));
   assert.deepEqual(f.rewound(), ['q', 'reply']);
 });
+
+function requests(f: Awaited<ReturnType<typeof fixture>>) {
+  const registry = createRequestDocumentRegistry();
+  const connection = Symbol('connection');
+  const window = new AbortController();
+  return (document: string) => {
+    const finished: Array<() => void> = [];
+    const checks: Array<() => boolean> = [];
+    let authorized = true;
+    const request = {
+      ...f.ctx, callerDocument: document, signal: new AbortController().signal,
+      assertCallerAuthorized() { if (!authorized) throw Object.assign(new Error('caller retired'), { code: 'PERMISSION_DENIED' }); },
+      registerReplyCheck(check: () => boolean) { checks.push(check); },
+      onReplyFinished(done: () => void) { finished.push(done); },
+    };
+    registry.bindAuthenticatedRequest(request, { document, owner: f.ctx.owner, connection, signal: window.signal });
+    const grant = registry.capture(request, () => f.ctx.owner, f.lease);
+    assert.ok(grant);
+    const call = { request, document, signal: grant.signal, assertCurrent: grant.assertCurrent };
+    return {
+      call, delivered: () => checks.every(check => check()),
+      finish() { for (const done of finished) done(); },
+      deauthorize() { authorized = false; },
+      write: (channel: 'rewind' | 'navigate', id = 'source') => channel === 'rewind'
+        ? f.writes('maker:rewind:commit', [id, 'q', { allowFileRestore: false }], call)
+        : f.writes('maker:navigate-session-tree', [id, 'entry', { summarize: true }], call),
+    };
+  };
+}
+
+for (const action of ['rewind', 'navigate'] as const) for (const window of ['same', 'other']) {
+  test(action + ' keeps its own authority when a later request from the ' + window + ' window finishes first', async t => {
+    const f = await fixture(t, 'live');
+    const open = requests(f);
+    const a = open('original');
+    f.state.afterDispatch = async () => {
+      const b = open(window === 'same' ? 'original' : 'other');
+      await assert.rejects(b.write('navigate', 'missing'), { code: 'NOT_FOUND' });
+      b.finish();
+      assert.equal(b.call.signal.aborted, true);
+    };
+    await a.write(action);
+    assert.deepEqual([f.state.rewinds + f.state.navigations, f.rewound()], [1, ['q', 'reply']]);
+    assert.deepEqual(visible(f.events), action === 'rewind' ? ['message_deleted'] : ['message_deleted', 'session_changed']);
+    assert.equal(a.delivered(), true);
+    a.finish();
+    assert.equal(a.delivered(), false);
+  });
+}
+
+for (const action of ['rewind', 'navigate'] as const) for (const revoke of ['finish', 'deauthorize'] as const) {
+  test(action + ' is refused after its own request ends by ' + revoke + ' even while a newer request from that window is live', async t => {
+    const f = await fixture(t, 'live');
+    const open = requests(f);
+    const a = open('original');
+    let b: ReturnType<ReturnType<typeof requests>> | undefined;
+    f.state.afterDispatch = () => {
+      b = open('original');
+      a[revoke]();
+    };
+    await assert.rejects(a.write(action));
+    assert.deepEqual([f.state.rewinds + f.state.navigations, f.rewound(), f.events.length], [1, [], 0]);
+    assert.equal(a.delivered(), false);
+    b!.call.assertCurrent();
+    assert.equal(b!.delivered(), true);
+  });
+}
 
 for (const cut of ['hold', 'release', 'document', 'owner', 'database', 'abort', 'turn']) {
   test('the final in-lock check refuses the branch switch after ' + cut + ' and leaves history untouched', async t => {

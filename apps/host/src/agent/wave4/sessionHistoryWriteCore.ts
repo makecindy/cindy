@@ -59,10 +59,8 @@ function changed(): never {
 }
 
 export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
-  const windows = new Map<string, SessionHistoryWriteCall>();
-  const isDocumentCurrent = (document: string) => {
-    const call = windows.get(document);
-    if (!call) return false;
+  const documentOf = (call: SessionHistoryWriteCall) => (document: string) => {
+    if (document !== call.document || call.signal.aborted) return false;
     try { call.assertCurrent(); return true; } catch { return false; }
   };
   const navigation: HistoryNavigationPublisher = {
@@ -78,7 +76,7 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
   };
   let navigate: ReturnType<typeof createHistoryNavigationRuntime> | undefined;
 
-  function commitSource(engine: SessionHistoryWriteEngine) {
+  function commitSource(engine: SessionHistoryWriteEngine, isDocumentCurrent: (document: string) => boolean) {
     return bindRewindCommitSource({
       admission: () => ports.admission(), readOwner: () => ports.readOwner(),
       isDocumentCurrent, holdGeneration: () => ports.holdGeneration(),
@@ -90,7 +88,7 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
     });
   }
 
-  function captureOrigin(ctx: HostIpcHandlerContext) {
+  function captureOrigin(ctx: HostIpcHandlerContext, isDocumentCurrent: (document: string) => boolean) {
     const lease = ports.admission();
     const owner = { ...ctx.owner };
     const document = ctx.callerDocument;
@@ -119,15 +117,15 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
     return { write, deliver };
   }
 
-  async function rewind(args: readonly unknown[], ctx: HostIpcHandlerContext) {
+  async function rewind(args: readonly unknown[], ctx: HostIpcHandlerContext, isDocumentCurrent: (document: string) => boolean) {
     const id = requireString(args[0], 'sessionId');
     requireString(args[1], 'clientId');
     const engine = ports.engine() ?? unsupported();
     const maker = engine.getMaker() ?? unsupported();
-    const commit = commitSource(engine);
+    const commit = commitSource(engine, isDocumentCurrent);
     if (maker.getSession(id)) return commit(args, ctx);
     const executor = ports.executor() ?? unsupported();
-    const { write, deliver } = captureOrigin(ctx);
+    const { write, deliver } = captureOrigin(ctx, isDocumentCurrent);
     const current = () => {
       write();
       if (ports.engine() !== engine || engine.getMaker() !== maker || ports.executor() !== executor) changed();
@@ -185,21 +183,17 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
         call.request.callerDocument !== call.document)
       throwIpcError('PERMISSION_DENIED', 'Task history caller changed');
     call.assertCurrent();
-    const previous = windows.get(call.document);
-    windows.set(call.document, call);
-    if (previous !== call) call.signal.addEventListener('abort', () => {
-      if (windows.get(call.document) === call) windows.delete(call.document);
-    }, { once: true });
+    const isDocumentCurrent = documentOf(call);
     const ctx = { ...call.request, signal: call.signal, assertCallerAuthorized: call.assertCurrent };
-    if (channel === 'maker:rewind:commit') return rewind(args, ctx);
+    if (channel === 'maker:rewind:commit') return rewind(args, ctx, isDocumentCurrent);
     navigate ??= createHistoryNavigationRuntime({
       profile: ports.profile, admission: () => ports.admission(), readOwner: () => ports.readOwner(),
-      holdGeneration: () => ports.holdGeneration(), isDocumentCurrent, navigation,
+      holdGeneration: () => ports.holdGeneration(), navigation,
       getMaker: () => ports.getMaker(),
       executor: () => ports.executor(),
       async readSession(id) { return (ports.executor() ?? unsupported()).readSession(id); },
       contextRecovery: () => ports.contextRecovery(),
     });
-    return navigate[channel](args, ctx);
+    return navigate[channel](args, ctx, isDocumentCurrent);
   };
 }
