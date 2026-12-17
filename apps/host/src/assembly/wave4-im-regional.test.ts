@@ -58,6 +58,7 @@ const BOT_ACTIVE_A = 'bot-regional-a';
 const BOT_ACTIVE_B = 'bot-regional-b';
 const BOT_INACTIVE = 'bot-regional-inactive';
 const WEBHOOK_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fixture-key-9876';
+const DINGTALK_ACCESS_TOKEN_URL = 'https://api.dingtalk.com/v1.0/oauth2/accessToken';
 
 interface SimulatedDingStream {
   readonly appKey: string;
@@ -315,16 +316,19 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
       fetchCalls.push({ url, body });
       const custom = hooks.failFetch?.(url);
       if (custom) return custom;
-      if (url.includes('dingtalk.com')) {
+      if (url === DINGTALK_ACCESS_TOKEN_URL) {
         return new Response(JSON.stringify({ accessToken: 'fixture-ding-token', expireIn: 7200 }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         });
       }
-      return new Response(JSON.stringify({ errcode: 0, errmsg: 'ok' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
+      if (url === WEBHOOK_URL) {
+        return new Response(JSON.stringify({ errcode: 0, errmsg: 'ok' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      assert.fail(`unexpected simulated fetch URL: ${url}`);
     },
     onDingTalkRuntime: rt => dingRuntimes.push(rt),
     onDingTalkOrchestrator: orch => dingOrchestrators.push(orch),
