@@ -134,6 +134,7 @@ export const imBotSettings = defineSettings({
       'settings.remoteControl.hook.wecom.bindCode.label',
       'settings.remoteControl.hook.wecom.bindCode.hint',
       'settings.remoteControl.hook.wecom.disabledHint',
+      'settings.remoteControl.hook.wecom.pluginLabel',
     ],
     aliases: ['WeCom', '企业微信', '企业微信组织', 'WeCom organization', 'official WeCom bot'],
   },

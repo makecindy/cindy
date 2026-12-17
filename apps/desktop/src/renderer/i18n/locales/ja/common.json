@@ -2244,6 +2244,7 @@
       "footnote": "Phase A は SSH 接続管理のみ。リモートでのエージェント実行は今後のアップデートで対応します。",
       "viaAuth": "{{label}} で認証",
       "managedAliasConflict": "この SSH エイリアスは、Cindy が管理する設定と外部の設定の両方で定義されています。接続情報は読み取り専用で、この画面からホストを削除できません。",
+      "clientModeHint": "クライアントモードではホストを追加、編集、削除できません。",
       "readOnlyFromSshConfig": "接続情報は SSH 設定から読み込まれています",
       "importedAgentHint": "このコンピューターの SSH 鍵エージェント（ssh-agent）で認証します。ターミナルの ssh で接続できても、エージェントが利用可能とは限りません。",
       "agentError": {
@@ -7923,6 +7924,8 @@
           "unlink": "WeCom の連携を解除",
           "unlinkConfirmTitle": "WeCom（組織）の連携を解除しますか？",
           "unlinkConfirmDescription": "WeCom からこのデバイスへメッセージを送れなくなります。ローカルプロジェクトとほかのチャネルには影響しません。",
+          "pluginLabel": "自分のドキュメント・カレンダー · WeCom プラグイン",
+          "pluginOpen": "開く",
           "status": {
             "checking": "サーバーの対応状況を確認中…",
             "unavailable": "このサーバーでは利用できません",
@@ -13744,6 +13747,7 @@
       "showLess": "閉じる",
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のタスク",
+      "activeTasksHint": "結果を見てもタスクは完了しません。",
       "unread": "未読の結果",
       "outputs": "成果物",
       "outputMeta": "{{time}} · {{task}}",
@@ -15990,6 +15994,7 @@
       "needsYou": "対応待ち",
       "inProgress": "進行中",
       "openInMain": "メイン画面で開く",
+      "canContinue": "続行可能",
       "prevTask": "前のタスク",
       "nextTask": "次のタスク",
       "summaryNeedsYou_other": "対応待ち {{count}} 件",
@@ -20141,7 +20146,9 @@
       "connectionAdded": "「{{label}}」の接続先を追加しました"
     },
     "ghostPreview": {
-      "opened": "プレビューページを開きました"
+      "opened": "プレビューページを開きました",
+      "remoteExpiredTitle": "このプレビューは期限切れです",
+      "remoteExpiredBody": "チャットに戻り、プラグインカードのボタンをもう一度クリックしてください。"
     },
     "sideChat": {
       "returnMain": "メインタスクに戻る",

@@ -2244,6 +2244,7 @@
       "footnote": "初版仅支持 SSH 连接管理；于远程行 Agent 之能，将于后续版本增之。",
       "viaAuth": "经 {{label}} 认证",
       "managedAliasConflict": "此 SSH 别名在 Cindy 管理的配置和外部配置中均有定义。连接信息为只读，无法在此移除该主机。",
+      "clientModeHint": "客户端模式下，不可增、改、删主机。",
       "readOnlyFromSshConfig": "连接信息出自 SSH 设置",
       "importedAgentHint": "由本机 SSH 密钥代理（ssh-agent）验身。终端 ssh 虽可通，未必代理已备。",
       "agentError": {
@@ -7923,6 +7924,8 @@
           "unlink": "解绑企业微信",
           "unlinkConfirmTitle": "解绑企业微信（组织）乎？",
           "unlinkConfirmDescription": "解绑之后，企业微信不能再向此台设备派讯；本地之案与他渠道不受影响。",
+          "pluginLabel": "吾之文书、日程 · 企业微信法器",
+          "pluginOpen": "启",
           "status": {
             "checking": "方察服务器支持…",
             "unavailable": "此服务器尚未开放",
@@ -13744,6 +13747,7 @@
       "showLess": "收",
       "doneCount_other": "已毕 {{count}}",
       "recentTasks": "近日差事",
+      "activeTasksHint": "览果不竟差事",
       "unread": "未读之果",
       "outputs": "所出",
       "outputMeta": "{{time}} · {{task}}",
@@ -15990,6 +15994,7 @@
       "needsYou": "待君裁夺",
       "inProgress": "方行",
       "openInMain": "于主堂启之",
+      "canContinue": "可续",
       "prevTask": "前一务",
       "nextTask": "后一务",
       "summaryNeedsYou_other": "待裁 {{count}} 事",
@@ -20132,7 +20137,9 @@
       "connectionAdded": "「{{label}}」连接地址已增"
     },
     "ghostPreview": {
-      "opened": "启一先览之页"
+      "opened": "启一先览之页",
+      "remoteExpiredTitle": "预览已失效",
+      "remoteExpiredBody": "归对话中，复点法器卡片之钮。"
     },
     "sessionLoading": "差事方载",
     "sideChat": {

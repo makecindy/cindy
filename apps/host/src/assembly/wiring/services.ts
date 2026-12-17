@@ -596,6 +596,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
   appPath: string;
   auxiliary: HostAuxiliaryModels;
   members: BatchTwoPorts['members'];
+  setupLink?: BatchTwoPorts['setupLink'];
   listCompanionDevices: BatchTwoPorts['setup']['listCompanionDevices'];
   captureSharedTaskTransport?: () => ReturnType<ReturnType<typeof createHostDeviceLink>['captureSharedTaskTransport']>;
   configDir?: string;
@@ -641,6 +642,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
       getAppPath: () => source.appPath,
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
+    setupLink: source.setupLink,
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
     engine: () => { check(); return engine; },

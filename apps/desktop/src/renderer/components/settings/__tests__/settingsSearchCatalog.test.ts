@@ -664,6 +664,20 @@ describe('settings search catalog', () => {
     expect(searchSettings(documents, 'remote host')[0]?.entry.id).toBe('remoteControl.ssh');
   });
 
+  it('indexes the SSH host restriction only in client mode', () => {
+    const client = buildSettingsSearchDocuments(searchI18n.t, ['remote-control'], {
+      ...searchContext, hostClientMode: true,
+    });
+    const standalone = buildSettingsSearchDocuments(searchI18n.t, ['remote-control'], {
+      ...searchContext, hostClientMode: false,
+    });
+    for (const lng of ['zh-CN', 'en']) {
+      const hint = searchI18n.t('settings.remote.clientModeHint', { lng });
+      expect(searchSettings(client, hint)[0]?.entry.id).toBe('remoteControl.ssh');
+      expect(searchSettings(standalone, hint)).toEqual([]);
+    }
+  });
+
   it('finds the Windows tray hover card switch by the wording users search for', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const query of ['托盘弹窗', '悬停弹窗', '托盘自动弹出']) {
