@@ -3003,7 +3003,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         const finish = readControlForGuardedRequest().remoteControlEnabled ? undefined : holdSetupConnection(setupWindow, peer);
         let success = false;
         try {
-          await client.waitUntilOnline(5_000);
+          if (!client.isLinkReady(peer) || client.needsLinkRecovery(peer)) {
+            await client.connectionFor(peer).waitUntilOnline(5_000);
+          }
           const reply = await invokeSameAccountDevice(peer, channel, args, false, check, noResultCache);
           success = reply.ok;
           return reply;

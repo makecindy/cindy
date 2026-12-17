@@ -64,10 +64,28 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   window.abort();
   assert.equal(connected, false);
   await assert.rejects(async () => read('caps'));
+  waiting = 'timeout';
+  window = new AbortController();
+  const ready = context.mock.method(client, 'isLinkReady', (peer: string) => peer === 'peer');
+  await read('caps');
+  ready.mock.restore();
+  const legacy: DeviceLinkClient = Object.create(client);
+  const online = context.mock.method(legacy, 'waitUntilOnline', async (timeout: number) => {
+    assert.equal(timeout, 5_000);
+  });
+  const route = context.mock.method(client, 'connectionFor', (peer: string) => {
+    assert.equal(peer, 'peer');
+    return legacy;
+  });
+  await read('snapshot');
+  assert.equal(online.mock.callCount(), 1);
+  route.mock.restore();
+  window.abort();
+  assert.equal(connected, false);
   for (waiting of ['timeout', 'revoked']) {
     window = new AbortController();
     await assert.rejects(async () => read('caps'));
     assert.equal(connected, false);
   }
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
 });
