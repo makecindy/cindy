@@ -4,15 +4,21 @@ const boolean = { type: 'boolean' } as const;
 const write = {
   audience: ['local'], nativeOnly: true, documentScope: 'connection', access: 'write',
   contractVersion: 1, sender: 'trusted-app-renderer',
+} as const;
+
+const step = { type: 'string', enum: ['drain', 'apply', 'finish', 'batch', 'ack'] } as const;
+const ticket = { type: 'string', maxLength: 64 } as const;
+const preference = {
+  ...write,
+  params: [{ type: 'object', properties: {
+    step, ticket, enabled: boolean, reporting: boolean,
+  } }],
   result: { type: 'object', properties: {
-    privacyConsentAccepted: boolean, analyticsEnabled: boolean, analyticsEnabledCustomized: boolean,
-    allowed: boolean, legalTermsUpdateRequired: boolean,
+    step, ticket, enabled: boolean, customized: boolean, consent: boolean, batch: boolean,
   } },
 } as const;
 
-export const ANALYTICS_WRITES = [
-  { ...write, channel: 'analytics:consent-accept', params: [] },
-  { ...write, channel: 'analytics:legal-terms-accept', params: [] },
-  { ...write, channel: 'analytics:settings-set-enabled', params: [boolean] },
-  { ...write, channel: 'analytics:settings-reset-enabled', params: [] },
+export const ANALYTICS_PREFERENCES = [
+  { ...preference, channel: 'analytics:settings-reset-enabled' },
+  { ...preference, channel: 'analytics:settings-set-enabled' },
 ] as const satisfies readonly HostIpcEntry[];

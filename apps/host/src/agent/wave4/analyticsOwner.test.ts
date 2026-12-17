@@ -34,10 +34,27 @@ import { analyticsFamily } from '../../assembly/analytics.js';
 import type { DocumentRegistration } from '../../assembly/request-document.js';
 import { createAnalyticsOwner, type AnalyticsOwnerPorts } from './analyticsOwner.js';
 
-import { ANALYTICS_WRITES } from '../../../../../packages/maker-shared/src/hostIpcEntries/analytics.js';
+
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../../desktop/src/main/host-ipc-proxy.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
 import { assembleAnalyticsWindows, analyticsWindowFields } from '../../assembly/analytics-window.js';
+
+const boolean = { type: 'boolean' } as const;
+const write = {
+  audience: ['local'], nativeOnly: true, documentScope: 'connection', access: 'write',
+  contractVersion: 1, sender: 'trusted-app-renderer',
+  result: { type: 'object', properties: {
+    privacyConsentAccepted: boolean, analyticsEnabled: boolean, analyticsEnabledCustomized: boolean,
+    allowed: boolean, legalTermsUpdateRequired: boolean,
+  } },
+} as const;
+
+const ANALYTICS_WRITES = [
+  { ...write, channel: 'analytics:consent-accept', params: [] },
+  { ...write, channel: 'analytics:legal-terms-accept', params: [] },
+  { ...write, channel: 'analytics:settings-set-enabled', params: [boolean] },
+  { ...write, channel: 'analytics:settings-reset-enabled', params: [] },
+] as const satisfies readonly HostIpcEntry[];
 
 const channel = 'analytics:owner-test';
 const entry: HostIpcEntry = {
