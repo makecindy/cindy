@@ -2,7 +2,7 @@ export interface PiNativeRuntimeSettings {
   version: string;
   compaction: {
     reserveTokens?: number;
-    modelOverrides?: Record<string, { reserveTokens?: number }>;
+    modelOverrides?: Record<string, { reserveTokens?: number; keepRecentTokens?: number }>;
   };
 }
 
@@ -16,7 +16,8 @@ export function parsePiNativeRuntimeSettings(value: unknown): PiNativeRuntimeSet
   const overrides = state.compaction.modelOverrides;
   if (overrides !== undefined && (!overrides || typeof overrides !== 'object' || Array.isArray(overrides))) return undefined;
   for (const entry of Object.values(overrides ?? {})) {
-    if (!entry || typeof entry !== 'object' || !valid(entry.reserveTokens)) return undefined;
+    if (!entry || typeof entry !== 'object' || !valid(entry.reserveTokens)
+      || !valid((entry as { keepRecentTokens?: unknown }).keepRecentTokens)) return undefined;
   }
   return state as PiNativeRuntimeSettings;
 }

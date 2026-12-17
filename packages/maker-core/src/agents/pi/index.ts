@@ -1602,7 +1602,17 @@ export function buildPiSettingsJsonContent(
 }
 
 const PI_DEFAULT_KEEP_RECENT_TOKENS = 20_000;
-type PiCompactionModelOverrides = Record<string, { reserveTokens: number; keepRecentTokens?: number }>;
+type PiCompactionModelOverride = { reserveTokens: number; keepRecentTokens?: number };
+type PiCompactionModelOverrides = Record<string, PiCompactionModelOverride>;
+function piCompactionModelOverride(window: number, reserveTokens: number): PiCompactionModelOverride {
+  const threshold = window - reserveTokens;
+  return {
+    reserveTokens,
+    ...(threshold > 0 && threshold <= PI_DEFAULT_KEEP_RECENT_TOKENS
+      ? { keepRecentTokens: Math.floor(threshold / 2) }
+      : {}),
+  };
+}
 type PiRuntimeSettingsCompaction = {
   reserveTokens?: number;
   modelOverrides?: PiCompactionModelOverrides;
@@ -1959,28 +1969,30 @@ export class PiAgent extends BaseAgent {
   private applyPiRuntimeRouterCompactionOverride(
     settings: PiRuntimeSettingsObject,
     contextWindow: number | undefined,
+    routerOverride?: PiCompactionModelOverride,
   ): PiRuntimeSettingsObject {
-    const compaction = settings.compaction;
-    if (!compaction || typeof compaction !== 'object' || Array.isArray(compaction)) return settings;
-    const overrides: PiCompactionModelOverrides = { ...(compaction.modelOverrides ?? {}) };
-    const reserveTokens = compaction.reserveTokens;
-    if (typeof reserveTokens === 'number') {
-      const effectiveContextWindow = contextWindow && contextWindow > 0 ? contextWindow : 128_000;
-      const threshold = effectiveContextWindow - reserveTokens;
-      overrides[PI_RUNTIME_ROUTER_COMPACTION_KEY] = {
-        reserveTokens,
-        ...(threshold > 0 && threshold <= PI_DEFAULT_KEEP_RECENT_TOKENS
-          ? { keepRecentTokens: Math.floor(threshold / 2) }
-          : {}),
+    const existing = settings.compaction;
+    if (routerOverride) {
+      const compaction: PiRuntimeSettingsCompaction = existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? existing : {};
+      settings.compaction = {
+        ...compaction,
+        modelOverrides: { ...(compaction.modelOverrides ?? {}), [PI_RUNTIME_ROUTER_COMPACTION_KEY]: routerOverride },
       };
-    } else {
-      delete overrides[PI_RUNTIME_ROUTER_COMPACTION_KEY];
+      return settings;
+    }
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return settings;
+    const overrides: PiCompactionModelOverrides = { ...(existing.modelOverrides ?? {}) };
+    const reserveTokens = existing.reserveTokens;
+    if (!overrides[PI_RUNTIME_ROUTER_COMPACTION_KEY] && typeof reserveTokens === 'number') {
+      const effectiveContextWindow = contextWindow && contextWindow > 0 ? contextWindow : 128_000;
+      overrides[PI_RUNTIME_ROUTER_COMPACTION_KEY] = piCompactionModelOverride(effectiveContextWindow, reserveTokens);
     }
     if (Object.keys(overrides).length > 0) {
-      settings.compaction = { ...compaction, modelOverrides: overrides };
+      settings.compaction = { ...existing, modelOverrides: overrides };
     } else {
-      delete compaction.modelOverrides;
-      settings.compaction = compaction;
+      delete existing.modelOverrides;
+      settings.compaction = existing;
     }
     return settings;
   }
@@ -1996,6 +2008,7 @@ export class PiAgent extends BaseAgent {
       packages?: readonly PiNativePackageEntry[];
       disabledSkills?: DisabledSkillLaunchSnapshot;
       compactionModelOverrides?: PiCompactionModelOverrides;
+      routerCompactionOverride?: PiCompactionModelOverride;
     },
   ): Promise<string> {
     let built = this.buildCurrentPiSettingsJson(
@@ -2017,7 +2030,8 @@ export class PiAgent extends BaseAgent {
           settings.compaction = { ...settings.compaction, modelOverrides: current.compaction.modelOverrides };
         }
       }
-      return JSON.stringify(this.applyPiRuntimeRouterCompactionOverride(settings, opts.contextWindow), null, 2) + '\n';
+      return JSON.stringify(this.applyPiRuntimeRouterCompactionOverride(
+        settings, opts.contextWindow, opts.routerCompactionOverride), null, 2) + '\n';
     }
     const readOrNull = async (file: string): Promise<string | null> => {
       try {
@@ -2038,7 +2052,8 @@ export class PiAgent extends BaseAgent {
       const overrides = JSON.parse(sessionContent).compaction?.modelOverrides;
       if (overrides) mergedSettings.compaction = { ...mergedSettings.compaction, modelOverrides: overrides };
     }
-    const merged = JSON.stringify(this.applyPiRuntimeRouterCompactionOverride(mergedSettings, opts.contextWindow), null, 2) + '\n';
+    const merged = JSON.stringify(this.applyPiRuntimeRouterCompactionOverride(
+      mergedSettings, opts.contextWindow, opts.routerCompactionOverride), null, 2) + '\n';
     if (opts.disabledSkills) {
       return JSON.stringify(applyPiDisabledSkillSettings(JSON.parse(merged),
         currentDisabledSkillLaunchPaths(opts.disabledSkills)), null, 2) + '\n';
@@ -2056,6 +2071,7 @@ export class PiAgent extends BaseAgent {
       piCompactionPct?: number;
       packages?: readonly PiNativePackageEntry[];
       disabledSkills?: DisabledSkillLaunchSnapshot;
+      routerCompactionOverride?: PiCompactionModelOverride;
     } = {},
   ): Promise<void> {
     const settingsJsonPath = joinRemotePosixPath(agentHome, 'settings.json');
@@ -2089,6 +2105,7 @@ export class PiAgent extends BaseAgent {
       disabledSkills?: DisabledSkillLaunchSnapshot;
       omitGatewayModels?: boolean;
       allowedModelIds?: readonly string[];
+      selectedRuntimeModel?: { provider: string; id: string };
     } = {},
   ): Promise<{
     cacheRoutes: Map<string, PiCacheCompatibility>;
@@ -2290,13 +2307,7 @@ export class PiAgent extends BaseAgent {
       const pct = this.deps.resolveModelCompactionPct?.(source, sourceModel) ?? opts.piCompactionPct;
       const settings = JSON.parse(buildPiSettingsJsonContent(window, pct, [], effectiveWorkingWindow));
       const reserveTokens = settings.compaction?.reserveTokens ?? 16_384;
-      const threshold = window - reserveTokens;
-      compactionModelOverrides[`${provider}/${id}`] = {
-        reserveTokens,
-        ...(threshold > 0 && threshold <= PI_DEFAULT_KEEP_RECENT_TOKENS
-          ? { keepRecentTokens: Math.floor(threshold / 2) }
-          : {}),
-      };
+      compactionModelOverrides[`${provider}/${id}`] = piCompactionModelOverride(window, reserveTokens);
     };
     for (const model of models) addBudget(PI_PROVIDER_ID, model.id, model.contextWindow,
       this.deps.resolveModelContextLimit?.(gatewayProviderId ?? 'xd', model.id) ?? undefined,
@@ -2320,9 +2331,12 @@ export class PiAgent extends BaseAgent {
           budgetWindow, workingWindow, provider.sourceProviderId ?? provider.id, model.id);
       }
     }
+    const routerCompactionOverride = opts.selectedRuntimeModel
+      ? compactionModelOverrides[`${opts.selectedRuntimeModel.provider}/${opts.selectedRuntimeModel.id}`]
+      : undefined;
     const settingsJsonContent = await this.buildSettingsJsonPreservingUserKeys(
       settingsJsonPath,
-      { ...opts, compactionModelOverrides },
+      { ...opts, compactionModelOverrides, routerCompactionOverride },
     );
     const cacheRequestRulesContent = JSON.stringify(cacheRequestRules);
     const modelConfigHash = createHash('sha256').update(modelsJsonContent)
@@ -2968,6 +2982,7 @@ export class PiAgent extends BaseAgent {
         sessionContextWindowBudget,
         piCompactionPct: sessionPiAutoCompactPct,
         runtimeBinaryPath: sessionRuntimeBinaryPath,
+        selectedRuntimeModel: { provider: initialProvider, id: initialWireModel },
       });
       configHome = joinRemotePosixPath(
         agentHome,
@@ -2986,6 +3001,7 @@ export class PiAgent extends BaseAgent {
         sessionContextWindowBudget,
         piCompactionPct: sessionPiAutoCompactPct,
         runtimeBinaryPath: sessionRuntimeBinaryPath,
+        selectedRuntimeModel: { provider: initialProvider, id: initialWireModel },
         ...(guestOmitsGateway ? { omitGatewayModels: true } : {}),
         ...(hostedGuest ? { allowedModelIds: hosted?.guestProvider?.modelIds } : {}),
       },
@@ -6535,6 +6551,12 @@ export class PiAgent extends BaseAgent {
         budget ?? this.deps.resolveModelContextLimit?.(source, model) ?? undefined));
       return settings.compaction?.reserveTokens ?? 16_384;
     };
+    const liveRouterCompactionMatches = (window: number, reserveTokens: number): boolean => {
+      const desired = piCompactionModelOverride(window, reserveTokens);
+      const live = liveRuntimeSettings?.compaction.modelOverrides?.[PI_RUNTIME_ROUTER_COMPACTION_KEY];
+      return live?.reserveTokens === desired.reserveTokens
+        && live?.keepRecentTokens === desired.keepRecentTokens;
+    };
     const loopbackProxyRebuildReason = 'Pi must restart to apply the changed loopback provider proxy bypass';
     const needsLoopbackProxyRestart = (providers: readonly PiNativeProviderSpec[]): boolean => {
       if (!remote) return false;
@@ -6676,6 +6698,11 @@ export class PiAgent extends BaseAgent {
           piCompactionPct: sessionPiAutoCompactPct,
           runtimeBinaryPath: sessionRuntimeBinaryPath,
           packages: nativePackagePaths, disabledSkills: disabledSkillLaunch,
+          selectedRuntimeModel: {
+            provider: gateway ? PI_PROVIDER_ID : latestProviders.find((entry) =>
+              (entry.sourceProviderId ?? entry.id) === sourceId)?.id ?? sourceId ?? '',
+            id: gateway ? model : nativeModel?.wireId ?? nativeModel?.id ?? model,
+          },
           ...(guestOmitsGateway ? { omitGatewayModels: true } : {}) },
       );
       if (gateway && !projected.gatewayApiByModel.has(model)) {
@@ -6709,9 +6736,11 @@ export class PiAgent extends BaseAgent {
       const targetProvider = gateway ? PI_PROVIDER_ID
         : latestProviders.find((entry) => (entry.sourceProviderId ?? entry.id) === sourceId)?.id;
       const targetModel = nativeModel?.wireId ?? nativeModel?.id ?? model;
-      if (targetContextWindow && targetProvider &&
-          resolvePiNativeReserve(liveRuntimeSettings, targetProvider, targetModel) !==
-            reserveForWindow(targetContextWindow, sourceId, model, previewBudget)) {
+      const targetReserve = targetContextWindow
+        ? reserveForWindow(targetContextWindow, sourceId, model, previewBudget) : undefined;
+      if (targetContextWindow && targetProvider && targetReserve !== undefined &&
+          (resolvePiNativeReserve(liveRuntimeSettings, targetProvider, targetModel) !== targetReserve ||
+            !liveRouterCompactionMatches(targetContextWindow, targetReserve))) {
         return { action: 'rebuild', targetContextWindow, windowVerified: false,
           reason: 'Pi must load the changed native compaction settings before selecting this model' };
       }
@@ -6816,6 +6845,16 @@ export class PiAgent extends BaseAgent {
             runtimeBinaryPath: sessionRuntimeBinaryPath,
             packages: nativePackagePaths,
             disabledSkills: disabledSkillLaunch,
+            selectedRuntimeModel: {
+              provider: nextGateway ? PI_PROVIDER_ID : nextProviders.find((entry) =>
+                (entry.sourceProviderId ?? entry.id) === sourceId)?.id ?? sourceId ?? '',
+              id: nextGateway ? model : (() => {
+                const provider = nextProviders.find((entry) => (entry.sourceProviderId ?? entry.id) === sourceId);
+                const nativeId = provider?.modelIdAliases?.[model] ?? model;
+                const native = provider?.models.find((candidate) => candidate.id === nativeId);
+                return native?.wireId ?? native?.id ?? model;
+              })(),
+            },
             ...(guestOmitsGateway ? { omitGatewayModels: true } : {}) },
         );
       } catch (error) {
@@ -7084,7 +7123,8 @@ export class PiAgent extends BaseAgent {
         const verifiedWindow = verifiedModel.contextWindow;
         const verifiedReserve = reserveForWindow(verifiedWindow, effectiveProviderId, model);
         if (!liveRuntimeSettings ||
-            resolvePiNativeReserve(liveRuntimeSettings, provider, wireModel) !== verifiedReserve) {
+            resolvePiNativeReserve(liveRuntimeSettings, provider, wireModel) !== verifiedReserve ||
+            !liveRouterCompactionMatches(verifiedWindow, verifiedReserve)) {
           throw new Error('Pi selected a model whose native compaction settings require a fresh runtime');
         }
         await this.writePiRuntimeSettings(configHome, {
@@ -7093,6 +7133,7 @@ export class PiAgent extends BaseAgent {
           sessionContextWindowBudget,
           piCompactionPct: sessionPiAutoCompactPct, packages: nativePackagePaths,
           disabledSkills: disabledSkillLaunch,
+          routerCompactionOverride: piCompactionModelOverride(verifiedWindow, verifiedReserve),
         });
         ctx.contextWindow = verifiedWindow;
         ctx.workingContextWindow = effectiveWorkingContextWindow(effectiveProviderId, model);

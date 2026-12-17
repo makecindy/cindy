@@ -366,6 +366,13 @@ describe("PiAgent native auto-compaction ownership", () => {
             efforts: [],
             defaultEffort: null,
           },
+          {
+            id: "p",
+            displayName: "P",
+            contextWindow: 200_000,
+            efforts: [],
+            defaultEffort: null,
+          },
         ],
       },
       resolvePiGatewayModelApi: () => "openai-responses",
@@ -719,7 +726,7 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("keeps manual compact serialized before model controls", async () => {
     const handle = await start();
     const { release, compactDone } = await startHeldManualCompact(handle);
-    const setModelDone = handle.setModel!("n");
+    const setModelDone = handle.setModel!("p");
     await Promise.resolve();
     expect(knobs.rpcCalls.some((call) => call.type === "set_model")).toBe(
       false,
@@ -808,29 +815,21 @@ describe("PiAgent native auto-compaction ownership", () => {
     await handle.close();
   });
 
-  it("rewrites native reserve tokens when the model window changes", async () => {
+  it("requires a fresh runtime before resizing the routed model window", async () => {
     const handle = await start();
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
     expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(50_000);
-    await handle.setModel!("n");
-    expect(readLatestPiSettings().compaction?.reserveTokens).toBe(25_000);
-    expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(25_000);
-    const switchIndex = knobs.rpcCalls.findIndex((call) => call.type === "switch_session");
-    const setModelIndexes = knobs.rpcCalls
-      .map((call, index) => (call.type === "set_model" ? index : -1))
-      .filter((index) => index >= 0);
-    const verifyIndex = knobs.rpcCalls.findLastIndex((call) => call.type === "get_state");
-    expect(setModelIndexes).toHaveLength(1);
-    expect(switchIndex).toBe(-1);
-    expect(verifyIndex).toBeGreaterThan(setModelIndexes[0]!);
-    expect(knobs.rpcCalls.some((call) => call.type === "set_compaction_reserve_tokens")).toBe(false);
     expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
       'cindy/m': { reserveTokens: 50_000 }, 'cindy/n': { reserveTokens: 25_000 },
       'cindy-runtime-router/selected-task': { reserveTokens: 50_000 },
     });
-    expect(knobs.runtimeProvider).toBe("cindy");
-    expect(knobs.runtimeModel).toBe("n");
-    expect(handle.getUsageSnapshot().contextWindow).toBe(100_000);
+    expect(await handle.previewModelSwitch!("n")).toMatchObject({ action: "rebuild" });
+    await expect(handle.setModel!("n")).rejects.toThrow(/load the changed native compaction/);
+    expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
+    expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(50_000);
+    expect(knobs.rpcCalls.some((call) => call.type === "set_model" || call.type === "switch_session")).toBe(false);
+    expect(knobs.runtimeModel).toBe("m");
+    expect(handle.getUsageSnapshot().contextWindow).toBe(200_000);
     await handle.close();
   });
 
@@ -886,17 +885,16 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
-  it("keeps the task budget hot-switching across models instead of demanding a rebuild", async () => {
+  it("requires a fresh runtime before resizing a task-budgeted router window", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      const preview = await handle.previewModelSwitch?.("n");
-      expect(["hot", "refresh"]).toContain(preview?.action);
-      await handle.setModel!("n");
+      expect(await handle.previewModelSwitch?.("n")).toMatchObject({ action: "rebuild" });
+      await expect(handle.setModel!("n")).rejects.toThrow(/load the changed native compaction/);
       expect(handle.getUsageSnapshot().contextWindow).toBe(50_000);
-      expect(await handle.getContextUsage!()).toMatchObject({ maxTokens: 50_000 });
-      expect(readLatestPiSettings().compaction?.reserveTokens).toBe(budgetReserve(100_000, 50_000));
-      expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(false);
-      expect(knobs.rpcCalls.some((call) => call.type === "switch_session")).toBe(false);
+      expect(readLatestPiSettings().compaction?.reserveTokens).toBe(budgetReserve(200_000, 50_000));
+      expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens)
+        .toBe(budgetReserve(200_000, 50_000));
+      expect(knobs.rpcCalls.some((call) => call.type === "set_model" || call.type === "switch_session")).toBe(false);
     } finally {
       await handle.close();
     }
@@ -905,10 +903,10 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("keeps a second same-budget switch hot after the post-switch settings write", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      await handle.setModel!("n");
+      await handle.setModel!("p");
       expect(readLatestPiSettings().compaction?.modelOverrides).toMatchObject({
         "cindy/m": { reserveTokens: budgetReserve(200_000, 50_000) },
-        "cindy/n": { reserveTokens: budgetReserve(100_000, 50_000) },
+        "cindy/p": { reserveTokens: budgetReserve(200_000, 50_000) },
       });
       const second = await handle.previewModelSwitch?.("m");
       expect(["hot", "refresh"]).toContain(second?.action);
@@ -941,10 +939,10 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("previews a rebuild when the task budget changes mid-session", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      expect(await handle.previewModelSwitch?.("n")).toMatchObject({ action: expect.any(String) });
-      expect(["hot", "refresh"]).toContain((await handle.previewModelSwitch?.("n"))?.action);
+      expect(await handle.previewModelSwitch?.("p")).toMatchObject({ action: expect.any(String) });
+      expect(["hot", "refresh"]).toContain((await handle.previewModelSwitch?.("p"))?.action);
       await expect(
-        handle.setModel!("n", { contextWindowBudget: 10_000 }),
+        handle.setModel!("p", { contextWindowBudget: 10_000 }),
       ).rejects.toThrow(/native compaction settings/);
       expect(knobs.rpcCalls.some((call) => call.type === "set_model")).toBe(false);
     } finally {
@@ -966,10 +964,10 @@ describe("PiAgent native auto-compaction ownership", () => {
     });
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(20_000);
 
-    knobs.targetRuntimeContextWindow = 1_000_000;
+    knobs.verifiedContextWindows = [1_000_000];
     knobs.setModelReportsContextWindow = false;
     knobs.rpcCalls = [];
-    await expect(handle.setModel!("n")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
+    await expect(handle.setModel!("p")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(20_000);
     expect(knobs.rpcCalls.filter((call) => call.type === "switch_session")).toHaveLength(0);
     expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toHaveLength(1);
@@ -1010,11 +1008,10 @@ describe("PiAgent native auto-compaction ownership", () => {
 
   it("does not fake a live native reserve change after a window mismatch", async () => {
     const handle = await start();
-    knobs.targetRuntimeContextWindow = 1_000_000;
     knobs.setModelReportsContextWindow = false;
     knobs.verifiedContextWindows = [1_000_000];
 
-    await expect(handle.setModel!("n")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
+    await expect(handle.setModel!("p")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
     expect(knobs.closeCalls).toBe(1);
     await handle.close();
@@ -1023,7 +1020,7 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("terminates the session when native Pi does not confirm the target model", async () => {
     const handle = await start();
     knobs.stateModelOverride = "m";
-    await expect(handle.setModel!("n")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
+    await expect(handle.setModel!("p")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
     await handle.close();
   });
 
@@ -1070,13 +1067,13 @@ describe("PiAgent native auto-compaction ownership", () => {
       settingsPath,
       JSON.stringify({ ...current, shellPath: "C:/cygwin64/bin/bash.exe" }, null, 2),
     );
-    await handle.setModel!("n");
+    await handle.setModel!("p");
     const rewritten = JSON.parse(readFileSync(settingsPath, "utf8")) as {
       shellPath?: string;
       compaction?: { reserveTokens?: number };
     };
     expect(rewritten.shellPath).toBe("C:/cygwin64/bin/bash.exe");
-    expect(rewritten.compaction?.reserveTokens).toBe(25_000);
+    expect(rewritten.compaction?.reserveTokens).toBe(50_000);
     await handle.close();
   });
 
@@ -1110,10 +1107,9 @@ describe("PiAgent native auto-compaction ownership", () => {
         renameSync(a, `${a}-moved`);
         symlinkSync(b, a, process.platform === "win32" ? "junction" : "dir");
       }
-      knobs.targetRuntimeContextWindow = 100_000;
       knobs.setModelReportsContextWindow = false;
       knobs.rpcCalls = [];
-      await handle.setModel!("n");
+      await handle.setModel!("p");
       const rewritten = readLatestPiSettings();
       expect(knobs.rpcCalls.filter((call) => call.type === "switch_session")).toHaveLength(0);
       expect(rewritten.packages?.[0]?.source).toBe(cwd);
@@ -1172,8 +1168,8 @@ describe("PiAgent native auto-compaction ownership", () => {
     });
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
     runtimeConfig.piAutoCompactThresholdPct = 50;
-    await handle.setModel!("n");
-    expect(readLatestPiSettings().compaction?.reserveTokens).toBe(25_000);
+    await handle.setModel!("p");
+    expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
     await handle.close();
   });
 });
