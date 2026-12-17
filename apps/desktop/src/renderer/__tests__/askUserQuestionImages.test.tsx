@@ -26,6 +26,7 @@ const electronApiMocks = {
     url: originalName?.includes('second') ? BLOB_URL_2 : BLOB_URL_1,
   })),
   cleanupCachedImages: vi.fn(async () => undefined),
+  readImageFromClipboard: vi.fn(async (): Promise<{ buffer: Uint8Array; mimeType: 'image/png' } | null> => null),
 };
 
 beforeEach(async () => {
@@ -214,6 +215,54 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
     });
     expect(electronApiMocks.cacheImageFromPath).toHaveBeenCalledTimes(20);
     expect(view.getAllByRole('button', { name: /^Remove shot-/ })).toHaveLength(20);
+  });
+
+  it('recovers a 0-byte screenshot paste via native clipboard fallback and rejects when native clipboard is empty', async () => {
+    const { view } = renderPrompt({
+      requestId: 'req-win-clipboard',
+      delivery: 'async',
+      questions: [{ question: 'Attach screenshot?' }],
+    });
+
+    electronApiMocks.readImageFromClipboard.mockResolvedValueOnce({
+      buffer: PNG_BYTES,
+      mimeType: 'image/png',
+    });
+    const zeroByteShot = new File([], 'ScreenShot_2026-12-17_140000_123.png', { type: 'image/png' });
+    const recoveredEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(recoveredEvent, 'clipboardData', {
+      value: {
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => zeroByteShot }],
+        getData: () => '',
+      },
+    });
+    await act(async () => {
+      window.dispatchEvent(recoveredEvent);
+    });
+    await waitFor(() => {
+      expect(view.getByTestId('ask-user-image-strip')).not.toBeNull();
+    });
+    expect(electronApiMocks.readImageFromClipboard).toHaveBeenCalledTimes(1);
+    expect(electronApiMocks.cacheImageFromBuffer).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'sess-img', mimeType: 'image/png', buffer: PNG_BYTES }),
+    );
+
+    electronApiMocks.cacheImageFromBuffer.mockClear();
+    electronApiMocks.readImageFromClipboard.mockResolvedValueOnce(null);
+    const emptyEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(emptyEvent, 'clipboardData', {
+      value: {
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => zeroByteShot }],
+        getData: () => '',
+      },
+    });
+    await act(async () => {
+      window.dispatchEvent(emptyEvent);
+    });
+    await waitFor(() => {
+      expect(view.getByTestId('ask-user-image-rejections')).not.toBeNull();
+    });
+    expect(electronApiMocks.cacheImageFromBuffer).not.toHaveBeenCalled();
   });
 });
 

@@ -55,7 +55,9 @@ import {
 } from '../shared/mainConfirmation';
 import {
   COPY_PNG_TO_CLIPBOARD_CHANNEL,
+  READ_IMAGE_FROM_CLIPBOARD_CHANNEL,
   type CopyPngToClipboardParams,
+  type ReadImageFromClipboardResult,
 } from '../shared/pngClipboard';
 import {
   COPY_TEXT_TO_CLIPBOARD_CHANNEL,
@@ -5023,6 +5025,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   copyPngToClipboard: (params: CopyPngToClipboardParams): Promise<void> =>
     ipcRenderer.invoke(COPY_PNG_TO_CLIPBOARD_CHANNEL, params),
+
+  readImageFromClipboard: (): Promise<ReadImageFromClipboardResult | null> =>
+    ipcRenderer.invoke(READ_IMAGE_FROM_CLIPBOARD_CHANNEL),
 
   copyTextToClipboard: (params: CopyTextToClipboardParams): Promise<void> =>
     ipcRenderer.invoke(COPY_TEXT_TO_CLIPBOARD_CHANNEL, params),

@@ -929,8 +929,23 @@ function AskUserQuestionForm({
   const handlePasteImages = useCallback(
     (dataTransfer: DataTransfer | null): boolean => {
       if (!imageAttachmentsEnabled || voiceLocked) return false;
-      const { filesWithPath, blobs } = extractClipboardImageSources(dataTransfer);
-      if (filesWithPath.length === 0 && blobs.length === 0) return false;
+      const { filesWithPath, blobs, hasDirectory } = extractClipboardImageSources(dataTransfer);
+      if (filesWithPath.length === 0 && blobs.length === 0) {
+        const text = dataTransfer?.getData('text/plain') ?? '';
+        const html = dataTransfer?.getData('text/html') ?? '';
+        if (
+          !hasDirectory &&
+          !text &&
+          !html &&
+          typeof window.electronAPI?.readImageFromClipboard === 'function'
+        ) {
+          void addClipboardImage(new Blob([], { type: 'image/png' }), undefined, {
+            silentIfEmpty: true,
+          });
+          return true;
+        }
+        return false;
+      }
       if (filesWithPath.length > 0) void addImageFiles(filesWithPath);
       for (const blob of blobs) void addClipboardImage(blob);
       return true;

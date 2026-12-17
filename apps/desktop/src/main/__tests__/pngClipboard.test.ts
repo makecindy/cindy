@@ -1,6 +1,6 @@
 import type { IpcMainInvokeEvent, NativeImage } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
-import { copyPngToClipboard } from '../pngClipboard';
+import { copyPngToClipboard, readImageFromClipboard } from '../pngClipboard';
 import { MAX_CLIPBOARD_PNG_BYTES } from '../../shared/pngClipboard';
 import { throwIpcError } from '../utils/ipcValidate';
 
@@ -110,5 +110,98 @@ describe('copyPngToClipboard', () => {
     expect(() => copyPngToClipboard(event, { png: png() }, deps)).toThrow(
       '[INTERNAL] Unable to write PNG to clipboard',
     );
+  });
+});
+
+describe('readImageFromClipboard', () => {
+  function readHarness(readPng: () => Uint8Array | null | Promise<Uint8Array | null>) {
+    return {
+      assertTrustedSender: vi.fn(),
+      assertFocusedSender: vi.fn(),
+      readPng: vi.fn(readPng),
+      sleep: vi.fn(async () => undefined),
+      onReadError: vi.fn(),
+    };
+  }
+
+  it('returns PNG bytes immediately without retrying when clipboard has an image', async () => {
+    const deps = readHarness(() => pngBytes);
+    const result = await readImageFromClipboard(event, undefined, deps);
+    expect(deps.assertTrustedSender).toHaveBeenCalledWith(event);
+    expect(deps.assertFocusedSender).toHaveBeenCalledWith(event);
+    expect(deps.sleep).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      buffer: new Uint8Array(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength),
+      mimeType: 'image/png',
+    });
+  });
+
+  it('retries briefly for delayed clipboard rendering and returns PNG once populated', async () => {
+    let calls = 0;
+    const deps = readHarness(() => {
+      calls += 1;
+      if (calls === 1) return null;
+      if (calls === 2) return new Uint8Array(0);
+      return pngBytes;
+    });
+    const result = await readImageFromClipboard(event, undefined, deps);
+    expect(deps.sleep.mock.calls).toEqual([[40], [80]]);
+    expect(deps.assertFocusedSender).toHaveBeenCalledTimes(3);
+    expect(result?.buffer).toEqual(Uint8Array.from(pngBytes));
+    expect(result?.mimeType).toBe('image/png');
+  });
+
+  it('returns null when clipboard stays empty across retries', async () => {
+    const deps = readHarness(() => null);
+    await expect(readImageFromClipboard(event, undefined, deps)).resolves.toBeNull();
+    expect(deps.readPng).toHaveBeenCalledTimes(3);
+    expect(deps.sleep.mock.calls).toEqual([[40], [80]]);
+  });
+
+  it('aborts retries when the sender loses focus during a delayed render wait', async () => {
+    const deps = readHarness(() => null);
+    deps.assertFocusedSender
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => throwIpcError('PERMISSION_DENIED', 'Unfocused'));
+    await expect(readImageFromClipboard(event, undefined, deps)).rejects.toThrow('[PERMISSION_DENIED]');
+    expect(deps.readPng).toHaveBeenCalledTimes(1);
+    expect(deps.sleep).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects untrusted sender, unfocused sender, unexpected arguments, and oversized images', async () => {
+    const untrusted = readHarness(() => pngBytes);
+    untrusted.assertTrustedSender.mockImplementation(() => throwIpcError('PERMISSION_DENIED', 'Untrusted'));
+    await expect(readImageFromClipboard(event, undefined, untrusted)).rejects.toThrow('[PERMISSION_DENIED]');
+    expect(untrusted.readPng).not.toHaveBeenCalled();
+
+    const unfocused = readHarness(() => pngBytes);
+    unfocused.assertFocusedSender.mockImplementation(() => throwIpcError('PERMISSION_DENIED', 'Unfocused'));
+    await expect(readImageFromClipboard(event, undefined, unfocused)).rejects.toThrow('[PERMISSION_DENIED]');
+    expect(unfocused.readPng).not.toHaveBeenCalled();
+
+    const withArgs = readHarness(() => pngBytes);
+    await expect(readImageFromClipboard(event, { extra: true }, withArgs)).rejects.toThrow('[INVALID_PARAMS]');
+    expect(withArgs.readPng).not.toHaveBeenCalled();
+
+    const oversized = readHarness(() => new Uint8Array(MAX_CLIPBOARD_PNG_BYTES + 1));
+    await expect(readImageFromClipboard(event, undefined, oversized)).rejects.toThrow('[INVALID_PARAMS]');
+  });
+
+  it('recovers from a transient native error and hides native details on persistent error', async () => {
+    const recovering = readHarness(() => pngBytes);
+    recovering.readPng
+      .mockRejectedValueOnce(new Error('OpenClipboard busy'))
+      .mockResolvedValueOnce(pngBytes);
+    const recovered = await readImageFromClipboard(event, undefined, recovering);
+    expect(recovered?.buffer).toEqual(Uint8Array.from(pngBytes));
+    expect(recovering.onReadError).not.toHaveBeenCalled();
+
+    const failing = readHarness(() => {
+      throw new Error('sensitive clipboard error details');
+    });
+    const error = await readImageFromClipboard(event, undefined, failing).catch((e: Error) => e);
+    expect(String(error)).toContain('[INTERNAL] Unable to read image from clipboard');
+    expect(String(error)).not.toContain('sensitive clipboard error details');
+    expect(failing.onReadError).toHaveBeenCalledTimes(1);
   });
 });

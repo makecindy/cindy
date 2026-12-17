@@ -40,7 +40,7 @@ import {
   subscribeDraftContent,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
+import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -78,6 +78,8 @@ import { BotGroupQuotePreview } from './BotGroupQuote';
 import {
   botGroupAttachmentSignature,
   botGroupAttachmentPreview,
+  isBotGroupAttachmentPrepareError,
+  prepareBotGroupAttachmentsForSend,
   toBotGroupAttachmentInputs,
   botGroupDraftDoc,
   botGroupDraftText,
@@ -494,7 +496,7 @@ export function BotGroupComposer({
     };
     try {
       const prepared = attempt.prepared ?? (files.length
-        ? await materializeAnnotatedAttachmentsForSend(files, attachmentScope, { burnFailure: 'abort' }) ?? [] : []);
+        ? await prepareBotGroupAttachmentsForSend(files, attachmentScope) : []);
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { prepared });
       onSendStart?.({ clientId: attempt.clientId, text: attempt.text, mentions,
@@ -532,8 +534,13 @@ export function BotGroupComposer({
       onSendSettled?.(attempt.clientId, { ok: true, messageId: result.messageId });
       onSent?.();
     } catch (error) {
-      if (isDataOwnerGenerationCurrent(owner) && isDraftDiscardTokenCurrent(discardTokenRef.current)) fail(isAnnotationBurnInError(error)
-        ? 'chat.media.annotateBurnFailedNotSent' : 'bots.groupChat.server.requestFailed');
+      if (isDataOwnerGenerationCurrent(owner) && isDraftDiscardTokenCurrent(discardTokenRef.current)) fail(
+        isAnnotationBurnInError(error)
+          ? 'chat.media.annotateBurnFailedNotSent'
+          : isBotGroupAttachmentPrepareError(error)
+            ? 'bots.groupChat.composer.attachmentsFailed'
+            : 'bots.groupChat.server.requestFailed',
+      );
     } finally {
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { sending: false });
       sendingRef.current = false;
@@ -672,7 +679,7 @@ export function BotGroupComposer({
     onSending?.();
   };
 
-  const addDraftAttachments = (files: File[], clipboardImages: File[] = []) => {
+  const addDraftAttachments = (files: File[], clipboardImages: Blob[] = []) => {
     if (files.length === 0 && clipboardImages.length === 0) return false;
     onDraftEditing?.();
     for (const image of clipboardImages) void attachmentState.addClipboardImage(image);
@@ -685,21 +692,40 @@ export function BotGroupComposer({
     const items = event.clipboardData?.items;
 
     const filesWithPath: File[] = [];
-    const clipboardImages: File[] = [];
+    const clipboardImages: Blob[] = [];
+    let hasDirectory = false;
     for (const item of Array.from(items ?? [])) {
       if (item.kind !== 'file') continue;
+      if (item.webkitGetAsEntry?.()?.isDirectory) {
+        hasDirectory = true;
+        continue;
+      }
       const file = item.getAsFile();
-      if (!file) continue;
-      if (item.webkitGetAsEntry?.()?.isDirectory) continue;
-      if (filePathOf(file)) {
+      if (file && filePathOf(file)) {
         filesWithPath.push(file);
-      } else if (item.type.startsWith('image/')) {
-        clipboardImages.push(file);
+      } else if (item.type.startsWith('image/') || file?.type.startsWith('image/')) {
+        clipboardImages.push(file ?? new Blob([], { type: item.type }));
       }
     }
     if (addDraftAttachments(filesWithPath, clipboardImages)) { event.preventDefault(); return; }
+    const pasted = event.clipboardData?.getData('text/plain') ?? '';
+    const pastedHtml = event.clipboardData?.getData('text/html') ?? '';
+    if (
+      !hasDirectory &&
+      !pasted &&
+      !pastedHtml &&
+      !sending &&
+      !voice.isBusy &&
+      typeof window.electronAPI?.readImageFromClipboard === 'function'
+    ) {
+      void attachmentState.addClipboardImage(new Blob([], { type: 'image/png' }), {
+        silentIfEmpty: true,
+        onAdded: () => onDraftEditing?.(),
+      });
+      event.preventDefault();
+      return;
+    }
     if (sending || voice.isBusy || richText) return;
-    const pasted = event.clipboardData.getData('text/plain');
     const start = textareaRef.current?.selectionStart ?? text.length;
     const end = textareaRef.current?.selectionEnd ?? start;
     const folds = isLongPasteText(pasted);

@@ -262,6 +262,42 @@ it('reports a leading slash when pasted over selected draft text', async () => {
   expect(h.editor!.getText()).toBe('/help');
 });
 
+it('routes null-file image items and empty-DOM pastes to addClipboardImage for native clipboard fallback', async () => {
+  supplyRangeGeometry();
+  const previousRead = (window.electronAPI as unknown as { readImageFromClipboard?: unknown }).readImageFromClipboard;
+  (window.electronAPI as unknown as { readImageFromClipboard?: unknown }).readImageFromClipboard = vi.fn(async () => null);
+  try {
+    const { props } = renderComposer();
+    const mockedAdd = props.attachmentState.addClipboardImage as ReturnType<typeof vi.fn>;
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    fireEvent.paste(h.editor!.view.dom, {
+      clipboardData: {
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => null }],
+        getData: () => '',
+      },
+    });
+    expect(mockedAdd).toHaveBeenCalledTimes(1);
+    expect(mockedAdd.mock.calls[0]![0]).toBeInstanceOf(Blob);
+    expect((mockedAdd.mock.calls[0]![0] as Blob).size).toBe(0);
+
+    fireEvent.paste(h.editor!.view.dom, {
+      clipboardData: {
+        items: [],
+        getData: () => '',
+      },
+    });
+    expect(mockedAdd).toHaveBeenCalledTimes(2);
+    expect(mockedAdd.mock.calls[1]![1]).toEqual({ silentIfEmpty: true });
+  } finally {
+    if (previousRead === undefined) {
+      delete (window.electronAPI as unknown as { readImageFromClipboard?: unknown }).readImageFromClipboard;
+    } else {
+      (window.electronAPI as unknown as { readImageFromClipboard?: unknown }).readImageFromClipboard = previousRead;
+    }
+  }
+});
+
 it('sends arbitrarily many task links without warning and caps raw message-anchor hydration at 8', async () => {
   const sessionId = 'synthetic-reference-composer';
   const sessionLinks = Array.from({ length: 10 }, (_, index) => `cindy://session/synthetic-${index}`);

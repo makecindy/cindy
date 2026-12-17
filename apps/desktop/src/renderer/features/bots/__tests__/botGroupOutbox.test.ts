@@ -934,6 +934,58 @@ describe('botGroupOutbox', () => {
         vi.useRealTimers();
       }
     });
+
+    it('recovers an uncached base64 clipboard image on retry instead of sending a broken clipboard:// path', async () => {
+      const cacheImageFromBuffer = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('cache temporarily busy'))
+        .mockResolvedValueOnce({ url: 'cindy-media://blobs/retried-clipboard.png' });
+      vi.stubGlobal('window', { electronAPI: { cacheImageFromBuffer } });
+      try {
+        mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'm-clip' });
+        const uncachedClipboardImage = {
+          id: 'clip-1',
+          name: 'clipboard-1.png',
+          path: 'clipboard://paste-1',
+          ext: '.png',
+          size: 4,
+          category: 'image',
+          mimeType: 'image/png',
+          base64: Buffer.from([137, 80, 78, 71]).toString('base64'),
+          originalName: 'clipboard-1.png',
+        } as unknown as AttachedFile;
+        enqueueBotGroupSend(draft({ clientId: 'clip-send', text: '' }, { files: [uncachedClipboardImage] }));
+        await flush();
+
+        expect(mocks.send).not.toHaveBeenCalled();
+        expect(getBotGroupOutbox('g1')).toEqual([
+          expect.objectContaining({
+            status: 'failed',
+            retryable: true,
+            errorKey: 'bots.groupChat.composer.attachmentsFailed',
+            attachments: [expect.objectContaining({ url: null, path: null })],
+          }),
+        ]);
+
+        retryBotGroupSend('g1', 'clip-send');
+        await flush();
+
+        expect(cacheImageFromBuffer).toHaveBeenCalledTimes(2);
+        expect(mocks.send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            clientId: 'clip-send',
+            attachments: [
+              expect.objectContaining({
+                url: 'cindy-media://blobs/retried-clipboard.png',
+              }),
+            ],
+          }),
+        );
+        expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sent', messageId: 'm-clip' });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
   });
 });
 

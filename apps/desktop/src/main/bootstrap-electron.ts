@@ -777,8 +777,11 @@ import {
   type ReadSpreadsheetPreviewParams,
   type SpreadsheetPreviewData,
 } from '../shared/spreadsheetPreview.js';
-import { copyPngToClipboard } from './pngClipboard.js';
-import { COPY_PNG_TO_CLIPBOARD_CHANNEL } from '../shared/pngClipboard.js';
+import { copyPngToClipboard, readImageFromClipboard } from './pngClipboard.js';
+import {
+  COPY_PNG_TO_CLIPBOARD_CHANNEL,
+  READ_IMAGE_FROM_CLIPBOARD_CHANNEL,
+} from '../shared/pngClipboard.js';
 import { copyTextToClipboard } from './textClipboard.js';
 import {
   copyFileToClipboardLinux,
@@ -9577,6 +9580,28 @@ const registerIpcHandlers = () => {
       assertTrustedSender: assertTrustedAppRendererEvent,
       decode: (bytes) => nativeImage.createFromBuffer(bytes),
       write: (data) => clipboard.write(data),
+    }),
+  );
+
+  ipcMain.handle(READ_IMAGE_FROM_CLIPBOARD_CHANNEL, (event, params) =>
+    readImageFromClipboard(event, params, {
+      assertTrustedSender: assertTrustedAppRendererEvent,
+      assertFocusedSender: (senderEvent) => {
+        const win = BrowserWindow.fromWebContents(senderEvent.sender);
+        if (!isFocusedAppContentWindow(win)) {
+          throwIpcError('PERMISSION_DENIED', '此操作只能在 Cindy 主窗口聚焦时发起');
+        }
+      },
+      readPng: async () => {
+        if (supportsHyprlandClipboard()) {
+          const { png } = (await readLinuxClipboardSnapshot(false, { checkLock: false })).content;
+          return png ? Buffer.from(png, 'base64') : null;
+        }
+        const image = clipboard.readImage();
+        if (image.isEmpty()) return null;
+        const png = image.toPNG();
+        return png.byteLength > 0 ? png : null;
+      },
     }),
   );
 

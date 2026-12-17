@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { AttachedFile } from '@/lib/fileTypes';
 import {
+  BotGroupAttachmentPrepareError,
+  botGroupAttachmentPreview,
   botGroupAttachmentScope,
   botGroupAttachmentSignature,
+  prepareBotGroupAttachmentsForSend,
   refreshPendingBotGroupAttachments,
   botGroupAttachmentRows,
   toBotGroupAttachmentInputs,
@@ -110,6 +113,106 @@ describe('botGroupAttachments', () => {
         return state === 0 ? pending(attachment, 'loading') : state === 1 ? pending(attachment, 'unavailable') : attachment;
       });
       expect(order(botGroupAttachmentRows(view)).map((entry) => entry.split(':')[0])).toEqual(['0', '1', '2', '3', '4']);
+    }
+  });
+
+  it('never degrades virtual clipboard:// paths without a url into file chips', () => {
+    const preview = botGroupAttachmentPreview(
+      attached({
+        id: 'clip-1',
+        name: 'clipboard-123.png',
+        path: 'clipboard://paste-123',
+        url: undefined,
+        size: 0,
+      }),
+    );
+    expect(preview.path).toBeNull();
+    const rows = botGroupAttachmentRows([
+      {
+        id: 'clip-legacy',
+        name: 'clipboard-123.png',
+        category: 'image',
+        mimeType: 'image/png',
+        size: 0,
+        url: null,
+        path: 'clipboard://paste-123',
+      },
+    ]);
+    expect(rows).toEqual([
+      {
+        kind: 'picture',
+        slot: expect.objectContaining({
+          kind: 'pending',
+          state: 'unavailable',
+          image: true,
+        }),
+      },
+    ]);
+  });
+
+  it('materializes uncached base64 clipboard images into cindy-media URLs and classifies prepare failures', async () => {
+    const cacheImageFromBuffer = vi.fn(async () => ({ url: 'cindy-media://blobs/recovered.png' }));
+    vi.stubGlobal('window', { electronAPI: { cacheImageFromBuffer } });
+    try {
+      const prepared = await prepareBotGroupAttachmentsForSend(
+        [
+          attached({
+            id: 'clip-b64',
+            name: 'clipboard-1.png',
+            path: 'clipboard://paste-1',
+            url: undefined,
+            base64: Buffer.from([137, 80, 78, 71]).toString('base64'),
+            size: 4,
+          }),
+        ],
+        'bot-group:g1',
+      );
+      expect(cacheImageFromBuffer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: 'bot-group:g1',
+          mimeType: 'image/png',
+          buffer: new Uint8Array([137, 80, 78, 71]),
+        }),
+      );
+      expect(prepared[0]).toMatchObject({
+        url: 'cindy-media://blobs/recovered.png',
+        base64: undefined,
+        size: 4,
+      });
+
+      cacheImageFromBuffer.mockRejectedValueOnce(new Error('disk busy'));
+      const transient = await prepareBotGroupAttachmentsForSend(
+        [
+          attached({
+            id: 'clip-retry',
+            name: 'clipboard-2.png',
+            path: 'clipboard://paste-2',
+            url: undefined,
+            base64: Buffer.from([1, 2, 3]).toString('base64'),
+          }),
+        ],
+        'bot-group:g1',
+      ).catch((error) => error);
+      expect(transient).toBeInstanceOf(BotGroupAttachmentPrepareError);
+      expect((transient as BotGroupAttachmentPrepareError).retryable).toBe(true);
+
+      const corrupt = await prepareBotGroupAttachmentsForSend(
+        [
+          attached({
+            id: 'clip-empty',
+            name: 'clipboard-3.png',
+            path: 'clipboard://paste-3',
+            url: undefined,
+            base64: '',
+            size: 0,
+          }),
+        ],
+        'bot-group:g1',
+      ).catch((error) => error);
+      expect(corrupt).toBeInstanceOf(BotGroupAttachmentPrepareError);
+      expect((corrupt as BotGroupAttachmentPrepareError).retryable).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });
