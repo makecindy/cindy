@@ -90,6 +90,7 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
   cleanup.after(() => manager.disposeNotificationIndex());
   const runtime = await createHostPluginRuntime({
     profileDir: profile, ownerId: owner, manager, log,
+    chromium: { available: false, code: 'CHROMIUM_START_FAILED', message: 'Chromium disabled in marketServiceOwner test' },
     assets: { executablePath: undefined, bridgeSource: '', nodeWorker: '', libraryWorker: '', async close() {} },
     credentials: { read: () => null, write() { assert.fail('credential write'); }, remove() { return assert.fail('credential delete'); } },
     getLoginEmail: () => null, getUser: () => null, getSession: () => undefined,
@@ -203,6 +204,7 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
     hostWriteRefusal: createHostWriteAdmission(reason, () => state.drain).reason,
   };
   const commands = createHostMarketServiceOwner(ports);
+  cleanup.after(() => commands.close());
   const target = () => commands['plugin-market:review-target'](open().request, { pluginId: id });
   return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports };
 }

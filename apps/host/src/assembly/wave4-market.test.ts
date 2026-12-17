@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
+import { chromium } from 'playwright-core';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { isFocusedAppContentWindow, markAppContentWindow } from '../../../desktop/src/main/windowFocusClassifier.js';
@@ -16,7 +17,7 @@ import { createForgeInstallAutoConsentStore } from '../../../desktop/src/main/ci
 import { trackPluginEngineSession } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -78,7 +79,8 @@ type Hop = { path: string; method: string; body: unknown; authorization: string 
 type Hook = (hop: Hop) => Promise<Response | void> | Response | void;
 
 async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoCleanup>, base: string, profile: string,
-  lease: NonNullable<Wave4MarketServices['admission']>, install: boolean, isProfileHeld: () => boolean = () => false) {
+  lease: NonNullable<Wave4MarketServices['admission']>, install: boolean, isProfileHeld: () => boolean = () => false,
+  record?: (step: string) => void) {
   const owner = 'owner-a';
   const state = {
     token: 'synthetic',
@@ -86,6 +88,9 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
     after: undefined as Hook | undefined,
     removals: [] as Array<Record<string, unknown>>,
   };
+  t.mock.method(chromium, 'launch', () => {
+    assert.fail('unexpected chromium.launch in wave4-market test');
+  });
   const endpoints = process.env.CINDY_HOST_ENDPOINT_DIR;
   cleanup.after(() => {
     if (endpoints === undefined) delete process.env.CINDY_HOST_ENDPOINT_DIR;
@@ -99,9 +104,13 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
   }
   configureGhostSnapshotProcess(createSnapshotProcess);
   const manager = createHostGhostManager({ userDataDir: profile, ownerId: owner, trustedSeedRoots: [] });
-  cleanup.after(() => manager.disposeNotificationIndex());
+  cleanup.after(() => {
+    record?.('dispose-manager');
+    manager.disposeNotificationIndex();
+  });
   const runtime = await createHostPluginRuntime({
     profileDir: profile, ownerId: owner, manager, log, isProfileHeld,
+    chromium: { available: false, code: 'CHROMIUM_START_FAILED', message: 'Chromium disabled in wave4-market test' },
     assets: { executablePath: undefined, bridgeSource: '', nodeWorker: '', libraryWorker: '', async close() {} },
     credentials: { read: () => null, write() { assert.fail('credential write'); }, remove() { return assert.fail('credential delete'); } },
     getLoginEmail: () => null, getUser: () => null, getSession: () => undefined,
@@ -109,7 +118,10 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }), publish() {},
   });
-  cleanup.after(() => runtime.close());
+  cleanup.after(async () => {
+    record?.('close-runtime');
+    await runtime.close();
+  });
   const ledger = new PluginMarketLedger(runtime.root('plugin-market', 'ledger.v1.json'));
   const plugin = {
     id, ghostId, scope: 'public', publisherKind: 'official', namespace: null, organizationId: null, defaultInstall: false,
@@ -275,12 +287,15 @@ function documentIdV7() {
   return time.slice(0, 8) + '-' + time.slice(8) + '-7' + randomUUID().slice(15);
 }
 
-async function fixture(context: TestContext, { legacy, install, org, bindWindow }: {
+async function fixture(context: TestContext, { legacy, install, org, bindWindow, ownerDb, onCleanupStep }: {
   legacy?: boolean;
   install?: boolean;
   org?: { orgId: string; orgSlug: string };
   bindWindow?: boolean;
+  ownerDb?: boolean;
+  onCleanupStep?: (step: string) => void;
 } = {}) {
+  const record = (step: string) => { onCleanupStep?.(step); };
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'wave4-market-')));
   const profile = path.join(root, 'CindyHost', resolveHostRegion());
@@ -290,6 +305,7 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow 
   t.after(async () => {
     if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
     else process.env.CINDY_HOST_APP_DATA_DIR = previous;
+    record('rm-root');
     await fs.promises.rm(root, { recursive: true, force: true });
   });
   await fs.promises.mkdir(profile, { recursive: true });
@@ -302,19 +318,28 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow 
       return { profile: directory, inventory: 'complete', telegram: 'unused', discord: 'unused', feishu: 'unused', writerPids: [] };
     },
   }, () => state.held);
-  t.after(() => occupancy.release());
+  t.after(async () => {
+    record('release-occupancy');
+    await occupancy.release();
+  });
   const real = occupancy.admission;
   assert.ok(real);
   const admission = legacy ? { profile, release: real.release, assertCurrent: real.assertCurrent } : real;
   configureAppDataDir(root);
   const switchOwner = (ownerId: string | null) => configureHostOwner({ userDataDir: profile, ownerId });
-  t.after(() => switchOwner(null));
+  t.after(() => {
+    record('clear-owner');
+    switchOwner(null);
+  });
   switchOwner('owner-a');
   const expected = seed(root, 'first');
   const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
   const sessionControlAdmission = createSessionControlAdmission(admission, readSessionOwnerStamp, onAppSessionInvalidated);
   assert.ok(sessionControlAdmission);
-  t.after(() => sessionControlAdmission.dispose());
+  t.after(() => {
+    record('dispose-session-admission');
+    sessionControlAdmission.dispose();
+  });
   const writable = createHostWriteAdmission(() => state.held ? 'Held' : null, isAppSessionBoundaryPending);
   const eventHub = createEventHub();
   let onCheck: (() => void) | undefined;
@@ -327,7 +352,47 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow 
       onRegistered: createWave4WindowRegistrar((reg, binding) => owners.registerSessionWindow(reg, binding)),
     } : {}),
   });
-  t.after(original.close);
+  t.after(() => {
+    record('close-original-confirmations');
+    original.close();
+  });
+  let openedDb: Awaited<ReturnType<typeof openOwnerDatabase>> | null = null;
+  if (ownerDb) {
+    const layout = hostRuntimeLayout();
+    const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
+    configureSqliteVecExtPath(sqliteVecExtPath);
+    openedDb = await openOwnerDatabase({
+      userDataDir: profile,
+      ownerId: 'owner-a',
+      isPackaged: false,
+      drizzleDir: layout.drizzleDir,
+      sqliteVecExtPath,
+    });
+    const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
+    setCurrentDbClient(dbClient, 'owner-a');
+    const activeOpenedDb = openedDb;
+    t.after(async () => {
+      record('clear-current-db');
+      clearCurrentDbClient(dbClient);
+      record('dispose-db-client');
+      try {
+        await dbClient.dispose();
+      } finally {
+        record('close-owner-db');
+        activeOpenedDb.db.close();
+      }
+    });
+  }
+  let vaultDb: Database.Database | null = null;
+  if (install !== undefined) {
+    vaultDb = new Database(path.join(root, 'vault.db'));
+    const activeVaultDb = vaultDb;
+    t.after(() => {
+      record('close-vault-db');
+      activeVaultDb.close();
+    });
+    vaultDb.exec('CREATE TABLE vault (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  }
   owners = createWave4RuntimeOwners({
     profileDir: profile, instanceId, admission: () => admission, readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: isAppSessionBoundaryPending, assertWritable: writable.assertWritable,
@@ -335,15 +400,13 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow 
     captureDocument: (request, lease) => confirmations.captureDocument(request, getActiveDataOwnerPushStamp, lease),
   });
   const confirmations = owners.bindConfirmations(original);
-  const prepared = install === undefined ? null : await prepareMarket(context, t, root, profile, real, install, () => state.held);
-  if (prepared) {
-    const vaultDb = new Database(path.join(root, 'vault.db'));
-    t.after(() => vaultDb.close());
-    vaultDb.exec('CREATE TABLE vault (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  const prepared = install === undefined ? null : await prepareMarket(context, t, root, profile, real, install, () => state.held, record);
+  if (prepared && vaultDb) {
+    const activeVaultDb = vaultDb;
     const vaultStore = {
-      read: (key: string) => (vaultDb.prepare('SELECT value FROM vault WHERE id = ?').pluck().get(key) as string | undefined) ?? null,
-      write: (key: string, val: string) => { vaultDb.prepare('INSERT OR REPLACE INTO vault VALUES (?, ?)').run(key, val); },
-      remove: (key: string) => { vaultDb.prepare('DELETE FROM vault WHERE id = ?').run(key); },
+      read: (key: string) => (activeVaultDb.prepare('SELECT value FROM vault WHERE id = ?').pluck().get(key) as string | undefined) ?? null,
+      write: (key: string, val: string) => { activeVaultDb.prepare('INSERT OR REPLACE INTO vault VALUES (?, ?)').run(key, val); },
+      remove: (key: string) => { activeVaultDb.prepare('DELETE FROM vault WHERE id = ?').run(key); },
       decrypt: (val: string) => val,
       revision: () => 'rev-1',
     };
@@ -381,8 +444,11 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow 
         },
       },
     });
-    t.after(owners.retire);
   }
+  t.after(async () => {
+    record('retire-owners');
+    await owners.retire();
+  });
   const market = {
     captureWave4: owners.capture,
     profileDir: profile, admission, sessionControlAdmission, readSessionOwnerStamp,
@@ -449,11 +515,11 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow 
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => {
+    record('close-server');
     confirmations.close();
     server.closeAllConnections();
     return new Promise<void>(resolve => server.close(() => resolve()));
   });
-  t.after(() => owners.retire());
   const url = 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port;
   async function openWindow(probeAll = false, role: 'main' | 'secondary' = 'main') {
     const owner = getActiveDataOwnerPushStamp();
@@ -474,6 +540,7 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow 
     const receivedProgress: HostMarketInstallProgressFrame[] = [];
     const eventWaiters = new Set<(event: Record<string, unknown>) => void>();
     const progressWaiters = new Set<(frame: HostMarketInstallProgressFrame) => void>();
+    const waiterTimers = new Set<ReturnType<typeof setTimeout>>();
     const ready = Promise.withResolvers<void>();
     let challenge: string | null = null;
     const stream = startHostEventStream({
@@ -494,19 +561,30 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow 
         for (const waiter of [...progressWaiters]) waiter(frame);
       },
     });
-    t.after(() => stream.stop());
+    t.after(() => {
+      record('stop-stream');
+      for (const timer of waiterTimers) clearTimeout(timer);
+      waiterTimers.clear();
+      eventWaiters.clear();
+      progressWaiters.clear();
+      stream.stop();
+    });
     await ready.promise;
     const waitForEvent = (predicate: (event: Record<string, unknown>) => boolean, timeoutMs = 2_000) => {
       const existing = receivedEvents.find(predicate);
       if (existing) return Promise.resolve(existing);
       return new Promise<Record<string, unknown>>((resolve, reject) => {
         const timer = setTimeout(() => {
+          waiterTimers.delete(timer);
           eventWaiters.delete(onRecord);
           reject(new Error('Timed out waiting for event'));
         }, timeoutMs);
+        timer.unref?.();
+        waiterTimers.add(timer);
         const onRecord = (record: Record<string, unknown>) => {
           if (!predicate(record)) return;
           clearTimeout(timer);
+          waiterTimers.delete(timer);
           eventWaiters.delete(onRecord);
           resolve(record);
         };
@@ -518,12 +596,16 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow 
       if (existing) return Promise.resolve(existing);
       return new Promise<HostMarketInstallProgressFrame>((resolve, reject) => {
         const timer = setTimeout(() => {
+          waiterTimers.delete(timer);
           progressWaiters.delete(onFrame);
           reject(new Error('Timed out waiting for progress'));
         }, timeoutMs);
+        timer.unref?.();
+        waiterTimers.add(timer);
         const onFrame = (frame: HostMarketInstallProgressFrame) => {
           if (!predicate(frame)) return;
           clearTimeout(timer);
+          waiterTimers.delete(timer);
           progressWaiters.delete(onFrame);
           resolve(frame);
         };
@@ -566,7 +648,7 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow 
   }
   return {
     root, profile, owners, eventHub, prepared, state, expected, openWindow, release: occupancy.release, switchOwner,
-    url, token, instanceId,
+    url, token, instanceId, after: t.after, recordCleanup: record, ownerDb: openedDb, vaultDb,
     seedSecond: () => seed(root, 'second'), snapshot: () => snapshot(root),
     beforeReply(run: () => void | Promise<void>) { beforeSend = run; },
     abortBeforeReply(onAbort: () => void) {
@@ -920,7 +1002,8 @@ test('dual-window Desktop proxy enforces focused original window confirmation be
     onError: ready.reject,
     onEvent() {},
   });
-  t.after(() => {
+  f.after(() => {
+    f.recordCleanup('stop-stream');
     streamAbort.abort();
     stream.stop();
   });
@@ -1050,30 +1133,63 @@ test('dual-window Desktop proxy enforces focused original window confirmation be
   assert.equal(uploads(), 1);
 });
 
+function assertDependencyCleanupOrder(
+  steps: readonly string[],
+  f: { readonly root: string; readonly ownerDb: { readonly db: { readonly open: boolean } } | null; readonly vaultDb: { readonly open: boolean } | null },
+  options: { readonly expectStreams?: number } = {},
+) {
+  const indexOf = (name: string) => {
+    const idx = steps.indexOf(name);
+    assert.ok(idx >= 0, `missing cleanup step ${name} in [${steps.join(' -> ')}]`);
+    return idx;
+  };
+  const stopStreams = steps.flatMap((name, idx) => (name === 'stop-stream' ? [idx] : []));
+  if (options.expectStreams !== undefined) {
+    assert.equal(stopStreams.length, options.expectStreams, steps.join(' -> '));
+  }
+  const closeServer = indexOf('close-server');
+  const retireOwners = indexOf('retire-owners');
+  const closeRuntime = indexOf('close-runtime');
+  const disposeManager = indexOf('dispose-manager');
+  const closeVaultDb = indexOf('close-vault-db');
+  const clearCurrentDb = indexOf('clear-current-db');
+  const disposeDbClient = indexOf('dispose-db-client');
+  const closeOwnerDb = indexOf('close-owner-db');
+  const releaseOccupancy = indexOf('release-occupancy');
+  const rmRoot = indexOf('rm-root');
+  for (const idx of stopStreams) {
+    assert.ok(idx < closeServer, steps.join(' -> '));
+  }
+  assert.ok(closeServer < retireOwners, steps.join(' -> '));
+  assert.ok(retireOwners < closeRuntime, steps.join(' -> '));
+  assert.ok(closeRuntime < disposeManager, steps.join(' -> '));
+  assert.ok(disposeManager < closeVaultDb, steps.join(' -> '));
+  assert.ok(closeVaultDb < clearCurrentDb, steps.join(' -> '));
+  assert.ok(clearCurrentDb < disposeDbClient, steps.join(' -> '));
+  assert.ok(disposeDbClient < closeOwnerDb, steps.join(' -> '));
+  assert.ok(closeOwnerDb < releaseOccupancy, steps.join(' -> '));
+  assert.ok(releaseOccupancy < rmRoot, steps.join(' -> '));
+  assert.equal(rmRoot, steps.length - 1, steps.join(' -> '));
+  assert.equal(getCurrentDbClientSnapshot(), null);
+  assert.equal(f.ownerDb?.db.open, false);
+  assert.equal(f.vaultDb?.open, false);
+  assert.equal(fs.existsSync(f.root), false);
+}
+
 test('Host sole-writer removal reconciliation purges org plugin, emits native owner push, revokes active Forge auto-consent and consumes once over loopback', async t => {
   const orgId = 'org-wave4-1';
   const orgSlug = 'acme';
   const orgPluginId = 'c' + '8'.repeat(24);
   const orgGhostId = 'org-removed-loopback';
-  const f = await fixture(t, { install: false, org: { orgId, orgSlug } });
+  const cleanupSteps: string[] = [];
+  const f = await fixture(t, {
+    install: false,
+    org: { orgId, orgSlug },
+    ownerDb: true,
+    onCleanupStep: step => cleanupSteps.push(step),
+  });
+  t.after(() => assertDependencyCleanupOrder(cleanupSteps, f, { expectStreams: 2 }));
   const prepared = f.prepared!;
-  const layout = hostRuntimeLayout();
-  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
-  configureSqliteVecExtPath(sqliteVecExtPath);
-  const openedDb = await openOwnerDatabase({
-    userDataDir: f.profile,
-    ownerId: 'owner-a',
-    isPackaged: false,
-    drizzleDir: layout.drizzleDir,
-    sqliteVecExtPath,
-  });
-  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
-  setCurrentDbClient(dbClient, 'owner-a');
-  t.after(async () => {
-    clearCurrentDbClient(dbClient);
-    await dbClient.dispose();
-    openedDb.db.close();
-  });
   const win = await f.openWindow();
 
   const webEvents: Array<Record<string, unknown>> = [];
@@ -1087,7 +1203,10 @@ test('Host sole-writer removal reconciliation purges org plugin, emits native ow
     onError: webReady.reject,
     onEvent(event) { webEvents.push(event as Record<string, unknown>); },
   });
-  t.after(() => webStream.stop());
+  f.after(() => {
+    f.recordCleanup('stop-stream');
+    webStream.stop();
+  });
   await webReady.promise;
 
   const orgPkgPath = await writeTestCindyPackage(
@@ -1192,25 +1311,15 @@ test('Host sole-writer recovers default install, automatic upgrade and org remov
   const removedPluginId = 'c' + '9'.repeat(24);
   const removedGhostId = 'org-removed-sync';
 
-  const f = await fixture(t, { install: false, org: { orgId, orgSlug } });
+  const cleanupSteps: string[] = [];
+  const f = await fixture(t, {
+    install: false,
+    org: { orgId, orgSlug },
+    ownerDb: true,
+    onCleanupStep: step => cleanupSteps.push(step),
+  });
+  t.after(() => assertDependencyCleanupOrder(cleanupSteps, f, { expectStreams: 1 }));
   const prepared = f.prepared!;
-  const layout = hostRuntimeLayout();
-  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
-  configureSqliteVecExtPath(sqliteVecExtPath);
-  const openedDb = await openOwnerDatabase({
-    userDataDir: f.profile,
-    ownerId: 'owner-a',
-    isPackaged: false,
-    drizzleDir: layout.drizzleDir,
-    sqliteVecExtPath,
-  });
-  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
-  setCurrentDbClient(dbClient, 'owner-a');
-  t.after(async () => {
-    clearCurrentDbClient(dbClient);
-    await dbClient.dispose();
-    openedDb.db.close();
-  });
   const win = await f.openWindow();
 
   const defaultManifest = {
@@ -1427,25 +1536,15 @@ test('Host sole-writer recovers default install, automatic upgrade and org remov
 });
 
 test('wave4-market routes plugin-market:install over HTTP/SSE with original-window defer, per-document progress isolation, #21412 boundary, hold zero side effects, and post-reply deferred failure', async t => {
-  const f = await fixture(t, { install: false, bindWindow: true });
+  const cleanupSteps: string[] = [];
+  const f = await fixture(t, {
+    install: false,
+    bindWindow: true,
+    ownerDb: true,
+    onCleanupStep: step => cleanupSteps.push(step),
+  });
+  t.after(() => assertDependencyCleanupOrder(cleanupSteps, f, { expectStreams: 2 }));
   const prepared = f.prepared!;
-  const layout = hostRuntimeLayout();
-  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
-  configureSqliteVecExtPath(sqliteVecExtPath);
-  const openedDb = await openOwnerDatabase({
-    userDataDir: f.profile,
-    ownerId: 'owner-a',
-    isPackaged: false,
-    drizzleDir: layout.drizzleDir,
-    sqliteVecExtPath,
-  });
-  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
-  setCurrentDbClient(dbClient, 'owner-a');
-  t.after(async () => {
-    clearCurrentDbClient(dbClient);
-    await dbClient.dispose();
-    openedDb.db.close();
-  });
 
   const winA = await f.openWindow(false, 'main');
   const winB = await f.openWindow(false, 'secondary');
@@ -1696,25 +1795,16 @@ test('wave4-market routes plugin-market:install over HTTP/SSE with original-wind
 test('wave4-market routes plugin-market:install-local-share over HTTP/SSE rejecting defer/alwaysAllowForge and serializing with sole-writer removal sync', async t => {
   const orgId = 'org-local-share';
   const orgSlug = 'share-org';
-  const f = await fixture(t, { install: false, bindWindow: true, org: { orgId, orgSlug } });
+  const cleanupSteps: string[] = [];
+  const f = await fixture(t, {
+    install: false,
+    bindWindow: true,
+    org: { orgId, orgSlug },
+    ownerDb: true,
+    onCleanupStep: step => cleanupSteps.push(step),
+  });
+  t.after(() => assertDependencyCleanupOrder(cleanupSteps, f, { expectStreams: 2 }));
   const prepared = f.prepared!;
-  const layout = hostRuntimeLayout();
-  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
-  configureSqliteVecExtPath(sqliteVecExtPath);
-  const openedDb = await openOwnerDatabase({
-    userDataDir: f.profile,
-    ownerId: 'owner-a',
-    isPackaged: false,
-    drizzleDir: layout.drizzleDir,
-    sqliteVecExtPath,
-  });
-  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
-  setCurrentDbClient(dbClient, 'owner-a');
-  t.after(async () => {
-    clearCurrentDbClient(dbClient);
-    await dbClient.dispose();
-    openedDb.db.close();
-  });
 
   const shareGhostId = 'shared-loopback-tool';
   const shareSnapId = 'L'.repeat(32);
@@ -1898,25 +1988,15 @@ test('wave4-market routes plugin-market:install-local-share over HTTP/SSE reject
 });
 
 test('wave4-market enforces SHA-256 verification, downgrade refusal, mid-consent owner/document/shutdown drain zero side effects, and post-commit hold read-only delivery', async t => {
-  const f = await fixture(t, { install: false, bindWindow: true });
+  const cleanupSteps: string[] = [];
+  const f = await fixture(t, {
+    install: false,
+    bindWindow: true,
+    ownerDb: true,
+    onCleanupStep: step => cleanupSteps.push(step),
+  });
+  t.after(() => assertDependencyCleanupOrder(cleanupSteps, f, { expectStreams: 2 }));
   const prepared = f.prepared!;
-  const layout = hostRuntimeLayout();
-  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
-  configureSqliteVecExtPath(sqliteVecExtPath);
-  const openedDb = await openOwnerDatabase({
-    userDataDir: f.profile,
-    ownerId: 'owner-a',
-    isPackaged: false,
-    drizzleDir: layout.drizzleDir,
-    sqliteVecExtPath,
-  });
-  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
-  setCurrentDbClient(dbClient, 'owner-a');
-  t.after(async () => {
-    clearCurrentDbClient(dbClient);
-    await dbClient.dispose();
-    openedDb.db.close();
-  });
 
   const pluginId = 'c' + 'a'.repeat(24);
   const marketGhostId = 'edge-install-tool';
@@ -2162,25 +2242,15 @@ test('wave4-market enforces SHA-256 verification, downgrade refusal, mid-consent
 });
 
 test('wave4-market aborts in-flight market install with zero side effects on account switch mid-consent', async t => {
-  const f = await fixture(t, { install: false, bindWindow: true });
+  const cleanupSteps: string[] = [];
+  const f = await fixture(t, {
+    install: false,
+    bindWindow: true,
+    ownerDb: true,
+    onCleanupStep: step => cleanupSteps.push(step),
+  });
+  t.after(() => assertDependencyCleanupOrder(cleanupSteps, f, { expectStreams: 1 }));
   const prepared = f.prepared!;
-  const layout = hostRuntimeLayout();
-  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
-  configureSqliteVecExtPath(sqliteVecExtPath);
-  const openedDb = await openOwnerDatabase({
-    userDataDir: f.profile,
-    ownerId: 'owner-a',
-    isPackaged: false,
-    drizzleDir: layout.drizzleDir,
-    sqliteVecExtPath,
-  });
-  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
-  setCurrentDbClient(dbClient, 'owner-a');
-  t.after(async () => {
-    clearCurrentDbClient(dbClient);
-    await dbClient.dispose();
-    openedDb.db.close();
-  });
 
   const pluginId = 'c' + 'b'.repeat(24);
   const marketGhostId = 'switch-install-tool';
@@ -2278,25 +2348,16 @@ test('wave4-market aborts in-flight market install with zero side effects on acc
 test('wave4-market combines idle-deferred resident auto-update with original-window install consent, retired-window rejection, and removal notice consumption', async t => {
   const orgId = 'org-idle-combined';
   const orgSlug = 'org-idle';
-  const f = await fixture(t, { install: false, bindWindow: true, org: { orgId, orgSlug } });
+  const cleanupSteps: string[] = [];
+  const f = await fixture(t, {
+    install: false,
+    bindWindow: true,
+    org: { orgId, orgSlug },
+    ownerDb: true,
+    onCleanupStep: step => cleanupSteps.push(step),
+  });
+  t.after(() => assertDependencyCleanupOrder(cleanupSteps, f, { expectStreams: 2 }));
   const prepared = f.prepared!;
-  const layout = hostRuntimeLayout();
-  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
-  configureSqliteVecExtPath(sqliteVecExtPath);
-  const openedDb = await openOwnerDatabase({
-    userDataDir: f.profile,
-    ownerId: 'owner-a',
-    isPackaged: false,
-    drizzleDir: layout.drizzleDir,
-    sqliteVecExtPath,
-  });
-  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
-  setCurrentDbClient(dbClient, 'owner-a');
-  t.after(async () => {
-    clearCurrentDbClient(dbClient);
-    await dbClient.dispose();
-    openedDb.db.close();
-  });
 
   const residentPluginId = 'c' + 'f'.repeat(24);
   const residentGhostId = 'resident-combined-tool';
@@ -2403,7 +2464,7 @@ test('wave4-market combines idle-deferred resident auto-update with original-win
   assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === residentGhostId)?.manifest.version, '1.0.0');
   assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === removedGhostId), false);
 
-  retiredWin.retire();
+  await retiredWin.retire();
   const retiredConsume = await retiredWin.call('consume-removal-notice');
   assert.ok(retiredConsume.status >= 400);
   const retiredInstall = await retiredWin.call('install', [residentPluginId, {
@@ -2434,4 +2495,105 @@ test('wave4-market combines idle-deferred resident auto-update with original-win
   f.owners.recordMarketSystemIdleSample({ idleState: 'idle', idleTimeSeconds: 300 });
   await f.owners.runMarketIdleUpgradeCheck();
   assert.equal(v2Downloads, 1);
+});
+
+test('wave4-market teardown still closes streams, in-flight writers, databases, and root in dependency order when cleanup fails', async t => {
+  const cleanupSteps: string[] = [];
+  const hooks: Array<() => unknown | Promise<unknown>> = [];
+  const syntheticContext = {
+    after(fn: () => unknown | Promise<unknown>) { hooks.push(fn); },
+    mock: t.mock,
+  } as unknown as TestContext;
+  const f = await fixture(syntheticContext, {
+    install: false,
+    bindWindow: true,
+    ownerDb: true,
+    onCleanupStep: step => cleanupSteps.push(step),
+  });
+  const prepared = f.prepared!;
+  const pluginId = 'c' + 'e'.repeat(24);
+  const marketGhostId = 'cleanup-failure-tool';
+  const relV1 = 'c' + '1'.repeat(24);
+  const pkgManifest = {
+    schemaVersion: 3,
+    minCindyVersion: '0.1.61',
+    id: marketGhostId,
+    name: 'Cleanup Failure Tool',
+    kind: 'chip',
+    launch: 'resident',
+    version: '1.0.0',
+    entry: 'main.js',
+    tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+  };
+  const pkgPath = await writeTestCindyPackage(
+    path.join(f.root, 'cleanup-failure.cindy'),
+    pkgManifest,
+    { 'main.js': 'export const version = "1.0.0";' },
+  );
+  const bytes = await fs.promises.readFile(pkgPath);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const summary = {
+    id: pluginId,
+    ghostId: marketGhostId,
+    scope: 'public',
+    publisherKind: 'official',
+    namespace: null,
+    organizationId: null,
+    defaultInstall: false,
+    name: pkgManifest.name,
+    description: null,
+    author: null,
+    currentRelease: {
+      id: relV1,
+      version: '1.0.0',
+      sha256,
+      sizeBytes: bytes.length,
+      publishedAt: '2026-12-17T00:00:00.000Z',
+    },
+  };
+  prepared.hooks.after = hop => {
+    if (hop.path === '/api/plugins/resolve') {
+      const targets = (hop.body as { targets: Array<{ key: string }> }).targets;
+      return Response.json({
+        schemaVersion: 2,
+        results: targets.map(({ key }) => ({ key, status: 'available', plugin: summary, matchesQuery: true })),
+      });
+    }
+    if (hop.path === `/api/plugins/${pluginId}`) {
+      return Response.json({
+        schemaVersion: 2,
+        plugin: { ...summary, currentRelease: { ...summary.currentRelease, manifest: { ...pkgManifest, namespace: null } } },
+      });
+    }
+    if (hop.path === `/api/plugins/${pluginId}/releases/${relV1}/download`) {
+      return Response.json({
+        url: `${objectRoot}/cleanup-failure.cindy`,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        pluginId,
+        ghostId: marketGhostId,
+        releaseId: relV1,
+        namespace: null,
+        sizeBytes: bytes.length,
+        sha256,
+      });
+    }
+    if (hop.path === '/cleanup-failure.cindy') {
+      return new Response(bytes, { headers: { 'content-length': String(bytes.length) } });
+    }
+    return undefined;
+  };
+  const win = await f.openWindow(false, 'main');
+  const inFlightInstall = win.call('install', [pluginId, { expectedReleaseId: relV1, allowSourceReplacement: false }])
+    .then(res => ({ ok: true as const, status: res.status }), error => ({ ok: false as const, error }));
+  await win.waitForEvent(e => e.type === 'plugin_push' && e.channel === 'ghosts:install-consent:request');
+  f.after(() => {
+    cleanupSteps.push('injected-failure');
+    throw new Error('synthetic-cleanup-failure');
+  });
+  assert.equal(hooks.length, 1);
+  await assert.rejects(() => Promise.resolve(hooks[0]!()), /synthetic-cleanup-failure/);
+  const settledInstall = await inFlightInstall;
+  assert.ok(!settledInstall.ok || settledInstall.status >= 400);
+  assert.equal(cleanupSteps[0], 'injected-failure');
+  assertDependencyCleanupOrder(cleanupSteps, f, { expectStreams: 1 });
 });

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { chromium } from 'playwright-core';
 import {
   commitVolatileAppSession,
   getActiveDataOwnerPushStamp,
@@ -18,7 +20,7 @@ import {
 } from '../../../../desktop/src/main/plugin-market/idleUpgradePolicy.js';
 import { PluginMarketLedger } from '../../../../desktop/src/main/plugin-market/ledger.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { configureSqliteVecExtPath } from '../../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupCore.js';
 import {
@@ -91,9 +93,14 @@ interface FixtureOptions {
   readonly onBeforeUpdateLocalPackage?: () => Promise<void> | void;
   readonly onBeforeStopInUpdate?: () => void;
   readonly onBeforeCommitInUpdate?: () => void;
+  readonly onCleanupStep?: (step: string) => void;
 }
 
 async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
+  const record = (step: string) => { options.onCleanupStep?.(step); };
+  t.mock.method(chromium, 'launch', () => {
+    assert.fail('unexpected chromium.launch in marketIdleUpgrade test');
+  });
   const cleanup = lifoCleanup(t);
   const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'market-idle-')));
   const oldApp = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -103,6 +110,7 @@ async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
     else process.env.CINDY_HOST_APP_DATA_DIR = oldApp;
     if (oldEndpoints === undefined) delete process.env.CINDY_HOST_ENDPOINT_DIR;
     else process.env.CINDY_HOST_ENDPOINT_DIR = oldEndpoints;
+    record('rm-base');
     await fs.rm(base, { recursive: true, force: true });
   });
   process.env.CINDY_HOST_APP_DATA_DIR = base;
@@ -142,19 +150,64 @@ async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
       return { profile: root, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' };
     },
   }, () => state.held);
-  cleanup.after(() => occupancy.release());
+  cleanup.after(async () => {
+    record('release-occupancy');
+    await occupancy.release();
+  });
   const lease = occupancy.admission!;
   configureHostOwner({ userDataDir: profile, ownerId: 'owner-a' });
+  cleanup.after(() => {
+    record('clear-owner');
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+  });
   configureAppDataDir(path.join(base, 'app-data'));
   configureGhostSnapshotProcess(createSnapshotProcess);
+  const sessionControl = createSessionControlAdmission(lease, () => getActiveDataOwnerPushStamp(), () => () => {});
+  cleanup.after(() => {
+    record('dispose-session-control');
+    sessionControl?.dispose();
+  });
+
+  let openedDb: Awaited<ReturnType<typeof openOwnerDatabase>> | null = null;
+  if (options.includeDefaultAndRemoval) {
+    const layout = hostRuntimeLayout();
+    const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
+    configureSqliteVecExtPath(sqliteVecExtPath);
+    openedDb = await openOwnerDatabase({
+      userDataDir: profile,
+      ownerId: 'owner-a',
+      isPackaged: false,
+      drizzleDir: layout.drizzleDir,
+      sqliteVecExtPath,
+    });
+    const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
+    setCurrentDbClient(dbClient, 'owner-a');
+    const activeOpenedDb = openedDb;
+    cleanup.after(async () => {
+      record('clear-current-db');
+      clearCurrentDbClient(dbClient);
+      record('dispose-db-client');
+      try {
+        await dbClient.dispose();
+      } finally {
+        record('close-owner-db');
+        activeOpenedDb.db.close();
+      }
+    });
+  }
+
   const manager = createHostGhostManager({ userDataDir: profile, ownerId: 'owner-a', trustedSeedRoots: [] });
-  cleanup.after(() => manager.disposeNotificationIndex());
+  cleanup.after(() => {
+    record('dispose-manager');
+    manager.disposeNotificationIndex();
+  });
   const runtime = await createHostPluginRuntime({
     profileDir: profile,
     ownerId: 'owner-a',
     manager,
     log,
     isProfileHeld: () => state.held,
+    chromium: { available: false, code: 'CHROMIUM_START_FAILED', message: 'Chromium disabled in marketIdleUpgrade test' },
     assets: { executablePath: undefined, bridgeSource: '', nodeWorker: '', libraryWorker: '', async close() {} },
     credentials: { read: () => null, write() { assert.fail('credential write'); }, remove() { return assert.fail('credential delete'); } },
     getLoginEmail: () => null,
@@ -166,7 +219,10 @@ async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish() {},
   });
-  cleanup.after(() => runtime.close());
+  cleanup.after(async () => {
+    record('close-runtime');
+    await runtime.close();
+  });
 
   const statefulExtra = options.stateful === false ? {} : { launch: 'resident' as const };
   const v1 = await buildPkg(base, ghostId, '1.0.0', statefulExtra);
@@ -203,23 +259,6 @@ async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
   const orgId = 'org-1';
   let defaultPkg: Awaited<ReturnType<typeof buildPkg>> | undefined;
   if (options.includeDefaultAndRemoval) {
-    const layout = hostRuntimeLayout();
-    const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
-    configureSqliteVecExtPath(sqliteVecExtPath);
-    const openedDb = await openOwnerDatabase({
-      userDataDir: profile,
-      ownerId: 'owner-a',
-      isPackaged: false,
-      drizzleDir: layout.drizzleDir,
-      sqliteVecExtPath,
-    });
-    const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
-    setCurrentDbClient(dbClient, 'owner-a');
-    cleanup.after(async () => {
-      clearCurrentDbClient(dbClient);
-      await dbClient.dispose();
-      openedDb.db.close();
-    });
     defaultPkg = await buildPkg(base, defaultGhostId, '1.0.0');
     const removedPkg = await buildPkg(base, removedGhostId, '1.0.0');
     const installedRemoved = await manager.install(removedPkg.pkgPath, {
@@ -386,9 +425,6 @@ async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
     return new Response('not found', { status: 404 });
   });
 
-  const sessionControl = createSessionControlAdmission(lease, () => getActiveDataOwnerPushStamp(), () => () => {});
-  cleanup.after(() => sessionControl?.dispose());
-
   const idleUpgradePorts: HostMarketIdleUpgradePorts = {
     readSyncGlobalBusy: () => state.syncGlobalBusy,
     readAsyncGlobalBusy: async () => state.asyncGlobalBusy,
@@ -458,7 +494,10 @@ async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
       return new Response('not found', { status: 404 });
     },
   });
-  cleanup.after(() => ownerService.close());
+  cleanup.after(async () => {
+    record('close-owner-service');
+    await ownerService.close();
+  });
 
   return {
     base,
@@ -475,11 +514,34 @@ async function createIdleFixture(t: TestContext, options: FixtureOptions = {}) {
     removedGhostId,
     runtimeId: installedGhostStoragePart(installedV1.ghost),
     openLocalContext,
+    after: cleanup.after,
+    ownerDb: openedDb,
   };
 }
 
 test('defers stateful resident plugin fail-closed when system idle telemetry is missing without blocking default install or org removal, then recovers exactly once', async t => {
-  const f = await createIdleFixture(t, { includeDefaultAndRemoval: true });
+  const cleanupSteps: string[] = [];
+  const f = await createIdleFixture(t, {
+    includeDefaultAndRemoval: true,
+    onCleanupStep: step => cleanupSteps.push(step),
+  });
+  t.after(() => {
+    const idx = (name: string) => {
+      const i = cleanupSteps.indexOf(name);
+      assert.ok(i >= 0, `missing ${name} in [${cleanupSteps.join(' -> ')}]`);
+      return i;
+    };
+    assert.ok(idx('close-owner-service') < idx('close-runtime'), cleanupSteps.join(' -> '));
+    assert.ok(idx('close-runtime') < idx('clear-current-db'), cleanupSteps.join(' -> '));
+    assert.ok(idx('clear-current-db') < idx('dispose-db-client'), cleanupSteps.join(' -> '));
+    assert.ok(idx('dispose-db-client') < idx('close-owner-db'), cleanupSteps.join(' -> '));
+    assert.ok(idx('close-owner-db') < idx('release-occupancy'), cleanupSteps.join(' -> '));
+    assert.ok(idx('release-occupancy') < idx('rm-base'), cleanupSteps.join(' -> '));
+    assert.equal(idx('rm-base'), cleanupSteps.length - 1, cleanupSteps.join(' -> '));
+    assert.equal(getCurrentDbClientSnapshot(), null);
+    assert.equal(f.ownerDb?.db.open, false);
+    assert.equal(existsSync(f.base), false);
+  });
   const first = await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
   assert.equal(first.outcome, 'completed');
   assert.equal(f.state.downloads, 0);
@@ -593,49 +655,50 @@ test('fails closed when runtime activity readers are unavailable', async t => {
 
 test('re-checks idle gate after download wait, before runtime stop, and before disk commit when state flips busy mid-flight', async t => {
   for (const stage of ['during-download', 'before-stop', 'before-commit'] as const) {
-    let tripped = false;
-    const f = await createIdleFixture(t, {
-      idleUpgrade: {
-        readSystemIdle: () => (f.state.systemIdle ?? { idleState: 'idle', idleTimeSeconds: 300 }),
-      },
-      onDownloadRequest() {
-        if (stage === 'during-download' && !tripped) {
-          tripped = true;
-          f.state.systemIdle = { idleState: 'active', idleTimeSeconds: 0 };
-        }
-      },
-      onBeforeStopInUpdate() {
-        if (stage === 'before-stop' && !tripped) {
-          tripped = true;
-          f.state.syncGlobalBusy = true;
-        }
-      },
-      onBeforeCommitInUpdate() {
-        if (stage === 'before-commit' && !tripped) {
-          tripped = true;
-          f.state.lastInteractiveAt = f.state.nowMs;
-        }
-      },
+    await t.test(stage, async st => {
+      let tripped = false;
+      const f = await createIdleFixture(st, {
+        idleUpgrade: {
+          readSystemIdle: () => (f.state.systemIdle ?? { idleState: 'idle', idleTimeSeconds: 300 }),
+        },
+        onDownloadRequest() {
+          if (stage === 'during-download' && !tripped) {
+            tripped = true;
+            f.state.systemIdle = { idleState: 'active', idleTimeSeconds: 0 };
+          }
+        },
+        onBeforeStopInUpdate() {
+          if (stage === 'before-stop' && !tripped) {
+            tripped = true;
+            f.state.syncGlobalBusy = true;
+          }
+        },
+        onBeforeCommitInUpdate() {
+          if (stage === 'before-commit' && !tripped) {
+            tripped = true;
+            f.state.lastInteractiveAt = f.state.nowMs;
+          }
+        },
+      });
+      f.state.systemIdle = { idleState: 'idle', idleTimeSeconds: 300 };
+
+      await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
+      assert.equal(tripped, true, stage);
+      assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === ghostId)?.manifest.version, '1.0.0', stage);
+      assert.equal(f.ledger.installationForPlugin({ ghostId, namespace: null })?.releaseId, relV1, stage);
+      assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1, stage);
+      if (stage === 'during-download') {
+        assert.equal(f.state.updates, 0);
+      }
+
+      f.state.systemIdle = { idleState: 'idle', idleTimeSeconds: 300 };
+      f.state.syncGlobalBusy = false;
+      f.state.lastInteractiveAt = null;
+      f.state.nowMs += PLUGIN_IDLE_UPDATE_QUIET_PERIOD_MS + 1_000;
+      await f.ownerService.runIdleUpgradeCheck();
+      assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === ghostId)?.manifest.version, '2.0.0', stage);
+      assert.equal(f.ownerService.pendingIdleUpgradeCount(), 0, stage);
     });
-    f.state.systemIdle = { idleState: 'idle', idleTimeSeconds: 300 };
-
-    await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
-    assert.equal(tripped, true, stage);
-    assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === ghostId)?.manifest.version, '1.0.0', stage);
-    assert.equal(f.ledger.installationForPlugin({ ghostId, namespace: null })?.releaseId, relV1, stage);
-    assert.equal(f.ownerService.pendingIdleUpgradeCount(), 1, stage);
-    if (stage === 'during-download') {
-      assert.equal(f.state.updates, 0);
-    }
-
-    f.state.systemIdle = { idleState: 'idle', idleTimeSeconds: 300 };
-    f.state.syncGlobalBusy = false;
-    f.state.lastInteractiveAt = null;
-    f.state.nowMs += PLUGIN_IDLE_UPDATE_QUIET_PERIOD_MS + 1_000;
-    await f.ownerService.runIdleUpgradeCheck();
-    assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === ghostId)?.manifest.version, '2.0.0', stage);
-    assert.equal(f.ownerService.pendingIdleUpgradeCount(), 0, stage);
-    await f.ownerService.close();
   }
 });
 
@@ -812,7 +875,7 @@ test('tracks real Host plugin engine turn activity in createHostPluginRuntime an
   const f = await createIdleFixture(t, { stateful: false });
   let running = true;
   const untrack = trackPluginEngineSession(f.runtimeId, { isTurnRunning: () => running });
-  t.after(() => untrack());
+  f.after(() => untrack());
 
   assert.equal(f.runtime.readPluginLastActivityAt(f.runtimeId), null);
   await f.ownerService.reconcileServerRemovals({ trigger: 'periodic', legacyCatalog: true });
