@@ -17,12 +17,12 @@ sources:
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
-  - "apps/mobile/plugins/watch-voice/**"
-  - "apps/mobile/src/watch-voice/**"
   - "apps/mobile/plugins/with-carplay.js"
   - "apps/mobile/modules/cindy-carplay/**"
   - "apps/mobile/src/carplay/**"
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
+  - "apps/mobile/plugins/watch-voice/**"
+  - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-16
 verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
 ---
