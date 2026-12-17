@@ -1,6 +1,13 @@
 import { isCurrentPluginInteraction, runImmediatePluginInteraction } from './pluginInteractionCommandsCore.js';
 import { isDeepStrictEqual } from 'node:util';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
+import {
+  getActiveAttachedClientData,
+  isIsolatedClientWriteTarget,
+  isSameOrDescendantPath,
+  resolveAttachedServiceProfile,
+} from '../attachedClientDataCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { PluginUsageIdentity } from '../../shared/pluginUsage.js';
 import { ghostInstallApprovalToken, type GhostInstallApproval } from '../../shared/ghost.js';
@@ -16,6 +23,76 @@ export function libraryDirectoryStamp(dir: string): string {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return JSON.stringify([dir, null]);
     throw error;
   }
+}
+
+function physicalDirectoryStamp(dir: string): string {
+  try {
+    const stat = statSync(dir, { bigint: true });
+    if (!stat.isDirectory() || stat.ino === 0n) throwIpcError('PRECONDITION_FAILED', 'Library directory changed');
+    return JSON.stringify([realpathSync.native(dir), String(stat.dev), String(stat.ino)]);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return JSON.stringify([dir, null]);
+    throw error;
+  }
+}
+
+function verifyRealManagedDirectory(dir: string): void {
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(dir, { bigint: true });
+  } catch {
+    throwIpcError('PRECONDITION_FAILED', 'Library directory changed');
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0n || realpathSync.native(dir) !== dir) {
+    throwIpcError('PRECONDITION_FAILED', 'Library directory changed');
+  }
+}
+
+export function captureLibraryPickManagedRoots(readUserDataDir: () => string): {
+  getManagedRoots(): string[];
+  assertCurrent(): void;
+} {
+  const resolveRoots = () => {
+    const userData = readUserDataDir();
+    if (typeof userData !== 'string' || userData.length === 0 || !path.isAbsolute(userData)) {
+      throwIpcError('PRECONDITION_FAILED', 'Library directory changed');
+    }
+    const layout = getActiveAttachedClientData();
+    if (!layout) return { layout: null, roots: [userData] };
+    const businessRoot = resolveAttachedServiceProfile(userData);
+    verifyRealManagedDirectory(businessRoot);
+    verifyRealManagedDirectory(layout.root);
+    if (
+      isSameOrDescendantPath(businessRoot, layout.root)
+      || isSameOrDescendantPath(layout.root, businessRoot)
+      || !isIsolatedClientWriteTarget(userData, layout)
+    ) {
+      throwIpcError('PRECONDITION_FAILED', 'Library directory changed');
+    }
+    const roots = [businessRoot, layout.root];
+    if (!roots.includes(userData)) roots.push(userData);
+    return { layout, roots };
+  };
+  const initial = resolveRoots();
+  const stampRoot = initial.layout ? libraryDirectoryStamp : physicalDirectoryStamp;
+  const initialStamps = initial.roots.map(stampRoot);
+  const assertCurrent = () => {
+    const current = resolveRoots();
+    if (
+      current.layout !== initial.layout
+      || !isDeepStrictEqual(current.roots, initial.roots)
+      || !isDeepStrictEqual(current.roots.map(stampRoot), initialStamps)
+    ) {
+      throwIpcError('PRECONDITION_FAILED', 'Library directory changed');
+    }
+  };
+  return {
+    assertCurrent,
+    getManagedRoots() {
+      assertCurrent();
+      return [...initial.roots];
+    },
+  };
 }
 
 export async function readBoundPluginUsage<T>(input: {

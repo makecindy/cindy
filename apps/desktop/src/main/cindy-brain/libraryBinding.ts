@@ -298,13 +298,35 @@ export type LocationValidation =
 const CLOUD_SYNC_MARKERS = ['mobile documents', 'dropbox', 'onedrive', 'icloud', 'google drive', 'googledrive'];
 
 function foldCasePath(p: string): string {
-  return process.platform === 'win32' ? p.toLowerCase() : p;
+  return process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p;
 }
 
 function isInsideDir(base: string, target: string): boolean {
   const b = foldCasePath(path.resolve(base));
   const t = foldCasePath(path.resolve(target));
-  return t === b || t.startsWith(b + path.sep);
+  return t === b || t.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
+}
+
+async function resolveWithNearestExistingAncestor(target: string): Promise<string> {
+  let current = path.resolve(target);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const resolved = await fs.promises.realpath(current);
+      return tail.length > 0 ? path.join(resolved, ...tail.reverse()) : resolved;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return tail.length > 0 ? path.join(current, ...tail.reverse()) : current;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return tail.length > 0 ? path.join(current, ...tail.reverse()) : current;
+      }
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
 }
 
 export async function validateLibraryCandidateLocation(req: {
@@ -322,23 +344,21 @@ export async function validateLibraryCandidateLocation(req: {
     return { ok: false, errorCode: 'PATH_INVALID', message: '不支持网络位置(UNC);请选择本机目录——SQLite 放在网络盘会损坏' };
   }
   const libraryRoot = path.join(candidate, ghostId);
-  if (req.allowInsideManagedRoot !== true) {
-    let realCandidate = candidate;
-    try {
-      realCandidate = await fs.promises.realpath(candidate);
-    } catch {
-    }
+  const checkOutsideManagedRoots = async (): Promise<LocationValidationFailure | null> => {
+    if (req.allowInsideManagedRoot === true) return null;
+    const realCandidate = await resolveWithNearestExistingAncestor(candidate);
     for (const managed of deps.getManagedRoots()) {
-      let realManaged = managed;
-      try {
-        realManaged = await fs.promises.realpath(managed);
-      } catch {
-      }
+      const realManaged = await resolveWithNearestExistingAncestor(managed);
       if (isInsideDir(realManaged, path.join(realCandidate, ghostId)) || isInsideDir(managed, libraryRoot)) {
         return { ok: false, errorCode: 'PATH_INVALID', message: '所选目录位于 Cindy 管理的数据区内;请选择其它位置' };
       }
     }
-  }
+    return null;
+  };
+  deps.assertCurrent?.();
+  const managedFailure = await checkOutsideManagedRoots();
+  deps.assertCurrent?.();
+  if (managedFailure) return managedFailure;
   const warnings: string[] = [];
   const foldedLower = candidate.toLowerCase();
   for (const marker of CLOUD_SYNC_MARKERS) {
@@ -347,12 +367,23 @@ export async function validateLibraryCandidateLocation(req: {
       break;
     }
   }
+  try {
+    await fs.promises.mkdir(candidate, { recursive: true });
+  } catch (err) {
+    deps.assertCurrent?.();
+    return {
+      ok: false,
+      errorCode: 'LIBRARY_UNAVAILABLE',
+      message: `目录不可写(${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+  deps.assertCurrent?.();
+  const postMkdirManagedFailure = await checkOutsideManagedRoots();
+  deps.assertCurrent?.();
+  if (postMkdirManagedFailure) return postMkdirManagedFailure;
   let probeIno: bigint;
   try {
-    deps.assertCurrent?.();
-    await fs.promises.mkdir(candidate, { recursive: true });
     const probe = path.join(candidate, `.cindy-probe-${randomUUID()}`);
-    deps.assertCurrent?.();
     const fh = await fs.promises.open(probe, 'wx', 0o600);
     try {
       try {
@@ -369,12 +400,14 @@ export async function validateLibraryCandidateLocation(req: {
     }
     await fs.promises.unlink(probe);
   } catch (err) {
+    deps.assertCurrent?.();
     return {
       ok: false,
       errorCode: 'LIBRARY_UNAVAILABLE',
       message: `目录不可写(${err instanceof Error ? err.message : String(err)})`,
     };
   }
+  deps.assertCurrent?.();
   if (probeIno === 0n) {
     return {
       ok: false,
@@ -390,6 +423,7 @@ export async function validateLibraryCandidateLocation(req: {
     } catch {
       free = null;
     }
+    deps.assertCurrent?.();
     if (free !== null && free < 256 * 1024 * 1024) {
       return { ok: false, errorCode: 'DISK_FULL', message: '目标磁盘剩余空间不足(至少 256 MiB)' };
     }

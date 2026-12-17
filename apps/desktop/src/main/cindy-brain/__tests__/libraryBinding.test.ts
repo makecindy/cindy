@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { LibraryBindingStore, assertLibraryMetaOwner, relocateLibraryMetaOwner, toLibraryValidationMessage, validateLibraryCandidateLocation, type LibraryBindingDeps } from '../libraryBinding.js';
+import { migrateGhostLibrary } from '../libraryMigrate.js';
 import { libraryOrphanStateFile, readEffectiveLibraryOrphaned } from '../libraryVault.js';
 import { createMainI18n } from '../../i18n.js';
 import { SUPPORTED_LOCALES } from '../../../shared/locale.js';
@@ -1225,5 +1226,261 @@ describe('validateLibraryCandidateLocation', () => {
       if (!locale.startsWith('zh')) expect(text, locale).not.toBe(zhCN);
     }
     expect(toLibraryValidationMessage({ message: '目录必须是绝对路径' }, (k) => i18n.t(k, 'en'))).toBe('目录必须是绝对路径');
+  });
+
+  it('postMkdir 受管目录 realpath 期间失权时直接拒绝且零 open 探针写盘（直调 / BindingStore / 迁移）', async () => {
+    const directTarget = path.join(tmp, 'direct-postmkdir-lost');
+    let directCurrent = true;
+    const directDeps: LibraryBindingDeps = {
+      ...deps,
+      assertCurrent: () => {
+        if (!directCurrent) throw new Error('LEASE_LOST_DIRECT');
+      },
+    };
+    let directMkdirDone = false;
+    let directRealpathCount = 0;
+    let directTriggered = false;
+    const realMkdir = fs.promises.mkdir.bind(fs.promises);
+    const realRealpath = fs.promises.realpath.bind(fs.promises);
+    const mkdirSpy = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (p, opts) => {
+      const res = await realMkdir(p, opts);
+      if (String(p) === directTarget) directMkdirDone = true;
+      return res;
+    });
+    const realpathSpy = vi.spyOn(fs.promises, 'realpath').mockImplementation((async (p: fs.PathLike, opts?: unknown) => {
+      const res = await realRealpath(p, opts as never);
+      if (directMkdirDone && !directTriggered) {
+        directRealpathCount += 1;
+        if (directRealpathCount === 2) {
+          directTriggered = true;
+          directCurrent = false;
+        }
+      }
+      return res;
+    }) as typeof fs.promises.realpath);
+    const openSpy = vi.spyOn(fs.promises, 'open');
+
+    await expect(validateLibraryCandidateLocation({
+      candidate: directTarget,
+      ghostId: GHOST_ID,
+      deps: directDeps,
+    })).rejects.toThrow('LEASE_LOST_DIRECT');
+    expect(directTriggered).toBe(true);
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(await fs.promises.readdir(directTarget)).toEqual([]);
+
+    mkdirSpy.mockRestore();
+    realpathSpy.mockRestore();
+    openSpy.mockRestore();
+
+    const storeTarget = path.join(tmp, 'store-postmkdir-lost');
+    let storeCurrent = true;
+    const bindingFile = path.join(tmp, 'owners', 's1', 'libraries-binding.json');
+    const store = new LibraryBindingStore({
+      getFile: () => bindingFile,
+      getManagedRoots: () => [managedRoot],
+      getDefaultRoot: (id) => path.join(tmp, 'owners', 's1', 'libraries', id),
+      assertCurrent: () => {
+        if (!storeCurrent) throw new Error('OWNER_EXPIRED_SET_BINDING');
+      },
+    });
+    let storeMkdirDone = false;
+    let storeRealpathCount = 0;
+    let storeTriggered = false;
+    const mkdirSpy2 = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (p, opts) => {
+      const res = await realMkdir(p, opts);
+      if (String(p) === storeTarget) storeMkdirDone = true;
+      return res;
+    });
+    const realpathSpy2 = vi.spyOn(fs.promises, 'realpath').mockImplementation((async (p: fs.PathLike, opts?: unknown) => {
+      const res = await realRealpath(p, opts as never);
+      if (storeMkdirDone && !storeTriggered) {
+        storeRealpathCount += 1;
+        if (storeRealpathCount === 2) {
+          storeTriggered = true;
+          storeCurrent = false;
+        }
+      }
+      return res;
+    }) as typeof fs.promises.realpath);
+    const openSpy2 = vi.spyOn(fs.promises, 'open');
+
+    await expect(store.setBinding(GHOST_ID, storeTarget)).rejects.toThrow('OWNER_EXPIRED_SET_BINDING');
+    expect(storeTriggered).toBe(true);
+    const storeProbeOpens = openSpy2.mock.calls.filter(([filePath]) => {
+      const targetPath = String(filePath);
+      return path.basename(targetPath).startsWith('.cindy-probe-') || targetPath.startsWith(storeTarget);
+    });
+    expect(storeProbeOpens).toEqual([]);
+    expect(await fs.promises.readdir(storeTarget)).toEqual([]);
+    expect(fs.existsSync(bindingFile)).toBe(false);
+
+    mkdirSpy2.mockRestore();
+    realpathSpy2.mockRestore();
+    openSpy2.mockRestore();
+
+    const fromRoot = path.join(tmp, 'migrate-src');
+    const migrateTarget = path.join(tmp, 'migrate-postmkdir-lost');
+    await fs.promises.mkdir(fromRoot, { recursive: true });
+    await fs.promises.writeFile(path.join(fromRoot, 'a.txt'), 'payload');
+    let migrateCurrent = true;
+    let migrateMkdirDone = false;
+    let migrateRealpathCount = 0;
+    let migrateTriggered = false;
+    const mkdirSpy3 = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (p, opts) => {
+      const res = await realMkdir(p, opts);
+      if (String(p) === migrateTarget) migrateMkdirDone = true;
+      return res;
+    });
+    const realpathSpy3 = vi.spyOn(fs.promises, 'realpath').mockImplementation((async (p: fs.PathLike, opts?: unknown) => {
+      const res = await realRealpath(p, opts as never);
+      if (migrateMkdirDone && !migrateTriggered) {
+        migrateRealpathCount += 1;
+        if (migrateRealpathCount === 2) {
+          migrateTriggered = true;
+          migrateCurrent = false;
+        }
+      }
+      return res;
+    }) as typeof fs.promises.realpath);
+    const openSpy3 = vi.spyOn(fs.promises, 'open');
+    const applyBinding = vi.fn(async () => ({ ok: true }));
+
+    const checkSqliteHealthy = vi.fn(async () => true);
+    const copySqlite = vi.fn(async () => undefined);
+
+    await expect(migrateGhostLibrary({
+      ghostId: GHOST_ID,
+      fromRoot,
+      candidate: migrateTarget,
+      deps: {
+        ...deps,
+        checkSqliteHealthy,
+        copySqlite,
+        assertCurrent: () => {
+          if (!migrateCurrent) throw new Error('MIGRATE_LEASE_LOST');
+        },
+      },
+      applyBinding,
+    })).rejects.toThrow('MIGRATE_LEASE_LOST');
+    expect(migrateTriggered).toBe(true);
+    expect(openSpy3).not.toHaveBeenCalled();
+    expect(applyBinding).not.toHaveBeenCalled();
+    expect(copySqlite).not.toHaveBeenCalled();
+    expect(await fs.promises.readdir(migrateTarget)).toEqual([]);
+
+    mkdirSpy3.mockRestore();
+    realpathSpy3.mockRestore();
+    openSpy3.mockRestore();
+  });
+
+  it('探针合法打开后在 open 或 statfs 阶段失权：完成探针清理且拒绝返回 ok:true', async () => {
+    const targetOpen = path.join(tmp, 'late-loss-during-open');
+    let currentOpen = true;
+    let openedProbe: string | null = null;
+    const events: string[] = [];
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (filePath, ...rest) => {
+      const fh = await realOpen(filePath, ...rest);
+      const p = String(filePath);
+      if (path.basename(p).startsWith('.cindy-probe-')) {
+        openedProbe = p;
+        currentOpen = false;
+        const realClose = fh.close.bind(fh);
+        vi.spyOn(fh, 'close').mockImplementation(async () => {
+          events.push('close');
+          return realClose();
+        });
+      }
+      return fh;
+    });
+    const unlinkSpy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (filePath) => {
+      if (openedProbe !== null && String(filePath) === openedProbe) events.push('unlink');
+      return realUnlink(filePath);
+    });
+    const freeBytesSpy = vi.fn(async () => 10 * 1024 * 1024 * 1024);
+
+    await expect(validateLibraryCandidateLocation({
+      candidate: targetOpen,
+      ghostId: GHOST_ID,
+      deps: {
+        ...deps,
+        assertCurrent: () => {
+          if (!currentOpen) throw new Error('LEASE_LOST_DURING_OPEN');
+        },
+      },
+      getDiskFreeBytes: freeBytesSpy,
+    })).rejects.toThrow('LEASE_LOST_DURING_OPEN');
+    expect(openedProbe).not.toBeNull();
+    expect(fs.existsSync(openedProbe!)).toBe(false);
+    expect(events).toEqual(['close', 'unlink']);
+    expect(freeBytesSpy).not.toHaveBeenCalled();
+    expect(await fs.promises.readdir(targetOpen)).toEqual([]);
+
+    openSpy.mockRestore();
+    unlinkSpy.mockRestore();
+
+    const targetDisk = path.join(tmp, 'late-loss-during-statfs');
+    let currentDisk = true;
+    await expect(validateLibraryCandidateLocation({
+      candidate: targetDisk,
+      ghostId: GHOST_ID,
+      deps: {
+        ...deps,
+        assertCurrent: () => {
+          if (!currentDisk) throw new Error('LEASE_LOST_DURING_STATFS');
+        },
+      },
+      getDiskFreeBytes: async () => {
+        currentDisk = false;
+        return 10 * 1024 * 1024 * 1024;
+      },
+    })).rejects.toThrow('LEASE_LOST_DURING_STATFS');
+    expect(await fs.promises.readdir(targetDisk)).toEqual([]);
+
+    const targetNoStatfs = path.join(tmp, 'late-loss-no-statfs');
+    let currentNoStatfs = true;
+    const openSpyNoStatfs = vi.spyOn(fs.promises, 'open').mockImplementation(async (filePath, ...rest) => {
+      const fh = await realOpen(filePath, ...rest);
+      if (path.basename(String(filePath)).startsWith('.cindy-probe-')) {
+        currentNoStatfs = false;
+      }
+      return fh;
+    });
+    await expect(validateLibraryCandidateLocation({
+      candidate: targetNoStatfs,
+      ghostId: GHOST_ID,
+      deps: {
+        ...deps,
+        assertCurrent: () => {
+          if (!currentNoStatfs) throw new Error('LEASE_LOST_NO_STATFS');
+        },
+      },
+    })).rejects.toThrow('LEASE_LOST_NO_STATFS');
+    expect(await fs.promises.readdir(targetNoStatfs)).toEqual([]);
+    openSpyNoStatfs.mockRestore();
+
+    const targetOpenErr = path.join(tmp, 'late-loss-open-err');
+    let currentOpenErr = true;
+    const openSpyErr = vi.spyOn(fs.promises, 'open').mockImplementation(async (filePath, ...rest) => {
+      if (path.basename(String(filePath)).startsWith('.cindy-probe-')) {
+        currentOpenErr = false;
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }
+      return realOpen(filePath, ...rest);
+    });
+    await expect(validateLibraryCandidateLocation({
+      candidate: targetOpenErr,
+      ghostId: GHOST_ID,
+      deps: {
+        ...deps,
+        assertCurrent: () => {
+          if (!currentOpenErr) throw new Error('LEASE_LOST_ON_OPEN_ERR');
+        },
+      },
+    })).rejects.toThrow('LEASE_LOST_ON_OPEN_ERR');
+    expect(await fs.promises.readdir(targetOpenErr)).toEqual([]);
+    openSpyErr.mockRestore();
   });
 });
