@@ -1,5 +1,3 @@
-/** previewSlot.test — 面板预览槽(preview)的假 deps 单测。 */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -85,7 +83,6 @@ describe('previewSlot · 资格审与 URL 守门', () => {
 });
 
 describe('previewSlot · 落点会话与广播', () => {
-  // unit：已有广播测试未覆盖可选复用。最小输入为合法 URL 加 reuseExisting，验证仅透传选项，回执保持原样。
   it('forwards opt-in reuse through the authorized preview push and keeps the original receipt', () => {
     const { slot, pushes } = makeSlot();
     const url = 'https://a.example.dev/build/1';

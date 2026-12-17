@@ -167,13 +167,9 @@ describe('heartbeat service app-mode isolation', () => {
   });
 
   it('never broadcasts to renderers, even across local-midnight boundaries', async () => {
-    // 回归钉子:TapDB 的 0 点跨天续报(tapdb:daily-active)已删——它曾把所有过夜
-    // 挂机设备的活跃压在 00:00-00:01,在 TapDB 小时趋势上制造 0 点尖峰。活跃现在
-    // 由 renderer 侧交互驱动,main 的心跳服务不得再有任何面向 renderer 的广播。
     const { initHeartbeatService } = await loadService();
     initHeartbeatService();
 
-    // 连跨三个本地日,期间任意切换 app-mode,都不允许出现广播或多余定时器行为。
     vi.setSystemTime(new Date(2026, 6, 23, 0, 0, 0));
     await vi.advanceTimersByTimeAsync(60_000);
     pushAuthState(authState('local'));

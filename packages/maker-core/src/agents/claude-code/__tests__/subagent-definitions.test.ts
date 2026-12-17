@@ -18,9 +18,6 @@ const symbolicLinkDirent = {
   isSymbolicLink: () => true,
 };
 
-// cc 的加载条件是 name + description 都必须是非空字符串(见 subagent-definitions.ts 里
-// readSubagentFile 的反编译依据)。固件默认补上 description,让它们代表「cc 真的会加载」的
-// 定义;需要测缺字段的用例自己写全 frontmatter。
 async function writeAgent(dir: string, file: string, frontmatter: string, body = 'prompt body') {
   await fs.mkdir(dir, { recursive: true });
   const fm = /(^|\n)description:/.test(frontmatter)
@@ -33,12 +30,6 @@ beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-subagent-'));
 });
 
-// Windows 开发机的 os.tmpdir() 位于用户 profile 之下,项目作用域的向上走查会路过真实的
-// `~/.claude/agents`(实现刻意对齐 cc 的平台语义,见 projectAgentsDirs 头注释,不是 bug)。
-// 测试只关心 fixture 内的定义:统一按 root 前缀过滤掉本机漏进来的真实定义,保持封闭。
-// 已知残余暴露:漏进来的真实文件仍消耗扫描预算(MAX_FILES=200)。预算类用例都是
-// 「远超上限抛错」形态不受影响;但若本机真实定义数量超过上限,常规用例会被顶爆——
-// 真到那天需要给实现加可注入的走查上界,而不是继续在测试里兜。
 async function discoverInFixture(
   options: Parameters<typeof discoverSubagentDefinitions>[0],
 ): ReturnType<typeof discoverSubagentDefinitions> {
@@ -47,7 +38,6 @@ async function discoverInFixture(
   try {
     prefixes.add(await fs.realpath(root));
   } catch {
-    /* fixture 根拿不到 realpath 时保持字面前缀 */
   }
   return found.filter((f) => [...prefixes].some((p) => f.filePath.startsWith(p + path.sep)));
 }
@@ -156,13 +146,9 @@ describe('discoverSubagentDefinitions', () => {
     expect(found[0]).toMatchObject({ name: 'u', scope: 'user', declaredModel: 'sonnet' });
   });
 
-  // 回归:严格对齐 cc 的加载条件。cc 对缺 name 或缺 description 的文件直接 return null,
-  // 我们若「宽容」地按文件名收下它,就会误判「有人声明了 model」→ 删掉 env → 用户配的默认值
-  // 对所有真实 agent 静默失效(与漏认反向、但同样严重的失效模式)。
   it('缺 name / 缺 description 的不收,但纯空白 description 要收(与 cc 的谓词逐字一致)', async () => {
     const dir = path.join(root, 'repo', '.claude', 'agents');
     await writeAgent(dir, 'ok.md', 'name: ok\ndescription: 正常\nmodel: opus');
-    // 这三个必须绕过 writeAgent —— 它会自动补 description,正好会掩掉要测的缺字段。
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(
       path.join(dir, 'no-name.md'),
@@ -186,18 +172,13 @@ describe('discoverSubagentDefinitions', () => {
       env: { CLAUDE_CONFIG_DIR: path.join(root, 'empty-home') },
     });
 
-    // blank-desc 要被**收下** —— cc 的谓词是 `!description || typeof !== 'string'`,不 trim,
-    // 所以纯空白是合法的、cc 会加载。比 cc 更严就会漏认它的 model 声明。
     expect(found.map((f) => f.name).sort()).toEqual(['blank-desc', 'ok']);
   });
 
-  // 回归:CLAUDE_CONFIG_DIR 在 host boot 期就被剥离出 process.env,dev 多实例的重定向只
-  // 存在于**子进程 env**里(auth-adapters 注入)。不传子进程 env 就会扫错目录,判定失真。
   it('用传入 env 的 CLAUDE_CONFIG_DIR 定位用户作用域,而不是 process.env', async () => {
     const isolated = path.join(root, 'userData', 'claude-home');
     await writeAgent(path.join(isolated, 'agents'), 'iso.md', 'name: iso\nmodel: xai/grok-4.5');
     const originalConfigDir = process.env.CLAUDE_CONFIG_DIR;
-    // 故意让 process.env 指向另一个(空)目录:传入的 env 必须胜出。
     process.env.CLAUDE_CONFIG_DIR = path.join(root, 'wrong-home');
     try {
       const found = await discoverInFixture({
@@ -211,9 +192,6 @@ describe('discoverSubagentDefinitions', () => {
     }
   });
 
-  // SDK spawn 用的是 { ...process.env, ...userEnv } —— host 自己 process.env 上的
-  // CLAUDE_CONFIG_DIR 照样会合并进子进程(我们的字典副本里被 cleanProcessEnv 剥掉了,
-  // 但 cc 读的就是它)。所以两份 env 都要参与解析,否则没调过 strip 的 host 会被扫错目录。
   it('递入 env 没有 CLAUDE_CONFIG_DIR 时,回落 host env 的同名值', async () => {
     const hostHome = path.join(root, 'host-home');
     await writeAgent(path.join(hostHome, 'agents'), 'h.md', 'name: from-host-env\nmodel: opus');
@@ -242,8 +220,6 @@ describe('discoverSubagentDefinitions', () => {
     expect(found.map((f) => f.name)).toEqual(['from-child-env']);
   });
 
-  // 回归:本仓建 worktree 时刻意保留 .claude/agents 里的软链(WorktreeManager 用
-  // dereference: false)。软链的 Dirent 既非 file 也非 dir,漏掉它 = 误判「没人声明 model」。
   it('跟随软链的 agent 定义文件', async () => {
     if (process.platform === 'win32') {
       const link = path.join(root, 'repo', '.claude', 'agents', 'reviewer.md');
@@ -292,8 +268,6 @@ describe('discoverSubagentDefinitions', () => {
     const agents = path.join(root, 'repo', '.claude', 'agents');
     await writeAgent(agents, 'ok.md', 'name: ok\nmodel: opus');
     if (process.platform === 'win32') {
-      // 未开启 Developer Mode 时不能可靠创建文件软链，而 junction 对悬空目标的要求也因
-      // Windows / Node 版本而异。直接覆盖生产代码使用的 follow-stat 失败分支。
       const link = path.join(agents, 'dead.md');
       const kind = await classifySubagentEntry(symbolicLinkDirent, link, async () => {
         throw Object.assign(new Error('missing target'), { code: 'ENOENT' });
@@ -324,7 +298,6 @@ describe('discoverSubagentDefinitions', () => {
   it('软链环不会无限递归(按 realpath 去重)', async () => {
     const agents = path.join(root, 'repo', '.claude', 'agents');
     await writeAgent(agents, 'a.md', 'name: a\nmodel: opus');
-    // agents/loop -> agents 自己
     await fs.symlink(agents, path.join(agents, 'loop'), directoryLinkType);
 
     const found = await discoverInFixture({
@@ -335,8 +308,6 @@ describe('discoverSubagentDefinitions', () => {
     expect(found.map((f) => f.name)).toEqual(['a']);
   });
 
-  // 预算超限必须**抛**,不能静默返回半份结果 —— 半份结果会被上层当成「扫完了,没人声明」,
-  // 于是又把覆盖用的 env 设回去。抛出来才能走调用方的显式降级。
   it('文件数超预算 → 抛 SubagentScanBudgetError', async () => {
     const agents = path.join(root, 'repo', '.claude', 'agents');
     const maxFiles = 5;
@@ -362,7 +333,6 @@ describe('discoverSubagentDefinitions', () => {
 
   it('耗时超预算 → 抛 SubagentScanBudgetError', async () => {
     await writeAgent(path.join(root, 'repo', '.claude', 'agents'), 'a.md', 'name: a');
-    // now() 注入一个「已经超时」的起点,不依赖真实慢盘也能锁住这条分支。
     await expect(
       discoverInFixture({
         workingDir: path.join(root, 'repo'),
@@ -372,8 +342,6 @@ describe('discoverSubagentDefinitions', () => {
     ).rejects.toBeInstanceOf(SubagentScanBudgetError);
   });
 
-  // 计数式 checkTime() 只在两次 await 之间执行,挂死的网络盘会让它永远轮不到 —— 必须有个
-  // 真定时器让**等待方**放弃。这里注入极短 deadline 验证外层超时确实会拒绝。
   it('外层 deadline 到点即拒绝(不指望被等的 fs 调用回来)', async () => {
     const agents = path.join(root, 'repo', '.claude', 'agents');
     await Promise.all(
@@ -403,14 +371,11 @@ describe('discoverSubagentDefinitions', () => {
     expect(found.map((f) => f.name)).toEqual(['a']);
   });
 
-  // 回归:workingDir 可能是软链。子进程 cwd 会被解析成物理路径,cc 于是看得到
-  // <真实仓库>/.claude/agents;按软链的字面父目录往上走会走到另一支,漏掉那份定义。
   it('workingDir 是软链时,按真实路径向上走查', async () => {
     const realRepo = path.join(root, 'real-repo');
     const workSub = path.join(realRepo, 'packages', 'app');
     await fs.mkdir(workSub, { recursive: true });
     await writeAgent(path.join(realRepo, '.claude', 'agents'), 'r.md', 'name: real-ancestor\nmodel: opus');
-    // 软链放在一个完全没有 .claude 祖先的位置,字面向上走查什么也找不到。
     const linkParent = path.join(root, 'elsewhere');
     await fs.mkdir(linkParent, { recursive: true });
     const link = path.join(linkParent, 'app-link');
@@ -425,8 +390,6 @@ describe('discoverSubagentDefinitions', () => {
   });
 
 
-  // 回归:长 prompt 的 agent 完全合法。按大小整条跳过看着安全,实则漏掉一份声明了 model 的
-  // 定义 → 上层误判「没人声明」→ 又把覆盖用的 env 设回去,正是本 PR 要修的 bug。
   it('超大定义文件照样读出 frontmatter(只读开头前缀,不按大小跳过)', async () => {
     const agents = path.join(root, 'repo', '.claude', 'agents');
     await fs.mkdir(agents, { recursive: true });
@@ -448,7 +411,6 @@ describe('discoverSubagentDefinitions', () => {
   it('frontmatter 本身超出前缀 → 抛(结果不可信,不能当成「没人声明」)', async () => {
     const agents = path.join(root, 'repo', '.claude', 'agents');
     await fs.mkdir(agents, { recursive: true });
-    // 起始分隔符在,但收尾分隔符被推到 32 KiB 之外。
     await fs.writeFile(
       path.join(agents, 'bloated.md'),
       `---\nname: bloated\ndescription: ${'d'.repeat(40 * 1024)}\nmodel: opus\n---\nbody\n`,
@@ -463,8 +425,6 @@ describe('discoverSubagentDefinitions', () => {
     ).rejects.toBeInstanceOf(SubagentScanBudgetError);
   });
 
-  // 本仓既有的 customization-scanner 就是 toLowerCase().endsWith('.md');大小写敏感地漏掉
-  // 一份声明 = 又把 env 设回去。
   it('扩展名大小写不敏感(reviewer.MD 也算定义)', async () => {
     const agents = path.join(root, 'repo', '.claude', 'agents');
     await fs.mkdir(agents, { recursive: true });
@@ -483,8 +443,6 @@ describe('discoverSubagentDefinitions', () => {
     expect(found[0].declaredModel).toBe('opus');
   });
 
-  // readdir 会把整个目录物化成数组再排序 —— 生成出来的巨型目录能在计数预算生效前吃掉内存,
-  // 同步排序还堵住事件循环让外层定时器都没机会触发。改 opendir 流式并就地封顶。
   it('单目录条目数超上限 → 抛(不物化、不排序)', async () => {
     const agents = path.join(root, 'repo', '.claude', 'agents');
     const maxDirEntries = 5;
@@ -504,7 +462,6 @@ describe('discoverSubagentDefinitions', () => {
     ).rejects.toBeInstanceOf(SubagentScanBudgetError);
   });
 
-  // 深度上限也是预算:静默返回空会让上层判「没人声明 model」→ 又把覆盖用的 env 设回去。
   it('递归深度超上限 → 抛(不静默截断)', async () => {
     const maxDepth = 2;
     const deep = path.join(root, 'repo', '.claude', 'agents', ...Array(3).fill('d'));
@@ -519,8 +476,6 @@ describe('discoverSubagentDefinitions', () => {
     ).rejects.toBeInstanceOf(SubagentScanBudgetError);
   });
 
-  // 这条的风险方向与其它几条相反:多认一份 cc 根本不加载的隐藏备份,会让我们以为「有人声明了
-  // model」从而删掉 env —— 用户配的默认值对真正的 agent 反而失效。与既有 scanner 同一份过滤。
   it('隐藏条目与 .bak.N 备份都跳过(与既有 scanner 同一份有效定义集)', async () => {
     const agents = path.join(root, 'repo', '.claude', 'agents');
     await writeAgent(agents, 'real.md', 'name: real');
@@ -534,16 +489,11 @@ describe('discoverSubagentDefinitions', () => {
     });
 
     expect(found.map((f) => f.name)).toEqual(['real']);
-    // 关键后果:没人「声明」model,默认值该照旧生效。
     expect(found.every((f) => f.declaredModel === undefined)).toBe(true);
   });
 
-  // 回归:同一作用域内两个文件用同一个 name 时,cc 按文件系统枚举顺序任选其一 —— 那个顺序
-  // 复现不了(ext4 ≠ APFS,也不等于我们的名字排序)。所以判定必须**与顺序无关**:声明了 model
-  // 的候选胜出。否则我们的排序挑中没写 model 的那份 → 误判「没人声明」→ env 覆盖复位。
   it('同作用域重名:声明了 model 的胜出,与枚举顺序无关', async () => {
     const dir = path.join(root, 'repo', '.claude', 'agents');
-    // 名字排序下 a-plain.md 在前(没写 model),z-declared.md 在后(写了)。
     await writeAgent(dir, 'a-plain.md', 'name: dup\ndescription: 没写 model');
     await writeAgent(dir, 'z-declared.md', 'name: dup\ndescription: 写了 model\nmodel: xai/grok-4.5');
 
@@ -570,7 +520,6 @@ describe('discoverSubagentDefinitions', () => {
     expect(found[0].declaredModel).toBe('opus');
   });
 
-  // 跨作用域的优先级是确定的(平台文档),不受上面那条「声明者胜」影响。
   it('跨作用域重名:项目照旧压过用户,即便用户那份声明了 model', async () => {
     const home = path.join(root, 'home', '.claude');
     await writeAgent(path.join(home, 'agents'), 'dup.md', 'name: dup\ndescription: 用户\nmodel: haiku');
@@ -589,7 +538,6 @@ describe('discoverSubagentDefinitions', () => {
     expect(found[0]).toMatchObject({ scope: 'project', declaredModel: undefined });
   });
 
-  // 恶意/畸形输入:32 KiB 的 model 串会一路流进同步的诊断打分与日志,必须在源头封顶。
   it('超长 model 串在发现层就被截断到 256 字符', async () => {
     await writeAgent(
       path.join(root, 'repo', '.claude', 'agents'),
@@ -605,9 +553,6 @@ describe('discoverSubagentDefinitions', () => {
     expect(found[0].declaredModel).toHaveLength(256);
   });
 
-  // 回归:`scope` 只有 'project' / 'user' 两个值,嵌套项目的「近」根与「远」根都是 'project'。
-  // 拿 scope 当同源判据,会让「声明者胜」的 tie-break 跨目录生效,把平台**确定**的近者优先
-  // 也一起打翻 → 误判「有人声明」→ 删掉 env → 用户配的默认值静默失效。
   it('嵌套项目目录:近者照旧胜出,即便远者才声明了 model', async () => {
     const outer = path.join(root, 'repo');
     const inner = path.join(outer, 'packages', 'app');
@@ -625,9 +570,7 @@ describe('discoverSubagentDefinitions', () => {
     });
 
     expect(found).toHaveLength(1);
-    // 近者胜 → 没人声明 model → 上层应照旧设 env(默认值继续生效)。
     expect(found[0].declaredModel).toBeUndefined();
-    // 不能拿 inner 前缀比 —— projectAgentsDirs 会 realpath,macOS 上 /var 会解成 /private/var。
     expect(found[0].filePath).toContain(path.join('packages', 'app'));
   });
 

@@ -6,7 +6,6 @@ import { htmlSnapshotLocation } from './htmlDirectorySnapshot';
 import { errorText } from '@/debug/fileDiagnostics';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
-/** Visible rendered page owns the listener. Resuming rebuilds a fresh snapshot after suspension. */
 export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: PrepareMobileHtmlPreview) {
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const [epoch, setEpoch] = useState(0);
@@ -24,8 +23,6 @@ export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: Prep
   useEffect(() => {
     setResult({});
     if (!enabled || !foreground) {
-      // A manual reload bypasses stale bytes only for this visit. Returning later
-      // must still open the last available cache without waiting for a connection.
       setEpoch(0);
       return;
     }
@@ -44,16 +41,12 @@ export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: Prep
       setResult((previous) => ({ ...previous, preview: value, path: absPath, prepare, epoch }));
       const fresh = await value.updated;
       if (fresh) {
-        // Reuse the completed background snapshot. No second remote download and
-        // no recursive refresh: this is one check for this opening only.
         if (controller.signal.aborted) void fresh.close().catch(() => {});
         else {
           const target = new URL(navigation.current?.url ?? value.url);
           const bootstrap = new URL(value.url);
           const atEntry = target.origin === bootstrap.origin && (target.pathname === bootstrap.pathname
             || decodeURIComponent(target.pathname) === '/' + htmlSnapshotLocation(absPath).entry);
-          // A delayed update must not pull an inner page back to the entry. The
-          // visit still owns both copies and releases them together on exit.
           if (atEntry) setResult({ preview: fresh, path: absPath, prepare, epoch });
         }
       }

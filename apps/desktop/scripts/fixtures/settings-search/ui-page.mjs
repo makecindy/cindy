@@ -11,8 +11,6 @@ function readPaint(el) {
     dark: document.documentElement.classList.contains('dark') };
 }
 
-// Real settings routes and controls. Host responses are deterministic fixtures;
-// no account, credentials, preference files or external services are accessed.
 export default {
   name: 'settings-search',
   entry: './fixture.tsx',
@@ -31,17 +29,23 @@ export default {
     'chat-layout': { about: 'Find the chat layout, choose Wide, preview and keep a custom width', data: { tab: 'appearance', chatLayout: true } },
     'chat-layout-narrow': { about: 'Compact chat layout controls stay usable below Wallpaper in a narrow Settings window',
       viewport: { width: 800, height: 820 }, data: { tab: 'appearance', chatLayout: true } },
+    'chat-layout-minimum': { about: 'Saved chat width leaves room for the slider at the minimum window width',
+      viewport: { width: 360, height: 820 }, data: { tab: 'appearance', chatLayout: true } },
     ...Object.fromEntries(['none', 'cindy-window'].flatMap(background => [0.5, 1].map(visibility => [
       `glass-${background}-${visibility * 100}`, { about: 'Background sources share readable translucent cards', data: { tab: 'appearance', glassBackground: background, visibility } },
     ]))),
     'appearance-desktop-hidden': { about: 'Hidden desktop retains blur 12 with a disabled slider', data: { tab: 'appearance', hiddenBackground: 'none' } },
     'appearance-wallpaper-hidden': { about: 'Hidden wallpaper retains blur 12 with a disabled slider', data: { tab: 'appearance', hiddenBackground: 'cindy-window' } },
+    'shortcuts-unsupported-macos': { about: 'macOS 13 neither exposes nor indexes the unsupported away shortcut', data: { tab: 'shortcuts', osRelease: '22.6.0', awayOverride: true } },
     'personalization-custom': { about: 'Custom auxiliary slots forward search IDs to real model selector buttons', data: { tab: 'personalization', customAuxiliary: true } },
     'worktree-model-naming': { about: 'Model naming defaults off, can be found in search, and clears its override on reset', data: { tab: 'personalization', worktreeModelNaming: true } },
     'accessories-escape': { about: 'Escape returns from a device through Accessories to keyboard shortcuts', data: { tab: 'shortcuts' } },
     'pi-return': { about: 'Returning from Pi extensions restores the location in General', data: { tab: 'general' } },
     'tab-switch': { about: 'Committed settings tabs paint at full opacity with normal motion enabled', data: { tab: 'personalization', tabSwitch: true } },
     'remote-signed-in': { about: 'Signed-in device controls and relay section with searchable targets', data: { tab: 'remote-control', cloud: true } },
+    'voice-input-narrow': { about: 'Speech model and refresh controls fit in a narrow settings window', viewport: { width: 800, height: 820 }, data: { tab: 'voice-input' } },
+    'voice-realtime-recommended': { about: 'Recommended realtime model and refresh controls fit in settings', data: { tab: 'voice-input', voiceMode: 'recommended' } },
+    'voice-realtime-custom': { about: 'Custom realtime model and refresh controls fit in settings', viewport: { width: 800, height: 820 }, data: { tab: 'voice-input', voiceMode: 'custom' } },
     ...Object.fromEntries([
     'general', 'appearance', 'personalization', 'voice-input', 'shortcuts',
     'remote-control', 'import', 'builtin-tools', 'storage', 'help', 'about', 'agent-island', 'usage', 'billing', 'shared-tasks', 'ghosts',
@@ -50,7 +54,58 @@ export default {
   async check(page, ui) {
     const panel = page.getByRole('tabpanel');
     await panel.waitFor();
+    if (ui.data.osRelease === '22.6.0') {
+      assert.equal(await page.locator('#settings-shortcut-away-guard').count(), 0);
+      assert.equal(await page.getByRole('button', { name: await ui.t('settings.shortcuts.resetAll'), exact: true }).count(), 0);
+    }
     assert.equal(await panel.getAttribute('id'), `settings-panel-${ui.data.tab}`);
+    if (ui.case === 'help') {
+      const community = panel.getByRole('button', { name: await ui.t('settings.help.joinCommunity') });
+      const openAssistant = panel.getByRole('button', { name: await ui.t('settings.help.openAssistant') });
+      const drawer = page.getByRole('complementary', { name: await ui.t('settings.help.panelAriaLabel') });
+      const back = page.getByRole('button', { name: await ui.t('settings.back'), exact: true });
+      const checkClosed = async () => {
+        await drawer.waitFor({ state: 'hidden' });
+        await community.press('Tab');
+        const viewport = await page.locator('#root').evaluate(root => ({
+          scroll: root.scrollLeft,
+          overflow: root.scrollWidth - root.clientWidth,
+          focused: Boolean(root.querySelector('aside[aria-hidden="true"] :focus')),
+        }));
+        assert.deepEqual(viewport, { scroll: 0, overflow: 0, focused: false });
+        assert.ok(await back.evaluate(button => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }), 'Back must remain reachable after tabbing past the last settings control');
+      };
+      await checkClosed();
+      await openAssistant.click();
+      const handle = drawer.getByRole('separator', { name: await ui.t('diffPanel.shell.resizeHandleAria') });
+      await handle.focus();
+      assert.ok(await handle.evaluate(el => el === document.activeElement));
+      await page.keyboard.press('Escape');
+      await checkClosed();
+      await openAssistant.click();
+      await drawer.getByRole('button', { name: await ui.t('diffPanel.shell.closeAria'), exact: true }).click();
+      await checkClosed();
+    }
+    if (ui.data.tab === 'voice-input') {
+      const row = panel.locator(ui.data.voiceMode ? '#settings-search-voice-conversation-realtime-model' : '#settings-search-voice-conversation-speech-model');
+      const select = row.getByRole('combobox');
+      const refresh = row.locator(ui.data.voiceMode ? '[data-settings-search-action="Refresh available voice models"]' : '[data-settings-search-action="Refresh available speech synthesis models"]');
+      await select.waitFor();
+      await page.waitForFunction((element) => !element.disabled, await select.elementHandle());
+      if (!ui.data.voiceMode) assert.match(await select.innerText(), /Example speech model/);
+      if (ui.data.voiceMode === 'custom') assert.match(await select.innerText(), /Example realtime model/);
+      if (ui.data.voiceMode === 'recommended') assert.ok((await select.innerText()).includes(await ui.t('settings.voiceInput.conversation.realtimeModel.tiers.standard')));
+      const rowBounds = await row.boundingBox();
+      const selectBounds = await select.boundingBox();
+      const refreshBounds = await refresh.boundingBox();
+      assert.ok(refreshBounds.width >= 35 && refreshBounds.x + refreshBounds.width <= rowBounds.x + rowBounds.width,
+        'Refresh button stays fully inside the settings row');
+      assert.ok(selectBounds.x + selectBounds.width <= refreshBounds.x, 'Model selector does not overlap refresh');
+      await ui.capture('speech-model');
+    }
     if (ui.data.chatLayout) {
       const row = panel.locator('#settings-chat-layout');
       const widthRow = panel.locator('#settings-chat-width');
@@ -64,7 +119,6 @@ export default {
       const restoreWidth = widthRow.getByRole('button', { name: restoreName, exact: true });
       const savedMode = () => page.evaluate(() => localStorage.getItem('chat.layoutMode'));
       const savedWidth = () => page.evaluate(() => localStorage.getItem('chat.layoutWidthPercent'));
-      // Feedback #12: place both compact controls with the layout settings below Wallpaper.
       assert.ok(await row.evaluate(el => {
         const wallpaper = document.getElementById('settings-search-target-appearance-wallpaper');
         return el.closest('#settings-search-target-appearance-sidebar') &&
@@ -86,7 +140,8 @@ export default {
       const defaultPreviewWidth = (await previewColumn.boundingBox()).width;
       await ui.capture('wide-default');
 
-      const track = await slider.locator('xpath=ancestor::*[contains(@class,"cindy-slider")][1]').boundingBox();
+      const sliderRoot = widthRow.locator('.cindy-slider');
+      const track = await sliderRoot.boundingBox();
       const thumb = await slider.boundingBox();
       const widthBounds = await widthRow.boundingBox();
       assert.ok(track.width >= 100 && track.height >= 36 && track.x + track.width <= widthBounds.x + widthBounds.width,
@@ -104,6 +159,10 @@ export default {
       assert.ok((await previewColumn.boundingBox()).width > defaultPreviewWidth);
       await page.mouse.up();
       assert.equal(await savedWidth(), String(preview));
+      assert.ok(await restoreWidth.isVisible());
+      const savedTrack = await sliderRoot.boundingBox();
+      assert.ok(savedTrack.width >= 100, 'The preview and reset action must leave a usable slider after saving');
+      if (ui.viewport.width === 360) assert.equal(savedTrack.width, track.width);
       await slider.press('Home');
       assert.equal(await slider.getAttribute('aria-valuetext'), '50%');
       const minimumPreviewWidth = (await previewColumn.boundingBox()).width;
@@ -114,8 +173,6 @@ export default {
       await slider.press('End');
       assert.equal(await slider.getAttribute('aria-valuetext'), '100%');
       assert.equal(await savedWidth(), '100');
-      // PR #11486: the shared restore controls remove each override independently.
-      // This UI scenario covers the reset action missing from the mode/width selection checks.
       await restoreLayout.click();
       assert.equal(await slider.count(), 0);
       assert.equal(await savedMode(), null);
@@ -130,6 +187,9 @@ export default {
       assert.equal(await savedMode(), 'wide');
       assert.equal(await restoreWidth.count(), 0);
       const findWidth = async target => {
+        if (!await search.isVisible()) {
+          await page.getByRole('button', { name: await ui.t('settings.title'), exact: true }).click();
+        }
         await search.fill(await ui.t('settings.appearance.chatLayout.width'));
         await page.locator('[id="settings-search-result-appearance.chatWidth"]').click();
         await page.waitForFunction(id => document.getElementById(id)?.classList.contains('settings-search-target-highlight'), target);
@@ -166,8 +226,6 @@ export default {
         await back.waitFor();
         assert.equal(await viewport.evaluate(el => el.scrollTop), 0);
 
-        // Start sampling before the input. Waiting for the entry through Playwright
-        // first can miss a frame where General is visible in the wrong position.
         const recording = await page.evaluateHandle(selector => ({
           positions: new Promise(resolve => {
             const frames = [];
@@ -193,8 +251,6 @@ export default {
       }
       return;
     }
-    // Product regression: the opt-in must remain off until selected. Exercise the
-    // real setting, search and local override; existing cases only read controls.
     if (ui.data.modelTokens) {
       const toggle = panel.getByRole('switch', { name: await ui.t('settings.about.analyticsLabel'), exact: true });
       await toggle.scrollIntoViewIfNeeded();
@@ -225,9 +281,6 @@ export default {
       assert.equal(await page.evaluate(() => localStorage.getItem('worktree.modelNaming.enabled')), null);
       return;
     }
-    // 2026-11-14 recording: settled screenshots missed a blank frame caused by each tab's fade-in.
-    // Exercise real SettingsView navigation and Chromium paint, with normal motion, on the first
-    // committed frame. This browser scenario covers the animation gap beside the Suspense unit tests.
     if (ui.data.tabSwitch) {
       await panel.locator('textarea').first().waitFor();
       await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -243,9 +296,6 @@ export default {
       }
       return;
     }
-    // Browser regression: relocating auto archive must preserve discoverability.
-    // A search from General and the previous deep link must both reach the real
-    // Storage controls; a component-only fixture cannot catch a stale route.
     if (ui.case === 'archive-search') {
       const search = page.getByRole('combobox', { name: await ui.t('settings.search.ariaLabel') });
       await search.fill(await ui.t('taskManagement.enabled'));
@@ -304,8 +354,6 @@ export default {
       await ui.capture('visibility-committed');
       return;
     }
-    // Regression: desktop transparency previously left every raised control opaque.
-    // Real settings cards + Chromium CSS; cover both sources and the contrast floor.
     if (ui.data.glassBackground || ui.data.hiddenBackground === 'none') {
       const card = panel.locator('[class~="bg-[var(--settings-theme-card-bg)]"]').first();
       const paint = await card.evaluate(readPaint);
@@ -323,8 +371,6 @@ export default {
     if (ui.data.hiddenBackground) {
       const label = ui.data.hiddenBackground === 'none' ? 'desktopBlurLabel' : 'blurLabel';
       const name = await ui.t(`settings.appearance.wallpaper.${label}`);
-      // Windows desktop blur uses Acrylic's on/off switch; artwork and the
-      // other platforms retain the strength slider. Both suspend at visibility 0.
       if (ui.platform === 'win32' && ui.data.hiddenBackground === 'none') {
         const toggle = panel.getByRole('switch', { name });
         await toggle.scrollIntoViewIfNeeded();
@@ -340,8 +386,6 @@ export default {
       }
       await ui.capture('blur-suspended');
     }
-    // Caller annotations must survive custom components, including the two
-    // classical selectors sharing a definition distinct from display language.
     if (ui.data.tab === 'general') {
       assert.equal(await panel.locator('#settings-language [role="combobox"]').getAttribute('data-setting-id'), 'general.displayLanguage');
       if (ui.locale.includes('lzh')) {
@@ -350,20 +394,11 @@ export default {
         for (const control of await classical.all()) assert.equal(await control.getAttribute('data-setting-id'), 'general.classicalLanguage');
       }
     }
-    if (ui.data.customAuxiliary) {
-      for (const slot of ['preferred', 'fallback1', 'fallback2']) {
-        const trigger = panel.locator('button[data-setting-id="settings.auxiliaryModels.' + slot + '.label"]');
-        assert.equal(await trigger.count(), 1);
-        assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
-      }
-    }
-    // Expand actual disclosure buttons without opening selects or write actions.
     for (let i = 0; i < 20; i++) {
       const disclosure = panel.locator('button[aria-expanded="false"]:not([aria-haspopup]):not([role="combobox"]):not([data-state])').first();
       if (!await disclosure.count()) break;
       await disclosure.click();
     }
-    // Inspect each scroll position so the check covers long settings pages too.
     const scroller = panel.locator('xpath=../..');
     const height = await scroller.evaluate(el => el.scrollHeight);
     const viewport = await scroller.evaluate(el => el.clientHeight);
@@ -372,8 +407,6 @@ export default {
       await scroller.evaluate((el, value) => { el.scrollTop = value; }, top);
       await ui.capture(`rows-${top}`);
     }
-    // Search for a rendered setting through the real sidebar and verify the
-    // resulting highlight and scroll position, not just the URL or catalog data.
     const entry = await panel.evaluate((el, tab) => {
       const controls = [...el.querySelectorAll('[data-setting-id]')].reverse();
       const entries = window.settingsFixtureEntries;
@@ -394,5 +427,19 @@ export default {
     assert.equal(await panel.getAttribute('id'), 'settings-panel-' + ui.data.tab);
     assert.ok(await target.isVisible());
     await ui.capture('search-target');
+    if (ui.data.customAuxiliary) {
+      const preferred = 'settings.auxiliaryModels.preferred.label';
+      await search.fill(await ui.t(preferred));
+      await page.locator('[id="settings-search-result-' + preferred + '"]').click();
+      await panel.locator('#settings-panel-model-groups #settings-search-target-personalization-auxiliary-models.settings-search-target-highlight').waitFor();
+      assert.equal(await panel.getAttribute('id'), 'settings-panel-providers');
+      for (const slot of ['preferred', 'fallback1', 'fallback2']) {
+        const trigger = panel.locator('button[data-setting-id="settings.auxiliaryModels.' + slot + '.label"]');
+        await trigger.waitFor();
+        assert.equal(await trigger.count(), 1);
+        assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
+      }
+      await ui.capture('auxiliary-search-target');
+    }
   },
 };

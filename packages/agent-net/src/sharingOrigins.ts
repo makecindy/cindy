@@ -12,7 +12,14 @@ export async function syncAgentNetSharingOrigins(options: {
   const { client, signer, assertCurrent } = options, certificate = client.certificate;
   assertCurrent();
   if (certificate.deviceId !== signer.identity.deviceId || certificate.signingKey !== signer.identity.signingKey) throw new Error('AGENT_NET_ORIGIN_IDENTITY_MISMATCH');
-  const published = options.origins.filter(sharingOriginValid);
+  const deduped = new Map<string, SharingOrigin>();
+  for (const origin of options.origins) {
+    if (!sharingOriginValid(origin)) continue;
+    const normalized: SharingOrigin = { server: origin.server, networkId: origin.networkId, rootPublicKey: origin.rootPublicKey, region: origin.region };
+    const key = JSON.stringify(normalized);
+    if (!deduped.has(key)) deduped.set(key, normalized);
+  }
+  const published = [...deduped.values()];
   if (published.length > 128) throw new Error('AGENT_NET_ORIGIN_LIMIT');
   const plain = { v: 2 as const, networkId: certificate.networkId, certificate, issuedAt: Date.now(), origins: published };
   const signature = await signer.sign(sharingOriginsPayload(plain)); assertCurrent();

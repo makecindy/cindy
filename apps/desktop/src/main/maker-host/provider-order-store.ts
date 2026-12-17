@@ -1,12 +1,3 @@
-/**
- * provider-order-store — owner-scoped provider display-order override.
- *
- * File: the active owner's namespace via ownerScopedUserDataPath('provider-order-prefs.json').
- * The persisted list is the order in which providers have appeared in Settings,
- * subsequently adjusted by explicit drag operations. Cindy AI seeds an empty list;
- * every other newly visible provider appends at the end.
- */
-
 import {
   mergeObservedProviderOrder,
   normalizeProviderOrder,
@@ -31,13 +22,13 @@ function normalize(raw: unknown): ProviderOrderPrefs {
   };
 }
 
-const store = createOverrideSettingsFile<ProviderOrderPrefs>({
-  filePath: () => ownerScopedUserDataPath('provider-order-prefs.json'),
-  defaults: DEFAULTS,
-  normalize,
-  log,
-  label: 'provider-order',
-});
+const prefsPath = () => ownerScopedUserDataPath('provider-order-prefs.json');
+function createStore(filePath: () => string) {
+  return createOverrideSettingsFile<ProviderOrderPrefs>({
+    filePath, defaults: DEFAULTS, normalize, log, label: 'provider-order',
+  });
+}
+const store = createStore(prefsPath);
 
 export function readProviderOrder(): string[] {
   store.invalidateIfChanged();
@@ -57,7 +48,28 @@ export function setProviderOrder(visibleProviderIds: readonly string[]): boolean
   return true;
 }
 
+export function stageProviderOrderClear(providerId: string): () => boolean {
+  const file = prefsPath();
+  const ownerStore = createStore(() => file);
+  const previous = ownerStore.readStrict().providerOrder;
+  const index = previous.indexOf(providerId);
+  if (index < 0) return () => true;
+  ownerStore.writePatch({ providerOrder: previous.filter(id => id !== providerId) });
+  return () => {
+    try {
+      const order = [...ownerStore.readStrict().providerOrder];
+      if (!order.includes(providerId)) {
+        order.splice(index, 0, providerId);
+        ownerStore.writePatch({ providerOrder: order });
+      }
+      return true;
+    } catch {
+      log.warn('failed to restore deleted provider order slot', { providerId });
+      return false;
+    }
+  };
+}
+
 export const __testing = { normalize, reset: () => store.reset() };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const providerOrderPortableSettings = portableOverrideSettings(store);

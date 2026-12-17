@@ -1,6 +1,3 @@
-//! 分块请求-回复：A 同时发 4 个小请求，B 每收到一个就回 512 KiB，A 收完一块就再发一个请求，共 16 块（8 MiB）。
-//! 和端到端压测 bulk-transfer.ts 的 down 方向同样的用法，看核心在这种「一直有数据、但按块来」的传输里能跑多快。
-//! 运行：`cargo test --profile sim -p agent-net-sim --test exp_chunked -- --nocapture`，`AGENT_NET_TRACE=1` 打印 B 每 50 毫秒的统计。
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -16,14 +13,12 @@ fn run(name: &str, profile: LinkProfile, concurrency: u64, chunks: u64, trace: b
     let mut links = [Link::new(profile.clone(), 1), Link::new(profile.clone(), 1 ^ 0x5A5A)];
     let mut heap: BinaryHeap<Reverse<(u64, u64, usize, Vec<u8>)>> = BinaryHeap::new();
     let (mut order, mut now) = (0u64, 0u64);
-    // pending[side]：还没写进连接的字节；B 读到的请求字节、A 读到的回复字节。
     let mut pending = [0u64; 2];
     let (mut requests_read, mut responses_read) = (0u64, 0u64);
     let (mut requested, mut responded) = (0u64, 0u64);
     let mut next_tap = 0u64;
     let mut next_trace = 0u64;
     let mut start = None;
-    // 先空闲 1 秒，两端每 500 毫秒一条 200 字节的小消息（和压测一样先建好连接）。
     let mut taps = [0u64; 2];
     loop {
         if now >= 1_000_000 && start.is_none() {
@@ -53,7 +48,6 @@ fn run(name: &str, profile: LinkProfile, concurrency: u64, chunks: u64, trace: b
         let mut sink = [0u8; 65536];
         loop { let n = peers[1].recv(now, &mut sink) as u64; if n == 0 { break; } requests_read += n; }
         loop { let n = peers[0].recv(now, &mut sink) as u64; if n == 0 { break; } responses_read += n; }
-        // 小消息也算在读到的字节里，按请求大小折算只是近似：请求 64 字节、小消息 200 字节，按 B 读到的总量减去小消息算。
         if start.is_some() {
             let taps_seen = (now / 500_000 + 1) * 200;
             let request_bytes = requests_read.saturating_sub(taps_seen.min(requests_read));

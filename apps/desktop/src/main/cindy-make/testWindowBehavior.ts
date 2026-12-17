@@ -1,4 +1,3 @@
-/** The Make preview is an explicitly opened, disposable process, not a tray app. */
 export function createMakeTestWindowBehavior(options: {
   isPackaged: boolean;
   environment: NodeJS.ProcessEnv;

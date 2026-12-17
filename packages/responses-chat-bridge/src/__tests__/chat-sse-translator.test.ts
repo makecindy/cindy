@@ -27,8 +27,6 @@ describe('ChatSseTranslator', () => {
     const completed = out.at(-1) as { response: { model: string; usage: { total_tokens: number } } };
     expect(completed.response.model).toBe('real-model');
     expect(completed.response.usage.total_tokens).toBe(5);
-    // 每个 output_text.delta 必须带 item_id(= 对应 message item 的 id),codex 靠它增量渲染;
-    // added 事件的 item.id 与 delta 的 item_id 必须一致。
     const added = out.find((e) => e.type === 'response.output_item.added') as { item: { id: string } };
     const deltas = out.filter((e) => e.type === 'response.output_text.delta') as Array<{ item_id: string }>;
     expect(deltas.length).toBeGreaterThan(0);
@@ -54,19 +52,16 @@ describe('ChatSseTranslator', () => {
       ...translator.finish(),
     ] as Array<Record<string, unknown>>;
     const types = out.map((e) => e.type);
-    // reasoning 事件序列出现,且 reasoning summary 用 summary_index(非 content_index)。
     expect(types).toContain('response.reasoning_summary_part.added');
     expect(types).toContain('response.reasoning_summary_text.delta');
     const rdelta = out.find((e) => e.type === 'response.reasoning_summary_text.delta') as { summary_index: number; item_id: string };
     expect(rdelta.summary_index).toBe(0);
-    // reasoning 的 output_item.done 必须在 message 的 output_item.added 之前(reasoning precedes message)。
     const reasoningDoneIdx = out.findIndex((e) => e.type === 'response.output_item.done'
       && (e as { item?: { type?: string } }).item?.type === 'reasoning');
     const messageAddedIdx = out.findIndex((e) => e.type === 'response.output_item.added'
       && (e as { item?: { type?: string } }).item?.type === 'message');
     expect(reasoningDoneIdx).toBeGreaterThanOrEqual(0);
     expect(messageAddedIdx).toBeGreaterThan(reasoningDoneIdx);
-    // 终态 output 数组:reasoning 在 message 之前,且 reasoning item 无 status。
     const completed = out.at(-1) as { response: { output: Array<{ type: string; status?: string }> } };
     expect(completed.response.output.map((i) => i.type)).toEqual(['reasoning', 'message']);
     expect(completed.response.output[0].status).toBeUndefined();
@@ -280,8 +275,6 @@ describe('ChatSseTranslator', () => {
       ...translator.finish(),
     ] as Array<Record<string, unknown>>;
     const completed = out.at(-1) as { response: { output: Array<{ type: string }> } };
-    // 工具调用先于正文开始 → output 数组必须保持 [function_call, message]（按 outputIndex），
-    // 不能无条件把 message 排前面。
     expect(completed.response.output.map((item) => item.type)).toEqual(['function_call', 'message']);
   });
 
@@ -339,11 +332,9 @@ describe('ChatSseTranslator', () => {
       ...translator.push({ error: { message: 'model overloaded', type: 'server_error' } }),
       ...translator.finish(),
     ] as Array<Record<string, unknown>>;
-    // 顶层 error 帧 → 终态必须是 failed(带上游 message),不能被 finish() 收成成功空 completed。
     expect(out.at(-1)?.type).toBe('response.failed');
     const failed = out.at(-1) as { response: { error: { message: string } } };
     expect(failed.response.error.message).toBe('model overloaded');
-    // fail() 后 translator 已终结,后续 finish() 不再产出。
     expect(out.filter((e) => e.type === 'response.completed')).toEqual([]);
   });
 

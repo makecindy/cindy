@@ -1,17 +1,8 @@
-/**
- * registerSidebarTabWindowIpc —— 右侧栏页签独立窗口的 IPC 注册。
- *
- * 全部委托给 SidebarTabWindowsController,这里只做:
- *  - sender 归属校验:弹出 / 搬入 / 聚焦 / 关闭由主窗发起(弹出窗口自己也可以
- *    对自己承载的页签发 close-for-tab:页签在它里面被关掉 / guest 自关时);
- *    就绪握手、取指派、合并回侧边栏、收编新建页签只认弹出窗口自身;
- *  - payload 运行时校验(throwIpcError INVALID_PARAMS)。
- */
-
 import { ipcMain, type BrowserWindow } from 'electron';
 
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { createLogger } from '../logger.js';
+import { focusMainWindow, sendWindowDeepLink } from '../deepLink.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAX_STATE_JSON_BYTES } from '../../shared/rightSidebarTabState.js';
@@ -25,8 +16,10 @@ import {
   SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
   SIDEBAR_TAB_WINDOW_GET_ASSIGNMENT_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
+  SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL,
   SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL,
   SIDEBAR_TAB_WINDOW_RENDERER_READY_CHANNEL,
+  SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
 } from '../../shared/sidebarTabWindow.js';
 import type { SidebarTabWindowsController } from './controller.js';
 
@@ -86,7 +79,6 @@ function parseTabRow(raw: unknown, name: string): { id: string; kind: string; st
   return { id, kind, state: tab.state };
 }
 
-/** 弹出时主窗交付的不可持久化会话整桶快照(与 RSB 窗口 handoff 同一形状)。 */
 function parseHandoff(raw: unknown): RsbWindowTabSnapshot | null {
   if (raw === undefined || raw === null) return null;
   const snapshot = requireObject(raw, 'handoff');
@@ -108,7 +100,6 @@ function parseHandoff(raw: unknown): RsbWindowTabSnapshot | null {
   return { sessionId, tabs, activeTabId, persistable: false };
 }
 
-/** 合并回侧边栏时弹出窗口交回的单页签快照。 */
 function parseReturnSnapshot(raw: unknown): SidebarTabReturnSnapshot | null {
   if (raw === undefined || raw === null) return null;
   const snapshot = requireObject(raw, 'snapshot');
@@ -131,16 +122,51 @@ function parsePosition(raw: unknown): { x: number; y: number } | undefined {
   return { x: obj.x as number, y: obj.y as number };
 }
 
+const ALLOWED_FOCUS_STATE_PATCH_KEYS = new Set(['focusMessageId', 'focusNonce', 'filter']);
+
+function parseOptionalStatePatch(raw: unknown, name: string): Record<string, unknown> | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (Array.isArray(raw)) {
+    throwIpcError('INVALID_PARAMS', `${name} must be a plain object`);
+  }
+  const obj = requireObject(raw, name);
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (!ALLOWED_FOCUS_STATE_PATCH_KEYS.has(key)) {
+      throwIpcError('INVALID_PARAMS', `${name}.${key} is not allowed`);
+    }
+    if (key === 'focusMessageId') {
+      sanitized.focusMessageId = requireId(value, `${name}.focusMessageId`);
+    } else if (key === 'focusNonce') {
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throwIpcError('INVALID_PARAMS', `${name}.focusNonce must be a finite number`);
+      }
+      sanitized.focusNonce = value;
+    } else if (key === 'filter') {
+      if (value !== 'mine' && value !== 'all') {
+        throwIpcError('INVALID_PARAMS', `${name}.filter must be "mine" or "all"`);
+      }
+      sanitized.filter = value;
+    }
+  }
+  const json = JSON.stringify(sanitized);
+  if (Buffer.byteLength(json, 'utf8') > MAX_STATE_JSON_BYTES) {
+    throwIpcError('RIGHT_SIDEBAR_STATE_TOO_LARGE', `${name} is too large`);
+  }
+  return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
+
 function parseOpenRequest(raw: unknown): SidebarTabWindowOpenRequest {
   const obj = requireObject(raw, 'open request');
+  const topicKey = optionalNullableString(obj.topicKey, 'topicKey');
   const targetWindowId = optionalNullableString(obj.targetWindowId, 'targetWindowId');
   const position = parsePosition(obj.position);
   return {
     tabId: requireId(obj.tabId, 'tabId'),
-    // 全局页签(插件视图)不属于任何任务:sessionId 为 null。
     sessionId: optionalNullableString(obj.sessionId, 'sessionId') ?? null,
     context: parseContext(obj.context),
     handoff: parseHandoff(obj.handoff),
+    ...(topicKey ? { topicKey } : {}),
     ...(targetWindowId ? { targetWindowId } : {}),
     ...(position ? { position } : {}),
   };
@@ -181,7 +207,11 @@ export function registerSidebarTabWindowIpc(opts: {
     if (opts.userInitiated !== undefined && typeof opts.userInitiated !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'userInitiated must be a boolean');
     }
-    controller.focus(id, { userInitiated: opts.userInitiated !== false });
+    const statePatch = parseOptionalStatePatch(opts.statePatch, 'options.statePatch');
+    controller.focus(id, {
+      userInitiated: opts.userInitiated !== false,
+      ...(statePatch ? { statePatch } : {}),
+    });
   });
 
   ipcMain.handle(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_RETURN_TAB, (event, tabId: unknown) => {
@@ -206,8 +236,6 @@ export function registerSidebarTabWindowIpc(opts: {
     controller.closeForTab(id);
   });
 
-  // ── 弹出窗口自身 ─────────────────────────────────────────────────────
-
   ipcMain.handle(SIDEBAR_TAB_WINDOW_GET_ASSIGNMENT_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);
     return controller.getAssignment(event.sender);
@@ -221,6 +249,11 @@ export function registerSidebarTabWindowIpc(opts: {
   ipcMain.handle(SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);
     controller.markPresentationReady(event.sender);
+  });
+
+  ipcMain.handle(SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL, (event) => {
+    assertTrustedAppRendererEvent(event);
+    controller.markTeardownDone(event.sender);
   });
 
   ipcMain.handle(SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL, (event, rawRequest: unknown) => {
@@ -241,10 +274,40 @@ export function registerSidebarTabWindowIpc(opts: {
     const obj = requireObject(rawRequest, 'adopt request');
     const tabId = requireId(obj.tabId, 'tabId');
     const sessionId = optionalNullableString(obj.sessionId, 'sessionId') ?? null;
+    const topicKey = optionalNullableString(obj.topicKey, 'topicKey') ?? undefined;
     if (!controller.slotForSender(event.sender)) {
       log.warn('SIDEBAR_TAB_WINDOW_ADOPT_TAB from non-tab-window sender, ignored', { tabId });
-      return;
+      return false;
     }
-    controller.adoptTab(event.sender, tabId, sessionId, parseReturnSnapshot(obj.snapshot));
+    const snapshot = parseReturnSnapshot(obj.snapshot);
+    return topicKey
+      ? controller.adoptTab(event.sender, tabId, sessionId, snapshot, topicKey)
+      : controller.adoptTab(event.sender, tabId, sessionId, snapshot);
+  });
+
+  ipcMain.handle(SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL, (event, rawTabId: unknown, rawTarget: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const tabId = requireId(rawTabId, 'tabId');
+    const slot = controller.slotForSender(event.sender);
+    const entry = controller.getState()[tabId];
+    const sessionPrefix = 'bot-group:';
+    const groupId = entry?.sessionId?.startsWith(sessionPrefix) ? entry.sessionId.slice(sessionPrefix.length) : '';
+    if (!slot || !controller.slotOwnsTab(slot, tabId) || !groupId ||
+        (entry.topicKey !== `group-thread-list:${groupId}` && !entry.topicKey?.startsWith(`group-thread:${groupId}:`))) {
+      throwIpcError('PERMISSION_DENIED', 'sender does not own this group topic tab');
+    }
+    const target = requireObject(rawTarget, 'target');
+    const main = getMainWindow();
+    let sent: boolean;
+    if (target.type === 'message') {
+      sent = sendWindowDeepLink(main, { type: 'chat-message', groupId, messageId: requireId(target.messageId, 'messageId') });
+    } else if (target.type === 'session') {
+      const deviceId = optionalNullableString(target.deviceId, 'deviceId');
+      sent = sendWindowDeepLink(main, { type: 'session', id: requireId(target.sessionId, 'sessionId'), ...(deviceId ? { deviceId } : {}) });
+    } else {
+      throwIpcError('INVALID_PARAMS', 'unknown group topic navigation target');
+    }
+    if (sent) focusMainWindow();
+    return sent;
   });
 }

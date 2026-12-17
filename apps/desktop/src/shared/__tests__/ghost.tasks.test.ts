@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   diffGhostPermissionItems,
+  diffInstalledGhostPermissionItems,
+  type InstalledGhost,
   ghostDeclaresHiddenTasks,
   ghostDeclaresModelPreferences,
   ghostManifestToLegacyV2DigestFormat,
@@ -19,6 +21,24 @@ const base = {
   version: '1.0.0',
   entry: 'main.js',
 };
+
+describe('independent change-check permission', () => {
+  it('keeps an old declaration unapproved when the host gains support', () => {
+    const parsed = validateGhostManifest({ ...base, agent: { checks: true, checkSources: ['mail'] } });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    const installed = { manifest: parsed.manifest, approval: { state: 'approved', revision: 'fixture' } } as InstalledGhost;
+    expect(diffInstalledGhostPermissionItems(installed, parsed.manifest).added.map(item => item.key)).toEqual(['agent:checks']);
+    expect(diffInstalledGhostPermissionItems({ ...installed, checksCapabilityApproved: true }, parsed.manifest).added).toEqual([]);
+  });
+
+  it.each([
+    { checks: 'yes' }, { checkSources: ['mail'] }, { checks: true, checkSources: [] },
+    { checks: true, checkSources: ['mail', 'mail'] }, { checks: true, checkSources: ['bad/source'] },
+    { checks: true, checkSources: Array.from({ length: 17 }, (_, i) => `source-${i}`) },
+  ])('rejects invalid new check declarations: %j', agent => {
+    expect(validateGhostManifest({ ...base, agent }).ok).toBe(false);
+  });
+});
 describe('plugin tasks permission compatibility', () => {
   it('adds a distinct permission without changing old errand permissions', () => {
     const old = validateGhostManifest({ ...base, agent: { errand: true } });
@@ -106,7 +126,6 @@ describe('background tasks declaration (agent.hiddenTasks)', () => {
   });
 });
 
-// A pre-existing tasks grant must not silently acquire cross-task/companion access.
 it('requires independent target permission and preserves inert historical declarations', () => {
   const previous = validateGhostManifest({ ...base, agent: { tasks: true } });
   const next = validateGhostManifest({ ...base, agent: { tasks: true, targets: true } });
@@ -123,7 +142,6 @@ it('requires independent target permission and preserves inert historical declar
   }
 });
 
-// unit: old installed unknown fields stay inert and do not disable existing plugins.
 it('requires separate delegation permission and preserves old installed declarations', () => {
   const previous = validateGhostManifest({ ...base, agent: { tasks: true, targets: true } });
   const next = validateGhostManifest({ ...base, agent: { tasks: true, targets: true, delegation: true } });
@@ -138,7 +156,6 @@ it('requires separate delegation permission and preserves old installed declarat
   }
 });
 
-// unit: read-only observation is standalone and never widens an existing tasks/targets grant.
 it('declares observe as its own permission without requiring tasks', () => {
   const standalone = validateGhostManifest({ ...base, agent: { observe: true } });
   if (!standalone.ok) throw new Error(standalone.reason);
@@ -156,9 +173,6 @@ it('declares observe as its own permission without requiring tasks', () => {
   expect(ghostPermissionItems(installed.manifest).some(item => item.key === 'agent:observe')).toBe(false);
 });
 
-// unit: model favorites/recents access (agent.modelPreferences) is its own permission line, so adding it
-// on update is a permission increase; existing installs without it, or with an old non-boolean value,
-// still validate unchanged and are not granted it (plugin-security §5 red line).
 it('declares modelPreferences as its own permission and keeps existing installs unchanged', () => {
   const standalone = validateGhostManifest({ ...base, agent: { modelPreferences: true } });
   if (!standalone.ok) throw new Error(standalone.reason);
@@ -182,7 +196,6 @@ it('declares modelPreferences as its own permission and keeps existing installs 
   }
 });
 
-// unit: companion viewing is standalone and never widens an existing tasks/targets/observe grant.
 it('declares companions as its own permission without requiring tasks', () => {
   const standalone = validateGhostManifest({ ...base, agent: { companions: true } });
   if (!standalone.ok) throw new Error(standalone.reason);

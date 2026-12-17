@@ -22,12 +22,9 @@ import { useComposerDockKeyboardHeight } from "@/session/useComposerDockKeyboard
 function useZeroKeyboardHeight() {
   return useSharedValue(0);
 }
-// Android already resizes its window for the IME.
 const useSystemHeight =
   Platform.OS === "ios" ? useComposerDockKeyboardHeight : useZeroKeyboardHeight;
 
-/** Move the key deck as a single surface, including its toolbar. In portrait
- * the shrinking margin gives the live desktop back exactly the space revealed. */
 export function useRemoteKeyboardMotion({
   active,
   overlay,
@@ -116,8 +113,6 @@ export function RemoteKeyboardLayout({
   const trackScroll = useAnimatedScrollHandler((event) => {
     scrollY.value = event.contentOffset.y;
   });
-  // UIKit needs a scrollable surface for interactive dismissal. Cancel its
-  // rubber-band translation so the desktop stays under the moving keyboard.
   const anchored = useAnimatedStyle(() => ({
     transform: [{ translateY: phoneKeyboard ? scrollY.value : 0 }],
   }));

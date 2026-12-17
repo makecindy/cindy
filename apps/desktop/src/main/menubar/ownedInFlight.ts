@@ -1,8 +1,3 @@
-/**
- * One shared read per owner. Callers for the same owner join the read already out; a caller for
- * another owner (an account switch while the read is out) starts its own, so a result is never
- * handed to an account it was not read for.
- */
 export class OwnedInFlight<T> {
   private current: { owner: string | null; read: Promise<T> } | null = null;
 

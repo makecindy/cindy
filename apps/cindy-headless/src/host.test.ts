@@ -155,7 +155,6 @@ describe('Headless product-turn completion', () => {
     const event = { type: 'done' as const, data: {}, turnAttemptToken: 1, turnContinuationId: 7 };
     expect(isHeadlessTerminalEvent(event, session, 1)).toBe(false);
     expect(isHeadlessTerminalEvent({ type: 'status', data: { isRunning: false }, turnAttemptToken: 1 }, session, 1)).toBe(false);
-    // Even a cancelled claim keeps its SDK boundary nonterminal until Core's ordered terminal.
     expect(isHeadlessTerminalEvent(event, session, 1)).toBe(false);
     kind = 'done';
     expect(isHeadlessTerminalEvent({ type: 'done', data: {}, turnAttemptToken: 1 }, session, 1)).toBe(true);

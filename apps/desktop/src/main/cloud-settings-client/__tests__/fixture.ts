@@ -9,13 +9,11 @@ import type { CloudSettingsState } from '../../../shared/cloudSettings';
 import type { CloudSettingsRendererApi } from '../../../shared/cloudSettingsClient';
 import type { SettingsWebCommand, SettingsWebResult } from '../../../shared/settingsWeb';
 
-/** In-memory CIS candidate envelope + existing management engine; no live service. */
 export function fixture(
   desktop?: {
     domain: 'desktopGeneral' | 'desktopChat';
     defaults: NonNullable<CloudSettingsState['defaults']>;
   },
-  // The Host answers after the POST (as on CIS), and whether CIS holds `?wait=1` reads.
   queue?: { resultWait: boolean },
 ) {
   let desktopValue = { ...desktop?.defaults };
@@ -164,7 +162,6 @@ export function fixture(
             command.command,
           ),
         };
-      // Browser-only Host calls never come from the native client.
       else result = { ok: false, code: 'SETTINGS_UNSUPPORTED' };
       results.set(input.requestId, result);
       if (lose && ['update', 'manage'].includes(command.kind)) {

@@ -18,59 +18,127 @@ import { createTranslatorBudget } from './upstream/lib/translator-budget';
 import { collectDeclaredWireToolNames } from './upstream/server/responses-undeclared-tool-guard';
 import { composeSseBlockRewrites, payloadRewriteAsBlockRewrite, nextSseBlock, type SseBlockRewrite } from './upstream/server/sse-payload-rewrite';
 
-/** Selected from the actual route; native OpenAI and non-Responses traffic do not enter this adapter. */
 export interface ResponsesCompatibilityPolicy {
   customTools?: 'native' | 'functions' | 'preserve-apply-patch';
   namespaceTools?: 'native' | 'functions';
   toolSearch?: 'native' | 'function';
   repairFunctionArguments?: boolean;
+  rawFunctionArgumentNames?: ReadonlySet<string>;
   backfillResponseFields?: boolean;
   itemIdRepair?: ResponsesItemIdRepairConfig;
   snapshotRepair?: boolean;
   contentChannelReasoning?: boolean;
 }
 
-/** One request owns both forward conversion and reverse tool identities. */
 export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCompatibilityPolicy) {
+  const namespace = policy.namespaceTools === 'functions'
+    ? rewriteRoutedNamespaceToolsForUpstream(body, undefined, true)
+    : { body, aliases: new Map(), declarations: new Map() };
+  const passthroughNames = new Set(['apply_patch']);
+  for (const [wireName, identity] of namespace.declarations) {
+    if (identity.kind === 'custom' && identity.name === 'apply_patch') passthroughNames.add(wireName);
+  }
   const custom = policy.customTools && policy.customTools !== 'native'
-    ? rewriteRoutedCustomToolsForUpstream(body, policy.customTools === 'functions' ? false : undefined)
-    : { body, names: new Set<string>(), repairNames: new Set<string>() };
+    ? rewriteRoutedCustomToolsForUpstream(namespace.body, policy.customTools === 'functions' ? false : undefined, passthroughNames)
+    : { body: namespace.body, names: new Set<string>(), repairNames: new Set<string>() };
+  const convertedCustomIdentities = new Map<string, string>();
+  const convertedCustomAliases = new Map<string, string>();
+  const selectedNamespaceCoordinates = new Set([...namespace.aliases.values()].map(identity =>
+    JSON.stringify([identity.namespace, identity.name])));
+  for (const [wireName, identity] of namespace.declarations) {
+    if (identity.kind === 'custom' && custom.names.has(wireName)) {
+      convertedCustomIdentities.set(JSON.stringify([identity.namespace, identity.name]), wireName);
+    }
+  }
+  for (const [alias, identity] of namespace.aliases) {
+    if (identity.kind === 'custom' && convertedCustomIdentities.has(JSON.stringify([identity.namespace, identity.name]))) {
+      custom.names.add(alias);
+      convertedCustomAliases.set(alias, identity.namespace);
+    }
+  }
+  const normalizeCustomCallIdentity = (text: string): string => {
+    if (convertedCustomAliases.size === 0) return text;
+    let changed = false;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(text, (_key, value: unknown) => {
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          const item = value as Record<string, unknown>;
+          if (item.type === 'function_call' && typeof item.name === 'string'
+            && typeof item.namespace === 'string') {
+            const coordinate = JSON.stringify([item.namespace, item.name]);
+            const wireName = selectedNamespaceCoordinates.has(coordinate)
+              ? convertedCustomIdentities.get(coordinate)
+              : convertedCustomAliases.get(item.name) === item.namespace ? item.name : undefined;
+            if (wireName !== undefined) {
+              const rest = { ...item };
+              delete rest.namespace;
+              changed = true;
+              return { ...rest, name: wireName };
+            }
+          }
+        }
+        return value;
+      });
+    } catch { return text; }
+    return changed ? JSON.stringify(payload) : text;
+  };
   const search = policy.toolSearch === 'function'
     ? rewriteRoutedToolSearchForUpstream(custom.body)
     : { body: custom.body, names: new Set<string>() };
-  const namespace = policy.namespaceTools === 'functions'
-    ? rewriteRoutedNamespaceToolsForUpstream(search.body, custom.names)
-    : { body: search.body, aliases: new Map() };
   const schemas = policy.repairFunctionArguments ? collectFunctionCallRepairSchemas(body) : new Map();
-  const declared = collectDeclaredWireToolNames(body);
-  const scrubAuthorization = collectSelfNamedNamespaceScrubAuthorization(body, new Set([...custom.names, ...custom.repairNames]), new Set(schemas.keys()));
+  const repairSchemas = policy.rawFunctionArgumentNames?.size
+    ? new Map([...schemas].filter(([, schema]) => schema.namespace !== undefined || !policy.rawFunctionArgumentNames?.has(schema.name)))
+    : schemas;
+  const declared = new Set([...collectDeclaredWireToolNames(body), ...collectDeclaredWireToolNames(namespace.body)]);
+  const functionWireNames = new Set<string>();
+  for (const schema of schemas.values()) {
+    if (!schema.namespace) functionWireNames.add(schema.name);
+    else for (const [wireName, identity] of namespace.aliases) {
+      if (identity.namespace === schema.namespace && identity.name === schema.name) functionWireNames.add(wireName);
+    }
+  }
+  const selectedNamespaceTools = new Set([...namespace.aliases.values()].map(identity =>
+    JSON.stringify([identity.namespace, identity.name, identity.kind])));
+  const loweredNamespaceTools = new Set([...namespace.declarations.values()].map(identity =>
+    JSON.stringify([identity.namespace, identity.name, identity.kind])));
+  const scrubAuthorization = collectSelfNamedNamespaceScrubAuthorization(
+    namespace.body, new Set([...custom.names, ...custom.repairNames]), functionWireNames, body,
+    policy.namespaceTools === 'functions'
+      ? (ns, name, kind) => {
+        const key = JSON.stringify([ns, name, kind]);
+        return !loweredNamespaceTools.has(key) || selectedNamespaceTools.has(key);
+      } : undefined,
+  );
   const restoreNamespace = (text: string) => restoreRoutedNamespaceCallsInJson(text, namespace.aliases);
   return {
-    body: policy.namespaceTools === 'functions' ? stripCanonicalOnlyToolFields(namespace.body, false) : namespace.body,
-    needsResponseTransform: Boolean(policy.itemIdRepair || policy.snapshotRepair || policy.contentChannelReasoning) || custom.names.size > 0 || custom.repairNames.size > 0 || search.names.size > 0 || namespace.aliases.size > 0 || schemas.size > 0 || policy.backfillResponseFields === true,
+    body: policy.namespaceTools === 'functions' ? stripCanonicalOnlyToolFields(search.body, false) : search.body,
+    needsResponseTransform: Boolean(policy.itemIdRepair || policy.snapshotRepair || policy.contentChannelReasoning) || custom.names.size > 0 || custom.repairNames.size > 0 || search.names.size > 0 || namespace.aliases.size > 0 || repairSchemas.size > 0 || policy.backfillResponseFields === true,
     restoreJson(text: string): string {
-      let next = restoreNamespace(scrubSelfNamedToolCallNamespaceInJson(text, scrubAuthorization));
+      let next = scrubSelfNamedToolCallNamespaceInJson(text, scrubAuthorization);
       if (policy.itemIdRepair) {
         const parsed: unknown = JSON.parse(next);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) next = JSON.stringify(repairResponsesJsonItemIds(parsed as Record<string, unknown>, policy.itemIdRepair));
       }
       if (policy.snapshotRepair) next = repairResponsesSnapshotJson(next, body);
       if (policy.contentChannelReasoning) next = rewriteReasoningSummaryInJsonString(next);
+      next = normalizeCustomCallIdentity(next);
       next = restoreRoutedCustomCallsInJson(next, custom.names, custom.repairNames, declared);
       next = restoreRoutedToolSearchCallsInJson(next, search.names);
-      next = repairFunctionCallsInJson(next, schemas);
+      next = restoreNamespace(next);
+      next = repairFunctionCallsInJson(next, repairSchemas);
       return policy.backfillResponseFields ? backfillResponsesFieldsJson(next) : next;
     },
     createStreamRewrite() {
       const budget = createTranslatorBudget();
       const stages: SseBlockRewrite[] = [
         payloadRewriteAsBlockRewrite(createSelfNamedToolCallNamespaceScrubRewrite(scrubAuthorization)),
-        payloadRewriteAsBlockRewrite(restoreNamespace),
+        payloadRewriteAsBlockRewrite(normalizeCustomCallIdentity),
         createRoutedCustomToolRestoreBlockRewrite(custom.names, budget, custom.repairNames, declared),
         createRoutedToolSearchRestoreBlockRewrite(search.names, budget),
-        createResponsesFunctionToolRepairBlockRewrite(schemas, budget),
+        payloadRewriteAsBlockRewrite(restoreNamespace),
+        createResponsesFunctionToolRepairBlockRewrite(repairSchemas, budget),
       ];
-      // Transport/id reconstruction precedes tool completion; all stages share one budget.
       const before: SseBlockRewrite[] = [];
       if (policy.itemIdRepair) before.push(payloadRewriteAsBlockRewrite(createResponsesItemIdPayloadRewrite(policy.itemIdRepair, budget)));
       if (policy.snapshotRepair) before.push(createResponsesSnapshotBlockRewrite(body, budget));
@@ -88,7 +156,6 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
 type Prepared = ReturnType<typeof prepareResponsesCompatibility>;
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 
-/** Node transport shell only; the vendored upstream owns protocol rewrites and bounded collectors. */
 class CompatibilityResponseTransform extends Transform {
   private readonly decoder = new StringDecoder('utf8');
   private buffer = '';
@@ -132,7 +199,6 @@ class CompatibilityResponseTransform extends Transform {
   }
 }
 
-/** Retains only in-flight reverse mappings; callers release on every settled request, including errors. */
 export function createResponsesCompatibilityAdapter(policy: ResponsesCompatibilityPolicy) {
   const pending = new Map<number, { prepared: Prepared; at: number }>();
   return {

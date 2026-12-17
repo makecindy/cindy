@@ -35,7 +35,7 @@ export function ChatInviteView({ visible, title, model, input, validity, message
           <Text style={styles.name}>{model.preview.name}</Text>
           <Text style={styles.note}>{model.preview.memberCount === undefined ? t('groupChat.invitation.countUnknown') : t('groupChat.memberCount', { count: model.preview.memberCount })}</Text>
         </View></View>
-        <Text style={styles.centeredNote}>{t('groupChat.invitation.invitedBy', { name: model.preview.inviterName })}</Text>
+        <Text style={styles.centeredNote}>{(model.preview.publicAddress ? t('groupChat.invitation.publicGroup') : t('groupChat.invitation.invitedBy', { name: model.preview.inviterName ?? '' }))}</Text>
         {validity ? <Text style={styles.centeredNote}>{validity}</Text> : null}
       </> : null}
       {model.phase === 'reading' ? <ActivityIndicator accessibilityLabel={t('groupChat.invitation.loadingInvite')} color={colors.textSecondary} /> : null}

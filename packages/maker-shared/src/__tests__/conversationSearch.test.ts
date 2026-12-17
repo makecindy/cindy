@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  parseConversationSearchQuery,
+  enforceExplicitConversationSearchResponse,
+  setConversationSearchAll,
   conversationSearchResultKey,
   emptyConversationSearchResponse,
   filterResultsByRequestFilters,
@@ -13,6 +16,21 @@ import {
   type ConversationSearchResponse,
   type ConversationSearchResultItem,
 } from '../conversationSearch.js';
+
+describe('explicit search syntax', () => {
+  it('keeps phrases intact and does not treat C++ as an operator', () => {
+    expect(parseConversationSearchQuery('C++ “登录 失败” + 缓存')).toMatchObject({
+      all: true, explicit: true,
+      terms: [{ text: 'C++', quoted: false }, { text: '登录 失败', quoted: true }, { text: '缓存', quoted: false }],
+    });
+    expect(parseConversationSearchQuery('登录 缓存').explicit).toBe(false);
+    expect(parseConversationSearchQuery('""')).toMatchObject({ explicit: true, terms: [] });
+  });
+  it('lets the menu switch conjunction without losing phrases', () => {
+    expect(setConversationSearchAll('"login error" + cache', false)).toBe('"login error" cache');
+    expect(setConversationSearchAll('"login error" cache', true)).toBe('+ "login error" cache');
+  });
+});
 
 const feature = vi.hoisted(() => ({ enabled: false }));
 vi.mock('../cindyMakeFeature.js', async (importOriginal) => ({
@@ -59,6 +77,24 @@ function response(results: ConversationSearchResultItem[]): ConversationSearchRe
 }
 
 describe('remoteConversationSearchRequest', () => {
+  it('filters legacy OR results without combining message snippets or titles', () => {
+    const hit = (preview: string) => ({ messageId: preview, messageClientId: preview,
+      role: 'user' as const, createdAt: '', snippet: null, preview, score: 1, ftsRank: 1, vectorRank: null });
+    const split = { ...result('alpha', 1), contentHits: [hit('alpha'), hit('beta')], contentHit: hit('beta') };
+    const together = { ...result('other', 1), contentHits: [hit('alpha beta')], contentHit: hit('alpha beta') };
+    const snippetHit = { ...hit('unrelated'), snippet: '<mark>alpha</mark> beta' };
+    const snippet = { ...result('snippet', 1), contentHits: [snippetHit], contentHit: snippetHit };
+    const page = response([split, together, result('alpha beta', 1), snippet]);
+    const checked = enforceExplicitConversationSearchResponse(page, { query: 'alpha + beta' });
+    expect(checked.results.map((item) => [item.session.id, item.matchKind])).toEqual([
+      ['other', 'content'], ['alpha beta', 'title'], ['snippet', 'content'],
+    ]);
+    expect(checked.poolCapped).toBe(true);
+    expect(enforceExplicitConversationSearchResponse(page, { query: 'alpha beta' })).toBe(page);
+    const supported = { ...page, querySyntaxVersion: 1 as const };
+    expect(enforceExplicitConversationSearchResponse(supported, { query: 'alpha + beta' })).toBe(supported);
+    expect(stampRemoteSearchResponse(supported, { deviceId: 'remote' }).querySyntaxVersion).toBe(1);
+  });
   it('filters by explicit project membership while preserving the execution directory', () => {
     const page = response([result('checkout', 1, { projectDir: '/project', workingDir: '/tmp/checkout' }), result('legacy', 2)]);
     expect(filterResultsByWorkingDirs(page, ['/project']).results.map(item => item.session.id)).toEqual(['checkout']);
@@ -178,8 +214,6 @@ describe('filterResultsByWorkingDirs', () => {
     expect(page.results.map((item) => item.session.id)).toEqual(['keep']);
   });
 
-  // 回归价值：两个公开过滤入口必须保留同目录、排除异目录；现有 POSIX 用例未覆盖
-  // Windows 大小写变体被误排除的 bug。最小失败输入为仅盘符/UNC 大小写不同的目录（unit）。
   it.each([
     {
       name: 'drive',
@@ -193,8 +227,6 @@ describe('filterResultsByWorkingDirs', () => {
       matching: '//server/share/repo',
       different: '//server/share/other',
     },
-    // #7644 (unit): remote search must keep worktrees when filtering by their base
-    // project; the earlier case-variant fixtures never varied a container name.
     {
       name: 'worktree drive',
       selected: 'c:/Work/Repo',

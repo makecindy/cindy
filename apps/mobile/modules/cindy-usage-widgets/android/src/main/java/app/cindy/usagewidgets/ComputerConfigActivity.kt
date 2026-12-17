@@ -22,12 +22,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.util.Locale
 
-/**
- * A widget's settings, shown when it is added and from the launcher's reconfigure action. Every
- * widget picks its computer, or "automatic" (the one that answered the app last). The quota widget
- * also places accounts first and hides accounts, like the iOS edit sheet and the Mac menu bar's
- * settings; every other account, including ones added later, follows in the computer's order.
- */
 class ComputerConfigActivity : Activity() {
   private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
   private val locale: Locale get() = Locale.getDefault()
@@ -42,7 +36,6 @@ class ComputerConfigActivity : Activity() {
     val store = WidgetStore.load(this)
     val computers = store?.computers ?: emptyList()
     if (computers.isEmpty()) {
-      // Nothing to choose from yet: stay on "automatic" and let the widget say what is missing.
       return done(WidgetStore.AUTO)
     }
     if (kindOf(AppWidgetManager.getInstance(this), appWidgetId) == WidgetKind.Quota) {
@@ -81,15 +74,8 @@ class ComputerConfigActivity : Activity() {
   private fun kindOf(manager: AppWidgetManager, id: Int): WidgetKind =
     if (manager.getAppWidgetInfo(id)?.provider?.className == UsageWidgetProvider::class.java.name) WidgetKind.Usage else WidgetKind.Quota
 
-  /**
-   * The quota widget's settings: the computer, the accounts placed first (in order, up to what the
-   * large size shows) and the hidden accounts. The lists offer the chosen computer's accounts;
-   * choices that name another computer's account stay and find it again by logo and name.
-   */
   private inner class QuotaSettings(context: Context, private val computers: List<WidgetStore.Computer>) {
     private val ui = ContextThemeWrapper(context, dialogTheme())
-    // A computer that is gone (removed, remote control off, another account) shows as "automatic", so that is
-    // also what Done saves; otherwise the widget would keep the missing id and stay empty.
     private var computer = WidgetStore.computerOf(context, appWidgetId)
       .takeIf { id -> id == WidgetStore.AUTO || computers.any { it.id == id } } ?: WidgetStore.AUTO
     private val pinned = WidgetStore.pinnedOf(context, appWidgetId).toMutableList()
@@ -120,7 +106,6 @@ class ComputerConfigActivity : Activity() {
         .setOnCancelListener { finish() }
         .create()
       dialog.setOnShowListener {
-        // The widget's own surface and ink, so the settings look like what they configure.
         dialog.window?.setBackgroundDrawable(shape(pal.background, pal.line, 28, 1))
         for (which in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE)) {
           dialog.getButton(which)?.apply {
@@ -132,14 +117,12 @@ class ComputerConfigActivity : Activity() {
       dialog.show()
     }
 
-    /** A rounded surface; `stroke` of 0 is no border. */
     private fun shape(fill: Int, stroke: Int, radius: Int, strokeDp: Int = 1) = GradientDrawable().apply {
       setColor(fill)
       cornerRadius = dp(radius).toFloat()
       if (strokeDp > 0) setStroke(dp(strokeDp), stroke)
     }
 
-    /** One choice per row: a tile that takes the teal outline and a check when chosen. */
     private fun computerChoice(): View {
       val ids = listOf(WidgetStore.AUTO) + computers.map { it.id }
       val names = listOf(text("sourceAuto")) + computers.map { it.name }
@@ -179,7 +162,6 @@ class ComputerConfigActivity : Activity() {
       return box
     }
 
-    /** The chosen computer's accounts, in its order (hidden ones on the computer are not sent). */
     private fun sources(): List<WidgetSource> =
       WidgetStore.loadState(ui, computer).snapshotOrNull?.sources ?: emptyList()
 
@@ -226,7 +208,6 @@ class ComputerConfigActivity : Activity() {
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(withAlpha(pal.plenty, 0.35f), pal.ink4),
           )
           setOnCheckedChangeListener { _, checked ->
-            // Unchecking also drops the same account saved from another computer.
             hidden.removeAll { AccountKey.matching(listOf(it), listOf(source)).isNotEmpty() }
             if (checked) hidden.add(AccountKey(source).encoded)
           }
@@ -252,7 +233,6 @@ class ComputerConfigActivity : Activity() {
         .show()
     }
 
-    /** An account as a tile: its mark and name, then whatever `actions` adds on the right. */
     private fun row(logo: String?, name: String, actions: LinearLayout.() -> Unit) = LinearLayout(ui).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
@@ -298,7 +278,6 @@ class ComputerConfigActivity : Activity() {
       setPadding(dp(2), dp(8), 0, dp(0))
     }
 
-    /** The account's mark, drawn like on the widget, in the dialog's secondary text color. */
     private fun logo(logo: String?, monogram: String): BitmapDrawable {
       val density = ui.resources.displayMetrics.density
       val size = 20f
@@ -312,7 +291,6 @@ class ComputerConfigActivity : Activity() {
   }
 
   companion object {
-    /** As many as the large layout shows. */
     private const val MAX_PINNED = 7
   }
 }

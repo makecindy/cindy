@@ -371,7 +371,7 @@
   .menu button { display: flex; width: 100%; align-items: center; gap: 10px; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--text); font-size: 14px; text-align: left; }
   .menu button:hover, .menu button:focus-visible { background: var(--hover); outline: none; }
   .menu button.danger { color: var(--danger); }
-  /* 组内电脑：点名称展开这台的配额；分享来的电脑展开后逐人列出主人是否同意(转分享)。 */
+  /* 组内电脑：点名称展开这台的配额；分享来的电脑展开后逐人列出拥有者是否同意(转分享)。 */
   .member-wrap + .member-wrap { border-top: 1px solid var(--border); }
   .namebtn { display: block; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
   .namebtn .line1 svg { color: var(--secondary); transition: transform 150ms; }
@@ -642,7 +642,7 @@
           <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
             <span>你的项目文件和命令仍在你自己的电脑上执行<small>由你的任务权限把关</small></span></li>
           <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
-            <span>对话内容和 Agent 读取的文件内容会经过 Lizi 的电脑，并保存在实际运行任务的那台电脑上<small>Lizi 和需要同意你使用的其他电脑主人只会看到你的昵称和头像</small></span></li>
+            <span>对话内容和 Agent 读取的文件内容会经过 Lizi 的电脑，并保存在实际运行任务的那台电脑上<small>Lizi 和需要同意你使用的其他电脑拥有者只会看到你的昵称和头像</small></span></li>
           <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             <span>发送申请后，需要 Lizi 同意才会生效<small>Lizi 可以随时关闭或删除这个分享</small></span></li>
         </ul>
@@ -679,7 +679,7 @@
   let hasGroup = true;
   /*
    * 组内电脑。分享来的电脑只用分享者的昵称称呼(「Magi 的电脑」)，不写对方的电脑名。
-   * reshare：这台的主人是否同意你分享出去的人经组用它(转分享，provider-sharing §4.3)；没同意的人，任务不会分到这台。
+   * reshare：这台的拥有者是否同意你分享出去的人经组用它(转分享，provider-sharing §4.3)；没同意的人，任务不会分到这台。
    */
   const members = [
     /* state 为 on 时状态词由运行数决定(空闲 / N 个任务运行中)，不再单独写「可用」。 */
@@ -742,7 +742,7 @@
 
   const sharing = () => shareVariant === 'shared';
 
-  /* 转分享：这台的主人对你分享出去的人逐人同意的情况，一句话接在状态后面，不另占一行。 */
+  /* 转分享：这台的拥有者对你分享出去的人逐人同意的情况，一句话接在状态后面，不另占一行。 */
   function reshareSummary(m) {
     const waiting = m.guests.filter((g) => g.at(2) === 'pending').length;
     const rejected = m.guests.filter((g) => g.at(2) === 'rejected').length;

@@ -41,8 +41,6 @@ export function collectGitApplyPatches(diffs: readonly FileDiff[]): {
       skipped.push({ path: diff.path, reason: 'missing-patch' });
       continue;
     }
-    // 只剥尾部换行,不能用 trimEnd():patch 末行的尾随空格是内容的一部分,
-    // 剪掉会让 add 行悄悄丢空格、context 行直接 apply 失败。
     included.push({ path: diff.path, rawPatch: diff.rawPatch.replace(/\n+$/u, '') });
   }
 

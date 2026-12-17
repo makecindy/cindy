@@ -1,33 +1,158 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { remotePrStatuses, prStatusKey, type PrStatusResult } from '@cindy/maker-shared';
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+  type MobileAuthOwnerGeneration,
+} from '@/auth/authOwnerGeneration';
 import { subscribeRemoteBotChanges, useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
 import { readCompanionTask, subscribeCompanionTaskRefresh } from './companionTaskReads';
+import { coldStartRelayKey } from './mobileColdStartCache';
+import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from './remoteHistoryDiskCache';
 import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
 
 const pending = new Map<string, { promise: Promise<unknown>; invalidated: boolean; consumers: Set<() => boolean> }>();
+const MAX_PERSISTED_QUERY_MEMORY = 16;
+const MAX_PERSISTED_QUERY_VERSIONS = 256;
+const MAX_SWR_QUERY_MEMORY = 128;
+let persistedMemoryOwner: MobileAuthOwnerGeneration = getMobileAuthOwner();
+let persistedMemoryRelayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+let persistedMemoryRelayGen = getSelfHostedRelayRouteGeneration();
+const persistedMemory = new Map<string, unknown>();
+const persistedMemoryVersions = new Map<string, number>();
+const swrQueryMemory = new Map<string, unknown>();
 
-/** Share concurrent list reads between cards; responses never outlive their account/link. */
+export function clearRemoteCompanionQueryCache(): void {
+  persistedMemoryOwner = getMobileAuthOwner();
+  persistedMemoryRelayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  persistedMemoryRelayGen = getSelfHostedRelayRouteGeneration();
+  persistedMemory.clear();
+  persistedMemoryVersions.clear();
+  swrQueryMemory.clear();
+}
+
+function syncPersistedMemoryOwner() {
+  const currentRelayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const currentRelayGen = getSelfHostedRelayRouteGeneration();
+  if (
+    !isMobileAuthOwnerCurrent(persistedMemoryOwner)
+    || currentRelayKey !== persistedMemoryRelayKey
+    || currentRelayGen !== persistedMemoryRelayGen
+  ) {
+    clearRemoteCompanionQueryCache();
+  }
+}
+
+function rememberSwrQuery(
+  owner: MobileAuthOwnerGeneration,
+  relayKey: string,
+  relayGen: number,
+  key: string,
+  value: unknown,
+) {
+  if (!owner.accountKey.trim() || owner.switching) return;
+  if (
+    !isMobileAuthOwnerCurrent(owner)
+    || coldStartRelayKey(getActiveSelfHostedRelay()) !== relayKey
+    || getSelfHostedRelayRouteGeneration() !== relayGen
+  ) {
+    return;
+  }
+  syncPersistedMemoryOwner();
+  swrQueryMemory.delete(key);
+  swrQueryMemory.set(key, value);
+  while (swrQueryMemory.size > MAX_SWR_QUERY_MEMORY) {
+    swrQueryMemory.delete(swrQueryMemory.keys().next().value!);
+  }
+}
+
+function readSwrQuery<T>(key: string): { hit: true; value: T } | { hit: false } {
+  syncPersistedMemoryOwner();
+  const owner = getMobileAuthOwner();
+  if (!owner.accountKey.trim() || owner.switching || !key) return { hit: false };
+  if (!swrQueryMemory.has(key)) return { hit: false };
+  const value = swrQueryMemory.get(key) as T;
+  swrQueryMemory.delete(key);
+  swrQueryMemory.set(key, value);
+  return { hit: true, value };
+}
+
+subscribeMobileAuthOwner(() => {
+  clearRemoteCompanionQueryCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearRemoteCompanionQueryCache();
+});
+
+function bumpPersistedMemoryVersion(key: string): number {
+  const next = (persistedMemoryVersions.get(key) ?? 0) + 1;
+  persistedMemoryVersions.delete(key);
+  persistedMemoryVersions.set(key, next);
+  while (persistedMemoryVersions.size > MAX_PERSISTED_QUERY_VERSIONS) {
+    persistedMemoryVersions.delete(persistedMemoryVersions.keys().next().value!);
+  }
+  return next;
+}
+
+function rememberPersistedMemory(key: string, value: unknown) {
+  syncPersistedMemoryOwner();
+  bumpPersistedMemoryVersion(key);
+  persistedMemory.delete(key);
+  persistedMemory.set(key, value);
+  while (persistedMemory.size > MAX_PERSISTED_QUERY_MEMORY) {
+    persistedMemory.delete(persistedMemory.keys().next().value!);
+  }
+}
+
 export function useRemoteCompanionQuery<T>(
   deviceId: string,
   channel: string,
   args: unknown[],
   options: {
     enabled?: boolean;
-    /** Pause requests/subscriptions while retaining the known presentation value. */
     active?: boolean;
     refreshIntervalMs?: number;
     refreshKey?: number;
+    persist?: {
+      key: string;
+      validate?: (value: unknown) => value is T;
+    };
   } = {},
 ) {
   const link = useDeviceLink();
+  const network = useLocalNetworkStatus();
   const { accountGeneration } = useAuth();
   const argsKey = JSON.stringify(args);
-  const taskReadScope = JSON.stringify([accountGeneration, link.connectionEpoch, deviceId]);
-  const identity = JSON.stringify([accountGeneration, deviceId, channel, argsKey]);
+  const owner = getMobileAuthOwner();
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGen = getSelfHostedRelayRouteGeneration();
+  const taskReadScope = JSON.stringify([accountGeneration, relayKey, relayGen, link.connectionEpoch, deviceId]);
+  const identity = JSON.stringify([
+    owner.accountKey,
+    owner.generation,
+    relayKey,
+    relayGen,
+    accountGeneration,
+    deviceId,
+    channel,
+    argsKey,
+  ]);
   const binding = JSON.stringify([
+    owner.accountKey,
+    owner.generation,
+    relayKey,
+    relayGen,
     accountGeneration,
     link.connectionEpoch,
     deviceId,
@@ -35,18 +160,102 @@ export function useRemoteCompanionQuery<T>(
     argsKey,
   ]);
   const online = link.status === 'online' && link.getPresenceAvailability(deviceId) !== false;
+  const hostOffline = network !== 'unavailable'
+    && link.status === 'online'
+    && link.getPresenceAvailability(deviceId) === false;
+  const persistKey = options.persist?.key ?? '';
+  const persistDiskId = persistKey ? `companion-query:${persistKey}` : '';
+  const persistMemKey = persistKey && deviceId
+    ? JSON.stringify([owner.accountKey, owner.generation, relayKey, relayGen, accountGeneration, deviceId, persistKey])
+    : '';
+  const swrKey = deviceId ? identity : '';
+  const persistValidateRef = useRef(options.persist?.validate);
+  persistValidateRef.current = options.persist?.validate;
   const [state, setState] = useState<{
     identity: string;
     binding: string;
     value: T | null;
     error: boolean;
     cause?: unknown;
-  }>({ identity, binding, value: null, error: false });
+  }>(() => {
+    if (options.enabled !== false) {
+      syncPersistedMemoryOwner();
+      if (persistMemKey && persistedMemory.has(persistMemKey)) {
+        return { identity, binding, value: persistedMemory.get(persistMemKey) as T, error: false };
+      }
+      const swr = readSwrQuery<T>(swrKey);
+      if (swr.hit) {
+        return { identity, binding, value: swr.value, error: false };
+      }
+    }
+    return { identity, binding, value: null, error: false };
+  });
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
   const currentBinding = useRef(binding);
   currentBinding.current = binding;
   const lastRefresh = useRef({ binding, key: options.refreshKey });
+
+  useEffect(() => {
+    if (options.enabled === false) return;
+    syncPersistedMemoryOwner();
+    if (!persistMemKey) {
+      const swr = readSwrQuery<T>(swrKey);
+      if (swr.hit) {
+        setState((previous) => {
+          if (previous.identity === identity && previous.value !== null) {
+            return previous.binding === binding && !previous.error
+              ? previous
+              : { ...previous, binding, error: false, cause: undefined };
+          }
+          return { identity, binding, value: swr.value, error: false };
+        });
+      }
+      return;
+    }
+    if (!deviceId || !persistDiskId) return;
+    if (persistedMemory.has(persistMemKey)) {
+      const cached = persistedMemory.get(persistMemKey) as T;
+      setState((previous) => {
+        if (previous.identity === identity && previous.value !== null) {
+          return previous.binding === binding && !previous.error
+            ? previous
+            : { ...previous, binding, error: false, cause: undefined };
+        }
+        return { identity, binding, value: cached, error: false };
+      });
+      return;
+    }
+    let cancelled = false;
+    const versionAtRead = persistedMemoryVersions.get(persistMemKey) ?? 0;
+    const ownerAtRead = getMobileAuthOwner();
+    const relayKeyAtRead = coldStartRelayKey(getActiveSelfHostedRelay());
+    const relayGenAtRead = getSelfHostedRelayRouteGeneration();
+    const authority = historyDiskAuthority(deviceId, persistDiskId);
+    const validate =
+      persistValidateRef.current
+      ?? ((value: unknown): value is T => value !== null && value !== undefined);
+    void readConversationDisk(authority, validate).then((cached) => {
+      if (
+        cancelled
+        || cached === null
+        || !authority.current()
+        || !isMobileAuthOwnerCurrent(ownerAtRead)
+        || coldStartRelayKey(getActiveSelfHostedRelay()) !== relayKeyAtRead
+        || getSelfHostedRelayRouteGeneration() !== relayGenAtRead
+      ) return;
+      syncPersistedMemoryOwner();
+      if (persistedMemory.has(persistMemKey) || (persistedMemoryVersions.get(persistMemKey) ?? 0) !== versionAtRead) return;
+      rememberPersistedMemory(persistMemKey, cached);
+      rememberSwrQuery(ownerAtRead, relayKeyAtRead, relayGenAtRead, swrKey, cached);
+      setState((previous) => {
+        if (previous.identity === identity && previous.value !== null) return previous;
+        return { identity, binding, value: cached, error: false };
+      });
+    });
+    return () => { cancelled = true; };
+  }, [binding, deviceId, identity, options.enabled, persistDiskId, persistMemKey, swrKey]);
+
   useFocusEffect(
     useCallback(() => {
       const previous = lastRefresh.current;
@@ -62,6 +271,10 @@ export function useRemoteCompanionQuery<T>(
       const load = () => {
         if (AppState.currentState !== 'active') return;
         const expected = ++generation;
+        const ownerAtStart = getMobileAuthOwner();
+        const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
+        const relayGenAtStart = getSelfHostedRelayRouteGeneration();
+        const persistAuthority = persistDiskId ? historyDiskAuthority(deviceId, persistDiskId) : null;
         let entry = pending.get(binding);
         if (entry?.invalidated) {
           void entry.promise
@@ -106,9 +319,32 @@ export function useRemoteCompanionQuery<T>(
         void entry.promise
           .then((value) => {
             if (!disposed && generation === expected && currentBinding.current === binding) {
-              // A transport or logical failure is not an empty successful snapshot.
               const failed =
                 value && typeof value === 'object' && 'ok' in value && value.ok === false;
+              if (!failed && value != null) {
+                rememberSwrQuery(ownerAtStart, relayKeyAtStart, relayGenAtStart, swrKey, value);
+              } else if (failed) {
+                syncPersistedMemoryOwner();
+                swrQueryMemory.delete(swrKey);
+              }
+              if (persistMemKey && persistDiskId) {
+                if (
+                  !failed
+                  && value != null
+                  && persistAuthority?.current()
+                  && isMobileAuthOwnerCurrent(ownerAtStart)
+                  && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
+                  && getSelfHostedRelayRouteGeneration() === relayGenAtStart
+                ) {
+                  rememberPersistedMemory(persistMemKey, value);
+                  void writeConversationDisk(persistAuthority, value);
+                } else if (failed) {
+                  syncPersistedMemoryOwner();
+                  bumpPersistedMemoryVersion(persistMemKey);
+                  persistedMemory.delete(persistMemKey);
+                  void clearHistoryDisk(deviceId, persistDiskId);
+                }
+              }
               setState((previous) => {
                 const prior = previous.identity === identity ? previous.value : null;
                 const publish = (next: T | null, error: boolean) => {
@@ -195,18 +431,32 @@ export function useRemoteCompanionQuery<T>(
       identity,
       link.invoke,
       online,
+      persistDiskId,
+      persistMemKey,
       revision,
+      swrKey,
       options.enabled,
       options.active,
       options.refreshIntervalMs,
       options.refreshKey,
     ]),
   );
+  const swrFallback = options.enabled !== false && state.identity !== identity
+    ? readSwrQuery<T>(swrKey)
+    : { hit: false as const };
+  const resolvedValue = options.enabled === false
+    ? null
+    : state.identity === identity
+      ? state.value
+      : swrFallback.hit
+        ? swrFallback.value
+        : null;
   return {
-    value: options.enabled !== false && state.identity === identity ? state.value : null,
+    value: resolvedValue,
     error: state.identity === identity && (state.error || state.binding !== binding),
     cause: state.identity === identity && state.binding === binding ? state.cause : undefined,
     online,
+    hostOffline,
     refresh,
   };
 }

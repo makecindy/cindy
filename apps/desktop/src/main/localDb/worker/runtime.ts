@@ -1,12 +1,18 @@
 import fs from 'node:fs';
+import { readSqliteMemoryLimits } from './memoryLimits.js';
 import type Database from 'better-sqlite3';
+import { isSqliteCorruption } from '../client/sqliteCorruption.js';
+import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
+import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import type {
   LogEvent,
   VecStatusEvent,
 } from '../client/DbTransport.js';
 import {
+  listMigrationSqlFileNames,
   listPendingMigrations,
   readSchemaVersion,
+  readWorkerMigrationSnapshot,
 } from '../migrationRunner.js';
 import { detectSchemaDriftInDir } from '../schemaDriftCore.js';
 import {
@@ -14,6 +20,14 @@ import {
   ensureCjkFtsTempTriggersInstalled,
   registerCjkSeg,
 } from '../registerCjkSeg.js';
+import { clearStatementCache } from './statementCache.js';
+
+export const WORKER_OPTIMIZE_STARTUP_MASK = 0x10002;
+export const WORKER_OPTIMIZE_INITIAL_DELAY_MS = 5_000;
+export const WORKER_OPTIMIZE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export const WORKER_WAL_AUTOCHECKPOINT_PAGES = 4000;
+export const WORKER_WAL_CHECKPOINT_IDLE_DELAY_MS = 5_000;
+export const WORKER_SQLITE_ANALYSIS_LIMIT = 1000;
 
 export interface DbWorkerRuntimeOptions {
   userId?: string;
@@ -21,6 +35,8 @@ export interface DbWorkerRuntimeOptions {
   drizzleDir?: string;
   sqliteVecExtPath?: string;
   nativeBinding?: string;
+  optimizeInitialDelayMs?: number;
+  walCheckpointIdleDelayMs?: number;
 }
 
 export type DatabaseConstructor = new (
@@ -31,6 +47,161 @@ export type DatabaseConstructor = new (
 export interface DbWorkerRuntimeEvents {
   postLog(event: LogEvent): void;
   postVecStatus(event: VecStatusEvent): void;
+}
+
+export interface WorkerOptimizeControllerOptions {
+  initialDelayMs?: number;
+  intervalMs?: number;
+  isCorrupt?: () => boolean;
+  onCorruption?: (err: unknown) => void;
+}
+
+export interface WorkerOptimizeController {
+  start(): void;
+  stop(): void;
+  runBeforeClose(): void;
+}
+
+export function createWorkerOptimizeController(
+  db: Database.Database,
+  events: Pick<DbWorkerRuntimeEvents, 'postLog'>,
+  options: WorkerOptimizeControllerOptions = {},
+): WorkerOptimizeController {
+  const initialDelayMs = options.initialDelayMs ?? WORKER_OPTIMIZE_INITIAL_DELAY_MS;
+  const intervalMs = options.intervalMs ?? WORKER_OPTIMIZE_INTERVAL_MS;
+  let initialTimer: ReturnType<typeof setTimeout> | null = null;
+  let intervalTimer: ReturnType<typeof setInterval> | null = null;
+  let stopped = false;
+
+  const stop = (): void => {
+    stopped = true;
+    if (initialTimer !== null) {
+      clearTimeout(initialTimer);
+      initialTimer = null;
+    }
+    if (intervalTimer !== null) {
+      clearInterval(intervalTimer);
+      intervalTimer = null;
+    }
+  };
+
+  const run = (mask?: number): void => {
+    if (!db.open || db.inTransaction || options.isCorrupt?.()) return;
+    const t0 = performance.now();
+    try {
+      db.pragma(mask !== undefined ? `optimize=${mask}` : 'optimize');
+      clearStatementCache(db);
+      events.postLog({
+        level: 'info',
+        scope: 'db-worker',
+        payload: {
+          event: 'dbWorker.optimize.ok',
+          mask: mask ?? 'default',
+          elapsedMs: Math.round(performance.now() - t0),
+        },
+      });
+    } catch (err) {
+      events.postLog({
+        level: 'warn',
+        scope: 'db-worker',
+        payload: {
+          event: 'dbWorker.optimize.failed',
+          mask: mask ?? 'default',
+          error: err instanceof Error ? err.message : String(err),
+        },
+      });
+      if (isSqliteCorruption(err)) {
+        stop();
+        options.onCorruption?.(err);
+      }
+    }
+  };
+
+  const start = (): void => {
+    if (stopped || initialTimer !== null || intervalTimer !== null) return;
+    initialTimer = setTimeout(() => {
+      initialTimer = null;
+      if (stopped) return;
+      run(WORKER_OPTIMIZE_STARTUP_MASK);
+    }, initialDelayMs);
+    initialTimer.unref?.();
+
+    intervalTimer = setInterval(() => {
+      if (stopped) return;
+      run();
+    }, intervalMs);
+    intervalTimer.unref?.();
+  };
+
+  const runBeforeClose = (): void => {
+    stop();
+    run();
+  };
+
+  return { start, stop, runBeforeClose };
+}
+
+export interface WorkerWalCheckpointControllerOptions {
+  idleDelayMs?: number;
+  isCorrupt?: () => boolean;
+  onCorruption?: (err: unknown) => void;
+}
+
+export interface WorkerWalCheckpointController {
+  notifyWrite(): void;
+  stop(): void;
+}
+
+export function createWorkerWalCheckpointController(
+  db: Database.Database,
+  events: Pick<DbWorkerRuntimeEvents, 'postLog'>,
+  options: WorkerWalCheckpointControllerOptions = {},
+): WorkerWalCheckpointController {
+  const idleDelayMs = options.idleDelayMs ?? WORKER_WAL_CHECKPOINT_IDLE_DELAY_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+
+  const stop = (): void => {
+    stopped = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const runPassiveCheckpoint = (): void => {
+    if (stopped || !db.open || db.inTransaction || options.isCorrupt?.()) return;
+    try {
+      db.pragma('wal_checkpoint(PASSIVE)');
+    } catch (err) {
+      events.postLog({
+        level: 'warn',
+        scope: 'db-worker',
+        payload: {
+          event: 'dbWorker.walCheckpoint.failed',
+          error: err instanceof Error ? err.message : String(err),
+        },
+      });
+      if (isSqliteCorruption(err)) {
+        stop();
+        options.onCorruption?.(err);
+      }
+    }
+  };
+
+  const notifyWrite = (): void => {
+    if (stopped || !db.open || options.isCorrupt?.()) return;
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      runPassiveCheckpoint();
+    }, idleDelayMs);
+    timer.unref?.();
+  };
+
+  return { notifyWrite, stop };
 }
 
 export function createWorkerDatabase(
@@ -44,13 +215,11 @@ export function createWorkerDatabase(
   const dbOpts = opts.nativeBinding ? { nativeBinding: opts.nativeBinding } : {};
   const db = new DatabaseCtor(dbPath, dbOpts);
   try {
-    // 顺序硬约束（#3841）：`applyPragmas` 里的 `temp_store = MEMORY` 一旦执行，
-    // SQLite 会立即删除连接上所有已存在的 TEMP 对象。任何 TEMP 触发器/表的创建
-    // 都必须排在 pragma 之后，否则会被原地清空且无报错。
     applyPragmas(db);
     registerCjkSeg(db);
     assertCjkSegRegistered(db);
     ensureCjkFtsTempTriggersInstalled(db);
+    installHistorySessionWriteCounters(db);
 
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVecAtPath(db, opts.sqliteVecExtPath);
@@ -59,22 +228,22 @@ export function createWorkerDatabase(
         scope: 'db-worker',
         payload: { event: 'dbWorker.sqliteVec', dbPath, ...vec },
       });
+      if (vec.loaded) installDeletedTaskVectorCleanup(db);
       events.postVecStatus(vec);
-      assertNoPendingMigrations(db, dbPath, opts.drizzleDir, events);
-      reportSchemaDrift(db, dbPath, opts.drizzleDir, events);
+      const liveSqlFileNames = assertNoPendingMigrations(db, dbPath, opts.drizzleDir, events);
+      reportSchemaDrift(db, dbPath, opts.drizzleDir, events, liveSqlFileNames);
     }
 
     events.postLog({
       level: 'info',
       scope: 'db-worker',
-      payload: { event: 'dbWorker.init.ok', runtimeMode: 'file', userId: opts.userId, dbPath },
+      payload: { event: 'dbWorker.init.ok', runtimeMode: 'file', userId: opts.userId, dbPath, ...readSqliteMemoryLimits(db) },
     });
     return db;
   } catch (err) {
     try {
       db.close();
     } catch {
-      // 初始化失败后关闭连接是 best-effort，原始错误更重要。
     }
     throw err;
   }
@@ -84,10 +253,13 @@ export function applyPragmas(db: Database.Database): void {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.pragma('synchronous = NORMAL');
-  db.pragma('temp_store = MEMORY');
+  db.pragma('temp_store = FILE');
+  db.pragma('journal_size_limit = 67108864');
+  db.pragma(`wal_autocheckpoint = ${WORKER_WAL_AUTOCHECKPOINT_PAGES}`);
   db.pragma('mmap_size = 268435456');
   db.pragma('cache_size = -65536');
   db.pragma('busy_timeout = 5000');
+  db.pragma(`analysis_limit = ${WORKER_SQLITE_ANALYSIS_LIMIT}`);
 }
 
 export function loadSqliteVecAtPath(
@@ -124,15 +296,16 @@ function assertNoPendingMigrations(
   dbPath: string,
   drizzleDir: string | undefined,
   events: DbWorkerRuntimeEvents,
-): void {
+): string[] {
   if (!drizzleDir || !fs.existsSync(drizzleDir)) {
     throw Object.assign(new Error(`drizzle dir not found for db worker: ${drizzleDir}`), {
       code: 'MIGRATION_DIR_MISSING',
     });
   }
 
+  const sqlFileNames = listMigrationSqlFileNames(drizzleDir);
   const currentVersion = readSchemaVersion(db);
-  const pending = listPendingMigrations(drizzleDir, currentVersion);
+  const pending = listPendingMigrations(drizzleDir, currentVersion, sqlFileNames);
   events.postLog({
     level: 'info',
     scope: 'db-worker',
@@ -144,7 +317,7 @@ function assertNoPendingMigrations(
       pendingCount: pending.length,
     },
   });
-  if (pending.length === 0) return;
+  if (pending.length === 0) return sqlFileNames;
   throw Object.assign(
     new Error(
       `db worker found ${pending.length} pending migration(s); call localDb.ensureReady before createDbClient`,
@@ -164,23 +337,30 @@ function reportSchemaDrift(
   dbPath: string,
   drizzleDir: string | undefined,
   events: DbWorkerRuntimeEvents,
+  liveSqlFileNames: readonly string[],
 ): void {
   if (!drizzleDir || !fs.existsSync(drizzleDir)) {
     return;
   }
-  const drift = detectSchemaDriftInDir(db, drizzleDir, (warning) => {
-    events.postLog({
-      level: 'warn',
-      scope: 'db-worker',
-      payload: {
-        event: `dbWorker.schemaDrift.${warning.kind}`,
-        fileName: warning.kind === 'hashFailed' ? warning.fileName : undefined,
-        error: warning.error instanceof Error
-          ? warning.error.message
-          : String(warning.error),
-      },
-    });
-  });
+  const snapshot = readWorkerMigrationSnapshot(drizzleDir, dbPath, liveSqlFileNames);
+  const drift = detectSchemaDriftInDir(
+    db,
+    drizzleDir,
+    (warning) => {
+      events.postLog({
+        level: 'warn',
+        scope: 'db-worker',
+        payload: {
+          event: `dbWorker.schemaDrift.${warning.kind}`,
+          fileName: warning.kind === 'hashFailed' ? warning.fileName : undefined,
+          error: warning.error instanceof Error
+            ? warning.error.message
+            : String(warning.error),
+        },
+      });
+    },
+    snapshot ?? undefined,
+  );
   events.postLog({
     level: drift.status === 'clean' ? 'info' : 'warn',
     scope: 'db-worker',

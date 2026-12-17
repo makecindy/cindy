@@ -1,7 +1,3 @@
-// Unit: a server-rejected native OpenAI login is invalidated only in the profile's own
-// codex-home, only when the rejected credential is still the current one, and in the
-// desktop's order. Every file and token is synthetic and lives in a new temporary
-// profile; HOME points at an empty directory that must stay empty.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,14 +16,10 @@ import { currentCodexCredentialGeneration } from '../../../desktop/src/main/make
 import { createHostCodexCredentials } from './codex-credentials.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-// node:test has no default timeout. These tests start subprocesses or use real temporary
-// files; an explicit bound turns a stuck child or lock into a failure, not a stalled gate.
 const TEST_TIMEOUT_MS = 120_000;
 
 const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'host-codex-invalidation-home-'));
 const originalHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-// Child processes get HOME and USERPROFILE (what os.homedir() reads on Windows) through the
-// environment; in-process reads go through os.homedir(), which is mocked as well.
 process.env.HOME = process.env.USERPROFILE = emptyHome;
 test.mock.method(os, 'homedir', () => emptyHome);
 test.after(() => {
@@ -69,7 +61,6 @@ test('the rejected current login is marked, unbound and removed, then announced'
     onInvalidated: scope => steps.push(['announce', scope, readInvalidatedSystemCodexAuthMarker(p.codexHome)?.reason]),
   });
   assert.equal(result, 'invalidated');
-  // Host retired after the credential is gone, before the account-less cache is dropped.
   assert.deepEqual(steps, [['dispose', false, true], ['announce', 'instance-isolated', 'token_revoked']]);
   const marker = readInvalidatedSystemCodexAuthMarker(p.codexHome);
   assert.equal(marker.credentialScope, 'instance-isolated');
@@ -83,7 +74,6 @@ test('the rejected current login is marked, unbound and removed, then announced'
   assert.deepEqual(await p.auth.getState({ providerId: 'openai' }),
     { authenticated: false, errorReason: 'token_revoked', credentialScope: 'instance-isolated' });
 
-  // A new explicit login replaces the rejected credential and reads as signed in.
   p.write('fixture-token-2');
   bindNativeProviderAuth('openai', { instanceIsolated: true });
   assert.equal((await p.auth.getState({ providerId: 'openai' })).authSource, 'oauth');
@@ -120,7 +110,6 @@ test('independent accounts and logged-out profiles change nothing', { timeout: T
   assert.equal(fs.readFileSync(p.authPath, 'utf8'), before);
   assert.equal(fs.existsSync(getCodexAuthInvalidationMarkerPath(p.codexHome)), false);
   assert.equal(isNativeProviderAuthBound('openai'), true);
-  // Logged out: the Host's explicit disconnect left the durable marker (as the desktop's logout).
   commitHostCodexDisconnectBoundary(p.codexHome, null);
   const marker = fs.readFileSync(getCodexAuthInvalidationMarkerPath(p.codexHome), 'utf8');
   assert.equal(await invalidateHostCodexLogin({ codexHome: p.codexHome, reason: 'token_revoked' }), 'stale');
@@ -137,7 +126,6 @@ test('an unattributed failure suppresses the current login without touching it',
     disposeLocalHost: async () => { steps.push('dispose'); },
     onInvalidated: scope => steps.push(['announce', scope]) });
   assert.equal(result, 'unproven');
-  // As the desktop: no logout cleanup, only the broadcast.
   assert.deepEqual(steps, [['announce', 'instance-isolated']]);
   assert.equal(fs.readFileSync(p.authPath, 'utf8'), before);
   assert.equal(fs.existsSync(path.join(p.codexHome, 'models_cache.json')), true);
@@ -190,7 +178,6 @@ test('a late failure after an explicit disconnect does not reopen the sign-in pr
 test('an unwritable marker falls back to revoking the native authorization', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const p = profile(t);
-  // A non-empty directory where the marker belongs makes the atomic rename fail.
   fs.mkdirSync(path.join(getCodexAuthInvalidationMarkerPath(p.codexHome), 'occupied'), { recursive: true });
   let scope = null;
   const result = await invalidateHostCodexLogin({ codexHome: p.codexHome, reason: 'token_revoked',
@@ -209,7 +196,6 @@ for (const link of ['hard', 'symbolic']) {
     t = lifoCleanup(t);
     for (const attribution of ['attributed', 'unattributed']) {
       const p = profile(t);
-      // A migrated profile: codex-home/auth.json is a link to a login kept elsewhere.
       const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'host-codex-linked-login-'));
       t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
       const target = path.join(outside, 'auth.json');
@@ -222,10 +208,6 @@ for (const link of ['hard', 'symbolic']) {
           fs.symlinkSync(target, p.authPath, 'file');
         } catch (error) {
           if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error.code)) throw error;
-          // Same real external-file alias fallback as cindy-media's fileSymlinkFixture.
-          // This entry checks unlink/write-through safety, not target replacement or
-          // lstat type bits: keep every content/identity/removal assertion on real IO.
-          // Native file-symlink semantics still run wherever the OS permits them.
           fs.linkSync(target, p.authPath);
           t.diagnostic(`symbolic/${attribution}: native file symlink unavailable; checking a real hard-link alias`);
         }
@@ -239,16 +221,12 @@ for (const link of ['hard', 'symbolic']) {
       assert.equal(after.ino, before.stat.ino, `${link}/${attribution}: inode`);
       assert.equal(after.mtimeMs, before.stat.mtimeMs, `${link}/${attribution}: modification time`);
       assert.deepEqual(fs.readdirSync(outside), ['auth.json'], `${link}/${attribution}: nothing else written beside it`);
-      // Only the profile's own entry goes, and only for an attributed invalidation.
       assert.equal(fs.existsSync(p.authPath) || isLink(p.authPath), attribution === 'unattributed', `${link}/${attribution}: profile entry`);
     }
   });
 }
 
 
-// As the desktop (auth-adapters.ts invalidate): only an independent account is left to the account
-// service; a task on the gateway or a custom provider reporting a ChatGPT login failure
-// invalidates the native login.
 test('a failure reported by a task on the gateway or a custom provider invalidates the native login', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   for (const providerId of ['xd', 'cprov-fixture']) {
@@ -264,8 +242,6 @@ test('a failure reported by a task on the gateway or a custom provider invalidat
 });
 
 
-// As the desktop's disconnectCodexOAuth: when codex-home is itself a link to the system login's
-// directory, the invalidation removes nothing there; the system file keeps its bytes and inode.
 test('a codex-home that is a link to the system login directory keeps the system login file', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const p = profile(t);
@@ -286,8 +262,6 @@ test('a codex-home that is a link to the system login directory keeps the system
   assert.equal(readInvalidatedSystemCodexAuthMarker(p.codexHome)?.reason, 'token_revoked');
 });
 
-// A source run has no system login path; as the desktop's getCodexCliAuthPath, the user's
-// ~/.codex/auth.json is still never removed through a codex-home that links to it.
 test('without a system login path, a codex-home linked to ~/.codex keeps ~/.codex/auth.json', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const p = profile(t);
@@ -311,9 +285,6 @@ test('without a system login path, a codex-home linked to ~/.codex keeps ~/.code
   assert.equal(fs.readFileSync(systemAuth, 'utf8'), before);
 });
 
-// As the desktop's guard (reason and scope unchanged when the cleanup ends): the Host reads the
-// marker instead of memory. A marker rewritten during the cleanup with another reason or another
-// scope means a newer invalidation owns the announcement.
 test('an invalidation whose marker changes during the cleanup is not announced', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   for (const [reason, scope, announced] of [['token_revoked', 'instance-isolated', true], ['other_reason', 'instance-isolated', false],

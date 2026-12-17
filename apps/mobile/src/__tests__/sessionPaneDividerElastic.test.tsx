@@ -41,9 +41,6 @@ function setup() {
   return { onResize, onStretch, onSettle };
 }
 
-// Unit: user request 2026-11-06 (revised) — the floating drawer's edge only resizes;
-// past its bounds it reports the overshoot for an elastic stretch, and settles on
-// release. The edge shares one native gesture with the side-by-side panes.
 it('clamps the stored width, reports the overshoot and rolls back only an interrupted drag', () => {
   const { onResize, onStretch, onSettle } = setup();
   act(() => state.native.onStart());
@@ -69,14 +66,10 @@ it('clamps the stored width, reports the overshoot and rolls back only an interr
   expect(onResize).toHaveBeenLastCalledWith(400);
   expect(onStretch).toHaveBeenLastCalledWith(0);
   expect(onSettle).toHaveBeenCalledTimes(2);
-  // A vertical/tap rejection never activated the resize and must not reset it.
   act(() => state.native.onFinalize({}, false));
   expect(onSettle).toHaveBeenCalledTimes(2);
 });
 
-// PR #10153 / discussion_r4548014936, unit: a touch near the visible moving
-// edge must resize, while the former edge must yield to the scrim. Existing
-// elastic tests only start at a fixed edge. No render occurs between touches.
 it('gates new drags against the current animated edge', () => {
   let left = 400;
   const onResize = vi.fn();

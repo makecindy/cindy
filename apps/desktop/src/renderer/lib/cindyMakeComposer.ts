@@ -11,7 +11,6 @@ export function isCindyMakeCompletionMessage(message: ChatMessage): boolean {
   return message.role === 'assistant' && message.systemCardType === 'cindy-make-complete';
 }
 
-/** Only the newest completed edit can ask for testing; continued/new work supersedes it. */
 export function getCindyMakePendingTest({
   session,
   messages,
@@ -46,11 +45,6 @@ export function getCindyMakePendingTest({
   return null;
 }
 
-/**
- * Keep a way back to testing after Continue Editing, including when a later
- * reply omitted report_complete. This offers inline actions, never an input lock:
- * an ended assistant reply alone cannot certify the current workspace.
- */
 export function getCindyMakeTestRecovery({
   session,
   messages,
@@ -101,7 +95,6 @@ export function isCindyMakePreparationMessage(
   );
 }
 
-/** The composer and its lifecycle use the same live report, with durable history as fallback. */
 export function getCindyMakePreparation({
   session,
   report,
@@ -123,7 +116,6 @@ export function getCindyMakePreparation({
   return { report: preparation, request: preparation.task?.request ?? savedRequest };
 }
 
-/** Only preparation replaces input. Editing uses the ordinary composer from the first turn. */
 export function getCindyMakeComposerPhase({
   session,
   report,
@@ -138,7 +130,6 @@ export function getCindyMakeComposerPhase({
   error: string | null;
 }): CindyMakeComposerPhase | null {
   if (session?.source !== CINDY_MAKE_SESSION_SOURCE || session.clearedAt) return null;
-  // A completed editing turn also rules out stale preparation history after reload.
   if (session.lastTurnEndedAt != null) return null;
 
   const preparation = getCindyMakePreparation({ session, report, messages })?.report;

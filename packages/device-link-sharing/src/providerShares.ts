@@ -2,19 +2,13 @@ import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 
 import { AppError, conflict, invalidParams, notFound } from './errors.js';
 import type { IdentityCardPurpose, IdentityCardVerifier, VerifiedPerson } from './identityCard.js';
 
-/** Link lifetime: only bounds "open link → send request". */
 export const PROVIDER_SHARE_LINK_TTL_MS = 5 * 60_000;
-/** Request lifetime: the owner has 24 hours to decide. */
 export const PROVIDER_SHARE_REQUEST_TTL_MS = 24 * 60 * 60_000;
-/** Per-member device bindings, same bound as shared tasks. */
 export const PROVIDER_SHARE_MAX_MEMBER_DEVICES = 64;
-/** Cross-region guest connection credential lifetime (contract §6.2). */
 export const PROVIDER_SHARE_GUEST_CREDENTIAL_TTL_MS = 24 * 60 * 60_000;
 
-/** Identity supplied exclusively by the verified access-token adapter. */
 export interface ProviderShareActor { accountId: string; deviceId: string }
 export type ProviderShareRegion = 'cn' | 'global';
-/** Identity-card snapshot: nickname, picture and region only. */
 export type PersonSnapshot = VerifiedPerson;
 
 export type ProviderShareMemberStatus = 'active' | 'paused' | 'removed' | 'left';
@@ -23,7 +17,6 @@ export type ProviderShareRequestStatus = 'pending' | 'approved' | 'rejected' | '
 
 export interface StoredProviderShareMember {
   memberId: string;
-  /** Same region: the guest membershipId. Cross region (P3): `x:<region>:<sub>`. */
   guestKey: string;
   guest: PersonSnapshot;
   status: ProviderShareMemberStatus;
@@ -41,7 +34,6 @@ export interface StoredProviderShare {
   owner: PersonSnapshot;
   status: 'active' | 'deleted';
   createdAt: number;
-  /** Includes tombstones; never delete a member row. */
   members: StoredProviderShareMember[];
 }
 export interface StoredProviderShareLink {
@@ -59,50 +51,34 @@ export interface StoredProviderShareRequest {
   guest: PersonSnapshot;
   pairingCode: string;
   status: ProviderShareRequestStatus;
-  /** Cross-region only: digest of the one-time requestToken. */
   requestTokenDigest: string | null;
   memberId: string | null;
   createdAt: number;
   expiresAt: number;
   decidedAt: number | null;
 }
-/** Cross-region guest connection credential; only the digest persists. */
 export interface StoredGuestCredential {
   guestKey: string;
-  /** Cross-region device id `x:<region>:<32 hex>`. */
   deviceId: string;
   digest: string;
   createdAt: number;
   expiresAt: number;
 }
-/** Read-side lookups also return the owner so mutations can take the owner lock first. */
 export type Owned<T> = T & { ownerAccountId: string };
 
 export interface ProviderShareTransaction {
-  /** Owner-scoped: returns null for another owner's share. */
   getShare(shareId: string): Promise<StoredProviderShare | null>;
   findActiveShare(hostDeviceId: string, providerId: string): Promise<StoredProviderShare | null>;
-  /** Upserts only the share row (profile and status); member rows are untouched. */
   saveShareProfile(share: StoredProviderShare): Promise<void>;
-  /** Upserts exactly one member row of a share owned by the transaction owner. */
   saveMember(share: StoredProviderShare, member: StoredProviderShareMember): Promise<void>;
   getLink(digest: string): Promise<StoredProviderShareLink | null>;
   insertLink(link: StoredProviderShareLink): Promise<void>;
-  /** `requested → consumed | rejected | withdrawn`; never touches a link in any other state. */
   closeLink(digest: string, state: 'consumed' | 'rejected' | 'withdrawn'): Promise<void>;
-  /** Atomic `unused → requested` for a still-valid link; false when another request won. */
   claimLink(digest: string, now: number): Promise<boolean>;
   getRequest(requestId: string): Promise<StoredProviderShareRequest | null>;
   getRequestByLink(digest: string): Promise<StoredProviderShareRequest | null>;
-  /** The unique linkDigest constraint rejects a second request for one link. */
   insertRequest(request: StoredProviderShareRequest): Promise<void>;
-  /**
-   * Conditional `pending → decision` for a request that is still pending and unexpired at
-   * `now`, evaluated by the database on the latest row version. False when a concurrent
-   * writer (notably the unlocked expiry sweep) changed the request first.
-   */
   decidePendingRequest(requestId: string, now: number, decision: { status: 'approved' | 'rejected' | 'withdrawn'; memberId?: string }): Promise<boolean>;
-  /** Same condition as decidePendingRequest; replaces the requestToken digest only. */
   rotatePendingRequestToken(requestId: string, now: number, requestTokenDigest: string): Promise<boolean>;
 }
 export interface OwnerShareView { share: StoredProviderShare; requests: StoredProviderShareRequest[] }
@@ -111,22 +87,12 @@ export interface ProviderShareRepository {
   findLink(digest: string): Promise<Owned<StoredProviderShareLink> | null>;
   findRequest(requestId: string): Promise<Owned<StoredProviderShareRequest> | null>;
   findMember(memberId: string): Promise<{ shareId: string; ownerAccountId: string } | null>;
-  /** Active shares of one owner device with their pending requests. */
   listOwnerShares(ownerAccountId: string, hostDeviceId: string): Promise<OwnerShareView[]>;
-  /** Active shares where guestKey is an active or paused member. */
   listReceived(guestKey: string): Promise<StoredProviderShare[]>;
-  /**
-   * Serializes every mutation for an owner across relay instances. The optional
-   * guest lock is always taken after the owner lock (fixed order, no cycles).
-   */
   transaction<T>(ownerAccountId: string, work: (tx: ProviderShareTransaction) => Promise<T>, guestKey?: string): Promise<T>;
-  /** Marks pending requests and unused links whose deadline passed; returns counts. */
   expire(now: number): Promise<{ links: number; requests: number }>;
-  /** Deletes links, terminal requests and guest credentials whose lifetime ended before `before`. */
   purge(before: number): Promise<{ links: number; requests: number }>;
-  /** Whether guestKey has an active member in an active share (cross-region connection gate). */
   hasActiveMember(guestKey: string): Promise<boolean>;
-  /** Upsert per (guestKey, deviceId): issuing again replaces the digest, invalidating the old credential. */
   saveGuestCredential(credential: StoredGuestCredential): Promise<void>;
   findGuestCredential(digest: string): Promise<StoredGuestCredential | null>;
 }
@@ -134,20 +100,15 @@ export interface ProviderShareRepository {
 export interface ProviderShareHostStatus { online: boolean; capabilities: readonly string[] }
 export interface ProviderShareCrossRegionOptions {
   peerRegion: ProviderShareRegion;
-  /** Peer-issuer verifier; it also pins the card region to peerRegion. */
   identityCards: IdentityCardVerifier;
 }
-/** Verified cross-region guest; produced only by identifying a peer identity card. */
 export interface CrossRegionGuest { guestKey: string; guest: PersonSnapshot }
 export interface GuestConnectionIdentity { guestKey: string; deviceId: string; digest: string }
 export interface AuthenticatedGuestCredential extends GuestConnectionIdentity { expiresAt: number }
 export interface ProviderShareServiceOptions {
   identityCards: IdentityCardVerifier;
-  /** null/undefined keeps every cross-region entry point disabled. */
   crossRegion?: ProviderShareCrossRegionOptions | null;
-  /** Called after a cross-region guest's membership or credential changed (relay revalidates). */
   onGuestChanged?: (guestKey: string) => void;
-  /** Relay presence of the owner device; used only for the guest's received list. */
   hostStatus(accountId: string, deviceId: string): Promise<ProviderShareHostStatus>;
   hostCapability: string;
   now?: () => number;
@@ -159,7 +120,6 @@ const id = (value: unknown): string => {
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)) throw invalidParams('Invalid identifier');
   return value;
 };
-/** Provider IDs are opaque client keys; nonce binding uses them byte-for-byte. */
 const providerId = (value: unknown): string => {
   if (typeof value !== 'string' || !value.trim() || value.length > 256 || CONTROL.test(value)) throw invalidParams('Invalid providerId');
   return value;
@@ -173,7 +133,6 @@ const card = (value: unknown): string => {
   return value;
 };
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
-/** Guest-local device ids follow auth-server's 1..128 device claim contract. */
 const localDeviceId = (value: unknown): string => {
   if (typeof value !== 'string' || value.length < 1 || value.length > 128) throw invalidParams('Invalid deviceId');
   return value;
@@ -184,20 +143,15 @@ const shortLabel = (value: unknown, max: number): string => {
 };
 function validateActor(actor: ProviderShareActor): void {
   id(actor.accountId);
-  // Device claims follow auth-server's 1..128 string contract, not internal IDs.
   if (typeof actor.deviceId !== 'string' || actor.deviceId.length < 1 || actor.deviceId.length > 128) {
     throw invalidParams('Invalid device identifier');
   }
 }
 export const sha256hex = (value: string) => createHash('sha256').update(value).digest('hex');
-/** Nonce bound into a share-link identity card. */
 export const shareLinkNonce = (hostDeviceId: string, provider: string) => sha256hex(`${hostDeviceId}:${provider}`);
-/** P1 same-region guest key; P3 adds `x:<region>:<sub>` without changing storage. */
 const guestKeyOf = (actor: ProviderShareActor) => actor.accountId;
 const iso = (ms: number) => new Date(ms).toISOString();
-/** Cross-region guest key: never collides with a membershipId (cuid). */
 export const crossRegionGuestKey = (region: ProviderShareRegion, subject: string) => `x:${region}:${subject}`;
-/** Cross-region device id: hashed so it never collides with a real device id of this region. */
 export const crossRegionDeviceId = (region: ProviderShareRegion, deviceId: string) => `x:${region}:${sha256hex(deviceId).slice(0, 32)}`;
 const isCrossRegionKey = (guestKey: string) => guestKey.startsWith('x:');
 const sameDigest = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -210,22 +164,14 @@ const alreadyMember = () => new AppError('PROVIDER_SHARE_ALREADY_MEMBER', 409, '
 const notHostDevice = () => new AppError('PROVIDER_SHARE_NOT_HOST_DEVICE', 403, 'Manage this share from the device that hosts the provider');
 export const crossRegionDisabled = () => new AppError('PROVIDER_SHARE_CROSS_REGION_DISABLED', 403, 'Cross-region provider sharing is disabled');
 
-/** Pending requests past their deadline behave as expired before the sweep persists it. */
 function effectiveRequestStatus(request: StoredProviderShareRequest, now: number): ProviderShareRequestStatus {
   return request.status === 'pending' && request.expiresAt <= now ? 'expired' : request.status;
 }
 
-/**
- * Provider-share lifecycle. The server is the membership authority; the host device
- * remains the authority for usage scope and enforces it on every run. Link tokens are
- * returned once and only their digest is stored. Person snapshots come exclusively
- * from verified identity cards, never from request fields.
- */
 export function createProviderShareService(repo: ProviderShareRepository, options: ProviderShareServiceOptions) {
   const now = options.now ?? Date.now;
 
   function ownedBy(actor: ProviderShareActor, share: StoredProviderShare | null): StoredProviderShare {
-    // Shares, requests and members of another account are indistinguishable from absent ones.
     if (!share || share.status !== 'active' || share.ownerAccountId !== actor.accountId) throw notFound();
     if (share.hostDeviceId !== actor.deviceId) throw notHostDevice();
     return share;
@@ -237,22 +183,16 @@ export function createProviderShareService(repo: ProviderShareRepository, option
     member.status = status;
     member.version++;
   }
-  /**
-   * Per-frame relay check: this exact credential is still the current, unexpired one for
-   * (guestKey, device). A rotated credential fails immediately, before its socket closes.
-   */
   async function credentialCurrent(connection: GuestConnectionIdentity): Promise<boolean> {
     if (!options.crossRegion || !connection.guestKey.startsWith(`x:${options.crossRegion.peerRegion}:`)) return false;
     const stored = await repo.findGuestCredential(connection.digest);
     return !!stored && stored.guestKey === connection.guestKey && stored.deviceId === connection.deviceId && stored.expiresAt > now();
   }
-  /** A conditional request write lost: report what the request became. */
   async function lostRace(tx: ProviderShareTransaction, requestId: string, at: number): Promise<never> {
     const current = await tx.getRequest(requestId);
     if (current && effectiveRequestStatus(current, at) === 'expired') throw linkExpired();
     throw conflict('Provider share request already decided');
   }
-  /** Shared by owner decisions and guest withdrawal; runs inside the owner lock. */
   async function decide(
     tx: ProviderShareTransaction, requestId: string, share: StoredProviderShare,
     terminal: 'rejected' | 'withdrawn',
@@ -298,7 +238,6 @@ export function createProviderShareService(repo: ProviderShareRepository, option
     };
   }
 
-  /** Locks the link for the first request. Cross-region requests also get a requestToken. */
   async function createRequestFor(
     located: Owned<StoredProviderShareLink>, guestKey: string, guest: PersonSnapshot, withToken: boolean,
   ) {
@@ -315,8 +254,6 @@ export function createProviderShareService(repo: ProviderShareRepository, option
         requestId: request.requestId, pairingCode: request.pairingCode, status: 'pending' as const, expiresAt: iso(request.expiresAt),
         ...(requestToken ? { requestToken } : {}),
       });
-      // A retried submission by the same guest returns its own pending request. Only the
-      // digest of a requestToken is stored, so a cross-region retry rotates the token.
       if (link.state === 'requested') {
         const existing = await tx.getRequestByLink(digest);
         if (existing && existing.guestKey === guestKey && effectiveRequestStatus(existing, at) === 'pending') {
@@ -343,7 +280,6 @@ export function createProviderShareService(repo: ProviderShareRepository, option
   async function getRequestFor(guestKey: string, requestId: string) {
     id(requestId);
     const request = await repo.findRequest(requestId);
-    // Only the applicant can read a request; the owner sees it through GET /.
     if (!request || request.guestKey !== guestKey) throw notFound();
     const status = effectiveRequestStatus(request, now());
     return {
@@ -412,7 +348,6 @@ export function createProviderShareService(repo: ProviderShareRepository, option
       const owner = await verify(card(input.identityCard), 'share-link', shareLinkNonce(actor.deviceId, provider), actor);
       return repo.transaction(actor.accountId, async (tx) => {
         const at = now();
-        // One active share per (owner, device, provider); each link refreshes its snapshot.
         const share: StoredProviderShare = (await tx.findActiveShare(actor.deviceId, provider)) ?? {
           shareId: randomUUID(), ownerAccountId: actor.accountId, hostDeviceId: actor.deviceId, providerId: provider,
           providerLabel, deviceName, owner, status: 'active', createdAt: at, members: [],
@@ -435,7 +370,6 @@ export function createProviderShareService(repo: ProviderShareRepository, option
         const share = ownedBy(actor, await tx.getShare(located.shareId));
         const request = await tx.getRequest(requestId);
         if (!request || request.shareId !== share.shareId) throw notFound();
-        // Retried approvals return the same membership.
         if (request.status === 'approved' && request.memberId) return { shareId: share.shareId, memberId: request.memberId };
         const at = now();
         const status = effectiveRequestStatus(request, at);
@@ -443,22 +377,15 @@ export function createProviderShareService(repo: ProviderShareRepository, option
         if (status !== 'pending') throw conflict('Provider share request already decided');
         let member = share.members.find((item) => item.guestKey === request.guestKey);
         if (member) {
-          // Idempotent per (share, guestKey): restore a tombstone, keep its memberId.
-          // The version bump invalidates any in-flight relay grant of the old admission.
           if (member.status !== 'active') {
             const departed = member.status === 'removed' || member.status === 'left';
             bump(member, 'active');
-            // Approval epoch: a tombstone rejoin is always a new admission,
-            // including same-millisecond approvals and wall-clock rollback.
             if (departed) member.joinedAt = Math.max(at, member.joinedAt + 1);
           }
           member.guest = request.guest;
         } else {
           member = { memberId: randomUUID(), guestKey: request.guestKey, guest: request.guest, status: 'active', version: 1, deviceIds: [], joinedAt: at };
         }
-        // Decide the request first, conditionally: if the expiry sweep (or anything else)
-        // got there first, the transaction rolls back before any membership is written.
-        // The cross-region requestToken stays valid so the guest can read the approval.
         if (!(await tx.decidePendingRequest(requestId, at, { status: 'approved', memberId: member.memberId }))) {
           await lostRace(tx, requestId, at);
         }
@@ -491,15 +418,11 @@ export function createProviderShareService(repo: ProviderShareRepository, option
         if (member.status === 'removed' && target !== 'removed') throw notFound();
         const updated = member.status !== target;
         if (updated) {
-          // Device bindings survive pause and removal so the host can still deliver
-          // link-close / invoke-result tear-down frames; the status gates admission.
           bump(member, target);
           await tx.saveMember(share, member);
         }
         return { memberId, status: member.status as 'active' | 'paused' | 'removed', guestKey: member.guestKey, updated };
       });
-      // After commit: cross-region guest connections are revalidated (and closed when no
-      // member stays active). Same-region guests use their account connection.
       if (result.updated) changed(result.guestKey);
       return { memberId: result.memberId, status: result.status };
     },
@@ -555,8 +478,6 @@ export function createProviderShareService(repo: ProviderShareRepository, option
       return result;
     },
 
-    /** First-hop relay link-open only: enroll another device of the same guest account.
-     * Never revives a paused, removed or departed member. */
     async connectDevice(actor: ProviderShareActor, shareId: string, memberId: string, hostDeviceId: string) {
       validateActor(actor);
       const located = await repo.findShare(id(shareId));
@@ -576,17 +497,13 @@ export function createProviderShareService(repo: ProviderShareRepository, option
       });
     },
 
-    // ── Cross-region (P3, contract §6). Every entry point is disabled unless configured. ──
-
     get crossRegionEnabled() { return !!options.crossRegion; },
 
-    /** Peer card for preview/requests: purpose share-request, nonce sha256hex(invitation). */
     async xIdentifyForInvitation(identityCard: unknown, invitation: unknown): Promise<CrossRegionGuest> {
       crossRegion();
       if (typeof invitation !== 'string' || !INVITATION.test(invitation)) throw notFound();
       return identify(identityCard, 'share-request', sha256hex(invitation));
     },
-    /** Peer card for sessions: purpose share-session, nonce sha256hex(guest-local deviceId). */
     async xIdentifyForSession(identityCard: unknown, deviceId: unknown): Promise<CrossRegionGuest> {
       crossRegion();
       return identify(identityCard, 'share-session', sha256hex(localDeviceId(deviceId)));
@@ -602,7 +519,6 @@ export function createProviderShareService(repo: ProviderShareRepository, option
       if (!located) throw notFound();
       return createRequestFor(located, guest.guestKey, guest.guest, true) as Promise<Awaited<ReturnType<typeof createRequestFor>> & { requestToken: string }>;
     },
-    /** requestToken authenticates exactly one request; returns its guestKey (for rate limiting). */
     async xAuthorizeRequest(requestId: unknown, requestToken: unknown): Promise<string> {
       crossRegion();
       if (typeof requestToken !== 'string' || !TOKEN.test(requestToken)) throw notFound();
@@ -618,14 +534,9 @@ export function createProviderShareService(repo: ProviderShareRepository, option
       crossRegion();
       return withdrawFor(guestKey, requestId);
     },
-    /**
-     * Registers the guest's cross-region device for every active or paused member (64-device
-     * cap per member) and rotates its connection credential. No membership → no credential.
-     */
     async xOpenSession(guest: CrossRegionGuest, input: { deviceId: unknown; deviceName: unknown; platform: unknown }) {
       const peer = crossRegion();
       const local = localDeviceId(input.deviceId);
-      // deviceName/platform are validated for the contract but not persisted (data minimization).
       shortLabel(input.deviceName, 128); shortLabel(input.platform, 64);
       const deviceId = crossRegionDeviceId(peer.peerRegion, local);
       const { guestKey } = guest;
@@ -645,11 +556,9 @@ export function createProviderShareService(repo: ProviderShareRepository, option
       const at = now();
       const expiresAt = at + PROVIDER_SHARE_GUEST_CREDENTIAL_TTL_MS;
       await repo.saveGuestCredential({ guestKey, deviceId, digest: sha256hex(credential), createdAt: at, expiresAt });
-      // A rotated credential must stop working immediately on every relay instance.
       changed(guestKey);
       return { credential, expiresAt: iso(expiresAt), deviceId, shares };
     },
-    /** `ProviderShareGuest <credential>`: valid, unexpired, current credential of this peer region. */
     async authenticateGuestCredential(credential: unknown): Promise<AuthenticatedGuestCredential | null> {
       const peer = options.crossRegion;
       if (!peer || typeof credential !== 'string' || !TOKEN.test(credential)) return null;
@@ -657,12 +566,7 @@ export function createProviderShareService(repo: ProviderShareRepository, option
       if (!stored || stored.expiresAt <= now() || !stored.guestKey.startsWith(`x:${peer.peerRegion}:`)) return null;
       return { guestKey: stored.guestKey, deviceId: stored.deviceId, digest: stored.digest, expiresAt: stored.expiresAt };
     },
-    /**
-     * Per-frame relay check: this exact credential is still the current, unexpired one for
-     * (guestKey, device). A rotated credential fails immediately, before its socket closes.
-     */
     isGuestCredentialCurrent: credentialCurrent,
-    /** Connection gate: the credential is current and at least one member stays active. */
     async isGuestConnectionValid(connection: GuestConnectionIdentity): Promise<boolean> {
       if (!(await credentialCurrent(connection))) return false;
       return repo.hasActiveMember(connection.guestKey);

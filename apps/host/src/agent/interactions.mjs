@@ -1,20 +1,33 @@
 import { installDesktopInteractionHandler, requestHostInteraction, allowHostPagePermission } from '../../../desktop/src/main/maker-ipc/interactionRouter.ts';
+import { createSharedPermission, guardSharedPermissionAnswer } from '../../../desktop/src/main/maker-ipc/sharedPermission.ts';
 import { redactToolInputForUntrustedBoundary } from '../../../desktop/src/main/toolInputRedaction.ts';
 import { defaultDecisionForPending } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
 
-/** Client presentation for the shared Session interaction router. Routing,
- * aborts and unattended-turn policy remain the same as Desktop and IM. */
 export function createInteractionBroker(deps) {
   const pending = new Map();
   const bindings = new Map();
 
-  // A card closed without an answer (abort, replaced runtime, owner change, duplicate request id) gets
-  // the desktop's default decision (register.ts uses the same defaultDecisionForPending).
+  function isCurrent(entry) {
+    return pending.get(entry.request.requestId) === entry
+      && bindings.get(entry.binding.sessionId) === entry.binding && entry.binding.isCurrent();
+  }
+
+  function bindSharedPermission(entry, shared) {
+    entry.sharedPermission = shared;
+    guardSharedPermissionAnswer(shared, entry, () => isCurrent(entry), entry.binding.isPaused);
+    void shared.result.then(decision => settle(entry, decision, 'resolved'));
+  }
+
+  function finalDecision(entry, decision) {
+    entry.sharedPermission?.settle(decision);
+    return entry.sharedPermission?.decision ?? decision;
+  }
 
   function settle(entry, decision, reason) {
     if (pending.get(entry.request.requestId) !== entry) return false;
     pending.delete(entry.request.requestId);
     const { binding, request, persistId } = entry;
+    decision = finalDecision(entry, decision);
     if (binding.isCurrent()) {
       if (request.kind === 'ask_user_question' || request.kind === 'plan_review') {
         binding.history?.onInteractionResolved(binding.sessionId, persistId, request.kind, request, decision);
@@ -43,7 +56,7 @@ export function createInteractionBroker(deps) {
       const binding = { session, sessionId, history: options.history,
         isCurrent: options.isCurrent ?? (() => true), isPaused: options.isPaused ?? (() => false) };
       bindings.set(sessionId, binding);
-      installDesktopInteractionHandler(session, request => {
+      installDesktopInteractionHandler(session, (request, shared) => {
         if (!binding.isCurrent() || bindings.get(sessionId) !== binding) {
           return Promise.resolve(defaultDecisionForPending(request.kind, 'owner_changed'));
         }
@@ -53,9 +66,6 @@ export function createInteractionBroker(deps) {
         return new Promise(resolve => {
           binding.history?.flushAssistantBlock(sessionId);
           const persistId = binding.history?.onInteractionMessage(sessionId, request);
-          // As the desktop (register.ts installDesktopInteractionListener): a permission request
-          // reaches the clients and the device link with its tool input redacted; the Host keeps
-          // the original for the decision.
           const boundaryRequest =
             request.kind === 'permission'
               ? {
@@ -66,7 +76,10 @@ export function createInteractionBroker(deps) {
                   ),
                 }
               : request;
-          pending.set(request.requestId, { binding, request, boundaryRequest, persistId, resolve });
+          const entry = { binding, request, boundaryRequest, persistId, resolve };
+          pending.set(request.requestId, entry);
+          deps.onPendingInteraction?.(sessionId);
+          if (shared) bindSharedPermission(entry, shared);
           deps.hub.publish({ type: 'interaction_request', sessionId,
             request: { ...boundaryRequest, ...(persistId ? { persistId } : {}) } });
         });
@@ -82,8 +95,6 @@ export function createInteractionBroker(deps) {
     requestHost(sessionId, request, signal, options) {
       signal.throwIfAborted();
       if (!options.isCurrent()) return Promise.resolve(defaultDecisionForPending(request.kind, 'owner_changed'));
-      // Historical cards have no running Agent. The interaction-only object is
-      // the same surface used by Desktop; it cannot execute a task or grant FS.
       const session = options.session ?? bindings.get(sessionId)?.session
         ?? { id: sessionId, setInteractionListener() {} };
       api.attach(session, sessionId, { isCurrent: options.isCurrent });
@@ -95,42 +106,116 @@ export function createInteractionBroker(deps) {
       if (binding?.isCurrent()) allowHostPagePermission(binding.session, requestId);
     },
 
+    pendingCount() {
+      let count = 0;
+      for (const entry of pending.values()) if (isCurrent(entry)) count++;
+      return count;
+    },
+
+    hasPending(sessionId) {
+      for (const { binding } of pending.values()) {
+        if (binding.sessionId === sessionId && binding.isCurrent()) return true;
+      }
+      return false;
+    },
+
     pending(sessionId) {
       return [...pending.values()].filter(entry => entry.binding.sessionId === sessionId && entry.binding.isCurrent())
         .map(({ request, boundaryRequest, persistId }) => ({ requestId: request.requestId,
           request: { ...boundaryRequest, ...(persistId ? { persistId } : {}) } }));
     },
+    takeForChannel(sessionId) {
+      const entries = [];
+      for (const entry of pending.values()) {
+        if (entry.binding.sessionId !== sessionId || !isCurrent(entry) || entry.sharedPermission || entry.migrated) continue;
+        const request = entry.boundaryRequest;
+        if (request.kind === 'permission') {
+          const sharedPermission = createSharedPermission();
+          bindSharedPermission(entry, sharedPermission);
+          entries.push({ requestId: request.requestId, request, sharedPermission, resolve: sharedPermission.decide });
+        } else {
+          entry.migrated = true;
+          entries.push({ requestId: request.requestId, request, resolve: decision => {
+            if (!isCurrent(entry) || entry.deferredDecision) return;
+            if (entry.binding.isPaused()) entry.deferredDecision = decision;
+            else api.respond(sessionId, request.requestId, decision);
+          } });
+        }
+      }
+      return entries;
+    },
+
+    resume(sessionId) {
+      for (const entry of pending.values()) {
+        if (entry.binding.sessionId === sessionId && entry.deferredDecision && isCurrent(entry)
+          && !entry.binding.isPaused()) settle(entry, entry.deferredDecision, 'resolved');
+      }
+    },
 
     respond(sessionId, requestId, decision) {
       const entry = pending.get(String(requestId ?? ''));
       if (!entry || (sessionId && entry.binding.sessionId !== sessionId)) return false;
-      if (!entry.binding.isCurrent() || bindings.get(entry.binding.sessionId) !== entry.binding) {
+      if (!isCurrent(entry)) {
         settle(entry, defaultDecisionForPending(entry.request.kind, 'owner_changed'), 'owner_changed');
         return false;
       }
-      if (entry.binding.isPaused()) return false;
       const kind = entry.request.kind;
       if (!decision || typeof decision !== 'object' || Array.isArray(decision)
         || (decision.kind !== undefined && decision.kind !== kind)) return false;
+      if (entry.sharedPermission) {
+        if (decision.behavior !== 'allow' && decision.behavior !== 'deny') return false;
+        return entry.sharedPermission.decide({ ...decision, kind });
+      }
+      if (entry.binding.isPaused() || entry.deferredDecision) return false;
       if (kind === 'ask_user_question') {
-        // An editing acknowledgement must not resume the harness as an answer.
         if (decision.inProgress === true) return entry.request.isBlocking === false;
         if (!decision.answers || typeof decision.answers !== 'object' || Array.isArray(decision.answers)
           || Object.values(decision.answers).some(answer => typeof answer !== 'string')) return false;
+        if (decision.skippedKeys !== undefined && (!Array.isArray(decision.skippedKeys)
+          || decision.skippedKeys.some(key => typeof key !== 'string'))) return false;
+        const { answeredBy: _ignoredClientResponder, skippedKeys: rawSkipped, ...sanitized } = decision;
+        const skippedKeys = Array.isArray(rawSkipped)
+          ? [...new Set(rawSkipped.map(key => key.trim()).filter(Boolean))]
+          : undefined;
+        const emptyWithoutSkips = Object.keys(sanitized.answers).length === 0 && !skippedKeys?.length;
+        return settle(entry, {
+          ...sanitized,
+          kind,
+          ...(skippedKeys?.length ? { skippedKeys } : {}),
+          ...(emptyWithoutSkips ? { dismissed: true } : {}),
+        }, 'resolved');
       } else if (decision.behavior !== 'allow' && decision.behavior !== 'deny') return false;
       return settle(entry, { ...decision, kind }, 'resolved');
     },
 
-    /** As the desktop's clearPendingInteraction (register.ts): the card leaves the pending ones, unsettled;
-     * the caller resolves it and saves its decision (sessionEventPreparationSteps.ts). Only the task's own
-     * card: another task's request id is not this runtime's to close. */
     clearPending(requestId, sessionId) {
       const entry = pending.get(requestId);
       if (!entry || entry.binding.sessionId !== sessionId) return null;
       pending.delete(requestId);
-      return { kind: entry.request.kind, request: entry.request, persistId: entry.persistId, resolve: entry.resolve };
+      return { kind: entry.request.kind, request: entry.request, persistId: entry.persistId,
+        resolve: decision => entry.resolve(finalDecision(entry, decision)) };
     },
 
+    captureSessionBinding(sessionId) {
+      return bindings.get(sessionId);
+    },
+
+    captureDetach(sessionId, reason = 'session_closed') {
+      const binding = bindings.get(sessionId);
+      return () => {
+        if (bindings.get(sessionId) !== binding) return false;
+        detach(sessionId, reason);
+        return true;
+      };
+    },
+
+    settlePendingForBinding(binding, reason) {
+      for (const entry of [...pending.values()]) {
+        if (entry.binding !== binding) continue;
+        if (reason === 'session_aborted' && entry.request.kind === 'ask_user_question' && entry.request.delivery === 'async') continue;
+        settle(entry, defaultDecisionForPending(entry.request.kind, reason), reason);
+      }
+    },
     detach,
     dispose() { for (const id of bindings.keys()) detach(id); },
   };

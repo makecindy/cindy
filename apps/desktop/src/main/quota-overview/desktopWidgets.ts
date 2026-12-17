@@ -1,16 +1,3 @@
-/**
- * macOS desktop widgets (subscription quota, daily usage): the phone's widgets, fed by this Mac.
- *
- * The widget extension (`native/desktop-widgets`) cannot reach the app, so the app writes the
- * phone's widget store (`UsageWidgetStore` in apps/mobile) with this Mac as its only computer
- * into the one folder the extension's sandbox may read, and asks WidgetKit to reload.
- *
- * The overview is only held while a widget is on the desktop, like the menu bar panel holds it
- * while enabled. WidgetKit grants each widget a limited number of reloads a day, so a change is
- * reloaded at most every few minutes (the latest one always lands), and an unchanged reading
- * often enough that the widget never calls current data stale.
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,22 +10,18 @@ import { deviceName } from '../device-link/deviceName.js';
 import { getResolvedMainLocale, rawMainString } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
+import { stringifyWellFormedJson } from '../utils/nativeJson.js';
 import type { QuotaOverviewBuild, QuotaOverviewService } from './service.js';
 import { buildUsageWidgetSnapshot } from './widgetSnapshot.js';
 
 const log = createLogger('quota-overview:desktop-widgets');
 const requireNative = createRequire(__filename);
 
-/** Matches `DESKTOP_WIDGETS_ADDON_RELATIVE_PATH` in native/desktop-widgets/build.mjs. */
 const ADDON_RELATIVE_PATH = 'tools/desktop-widgets/cindy-desktop-widgets.node';
-/** Same file name the extension reads (`WidgetStore.fileURL` in MacWidgetSupport.swift). */
 const STORE_FILE = 'usage-widget-snapshot.json';
 const LOCAL_ID = 'local';
-/** How often the app asks WidgetKit whether a widget was added or removed. */
 export const DESKTOP_WIDGETS_POLL_MS = 60_000;
-/** Changes reach the widget at most this often. */
 export const DESKTOP_WIDGETS_MIN_RELOAD_MS = 10 * 60_000;
-/** Below the widget's one-hour stale mark, so an unchanged reading still shows as current. */
 export const DESKTOP_WIDGETS_FRESHNESS_RELOAD_MS = 45 * 60_000;
 
 interface NativeDesktopWidgets {
@@ -47,13 +30,10 @@ interface NativeDesktopWidgets {
 
 interface NativeStatus {
   ok?: boolean;
-  /** Home-relative folder of the store, or null when the app was built without the extension. */
   dataPath?: string | null;
-  /** Cindy widgets on the desktop, or null before WidgetKit first answered. */
   widgets?: number | null;
 }
 
-/** `UsageWidgetStore` (apps/mobile/src/widgets/usageWidgetSync.ts) with one computer, this Mac. */
 export interface DesktopWidgetStore {
   version: 2;
   autoDeviceId: string;
@@ -65,7 +45,6 @@ export interface DesktopWidgetsDeps {
   onSessionInvalidated: (listener: () => void) => () => void;
   overview: Pick<QuotaOverviewService, 'subscribe' | 'acquire' | 'latest'>;
   native: NativeDesktopWidgets;
-  /** Absolute folder the store is written to. */
   dataDir: string;
   snapshot: (build: QuotaOverviewBuild, nowMs: number) => MobileUsageWidgetSnapshot | null;
   deviceName: () => string;
@@ -73,7 +52,6 @@ export interface DesktopWidgetsDeps {
   now: () => number;
 }
 
-/** The store for one build; signed out (or another gate) leaves no computer state to show. */
 export function buildDesktopWidgetStore(
   snapshot: MobileUsageWidgetSnapshot | null,
   name: string,
@@ -87,7 +65,6 @@ export function buildDesktopWidgetStore(
   };
 }
 
-/** What the widget draws, without the times every build renews (the widget ages them itself). */
 function contentKey(store: DesktopWidgetStore): string {
   const state = store.states[LOCAL_ID];
   if (!state) return 'empty';
@@ -95,7 +72,9 @@ function contentKey(store: DesktopWidgetStore): string {
   return JSON.stringify({
     name: state.deviceName,
     ...snapshot,
-    sources: snapshot.sources.map(({ when: _when, ...source }) => source),
+    sources: snapshot.sources.map(({ when, ...source }) =>
+      source.kind === 'subscription' && source.resetsAtMs === null && !source.stale
+        ? { ...source, when } : source),
   });
 }
 
@@ -130,7 +109,6 @@ export class DesktopWidgets {
 
   private poll(): void {
     const widgets = this.status()?.widgets;
-    // Unknown (WidgetKit has not answered yet, or the call failed) keeps the current state.
     if (typeof widgets === 'number') this.setHeld(widgets > 0);
   }
 
@@ -145,7 +123,6 @@ export class DesktopWidgets {
 
   private setHeld(held: boolean): void {
     if (held && !this.release) {
-      // Subscribed first, so the first build after acquiring reaches the widgets.
       this.unsubscribe = this.deps.overview.subscribe((build) => this.publish(build));
       this.release = this.deps.overview.acquire();
       const latest = this.deps.overview.latest();
@@ -165,17 +142,15 @@ export class DesktopWidgets {
   }
 
   private clear(): void {
-    // Account invalidation must remove the old reading immediately, outside the reload throttle.
     this.reloadedAtMs = Number.NEGATIVE_INFINITY;
     this.publishSnapshot(null);
-    // The first reading of the next owner must not wait behind the empty-state reload.
     this.reloadedAtMs = Number.NEGATIVE_INFINITY;
   }
 
   private publishSnapshot(snapshot: MobileUsageWidgetSnapshot | null): void {
     const now = this.deps.now();
     const store = buildDesktopWidgetStore(snapshot, this.deps.deviceName(), now);
-    const contents = JSON.stringify(store);
+    const contents = stringifyWellFormedJson(store);
     if (contents !== this.written) {
       try {
         this.deps.write(path.join(this.deps.dataDir, STORE_FILE), contents);
@@ -197,7 +172,6 @@ export class DesktopWidgets {
       this.reload(now);
       return;
     }
-    // Trailing reload: whatever was written last is what the widget shows then.
     this.reloadTimer ??= setTimeout(() => {
       this.reloadTimer = null;
       if (this.release) this.reload(this.deps.now());
@@ -229,14 +203,8 @@ function loadNative(): NativeDesktopWidgets | null {
   }
 }
 
-/**
- * Feeds the desktop widgets when this app was built with them (macOS only). Returns the stop
- * function, or null when there is nothing to feed.
- */
 export function startDesktopWidgets(overview: DesktopWidgetsDeps['overview']): (() => void) | null {
   if (process.platform !== 'darwin') return null;
-  // The Swift addon targets macOS 14 (Darwin 23). An unavailable symbol aborts the
-  // main process, so check before loading it, even when no widgets have been placed.
   const darwinMajor = Number(os.release().split('.')[0]);
   if (!Number.isInteger(darwinMajor) || darwinMajor < 23) return null;
   const native = loadNative();
@@ -257,7 +225,7 @@ export function startDesktopWidgets(overview: DesktopWidgetsDeps['overview']): (
     snapshot: (build, nowMs) => {
       const series = build.usage.scopes[build.view.settings.scope]?.modelSeries;
       const locale = getResolvedMainLocale();
-      return buildUsageWidgetSnapshot(build.view, nowMs, (key) => rawMainString(key, locale), series);
+      return buildUsageWidgetSnapshot(build.view, nowMs, (key) => rawMainString(key, locale), series, 'desktop');
     },
     deviceName,
     write: atomicWriteFileSync,

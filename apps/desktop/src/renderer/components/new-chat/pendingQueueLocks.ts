@@ -1,13 +1,3 @@
-/**
- * Pending queue lock ownership helpers.
- *
- * Queue edit/drag locks live in makerChatStore per session, while
- * ChatInput/PendingQueuePanel components are reused when the visible session
- * changes. Releasing through "latest props" can unlock the new session and
- * leave the old session blocked forever. Capture the callback that acquired a
- * lock and always use that same callback to release it.
- */
-
 export type QueueInteractionLockCallback = (lockId: string, locked: boolean) => void;
 export type QueueEditLockCallback = (clientId: string, locked: boolean) => void;
 

@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:`withRelayAccountOffer` / `parseRelayAccountOffers` / `parseRelayAccountJoinBoard` ——
- *   同账号的电脑和手机读写同一份账号记录,据此列出「我的中转」、登记加入申请、取回主人电脑回写的链接。
- * - Bug/规则依据:docs/self-hosted-relay-plan.md §5.4(每台主人电脑只改自己那一条;申请与链接 10 分钟后作废;
- *   回写必须是合法的分享链接,不合法就当没有回写)。
- * - 现有覆盖缺口:新增格式;Desktop / Mobile 的读写都依赖这里的合并与清理规则。
- * - 最小失败输入:另一台电脑的条目被覆盖;过期申请仍被当成待处理;回写的不是分享链接却被当成可加入。
- * - tier:unit,纯函数,无 IO。
- */
 import { describe, expect, it } from 'vitest';
 import {
   parseRelayAccountJoinBoard,
@@ -32,7 +22,6 @@ describe('relay account directory', () => {
     const switched = withRelayAccountOffer(both, 'mac', null, 3);
     expect(parseRelayAccountOffers(both).map((item) => [item.ownerDeviceId, item.relayId])).toEqual([['mac', RELAY_A], ['pc', RELAY_B]]);
     expect(parseRelayAccountOffers(switched).map((item) => item.ownerDeviceId)).toEqual(['pc']);
-    // 一条坏数据(没有主人公钥)不挡住其余的。
     expect(parseRelayAccountOffers({ v: 1, offers: { bad: { ...offer(RELAY_A), ownerPublicKey: 'x' }, pc: both.offers.pc } }))
       .toHaveLength(1);
   });
@@ -53,7 +42,6 @@ describe('relay account directory', () => {
         phone: { requestId: REQUEST, relayId: RELAY_A, link, expiresAt: now + 1_000 },
         forged: { requestId: REQUEST, relayId: RELAY_A, link: 'https://evil.example.com/join', expiresAt: now + 1_000 },
         gone: { requestId: REQUEST, relayId: RELAY_A, error: 'RELAY_UNAVAILABLE', expiresAt: now + 1_000 },
-        // 主人电脑回的「收到」;同一条里既说收到又带了别的链接的不认。
         acked: { requestId: REQUEST, relayId: RELAY_A, pending: true, expiresAt: now + 1_000 },
         mixed: { requestId: REQUEST, relayId: RELAY_A, pending: true, link: 'https://evil.example.com/join', expiresAt: now + 1_000 },
       },

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Animated, Easing, Modal, Pressable, StyleSheet } from "react-native";
+import { Animated, Easing, Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { GestureHandlerRootView } from "@/platform/gestureHandler";
@@ -12,20 +12,21 @@ export interface SessionActionSheetFrameProps {
   onClose(): void;
   onClosed?(): void;
   children: ReactNode;
+  scrollContent?: boolean;
 }
 
-/** Compatibility presentation; Android resolves the Compose implementation. */
 export function SessionActionSheetFrame({
   visible,
   onClose,
   onClosed,
   children,
+  scrollContent = false,
 }: SessionActionSheetFrameProps) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const [mounted, setMounted] = useState(visible);
   const progress = useRef(new Animated.Value(visible ? 1 : 0)).current;
-  // Unknown system preference must also avoid motion on the first frame.
   const animate = useReduceMotionEnabled() === false;
 
   useEffect(() => {
@@ -58,8 +59,6 @@ export function SessionActionSheetFrame({
     }
   }, [animate, visible, progress]);
 
-  // onClosed 等 Modal 真正从树上卸载后再触发(同 DeviceMenuModal:动画回调里同步挂
-  // 第二个 Modal 会和本 Modal 的卸载挤进同一个 commit,iOS 可能吞掉新弹窗)。
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
   const wasMountedRef = useRef(mounted);
@@ -106,7 +105,11 @@ export function SessionActionSheetFrame({
           ]}
           testID="home.sessionActions"
         >
-          {children}
+          {scrollContent ? (
+            <ScrollView style={{ maxHeight: height * 0.8 }} keyboardShouldPersistTaps="handled">
+              {children}
+            </ScrollView>
+          ) : children}
         </Animated.View>
       </GestureHandlerRootView>
     </Modal>

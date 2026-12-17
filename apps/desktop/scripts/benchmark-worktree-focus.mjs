@@ -1,10 +1,3 @@
-/**
- * Explicit, real-Git benchmark (not a unit test).
- * node apps/desktop/scripts/benchmark-worktree-focus.mjs <baseline-ref>
- * Executes the baseline/current detectCwd and WorktreeProvider source with a
- * minimal hooks/IPC harness. Git is real; Electron, rendering and IPC are not.
- * Cooldown time is virtual, reported execution times exclude that wait.
- */
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -61,8 +54,6 @@ function functionsOnly(sourceText, names, tsx = false) {
     [...new Set(names)],
     'benchmark source extraction drifted',
   );
-  // Exported constants can reference a function declared later in the source.
-  // Hoist declarations in the extracted fragment so the VM behaves like a module.
   statements.sort((a, b) => {
     const aFunction = ts.isFunctionDeclaration(a) ? 0 : 1;
     const bFunction = ts.isFunctionDeclaration(b) ? 0 : 1;
@@ -175,9 +166,6 @@ async function run(version, dirs, scenario) {
   const names = version.label === 'after'
     ? ['WorktreeProvider']
     : ['isLiveOfficialPath', 'WorktreeProvider'];
-  // These knobs existed in the pre-snapshot implementation but were removed
-  // from later baselines. Extract them only when the selected ref still has
-  // the declarations, so the benchmark remains usable with either baseline.
   if (version.label === 'before') {
     for (const name of [
       'FOREGROUND_REFRESH_INTERVAL_MS',
@@ -210,7 +198,6 @@ async function run(version, dirs, scenario) {
     now = scenario === 'warm-focus' ? 1000 : 20_000;
     start = performance.now();
     listeners.get('focus')?.();
-    // All ten focus events arrive while the first Git probe is still running.
     await tick();
     for (let i = 1; i < 10; i++) listeners.get('focus')?.();
     await drain();

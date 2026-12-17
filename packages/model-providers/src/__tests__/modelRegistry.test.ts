@@ -101,7 +101,6 @@ describe("model registry", () => {
   ])(
     "Astra $variant prices are available on the verified UTC day",
     ({ variant, inputPerMtok, cacheWritePerMtok }) => {
-      // The observation starts at UTC midnight, regardless of the local calendar day.
       const options = {
         at: new Date("2026-09-04T00:00:00Z"),
         variant,
@@ -221,7 +220,6 @@ describe("model registry", () => {
   });
 
   it("normalizes the ChatGPT bridge id and selects OpenAI long-context bands", () => {
-    // Subscription and gateway windows belong to distinct server-owned routes.
     expect(
       findModelRegistryRoute(registry, "openai", "gpt-5.6-sol", "codex"),
     ).toMatchObject({

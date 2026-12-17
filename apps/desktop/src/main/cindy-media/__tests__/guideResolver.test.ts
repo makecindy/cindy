@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { resolveMediaGuide } from '../guideResolver.js';
 const custom = { guideId: 'custom', revision: 'local-1' };
 const official = { guideId: 'official', revision: 'public-1' };
-// Unit: exercise discovery policy independently of any runtime or network.
 describe('media Guide discovery', () => {
   it('prefers custom without reading official and observes the next get', async () => {
     let local: typeof custom | null = custom;

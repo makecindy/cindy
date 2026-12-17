@@ -7,9 +7,6 @@ import {
   type RememberedViewerResolution,
 } from '../../shared/remoteDesktopViewer';
 
-// Non-secret, account-scoped: the last display choice this computer made for
-// one monitor of one remote computer. The host still restores its own display
-// when the viewer leaves.
 type Memory = Record<string, RememberedViewerResolution>;
 const store = createOverrideSettingsFile<Memory>({
   filePath: () => ownerScopedUserDataPath('remote-desktop-viewer-resolutions.json'),
@@ -42,14 +39,12 @@ export function readViewerResolution(
   return store.read()[keyFor(device, display)] ?? null;
 }
 
-/** `null` forgets the choice, so the computer keeps its own display next time. */
 export async function writeViewerResolution(
   device: string,
   display: string,
   value: RememberedViewerResolution | null,
 ): Promise<void> {
   await store.updateAtomic(() => ({
-    // A normalized-away null equals the default and drops the entry.
     [keyFor(device, display)]: value as RememberedViewerResolution,
   }));
 }

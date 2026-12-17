@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-/** HEVC still-image brands in the ISO BMFF file-type box, independent of the transfer name. */
 export function isHeicPhoto(bytes: Uint8Array): boolean {
   if (bytes.length < 16) return false;
   const header = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -16,7 +15,6 @@ export function isHeicPhoto(bytes: Uint8Array): boolean {
   return false;
 }
 
-/** Decode from a private file with a known extension, even when the bridge mislabeled the photo. */
 export async function localHeicPreview(bytes: Uint8Array): Promise<Uint8Array | null> {
   if (process.platform !== 'darwin') return null;
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-imessage-'));
@@ -28,7 +26,6 @@ export async function localHeicPreview(bytes: Uint8Array): Promise<Uint8Array | 
       await promisify(execFile)('/usr/bin/sips', ['-Z', '1600', '-s', 'format', 'jpeg', source, '--out', preview],
         { timeout: 15_000, maxBuffer: 64 * 1024 });
     } catch { return null; }
-    // Some sips versions exit successfully without writing an image on a decode error.
     return await fs.readFile(preview).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return null;
       throw error;

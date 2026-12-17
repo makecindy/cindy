@@ -58,7 +58,6 @@ export function captureTaskTagScope(deviceId: string | undefined) {
     },
   };
 }
-// Emitted only after the existing local/remote owner ingress guards accept a push.
 const listeners = new Set<(deviceId: string | undefined, tags: TaskTag[]) => void>();
 export function emitTaskTagCatalog(deviceId: string | undefined, tags: TaskTag[]): void {
   captureTaskTagScope(deviceId).store(tags);

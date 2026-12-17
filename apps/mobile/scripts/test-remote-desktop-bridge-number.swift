@@ -1,10 +1,8 @@
-// Compile with modules/cindy-remote-presentation/ios/RemoteDesktopBridgeNumber.swift.
 import Foundation
 
 @main
 enum RemoteDesktopBridgeNumberTest {
   static func main() {
-    // Actual Expo getAny representation, unlike JSONSerialization's NSNumber.
     let reply: [String: Any] = ["exchangeId": Double(1), "next": Double(16),
       "candidates": [["sdpMLineIndex": Double(0)]]]
     precondition(reply["exchangeId"] as? Int == nil)

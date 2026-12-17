@@ -11,16 +11,17 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { toast } = vi.hoisted(() => ({
+const { toast, translateMock } = vi.hoisted(() => ({
   toast: {
     success: vi.fn(),
     error: vi.fn(),
     info: vi.fn(),
   },
+  translateMock: vi.fn((key: string, _options?: Record<string, unknown>) => key),
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: translateMock }),
 }));
 
 vi.mock('@/lib/toast', () => ({ toast }));
@@ -135,7 +136,7 @@ beforeEach(() => {
     value: {
       cindyMediaStorage: storageApi(),
       taskManagement: {
-        read: vi.fn(async () => ({ enabled: false, days: 7 })),
+        read: vi.fn(async () => ({ enabled: true, days: 7 })),
         preview: vi.fn(async () => ({ candidateCount: 0, keptCount: 23, lastCheckAt: null })),
         onChanged: vi.fn(() => () => undefined),
         onArchived: vi.fn(() => () => undefined),
@@ -148,6 +149,28 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('StorageManagementCard fixed cache directories', () => {
+  it('disables only empty caches and updates the action after clearing attachments', async () => {
+    const api = window.electronAPI.cindyMediaStorage;
+    const stats = await storageApi().stats();
+    vi.mocked(api.stats).mockResolvedValueOnce({
+      ...stats,
+      fixedCaches: {
+        legacyImages: { bytes: 0, fileCount: 0 },
+        chatAttachments: { bytes: 1024, fileCount: 1 },
+      },
+      remoteMedia: { bytes: 0, fileCount: 0 },
+    });
+    render(<StorageManagementCard />);
+    const button = (key: string) =>
+      screen.getByRole('button', { name: 'settings.about.storage.' + key }) as HTMLButtonElement;
+    await waitFor(() => expect(button('legacyImagesClearButton').disabled).toBe(true));
+    expect(button('legacyImagesOpenButton').disabled).toBe(false);
+    expect(button('remoteMediaClearButton').disabled).toBe(true);
+    expect(button('chatAttachmentsClearButton').disabled).toBe(false);
+    fireEvent.click(button('chatAttachmentsClearButton'));
+    await waitFor(() => expect(button('chatAttachmentsClearButton').disabled).toBe(true));
+  });
+
   it('scans only remote image copies and requires confirmation before clearing that scope', async () => {
     const api = window.electronAPI.cindyMediaStorage;
     vi.mocked(api.scan).mockResolvedValue({
@@ -192,7 +215,6 @@ describe('StorageManagementCard fixed cache directories', () => {
     expect(
       screen.getByRole('button', { name: 'settings.about.storage.chatAttachmentsClearButton' }),
     ).toBeTruthy();
-    // These actions used to hide behind a private CardButton with no pressed state.
     for (const action of [
       'legacyImagesOpenButton',
       'legacyImagesClearButton',
@@ -423,7 +445,6 @@ describe('StorageManagementCard fixed cache directories', () => {
       thresholdGiB: 12, disabled: false, isCustomized: false, defaultThresholdGiB: 12,
     });
     render(<StorageManagementCard />);
-    // Per-setting reset only appears once the saved settings are customized (CONTROLS decision 3).
     const reset = await screen.findByRole('button', { name: 'settings.defaults.restore' });
     expect((reset as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(reset);
@@ -847,6 +868,25 @@ describe('StorageManagementCard database cleanup', () => {
     ).toBeTruthy();
   });
 
+  it.each([
+    ['[DB_SCAN_TIMEOUT] database scan timed out', 'ipcError.DB_SCAN_TIMEOUT'],
+    ['[INTERNAL] SELECT secret FROM private.db', 'settings.about.storage.dbSlimmingScanFailed'],
+    ['private.db', 'settings.about.storage.dbSlimmingScanFailed'],
+  ])('shows a safe persistent scan failure and unlocks retry for %s', async (message, key) => {
+    vi.mocked(window.electronAPI.localDb.maintenance.scan).mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'local-db:maintenance:scan': Error: ${message}`),
+    );
+    render(<StorageManagementCard />);
+    const button = screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' });
+    fireEvent.click(button);
+    expect((await screen.findByRole('alert')).textContent).toBe(key);
+    expect(document.body.textContent).not.toContain('private.db');
+    expect(document.body.dataset.appInteractionLocked).not.toBe('1');
+    fireEvent.click(button);
+    await screen.findByText('settings.about.storage.dbSlimmingReportTasks');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('locks the full window while a database scan is running, then shows results in a dialog', async () => {
     let resolveScan!: (value: Awaited<ReturnType<ReturnType<typeof maintenanceApi>['scan']>>) => void;
     vi.mocked(window.electronAPI.localDb.maintenance.scan).mockImplementationOnce(
@@ -981,5 +1021,58 @@ describe('StorageManagementCard database cleanup', () => {
       screen.getByRole('button', { name: 'settings.about.storage.cancelButton' }),
     );
     await waitFor(() => expect(document.body.dataset.appInteractionLocked).toBeUndefined());
+  });
+
+  it('renders proportional composition segments, inline cache sizes, and hides auto-archive reset at defaults', async () => {
+    vi.mocked(window.electronAPI.localDb.databaseSizeWarning.measure).mockResolvedValue({
+      databaseBytes: 4 * 1024 ** 3,
+    });
+    vi.mocked(window.electronAPI.cindyMediaStorage.stats).mockResolvedValue({
+      success: true,
+      blobs: { totalCount: 3, totalBytes: 2 * 1024 ** 3, cacheCount: 1, cacheBytes: 512 * 1024 ** 2 },
+      legacy: { bytes: 0, fileCount: 0 },
+      fixedCaches: {
+        legacyImages: { bytes: 120 * 1024 ** 2, fileCount: 4 },
+        chatAttachments: { bytes: 40 * 1024 ** 2, fileCount: 2 },
+      },
+      remoteMedia: { bytes: 150 * 1024 ** 2, fileCount: 5 },
+      deadDirs: [],
+    });
+    render(<StorageManagementCard />);
+
+    const bar = await screen.findByRole('progressbar');
+    await waitFor(() => {
+      expect(bar.querySelectorAll('span').length).toBe(4);
+    });
+    expect(bar.getAttribute('aria-label')).toBe('settings.about.storage.overviewTitle');
+    expect(bar.getAttribute('aria-valuetext')).toContain('6.16 GB');
+    expect(bar.getAttribute('aria-valuetext')).toContain('4.00 GB');
+    expect(screen.getAllByText('120.0 MB').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('40.0 MB').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('150.0 MB')).toBeTruthy();
+    expect(screen.getByText('settings.about.storage.locationsSectionTitle')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'taskManagement.reset' })).toBeNull();
+  });
+
+  it('displays unclamped threshold percentage when database exceeds warning threshold while clamping progressbar', async () => {
+    vi.mocked(window.electronAPI.localDb.databaseSizeWarning.getSettings).mockResolvedValue({
+      thresholdGiB: 2,
+      disabled: false,
+      isCustomized: true,
+      defaultThresholdGiB: 10,
+    });
+    vi.mocked(window.electronAPI.localDb.databaseSizeWarning.measure).mockResolvedValue({
+      databaseBytes: 4 * 1024 ** 3,
+    });
+    render(<StorageManagementCard />);
+
+    const bar = await screen.findByRole('progressbar');
+    await waitFor(() => {
+      expect(bar.getAttribute('aria-valuenow')).toBe('100');
+      expect(translateMock).toHaveBeenCalledWith('settings.about.storage.databaseThresholdStatus', {
+        percent: 200,
+        threshold: 2,
+      });
+    });
   });
 });

@@ -1,5 +1,3 @@
-// Unit: production file-player adapter must retain only a local stream receipt,
-// release staging ranges, and stop on scope change. Transfer tests do not open players.
 import { beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   peer: vi.fn(), bytes: vi.fn(), release: vi.fn(), create: vi.fn(),
@@ -86,9 +84,6 @@ it('reserves the four native slots while probes are still pending', async () => 
   expect(h.peer).toHaveBeenCalledTimes(5);
 });
 
-// #10142: existing dedup tests never exercised in-flight file queue/progress.
-// Actual adapter read must fan out progress and preserve a shared read when one
-// HTTP consumer cancels. Unit: deferred peer boundary, no filesystem or sleeps.
 it('shares file queue/progress with duplicate readers and cancels only the last consumer', async () => {
   await open();
   const reader = await h.bridge.mock.calls[0][2]({});
@@ -122,4 +117,46 @@ it('shares file queue/progress with duplicate readers and cancels only the last 
   const rejected3 = expect(pending3).rejects.toThrow('FILE_PEER_CANCELLED');
   three.abort(); await rejected3;
   expect(h.peer.mock.calls[2][3].aborted).toBe(true);
+});
+
+it('publishes the prepared prefix immediately and only fetches missing bytes for older native ranges', async () => {
+  const prefix = 128 * 1024;
+  const fast = Object.assign(vi.fn(async (start: number, end: number) =>
+    new Uint8Array(end - start + 1).fill(start ? 9 : 7)), { close: vi.fn() });
+  await openPeerMediaStream('device', 'video', metadata, () => true, undefined, undefined, fast);
+  expect(fast).toHaveBeenCalledOnce();
+  expect(fast).toHaveBeenCalledWith(0, prefix - 1, expect.anything(), expect.any(Function));
+  const reader = await h.bridge.mock.calls[0][2]({});
+  expect(reader).toMatchObject({ prefixBytes: prefix, blockBytes: 256 * 1024 });
+  const output = new Uint8Array(6);
+  const write = (bytes: Uint8Array, offset: number) => output.set(bytes, offset);
+  await reader.read(prefix - 2, prefix + 3, write);
+  expect(output).toEqual(Uint8Array.of(7, 7, 9, 9, 9, 9));
+  expect(fast).toHaveBeenLastCalledWith(prefix, prefix + 3, expect.anything(), expect.any(Function));
+  await reader.read(0, 5, write);
+  expect(output).toEqual(new Uint8Array(6).fill(7));
+  expect(fast).toHaveBeenCalledTimes(2);
+  expect(h.peer).not.toHaveBeenCalled();
+  await reader.close();
+  expect(fast.close).toHaveBeenCalledOnce();
+});
+
+it('rejects a corrupt prepared prefix and falls back only when the fast reader declines', async () => {
+  const fast = Object.assign(vi.fn().mockResolvedValueOnce(new Uint8Array(1)).mockResolvedValue(null), { close: vi.fn() });
+  const start = () => openPeerMediaStream('device', 'video', metadata, () => true, undefined, undefined, fast);
+  await expect(start()).rejects.toThrow('FILE_PEER_SIZE');
+  expect(h.peer).not.toHaveBeenCalled();
+  expect(h.create).not.toHaveBeenCalled();
+  await start();
+  expect(h.peer).toHaveBeenCalledOnce();
+  expect(h.peer.mock.calls[0][2]).toEqual({ start: 0, end: 128 * 1024 - 1, version: metadata.version });
+});
+
+it('does not start a legacy transfer after a pending fast probe is cancelled', async () => {
+  const controller = new AbortController();
+  const fast = Object.assign(vi.fn(async () => { controller.abort(); return null; }), { close: vi.fn() });
+  await expect(openPeerMediaStream('device', 'video', metadata, () => true, controller.signal, undefined, fast))
+    .rejects.toThrow('FILE_PEER_CANCELLED');
+  expect(h.peer).not.toHaveBeenCalled();
+  expect(h.create).not.toHaveBeenCalled();
 });

@@ -1,16 +1,3 @@
-/**
- * ScheduleStatusChip — pill chip 显示 schedule 当前状态
- * ---------------------------------------------------------------------------
- * 文字 only，**禁色**（docs/design-rules/cindy-design-system.md grayscale 原则；status chip 不用红绿）。
- * 区分通过：背景灰阶深浅 + 文字色。
- *
- * - active   → Light Gray pill, Near Black text
- * - paused   → transparent pill + Board border, Stone text
- * - expired  → transparent pill + Board border, Silver text
- * - running  → Light Gray pill, Near Black text；前置一个 spinner（用 ⟳ 字符避开 emoji 色）
- *              ⚠️ 临时态，由 'fired' 事件触发，'completed' / 'failed' 事件清除
- */
-
 import { cn } from '@/lib/utils';
 import type { ScheduleStatus } from '@cindy/maker-scheduler';
 import { useTranslation } from 'react-i18next';
@@ -22,8 +9,6 @@ interface Props {
   className?: string;
 }
 
-// 内部 status 'expired' 对外显示成 "Once" — 一次性任务跑完是预期终态，
-// "Expired" 字样会让用户误以为任务出错。
 export function ScheduleStatusChip({ variant, className }: Props) {
   const { t } = useTranslation();
   const label = t(`scheduler.presentation.status.${variant}`);

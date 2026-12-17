@@ -1,8 +1,5 @@
 import { codexAccountState } from '../../maker-host/codex-account-auth.desktop.js';
 vi.mock('../../maker-host/codex-account-auth.desktop.js', () => ({ codexAccountState: vi.fn() }));
-/**
- * oneshotProviderUsability.test.ts — 凭证同步探测单测(store 全 mock)。
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const poolState = vi.hoisted(() => ({ models: null as null | [], connected: false }));
@@ -52,7 +49,6 @@ beforeEach(() => {
 });
 
 describe('hasOneshotProviderCredential · 内置四家', () => {
-  // Unit regression: a connected pool must not depend on the legacy default CLI file.
   it('uses pool connection state instead of an unrelated default login', () => {
     const p = provider({ id: 'pool-a', subscriptionPool: 'openai', auth: { method: 'oauth' } });
     poolState.models = [];
@@ -74,8 +70,6 @@ describe('hasOneshotProviderCredential · 内置四家', () => {
   });
 
   it('openai/xai 各自跟订阅登录态;Claude 订阅与其余内置 id 一律不可用', () => {
-    // Claude 订阅只供内置 Claude Code CLI 用它自己的登录,快问快答直连不可用,
-    // 与任何其它登录态无关。
     vi.mocked(readClaudeApiKey).mockReturnValue('k');
     vi.mocked(effectiveXdGatewayBaseUrl).mockReturnValue('https://gw.example.com');
     vi.mocked(hasChatgptOneshotReadiness).mockReturnValue(true);
@@ -93,7 +87,6 @@ describe('hasOneshotProviderCredential · 内置四家', () => {
     vi.mocked(hasGrokOAuthLogin).mockReturnValue(false);
     expect(hasOneshotProviderCredential(provider({ id: 'xai' }), 'codex')).toBe(false);
 
-    // 第五个内置(假设 gemini 配上 agent)不在执行侧可执行集合内:不可用。
     expect(hasOneshotProviderCredential(provider({ id: 'gemini' }), 'codex')).toBe(false);
   });
 });

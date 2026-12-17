@@ -5,8 +5,6 @@ import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastC
 import { Button } from '../../../src/renderer/components/ui/button';
 import { Tooltip } from '../../../src/renderer/components/ui/tooltip';
 
-// The isolated fixture origin lacks secure-context randomUUID. These IDs only
-// identify in-memory checkout responses; no repository is opened or changed.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -119,7 +117,6 @@ void mountPage({
           saved = false;
           if (ctx.case === 'recover-changed') current = 'feature';
         }
-        // Hold only this in-memory reply so the real row stays in its pending state.
         if (req.action === 'switch' && ctx.case === 'switching') return new Promise(() => {});
         if (
           req.action === 'switch' &&
@@ -173,12 +170,19 @@ void mountPage({
               'src/components/example-1.tsx': { kind: 'new' },
               'src/components/example-2.tsx': { kind: 'deleted' },
             },
-            sessions: ['busy', 'busy-two', 'idle', 'idle-menu', 'dirty-idle'].includes(ctx.case)
+            sessions: [
+              'busy',
+              'busy-two',
+              'busy-pick-remote',
+              'idle',
+              'idle-menu',
+              'dirty-idle',
+            ].includes(ctx.case)
               ? [
                   {
                     id: 'task-a',
                     name: '修复登录页面',
-                    running: ['busy', 'busy-two'].includes(ctx.case),
+                    running: ['busy', 'busy-two', 'busy-pick-remote'].includes(ctx.case),
                   },
                   ...(ctx.case === 'busy-two'
                     ? [{ id: 'task-b', name: 'Update tests', running: true }]
@@ -196,7 +200,9 @@ void mountPage({
                 }
               : {}),
             ...(ctx.case === 'operation' ? { blocked: 'operation' } : {}),
-            ...(['busy', 'busy-two'].includes(ctx.case) ? { blocked: 'busy' } : {}),
+            ...(['busy', 'busy-two', 'busy-pick-remote'].includes(ctx.case)
+              ? { blocked: 'busy' }
+              : {}),
             ...(ctx.case === 'occupied' && req.branch === 'release' ? { blocked: 'occupied' } : {}),
             ...(ctx.case === 'ignored' && req.branch === 'feature'
               ? {

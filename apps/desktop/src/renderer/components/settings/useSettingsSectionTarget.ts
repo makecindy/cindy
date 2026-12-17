@@ -1,6 +1,5 @@
 import { useEffect, type RefObject } from 'react';
 
-/** Shared lifecycle for search selections and settings deep links. */
 export function useSettingsSectionTarget(
   targetId: string | null,
   scrollRef: RefObject<HTMLDivElement | null>,
@@ -27,7 +26,6 @@ export function useSettingsSectionTarget(
     const reveal = () => {
       if (stopped) return;
       const exact = document.getElementById(targetId);
-      // 关闭分区后明细仍挂载但 hidden；搜索应落到可见的总开关，而不是隐藏锚点。
       const next = exact?.getClientRects().length
         ? exact
         : (fallbackTargetId ? document.getElementById(fallbackTargetId) : null);
@@ -39,11 +37,15 @@ export function useSettingsSectionTarget(
       }
       target = next;
       const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
-      if (!changed && lastTop !== undefined && Math.abs(top - lastTop) < 1 && lastScrollHeight === container.scrollHeight) return;
-      lastTop = top;
+      const stickyHeader = container.querySelector<HTMLElement>('[data-settings-sticky-header]');
+      const stickyOffset = stickyHeader ? stickyHeader.getBoundingClientRect().height + 8 : 0;
+      const scrollMarginTop = Number.parseFloat(window.getComputedStyle(target).scrollMarginTop) || 0;
+      const desiredTop = Math.max(0, top - Math.max(8, scrollMarginTop, stickyOffset));
+      if (!changed && lastTop !== undefined && Math.abs(desiredTop - lastTop) < 1 && lastScrollHeight === container.scrollHeight) return;
+      lastTop = desiredTop;
       lastScrollHeight = container.scrollHeight;
       container.scrollTo({
-        top: Math.max(0, top - 8),
+        top: desiredTop,
         behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
       });
       if (changed) {
@@ -54,8 +56,6 @@ export function useSettingsSectionTarget(
     const frame = window.requestAnimationFrame(() => {
       if (stopped) return;
       reveal();
-      // IPC may insert a target or expand cards above an existing target. Follow
-      // only this navigation briefly; direct user interaction always takes over.
       observer = new MutationObserver(reveal);
       observer.observe(container, { childList: true, subtree: true });
       resizeObserver = new ResizeObserver(reveal);

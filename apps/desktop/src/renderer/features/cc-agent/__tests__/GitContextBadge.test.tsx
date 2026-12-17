@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
 import { copyTextToClipboard } from '../../../../main/textClipboard';
-import type { PrStatusResult, SessionPrRef, SessionPrRefAction } from '@cindy/maker-shared';
+import { prStatusKey, type PrStatusResult, type SessionPrRef, type SessionPrRefAction } from '@cindy/maker-shared';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
 import type { SessionGitContext } from '@/hooks/useSessionGitContext';
@@ -32,10 +32,14 @@ import { SessionPrManager } from '../SessionPrManager';
 
 const managerMocks = vi.hoisted(() => ({
   invalidate: vi.fn(),
+  confirmedStatuses: new Map<string, PrStatusResult>(),
+  sharedRefs: [] as SessionPrRef[],
   sortables: [] as { element: HTMLElement; options: Record<string, unknown> }[],
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({ invalidateRemotePrRefs: managerMocks.invalidate }),
+  usePrRefsForSession: () => managerMocks.sharedRefs,
+  usePrStatuses: () => ({ successfulStatuses: managerMocks.confirmedStatuses }),
 }));
 vi.mock('sortablejs', () => ({
   default: {
@@ -94,9 +98,6 @@ describe('GitContextBadge', () => {
     expect(screen.queryByLabelText(/ccAgent\.gitContext\.branchAria/)).toBeNull();
   });
 
-  // Unit regression: the shared-task host intentionally rejects management
-  // reads. Keep PR viewing available without offering this unusable entry;
-  // previous remote coverage only exercised same-account device IDs.
   it('共享访客没有管理入口，同账号远程可从悬停面板进入，两者保留PR查看', () => {
     const { context, rerender } = renderHeader();
     for (const deviceLinkDeviceId of [
@@ -121,9 +122,6 @@ describe('GitContextBadge', () => {
     }
   });
 
-  // Unit: management moved from a standalone header button into the PR hover
-  // panel. Opening it must replace the panel, and hovering the PR while it is
-  // open must not stack the panel on top of it.
   it('悬停面板进入管理后收起面板，管理打开期间悬停不再弹出', async () => {
     const {
       triggers: [trigger],
@@ -142,8 +140,6 @@ describe('GitContextBadge', () => {
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
   });
 
-  // Unit regressions for review of #8238: the manager belongs to the badge, not
-  // to the PR it was opened from. Earlier tests only hovered the same chip.
   it('管理面板不随被移除的PR卸载，打开期间悬停其它PR也不叠出汇总', async () => {
     const { context, rerender, triggers } = renderHeader();
     pointer(triggers[0], 'over');
@@ -168,8 +164,6 @@ describe('GitContextBadge', () => {
     expect(manager()).toBeTruthy();
   });
 
-  // Unit regression for review of #8238: the gear lives in a portaled panel, so
-  // keyboard users need Tab to hand focus over without the preview closing.
   it('键盘可从PR徽标Tab进入链接，预览不因焦点移入而关闭，Shift+Tab返回', async () => {
     const {
       triggers: [trigger],
@@ -193,10 +187,6 @@ describe('GitContextBadge', () => {
     ]);
   });
 
-  // Unit regression #10146: real GitContextBadge copies unissued PR/MR URLs.
-  // Existing hover/navigation tests never clicked Copy. The previous Main-only
-  // bridge rejects these URLs; keep that boundary real and verify local clipboard
-  // contents plus success/failure feedback through the production button.
   it.each([
     { provider: 'github', fails: false },
     { provider: 'gitlab', fails: false },
@@ -223,7 +213,6 @@ describe('GitContextBadge', () => {
       },
     );
     Object.assign(window.electronAPI, { copyTextToClipboard: copyIssuedText });
-    // Unregistered PR/MR links stay rejected by the Main-issued-text API.
     await act(async () => {
       await expect(copyIssuedText({ text: url })).rejects.toThrow('PERMISSION_DENIED');
     });
@@ -254,16 +243,61 @@ describe('GitContextBadge', () => {
     }
   });
 
-  // Unit: clicking the production header must keep its existing summary open;
-  // only its link navigates. Previous coverage required direct navigation.
-  // Minimal regression: click a chip, leave for 300ms, then click the panel link.
-  // Fake timers also cover hover previews, dismissal and sibling transitions.
-  function renderHeader(unresolvedCount = 2) {
+  it('Windows 按徽标区实际余宽收起后续 PR，宽度恢复后按原顺序显示', () => {
+    const observers = new Set<() => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      readonly measure: () => void;
+      constructor(measure: () => void) { this.measure = measure; }
+      observe(element: Element) {
+        if (element.querySelector('[data-pr-chip]')) observers.add(this.measure);
+      }
+      unobserve() {}
+      disconnect() { observers.delete(this.measure); }
+    });
+    let end = 300;
+    let secondWidth = 98;
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        if (this.hasAttribute('data-pr-chip')) {
+          return this.textContent?.includes('#7')
+            ? new DOMRect(100, 0, 80, 28)
+            : new DOMRect(184, 0, secondWidth, 28);
+        }
+        return new DOMRect(100, 0, end - 100, 28);
+      },
+    );
+    try {
+      const { triggers } = renderHeader(2, 'win32');
+      const visible = () => screen.getAllByRole('button', { name: /pr.summaryAria/ });
+      const resize = () => act(() => observers.forEach((measure) => measure()));
+      expect(visible()).toEqual(triggers);
+      fireEvent.click(triggers[1]);
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      end = 281.5;
+      resize();
+      expect(visible()).toEqual([triggers[0]]);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      end = 282;
+      resize();
+      expect(visible()).toEqual(triggers);
+      secondWidth = 112;
+      resize();
+      expect(visible()).toEqual([triggers[0]]);
+      fireEvent.click(triggers[0]);
+      expect(screen.getByRole('button', { name: 'ccAgent.gitContext.pr.manage.title' })).toBeTruthy();
+    } finally {
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  function renderHeader(unresolvedCount = 2, platform = 'darwin') {
     vi.useFakeTimers();
     const openExternal = vi.fn();
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        platform,
         openExternal,
         gitContext: {
           githubSetupStatus: vi.fn().mockResolvedValue({ phase: 'idle' }),
@@ -314,6 +348,34 @@ describe('GitContextBadge', () => {
     composer.focus();
     return { ...view, triggers, composer, openExternal, context };
   }
+  it('停留后才读取 CI 与审核，面板展示排序、评论与同仓链接', async () => {
+    const { context, triggers, openExternal } = renderHeader();
+    const status = context.prStatuses.get('github:github.com/octo/repo#7');
+    if (!status?.ok) throw new Error('missing fixture');
+    Object.assign(status, { commentCount: 13, headSha: 'details-head' });
+    const read = vi.fn(async (_method: string, args: { kind: string }) => ({
+      ok: true, head_sha: 'details-head', has_more: false,
+      items: args.kind === 'checks' ? [
+        { name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' },
+        { name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/octo/repo/actions/runs/4' },
+      ] : [{ author: { login: 'alex' }, state: 'APPROVED' }],
+    }));
+    Object.assign(window.electronAPI.gitContext, { readGithub: read });
+    pointer(triggers[0], 'over');
+    advance(300);
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(read.mock.calls.map(([method, args]) => [method, args.kind])).toEqual([
+      ['get_pr_details', 'checks'], ['get_pr_details', 'reviews'],
+    ]);
+    const dialog = screen.getByRole('dialog');
+    expect([...dialog.querySelectorAll('[data-check-state]')].map(el => el.getAttribute('data-check-state'))).toEqual(['failed', 'passed']);
+    expect(dialog.querySelector('[data-pr-comments]')?.textContent).toContain('13 · ');
+    expect(dialog.querySelector('[data-reviewer-verdict]')?.textContent).toBe('alex');
+    fireEvent.click(screen.getByRole('link', { name: /lint/ }));
+    expect(openExternal).toHaveBeenCalledWith('https://github.com/octo/repo/actions/runs/4');
+  });
+
   function pointer(element: Element, type: 'over' | 'out' | 'down', pointerType = 'mouse') {
     fireEvent(
       element,
@@ -365,9 +427,9 @@ describe('GitContextBadge', () => {
     pointer(a, 'out');
     pointer(b, 'over');
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
-    expect(screen.getByRole('link').textContent).toBe(
-      'octo/repo #8 · ccAgent.gitContext.pr.status.open',
-    );
+    const link = screen.getByRole('link');
+    expect(link.firstElementChild?.textContent).toBe('octo/repo #8 · ccAgent.gitContext.pr.status.open');
+    expect(link.querySelector('[data-pr-branch]')?.textContent).toBe('fix');
     fireEvent.keyDown(b, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
     pointer(b, 'out');
@@ -475,9 +537,6 @@ describe('GitContextBadge', () => {
     }
   });
 
-  // Unit regression: no result is not a failed request. The same open panel
-  // must distinguish an absent cache entry from a subsequent fetch-failed result;
-  // prior coverage only checked missing counts and setup guidance.
   it('尚无状态显示中性提示，真正获取失败仍显示失败提示', () => {
     const { context, rerender } = renderHeader();
     const header = (
@@ -515,8 +574,6 @@ describe('GitContextBadge', () => {
     expect(screen.queryByText('ccAgent.gitContext.pr.statusNotFetched')).toBeNull();
   });
 
-  // Unit: MR summaries retain host-specific guidance and their own link;
-  // an MR must never open the GitHub setup dialog.
   it.each(['glab-missing', 'glab-not-logged-in'] as const)(
     'shows host-specific MR guidance for %s and opens the MR from its summary',
     (reason) => {
@@ -606,7 +663,6 @@ describe('GitContextBadge', () => {
             : 'ccAgent.gitContext.pr.ghNotLoggedIn',
         ),
       ).toBeTruthy();
-      // Unavailable data is hidden; the remaining action must still open real setup UI.
       expect(screen.queryByText('ccAgent.gitContext.pr.unresolvedLabel')).toBeNull();
       expect(screen.queryByText('ccAgent.gitContext.pr.checks')).toBeNull();
       await act(async () => {
@@ -622,9 +678,6 @@ describe('GitContextBadge', () => {
     },
   );
 
-  // Unit regression: show only actionable review counts. Prior coverage hid
-  // unavailable counts but left zero visible; 100 -> 0 also checks the restored
-  // header cap while the panel and accessible label retain the exact count.
   it('评论仅在大于零时显示，零评论且检查不可用时只保留面板头部', () => {
     const { context, rerender, triggers } = renderHeader(100);
     expect(triggers[0].querySelector('[aria-label*="pr.unresolved"]')?.textContent).toBe('99+');
@@ -655,7 +708,6 @@ describe('GitContextBadge', () => {
       if (checks !== null) {
         expect(screen.getByText('ccAgent.gitContext.pr.checks')).toBeTruthy();
       } else {
-        // No empty section or separator remains after the header row.
         expect(Array.from(screen.getByRole('dialog').children)).toEqual([
           screen.getByRole('link').parentElement,
         ]);
@@ -663,7 +715,6 @@ describe('GitContextBadge', () => {
     }
   });
 
-  // Unit: conflicts must be visible independently of checks, while main status keeps priority.
   it.each([
     ['open', true, 'var(--warning-fg)', true],
     ['draft', true, 'var(--text-tertiary)', true],
@@ -697,7 +748,6 @@ describe('GitContextBadge', () => {
     },
   );
 
-  // Merged PRs drop the header check signal, whatever the checks say; the panel keeps them.
   it.each([
     [{ total: 3, passed: 3, skipped: 0, failed: 0, pending: 0 }, 'check'],
     [{ total: 3, passed: 2, skipped: 0, failed: 1, pending: 0 }, 'circle-x'],
@@ -724,7 +774,6 @@ describe('GitContextBadge', () => {
     expect(Boolean(screen.queryByText('ccAgent.gitContext.pr.checks'))).toBe(checks !== null);
   });
 
-  // #7924: passing + skipped is a successful aggregate; keep both panel categories.
   it.each([
     [{ total: 25, passed: 23, skipped: 2, failed: 0, pending: 0 }, 'check'],
     [{ total: 2, passed: 0, skipped: 2, failed: 0, pending: 0 }, 'check'],
@@ -747,8 +796,6 @@ describe('GitContextBadge', () => {
     expect(trigger.querySelector(`.lucide-${icon}`)?.parentElement?.textContent).toBe('');
     pointer(trigger, 'over');
     advance(300);
-    // Panel polish: zero categories must disappear, without hiding a confirmed
-    // zero total or collapsing skipped/neutral into passed. Unknown rows are absent.
     expect(Boolean(screen.queryByText('ccAgent.gitContext.pr.checks'))).toBe(checks !== null);
     for (const [label, count] of [
       ['failed', checks?.failed ?? 0],
@@ -763,13 +810,24 @@ describe('GitContextBadge', () => {
   });
 });
 
-// Unit: the management entry must query beyond the header's three PRs and
-// preserve keyboard navigation through a persisted reorder. Existing header
-// tests never opened management. Four active rows + one removed is minimal.
+function dropManagerRow(id: string, oldIndex: number, newIndex: number) {
+  const list = managerMocks.sortables.find(({ element }) =>
+    element.querySelector(`[data-sortable-id="${id}"]`),
+  )!;
+  return act(async () => {
+    const item = list.element.children[oldIndex]!;
+    const siblings = [...list.element.children].filter((child) => child !== item);
+    list.element.insertBefore(item, siblings[newIndex] ?? null);
+    (list.options.onEnd as (event: unknown) => void)({ item, from: list.element, oldIndex, newIndex });
+  });
+}
+
 describe('SessionPrManager', () => {
   function fixture(deviceId?: string, activeCount = 4, readOnly = false) {
     managerMocks.sortables.length = 0;
     managerMocks.invalidate.mockClear();
+    managerMocks.confirmedStatuses.clear();
+    managerMocks.sharedRefs = [];
     let refs: SessionPrRef[] = Array.from({ length: activeCount + 1 }, (_, index) => index + 1).map(
       (prNumber) => ({
         id: `manager-${prNumber}`,
@@ -827,7 +885,6 @@ describe('SessionPrManager', () => {
     });
     const session = { ...dialogueSession, deviceLinkDeviceId: deviceId };
     const rowClick = vi.fn();
-    // Stands in for the menu trigger and its 「管理 PR 链接」 item.
     function Harness() {
       const anchor = useRef<HTMLButtonElement>(null);
       const [open, setOpen] = useState(false);
@@ -838,7 +895,6 @@ describe('SessionPrManager', () => {
             aria-label="ccAgent.gitContext.pr.manage.title"
             onClick={() => setOpen(true)}
           />
-          {/* A sidebar row navigates on click. */}
           <div onClick={rowClick}>
             {open && (
               <SessionPrManager
@@ -870,6 +926,7 @@ describe('SessionPrManager', () => {
       statuses,
       invoke,
       statusFor,
+      refs,
       openExternal,
       addRef: (prNumber: number) => {
         refs = [
@@ -886,15 +943,12 @@ describe('SessionPrManager', () => {
     };
   }
 
-  // Unit regressions: hidden header PRs need an actionable list link, including
-  // review tasks and removed/untitled refs. Earlier tests only read row text.
   it.each([false, true])(
     'opens PR links without exposing review-task mutations (%s)',
     async (readOnly) => {
       const f = fixture(undefined, 4, readOnly);
       await f.open();
       const panel = screen.getByRole('dialog');
-      // Opening goes straight to the URL field once the list has loaded.
       if (!readOnly) expect(document.activeElement).toBe(screen.getByRole('textbox'));
       for (const [name, number] of [
         ['Title 4', 4],
@@ -926,11 +980,9 @@ describe('SessionPrManager', () => {
         expect(managerMocks.sortables).toHaveLength(0);
         expect(f.manage.mock.calls.map(([op]) => op.action)).toEqual(['list']);
       }
-      // Without its own trigger, closing returns focus to the menu button.
       await act(async () => {
         fireEvent.keyDown(panel, { key: 'Escape' });
       });
-      // Radix restores focus on the tick after the panel unmounts.
       await act(() => new Promise((done) => setTimeout(done, 0)));
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(document.activeElement).toBe(
@@ -939,22 +991,12 @@ describe('SessionPrManager', () => {
     },
   );
 
-  // Unit regression: adding a reference elsewhere invalidates the old complete
-  // reorder group. Refresh must expose that row and permit the next retry.
   it('refreshes the group after rejected reorder and retains the retry explanation', async () => {
     const f = fixture();
     await f.open();
     f.addRef(9);
     f.manage.mockRejectedValueOnce(new Error('[INVALID_PARAMS] Incomplete group'));
-    const move = async () =>
-      act(async () => {
-        fireEvent.keyDown(
-          screen.getByRole('button', {
-            name: 'ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#2"}',
-          }),
-          { key: 'ArrowDown', altKey: true },
-        );
-      });
+    const move = () => dropManagerRow('manager-2', 0, 1);
     await move();
     expect(f.manage.mock.calls.map(([op]) => op.action)).toEqual(['list', 'reorder', 'list']);
     expect(screen.getByRole('alert').textContent).toBe(
@@ -1001,9 +1043,60 @@ describe('SessionPrManager', () => {
     },
   );
 
-  // Unit regression: main accepts at most ten queries. Twelve active rows
-  // previously lost the last two titles. Deferred promises prove serial requests
-  // and cancellation without real waits or source/constant assertions.
+  it('uses the confirmed merge and still requests the status of a closed PR', async () => {
+    const f = fixture();
+    const merge = f.statusFor(1);
+    const closed = f.statusFor(2);
+    if (!merge.ok || !closed.ok) throw new Error('Expected confirmed fixture statuses');
+    managerMocks.confirmedStatuses.set(prStatusKey(merge), { ...merge, status: 'merged' });
+    managerMocks.confirmedStatuses.set(prStatusKey(closed), { ...closed, status: 'closed' });
+    await f.open();
+    expect(f.statuses.mock.calls.map(([queries]) => queries.map((query) => query.prNumber))).toEqual([[3, 4, 2]]);
+    expect(screen.getByText('Title 1')).toBeTruthy();
+  });
+
+  it('orders rows using manager-fetched status when the shared cache has refs but no statuses', async () => {
+    const f = fixture();
+    managerMocks.sharedRefs = f.refs.filter((ref) => ref.removedAt == null);
+    f.statuses.mockImplementation(async (queries) => queries.map(({ prNumber }) => {
+      const status = f.statusFor(prNumber);
+      return prNumber === 2 && status.ok ? { ...status, status: 'closed' } : status;
+    }));
+
+    await f.open();
+
+    const dialog = screen.getByRole('dialog');
+    expect(Array.from(dialog.querySelectorAll('[data-sortable-id]'), (row) =>
+      row.getAttribute('data-sortable-id'))).toEqual(['manager-1', 'manager-3', 'manager-4', 'manager-2']);
+    expect(screen.getByRole('link', { name: 'Title 2' })).toBeTruthy();
+  });
+
+  it.each([
+    ['newer fetched status', 1, 2, ['manager-1', 'manager-2', 'manager-3', 'manager-4']],
+    ['newer shared status', 2, 1, ['manager-1', 'manager-3', 'manager-4', 'manager-2']],
+    ['matching timestamps', 2, 2, ['manager-1', 'manager-3', 'manager-4', 'manager-2']],
+    ['unavailable fetched status', 1, null, ['manager-1', 'manager-3', 'manager-4', 'manager-2']],
+  ] as const)('orders a reopened PR by %s', async (_case, sharedAt, fetchedAt, expectedOrder) => {
+    const f = fixture();
+    const open = f.statusFor(2);
+    if (!open.ok) throw new Error('Expected a confirmed fixture status');
+    managerMocks.confirmedStatuses.set(prStatusKey(open), {
+      ...open, status: 'closed', observedAt: sharedAt,
+    });
+    f.statuses.mockImplementation(async (queries) => queries.map(({ prNumber }) => {
+      if (prNumber !== 2) return f.statusFor(prNumber);
+      return fetchedAt === null
+        ? { owner: open.owner, repo: open.repo, prNumber, ok: false, reason: 'fetch-failed' }
+        : { ...open, observedAt: fetchedAt };
+    }));
+
+    await f.open();
+
+    const dialog = screen.getByRole('dialog');
+    expect(Array.from(dialog.querySelectorAll('[data-sortable-id]'), (row) =>
+      row.getAttribute('data-sortable-id'))).toEqual(expectedOrder);
+  });
+
   it.each([undefined, 'device-2'])(
     'queries 12 rows in serial batches and stops after close (%s)',
     async (deviceId) => {
@@ -1049,9 +1142,6 @@ describe('SessionPrManager', () => {
     },
   );
 
-  // Unit regression for PR #8092: management must bound GitHub status work to
-  // the first 20 displayed active rows. The 12-row batching case misses the cap;
-  // 21 rows is the minimum overflow, with 25 covering the requested two batches.
   it('limits status queries to 20 displayed rows and leaves overflow links usable', async () => {
     const f = fixture(undefined, 25);
     await f.open();
@@ -1106,81 +1196,32 @@ describe('SessionPrManager', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('handle-only reorder keeps keyboard focus and excludes removed rows', async () => {
+  it('reorders only by dragging within a group and excludes removed rows', async () => {
     const f = fixture();
     await f.open();
     const handleName = (number: number) =>
       `ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#${number}"}`;
-    const handle = screen.getByRole('button', { name: handleName(2) });
-    const row = handle.closest('[data-sortable-id]')!.firstElementChild as HTMLElement;
-    expect(row.tabIndex).toBe(-1);
-    expect(screen.queryByRole('button', { name: handleName(5), hidden: true })).toBeNull();
-    await act(async () => {
-      fireEvent.keyDown(row, { key: 'ArrowDown', altKey: true });
-      fireEvent.click(handle);
-    });
+    const handle = screen.getByRole('img', { name: handleName(3) });
+    const row = handle.closest('[data-sortable-id]')!;
+    expect(handle.tabIndex).toBe(-1);
+    expect(screen.queryByRole('img', { name: handleName(5), hidden: true })).toBeNull();
+    fireEvent.keyDown(handle, { key: 'ArrowUp', altKey: true });
+    fireEvent.click(handle);
     expect(f.manage).toHaveBeenCalledTimes(1);
-    const applyReorder = f.manage.getMockImplementation()!;
-    let finishReorder!: () => void;
-    const pendingReorder = new Promise<void>((resolve) => {
-      finishReorder = resolve;
-    });
-    f.manage.mockImplementationOnce(async (action) => {
-      await pendingReorder;
-      return applyReorder(action);
-    });
-    await act(async () => {
-      handle.focus();
-    });
-    await act(async () => {
-      fireEvent.keyDown(handle, { key: 'ArrowDown', altKey: true });
-    });
+    expect(f.rowClick).not.toHaveBeenCalled();
+    const list = managerMocks.sortables.find(({ element }) => element.contains(handle))!;
+    expect(handle.matches(list.options.handle as string)).toBe(true);
+    expect(handle.closest(list.options.filter as string)).toBeNull();
+    expect(row.querySelector('button')!.matches(list.options.filter as string)).toBe(true);
+    await dropManagerRow('manager-3', 1, 0);
     expect(f.manage).toHaveBeenLastCalledWith({
       sessionId: dialogueSession.id,
       action: 'reorder',
       ids: ['manager-3', 'manager-2', 'manager-4'],
     });
-    await act(async () => {
-      finishReorder();
-    });
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: handleName(2) }));
     expect(f.statuses).toHaveBeenCalledTimes(1);
-    const pinned = screen.getByRole('button', { name: handleName(1) });
-    await act(async () => {
-      fireEvent.keyDown(pinned, { key: 'ArrowDown', altKey: true });
-    });
-    expect(f.manage).toHaveBeenCalledTimes(2);
-    const list = managerMocks.sortables.find((item) =>
-      item.element.querySelector('[data-sortable-id="manager-3"]'),
-    )!;
-    const moved = list.element.children[0] as HTMLElement;
-    const currentHandle = screen.getByRole('button', { name: handleName(3) });
-    // Resolve the actual Sortable options against rendered controls: the handle
-    // is eligible, while title and action buttons cannot initiate a drag.
-    expect(currentHandle.matches(list.options.handle as string)).toBe(true);
-    expect(currentHandle.closest(list.options.filter as string)).toBeNull();
-    expect(screen.getByText('repo #3').closest(list.options.handle as string)).toBeNull();
-    expect(moved.querySelector('button')!.matches(list.options.filter as string)).toBe(true);
-    // Exercise the real SortableList DOM rollback + persisted callback path.
-    await act(async () => {
-      list.element.append(moved);
-      (list.options.onEnd as (event: unknown) => void)({
-        item: moved,
-        from: list.element,
-        oldIndex: 0,
-        newIndex: 2,
-      });
-    });
-    expect(f.manage).toHaveBeenLastCalledWith({
-      sessionId: dialogueSession.id,
-      action: 'reorder',
-      ids: ['manager-2', 'manager-4', 'manager-3'],
-    });
   });
 
-  // Unit regression: a rejected reorder must retain persisted order and report
-  // the attempted action, not the old combined URL/pin error. Exercise the real
-  // Sortable rollback and keyboard path against one INVALID_PARAMS response.
   it('keeps the saved order on failure and explains reorder, add and pin errors separately', async () => {
     const f = fixture();
     await f.open();
@@ -1209,14 +1250,7 @@ describe('SessionPrManager', () => {
     );
     expect(order()).toEqual(original);
     f.manage.mockRejectedValueOnce(failure());
-    await act(async () => {
-      fireEvent.keyDown(
-        screen.getByRole('button', {
-          name: 'ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#2"}',
-        }),
-        { key: 'ArrowDown', altKey: true },
-      );
-    });
+    await dropManagerRow('manager-2', 0, 1);
     expect(screen.getByRole('alert').textContent).toBe(
       'ccAgent.gitContext.pr.manage.errors.reorderFailed',
     );
@@ -1241,23 +1275,13 @@ describe('SessionPrManager', () => {
     expect(screen.getByRole('alert').textContent).toBe('ccAgent.gitContext.pr.manage.pinLimit');
 
     f.manage.mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unavailable'));
-    await act(async () => {
-      fireEvent.keyDown(
-        screen.getByRole('button', {
-          name: 'ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#2"}',
-        }),
-        { key: 'ArrowDown', altKey: true },
-      );
-    });
+    await dropManagerRow('manager-2', 0, 1);
     expect(screen.getByRole('alert').textContent).toBe(
       'ccAgent.gitContext.pr.manage.errors.unsupported',
     );
     expect(order()).toEqual(original);
   });
 
-  // Unit regression for PR #8092: closing before a remote mutation resolves
-  // must not suppress cache invalidation. Existing late-result coverage only
-  // queries titles; a deferred pin plus a newer list exposes both effects.
   it('invalidates the original remote session after close without replacing a newer list', async () => {
     const f = fixture('device-2');
     await f.open();

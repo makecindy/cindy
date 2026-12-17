@@ -1,7 +1,3 @@
-/**
- * regenerateMakerSessionTitle 单测——重命名输入框 Magic 按钮的 main 侧业务体。
- * 通过 RegenerateTitleDeps 注入内存实现,不触电 electron / DB / LLM。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const logger = vi.hoisted(() => ({
@@ -31,8 +27,6 @@ vi.mock('../../maker-host/auxiliary-title-one-shot.js', () => ({
 vi.mock('../../i18n.desktop.js', () => ({
   getResolvedMainLocale: vi.fn(() => 'en'),
 }));
-// title.ts imports promptPrediction statically; this suite covers the
-// dependency-injected title flow and should not initialize maker-host.
 vi.mock('../promptPrediction.js', () => ({
   generatePromptPrediction: vi.fn(),
 }));
@@ -56,7 +50,6 @@ function generatedTitle(title: string): TitleOneShotResult {
   return { status: 'ok', title };
 }
 
-/** 默认素材:短会话——最近窗口已覆盖会话开头(开场消息就是窗口第一条)。 */
 function makeDeps(overrides: Partial<RegenerateTitleDeps> = {}): RegenerateTitleDeps {
   const material: RegenerateTitleMaterial = {
     opening: { text: '帮我排查登录失败', createdAt: 1000, rowid: 1 },
@@ -92,16 +85,12 @@ describe('regenerateMakerSessionTitle', () => {
     const prompt = promptOf(deps);
     expect(prompt).toContain('User: 帮我排查登录失败');
     expect(prompt).toContain('Assistant: 已定位到 token 过期问题');
-    // 开场消息 createdAt(1000) 已在窗口内 → 不出现单独的 opening 段
     expect(prompt).not.toContain('Conversation opening');
-    // transcript 时间正序:用户消息在助手回复之前
     expect(prompt.indexOf('User: 帮我排查登录失败')).toBeLessThan(
       prompt.indexOf('Assistant: 已定位到 token 过期问题'),
     );
   });
 
-  // 插件引擎任务(2026-11-25)：此前读到 acp 即报「Session not found」。现在与其他任务一样重新起名，
-  // 只用辅助模型(agentKind null)，不把对话交给内置引擎。最小失败输入：readSessionAgentKind 返回 'plugin-engine'。
   it('插件引擎任务只用辅助模型重新起名', async () => {
     const deps = makeDeps({ readSessionAgentKind: vi.fn(async () => 'plugin-engine' as const) });
     await expect(regenerateMakerSessionTitle('s1', deps)).resolves.toBe('登录失败排查');
@@ -128,7 +117,6 @@ describe('regenerateMakerSessionTitle', () => {
     );
     expect(prompt).toContain('User: 继续');
     expect(prompt).toContain('Assistant: 已完成 Windows 侧适配');
-    // 短追问兜底指令始终存在
     expect(prompt).toContain('brief confirmation');
   });
 

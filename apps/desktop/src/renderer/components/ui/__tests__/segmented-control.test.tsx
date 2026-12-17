@@ -97,7 +97,6 @@ function resolveColor(theme: Theme, id: string): string {
   return alias ? resolveColor(theme, alias[1]) : value;
 }
 
-// The approved alpha is scoped to the track; theme aliases still resolve for older themes.
 describe.each([
   ['cindy-light', 'rgba(0, 0, 0, 0.06)', '#FDFDF8', '#F0F0EB'],
   ['cindy-dark', 'rgba(0, 0, 0, 0.25)', '#353535', '#3B3B3B'],
@@ -132,7 +131,7 @@ describe('Segmented edge cases', () => {
     fireEvent.keyDown(tabs[0], { key: 'ArrowLeft' });
     expect(document.activeElement).toBe(tabs[2]);
     expect(change).toHaveBeenLastCalledWith('c');
-    expect(tabs[0].getAttribute('aria-selected')).toBe('true'); // controlled: caller has not accepted yet
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true');
     fireEvent.click(tabs[1]);
     expect(change).toHaveBeenCalledTimes(1);
   });
@@ -184,5 +183,29 @@ describe('Segmented edge cases', () => {
     fireEvent.click(screen.getByRole('radio'));
     expect(document.activeElement).toBe(composer);
     expect(change).toHaveBeenCalledWith('a');
+  });
+});
+
+describe('Segmented density', () => {
+  it.each([
+    [{}, '32px', '28px'],
+    [{ density: 'xs' as const }, '24px', '18px'],
+    [{ density: 'sm' as const }, '28px', '24px'],
+    [{ density: 'md' as const }, '32px', '28px'],
+    [{ density: 'lg' as const }, '38px', '32px'],
+    [{ density: 'sm' as const, height: 34, optionHeight: 30 }, '34px', '30px'],
+  ])('%o renders a %s track with %s options', (sizing, track, option) => {
+    render(
+      <SegmentedControl
+        aria-label="Density"
+        value="a"
+        options={[{ value: 'a', label: 'A' }]}
+        onValueChange={() => {}}
+        {...sizing}
+      />,
+    );
+    const root = screen.getByRole('radiogroup');
+    expect(root.style.getPropertyValue('--segmented-height')).toBe(track);
+    expect(root.style.getPropertyValue('--segmented-option-height')).toBe(option);
   });
 });

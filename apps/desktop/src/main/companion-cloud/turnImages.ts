@@ -1,4 +1,3 @@
-/** Which stored rows of a companion's task the room mirror reads, and the images a reply's turn produced. */
 import { and, asc, desc, eq, gt, inArray, isNull, lt, lte } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { messages } from '../localDb/schema.js';
@@ -13,12 +12,6 @@ export const mirrorColumns = {
 export const visibleRows = (sessionId: string) => and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt),
   inArray(messages.role, ['user', 'assistant']));
 
-/**
- * Stored images the tools produced since the row before this reply that the room also gets (the
- * previous mirrored user or assistant row, the same test as mirrorMessageText): what the chat shows
- * as images of the turn. Each lands on the first mirrored reply after it, so a progress note or
- * sub-agent row between the tool and the reply does not take them away.
- */
 export async function readTurnImageUrls(drizzle: BetterSQLite3Database<typeof schema>, sessionId: string, row: { id: string; createdAt: number }): Promise<string[]> {
   let before = row.createdAt;
   let previousAt = 0;

@@ -1,17 +1,12 @@
-/** Unit: production mobile sharing API, public root pins and secure seed store.
- * Agent-Net independent relay parity: the old official account-fence tests
- * never exercised a private invitation or native signer. Minimal failures:
- * a private service receives Bearer, a late join survives logout, a new root
- * replaces an existing pin, or re-admission reuses a retired transport key.
- * Only native OS/storage/HTTP boundaries are memory fakes; SDK signing, parsing
- * and routing are real. No real user data or network. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { identityFromSeed, signature, verifyRequestProof, generateIdentity, createPrivateNetwork } from '../../../../packages/agent-net-relay/src/index.js';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
 import { RoutedDeviceLinkClient, sharedTaskHostPeer } from '@cindy/device-link';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-const fake = vi.hoisted(() => ({ storage: new Map<string, string>(), secure: new Map<string, string>(), http: vi.fn(), card: vi.fn(), member: vi.fn() }));
+const fake = vi.hoisted(() => ({ storage: new Map<string, string>(), secure: new Map<string, string>(), http: vi.fn(), card: vi.fn(), member: vi.fn(),
+  preferences: { ready: true, enabled: true, onlyEncrypted: false }, nativeAvailable: true, allowsLegacy: false,
+  relay: null as { agentNetOnly?: boolean } | null }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: async (key: string) => fake.storage.get(key) ?? null, setItem: async (key: string, value: string) => { fake.storage.set(key, value); },
 } }));
@@ -20,26 +15,38 @@ vi.mock('@/auth/secureStorage', () => ({ getSecureItem: async (key: string) => f
 vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array(randomBytes(size)) }));
 vi.mock('@/config/env', () => ({ AUTH_API_BASE_URL: 'https://auth.example.test', getActiveMobileSessionRealm: () => 'global' }));
 vi.mock('@/device-link/agentNetIdentity', () => ({ currentMobileAgentNetIdentity: fake.member }));
-vi.mock('@/device-link/agentNetPreferences', () => ({ getMobileAgentNetPreferences: () => ({ ready: true, enabled: true }),
-  mobileAgentNetAllowsLegacy: () => false, subscribeMobileAgentNetPreferences: () => () => {} }));
+vi.mock('@/device-link/agentNetPreferences', () => ({ getMobileAgentNetPreferences: () => fake.preferences,
+  mobileAgentNetAllowsLegacy: () => fake.allowsLegacy, subscribeMobileAgentNetPreferences: () => () => {} }));
+vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getActiveSelfHostedRelay: () => fake.relay,
+  isAgentNetOnlyRoute: (route: { agentNetOnly?: boolean } | null) => route?.agentNetOnly === true }));
 vi.mock('@/device-link/agentNetNative', () => ({ MobileAgentNetEngine: class {
   identity: ReturnType<typeof identityFromSeed>; assertCurrent: () => void;
   constructor(options: { context: string; seed: string; deviceId: string }, guard: () => void) { this.identity = identityFromSeed(options.context, options.seed, options.deviceId); this.assertCurrent = guard; }
-  static available() { return true; }
+  static available() { return fake.nativeAvailable; }
   static async create(options: any, guard: () => void) { guard(); return new this(options, guard); }
   async sign(text: string) { this.assertCurrent(); return signature(this.identity.signingPrivateKey, text); }
   async random() { this.assertCurrent(); return randomBytes(18).toString('base64url'); }
   async destroy() {}
 } }));
-import { bindMobileAgentNetSharing, joinMobileAgentNetSharedTask, requestMobileAgentNetSharedTask,
+import { bindMobileAgentNetSharing, joinMobileAgentNetSharedTask, mobileAgentNetSharedTaskTransportBlocker, mobileAgentNetSharedTaskTransportPolicy, requestMobileAgentNetSharedTask,
   setMobileAgentNetPrivateSharingSupport, stopMobileAgentNetSharing } from '@/device-link/agentNetSharing';
 let receipt: NonNullable<ReturnType<typeof parseAgentNetSharingInvitation>>['receipt'];
 const context = { deviceId: 'phone', apiFetch: fake.card };
+const UNIT_CARD_SIGNATURE = 'unit-limited-card';
+function unitIdentityCard() {
+  const iat = Math.floor(Date.now() / 1000), exp = iat + 300;
+  return { card: ['e30', Buffer.from(JSON.stringify({ iat, exp })).toString('base64url'), UNIT_CARD_SIGNATURE].join('.'),
+    expiresAt: new Date(exp * 1000).toISOString() };
+}
 beforeEach(() => {
   setMobileAuthOwner('guest'); fake.storage.clear(); fake.secure.clear(); fake.http.mockReset(); fake.card.mockReset();
   fake.member.mockReturnValue(null);
+  fake.preferences = { ready: true, enabled: true, onlyEncrypted: false };
+  fake.nativeAvailable = true;
+  fake.allowsLegacy = false;
+  fake.relay = null;
   setMobileAgentNetPrivateSharingSupport('', '', false);
-  fake.card.mockResolvedValue({ card: 'unit-limited-card', expiresAt: new Date(Date.now() + 300_000).toISOString() });
+  fake.card.mockImplementation(async () => unitIdentityCard());
   const { bootstrap } = createPrivateNetwork('Fixture', generateIdentity('host'));
   receipt = { v: 2, kind: 'shared-task', resourceId: 'private-task', invitation: 'A'.repeat(43), networkId: bootstrap.networkId,
     rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: 'host', region: 'global' };
@@ -50,8 +57,6 @@ const link = () => buildAgentNetSharingInvitation(receipt, 'https://friend.examp
 const admitted = () => Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
 const book = () => JSON.parse([...fake.storage.values()][0]);
 
-// #11276: one new private admission must leave the existing v2 book readable by old clients.
-// Unit through the production join and storage path, with native signing/storage isolated.
 it('keeps the legacy book readable after saving a v3 admission', async () => {
   fake.http.mockImplementation(async () => admitted());
   await joinMobileAgentNetSharedTask(link(), 'Guest', context);
@@ -64,8 +69,6 @@ it('keeps the legacy book readable after saving a v3 admission', async () => {
   await expect(joinMobileAgentNetSharedTask(link(), 'Guest', context)).resolves.toMatchObject({ sharedTaskId: receipt.resourceId });
 });
 
-// shared-task-mode and #11276: the same network certificate makes a desktop-hosted task owned on the phone.
-// Unit through the production list and join, with one v3 member response and no guest admission.
 it('lists a paired desktop’s sharing as owned and rejects its own invitation', async () => {
   const base = 'https://friend.example.test';
   const identity = generateIdentity(context.deviceId), { bootstrap } = createPrivateNetwork('Paired device', identity);
@@ -95,9 +98,95 @@ it('lists a paired desktop’s sharing as owned and rejects its own invitation',
   await expect(joinMobileAgentNetSharedTask(link(), 'Guest', context)).rejects.toMatchObject({ code: 'SHARED_TASK_SELF_JOIN' });
   expect(fake.http.mock.calls.some(([url]) => String(url).endsWith('/join'))).toBe(false);
 });
-// Region/account is one identity. Equal raw IDs from different issuers cannot
-// suppress Guest admission during list recovery. Existing join tests only use
-// one region; public mobile list + real SDK signing, memory I/O; unit.
+
+it('uses the latest ordinary owner list source for the same shared-task detail GET', async () => {
+  fake.allowsLegacy = true;
+  fake.http.mockResolvedValueOnce(admitted());
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  const persisted = [...fake.storage.entries()];
+  const task = { sharedTaskId: 'owned-task', sessionId: 'session', hostDeviceId: '设备', ownerAccountId: 'guest' };
+  const listPath = '/api/device-link/shared-tasks';
+  const detailPath = listPath + '/' + task.sharedTaskId;
+  const get = { method: 'GET' };
+  let agentNetRows = [task], legacyRows: typeof agentNetRows = [];
+  let detail = { ...task, status: 'active' };
+  const legacy = vi.fn(async () => ({ sharedTasks: legacyRows }));
+  fake.http.mockImplementation(async (url: string) => {
+    expect(new URL(url).pathname).toMatch(/^\/api\/agent-net\/sharing\/shared-tasks(?:\/owned-task)?$/);
+    return Response.json(url.endsWith('/' + task.sharedTaskId) ? detail : { sharedTasks: agentNetRows });
+  });
+
+  await expect(requestMobileAgentNetSharedTask(listPath, get, context, legacy)).resolves.toMatchObject({ sharedTasks: [task] });
+  await expect(requestMobileAgentNetSharedTask(detailPath, get, context, legacy)).resolves.toEqual(detail);
+  detail = { ...detail, sessionId: 'different-session' };
+  await expect(requestMobileAgentNetSharedTask(detailPath, get, context, legacy)).rejects.toThrow('AGENT_NET_SHARING_ROUTE_CONFLICT');
+  await expect(requestMobileAgentNetSharedTask(detailPath + '/invites', get, context, legacy)).resolves.toBeNull();
+  await expect(requestMobileAgentNetSharedTask(detailPath + '/close', { method: 'POST' }, context, legacy)).resolves.toBeNull();
+  expect(legacy).toHaveBeenCalledTimes(1);
+
+  agentNetRows = []; legacyRows = [task];
+  await expect(requestMobileAgentNetSharedTask(listPath, get, context, legacy)).resolves.toMatchObject({ sharedTasks: [task] });
+  const calls = fake.http.mock.calls.length;
+  await expect(requestMobileAgentNetSharedTask(detailPath, get, context, legacy)).resolves.toBeNull();
+  expect(fake.http).toHaveBeenCalledTimes(calls);
+  expect([...fake.storage.entries()]).toEqual(persisted);
+});
+
+it.each([
+  { refresh: 'a host change', changes: { hostDeviceId: 'new-host' }, reversedLists: false },
+  { refresh: 'a session change', changes: { sessionId: 'new-session' }, reversedLists: false },
+  { refresh: 'an unchanged identity', changes: {}, reversedLists: false },
+  { refresh: 'a session change with reversed list replies', changes: { sessionId: 'new-session' }, reversedLists: true },
+])('checks the in-flight ordinary owner detail after $refresh', async ({ changes, reversedLists }) => {
+  fake.http.mockResolvedValueOnce(admitted());
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  const task = { sharedTaskId: 'owned-task', sessionId: 'session', hostDeviceId: 'host', ownerAccountId: 'guest' };
+  const refreshed = { ...task, ...changes };
+  const detail = { ...task, status: 'active' };
+  const listPath = '/api/device-link/shared-tasks';
+  const detailPath = listPath + '/' + task.sharedTaskId;
+  const get = { method: 'GET' };
+  const legacy = vi.fn();
+  const detailStarted = Promise.withResolvers<void>();
+  const delayedDetail = Promise.withResolvers<Response>();
+  const listStarted = Promise.withResolvers<void>();
+  const delayedList = Promise.withResolvers<Response>();
+  let listReads = 0, detailReads = 0;
+  fake.http.mockImplementation(async (url: string) => {
+    if (url.endsWith('/' + task.sharedTaskId)) {
+      if (++detailReads !== 1) return Response.json({ ...refreshed, status: 'active' });
+      detailStarted.resolve();
+      return delayedDetail.promise;
+    }
+    expect(url).toMatch(/\/api\/agent-net\/sharing\/shared-tasks$/);
+    if (++listReads === 1) return Response.json({ sharedTasks: [task] });
+    if (listReads === 2 && reversedLists) {
+      listStarted.resolve();
+      return delayedList.promise;
+    }
+    return Response.json({ sharedTasks: [refreshed] });
+  });
+
+  await requestMobileAgentNetSharedTask(listPath, get, context, legacy);
+  const pending = requestMobileAgentNetSharedTask(detailPath, get, context, legacy);
+  await detailStarted.promise;
+  const olderList = reversedLists ? requestMobileAgentNetSharedTask(listPath, get, context, legacy) : null;
+  if (olderList) await listStarted.promise;
+  await expect(requestMobileAgentNetSharedTask(listPath, get, context, legacy)).resolves.toMatchObject({ sharedTasks: [refreshed] });
+  if (olderList) {
+    delayedList.resolve(Response.json({ sharedTasks: [task] }));
+    await expect(olderList).resolves.toMatchObject({ sharedTasks: [task] });
+  }
+  delayedDetail.resolve(Response.json(detail));
+  if (refreshed.hostDeviceId === task.hostDeviceId && refreshed.sessionId === task.sessionId) {
+    await expect(pending).resolves.toEqual(detail);
+  } else {
+    await expect(pending).rejects.toThrow('AGENT_NET_SHARING_ROUTE_CONFLICT');
+  }
+  await expect(requestMobileAgentNetSharedTask(detailPath, get, context, legacy)).resolves.toEqual({ ...refreshed, status: 'active' });
+  expect(legacy).not.toHaveBeenCalled();
+});
+
 it('recovers a cross-region guest even when the remote owner has the same raw account ID', async () => {
   receipt.region = 'cn'; fake.http.mockResolvedValueOnce(admitted());
   await joinMobileAgentNetSharedTask(link(), 'Guest', context);
@@ -109,17 +198,131 @@ it('recovers a cross-region guest even when the remote owner has the same raw ac
   expect(book().routes.find((r: any) => r.resourceId === 'recovered-task')).toMatchObject({ memberId: 'recovered-member', region: 'cn' });
   expect(legacy).not.toHaveBeenCalled();
 });
+it('does not reuse a previous guest listing after departure and readmission to the same task', async () => {
+  const row = { sharedTaskId: receipt.resourceId, sessionId: 'previous-session', hostDeviceId: 'host', ownerAccountId: 'remote-owner', title: 'Previous', revision: 1 };
+  let page: Record<string, unknown> = { sharedTasks: [row] };
+  fake.http.mockImplementation(async (url: string) => url.endsWith('/join') ? admitted() : Response.json(page));
+  const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn());
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [row] });
+  await requestMobileAgentNetSharedTask('/api/device-link/shared-tasks/private-task/leave', { method: 'POST', body: {} }, context, vi.fn());
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  page = { sharedTasks: [], authorityIncomplete: true };
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [], unavailableSharedTaskIds: [receipt.resourceId] });
+  expect(book().routes[0].retired).toBe(false);
+});
+it.each([
+  { late: 'the previous listing', lists: true },
+  { late: 'a listing without the task', lists: false },
+])('ignores $late that arrives after a quick departure and readmission to the same task', async ({ lists }) => {
+  const row = { sharedTaskId: receipt.resourceId, sessionId: 'previous-session', hostDeviceId: 'host', ownerAccountId: 'remote-owner', title: 'Previous', revision: 1 };
+  let page: Record<string, unknown> = { sharedTasks: [row] };
+  let held: PromiseWithResolvers<Response> | null = null;
+  const started = Promise.withResolvers<void>();
+  fake.http.mockImplementation(async (url: string, init: RequestInit) => {
+    if (url.endsWith('/join')) return admitted();
+    if (url.endsWith('/leave')) return Response.json({});
+    if (held && (init.method ?? 'GET') === 'GET' && url.endsWith('/sharing/shared-tasks')) {
+      const pending = held; held = null; started.resolve(); return pending.promise;
+    }
+    return Response.json(page);
+  });
+  const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn()) as
+    Promise<{ sharedTasks: unknown[]; unavailableSharedTaskIds: string[] }>;
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); },
+    getHello: () => ({ deviceName: 'Phone', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }) };
+  const primary = new RoutedDeviceLinkClient(options), stop = bindMobileAgentNetSharing(primary, options, context);
+  const peer = sharedTaskHostPeer(receipt.resourceId, 'host');
+  try {
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [row] });
+    const response = Promise.withResolvers<Response>();
+    held = response;
+    const late = list();
+    await started.promise;
+    await requestMobileAgentNetSharedTask('/api/device-link/shared-tasks/private-task/leave', { method: 'POST', body: {} }, context, vi.fn());
+    await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+    const readmitted = book().routes[0];
+    expect(readmitted).toMatchObject({ memberId: 'guest-member', retired: false });
+    await vi.waitFor(() => expect(primary.connectionFor(peer)).not.toBe(primary), { interval: 1 });
+    const halt = vi.spyOn(primary.connectionFor(peer), 'stop');
+    response.resolve(Response.json({ sharedTasks: lists ? [row] : [] }));
+    await late;
+    expect(halt).not.toHaveBeenCalled();
+    expect(book().routes[0]).toEqual(readmitted);
+
+    page = { sharedTasks: [], authorityIncomplete: true };
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [], unavailableSharedTaskIds: [receipt.resourceId] });
+    expect(halt).not.toHaveBeenCalled();
+
+    const current = { ...row, sessionId: 'current-session', title: 'Current' };
+    page = { sharedTasks: [current] };
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [current] });
+    page = { sharedTasks: [], authorityIncomplete: true };
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [current], unavailableSharedTaskIds: [receipt.resourceId] });
+    page = { sharedTasks: [] };
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [], unavailableSharedTaskIds: [] });
+    expect(halt).toHaveBeenCalled();
+  } finally { stop(); }
+});
+it('only retains an unlisted guest peer while its own origin is incomplete and has not confirmed removal', async () => {
+  let incomplete = true;
+  fake.http.mockImplementation(async (url: string) => url.endsWith('/join') ? admitted()
+    : Response.json({ sharedTasks: [], authorityIncomplete: incomplete, unavailableSharedTaskIds: [] }));
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn());
+  const peer = sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId);
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [], pendingGuestPeers: new Set([peer]) });
+  incomplete = false;
+  await expect(list()).resolves.not.toHaveProperty('pendingGuestPeers');
+  incomplete = true;
+  await expect(list()).resolves.not.toHaveProperty('pendingGuestPeers');
+});
+
+it('keeps a joined guest task listed as unavailable while its origin returns an incomplete list, and parks it once a complete list omits it', async () => {
+  const row = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: 'host', ownerAccountId: 'remote-owner', title: 'Partial', revision: 1 };
+  let page: Record<string, unknown> = { sharedTasks: [row] };
+  fake.http.mockImplementation(async (url: string) => url.endsWith('/join') ? admitted() : Response.json(page));
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); },
+    getHello: () => ({ deviceName: 'Phone', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }) };
+  const primary = new RoutedDeviceLinkClient(options), stop = bindMobileAgentNetSharing(primary, options, context);
+  const peer = sharedTaskHostPeer(receipt.resourceId, 'host');
+  try {
+    await vi.waitFor(() => expect(primary.connectionFor(peer)).not.toBe(primary), { interval: 1 });
+    const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn()) as
+      Promise<{ sharedTasks: unknown[]; unavailableSharedTaskIds: string[]; authorityIncomplete?: true }>;
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [row], unavailableSharedTaskIds: [] });
+    const halt = vi.spyOn(primary.connectionFor(peer), 'stop');
+
+    page = { sharedTasks: [], unavailableSharedTaskIds: ['elsewhere-task'], authorityIncomplete: true };
+    const partial = await list();
+    expect(partial.authorityIncomplete).toBe(true);
+    expect(partial.sharedTasks).toEqual([row]);
+    expect(new Set(partial.unavailableSharedTaskIds)).toEqual(new Set([receipt.resourceId, 'elsewhere-task']));
+    expect(halt).not.toHaveBeenCalled();
+    expect(book().routes[0]).toMatchObject({ memberId: 'guest-member', retired: false });
+
+    page = { sharedTasks: [] };
+    const complete = await list();
+    expect(complete).toMatchObject({ sharedTasks: [], unavailableSharedTaskIds: [] });
+    expect(complete.authorityIncomplete).toBeUndefined();
+    expect(halt).toHaveBeenCalled();
+  } finally { stop(); }
+});
 it('joins and pins an invited private task without official enrollment or account token disclosure', async () => {
   fake.http.mockImplementation(async (url: string, init: RequestInit) => {
     expect(url).toBe('https://friend.example.test/api/agent-net/sharing/shared-tasks/join');
     const authorization = new Headers(init.headers).get('authorization')!; expect(authorization).toMatch(/^AgentNetIdentity /);
     const value = JSON.parse(Buffer.from(authorization.slice('AgentNetIdentity '.length), 'base64url').toString());
-    expect(value.card).toBe('unit-limited-card'); expect(verifyRequestProof(value.signingKey, value.proof, 'POST', new URL(url).pathname, String(init.body), Date.now())).toBe(true);
+    expect(value.card.endsWith('.' + UNIT_CARD_SIGNATURE)).toBe(true); expect(verifyRequestProof(value.signingKey, value.proof, 'POST', new URL(url).pathname, String(init.body), Date.now())).toBe(true);
     return admitted();
   });
   await expect(joinMobileAgentNetSharedTask(link(), 'Guest', context)).resolves.toMatchObject({ memberId: 'guest-member' });
   expect(book().routes[0]).toMatchObject({ server: 'https://friend.example.test', rootPublicKey: receipt.rootPublicKey });
-  expect(JSON.stringify(book())).not.toContain(receipt.invitation); expect(JSON.stringify(book())).not.toContain('unit-limited-card');
+  expect(JSON.stringify(book())).not.toContain(receipt.invitation); expect(JSON.stringify(book())).not.toContain(UNIT_CARD_SIGNATURE);
   expect([...fake.secure.values()].every(value => /^[A-Za-z0-9_-]{43}$/.test(value))).toBe(true);
   const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
     createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); },
@@ -145,4 +348,26 @@ it('rejects a conflicting root before contacting it and rejects a late success a
   await vi.waitFor(() => expect(finish).toBeTypeOf('function'), { interval: 1 });
   setMobileAuthOwner('different'); finish(admitted()); await expect(pending).rejects.toThrow();
   expect(book().routes.map((r: any) => r.resourceId)).toEqual(['private-task']);
+});
+it('reports transport channel blockers for Agent-Net and legacy shared tasks', async () => {
+  fake.http.mockImplementation(async () => admitted());
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  expect(mobileAgentNetSharedTaskTransportBlocker('private-task')).toBeNull();
+  fake.preferences = { ready: true, enabled: false, onlyEncrypted: false };
+  expect(mobileAgentNetSharedTaskTransportBlocker('private-task')).toBe('agent-net-disabled');
+  fake.nativeAvailable = false;
+  expect(mobileAgentNetSharedTaskTransportBlocker('private-task')).toBe('agent-net-update-required');
+  fake.nativeAvailable = true;
+  fake.preferences = { ready: true, enabled: true, onlyEncrypted: true };
+  expect(mobileAgentNetSharedTaskTransportBlocker('private-task')).toBeNull();
+  expect(mobileAgentNetSharedTaskTransportBlocker('legacy-task')).toBe('only-encrypted-blocks-legacy');
+  expect(mobileAgentNetSharedTaskTransportBlocker('legacy-task', { isOwner: true })).toBeNull();
+  expect(mobileAgentNetSharedTaskTransportPolicy()).toEqual({ relayEnforcesAgentNet: false, onlyEncrypted: true });
+  fake.preferences = { ready: true, enabled: true, onlyEncrypted: false };
+  fake.relay = { agentNetOnly: true };
+  expect(mobileAgentNetSharedTaskTransportBlocker('legacy-task')).toBe('relay-blocks-legacy');
+  expect(mobileAgentNetSharedTaskTransportBlocker('legacy-task', { isOwner: true })).toBeNull();
+  expect(mobileAgentNetSharedTaskTransportPolicy()).toEqual({ relayEnforcesAgentNet: true, onlyEncrypted: false });
+  fake.preferences = { ready: true, enabled: true, onlyEncrypted: true };
+  expect(mobileAgentNetSharedTaskTransportBlocker('legacy-task')).toBe('relay-blocks-legacy');
 });

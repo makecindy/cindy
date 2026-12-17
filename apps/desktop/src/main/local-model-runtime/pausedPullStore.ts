@@ -78,7 +78,6 @@ export function createPausedPullStore(filePath: string) {
       try {
         await unlink(filePath);
       } catch {
-        /* already gone */
       }
       return;
     }

@@ -10,7 +10,6 @@ const channel = app => {
     : caps?.experimental?.[key] ? { key, method: 'cindy/view-state/set' } : undefined;
 };
 
-// Reject values JSON.stringify would silently change; never invoke state accessors.
 function snapshot(value) {
   const invalid = () => { throw failure(-32602); };
   if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
@@ -50,8 +49,6 @@ function snapshot(value) {
  * @returns {import('@cindy/ext-apps').ViewState<T>}
  */
 export function createViewState(app, initial, { debounceMs = 500 } = {}) {
-  // Initialization is only the first snapshot. Component remounts share the
-  // App's current draft, acknowledgements and single-flight writer.
   const existing = controllers.get(app);
   if (existing) return existing;
   const route = channel(app);
@@ -59,7 +56,7 @@ export function createViewState(app, initial, { debounceMs = 500 } = {}) {
   const saved = route && app.getHostContext()?.[route.key];
   if (saved && typeof saved === 'object' && !Array.isArray(saved) &&
       Object.hasOwn(initial, 'version') && Object.hasOwn(saved, 'version') && saved.version === initial.version) {
-    try { snapshot(saved); value = saved; } catch { /* Invalid history must not erase itself. */ }
+    try { snapshot(saved); value = saved; } catch { }
   }
   function entry(next) {
     try { return { value: next, json: snapshot(next) }; }
@@ -74,7 +71,6 @@ export function createViewState(app, initial, { debounceMs = 500 } = {}) {
   function warn(item, error) {
     if (item.warned) return;
     item.warned = true;
-    // Never print the state, server error message or any other plugin-controlled text.
     console.warn(error?.code === -32602 ? 'VIEW_STATE_INVALID' : 'VIEW_STATE_SAVE_FAILED');
   }
   function pump() {

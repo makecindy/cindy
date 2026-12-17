@@ -1,26 +1,13 @@
-/**
- * Managed cloud instances only: the settings half of an instance handover.
- *
- * CIS copies an allowlist of work files from one member's instance to another's
- * and never reads or writes settings itself. This module is how the settings
- * travel: the source instance keeps a small snapshot of its owner's portable
- * preferences on disk (the same stores new-computer setup copies, which hold no
- * credentials and nothing tied to one machine or account), and the receiving
- * instance applies a snapshot it finds in its inbox the next time it starts.
- * Values the receiver already chose are never overwritten.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { splitSettingsValues } from '../setup-migration/plan.js';
 import { SETUP_SETTINGS_GROUPS, type SetupSettingsGroup } from '../setup-migration/settingsGroups.js';
 
-/** File name CIS looks for under `owners/<key>/handover/` and writes into `handover-inbox/<id>/`. */
 export const HANDOVER_SETTINGS_FILE = 'portable-settings.v1.json';
 export const HANDOVER_SETTINGS_DIRECTORY = 'handover';
 export const HANDOVER_INBOX_DIRECTORY = 'handover-inbox';
 const MAX_BYTES = 256 * 1024;
-/** How this installation updates itself is the managed runtime's business, not its owner's preference. */
 const NOT_FOR_HANDOVER: ReadonlySet<string> = new Set(['autoUpdate', 'updateChannel']);
 
 export interface HandoverSettingsSnapshot {
@@ -31,7 +18,6 @@ export interface HandoverSettingsSnapshot {
 const portableGroups = (groups: readonly SetupSettingsGroup[], platform: NodeJS.Platform) =>
   groups.filter((group) => !NOT_FOR_HANDOVER.has(group.id) && (!group.platforms || group.platforms.includes(platform)));
 
-/** What the owner changed from the defaults, group by group. A store that cannot be read is left out. */
 export function collectHandoverSettings(
   groups: readonly SetupSettingsGroup[] = SETUP_SETTINGS_GROUPS,
   platform: NodeJS.Platform = process.platform,
@@ -49,10 +35,6 @@ export function collectHandoverSettings(
   return { version: 1, groups: out };
 }
 
-/**
- * Keeps `<ownerDirectory>/handover/portable-settings.v1.json` equal to the current snapshot.
- * Synchronous on purpose: it also runs while the app is quitting. Returns whether it wrote.
- */
 export function writeHandoverSettings(
   ownerDirectory: string,
   groups: readonly SetupSettingsGroup[] = SETUP_SETTINGS_GROUPS,
@@ -65,7 +47,6 @@ export function writeHandoverSettings(
   try {
     if (fs.readFileSync(file, 'utf8') === body) return false;
   } catch {
-    // Not there yet, or unreadable: write it afresh.
   }
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const temporary = `${file}.${process.pid}.tmp`;
@@ -89,11 +70,6 @@ function parseSnapshot(raw: string): HandoverSettingsSnapshot | null {
   return snapshot as HandoverSettingsSnapshot;
 }
 
-/**
- * Applies every snapshot waiting in `<userDataDirectory>/handover-inbox/<id>/` and removes it,
- * whether or not it could be used: an inbox entry is offered once. Each store validates the
- * values itself and drops what it does not know. Returns the groups that received a value.
- */
 export async function applyHandoverInbox(
   userDataDirectory: string,
   groups: readonly SetupSettingsGroup[] = SETUP_SETTINGS_GROUPS,
@@ -121,14 +97,11 @@ export async function applyHandoverInbox(
         const group = known.get(id);
         if (!group) continue;
         try {
-          // Only keys the receiver left at their defaults; their own choices stay.
           if (await group.settings.applyPatch((customizedHere) => splitSettingsValues(values, customizedHere).apply)) applied.add(id);
         } catch {
-          // One store refusing its values does not stop the others.
         }
       }
     } catch {
-      // Missing or unreadable: nothing to apply from this entry.
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
@@ -136,11 +109,6 @@ export async function applyHandoverInbox(
   return [...applied];
 }
 
-/**
- * Applies the inbox once the instance's own member is the active owner, then keeps the snapshot
- * current: on a slow timer and once more while quitting, so a handover finds the latest values
- * even when the instance has been asleep since.
- */
 export function startCloudHandoverSettings(deps: {
   membershipId: string;
   activeOwnerId: () => string | null;
@@ -166,7 +134,6 @@ export function startCloudHandoverSettings(deps: {
       running = false;
     }
   };
-  // The owner is committed some time after start; the first passes simply find nobody yet.
   const early = setInterval(() => {
     if (applied) clearInterval(early);
     else void pass();
@@ -178,7 +145,6 @@ export function startCloudHandoverSettings(deps: {
   return () => {
     clearInterval(early);
     clearInterval(steady);
-    // Last word before the volume is left alone; never before the inbox was applied.
     if (applied && deps.activeOwnerId() === deps.membershipId) {
       try {
         writeHandoverSettings(deps.ownerDirectory());

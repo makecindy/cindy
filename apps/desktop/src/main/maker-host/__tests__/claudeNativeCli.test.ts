@@ -1,10 +1,8 @@
-/**
- * claude-native-cli —— 内置 Claude Code CLI 的登录态读取、登录拉起与代理 env。
- * CLI 子进程用假 child 代替;代理解析与 SOCKS 桥 mock 掉。
- */
 import { EventEmitter } from 'node:events';
+import { homedir } from 'node:os';
+import path from 'node:path';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   binary: '/opt/cindy/claude' as string | null,
@@ -14,11 +12,11 @@ const h = vi.hoisted(() => ({
   bridge: vi.fn(async () => 'http://127.0.0.1:5555'),
   spawn: vi.fn(),
   workers: [] as EventEmitter[],
+  cloudExecution: undefined as { assertCurrent: () => void } | undefined,
 }));
 
 vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/tmp/cindy-test-user-data' } }));
 vi.mock('@cindy/maker-core', async () => {
-  // Keep the real status parser under test; only the ambient env is stubbed.
   const actual = await vi.importActual<typeof import('@cindy/maker-core')>('@cindy/maker-core');
   return { cleanProcessEnv: () => ({ PATH: '/usr/bin' }), parseClaudeCliLoginStatus: actual.parseClaudeCliLoginStatus };
 });
@@ -38,13 +36,12 @@ vi.mock('@cindy/anthropic-compat-proxy', async (original) => ({
 }));
 vi.mock('../cli-proxy-bridge.js', () => ({ ensureCliProxyBridge: h.bridge }));
 vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: vi.fn() }));
+vi.mock('../../host-settings/managementCalls.js', () => ({ cloudManagementExecution: () => h.cloudExecution }));
 vi.mock('node:worker_threads', () => ({
   Worker: class extends EventEmitter {
     constructor(_file: string, { workerData }: { workerData: { binary: string; env: NodeJS.ProcessEnv } }) {
       super();
       h.workers.push(this);
-      // The worker transport is simulated; existing status/login cases still
-      // drive the production client and observe the public authentication result.
       const child = h.spawn(workerData.binary, ['auth', 'status', '--json'], { env: workerData.env });
       let stdout = '';
       child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
@@ -55,10 +52,14 @@ vi.mock('node:worker_threads', () => ({
 }));
 
 import {
+  CLAUDE_LOGIN_ARGS_ENV,
+  CLAUDE_LOGIN_CANCELLED_EXIT_CODE,
+  CLAUDE_LOGIN_CLI_ENV,
   claudeCliNetworkEnv,
   parseClaudeCliLoginStatus,
   parseClaudeCliPlanUsageLine,
   peekClaudeCliLoginStatus,
+  quoteWindowsCommandLineArg,
   readClaudeCliPlanUsage,
   readClaudeCliLoginStatus,
   refreshClaudeCliLoginStatus,
@@ -66,6 +67,8 @@ import {
   resetClaudeNativeCliForTest,
   runClaudeCliLogin,
 } from '../claude-native-cli.desktop.js';
+import { publishClaudeCliLoginStatus } from '../claude-native-cli-status.js';
+import { claudeCliPlanUsageStartedAt } from '../claude-native-cli.js';
 
 type FakeChild = EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn> };
 
@@ -117,12 +120,10 @@ beforeEach(() => {
 });
 
 describe('parseClaudeCliLoginStatus', () => {
-  // Unit: official auth status already exposes the tier, but our parser discarded it.
   it.each(['max_5x', 'max_20x', 'future_tier'])('preserves the upstream tier %s without guessing a product name', planTier => {
     expect(parseClaudeCliLoginStatus(JSON.stringify({ ...JSON.parse(SUBSCRIPTION), planTier })))
       .toMatchObject({ subscriptionType: 'max', planTier });
   });
-  // Login expiry is advisory metadata from the official CLI, never an auth verdict.
   it.each(['2026-12-01T12:00:00.000Z', '2020-01-01T00:00:00.000Z'])('preserves a valid login deadline without signing the account out (%s)', (loginExpiresAt) => {
     expect(parseClaudeCliLoginStatus(JSON.stringify({ ...JSON.parse(SUBSCRIPTION), loginExpiresAt })))
       .toMatchObject({ loggedIn: true, loginExpiresAt });
@@ -189,10 +190,10 @@ describe('claudeCliNetworkEnv', () => {
     await expect(claudeCliNetworkEnv()).resolves.toEqual({
       HTTPS_PROXY: 'http://127.0.0.1:5555',
       https_proxy: 'http://127.0.0.1:5555',
+      CINDY_CLI_PROXY_BRIDGE_URL: 'http://127.0.0.1:5555',
       NO_PROXY: 'localhost,127.0.0.1,::1',
       no_proxy: 'localhost,127.0.0.1,::1',
     });
-    // 桥拿到的是逐目标解析器,而不是「对 api.anthropic.com 解析出的那一个代理」。
     expect(h.bridge).toHaveBeenCalledWith(expect.any(Function));
   });
 
@@ -202,6 +203,7 @@ describe('claudeCliNetworkEnv', () => {
     await expect(claudeCliNetworkEnv()).resolves.toEqual({
       HTTPS_PROXY: 'http://127.0.0.1:5555',
       https_proxy: 'http://127.0.0.1:5555',
+      CINDY_CLI_PROXY_BRIDGE_URL: 'http://127.0.0.1:5555',
     });
   });
 
@@ -217,8 +219,6 @@ describe('claudeCliNetworkEnv', () => {
 });
 
 describe('登录态读取', () => {
-  // Standard: a display-name-only refresh must update the cached card and notify
-  // observers even when the CLI's legacy subscription classification is unchanged.
   it('publishes an official display-name change from the worker result', async () => {
     const listener = vi.fn();
     onClaudeCliLoginStatusChange(listener);
@@ -230,8 +230,6 @@ describe('登录态读取', () => {
     expect(listener).toHaveBeenCalledTimes(2);
     expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ planDisplayName: 'Ultra' }));
   });
-  // Standard: identity verification must not accept stale default metadata, and
-  // a forced post-login read must run after any earlier in-flight profile read.
   it('requires a fresh default identity while ordinary display retains its fallback', async () => {
     h.spawn.mockImplementationOnce(() => fakeChild({ stdout: SUBSCRIPTION }));
     await refreshClaudeCliLoginStatus();
@@ -252,8 +250,6 @@ describe('登录态读取', () => {
     await expect(fresh).resolves.toEqual({ loggedIn: false });
     expect(h.spawn).toHaveBeenCalledTimes(2);
   });
-  // KFJS unit regression: a worker dying before its response must release the
-  // in-flight status query and keep the previous login result (no hung refresh).
   it('worker 提前退出时保留上次状态，force 可以重新查询', async () => {
     h.spawn.mockImplementationOnce(() => fakeChild({ stdout: SUBSCRIPTION }));
     await refreshClaudeCliLoginStatus();
@@ -280,7 +276,6 @@ describe('登录态读取', () => {
     h.binary = null;
     await expect(refreshClaudeCliLoginStatus()).resolves.toEqual({ loggedIn: false });
     expect(h.spawn).not.toHaveBeenCalled();
-    // 启动期二进制准备完成后的补读:不能被上一次「未就绪」挡在 30s 退避里。
     h.binary = '/opt/cindy/claude';
     h.spawn.mockImplementation(() => fakeChild({ stdout: SUBSCRIPTION }));
     await expect(readClaudeCliLoginStatus()).resolves.toMatchObject({ loggedIn: true });
@@ -304,7 +299,6 @@ describe('登录态读取', () => {
     expect(h.spawn).toHaveBeenCalledTimes(1);
     release();
     await vi.waitFor(() => expect(peekClaudeCliLoginStatus()).toMatchObject({ loggedIn: true }));
-    // 有新鲜缓存时直接返回,不再拉起。
     await expect(readClaudeCliLoginStatus({ maxAgeMs: 30_000, staleWhileRevalidate: true })).resolves.toMatchObject({
       loggedIn: true,
     });
@@ -313,8 +307,10 @@ describe('登录态读取', () => {
 });
 
 describe('runClaudeCliLogin', () => {
-  // The explicit renew action used to return the still-valid login without opening
-  // the official flow. Its directory and expected identity must survive all three calls.
+  const realPlatform = process.platform;
+  beforeEach(() => Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true }));
+  afterEach(() => Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true }));
+
   it('renews only the selected profile and checks its identity and new deadline', async () => {
     const loginExpiresAt = '2026-12-12T00:00:00.000Z';
     h.spawn
@@ -364,7 +360,7 @@ describe('runClaudeCliLogin', () => {
     expect(argsOf(h.spawn.mock.calls[0])).toEqual(['auth', 'status', '--json']);
   });
 
-  it('拉起 `claude auth login --claudeai`,完成后以重读的登录态为结论', async () => {
+  it('拉起 `claude auth login --claudeai`,完成后以重读的登录态为结论(macOS / Linux 直接拉起)', async () => {
     h.spawn
       .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
       .mockImplementationOnce(() => fakeChild({ stdout: 'Login successful.', code: 0 }))
@@ -389,6 +385,116 @@ describe('runClaudeCliLogin', () => {
     expect(login.kill).toHaveBeenCalled();
   });
 
+  describe('Windows 可见控制台登录', () => {
+    const SUPERVISOR_EXE = /System32[\\/]WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/i;
+    const decodeSupervisor = (args: string[]) => Buffer.from(args[args.indexOf('-EncodedCommand') + 1]!, 'base64').toString('utf16le');
+    const supervisorChild = (onEnd: (child: FakeChild) => void) => {
+      const child = Object.assign(fakeChild('hang'), { stdin: Object.assign(new EventEmitter(), { end: vi.fn() }) });
+      child.stdin.end.mockImplementation(() => onEnd(child));
+      return child;
+    };
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      h.binary = 'C:\\Users\\a%OS%b!c\\AppData\\Roaming\\Cindy\\claude.exe';
+    });
+
+    it('经隐藏的 PowerShell 看护进程用 Start-Process 打开官方 CLI 的可见控制台,CLI 路径与实参只经环境变量传入', async () => {
+      h.spawn
+        .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
+        .mockImplementationOnce(() => fakeChild({ code: 0 }))
+        .mockImplementationOnce(() => fakeChild({ stdout: SUBSCRIPTION }));
+      await expect(runClaudeCliLogin(new AbortController().signal)).resolves.toMatchObject({ ok: true });
+      expect(h.spawn.mock.calls[0]![0]).toBe(h.binary);
+      const [file, args, options] = h.spawn.mock.calls[1]! as [string, string[], { env: Record<string, string> }];
+      expect(file).toMatch(SUPERVISOR_EXE);
+      expect(args.slice(0, 4)).toEqual(['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand']);
+      expect(args.join(' ')).not.toContain('%OS%');
+      const script = decodeSupervisor(args);
+      expect(script).toContain(`Start-Process -FilePath $env:${CLAUDE_LOGIN_CLI_ENV} -ArgumentList $env:${CLAUDE_LOGIN_ARGS_ENV} -WindowStyle Normal -PassThru`);
+      expect(script).toContain('$p.Kill()');
+      expect(script).toContain(`exit ${CLAUDE_LOGIN_CANCELLED_EXIT_CODE}`);
+      expect(options).toMatchObject({ stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+      expect(options.env).toMatchObject({ [CLAUDE_LOGIN_CLI_ENV]: h.binary, [CLAUDE_LOGIN_ARGS_ENV]: 'auth login --claudeai' });
+      expect(options).not.toHaveProperty('windowsVerbatimArguments');
+    });
+
+    it('续签时的 --email 按 Windows 命令行规则加引号后只经环境变量传给 CLI,不经过 cmd', async () => {
+      const email = 'a&calc|b^c"d%OS%@example.com';
+      h.spawn
+        .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
+        .mockImplementationOnce(() => fakeChild({ code: 0 }))
+        .mockImplementationOnce(() => fakeChild({ stdout: SUBSCRIPTION }));
+      await runClaudeCliLogin(new AbortController().signal, undefined, { expectedEmail: email });
+      const [file, args, options] = h.spawn.mock.calls[1]! as [string, string[], { env: Record<string, string> }];
+      expect(file).not.toMatch(/cmd\.exe$/i);
+      expect(args.join(' ')).not.toContain('example.com');
+      expect(options.env[CLAUDE_LOGIN_ARGS_ENV]).toBe('auth login --claudeai --email "a&calc|b^c\\"d%OS%@example.com"');
+    });
+
+    it.each([
+      ['claude.exe', 'claude.exe'],
+      ['', '""'],
+      ['x y', '"x y"'],
+      ['a"b', '"a\\"b"'],
+      ['a\\"b', '"a\\\\\\"b"'],
+      ['x y\\', '"x y\\\\"'],
+      ['C:\\a b\\', '"C:\\a b\\\\"'],
+    ])('quoteWindowsCommandLineArg(%j) → %s', (arg, quoted) => {
+      expect(quoteWindowsCommandLineArg(arg)).toBe(quoted);
+    });
+
+    it('取消时关闭看护进程的标准输入,由它按进程句柄结束 CLI;不直接结束看护进程,也不按 PID 拉起 taskkill', async () => {
+      const login = supervisorChild((child) => setImmediate(() => child.emit('close', CLAUDE_LOGIN_CANCELLED_EXIT_CODE)));
+      h.spawn
+        .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
+        .mockImplementationOnce(() => login);
+      const abort = new AbortController();
+      const pending = runClaudeCliLogin(abort.signal);
+      await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+      abort.abort();
+      await expect(pending).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
+      expect(login.stdin.end).toHaveBeenCalledOnce();
+      expect(login.kill).not.toHaveBeenCalled();
+      expect(h.spawn).toHaveBeenCalledTimes(2);
+    });
+
+    it('看护进程 5 秒内没有退出时才结束看护进程本身', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const login = supervisorChild(() => {});
+        h.spawn
+          .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
+          .mockImplementationOnce(() => login);
+        const abort = new AbortController();
+        const pending = runClaudeCliLogin(abort.signal);
+        await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+        abort.abort();
+        expect(login.stdin.end).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(login.kill).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(login.kill).toHaveBeenCalledOnce();
+        await expect(pending).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('云端执行时不开可见控制台:直接拉起 CLI 并保留管道,授权码才能经 stdin 回写', async () => {
+      h.cloudExecution = { assertCurrent: () => {} };
+      onTestFinished(() => { h.cloudExecution = undefined; });
+      h.spawn
+        .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
+        .mockImplementationOnce(() => fakeChild({ code: 0 }))
+        .mockImplementationOnce(() => fakeChild({ stdout: SUBSCRIPTION }));
+      await expect(runClaudeCliLogin(new AbortController().signal)).resolves.toMatchObject({ ok: true });
+      const [file, args, options] = h.spawn.mock.calls[1]!;
+      expect(file).toBe(h.binary);
+      expect(args).toEqual(['auth', 'login', '--claudeai']);
+      expect(options).toMatchObject({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    });
+  });
+
   it('内置 CLI 不可用 → local_unavailable', async () => {
     h.binary = null;
     await expect(runClaudeCliLogin(new AbortController().signal)).resolves.toEqual({
@@ -403,7 +509,6 @@ type FakeSdkChild = FakeChild & {
   stdin: EventEmitter & { write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
 };
 
-/** SDK 模式的假 CLI:收到 get_usage 请求后按 reply 回一行(reply 为 null 时不回)。 */
 function fakeSdkChild(reply: (requestId: string) => unknown, exitOnEof = true): FakeSdkChild {
   const child = fakeChild('hang') as FakeSdkChild;
   const stdin = new EventEmitter() as FakeSdkChild['stdin'];
@@ -450,7 +555,7 @@ describe('readClaudeCliPlanUsage', () => {
     expect(child.kill).not.toHaveBeenCalled();
   });
 
-  it('已返回额度后仍未退出的 CLI 在宽限期结束时被回收', async () => {
+  it('收到 EOF 后允许 CLI 用 >3s 完成退出与 OAuth 凭证落盘而不强杀', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const child = fakeSdkChild((id) => ({
@@ -459,13 +564,252 @@ describe('readClaudeCliPlanUsage', () => {
       }), false);
       h.spawn.mockReturnValue(child);
       await expect(readClaudeCliPlanUsage()).resolves.toEqual({ rateLimits: RATE_LIMITS });
-      await vi.advanceTimersByTimeAsync(2_999);
+      await vi.advanceTimersByTimeAsync(11_000);
       expect(child.kill).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+      child.emit('close', 0);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(child.kill).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('已返回额度后仍卡死的 CLI 先在 25s 宽限后发 SIGTERM，5s 后仍未退出才 SIGKILL', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stubborn = fakeSdkChild((id) => ({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+      }), false);
+      stubborn.kill = vi.fn((signal?: NodeJS.Signals | number) => {
+        if (signal === 'SIGKILL') setImmediate(() => stubborn.emit('close', null));
+        return true;
+      });
+      h.spawn.mockReturnValueOnce(stubborn);
+      await expect(readClaudeCliPlanUsage()).resolves.toEqual({ rateLimits: RATE_LIMITS });
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(stubborn.kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stubborn.kill).toHaveBeenCalledTimes(1);
+      expect(stubborn.kill).toHaveBeenLastCalledWith('SIGTERM');
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(stubborn.kill).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stubborn.kill).toHaveBeenLastCalledWith('SIGKILL');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const polite = fakeSdkChild((id) => ({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+      }), false);
+      h.spawn.mockReturnValueOnce(polite);
+      await expect(readClaudeCliPlanUsage()).resolves.toEqual({ rateLimits: RATE_LIMITS });
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(polite.kill).toHaveBeenCalledTimes(1);
+      expect(polite.kill).toHaveBeenCalledWith('SIGTERM');
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(polite.kill).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('超时或控制请求报错时也先发 EOF 让 CLI 收尾，不立即强杀', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const slow = fakeSdkChild(() => null, false);
+      h.spawn.mockReturnValueOnce(slow);
+      const pending = readClaudeCliPlanUsage();
+      const timedOut = expect(pending).rejects.toThrow('timed out');
+      await vi.advanceTimersByTimeAsync(20_000);
+      await timedOut;
+      expect(slow.stdin.end).toHaveBeenCalledOnce();
+      expect(slow.kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(slow.kill).not.toHaveBeenCalled();
+      slow.emit('close', 0);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(slow.kill).not.toHaveBeenCalled();
+
+      const errored = fakeSdkChild((id) => ({
+        type: 'control_response',
+        response: { subtype: 'error', request_id: id, error: 'temporary upstream error' },
+      }), false);
+      h.spawn.mockReturnValueOnce(errored);
+      await expect(readClaudeCliPlanUsage()).rejects.toThrow('temporary upstream error');
+      expect(errored.stdin.end).toHaveBeenCalledOnce();
+      expect(errored.kill).not.toHaveBeenCalled();
+      errored.emit('close', 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('同配置目录并发调用复用同一进程，收尾未结束时串行等待；不同目录互不阻塞', async () => {
+    let releaseFirst!: () => void;
+    const first = fakeSdkChild(() => null, false);
+    first.stdin.write = vi.fn((line: string) => {
+      const message = JSON.parse(line) as { request_id: string; request: { subtype: string } };
+      if (message.request.subtype === 'get_usage') {
+        releaseFirst = () => first.stdout.emit('data', Buffer.from(`${JSON.stringify({
+          type: 'control_response',
+          response: { subtype: 'success', request_id: message.request_id, response: { rate_limits: RATE_LIMITS } },
+        })}\n`));
+      }
+      return true;
+    });
+    const second = fakeSdkChild((id) => ({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+    }), false);
+    const otherProfile = fakeSdkChild((id) => ({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+    }), false);
+    h.spawn
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(otherProfile)
+      .mockReturnValueOnce(second);
+
+    const callA = readClaudeCliPlanUsage();
+    const callB = readClaudeCliPlanUsage(path.join(homedir(), '.claude'));
+    const callOther = readClaudeCliPlanUsage('/profiles/other');
+    await expect(callOther).resolves.toEqual({ rateLimits: RATE_LIMITS });
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    otherProfile.emit('close', 0);
+
+    releaseFirst();
+    await expect(Promise.all([callA, callB])).resolves.toEqual([
+      { rateLimits: RATE_LIMITS },
+      { rateLimits: RATE_LIMITS },
+    ]);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+
+    const callAfter = readClaudeCliPlanUsage();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+
+    first.emit('close', 0);
+    await expect(callAfter).resolves.toEqual({ rateLimits: RATE_LIMITS });
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+    second.emit('close', 0);
+  });
+
+  it('records the original probe start time for callers joining an in-flight plan usage read', async () => {
+    vi.useFakeTimers();
+    try {
+      const startTime = 1_700_000_000_000;
+      vi.setSystemTime(startTime);
+      let releaseFirst!: () => void;
+      const first = fakeSdkChild(() => null, false);
+      first.stdin.write.mockImplementation((raw: string) => {
+        const msg = JSON.parse(raw.trim());
+        if (msg.request?.subtype === 'get_usage') {
+          releaseFirst = () => {
+            first.stdout.emit('data', Buffer.from(`${JSON.stringify({
+              type: 'control_response',
+              response: { subtype: 'success', request_id: msg.request_id, response: { rate_limits: RATE_LIMITS } },
+            })}\n`));
+          };
+        }
+      });
+      h.spawn.mockReturnValueOnce(first);
+
+      const firstCall = readClaudeCliPlanUsage();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.setSystemTime(startTime + 5_000);
+      const joinedCall = readClaudeCliPlanUsage();
+      vi.setSystemTime(startTime + 6_000);
+      releaseFirst();
+
+      const [firstResult, joinedResult] = await Promise.all([firstCall, joinedCall]);
+      expect(claudeCliPlanUsageStartedAt(firstResult)).toBe(startTime);
+      expect(claudeCliPlanUsageStartedAt(joinedResult)).toBe(startTime);
+      first.emit('close', 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['默认账号', undefined],
+    ['独立配置目录', '/profiles/p1'],
+  ])('%s在额度查询未返回前换号，新账号等待旧进程退出且不复用旧账号额度', async (_label, configDir) => {
+    const rateLimitsA = { limits: [{ kind: 'session', percent: 12, resets_at: '2026-09-26T04:00:00Z' }] };
+    const rateLimitsB = { limits: [{ kind: 'session', percent: 87, resets_at: '2026-09-26T08:00:00Z' }] };
+    h.spawn.mockReturnValueOnce(fakeChild({
+      stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'a@example.com', subscriptionType: 'max' }),
+    }));
+    await refreshClaudeCliLoginStatus({ force: true, ...(configDir ? { configDir } : {}) });
+
+    let releaseA!: () => void;
+    const childA = fakeSdkChild(() => null, false);
+    childA.stdin.write = vi.fn((line: string) => {
+      const message = JSON.parse(line) as { request_id: string; request: { subtype: string } };
+      if (message.request.subtype === 'get_usage') {
+        releaseA = () => childA.stdout.emit('data', Buffer.from(`${JSON.stringify({
+          type: 'control_response',
+          response: { subtype: 'success', request_id: message.request_id, response: { rate_limits: rateLimitsA } },
+        })}\n`));
+      }
+      return true;
+    });
+    const childB = fakeSdkChild((id) => ({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: id, response: { rate_limits: rateLimitsB } },
+    }), false);
+    h.spawn.mockReturnValueOnce(childA);
+
+    const readA = readClaudeCliPlanUsage(configDir);
+    await vi.waitFor(() => expect(releaseA).toBeTypeOf('function'));
+
+    h.spawn.mockReturnValueOnce(fakeChild({
+      stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'b@example.com', subscriptionType: 'max' }),
+    }));
+    await refreshClaudeCliLoginStatus({ force: true, ...(configDir ? { configDir } : {}) });
+
+    h.spawn.mockReturnValueOnce(childB);
+    const spawnCountBeforeB = h.spawn.mock.calls.length;
+    const readB1 = readClaudeCliPlanUsage(configDir);
+    const readB2 = readClaudeCliPlanUsage(configDir ?? path.join(homedir(), '.claude'));
+
+    releaseA();
+    await expect(readA).resolves.toEqual({ rateLimits: rateLimitsA });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(h.spawn).toHaveBeenCalledTimes(spawnCountBeforeB);
+
+    childA.emit('close', 0);
+    await expect(Promise.all([readB1, readB2])).resolves.toEqual([
+      { rateLimits: rateLimitsB },
+      { rateLimits: rateLimitsB },
+    ]);
+    expect(h.spawn).toHaveBeenCalledTimes(spawnCountBeforeB + 1);
+    childB.emit('close', 0);
+  });
+
+  it('排队等待上一进程退出期间普通登录失效时，唤醒后拒绝且不拉起新进程', async () => {
+    const first = fakeSdkChild((id) => ({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+    }), false);
+    h.spawn.mockReturnValueOnce(first);
+    await expect(readClaudeCliPlanUsage()).resolves.toEqual({ rateLimits: RATE_LIMITS });
+
+    const queued = readClaudeCliPlanUsage();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    publishClaudeCliLoginStatus({
+      loggedIn: true,
+      email: 'a@example.com',
+      longLivedToken: 'settings',
+      storedLogin: false,
+    });
+    const spawnCountBeforeClose = h.spawn.mock.calls.length;
+
+    first.emit('close', 0);
+    await expect(queued).rejects.toThrow('stored login unavailable');
+    expect(h.spawn).toHaveBeenCalledTimes(spawnCountBeforeClose);
   });
 
   it('账号没有套餐余量 → null;控制请求报错 / CLI 提前退出 → 抛错', async () => {

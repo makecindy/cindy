@@ -1,9 +1,3 @@
-/**
- * Streaming SHA-256 + size for a local file.
- *
- * Hashing is a visible, cancellable stage. Do not treat "128 MiB in a few
- * hundred milliseconds" as a promise — network disks and cloud hydration vary.
- */
 import { createHash } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
 
@@ -62,7 +56,6 @@ export async function hashLocalFile(
     position += n;
     bytesRead += n;
     options.onProgress?.({ bytesRead, totalBytes });
-    // Yield so a long hash can be cancelled between chunks.
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
 

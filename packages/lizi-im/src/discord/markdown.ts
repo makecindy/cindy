@@ -43,8 +43,6 @@ function extractXdtImageLines(segment: string, imageUrls: string[]): string {
   const kept: string[] = [];
 
   for (const line of lines) {
-    // 双协议:老 xdt-image + 媒体总仓 cindy-media。复用共享解析器:线性扫描,
-    // 且未闭合引用不会吞掉其后的合法图片与正文。
     const refs = collectXdtImageRefs(line);
 
     if (refs.length > 0) {
@@ -63,24 +61,17 @@ function extractXdtImageLines(segment: string, imageUrls: string[]): string {
 }
 
 function stripHtmlTags(text: string): string {
-  // Single-pass linear scan. Strips HTML tags while preserving autolinks like
-  // <https://...>. Also strips nested/malicious fragments like "<scr<x>ipt>"
-  // (where removing inner tags would reassemble a valid tag) in one pass,
-  // without the O(n²) repeat-until-stable loop.
   const len = text.length;
   let out = '';
   let i = 0;
   while (i < len) {
-    if (text.charCodeAt(i) !== 0x3c /* < */) {
+    if (text.charCodeAt(i) !== 0x3c ) {
       out += text[i];
       i += 1;
       continue;
     }
-    // Potential tag start — probe ahead without consuming
     let j = i + 1;
-    // Optional '/' for closing tags
     if (j < len && text.charCodeAt(j) === 0x2f) j += 1;
-    // Tag name: [A-Za-z][A-Za-z0-9-]*
     const nameStart = j;
     if (j < len && isAsciiAlpha(text.charCodeAt(j))) {
       j += 1;
@@ -91,19 +82,15 @@ function stripHtmlTags(text: string): string {
       i += 1;
       continue;
     }
-    // After tag name, check what follows
     const afterName = j < len ? text.charCodeAt(j) : 0;
-    if (afterName === 0x3a /* : */) {
-      // URI scheme (autolink like <https://...>) — preserve literally
+    if (afterName === 0x3a ) {
       out += '<';
       i += 1;
       continue;
     }
-    if (afterName === 0x3c /* < */) {
-      // Nested fragment (e.g. <scr<x>ipt>) — strip to first '>'
+    if (afterName === 0x3c ) {
       while (j < len && text.charCodeAt(j) !== 0x3e) j += 1;
       if (j >= len) {
-        // No '>' in the remainder — emit rest literally (avoids O(n²) rescan)
         out += text.slice(i);
         i = len;
         continue;
@@ -111,12 +98,10 @@ function stripHtmlTags(text: string): string {
       i = j + 1;
       continue;
     }
-    if (afterName === 0x2f /* / */) {
-      // Self-closing only if '/' is immediately followed by '>' (e.g. <br/>)
+    if (afterName === 0x2f ) {
       if (j + 1 < len && text.charCodeAt(j + 1) === 0x3e) {
         i = j + 2;
       } else {
-        // Not self-closing (e.g. <owner/repo>) — preserve literally
         out += '<';
         i += 1;
       }
@@ -124,22 +109,17 @@ function stripHtmlTags(text: string): string {
     }
     if (afterName === 0x3e || afterName === 0x20 || afterName === 0x09 ||
         afterName === 0x0a || afterName === 0x0c || afterName === 0x0d) {
-      // Valid HTML tag — scan for '>', also stop at '<' to stay O(n)
       while (j < len && text.charCodeAt(j) !== 0x3e && text.charCodeAt(j) !== 0x3c) j += 1;
       if (j < len && text.charCodeAt(j) === 0x3e) {
         i = j + 1;
       } else if (j >= len) {
-        // End-of-string — no closing '>', emit rest literally (avoids O(n²))
         out += text.slice(i);
         i = len;
       } else {
-        // Hit another '<' — malformed/nested tag, skip the outer '<' to
-        // prevent reassembly (e.g. "<div <script>" → strip "<div ")
         i = j;
       }
       continue;
     }
-    // Unknown char after name (not a tag) — emit '<' literally
     out += '<';
     i += 1;
   }

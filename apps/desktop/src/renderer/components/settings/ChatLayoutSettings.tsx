@@ -4,8 +4,9 @@ import { useTranslation } from 'react-i18next';
 import { ChatBubble } from '@/components/chat/ChatBubble';
 import { ComposerCard } from '@/components/new-chat/ComposerCard';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { SettingsRow } from '@/components/ui/settings-rows';
+import { SettingsBlock, SettingsRow } from '@/components/ui/settings-rows';
 import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { CHAT_WIDTH_PERCENT, useChatLayoutPreference } from '@/hooks/useChatLayoutPreference';
 import { getChatColumnWidths, STANDARD_CHAT_MESSAGE_WIDTH } from '@/hooks/useProportionalWidth';
 
@@ -13,7 +14,6 @@ import { appearanceSettings } from './AppearanceSection.settings-search';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 
 function ChatLayoutPreview({ width }: { width: number }) {
-  // Scale a wide chat pane so the setting remains demonstrable in a small window.
   const paneWidth = 1600;
   const { messageWidth, inputWidth } = getChatColumnWidths(paneWidth, STANDARD_CHAT_MESSAGE_WIDTH, width);
   return (
@@ -23,7 +23,7 @@ function ChatLayoutPreview({ width }: { width: number }) {
         style={{ width: `${messageWidth / paneWidth * 100}%` }}
         data-testid="chat-layout-preview-column"
       >
-        <ChatBubble speaker="user" className="ml-auto flex w-[30%] items-center justify-center px-1 py-0.5">
+        <ChatBubble speaker="user" own className="ml-auto flex w-[30%] items-center justify-center px-1 py-0.5">
           <span className="h-px w-full rounded-full bg-current opacity-25" />
         </ChatBubble>
         <ChatBubble bare className="flex flex-col gap-0.5">
@@ -50,7 +50,6 @@ export function ChatLayoutSettings() {
   const hintId = `${contentWidth.targetId}-hint`;
   const displayWidth = `${width}%`;
 
-  // Slider restores the initial drag value on cancel. Use the latest saved value afterward.
   const cancelPreview = useCallback(() => queueMicrotask(() => preview(null)), [preview]);
   useEffect(() => {
     window.addEventListener('blur', cancelPreview);
@@ -81,38 +80,37 @@ export function ChatLayoutSettings() {
         }
       />
       {mode === 'wide' && (
-        <SettingsRow
-          id={appearanceSettings.chatWidth.targetId}
-          wrap
-          title={<span id={`${contentWidth.targetId}-label`}>{t(contentWidth.titleKey)}</span>}
-          hint={<span id={hintId}>{t(contentWidth.descriptionKey)}</span>}
-          trailing={
-            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-3 gap-y-2">
-              <DefaultOverrideControls
-                isCustomized={savedWidth !== CHAT_WIDTH_PERCENT.defaultValue}
-                onReset={() => setWidth(CHAT_WIDTH_PERCENT.defaultValue)}
-              />
-              <div className="flex w-[320px] min-w-0 max-w-full items-center gap-3">
-                <Slider
-                  data-setting-id={contentWidth.id}
-                  aria-labelledby={`${contentWidth.targetId}-label`}
-                  aria-describedby={hintId}
-                  aria-valuetext={displayWidth}
-                  min={CHAT_WIDTH_PERCENT.min}
-                  max={CHAT_WIDTH_PERCENT.max}
-                  step={CHAT_WIDTH_PERCENT.step}
-                  value={[width]}
-                  onValueChange={([value]) => preview(value)}
-                  onValueCommit={([value]) => setWidth(value)}
-                  onPointerCancel={cancelPreview}
-                  onLostPointerCapture={cancelPreview}
-                />
-                <span className="w-10 shrink-0 text-right text-13 tabular-nums text-[var(--settings-section-sublabel)]">{displayWidth}</span>
-                <ChatLayoutPreview width={width} />
-              </div>
-            </div>
-          }
-        />
+        <SettingsBlock id={appearanceSettings.chatWidth.targetId} className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 py-2.5">
+          <TrackbarRow
+            style={{ flex: '1 1 20rem' }}
+            label={<span id={`${contentWidth.targetId}-label`}>{t(contentWidth.titleKey)}</span>}
+            description={t(contentWidth.descriptionKey)}
+            descriptionId={hintId}
+            value={displayWidth}
+          >
+            <Slider
+              data-setting-id={contentWidth.id}
+              aria-labelledby={`${contentWidth.targetId}-label`}
+              aria-describedby={hintId}
+              aria-valuetext={displayWidth}
+              min={CHAT_WIDTH_PERCENT.min}
+              max={CHAT_WIDTH_PERCENT.max}
+              step={CHAT_WIDTH_PERCENT.step}
+              value={[width]}
+              onValueChange={([value]) => preview(value)}
+              onValueCommit={([value]) => setWidth(value)}
+              onPointerCancel={cancelPreview}
+              onLostPointerCapture={cancelPreview}
+            />
+          </TrackbarRow>
+          <div className="flex max-w-full flex-wrap items-center justify-end gap-3">
+            <ChatLayoutPreview width={width} />
+            <DefaultOverrideControls
+              isCustomized={savedWidth !== CHAT_WIDTH_PERCENT.defaultValue}
+              onReset={() => setWidth(CHAT_WIDTH_PERCENT.defaultValue)}
+            />
+          </div>
+        </SettingsBlock>
       )}
     </>
   );

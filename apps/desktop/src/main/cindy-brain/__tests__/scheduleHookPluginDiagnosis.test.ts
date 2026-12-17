@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：diagnoseScheduleHookPlugin + withPreRunHookDiagnosis +
- *   formatPreRunHookFailure；定时任务失败记录里写明缺哪个插件，而不是只有退出码。
- * - Bug 依据：卸载 GitHub 插件后，PR 跟进的检查脚本随技能目录一起消失，失败只显示
- *   "pre-run hook failed with exit code 1"，看不出原因。
- * - 现有覆盖缺口：preRunHook.test.ts 只覆盖进程退出语义，不识别脚本所属插件。
- * - 最小失败输入：命令引用 <skills>/cindy-github--pr/… 而该目录不存在。
- * - tier：unit（真实临时目录，无网络）。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,8 +42,6 @@ describe('schedule check blocked by an unavailable plugin', () => {
     expect(formatPreRunHookFailure(hook)).toContain(message);
   });
 
-  // Review (#8957): an enabled plugin whose skill was dropped by an update must not be reported
-  // as "not enabled"; an aborted check must not wait for the market lookup.
   it('keeps the original error for an enabled plugin and skips diagnosis for aborted checks', async () => {
     let lookups = 0;
     const deps = {
@@ -72,8 +60,6 @@ describe('schedule check blocked by an unavailable plugin', () => {
     const deps = { skillsRoot, findInstalled: () => null, lookupMarket: async () => null };
     expect(await diagnoseScheduleHookPlugin(command('_ns__xd__present--pr'), deps)).toBeUndefined();
     expect(await diagnoseScheduleHookPlugin('node /elsewhere/check.mjs', deps)).toBeUndefined();
-    // Without a plugin diagnosis the script's own first stderr line is the cause the
-    // user needs (a PR check reported "gh not found" yet the task showed only exit 1).
     expect(formatPreRunHookFailure({
       ...blocked,
       stderr: '\n[gate] snapshot failed; stderr=[gh] binary not found on PATH.\n  at main\n',

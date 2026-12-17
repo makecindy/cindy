@@ -21,8 +21,6 @@ function nextTick(): Promise<void> {
 afterEach(() => vi.useRealTimers());
 
 describe('remote sync task runner', () => {
-  // Unit: a cached return used to read before ACK and repeat the whole batch.
-  // Bound the optimization without delaying cold reads or losing late recovery.
   it.each(['ack', 'timeout', 'failure', 'cancel', 'cold'] as const)('bounds cached subscription waiting: %s', async (outcome) => {
     vi.useFakeTimers();
     const controller = new AbortController();
@@ -45,7 +43,7 @@ describe('remote sync task runner', () => {
       if (outcome === 'cancel') await expect(waiting).rejects.toThrow('superseded');
       else expect(settled).toBe(true);
       expect(vi.getTimerCount()).toBe(0);
-      resolve(); // A late ACK may still drive the existing recovery effect.
+      resolve();
     } finally { vi.useRealTimers(); }
   });
 
@@ -130,9 +128,6 @@ describe('remote sync task runner', () => {
 });
 
 describe('remote sync coordinator', () => {
-  // Unit, PR #6325: previous tests had one promise for one connection. A completed
-  // old subscription (or only the new list ACK) must not start a cached read while
-  // the current detail ACK is missing. Exercise the production ACK table + waiter.
   it('waits for current detail ACK after a focused reconnect', async () => {
     vi.useFakeTimers();
     const acks = new SubscriptionAcknowledgements(() => {});
@@ -157,8 +152,6 @@ describe('remote sync coordinator', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Unit: the ACK may land during cached-return preparation or after the first
-  // snapshot starts. Only the former can safely remove the recovery batch.
   it.each([false, true])('coalesces cached return but preserves an ACK after snapshot start (%s)', async (lateAck) => {
     vi.useFakeTimers();
     const subscription = deferred();

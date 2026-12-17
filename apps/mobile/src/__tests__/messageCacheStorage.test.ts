@@ -4,6 +4,7 @@ vi.mock('@/session/cacheWriteNotice', () => ({ notifyCacheWriteFailure: notify }
 
 const state = vi.hoisted(() => ({ legacy: new Map<string, string>(), files: new Map<string, string>() }));
 const io = vi.hoisted(() => ({
+  exists: vi.fn(async (name: string) => state.files.has(name)),
   read: vi.fn(async (name: string) => state.files.get(name) ?? null),
   write: vi.fn(async (name: string, value: string) => { state.files.set(name, value); }),
   remove: vi.fn(async (name: string) => { state.files.delete(name); }),
@@ -21,6 +22,16 @@ import { messageCacheStorage as storage } from '@/session/messageCacheStorage';
 
 beforeEach(() => { state.legacy.clear(); state.files.clear(); vi.clearAllMocks(); });
 describe('message cache file migration', () => {
+  it('checks just the requested cache file and falls back to the legacy key on a miss', async () => {
+    state.files.set('cache.a.json', '[1]');
+    state.legacy.set('cache.b', '[2]');
+    expect(await storage.hasItem('cache.a')).toBe(true);
+    expect(AsyncStorage.getItem).not.toHaveBeenCalled();
+    expect(await storage.hasItem('cache.b')).toBe(true);
+    expect(await storage.hasItem('cache.c')).toBe(false);
+    expect(io.files).not.toHaveBeenCalled();
+    expect(io.read).not.toHaveBeenCalled();
+  });
   it('migrates only the requested legacy entry and reads it after module restart', async () => {
     state.legacy.set('cache.a', '[1]'); state.legacy.set('cache.b', '[2]');
     expect(await storage.getItem('cache.a')).toBe('[1]');

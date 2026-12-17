@@ -9,11 +9,6 @@ type DeviceLink = ReturnType<typeof useDeviceLink>;
 
 export interface CompanionAutomationRow { id: string; title: RemoteText; subtitle?: RemoteText; on: boolean }
 
-/**
- * The teammate's automations shown in place on its settings home (2026-11-10 owner): each with its
- * timing and a switch that applies at once. Read from the host page `settings:<id>/automations`;
- * a host whose page has no switches yields null, so the caller keeps its row to that page.
- */
 export function useCompanionAutomations(input: {
   invoke: DeviceLink['invoke']; openLink: DeviceLink['openLink']; deviceId: string; deviceName: string;
   botRef: RemoteResourceRef | null; resourceId?: string; online: boolean; visible: boolean; binding: string; locale: string;
@@ -58,7 +53,6 @@ export function useCompanionAutomations(input: {
   };
   const toggle = (id: string, on: boolean) => {
     const confirmation = panel?.action?.confirmation;
-    // Same as the Automations page: pausing stops runs in progress, so it asks first.
     if (!on && confirmation) {
       const text = (value?: RemoteText) => value === undefined ? undefined : resolveRemoteText(value, locale);
       Alert.alert(text(confirmation.title) ?? '', text(confirmation.body), [

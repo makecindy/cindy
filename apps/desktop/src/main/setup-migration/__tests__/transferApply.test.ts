@@ -1,10 +1,3 @@
-/**
- * Unit, what the new computer writes after the keys/SSH step
- * (docs/product-rules/new-device-setup-migration.md §2, §3 invariants 1, 4, 7). Production entry:
- * `applySetupPlan` with its real plan from `buildSetupPlan`; only the stores are fakes. New step:
- * no existing coverage. Minimal inputs: one API-key provider, one built-in key already here, one
- * plugin key, two SSH servers of which one is refused.
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { SetupTransferApplyDeps } from '../transferApply.js';
@@ -23,10 +16,10 @@ const source = snapshot({
   ],
 });
 
-function setup(transfer: Partial<SetupTransferApplyDeps> = {}) {
+function setup(transfer: Partial<SetupTransferApplyDeps> = {}, sourceSnapshot = source) {
   const plan = buildSetupPlan(
     planInputs({
-      snapshot: source,
+      snapshot: sourceSnapshot,
       ghosts: [{ ghostId: 'gmail', namespace: null, instanceKey: '_root__gmail', enabled: true, builtin: false }],
       builtinKeys: new Set(['tavily']),
     }),
@@ -110,7 +103,6 @@ describe('setup keys and SSH step', () => {
       },
       applyDeps,
     );
-    // Asked once, for keys and both servers, with this computer's new public key.
     expect(deps.transfer).toHaveBeenCalledTimes(1);
     expect(vi.mocked(deps.transfer).mock.calls[0][0]).toMatchObject({
       secrets: { providers: ['or'], builtinKeys: ['brave'], plugins: [{ ghostId: 'gmail', namespace: null }] },
@@ -123,7 +115,6 @@ describe('setup keys and SSH step', () => {
       'plugin:_root__gmail:api_key',
       'ssh:web:/home/new/.ssh/cindy',
     ]);
-    // The window must not create the provider a second time without its key.
     expect(result.handledKeys).toEqual(['provider:or']);
     expect(result.results).toEqual(
       expect.arrayContaining([
@@ -138,31 +129,45 @@ describe('setup keys and SSH step', () => {
     ]);
   });
 
-  it('leaves everything to the ordinary steps when the other computer says no', async () => {
+  it('keeps credential-bearing connections retryable when the other computer declines', async () => {
+    const sourceWithMcp = snapshot({
+      ...source,
+      mcpServers: [{ id: 'docs', name: 'Docs', transport: 'http', url: 'https://example.test/mcp', headers: {}, hasToken: true }],
+    });
     const { plan, applyDeps, writes } = setup({
       transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => {
         throw new Error('SETUP_TRANSFER_DECLINED');
       }),
-    });
+    }, sourceWithMcp);
     const result = await applySetupPlan(
-      { plan, snapshot: source, keys: new Set(['provider:or', 'secrets', 'ssh:web']), approvedPluginKeys: new Set(), emit: () => {} },
+      { plan, snapshot: sourceWithMcp, keys: new Set(['provider:or', 'mcp:docs', 'secrets', 'ssh:web']), approvedPluginKeys: new Set(), emit: () => {} },
       applyDeps,
     );
     expect(writes).toEqual([]);
-    expect(result.handledKeys).toEqual([]);
+    expect(result.handledKeys).toEqual(['provider:or', 'mcp:docs']);
     expect(result.results).toEqual([
       { key: 'secrets', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
+      { key: 'provider:or', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
+      { key: 'mcp:docs', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
       { key: 'ssh:web', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
     ]);
     expect(result.checklist.map((item) => item.id)).toEqual(
-      expect.arrayContaining(['provider-key:or', 'builtin-key:brave', 'ssh-host:web']),
+      expect.arrayContaining(['provider-key:or', 'mcp-token:docs', 'builtin-key:brave', 'ssh-host:web']),
     );
+  });
+
+  it('reports unfinished plugin keys even when other keys were written', async () => {
+    const { plan, deps, applyDeps } = setup({ pluginInstanceKey: () => null });
+    const result = await applySetupPlan(
+      { plan, snapshot: source, keys: new Set(['provider:or', 'secrets']), approvedPluginKeys: new Set(), emit: () => {} },
+      applyDeps,
+    );
+    expect(deps.storeBuiltinKey).toHaveBeenCalled();
+    expect(deps.storePluginSecrets).not.toHaveBeenCalled();
+    expect(result.results).toContainEqual({ key: 'secrets', outcome: 'failed', code: 'CREDENTIAL_STORAGE_FAILED' });
   });
 });
 
-// #6473 B2: configuration saved is handled even if token/refresh failed; no false done.
-// Unit tier, applySetupPlan with the real planner and fake stores. Existing fixture had no MCP.
-// Minimal input: one selected MCP receipt; all execution/timing pending.
 describe('MCP saved and failed migration results', () => {
   it.each([
     ['failed', null, 'CREDENTIAL_STORAGE_FAILED'],
@@ -230,5 +235,274 @@ describe('MCP checklist evidence from this transfer', () => {
     expect(deps.createMcpServer).not.toHaveBeenCalled();
     expect(result.checklist.some((item) => item.mcpCredentialsCopied)).toBe(false);
     expect(result.checklist.some((item) => item.kind === 'mcp-token')).toBe(keys.includes('mcp:docs'));
+  });
+});
+
+describe('least-privilege plugin secrets, URL-credential providers, unverified SSH, and local skills', () => {
+  it('never requests secrets for unchecked plugins that are not installed on this computer', async () => {
+    const src = snapshot({
+      transfer: 2,
+      plugins: [
+        plugin({ ghostId: 'checked-plugin', hasUserSecrets: true }),
+        plugin({ ghostId: 'unchecked-plugin', hasUserSecrets: true }),
+      ],
+    });
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: src,
+        catalog: new Map([
+          ['plg_checked-plugin', { pluginId: 'plg_checked-plugin', releaseId: 'r1', version: '1.0.0', consent: null }],
+          ['plg_unchecked-plugin', { pluginId: 'plg_unchecked-plugin', releaseId: 'r1', version: '1.0.0', consent: null }],
+        ]),
+      }),
+    );
+    const { deps, applyDeps } = setup({
+      transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => ({
+        secrets: { providers: [], mcpServers: [], builtinKeys: [], plugins: [] },
+        ssh: null,
+      })),
+    });
+    await applySetupPlan(
+      {
+        plan,
+        snapshot: src,
+        keys: new Set(['plugin:_root:checked-plugin', 'secrets']),
+        approvedPluginKeys: new Set(),
+        emit: () => {},
+      },
+      applyDeps,
+    );
+    expect(vi.mocked(deps.transfer).mock.calls[0][0].secrets?.plugins).toEqual([
+      { ghostId: 'checked-plugin', namespace: null },
+    ]);
+
+    vi.mocked(deps.transfer).mockClear();
+    const skipped = await applySetupPlan(
+      { plan, snapshot: src, keys: new Set(['secrets']), approvedPluginKeys: new Set(), emit: () => {} },
+      applyDeps,
+    );
+    expect(deps.transfer).not.toHaveBeenCalled();
+    expect(skipped.results).toEqual([{ key: 'secrets', outcome: 'skipped' }]);
+  });
+
+  it('stamps providerConnectionCopied for auth=none urlSecretsRemoved providers and sshAddedUnverified on rollback failure', async () => {
+    const src = snapshot({
+      transfer: 2,
+      providers: [
+        {
+          id: 'gw',
+          name: 'Gateway',
+          auth: 'none',
+          urlSecretsRemoved: true,
+          config: { id: 'gw', name: 'Gateway', auth: { method: 'none' }, runtimes: { codex: { baseUrl: 'https://gw.example.com' } } },
+        },
+      ],
+      sshHosts: [{ id: 'box', displayName: 'Box', hostname: '10.0.0.9', port: 22, user: 'u', hostKey: null }],
+    });
+    const plan = buildSetupPlan(planInputs({ snapshot: src }));
+    const { applyDeps } = setup({
+      transfer: async () => ({
+        secrets: {
+          providers: [{ id: 'gw', config: { id: 'gw', auth: { method: 'none' }, runtimes: { codex: { baseUrl: 'https://gw.example.com?key=k' } } }, keys: {} }],
+          mcpServers: [],
+          builtinKeys: [],
+          plugins: [],
+        },
+        ssh: [{ host: 'box', outcome: 'added' }],
+      }),
+      addSshHost: async () => ({ outcome: 'failed', code: 'SSH_CONNECT_FAILED', addedUnverified: true }),
+    });
+    const result = await applySetupPlan(
+      { plan, snapshot: src, keys: new Set(['provider:gw', 'secrets', 'ssh:box']), approvedPluginKeys: new Set(), emit: () => {} },
+      applyDeps,
+    );
+    expect(result.checklist).toContainEqual({
+      id: 'provider-connection:gw',
+      kind: 'provider-connection',
+      label: 'Gateway',
+      ref: 'gw',
+      providerConnectionCopied: true,
+    });
+    expect(result.checklist).toContainEqual({
+      id: 'ssh-host:box',
+      kind: 'ssh-host',
+      label: 'Box',
+      ref: 'box',
+      sshAddedUnverified: true,
+    });
+  });
+
+  it('transfers v2 local skills in one confirmation, syncs disabled state, calls finishSkills, and falls back failed skills to checklist', async () => {
+    const src = snapshot({
+      transfer: 2,
+      skills: [
+        { name: 'local-ok', version: null, catalogScope: null, origin: null, enabled: false },
+        { name: 'local-big', version: null, catalogScope: null, origin: null, enabled: true },
+      ],
+    });
+    const plan = buildSetupPlan(planInputs({ snapshot: src }));
+    const finishSkills = vi.fn(async () => {});
+    const importLocalSkill = vi.fn(async (name: string) => ({ absolutePath: `/home/new/.agents/skills/${name}` }));
+    const setSkillEnabled = vi.fn(async () => {});
+    const { deps, applyDeps } = setup({
+      transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async ({ onCode }) => {
+        onCode('654321');
+        return {
+          secrets: null,
+          ssh: null,
+          skills: [
+            { name: 'local-ok', outcome: 'approved' },
+            { name: 'local-big', outcome: 'approved' },
+          ],
+          fetchSkillArchive: async (name) => {
+            if (name === 'local-big') throw new Error('SKILL_TOO_LARGE');
+            return Buffer.from('PK\x03\x04zip');
+          },
+          finishSkills,
+        };
+      }),
+      importLocalSkill,
+      setSkillEnabled,
+    });
+    const codes: string[] = [];
+    const result = await applySetupPlan(
+      {
+        plan,
+        snapshot: src,
+        keys: new Set(['skill:local-ok', 'skill:local-big']),
+        approvedPluginKeys: new Set(),
+        emit: (p) => {
+          if (p.confirmCode) codes.push(p.confirmCode);
+        },
+      },
+      applyDeps,
+    );
+    expect(deps.transfer).toHaveBeenCalledTimes(1);
+    expect(applyDeps.installSkill).not.toHaveBeenCalled();
+    expect(codes).toEqual(['654321']);
+    expect(importLocalSkill).toHaveBeenCalledWith('local-ok', Buffer.from('PK\x03\x04zip'), expect.any(Function));
+    expect(setSkillEnabled).toHaveBeenCalledWith('/home/new/.agents/skills/local-ok', false);
+    expect(finishSkills).toHaveBeenCalledTimes(1);
+    expect(result.results).toEqual([
+      { key: 'skill:local-ok', outcome: 'done' },
+      { key: 'skill:local-big', outcome: 'failed', code: 'SKILL_TOO_LARGE' },
+    ]);
+    expect(result.checklist).toEqual([
+      { id: 'skill-manual:local-big', kind: 'skill-manual', label: 'local-big', ref: 'local-big' },
+    ]);
+  });
+
+  it('hands the local skill importer the live account check so a switch mid-import fails the skill', async () => {
+    const src = snapshot({
+      transfer: 2,
+      skills: [{ name: 'local-ok', version: null, catalogScope: null, origin: null, enabled: false }],
+    });
+    const plan = buildSetupPlan(planInputs({ snapshot: src }));
+    let owner = 'owner-a';
+    const setSkillEnabled = vi.fn(async () => {});
+    const importLocalSkill = vi.fn<NonNullable<SetupTransferApplyDeps['importLocalSkill']>>(async (_name, _archive, assertCurrent) => {
+      owner = 'owner-b';
+      assertCurrent();
+      return { absolutePath: '/home/new/.agents/skills/local-ok' };
+    });
+    const { applyDeps } = setup({
+      transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => ({
+        secrets: null,
+        ssh: null,
+        skills: [{ name: 'local-ok', outcome: 'approved' }],
+        fetchSkillArchive: async () => Buffer.from('PK\x03\x04zip'),
+        finishSkills: async () => {},
+      })),
+      importLocalSkill,
+      setSkillEnabled,
+    });
+    applyDeps.assertCurrent = () => {
+      if (owner !== 'owner-a') throw Object.assign(new Error('account changed'), { code: 'SETUP_PLAN_EXPIRED' });
+    };
+
+    const result = await applySetupPlan(
+      { plan, snapshot: src, keys: new Set(['skill:local-ok']), approvedPluginKeys: new Set(), emit: () => {} },
+      applyDeps,
+    );
+
+    expect(importLocalSkill).toHaveBeenCalledTimes(1);
+    expect(setSkillEnabled).not.toHaveBeenCalled();
+    expect(result.results).toEqual([{ key: 'skill:local-ok', outcome: 'failed', code: 'SETUP_PLAN_EXPIRED' }]);
+  });
+
+  it('fetches local skills and releases the source grant before applying secrets or slow SSH host checks', async () => {
+    const src = snapshot({
+      transfer: 2,
+      providers: [{ id: 'or', name: 'OpenRouter', auth: 'apiKey', config: { id: 'or', runtimes: {} } }],
+      sshHosts: [
+        { id: 'web', displayName: 'Web', hostname: 'web.example.com', port: 22, user: 'deploy', hostKey: null },
+        { id: 'db', displayName: 'DB', hostname: '10.0.0.5', port: 22, user: 'root', hostKey: null },
+      ],
+      skills: [{ name: 'local-ok', version: null, catalogScope: null, origin: null, enabled: true }],
+    });
+    const plan = buildSetupPlan(planInputs({ snapshot: src }));
+    const order: string[] = [];
+    const { applyDeps } = setup({
+      transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => ({
+        secrets: {
+          providers: [{ id: 'or', config: { id: 'or', runtimes: {} }, keys: { codex: 'sk-test-only' } }],
+          mcpServers: [],
+          builtinKeys: [],
+          plugins: [],
+        },
+        ssh: [
+          { host: 'web', outcome: 'added' },
+          { host: 'db', outcome: 'added' },
+        ],
+        skills: [{ name: 'local-ok', outcome: 'approved' }],
+        fetchSkillArchive: async (name) => {
+          order.push(`fetch:${name}`);
+          return Buffer.from('PK\x03\x04zip');
+        },
+        finishSkills: async () => {
+          order.push('finishSkills');
+        },
+      })),
+      importLocalSkill: async (name) => {
+        order.push(`import:${name}`);
+        return { absolutePath: `/home/new/.agents/skills/${name}` };
+      },
+      createProvider: async (config) => {
+        order.push(`provider:${String(config.id)}`);
+        return 'done';
+      },
+      addSshHost: async (host) => {
+        order.push(`ssh:${host.id}`);
+        return { outcome: 'done' };
+      },
+    });
+
+    const result = await applySetupPlan(
+      {
+        plan,
+        snapshot: src,
+        keys: new Set(['provider:or', 'secrets', 'ssh:web', 'ssh:db', 'skill:local-ok']),
+        approvedPluginKeys: new Set(),
+        emit: () => {},
+      },
+      applyDeps,
+    );
+
+    expect(order).toEqual([
+      'fetch:local-ok',
+      'import:local-ok',
+      'finishSkills',
+      'provider:or',
+      'ssh:web',
+      'ssh:db',
+    ]);
+    expect(result.results).toEqual(
+      expect.arrayContaining([
+        { key: 'skill:local-ok', outcome: 'done' },
+        { key: 'secrets', outcome: 'done' },
+        { key: 'ssh:web', outcome: 'done' },
+        { key: 'ssh:db', outcome: 'done' },
+      ]),
+    );
   });
 });

@@ -83,8 +83,6 @@ vi.mock('../session', () => ({
 }));
 import { initRegionScreenshot, stopRegionScreenshot } from '../index';
 
-// 测试价值：从真实快捷键启动入口验证失败和晚到 helper 的释放，填补原先启动编排零覆盖。
-// 最小失败输入为 capture reject 早于 helper resolve；tier: unit，假定时器和内存依赖。
 describe('screenshot startup cleanup', () => {
   const helper = {
     capture: mocks.nativeCapture,
@@ -108,8 +106,6 @@ describe('screenshot startup cleanup', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
-  // User-selected lazy lifecycle: registration must not schedule shell creation,
-  // capture, or native compilation. Earlier tests only invoked the shortcut.
   it('does not prepare or capture anything before the first shortcut', async () => {
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(30_000);
@@ -154,10 +150,6 @@ describe('screenshot startup cleanup', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Unit regression: the real shortcut must retain native frames when optional
-  // window enumeration stalls the serial helper. Previous cleanup tests used
-  // only Electron; two displays also catch interleaving windows between frames.
-  // Standalone Vitest duration: 2.45s on Windows.
   it('finishes all native frames before a slow window query can expire the helper', async () => {
     mocks.displays.mockReturnValue([1, 2].map(id => ({
       id, bounds: { x: (id - 1) * 10, y: 0, width: 10, height: 10 }, scaleFactor: 1,
@@ -179,10 +171,6 @@ describe('screenshot startup cleanup', () => {
     expect(mocks.windows).toHaveBeenCalledTimes(1);
   });
 
-  // Unit regression (review): ordering frames first must not also delay window
-  // queries behind Electron capture, which never uses the helper. Minimum input:
-  // one wide-gamut Windows display. getSources blocks synchronously in Electron,
-  // so the query must already be sent when it is entered, not merely later.
   it('keeps window queries parallel with Electron capture on wide-gamut displays', async () => {
     mocks.displays.mockReturnValue([{ id: 1, bounds: { x: 0, y: 0, width: 10, height: 10 }, scaleFactor: 1,
       depthPerComponent: 10, colorSpace: '{primaries:BT2020, transfer:INVALID, matrix:RGB, range:FULL}' }]);
@@ -194,8 +182,6 @@ describe('screenshot startup cleanup', () => {
     expect(mocks.nativeCapture).not.toHaveBeenCalled();
   });
 
-  // Same review regression for a native frame that fails after precheck: the
-  // window query must be sent before getSources starts its blocking work.
   it('sends window queries before the Electron fallback after a failed native frame', async () => {
     mocks.displays.mockReturnValue([{ id: 1, bounds: { x: 0, y: 0, width: 10, height: 10 }, scaleFactor: 1,
       depthPerComponent: 8, colorSpace: '{primaries:BT709, transfer:SRGB, matrix:RGB, range:FULL}' }]);

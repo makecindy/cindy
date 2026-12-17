@@ -12,9 +12,6 @@ export interface PluginEnableServicePorts {
   didChange(id: string, enabled: boolean): Promise<void>;
 }
 
-/** Shared user enable/disable transaction. Revoke execution before changing the
- * receipt; change the visible unread projection only after persistence succeeds.
- * Platform adapters own processes and UI, never installation identity or order. */
 export async function setPluginEnabled(
   ports: PluginEnableServicePorts, id: string, enabled: boolean,
   expectedApproval?: string, assertCurrent?: () => void,
@@ -32,7 +29,6 @@ export async function setPluginEnabled(
     if (!enabled) await ports.stop(storagePart);
     assertCurrent?.();
     await ports.persist(installedGhostPhysicalRelId(target), enabled, expectedApproval ?? approval, assertCurrent);
-    // The receipt is committed. Complete its effects even if the caller disconnected.
     if (enabled) ports.start(storagePart);
     await ports.didChange(id, enabled);
     return { ok: true };

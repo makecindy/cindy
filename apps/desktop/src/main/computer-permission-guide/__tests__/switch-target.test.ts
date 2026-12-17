@@ -117,8 +117,6 @@ afterAll(() => {
 });
 
 describe('persistent switch locator connection', () => {
-  // CUA 0.35+ no longer returns elements by default. Verify the actual locator
-  // requests frames for the switch, while old schemas do not receive tree_format.
   it.each([true, false])('locates switches using the advertised observation format (modern=%s)', async (modern) => {
     listToolsMock.mockResolvedValue({ tools: [{ name: 'get_window_state', inputSchema: {
       properties: { pid: {}, window_id: {}, include_screenshot: {}, ...(modern ? { tree_format: {} } : {}), query: {}, max_elements: {}, max_depth: {}, session: {} },

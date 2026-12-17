@@ -12,6 +12,7 @@ describe('group runtime failure diagnostics', () => {
     ['overloaded_error', 'UPSTREAM_OVERLOADED'],
     ['the private queue is overloaded', 'RUNTIME_ERROR'],
     ['[PI_IMAGE_INPUT_UNSUPPORTED] private model details', 'IMAGE_INPUT_UNSUPPORTED'],
+    ['[MODEL_IMAGE_INPUT_UNSUPPORTED] private model details', 'IMAGE_INPUT_UNSUPPORTED'],
     ['[MODEL_NOT_FOUND] private route', 'MODEL_UNAVAILABLE'],
     ['[INVALID_TOKEN] private token', 'AUTH_REQUIRED'],
     ['[RATE_LIMIT_EXCEEDED] private response', 'RATE_LIMITED'],
@@ -31,6 +32,7 @@ describe('group runtime failure diagnostics', () => {
 
   it.each([
     [{ message: '[PI_IMAGE_INPUT_UNSUPPORTED] private model details' }, 'IMAGE_INPUT_UNSUPPORTED'],
+    [{ message: '[MODEL_IMAGE_INPUT_UNSUPPORTED] private model details' }, 'IMAGE_INPUT_UNSUPPORTED'],
     [{ code: 'INVALID_TOKEN', message: 'private response' }, 'AUTH_REQUIRED'],
     [{ reason: 'rate_limit_error', message: 'private response' }, 'RATE_LIMITED'],
     [{ code: 'ECONNRESET', message: 'private endpoint' }, 'NETWORK_ERROR'],
@@ -49,7 +51,6 @@ describe('group runtime failure diagnostics', () => {
     [{ sdkError: 'rate_limit', message: 'ExceededBudget', errorStatus: 429, usageLimit: true }, 'QUOTA_EXCEEDED'],
     [{ sdkError: 'model_not_found' }, 'MODEL_UNAVAILABLE'],
     [{ code: 'NO_MODEL', message: 'private preparation details' }, 'MODEL_UNAVAILABLE'],
-    // #6835: unit classification must recover wrapped capacity reasons without publishing diagnostics.
     [{ code: 'LAZY_CREATE_FAILED', message: '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details' }, 'REMOTE_DEVICE_LIMIT'],
     [{ code: 'LAZY_CREATE_FAILED', message: '[REMOTE_AGENT_BUSY] [TOTAL_LIMIT] private preparation details' }, 'REMOTE_TOTAL_LIMIT'],
     [{ code: 'LAZY_CREATE_FAILED', message: '[REMOTE_AGENT_BUSY] private preparation details' }, 'RUNTIME_ERROR'],
@@ -103,15 +104,57 @@ describe('group runtime failure diagnostics', () => {
   it('settles the exact failed input and leaves explicit cancellation to Stop', async () => {
     const service = { settleLaneTurn: vi.fn(async () => true) };
     expect(await settleUndispatchedBotGroupTurn(service, 'lane', 'failed-input', 'failed', '[PI_IMAGE_INPUT_UNSUPPORTED] private details')).toBe(true);
-    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith({ sessionId: 'lane', activeInputClientId: 'failed-input', outcome: 'error', resultText: '', failureCode: 'IMAGE_INPUT_UNSUPPORTED', undispatched: true });
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 'lane',
+      activeInputClientId: 'failed-input',
+      outcome: 'error',
+      resultText: '',
+      failureCode: 'IMAGE_INPUT_UNSUPPORTED',
+      undispatched: true,
+      failureDiagnostic: expect.objectContaining({ stage: 'dispatch', sessionId: 'lane' }),
+    }));
     expect(await settleUndispatchedBotGroupTurn(service, 'lane', 'stopped-input', 'cancelled', 'private details')).toBe(false);
     expect(service.settleLaneTurn).toHaveBeenCalledTimes(1);
   });
 
-  it('uses the same Pi prompt timeout signal for an undispatched input without exposing diagnostics', async () => {
-    const service = { settleLaneTurn: vi.fn(async () => true) };
-    await settleUndispatchedBotGroupTurn(service, 'lane', 'input', 'failed', 'pi rpc timeout after 30000ms: prompt /private/path');
-    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith({ sessionId: 'lane', activeInputClientId: 'input',
-      outcome: 'error', resultText: '', failureCode: 'RUNTIME_TIMEOUT', undispatched: true });
+  it('uses the same Pi prompt timeout signal for an undispatched input and redacts local diagnostics', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(
+      service,
+      'lane',
+      'input',
+      'failed',
+      'pi rpc timeout after 30000ms: prompt /Users/alice/secret/repo Authorization: Bearer test-redaction-placeholder-token',
+    );
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 'lane',
+      activeInputClientId: 'input',
+      outcome: 'error',
+      resultText: '',
+      failureCode: 'RUNTIME_TIMEOUT',
+      undispatched: true,
+    }));
+    const call = service.settleLaneTurn.mock.calls[0]?.[0] as { failureDiagnostic?: { summary: string; stage: string } } | undefined;
+    expect(call?.failureDiagnostic?.stage).toBe('dispatch');
+    expect(call?.failureDiagnostic?.summary).toContain('pi rpc timeout');
+    expect(call?.failureDiagnostic?.summary).not.toContain('/Users/alice/secret/repo');
+    expect(call?.failureDiagnostic?.summary).not.toContain('test-redaction-placeholder-token');
+  });
+
+  it('redacts non-default POSIX, Windows drive, and UNC paths in local failure diagnostics', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(
+      service,
+      'lane',
+      'input-paths',
+      'failed',
+      'failed opening /Volumes/private-project/repo and /root/work/repo and D:\\work\\repo and \\\\fileserver\\team\\secret\\repo via https://api.example.com/v1/chat',
+    );
+    const call = service.settleLaneTurn.mock.calls[0]?.[0] as { failureDiagnostic?: { summary: string } } | undefined;
+    expect(call?.failureDiagnostic?.summary).not.toContain('/Volumes/private-project/repo');
+    expect(call?.failureDiagnostic?.summary).not.toContain('/root/work/repo');
+    expect(call?.failureDiagnostic?.summary).not.toContain('D:\\work\\repo');
+    expect(call?.failureDiagnostic?.summary).not.toContain('\\\\fileserver\\team\\secret\\repo');
+    expect(call?.failureDiagnostic?.summary).toContain('https://api.example.com/v1/chat');
   });
 });

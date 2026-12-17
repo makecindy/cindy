@@ -1,45 +1,78 @@
-import { createAutoReviewIntentProjection, type AutoReviewHistoryMessage } from '@cindy/maker-shared/auto-review-intent';
+import {
+  AUTO_REVIEW_LEAD_REVOKED,
+  createAutoReviewIntentProjection,
+  type AutoReviewHistoryMessage,
+  type OrcaLeadRevocation,
+} from '@cindy/maker-shared/auto-review-intent';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT } from '@cindy/maker-core';
 import type { AutoReviewUserIntent, SendOptions, UserMessage } from '@cindy/maker-core';
 import { joinChatQuoteTextSegments, parseChatQuoteSegments } from '@cindy/maker-shared/chat-quotes';
 import { projectPersistedAgentFacingUserText, readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
+import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 
-/** Main-only projection of a protected delegated receipt; never accepted from wire input. */
 export { AUTO_REVIEW_DELEGATED_CONTINUATION };
+export const AUTO_REVIEW_INTERRUPTED_CONTINUATION = Symbol('autoReviewInterruptedContinuation');
 
 export type { AutoReviewHistoryMessage } from '@cindy/maker-shared/auto-review-intent';
+export type AutoReviewHistory =
+  | readonly AutoReviewHistoryMessage[]
+  | {
+      messages: readonly AutoReviewHistoryMessage[];
+      complete: boolean;
+      latestTurnStart?: AutoReviewHistoryMessage;
+      activeTurnInterrupted?: boolean;
+      orcaLeadRevocation?: OrcaLeadRevocation;
+    };
 const intentProjection = createAutoReviewIntentProjection();
-/** Both queued and direct steers may reach a freshly reattached harness. */
 export async function restoreAutoReviewSteerIntent(
   content: string | ReadonlyArray<{ type: string; [key: string]: unknown }>,
-  options: SendOptions & { readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true },
-  readHistory: () => Promise<AutoReviewHistoryMessage[]>,
+  options: SendOptions & {
+    readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
+    readonly sourcePlugin?: unknown;
+    readonly sharedTaskAuthor?: unknown;
+    readonly feishuGuestScope?: unknown;
+    readonly channelGuestInput?: true;
+  },
+  readHistory: () => Promise<AutoReviewHistory>,
 ): Promise<AutoReviewUserIntent | undefined> {
   options.signal?.throwIfAborted();
-  // Resource changes already carry an explicit replacement, including an empty one.
+  if (options.sharedTaskAuthor !== undefined) return '';
   if (options[AUTO_REVIEW_USER_INTENT] !== undefined) return options[AUTO_REVIEW_USER_INTENT];
   const context = options[MAIN_OWNED_SEND_CONTEXT];
   if (context && context.origin.kind !== 'desktop') return undefined;
   if (options[AUTO_REVIEW_DELEGATED_CONTINUATION]) {
     const history = await readHistory();
     options.signal?.throwIfAborted();
-    return restoreAutoReviewUserIntent(history);
+    if ('messages' in history && history.activeTurnInterrupted === true) {
+      return restoreInterruptedContinuationIntent(history);
+    }
+    return restoreDelegatedAutoReviewIntent(history);
   }
   const text = options[AUTO_REVIEW_SOURCE_CONTENT] ?? context?.rawChannelText;
   if (typeof text !== 'string') return undefined;
   const history = await readHistory().catch(() => []);
   options.signal?.throwIfAborted();
-  return restoreAutoReviewUserIntent(history, {
-    clientId: '', authoredText: text,
+  const current = {
+    clientId: '',
+    authoredText: text,
     content: typeof content === 'string' || content.every((block) => block.type === 'text')
       ? { text } : [],
-  });
+  };
+  if ('messages' in history && history.activeTurnInterrupted === true) {
+    if (
+      options.sourcePlugin ||
+      options.feishuGuestScope ||
+      options.channelGuestInput
+    ) {
+      return restoreInterruptedContinuationIntent(history);
+    }
+    return restoreInterruptedContinuationIntent(history, current);
+  }
+  return restoreAutoReviewUserIntent(history, current);
 }
 
-/** Read only the user's authored text, never the decorated agent-facing projection. */
 export const readAutoReviewUserText = intentProjection.readText;
 
-/** Resource changes discard old deictic grants, while preserving verified current authored text. */
 export function currentAutoReviewResourceIntent(
   content: unknown,
   source: UserMessage['content'],
@@ -61,11 +94,7 @@ export function currentAutoReviewResourceIntent(
           .filter((block) => block.type === 'text')
           .map((block) => block.text)
           .join('\n');
-  // Queue admission carries Composer text; direct consumers may already carry
-  // its agent-facing projection. Both must match this same persisted envelope.
   if (value.text !== wireText && projectPersistedAgentFacingUserText(content) !== wireText) return '';
-  // Structured references have validated spans: discard those spans, not the
-  // owner's adjacent request. Attached session transcripts are separate from value.text entirely.
   const references = readAgentInputReferences(value.agentReferences, value.text);
   if (Array.isArray(value.agentReferences) && references.length !== value.agentReferences.length) return '';
   const parts: string[] = [];
@@ -78,13 +107,89 @@ export function currentAutoReviewResourceIntent(
   const textOutsideReferences = parts.join('');
   const segments = value.quotesEncoded === true ? parseChatQuoteSegments(textOutsideReferences) : undefined;
   const authoredText = segments ? joinChatQuoteTextSegments(segments) : textOutsideReferences;
-  // Composer serializes list structure outside reference/quote spans. A list
-  // containing only those resources leaves markers, not a new owner request.
-  // Keep all text verbatim if any line still contains actual authored content.
   if ((references.length > 0 || segments?.some(segment => segment.kind === 'quote')) &&
       authoredText.split(/\r?\n/).every(line => /^[ \t]*(?:[-+*•]|[1-9]\d*[.)、])?[ \t]*$/.test(line))) return '';
   return authoredText;
 }
 
-/** Restore a bounded suffix of actual owner messages, without promoting assistant handoffs to consent. */
-export const restoreAutoReviewUserIntent = intentProjection.restore;
+function resolveRoutineReviewIntentForTurn(
+  turnStart: AutoReviewHistoryMessage | undefined,
+): string | undefined {
+  if (!turnStart || turnStart.role !== 'user') return undefined;
+  const meta = turnStart.agentMeta;
+  const receipt = meta?.autoReviewUserText;
+  if (
+    !receipt || typeof receipt !== 'object' || Array.isArray(receipt)
+    || (receipt as Record<string, unknown>).kind !== 'scheduled-continuation'
+  ) {
+    return undefined;
+  }
+  const origin = meta?.origin;
+  if (
+    !origin || typeof origin !== 'object' || Array.isArray(origin)
+    || (origin as Record<string, unknown>).kind !== 'scheduler'
+    || typeof (origin as Record<string, unknown>).scheduleId !== 'string'
+  ) {
+    return undefined;
+  }
+  return teammateRoutineReviewIntent(
+    (origin as Record<string, unknown>).scheduleId as string,
+    readAutoReviewUserText(turnStart.content) ?? '',
+  );
+}
+
+function restoreOrcaLeadRevocation(history: AutoReviewHistory): AutoReviewUserIntent | undefined {
+  if ('messages' in history && history.orcaLeadRevocation) {
+    return { earlierUserMessages: [], currentUserMessage: '', [AUTO_REVIEW_LEAD_REVOKED]: history.orcaLeadRevocation };
+  }
+  return undefined;
+}
+
+export function restoreInterruptedContinuationScope(
+  history: AutoReviewHistory,
+  current?: Parameters<typeof intentProjection.restore>[1],
+): { intent: AutoReviewUserIntent; scoped: boolean } {
+  const revoked = restoreOrcaLeadRevocation(history);
+  if (revoked !== undefined) return { intent: revoked, scoped: true };
+  const messages = 'messages' in history ? history.messages : history;
+  const latestTurnStart =
+    ('messages' in history ? history.latestTurnStart : undefined)
+    ?? intentProjection.findLatestTurnStart(messages);
+  const routineIntent = resolveRoutineReviewIntentForTurn(latestTurnStart);
+  const hasThirdPartyTurn = messages.some(
+    (message) => message.role === 'user' && intentProjection.isThirdPartyMeta(message.agentMeta),
+  );
+  const scoped = Boolean(
+    hasThirdPartyTurn ||
+    (latestTurnStart && (routineIntent !== undefined || intentProjection.isScopedTurnStart(latestTurnStart))),
+  );
+  const restored = intentProjection.restore(messages, current, {
+    interruptedTurnContinuation: true,
+    latestTurnStart,
+    routineIntent,
+  });
+  const intent = !('messages' in history)
+    ? restored
+    : restored === ''
+      ? ''
+      : intentProjection.withOmission(restored, !history.complete);
+  return { intent, scoped };
+}
+
+export function restoreInterruptedContinuationIntent(
+  history: AutoReviewHistory,
+  current?: Parameters<typeof intentProjection.restore>[1],
+): AutoReviewUserIntent {
+  return restoreInterruptedContinuationScope(history, current).intent;
+}
+
+export function restoreAutoReviewUserIntent(
+  history: AutoReviewHistory, current?: Parameters<typeof intentProjection.restore>[1],
+) {
+  if (!('messages' in history)) return intentProjection.restore(history, current);
+  return intentProjection.withOmission(intentProjection.restore(history.messages, current), !history.complete);
+}
+
+export function restoreDelegatedAutoReviewIntent(history: AutoReviewHistory): AutoReviewUserIntent {
+  return restoreOrcaLeadRevocation(history) ?? restoreAutoReviewUserIntent(history);
+}

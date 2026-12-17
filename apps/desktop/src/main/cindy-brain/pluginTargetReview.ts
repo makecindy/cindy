@@ -5,7 +5,6 @@ import { isPluginTaskPermissionAllowed } from '../maker-ipc/pluginTaskService.js
 import type { GhostErrandPermissionMode } from '../../shared/ghost.js';
 import type { PluginTargetReceipt } from './pluginTargetSlot.js';
 
-/** Runtime facts captured by Main, never supplied by a plugin or the model. */
 export interface TargetReviewInput {
   clientId: string;
   generation: number;
@@ -31,17 +30,13 @@ interface ReviewRow {
   permissionMode: string;
   planModeEnabled: number;
   status: string;
-  agentKind: 'cc' | 'codex' | 'pi';
+  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   providerId: string | null;
   model: string;
   effort: string;
   fastMode: number;
 }
 
-/** Adapt a live target receipt to the existing Auto review scope projection.
- * No team, task, owner request or permission override is created. Ordinary
- * messages (including legacy plugin sends) continue through their old resolver.
- */
 export function createPluginTargetReviewLoader(deps: TargetReviewDeps) {
   return async (sessionId: string): Promise<PluginReviewSnapshot | null> => {
     const input = deps.activeInput(sessionId);
@@ -63,8 +58,6 @@ export function createPluginTargetReviewLoader(deps: TargetReviewDeps) {
     current();
     const projection = await owner.client.tx('authorization.readProjection', { sessionId, leadId: sessionId });
     current();
-    // A single final read fences transcript provenance, receipt, canonical bot,
-    // runtime settings and the exact owner-instruction projection together.
     const row = await owner.client.queryOne<ReviewRow>(`
       SELECT r.plugin_id AS pluginId, r.request_key AS requestKey, r.fingerprint, r.payload, r.revision,
         m.agent_meta AS agentMeta, s.working_dir AS workingDir, s.permission_mode AS permissionMode,
@@ -86,7 +79,6 @@ export function createPluginTargetReviewLoader(deps: TargetReviewDeps) {
     current();
     if (!row) throw new Error('Delegated task evidence is not current');
     const receipt = JSON.parse(row.payload) as PluginTargetReceipt;
-    // Legacy target inputs have no delegated execution scope.
     if (!receipt.delegation) throw new Error('Delegated task scope was removed');
     const meta = JSON.parse(row.agentMeta);
     const approvalRevision = deps.approvalRevision(row.pluginId);
@@ -98,7 +90,7 @@ export function createPluginTargetReviewLoader(deps: TargetReviewDeps) {
         !receipt.delegation.task.trim() || receipt.delegation.task.length > 8000 || receipt.delegation.task.includes('\0') ||
         meta?.sourcePlugin?.pluginId !== row.pluginId || meta.sharedTaskAuthor ||
         meta.delivery !== 'turn' || meta.autoReviewUserText?.kind !== 'delegated-continuation' ||
-        meta.autoReviewUserText?.request || !row.workingDir || !['cc', 'codex', 'pi'].includes(row.agentKind))
+        meta.autoReviewUserText?.request || !row.workingDir || !['cc', 'codex', 'pi', 'acp'].includes(row.agentKind))
       throw new Error('Delegated task authorization is no longer valid');
     const route = { agentKind: row.agentKind, providerId: row.providerId ?? '', model: row.model,
       effort: row.effort, fastMode: fastModeFromStorage(row.fastMode) };
@@ -106,7 +98,6 @@ export function createPluginTargetReviewLoader(deps: TargetReviewDeps) {
     return {
       pluginId: row.pluginId, authorized: ceiling === undefined || isPluginTaskPermissionAllowed('auto', ceiling),
       revision: [owner.userId, owner.clientEpoch, approvalRevision, input, row.revision, row.fingerprint, ceiling],
-      // Existing reviewer consumes plan.task as a scope; no team is registered.
       plan: { task: receipt.delegation.task, concurrency: 1, items: [] },
       registeredRoute: route,
       session: { workingDir: row.workingDir, permissionMode: row.permissionMode,

@@ -33,12 +33,10 @@ interface TaskManagementRuntime {
   recycle(sessionId: string, status: 'archived' | 'deleted'): Promise<void>;
 }
 let runtime: TaskManagementRuntime | undefined;
-/** The composition root supplies runtime shutdown and canonical session writes. */
 export function configureCindyMakeTaskManagement(deps: TaskManagementRuntime): void {
   runtime = deps;
 }
 
-/** Close the disposable resolution task before reclaiming its working directory. */
 export async function cleanupCompletedMakeMergeTask(
   sessionId: string,
   workingDir: string,
@@ -100,7 +98,6 @@ export async function cleanupCompletedMakeMergeTask(
 
 let integrationRefresh: { isCurrent: () => boolean; done: Promise<void> } | undefined;
 
-/** Refresh cell facts in the background; opening Settings never waits for Git file scans. */
 export function refreshCindyMakeTaskIntegration(): Promise<void> {
   if (integrationRefresh?.isCurrent()) return integrationRefresh.done;
   const client = getDbClient();
@@ -152,7 +149,6 @@ export function refreshCindyMakeTaskIntegration(): Promise<void> {
               ? 'integrated'
               : 'unintegrated';
           } catch {
-            /* Unknown must not be presented as already integrated. */
           }
         }
         if (isCurrent())
@@ -173,7 +169,6 @@ export function refreshCindyMakeTaskIntegration(): Promise<void> {
   return job.done;
 }
 
-/** Called under the existing terminal-session route lock, after all writers stop. */
 export async function recycleCindyMakeTask(
   sessionId: string,
   db: ReturnType<typeof getDbClient>['drizzle'],
@@ -222,7 +217,6 @@ export async function recycleCindyMakeTask(
     try {
       return card ? JSON.parse(card.content) : undefined;
     } catch {
-      // A damaged card must not strand a managed workspace.
       return undefined;
     }
   })();
@@ -248,8 +242,6 @@ export async function recycleCindyMakeTask(
         const signal = AbortSignal.timeout(120_000);
         const environment = await createMakeToolchainEnvironment(userData);
         const env = await resolveMakeToolEnvironment(environment, ['git'], signal);
-        // Recheck after waiting for project operations and tool discovery. A failed
-        // close, or another session borrowing this directory, must preserve it.
         if (runtime!.isAlive(sessionId) || runtime!.isWorkspaceBusy?.(workingDir))
           throw taskError('busy');
         const borrowers = await db
@@ -315,7 +307,6 @@ export async function recycleCindyMakeTask(
   );
 }
 
-/** Settings actions reuse the canonical archive/delete pipeline and its runtime shutdown. */
 export async function manageCindyMakeTask(sessionId: unknown, action: unknown): Promise<void> {
   if (
     typeof sessionId !== 'string' ||
@@ -364,7 +355,6 @@ export async function manageCindyMakeTask(sessionId: unknown, action: unknown): 
   if (!isCurrent()) throwIpcError('PRECONDITION_FAILED', 'unavailable');
   try {
     await cindyMakeManager.runTaskAction(sessionId, action, isCurrent, async () => {
-      // Ending keeps the conversation. Old deleted tasks may only finish their cleanup.
       const status = action === 'delete' || row.status === 'deleted' ? 'deleted' : 'archived';
       await runtime!.setStatus(sessionId, { status, pinnedAt: null });
       await runtime!.recycle(sessionId, status);

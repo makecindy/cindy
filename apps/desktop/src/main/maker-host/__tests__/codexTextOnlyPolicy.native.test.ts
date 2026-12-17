@@ -1,7 +1,4 @@
 import { WebSocketServer } from 'ws';
-/** Opt-in native enforcement probe: isolated home, fake model, loopback only.
- * CINDY_CODEX_TEST_BINARY=<absolute path> vitest run <this file>
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -78,7 +75,6 @@ it.skipIf(!binary).each([false, true])('native full-access welcome refuses rogue
       await host.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: 'Say hello.' }] });
       await expect.poll(() => done, { timeout: 20000 }).toBe(1);
       expect(statuses).toEqual(['completed']);
-      // Native WebSocket startup also sends generate:false to prewarm the route.
       expect(observed.filter(body => body.generate !== false)).toHaveLength(1);
       for (const body of observed) expect(body).toMatchObject({ tools: [], tool_choice: 'none' });
       await expect(fs.stat(sentinel)).rejects.toThrow();

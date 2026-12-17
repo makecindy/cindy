@@ -1,8 +1,3 @@
-// Links the user clicks elsewhere can be delivered by macOS to the managed
-// browser (same app, other profile). The handoff must reopen exactly those in
-// the user's browser before any request leaves, and never take a tab the agent
-// or the user opened inside the managed browser.
-
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -28,7 +23,6 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
 });
 
-/** Reports `existingTargets` the way Chrome does: before the discover reply. */
 const USER_DATA_DIR = '/Users/me/Library/Application Support/Cindy/browser/Cindy/user-data';
 
 async function createFakeBrowser(
@@ -107,7 +101,6 @@ async function connectedHandoff(options: {
   return { browser, openInUserBrowser, handoff };
 }
 
-/** Sends a new tab and its first document request; returns how it was resolved. */
 async function openTab(
   browser: Awaited<ReturnType<typeof createFakeBrowser>>,
   targetInfo: Record<string, unknown> | undefined,
@@ -126,7 +119,6 @@ async function openTab(
   await vi.waitFor(() => expect(
     browser.commands.some((c) => c.method === 'Fetch.continueRequest' || c.method === 'Fetch.failRequest'),
   ).toBe(true));
-  // Let a handoff's closing command land too.
   await new Promise((resolve) => setTimeout(resolve, 20));
   return browser.commands
     .filter((c) => c.method === 'Fetch.continueRequest' || c.method === 'Fetch.failRequest' || c.method === 'Target.closeTarget')
@@ -142,7 +134,6 @@ describe('ExternalLinkHandoff', () => {
     const resolved = await openTab(browser, externalTab);
 
     expect(openInUserBrowser).toHaveBeenCalledWith(APP, 'https://login.example/magic?token=1');
-    // The request is failed, not continued: a one-time link must stay unused.
     expect(resolved).toEqual(['Fetch.failRequest', 'Target.closeTarget']);
   });
 
@@ -167,7 +158,6 @@ describe('ExternalLinkHandoff', () => {
   });
 
   it('does not install interception on a browser that is not the managed one', async () => {
-    // Another Cindy or the user's Chrome may hold the configured CDP port.
     const { browser } = await connectedHandoff({ browserUserDataDir: '/Users/me/Library/Application Support/Cindy/browser/Cindy-other/user-data' });
 
     await vi.waitFor(() => expect(browser.commands.map((c) => c.method)).toContain('SystemInfo.getInfo'));

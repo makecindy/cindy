@@ -1,12 +1,10 @@
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
-/** Same secure-key / legacy-header alternatives as provider-route. Never exports a credential. */
 export function hasCustomProviderCredential(
   provider: Provider,
-  readKey: (providerId: string, agent: AgentKind | 'image') => string | null,
+  readKey: (providerId: string, agent: AgentKind | 'image' | 'byok-plugin') => string | null,
 ): boolean {
-  // BYOK image-only providers have no chat agent, but their image credential
-  // still determines whether the provider can execute media requests.
+  if (provider.source === 'organization' && provider.byokPluginModels?.length && readKey(provider.id, 'byok-plugin')?.trim()) return true;
   if (provider.source === 'organization' && provider.imageModels?.length) {
     if (readKey(provider.id, 'image')?.trim()) return true;
   }

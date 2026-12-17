@@ -1,8 +1,3 @@
-/**
- * x.media.* 分块转传帧与 turn.end.xMediaIds。
- * 依据：两端各自校验同一份协议，帧形状错了会被对端丢弃，上传只能等到超时。
- * 缺口：新增帧。最小失败输入：缺字段或非数字 media id。tier：unit，构造 → 序列化 → 解析。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -48,7 +43,6 @@ describe('x.media frames', () => {
     expect(parsed(frame).ok).toBe(false);
   });
 
-  // 协议声明单段解码后最多 4 MiB；+1 字节与上限的编码长度相同，不能只按编码长度校验。
   it.each([X_MEDIA_SEGMENT_MAX_BYTES, X_MEDIA_SEGMENT_MAX_BYTES + 1])('enforces the decoded segment byte limit (%i)', (bytes) => {
     const frame = makeXMediaAppend({ ...target, segmentIndex: 0, dataBase64: Buffer.alloc(bytes).toString('base64') });
     expect(parsed(frame).ok).toBe(bytes === X_MEDIA_SEGMENT_MAX_BYTES);

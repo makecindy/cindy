@@ -8,7 +8,6 @@ import { withCrossProcessLock } from '../device-link/crossProcessLock';
 
 const heldResources = new AsyncLocalStorage<ReadonlyMap<string, { active: boolean }>>();
 
-/** Resolve aliases even while the leaf directory is absent during restore. */
 export async function physicalWorktreeKey(value: string): Promise<string> {
   let cursor = path.resolve(value);
   const suffix: string[] = [];
@@ -30,15 +29,22 @@ export function worktreeResourceId(key: string): string {
   return createHash('sha256').update(key).digest('hex');
 }
 
-/** One physical directory, across tasks, aliases and Cindy processes. */
-export async function withWorktreeResourceLock<T>(value: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function withWorktreeResourceLock<T>(
+  value: string,
+  task: () => Promise<T>,
+  signal?: AbortSignal,
+  assertWriteAllowed?: () => void,
+): Promise<T> {
   const key = await physicalWorktreeKey(value);
   signal?.throwIfAborted();
+  assertWriteAllowed?.();
   const inherited = heldResources.getStore();
   if (inherited?.get(key)?.active) return task();
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
   const lockPath = path.join(os.tmpdir(), `cindy-worktree-${uid}-${worktreeResourceId(key)}.lock`);
-  return withCrossProcessLock(lockPath, { label: 'worktree-resource', waitMs: 10_000 }, async (lock) => {
+  return withCrossProcessLock(lockPath, {
+    label: 'worktree-resource', waitMs: 10_000, beforeAttempt: assertWriteAllowed,
+  }, async (lock) => {
     if (!lock.held) throw new Error('worktree resource is busy');
     const token = { active: true };
     try {
@@ -49,7 +55,6 @@ export async function withWorktreeResourceLock<T>(value: string, task: () => Pro
   }, signal);
 }
 
-/** Stable physical ordering prevents overlapping batch status/move operations from deadlocking. */
 export async function withWorktreeResourceLocks<T>(
   values: readonly string[],
   task: (isHeld: (physicalKey: string) => boolean) => Promise<T>,

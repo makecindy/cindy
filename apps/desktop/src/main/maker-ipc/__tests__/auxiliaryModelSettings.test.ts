@@ -131,8 +131,6 @@ describe('auxiliary model settings IPC helpers', () => {
     requestText.mockReset();
     writeSettings.mockReset();
   });
-  // Unit: a native Settings save must clear the observed config problem without
-  // a later health read or model request (auxiliary-model-health.md, recovery).
   it('announces recovery when saving a usable replacement for a missing model', async () => {
     const missing = 'cat:missing:codex:old-model';
     const store = vi.mocked(readAuxiliaryModelSettings);
@@ -170,8 +168,6 @@ describe('auxiliary model settings IPC helpers', () => {
     }
   });
 
-  // Unit: a settings save based on an earlier read is checked before the write and again inside
-  // the store lock, so a chain the settings window saved in the meantime is kept.
   it('checks a settings save against its read where the chain is written', async () => {
     const write = vi.mocked(writeAuxiliaryModelSettingsPatch);
     const store = vi.mocked(readAuxiliaryModelSettings);
@@ -191,8 +187,6 @@ describe('auxiliary model settings IPC helpers', () => {
     }
   });
 
-  // Unit: retain experimental remote settings for removal, but reject new selections.
-  // Existing persisted-route cases do not distinguish execution computers.
   it('keeps a remote selection unavailable even when the local route is usable', () => {
     const pin = 'remote-cat:other:' + PIN;
     const choices = buildAuxiliaryModelOptions({ settings: { models: [pin] }, catalog: catalog(),
@@ -299,7 +293,6 @@ describe('auxiliary model settings IPC helpers', () => {
       ],
     } as never;
     const pin = 'cat:opencode-go:pi:step-5-preview-free';
-    // 用户尚未选中 pi 档(空自定义链)时,设置读取同样要能活着列出可用 pi 选项。
     const unselected = buildAuxiliaryModelOptions({
       settings: { models: [] },
       catalog: piCatalog,

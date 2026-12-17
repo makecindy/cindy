@@ -18,9 +18,6 @@ import {
 } from '../../scripts/lib/android-simulator.mjs';
 
 describe('Android whoami read-only probes', () => {
-  // #9422 acceptance was blocked by iOS-only whoami. These production probes
-  // distinguish device selection, missing packages and failed reads (unit).
-  // Inject adb output instead of using real devices, APKs or subprocesses.
   it('requires an exact target when several emulators are online', () => {
     const run = vi.fn((_adb, args) => args[0] === 'devices'
       ? 'List of devices attached\nemulator-5554 device\nemulator-5556 device\nphone device\nemulator-5558 offline'
@@ -68,9 +65,6 @@ describe('Android whoami read-only probes', () => {
     expect(run).toHaveBeenCalledWith('adb', ['-s', 'emulator-5556', 'shell', 'unzip', '-p', "'/data/app/pkg/base.apk'", 'assets/fingerprint']);
   });
 
-  // PR #9475: the failed-extraction fallback must prove absence, not turn a
-  // corrupt archive or a failed/empty listing into a rebuild recommendation.
-  // Unit: real reader/probe with only the child-process boundary injected.
   it.each(['present', 'empty', 'failed'])('preserves read failure when the APK listing is %s', (listing) => {
     const execFile = (_adb, args) => {
       if (args.includes('-l') && listing !== 'failed') {
@@ -86,8 +80,6 @@ describe('Android whoami read-only probes', () => {
 });
 
 describe('Windows Android 模拟器参数', () => {
-  // Execute the actual launch tail: losing the resolver or its cmd environment
-  // makes Windows fail before Expo starts (engineering-conventions.md §3.2).
   it.each([
     ['available pnpm script', 'C:\\tools\\pnpm.cjs', true],
     ['removed pnpm script', 'C:\\tools\\pnpm.cjs', false],

@@ -1,18 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：直接调用 authSafeStorageHealth.ts 公开函数
- *   (probeSafeStorageRoundTrip / readAtomicSafeRecord / evaluateExplicitLoginVaultRecovery)
- *   及 atomicWriteFileSync，验证显式登录遇到「旧密文永久解不开但后端健康」「后端不可用/
- *   钥匙串被拒」「文件系统 I/O 错误」三种场景的分流与原子替换/回滚结果。
- * - Bug／规则依据：CN-Q3SC-FZZG 实网登录死循环（旧密文无法解密导致每次显式登录均 503
- *   并烧尽验证码限流），以及 docs/dev-rules/credentials-and-local-storage.md 凭证恢复规则。
- * - 现有覆盖缺口：既有测试未区分 decrypt-failed / io-error / backend-unavailable，且此前
- *   未覆盖 isEncryptionAvailable()===true 但加解密往返失败（macOS 钥匙串拒绝）与旧密文替换。
- * - 最小失败输入：1) 旧密钥加密的 .enc + 新密钥可正常加解密；2) isEncryptionAvailable()===true
- *   但 encryptString 抛错；3) fs.readFileSync 抛 EACCES。
- * - tier：unit（纯内存 fake + 单用例 mkdtemp 临时目录，不触碰真实系统钥匙串或用户目录）。
- * - 实测耗时：263ms（npx vitest run src/main/__tests__/authSafeStorageHealth.test.ts）。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -241,7 +226,6 @@ describe('authSafeStorageHealth', () => {
       expect(decision.recover).toBe(true);
       if (!decision.recover) throw new Error('expected recover');
 
-      // Explicit login writes the new vault atomically, removing stale .bak.
       const nextPayload = JSON.stringify({ version: 1, activeAccountKey: '["cn","u1"]' });
       atomicWriteFileSync(filepath, currentCrypto.encryptString(nextPayload).toString('base64'));
       expect(fs.existsSync(`${filepath}.bak`)).toBe(false);
@@ -254,7 +238,6 @@ describe('authSafeStorageHealth', () => {
       });
       expect(readAfter).toEqual({ status: 'ok', value: nextPayload });
 
-      // Simulated rollback restores the exact original ciphertext bytes.
       atomicWriteFileSync(filepath, decision.previousCiphertext);
       expect(fs.readFileSync(filepath, 'utf8')).toBe(oldCiphertext);
     });

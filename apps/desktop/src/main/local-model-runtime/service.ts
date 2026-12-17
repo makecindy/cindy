@@ -361,7 +361,6 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       status: 'paused',
       done: true,
       bytesPerSecond: undefined,
-      // The inner meter state must agree with the paused checkpoint, not the last live frame.
       ...(progress.download
         ? {
             download: {
@@ -480,8 +479,6 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     const pulls = visiblePulls(await rememberedPaused());
     const pull = pulls[0] ?? null;
     const pausedPull = pulls.find((item) => item.phase === 'paused') ?? null;
-    // Preserve existing agent membership until per-model capabilities are probed.
-    // Version alone has no tools evidence and would remove then re-add coding models.
     const catalogDirty = await migrateManagedOllamaOnCatalogLoad(opts?.ownerStillActive).catch(
       () => false,
     );
@@ -848,7 +845,8 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
   ): Promise<boolean> {
     const owner = opts?.owner;
     if (!(opts?.ownerStillActive?.() ?? true)) return false;
-    if (!(await readManagedOllamaProvider())) return false;
+    const current = await readManagedOllamaProvider();
+    if (!current) return false;
     const named = tags.filter((tag) => {
       if (!isOllamaModelName(tag.name)) return false;
       const held = unclaimedOwner(tag.name);
@@ -857,7 +855,10 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     });
     const entries = [];
     for (const tag of named) {
-      entries.push(await describePulledModel(tag.name));
+      const entry = await describePulledModel(tag.name);
+      if (!entry.showFailed || !current.runtimes.pi?.models.some(model => ollamaModelRefsEqual(model.id, tag.name))) {
+        entries.push(entry);
+      }
     }
     const retainCanonicalIds = new Set([
       ...named.map((tag) => canonicalOllamaModelRef(tag.name)),
@@ -884,22 +885,26 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     const probed = await probeStatus();
     let contextLength: number | undefined;
     let capabilities: string[] | undefined;
+    let showFailed = false;
+    let thinking: Awaited<ReturnType<typeof fetchOllamaShow>>['thinking'];
     let requires: string | undefined;
     try {
       const show = await fetchOllamaShow(fetchImpl, name);
       contextLength = show.contextLength;
       capabilities = show.capabilities;
+      thinking = show.thinking;
       requires = show.requires;
     } catch {
-      /* show is best-effort */
+      showFailed = true;
     }
     const curated = findCuratedOllamaModel(name, deps.getLocalCatalog?.());
     const model = isCuratedQwen38Tag(name)
       ? toQwenRuntimeModel(name, contextLength)
-      : toPlainRuntimeModel(name, contextLength);
+      : toPlainRuntimeModel(name, contextLength, thinking);
     if (curated) model.name = curated.name;
     return {
       model,
+      showFailed,
       agents: resolveManagedOllamaAgents({
         version: probed.version,
         capabilities,

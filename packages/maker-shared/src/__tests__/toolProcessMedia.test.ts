@@ -1,7 +1,6 @@
-// User-requested process previews: native extraction + persisted refs used by both UIs.
-// Unit coverage missing from delivered-media tests; image-only and mixed video are minimal inputs.
 import { describe, it, expect } from "vitest";
 import {
+  generatedImageStepImages,
   readFailedImageDelivery,
   collectNativeToolMedia,
   readToolProcessMedia,
@@ -99,8 +98,6 @@ describe("tool process media", () => {
   });
 });
 
-// Unit: more references than the wire can hold must remain parseable, including
-// when one signed URL alone exceeds the budget. The count records omitted items.
 it("budgets whole references and exposes the original multiline tool text", () => {
   const refs = Array.from({ length: 100 }, (_, i) => ({ kind: "image" as const, url: `https://example.com/${i}.png?token=${"x".repeat(150)}` }));
   refs.unshift({ kind: "image", url: "https://example.com/oversized?" + "x".repeat(9000) });
@@ -121,4 +118,17 @@ it('only offers image delivery retry for a failed Host artifact record', () => {
   expect(readFailedImageDelivery(JSON.stringify(value))).toBe('a'.repeat(64));
   expect(readFailedImageDelivery(JSON.stringify({ ...value, native_image_delivery: { ...value.native_image_delivery, state: 'stored' } }))).toBeNull();
   expect(readFailedImageDelivery(JSON.stringify({ ...value, native_image_delivery: { id: '/tmp/image.png', state: 'failed' } }))).toBeNull();
+});
+
+it("only reads finished images from a generate_image step as generated images", () => {
+  const image = { kind: "image" as const, url: `cindy-media://blobs/${"a".repeat(64)}.png` };
+  const video = { kind: "video" as const, url: `cindy-media://blobs/${"b".repeat(64)}.mp4` };
+  const result = withToolProcessMedia("Generated poster", [image, video]);
+  expect(generatedImageStepImages("generate_image", result)).toEqual([image]);
+  for (const name of ["Read", "imagegen", "mcp__mivo__generate_image", "mcp:mivo:generate_image", undefined]) {
+    expect(generatedImageStepImages(name, result)).toEqual([]);
+  }
+  const delivered = withToolProcessMedia(JSON.stringify({ text: "Generated", xdt_image_url: image.url }), [image]);
+  expect(generatedImageStepImages("generate_image", delivered)).toEqual([]);
+  expect(generatedImageStepImages("generate_image", "Generated poster")).toEqual([]);
 });

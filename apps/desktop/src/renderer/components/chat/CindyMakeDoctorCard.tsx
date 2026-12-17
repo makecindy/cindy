@@ -232,7 +232,6 @@ function StepStatusIcon({ state }: { state: StepState }) {
   );
 }
 
-/** DESIGN.md §4/§5: flat 12px card, semantic surfaces, compact expandable detail. */
 export function MakeDoctorReportCard({
   report,
   request,
@@ -266,16 +265,13 @@ export function MakeDoctorReportCard({
   onStartCode?: () => void;
   onOpenCode?: () => void;
   startingCode?: boolean;
-  /** Settings shows the environment on its own; the numbered step row belongs to the workflow. */
   showSteps?: boolean;
-  /** Creating the task worktree (branch + dependency install) precedes creating the task. */
   startingPhase?: 'workspace' | 'dependencies' | 'session';
   codeSessionError?: boolean;
   alwaysAllowRecheck?: boolean;
   showSource?: boolean;
   compactPrepare?: boolean;
   readOnly?: boolean;
-  /** Settings preflight places the personal-version action beside Cancel. */
   showUpstreamActions?: boolean;
 }) {
   const { t } = useTranslation();
@@ -495,7 +491,6 @@ export function MakeDoctorReportCard({
                           />
                         </div>
                       )}
-                    {/* Reports stored before the shared download progress only carry `progress`. */}
                     {!check.download && check.status === 'downloading' && check.progress && (
                       <div className="ml-5 mt-1 space-y-1 text-12 text-[var(--text-secondary)]">
                         <p>
@@ -815,7 +810,6 @@ function MakeUpstreamResults({
   );
 }
 
-/** Compact handoff status shown inside the newly-created Cindy Make task. */
 function CompactMakePreparationCard({
   report,
   onStop,
@@ -880,7 +874,6 @@ function CompactMakePreparationCard({
   );
 }
 
-/** Each result keeps its own disclosure state; titles remain visible for scanning. */
 function MakeUpstreamResult({ item }: { item: MakeUpstreamItem }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -950,7 +943,6 @@ function MakeUpstreamResult({ item }: { item: MakeUpstreamItem }) {
   );
 }
 
-/** Fixed OS installation instructions; clicks open documentation, never execute shell text. */
 function MakeSystemGuidance({ platform, tool }: { platform: string; tool: 'native' | 'git' }) {
   const { t } = useTranslation();
   const kind =

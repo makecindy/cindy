@@ -53,8 +53,6 @@ export function GithubPluginReleaseSettings({ ghost, repository }: { ghost: Inst
     setFailed(false);
     const target = { instanceId, repository, installedVersion };
     try {
-      // Opening or clicking "check" always reads fresh; a rapid reopen shares the pending read, and
-      // the answer also updates the Plugin page banner.
       let reply: GithubPluginReleaseResult | boolean;
       if (action === 'update' && assetId !== undefined) {
         beginPluginInstallProgress(progressKey);

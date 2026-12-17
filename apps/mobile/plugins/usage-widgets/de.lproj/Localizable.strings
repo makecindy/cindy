@@ -14,3 +14,30 @@
 "activity.inProgress" = "In Bearbeitung";
 "activity.pendingCount %lld" = "Aktion erforderlich %lld";
 "activity.unreadCount %lld" = "Ungelesene Ergebnisse %lld";
+
+// iOS 18+ Controls (Action Button, Control Center, Lock Screen)
+"Buddy" = "Freund";
+"Default Buddy" = "Standard-Freund";
+"Cindy or your preferred Buddy" = "Cindy oder dein bevorzugter Freund";
+"Destination" = "Ziel";
+"Pending Tasks" = "Ausstehende Aufgaben";
+"New Task" = "Neue Aufgabe";
+"Remote Desktop" = "Remote-Desktop";
+"Usage & Quota" = "Nutzung & Kontingent";
+"Automations" = "Automatisierungen";
+"Home" = "Start";
+"Launch Cindy Control" = "Cindy-Steuerelement starten";
+"Action" = "Aktion";
+"Computer ID" = "Computer-ID";
+"Buddy ID" = "Freund-ID";
+"Voice New Task" = "Neue Sprachaufgabe";
+"Choose which computer starts the voice task." = "Wähle den Computer für die Sprachaufgabe.";
+"Open Cindy and start voice input immediately." = "Cindy öffnen und sofort die Spracheingabe starten.";
+"Voice Call" = "Sprachanruf";
+"Choose which Buddy to call." = "Wähle den Freund für den Anruf.";
+"Start a real-time voice call with Cindy or a chosen Buddy." = "Echtzeit-Sprachanruf mit Cindy oder einem ausgewählten Freund starten.";
+"Choose which computer receives the new task." = "Wähle den Computer für die neue Aufgabe.";
+"Jump straight to creating a new Cindy task." = "Direkt eine neue Cindy-Aufgabe erstellen.";
+"Open Cindy" = "Cindy öffnen";
+"Choose which Cindy screen to open." = "Wähle den zu öffnenden Cindy-Bereich.";
+"Jump to Pending Tasks, Remote Desktop, Usage, or Automations." = "Direkt zu ausstehenden Aufgaben, Remote-Desktop, Nutzung oder Automatisierungen.";

@@ -1,15 +1,3 @@
-/**
- * feishu/attachmentDownloader.ts
- * ---------------------------------------------------------------------------
- * Take the AttachmentRef[] parsed by `incomingContent` → download via lark
- * `im.v1.messageResource.get` → 图片/音视频入 host 媒体总仓, 其余文件交 host
- * 文件暂存 → return standardised IMAttachment[] for emit upstream.
- *
- * Files larger than 30MB are dropped into `unsupported` (model + IPC can't
- * handle larger blobs sensibly). Per-attachment errors are isolated; a single
- * failed download does not block the rest.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import type * as Lark from '@larksuiteoapi/node-sdk';
@@ -24,7 +12,6 @@ import type {
   UnsupportedEntry,
 } from './incomingContent.js';
 
-/** Max bytes per attachment. Keeps parity with desktop's `MAX_FILE_SIZE`. */
 export const MAX_FILE_SIZE = 30 * 1024 * 1024;
 
 export interface DownloadResult {
@@ -33,14 +20,9 @@ export interface DownloadResult {
 }
 
 export interface DownloadOptions {
-  /**
-   * 群历史上下文用(只进模型、不落库): 图片按可回收缓存写入(staging), 不复用
-   * 也不固定已有缓存 —— 否则没有任务引用的 blob 永远不会被回收。
-   */
   history?: boolean;
 }
 
-/** 下载期间账号已换代(登出/切号): 不写、已写的回滚 —— 旧账号附件不落进新账号目录。 */
 class StaleAccountError extends Error {
   constructor() {
     super('account changed during download');
@@ -82,8 +64,6 @@ export async function downloadAttachments(
     }
   }
 
-  // 批次收口再核一次账号: 最后一项写入之后才换代时, 整批已写入的一并回滚 ——
-  // 旧账号的附件不留给新账号, 也不交出一个会被丢弃的事件却留下写入。
   if (scope && !scope.isCurrent(accountToken)) {
     await Promise.all(ctx.discards.map((discard) => discard().catch(() => undefined)));
     return {
@@ -100,11 +80,9 @@ export async function downloadAttachments(
 interface DownloadContext {
   history: boolean;
   assertAccountCurrent: () => void;
-  /** 本批已成功写入 host 的回滚句柄(批次收口时换代则整批回滚)。 */
   discards: Array<() => Promise<void>>;
 }
 
-/** 写入 host 后再复查账号; 已换代则回滚本次写入并按换代处理。 */
 async function keepIfAccountCurrent<T>(
   ctx: DownloadContext,
   written: T,
@@ -124,11 +102,6 @@ type SingleResult =
   | { attachment: IMAttachment }
   | { unsupported: UnsupportedEntry };
 
-/**
- * 单个附件: 图片与音视频入 cindy-media 总仓(host.media), 其余文件交 host 暂存
- * (host.files, 路由到任务后移入任务附件目录)。host 缺对应能力或总仓拒收格式时
- * 如实标不支持 —— 不写 `cc-agent/feishu-media`(冻结的历史兼容层, 只读)。
- */
 async function downloadOne(
   client: Lark.Client,
   messageId: string,
@@ -142,10 +115,8 @@ async function downloadOne(
     const media = host.media;
     if (!media) return { unsupported: { type: 'image', label } };
     try {
-      // 历史上下文不复用缓存: 命中会把 blob 固定为用户附件, 而这里不会有任务引用。
       const cached = ctx.history ? null : await media.getCachedImage('feishu', ref.imageKey);
       if (cached) {
-        // 升级前的缓存可能存有超限图片(旧路径写入缓存后才按字节拒收): 命中也套同一上限。
         const cachedOversize = oversizeEntry(label, fs.statSync(cached.absPath).size);
         if (cachedOversize) return { unsupported: cachedOversize };
         return {
@@ -159,7 +130,6 @@ async function downloadOne(
         };
       }
     } catch {
-      // host 索引查询失败: 继续下载。
     }
     const { buffer, mimeType } = await fetchMessageResource(client, messageId, ref.imageKey, 'image');
     const oversize = oversizeEntry(label, buffer.byteLength);
@@ -169,8 +139,6 @@ async function downloadOne(
     );
   }
 
-  // 去处只由共用判据决定(视频消息恒为音视频; 其余 MIME 与扩展名任一命中)。没有受控
-  // 去处就不下载: 图片/音视频要媒体总仓, 其余文件要文件暂存。
   const canStore = (kind: InboundKind['kind']): boolean =>
     kind === 'image' ? Boolean(host.media) : kind === 'av' ? Boolean(host.media?.cacheMedia) : Boolean(host.files);
   const unsupportedType = (kind: InboundKind['kind']): string =>
@@ -211,10 +179,8 @@ async function downloadOne(
         };
       } catch (err) {
         if (err instanceof StaleAccountError) throw err;
-        // 总仓拒收该音视频格式(mkv / flac 等): 落到下方标不支持。
       }
     }
-    // 音视频只进媒体总仓 —— 不论以视频消息还是普通文件发来, 都不回落文件暂存。
     return { unsupported: { type: 'media', label } };
   }
 
@@ -226,12 +192,6 @@ async function downloadOne(
   };
 }
 
-/**
- * 图片入总仓: 收不收由 host 按真实字节核验决定(响应头常缺或给 octet-stream, 不在
- * 这里按头部预筛), 拒收标不支持; 附件 MIME 用 host 核验后的值。落库前一律可回收
- * 暂存(staging) —— 换代可回滚, 消息落库时由 host pin 成用户附件, 群历史(只进模型)
- * 则一直保持可回收。
- */
 async function storeImage(
   ctx: DownloadContext,
   media: NonNullable<ReturnType<typeof getHost>['media']>,

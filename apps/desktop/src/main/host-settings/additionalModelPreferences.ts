@@ -56,7 +56,6 @@ export function inspectModelPreferences(domain: ModelPreferenceDomain): State {
       const state = getHostModelAccessStore().inspect();
       return state.status !== 'ready' ? state : ready(domain, state.revision, { models: Object.keys(state.value.disabledModels).map(key => parseTarget(key, false)), providers: Object.keys(state.value.disabledProviders) } as Values);
     }
-    // Visibility, engines and favorites are read asynchronously through the app (modelPresentationDomains).
     return { status: 'unavailable', revision: null };
   } catch { return { status: 'unreadable', revision: null }; }
 }

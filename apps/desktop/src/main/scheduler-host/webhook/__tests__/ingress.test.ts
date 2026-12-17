@@ -3,13 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Schedule, ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { createWebhookIngress, extractWebhookEvent } from '../ingress';
 
-// 测试价值
-// - 生产入口与可观察结果：createWebhookIngress 的投递结果，以及真正进入队列的事件内容。
-// - 规则依据：docs/product-rules/schedule-webhook-trigger.md 的验签与“正文不进入任务”。
-// - 现有覆盖缺口：新模块，权限边界没有其它覆盖。
-// - 最小失败输入：错误签名、缺密钥、带评论正文的载荷、超过频率限额。
-// - tier：unit，无真实网络。
-
 const SECRET = 'fake-webhook-secret';
 
 function sign(body: Buffer, secret = SECRET) {

@@ -8,13 +8,11 @@ type ManagedSkills = Awaited<
 >;
 
 export interface ManagedSkillPlugins {
-  /** Absolute path of this call's staging directory, when one was created. */
   stagingDir?: string;
   roots: string[];
   dispose: () => Promise<void>;
 }
 
-/** Claude ignores skillOverrides for plugins. Mount only this session's allowed skills. */
 export async function prepareManagedSkillPlugins(
   skills: ManagedSkills,
   onUnavailable?: (name: string) => void,
@@ -41,8 +39,6 @@ export async function prepareManagedSkillPlugins(
           `Invalid managed Claude command: ${skill.claudeCommandName}`,
         );
       }
-      // An uninstall can finish after discovery but before projection. Only a
-      // missing source is skippable; other I/O failures still fail closed.
       let source: string;
       try {
         source = await fs.realpath(path.dirname(skill.path));
@@ -62,7 +58,6 @@ export async function prepareManagedSkillPlugins(
         );
         roots.set(pluginName, root);
       }
-      // Freeze the approved source rather than following a mutable discovery link.
       await fs.symlink(
         source,
         path.join(root, "skills", skillName),

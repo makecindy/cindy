@@ -12,7 +12,6 @@ import type { MobileHomePresentation } from "@/session/mobileHome";
 import type { RemoteSessionListItem } from "@/session/sessionList";
 import { deviceDisplayName } from "@/device-link/deviceName";
 
-// Source-fragment assertions must also work with Windows CRLF checkouts.
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, "\n");
 
@@ -141,7 +140,6 @@ describe("home recommendation connection readiness", () => {
       expect(mode(count, { ready: ready("stopped") })).toBeNull();
       expect(mode(count, { ready: ready("connecting") })).toBeNull();
       expect(mode(count, { ready: ready("online", { kind: "unstable" }) })).toBeNull();
-      // All-devices and explicitly selected-device views share the target recovery gate.
       for (const selected of [null, "computer"]) {
         expect(mode(count, { ready: ready("online", null, ["computer"], selected) })).toBeNull();
         expect(mode(count, { ready: ready("online", null, ["another-computer"], selected) })).toBe(count === 0 ? "empty" : "footer");

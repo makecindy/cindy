@@ -5,8 +5,6 @@ import { ChatInviteView } from './ChatInviteView';
 
 export function ChatInviteSheet(props: ChatInviteSheetProps) {
   const invite = useChatInvite(props);
-  // Host clears an external token before native dismissal. Keep its presentation mode
-  // until the next visible presentation, so edit/input rows do not appear during closing.
   const presentedManual = useRef(invite.manual);
   if (props.visible) presentedManual.current = invite.manual;
   const { t, i18n } = useTranslation();

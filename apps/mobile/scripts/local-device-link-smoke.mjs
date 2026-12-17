@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveMobileE2eProfile } from './mobile-e2e-profile.mjs';
+import { resolvePnpmInvocation, usablePnpmExecPath } from '../../../scripts/shared/pnpm-invocation.mjs';
 import {
   clearMetroOwner,
   gitSourceIdentity,
@@ -26,10 +27,6 @@ const defaultAppId = 'com.xd.cindy';
 const defaultApiBase = 'http://localhost:3333';
 const defaultFlow = 'remote_session_smoke.yaml';
 const defaultVoiceProxyPort = 3345;
-// 登录前置(login_mock.yaml)驱动真实登录 UI,离线确定性来自登录 scenario
-// harness(__DEV__ + EXPO_PUBLIC_LOGIN_SCENARIO;值域见 packages/auth-client/
-// fixtures/loginScenarios.ts)。email-only 让 cn / global 两种构建都落到邮箱
-// identifier,flow 无需按区域分叉。
 const defaultLoginScenario = 'providers:email-only';
 const cleanupDeviceId = 'mobile-e2e-cleaner';
 const e2eDeviceIdPrefixes = ['mobile-e2e-', 'visual-'];
@@ -98,8 +95,6 @@ if (options.startExpo && useMockAudio) {
 }
 if (options.startExpo && voiceProxyBaseUrl) {
   process.env.EXPO_PUBLIC_XDT_MOBILE_VOICE_LITELLM_BASE_URL = voiceProxyBaseUrl;
-  // 托管语音面:手机只保留官方托管路径后,voice smoke 经 mock 的
-  // /api/voice/sessions 换票再连本 mock 的 realtime 端点。
   process.env.EXPO_PUBLIC_CINDY_VOICE_API_BASE_URL = voiceProxyBaseUrl;
 }
 const waitForReadyMs = options.waitForReadyMs
@@ -514,13 +509,17 @@ async function waitForText(url, options = {}) {
 }
 
 function startServerProcess() {
-  const child = spawn(pnpmBin(), ['dev:server'], {
+  const invocation = pnpmInvocation(['dev:server']);
+  const child = spawn(invocation.command, invocation.args, {
     cwd: repoRoot,
     env: {
       ...process.env,
       XDT_DEV_AUTH_ENABLED: process.env.XDT_DEV_AUTH_ENABLED ?? '1',
       REDIS_URL: process.env.REDIS_URL ?? 'redis://localhost:6379',
+      ...invocation.env,
     },
+    shell: invocation.shell,
+    ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -590,7 +589,8 @@ async function startExpoProcess(url) {
   }
 
   const sourceIdentity = gitSourceIdentity(repoRoot);
-  const child = spawn(pnpmBin(), ['start', '--', '--host', expoServer.startHost, '--port', expoServer.port], {
+  const invocation = pnpmInvocation(['start', '--', '--host', expoServer.startHost, '--port', expoServer.port]);
+  const child = spawn(invocation.command, invocation.args, {
     cwd: mobileRoot,
     env: {
       ...process.env,
@@ -606,7 +606,10 @@ async function startExpoProcess(url) {
       } : {}),
       XDT_MOBILE_E2E_API_BASE_URL: apiBase,
       XDT_MOBILE_E2E_DEVICE_LINK_API_BASE_URL: deviceLinkApiBase,
+      ...invocation.env,
     },
+    shell: invocation.shell,
+    ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -749,7 +752,6 @@ function cleanup() {
     try {
       task?.();
     } catch {
-      // best effort
     }
   }
 }
@@ -810,8 +812,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function pnpmBin() {
-  return process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+function pnpmInvocation(args) {
+  return resolvePnpmInvocation(args, {
+    npmExecPath: usablePnpmExecPath(process.env.npm_execpath, existsSync),
+  });
 }
 
 function sanitizeTestIdSegment(value) {
@@ -1042,7 +1046,6 @@ function normalizeBaseUrl(value) {
   return value.trim().replace(/\/$/, '');
 }
 
-// deriveDeviceLinkApiBase 收敛至共享 lib(仅本地 3333→3335 端口推导;生产域名分支已随 apiBaseUrl 退役删除)
 import { deriveDeviceLinkApiBase } from './lib/device-link-base.mjs';
 
 function parsePositiveInteger(value, fallback) {

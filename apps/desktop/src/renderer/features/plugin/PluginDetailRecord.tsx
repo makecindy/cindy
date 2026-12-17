@@ -32,7 +32,6 @@ const PluginDetailLayoutContext = createContext<{
   relaxation: DetailRelaxation;
 } | null>(null);
 
-/** Fit the available detail content at opening and keep the result for the rest of the visit. */
 export function usePluginDetailLayout({
   id, blocks, ready = true, navigationScope, hasParent = false,
 }: {
@@ -78,7 +77,6 @@ export function usePluginDetailLayout({
       return;
     }
     if (!measuringThisVisit) {
-      // Give the text disclosures a layout pass to settle their line counts.
       setMeasuring({ visit, relaxation: { level: 0, blocks } });
       return;
     }
@@ -146,12 +144,14 @@ export function usePluginDetailChoice(key?: string) {
   ] as const;
 }
 
-export function PluginDetailSection({ title, titleEnd, children }: {
+export function PluginDetailSection({ title, titleId: providedTitleId, titleEnd, children }: {
   title: string;
+  titleId?: string;
   titleEnd?: ReactNode;
   children: ReactNode;
 }) {
-  const titleId = useId();
+  const generatedTitleId = useId();
+  const titleId = providedTitleId ?? generatedTitleId;
   const heading = <h2 id={titleId} className="text-16 font-medium leading-[1.2] text-[var(--text-primary)]">{title}</h2>;
   return (
     <section aria-labelledby={titleId} className="mt-11 space-y-4">

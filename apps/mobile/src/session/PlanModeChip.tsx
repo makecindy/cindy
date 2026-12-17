@@ -1,8 +1,3 @@
-/**
- * PlanModeChip —— composer 工具排的计划模式激活指示(对照桌面 PR#494 PlanModeIndicator
- * 与 Cursor 的「Plan ×」chip)。计划模式不再体现在权限按钮 / 权限下拉位置,激活态由
- * 本 chip 表达;点 × 退出并恢复进入前的权限档。中性 chip token(与 GoalIndicator 同精神)。
- */
 import { ListTodo, X } from 'lucide-react-native';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -15,11 +10,9 @@ export interface PlanModeChipProps {
   onExit: () => void;
   disabled?: boolean;
   testID?: string;
-  /** 复用同一 chip 表达其它一次性草稿模式(如新建任务的「协同」);缺省为计划模式。 */
   icon?: ReactNode;
   label?: string;
   exitAccessibilityLabel?: string;
-  /** 点 chip 主体(非 ×)重新打开该模式的设置。 */
   onPress?: () => void;
 }
 
@@ -55,9 +48,6 @@ export function PlanModeChip({ onExit, disabled, testID, icon, label, exitAccess
       </View>
     );
   }
-  // 可点开的 chip:整颗 chip 都是打开区。外层透明命中区与相邻工具按钮同高
-  // (MOBILE_COMPOSER_CONTROL_SIZE,不改工具条行高),再加 hitSlop 补足 44pt;可见 chip 仍是 28pt。
-  // × 嵌在里面,点 × 由它自己响应。
   return (
     <Pressable
       accessibilityLabel={label}

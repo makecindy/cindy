@@ -1,4 +1,10 @@
 {
-  "platforms": ["apple"],
-  "apple": { "modules": ["CindyBackgroundWorkModule"] }
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["CindyBackgroundWorkModule"],
+    "appDelegateSubscribers": ["CindyBackgroundUploadAppDelegateSubscriber"]
+  },
+  "android": {
+    "modules": ["app.cindy.backgroundwork.CindyBackgroundWorkModule"]
+  }
 }

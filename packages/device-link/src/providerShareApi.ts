@@ -1,8 +1,3 @@
-/**
- * 供应商分享的 REST 客户端(`/api/device-link/provider-shares`)。契约见
- * docs/provider-sharing-contract.md §3。只做请求与严格解析，鉴权、重试由调用方的
- * serverApiFetch / apiFetch 负责；响应在账号或区域切换后作废。
- */
 import { scrubProviderShareLabel } from './providerShareCatalog.js';
 import { providerShareIdentifier, sharedTaskDeviceId } from './protocol.js';
 
@@ -22,7 +17,6 @@ export interface ProviderShareMember extends ProviderSharePerson {
 
 export interface ProviderShareRequestItem extends ProviderSharePerson {
   requestId: string;
-  /** SHA-256 of this request's invitation; absent on older servers. Not an invitation or credential. */
   linkId?: string;
   pairingCode: string;
   createdAt: string;
@@ -70,24 +64,52 @@ export interface ProviderShareReceived {
   owner: ProviderSharePerson;
   status: 'active' | 'paused';
   hostOnline: boolean;
-  /** Original device presence, separate from an authorized standby. */
   hostDeviceOnline?: boolean;
   standbyOnline?: boolean;
   hostCapable: boolean;
 }
-export type ProviderShareListing<T> = T[] & { unavailableShareIds?: readonly string[]; authorityIncomplete?: true };
+export const PROVIDER_SHARE_AUTHORITY_GRACE_MS = 120_000;
+export type ProviderShareListing<T> = T[] & {
+  unavailableShareIds?: readonly string[];
+  authorityIncomplete?: true;
+  retainedShareIds?: readonly string[];
+  shareBudgets?: readonly { shareId: string; remainingMs: number }[];
+  retryAfterMs?: number;
+  authorityCurrent?(sourceKey?: string): boolean;
+  authoritySource?(shareId: string): string | undefined;
+  authorityConfirmed?(sourceKey: string): boolean;
+};
 function listing<T>(value: Record<string, unknown>, parse: (value: unknown) => T): ProviderShareListing<T> {
   const result: ProviderShareListing<T> = list(value.shares).map(parse);
   if (value.unavailableShareIds !== undefined) Object.defineProperty(result, 'unavailableShareIds', {
     value: list(value.unavailableShareIds).map(providerShareIdentifier), enumerable: false });
   if (value.authorityIncomplete === true) Object.defineProperty(result, 'authorityIncomplete', { value: true, enumerable: false });
+  if (value.retainedShareIds !== undefined) Object.defineProperty(result, 'retainedShareIds', {
+    value: list(value.retainedShareIds).map(providerShareIdentifier), enumerable: false });
+  const budget = (value: unknown): number => {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0
+      || value > PROVIDER_SHARE_AUTHORITY_GRACE_MS) throw new Error('Invalid provider share budget');
+    return value;
+  };
+  if (value.shareBudgets !== undefined) Object.defineProperty(result, 'shareBudgets', {
+    value: list(value.shareBudgets).map(raw => {
+      const item = row(raw);
+      return { shareId: providerShareIdentifier(item.shareId), remainingMs: budget(item.remainingMs) };
+    }), enumerable: false,
+  });
+  if (value.retryAfterMs !== undefined) Object.defineProperty(result, 'retryAfterMs', {
+    value: budget(value.retryAfterMs), enumerable: false });
+  if (typeof value.authorityCurrent === 'function') Object.defineProperty(result, 'authorityCurrent', {
+    value: value.authorityCurrent, enumerable: false });
+  if (typeof value.authoritySource === 'function') Object.defineProperty(result, 'authoritySource', {
+    value: value.authoritySource, enumerable: false });
+  if (typeof value.authorityConfirmed === 'function') Object.defineProperty(result, 'authorityConfirmed', {
+    value: value.authorityConfirmed, enumerable: false });
   return result;
 }
 
 export interface ProviderShareApiOptions {
-  /** Desktop serverApiFetch / Mobile apiFetch; no independent auth or retry stack. */
   request(path: string, options: { method: 'GET' | 'POST'; body?: unknown; isCurrent(): boolean }): Promise<unknown>;
-  /** Captures account AND region generation; false rejects late success after logout/switch. */
   captureScope(): { isCurrent(): boolean };
 }
 
@@ -299,10 +321,6 @@ export function createProviderShareApi(options: ProviderShareApiOptions) {
 
 export type ProviderShareApi = ReturnType<typeof createProviderShareApi>;
 
-/**
- * 严格解析器，供跨区域(P3)接口复用：响应形状与同区域一致(契约 §6.2)。
- * 解析失败抛错，不返回部分结果。
- */
 export const providerShareParsers = {
   preview: parsePreview,
   requestState: parseRequestState,
@@ -310,7 +328,6 @@ export const providerShareParsers = {
   receivedList(value: unknown): ProviderShareReceived[] {
     return list(row(value).shares).map(parseReceived);
   },
-  /** 一次性令牌与凭证同口令格式：43 位 base64url。 */
   secret(value: unknown): string {
     if (typeof value !== 'string' || !INVITATION.test(value)) throw new Error('Invalid provider share secret');
     return value;
@@ -319,7 +336,6 @@ export const providerShareParsers = {
   deviceId: sharedTaskDeviceId,
 };
 
-/** Server error codes the client distinguishes; anything else is shown as a generic failure. */
 export const PROVIDER_SHARE_ERROR_CODES = [
   'NOT_FOUND',
   'PROVIDER_SHARE_LINK_USED',

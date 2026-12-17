@@ -150,8 +150,6 @@ export async function openLinuxInputGuard(environment: NodeJS.ProcessEnv, onFail
   return {
     command: (args: string[], signal?: AbortSignal) => request({ args }, signal),
     async insertText(input: LinuxInputText): Promise<void> {
-      // Split by code point, not UTF-16 unit. Each bounded native chunk rechecks
-      // the lease/display; the helper checks the original X11 focus per character.
       const characters = Array.from(input.text);
       for (let offset = 0; offset < characters.length; offset += 32) {
         await input.validate();

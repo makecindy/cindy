@@ -5,8 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import { openBrowserAsync } from 'expo-web-browser';
+import { Alert } from 'react-native';
 import { writeClipboardText } from '@/session/messageActions';
-import { withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
+import { downloadRemoteMediaShareTemp, withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
+import { NativePreviewModal } from '@/session/NativePreviewModal';
+import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import {
   BotGroupTextAttachmentPreview,
   botGroupTextAttachmentPreviewKind,
@@ -15,14 +18,15 @@ import {
 const downloadState = vi.hoisted(() => ({ text: '', tooLargeCount: 0, failedCount: 0 }));
 const nativeList = vi.hoisted(() => ({ scrollToIndex: vi.fn() }));
 
-// 预览外壳的液态玻璃与系统菜单:测试环境没有原生模块,走实色底与底部面板回退。
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => children }));
 vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: () => false }));
 vi.mock('@/platform/chrome', () => ({
-  NativePullDownMenu: ({ children }: any) => children,
-  usesNativePullDownMenu: () => false,
+  NativePullDownMenu: ({ children, actions, onAction }: { children: React.ReactNode; actions: { id: string; title: string; disabled?: boolean }[]; onAction(id: string): void }) =>
+    createElement('div', null, children, ...actions.map(({ id, title, disabled }) =>
+      createElement('button', { key: id, 'aria-label': title, disabled, onClick: () => onAction(id) }))),
+  usesNativePullDownMenu: () => true,
 }));
-vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ withDownloadedRemoteMediaFile: vi.fn() }));
+vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ withDownloadedRemoteMediaFile: vi.fn(), downloadRemoteMediaShareTemp: vi.fn() }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['ExternalLink','X','Copy','Search','WrapText','ListOrdered','ChevronLeft','ChevronRight','Ellipsis'].map(key => [key, () => null])));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -80,6 +84,7 @@ vi.mock('react-native', async () => {
   }, children);
   return {
     Alert: { alert: vi.fn() },
+    Platform: { OS: 'android' },
     ScrollView: render('div'),
     TextInput: render('input'),
     ActivityIndicator: render('span'),
@@ -114,6 +119,8 @@ beforeEach(() => {
   downloadState.text = '';
   downloadState.tooLargeCount = 0;
   downloadState.failedCount = 0;
+  vi.mocked(Alert.alert).mockClear();
+  vi.mocked(downloadRemoteMediaShareTemp).mockReset();
   vi.mocked(openBrowserAsync).mockClear();
   vi.mocked(withDownloadedRemoteMediaFile).mockReset().mockImplementation(async (
     _url,
@@ -178,6 +185,40 @@ describe('bot-group text attachment preview kinds', () => {
 });
 
 describe('BotGroupTextAttachmentPreview', () => {
+  it('keeps the timeline covered during a failed text preview and until the last preview closes', async () => {
+    downloadState.failedCount = 1;
+    expect(hasActiveNativeModal()).toBe(false);
+    const { container, onClose } = await renderPreview('markdown', 'notes.md', '');
+    expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.failed"]')).not.toBeNull();
+    expect(hasActiveNativeModal()).toBe(true);
+    const other = createRoot(document.createElement('div'));
+    try {
+      act(() => other.render(<NativePreviewModal visible />));
+      act(() => root!.render(null));
+      expect(hasActiveNativeModal()).toBe(true);
+      act(() => other.render(<NativePreviewModal visible={false} />));
+      expect(hasActiveNativeModal()).toBe(false);
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      act(() => other.unmount());
+    }
+  });
+
+  it('keeps the timeline covered by a share error even if the preview closes first', async () => {
+    vi.mocked(downloadRemoteMediaShareTemp).mockRejectedValueOnce(new Error('download unavailable'));
+    const { container } = await renderPreview('markdown', 'notes.md', '# Notes');
+    const share = container.querySelector<HTMLButtonElement>('[aria-label="message.attachmentPreview.share"]')!;
+    expect(share).not.toBeNull();
+    await act(async () => share.click());
+
+    const [title, , buttons] = vi.mocked(Alert.alert).mock.calls[0]!;
+    expect(title).toBe('groupChat.server.attachmentFailed');
+    act(() => root!.render(null));
+    expect(hasActiveNativeModal()).toBe(true);
+    buttons?.[0]?.onPress?.();
+    expect(hasActiveNativeModal()).toBe(false);
+  });
+
   it('renders HTML with JavaScript disabled after resolving a fresh HTTPS attachment', async () => {
     const { container, resolve } = await renderPreview('html', 'report.html', '<script>steal()</script><p>Report</p>');
     const reader = container.querySelector('[data-testid="groupChat.server.attachmentHtmlPreview"]');
@@ -240,9 +281,6 @@ describe('BotGroupTextAttachmentPreview', () => {
     expect(container.textContent).toContain('groupChat.server.attachmentPreviewTruncated');
   });
 
-  // The 10,001-line device fixture found the match but RN FlatList clamped
-  // jumps to its measured tail. Exercise the source reader's search-to-list
-  // boundary; actual LegendList positioning is verified on iOS and Android.
   it('finds the distant visible line and asks the virtual list to position it', async () => {
     const body = Array.from({ length: 10_001 }, (_, index) => String(index)).join('\n');
     const { container } = await renderPreview('json', 'large.json', body);

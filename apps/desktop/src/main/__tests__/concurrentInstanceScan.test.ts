@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
 
 const logged = vi.hoisted(() => [] as Array<{ message: string; meta?: unknown }>);
 
@@ -20,17 +21,24 @@ import {
   type ConcurrentInstanceScanDeps,
 } from '../concurrentInstanceScan.js';
 
-// Tier unit: verifies stale PID-reuse proof lifetime, revocation, and log deduplication via real scan entry.
 function makeDeps(opts: {
   raw?: string;
+  readFileByCall?: string[];
   lockTarget?: string;
   lockMtimeMs?: number;
   readProcessIdentity: ConcurrentInstanceScanDeps['readProcessIdentity'];
+  unlink?: ConcurrentInstanceScanDeps['unlink'];
 }): ConcurrentInstanceScanDeps {
   const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  const readCalls = [...(opts.readFileByCall ?? [])];
   return {
     readdir: async () => (opts.raw !== undefined ? ['4242.json'] : []),
     readFile: async () => {
+      if (opts.readFileByCall !== undefined) {
+        const next = readCalls.shift();
+        if (next === undefined) throw enoent();
+        return next;
+      }
       if (opts.raw === undefined) throw enoent();
       return opts.raw;
     },
@@ -47,6 +55,7 @@ function makeDeps(opts: {
     selfPid: () => 99999,
     isPidAlive: (pid) => pid === 4242,
     readProcessIdentity: opts.readProcessIdentity,
+    ...(opts.unlink ? { unlink: opts.unlink } : {}),
   };
 }
 
@@ -68,24 +77,19 @@ describe('concurrentInstanceScan stale PID proof & log deduplication', () => {
     expect(hasFreshStaleProcessProof(proofKey)).toBe(true);
     expect(logged).toHaveLength(1);
 
-    // Proof stays fresh past the old 10s window (still fresh at 59s, expires at 60s).
     vi.advanceTimersByTime(59_000);
     expect(hasFreshStaleProcessProof(proofKey)).toBe(true);
 
-    // Host-style null discovery pass followed by resolved identity pass does not re-log the same stale record.
     expect(await findConcurrentLiveInstancePids(makeDeps({ raw, readProcessIdentity: () => null }), userDataDir)).toEqual([4242]);
     expect(await findConcurrentLiveInstancePids(makeDeps({ raw, readProcessIdentity: nonCindy }), userDataDir)).toEqual([]);
     expect(logged).toHaveLength(1);
 
-    // Proof expires after 60s without refresh.
     vi.advanceTimersByTime(60_000);
     expect(hasFreshStaleProcessProof(proofKey)).toBe(false);
-    // Re-proving the exact same immutable record refreshes the proof without spamming INFO logs.
     expect(await findConcurrentLiveInstancePids(makeDeps({ raw, readProcessIdentity: nonCindy }), userDataDir)).toEqual([]);
     expect(hasFreshStaleProcessProof(proofKey)).toBe(true);
     expect(logged).toHaveLength(1);
 
-    // Observing a real Cindy runtime revokes the stale proof immediately and allows a future reuse to log again.
     const liveCindy = () => ({ startedAtMs: 5_000_000, command: '/Applications/Cindy.app/Contents/MacOS/Cindy' });
     expect(await findConcurrentLiveInstancePids(makeDeps({ raw, readProcessIdentity: liveCindy }), userDataDir)).toEqual([4242]);
     expect(hasFreshStaleProcessProof(proofKey)).toBe(false);
@@ -119,5 +123,127 @@ describe('concurrentInstanceScan stale PID proof & log deduplication', () => {
       userDataDir,
     )).toEqual([4242]);
     expect(hasFreshStaleProcessProof(proofKey)).toBe(false);
+  });
+});
+
+describe('concurrentInstanceScan stale registry record cleanup', () => {
+  const userDataDir = '/tmp/cindy-stale-cleanup';
+  const raw = JSON.stringify({
+    schemaVersion: 1,
+    instanceId: 'stale-instance',
+    pid: 4242,
+    userDataDir,
+    startedAtMs: 1_000_000,
+    rootDir: '/Applications/Cindy.app',
+  });
+  const nonCindy = () => ({ startedAtMs: 5_000_000, command: '/usr/libexec/microstackshot' });
+
+  it('deletes a proven-stale registry record and its backup, swallowing unlink failures', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000_000);
+    const unlinked: string[] = [];
+    const deps = makeDeps({
+      raw,
+      readProcessIdentity: nonCindy,
+      unlink: async (file) => {
+        unlinked.push(file);
+        if (file.endsWith('.bak')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      },
+    });
+
+    expect(await findConcurrentLiveInstancePids(deps, userDataDir)).toEqual([]);
+    expect(unlinked).toEqual([
+      path.join(userDataDir, '.dev-instances', '4242.json'),
+      path.join(userDataDir, '.dev-instances', '4242.json.bak'),
+    ]);
+    expect(logged).toHaveLength(1);
+  });
+
+  it('never deletes unless provenance definitively proves the record dead', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000_000);
+    const unlinked: string[] = [];
+    const unlink = async (file: string) => { unlinked.push(file); };
+
+    expect(await findConcurrentLiveInstancePids(
+      makeDeps({ raw, readProcessIdentity: () => null, unlink }),
+      userDataDir,
+    )).toEqual([4242]);
+    expect(unlinked).toEqual([]);
+
+    const liveCindy = () => ({ startedAtMs: 5_000_000, command: '/Applications/Cindy.app/Contents/MacOS/Cindy' });
+    expect(await findConcurrentLiveInstancePids(
+      makeDeps({ raw, readProcessIdentity: liveCindy, unlink }),
+      userDataDir,
+    )).toEqual([4242]);
+    expect(unlinked).toEqual([]);
+    expect(logged).toHaveLength(0);
+  });
+
+  it('gives up cleanup when the record was rewritten while identity was being queried', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000_000);
+    const unlinked: string[] = [];
+    const replacedRaw = JSON.stringify({
+      schemaVersion: 1,
+      instanceId: 'live-instance',
+      pid: 4242,
+      userDataDir,
+      startedAtMs: 9_900_000,
+      rootDir: '/Applications/Cindy.app',
+    });
+    const deps = makeDeps({
+      raw,
+      readFileByCall: [raw, replacedRaw],
+      readProcessIdentity: nonCindy,
+      unlink: async (file) => { unlinked.push(file); },
+    });
+
+    expect(await findConcurrentLiveInstancePids(deps, userDataDir)).toEqual([]);
+    expect(unlinked).toEqual([]);
+    expect(logged).toHaveLength(1);
+  });
+
+  it('deletes only the backup that still holds the stale text when canonical was rewritten', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000_000);
+    const unlinked: string[] = [];
+    const replacedRaw = JSON.stringify({
+      schemaVersion: 1,
+      instanceId: 'live-instance',
+      pid: 4242,
+      userDataDir,
+      startedAtMs: 9_900_000,
+      rootDir: '/Applications/Cindy.app',
+    });
+    const deps = makeDeps({
+      raw,
+      readFileByCall: [raw, replacedRaw, raw],
+      readProcessIdentity: nonCindy,
+      unlink: async (file) => { unlinked.push(file); },
+    });
+
+    expect(await findConcurrentLiveInstancePids(deps, userDataDir)).toEqual([]);
+    expect(unlinked).toEqual([path.join(userDataDir, '.dev-instances', '4242.json.bak')]);
+  });
+
+  it('keeps a record whose shape it does not recognize', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000_000);
+    const unlinked: string[] = [];
+    const foreignRaw = JSON.stringify({
+      pid: 4242,
+      userDataDir,
+      startedAtMs: 1_000_000,
+      note: 'another tool',
+    });
+    const deps = makeDeps({
+      raw: foreignRaw,
+      readProcessIdentity: nonCindy,
+      unlink: async (file) => { unlinked.push(file); },
+    });
+
+    expect(await findConcurrentLiveInstancePids(deps, userDataDir)).toEqual([]);
+    expect(unlinked).toEqual([]);
   });
 });

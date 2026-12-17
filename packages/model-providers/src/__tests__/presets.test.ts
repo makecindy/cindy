@@ -1,19 +1,12 @@
-/**
- * presets 段（自定义供应商创建模板）的解析容错 + 合并兜底。
- *
- * 关键不变量：
- *   - presets 是纯 UI 模板数据，坏条目**逐条丢弃**，绝不让整份目录 parse 失败回退 bundled；
- *   - mergeWithBundled：远端与 bundled 按 id 合并，同 id 远端优先、bundled 补缺；
- *   - BUNDLED_CATALOG 自带的首批预设本身合法（每条至少一个 runtime、字段完整）。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { BUNDLED_CATALOG, parseCatalog, presetDisplayName, sanitizePresets, sortPresetsForRegion } from '../catalog.js';
 import { mergeWithBundled } from '../source.js';
+import bundledProviders from '../../catalog/providers.json';
+import { buildUserProvider } from '../user-provider.js';
+import { projectRegistryV5 } from '../modelInterfaceContract.js';
 import type { AgentKind, Catalog } from '../types.js';
 
-/** 最小合法目录（单 provider）。 */
 function minimalCatalog(extra?: Partial<Catalog>): Catalog {
   return {
     version: 'test',
@@ -43,6 +36,31 @@ const VALID_PRESET = {
     'claude-code': { baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: 'a', name: 'A' }] },
   },
 };
+
+describe('StepFun presets', () => {
+  it.each([
+    ['stepfun', 'https://api.stepfun.com', 'https://api.stepfun.com/v1/models'],
+    ['stepfun-plan-cn', 'https://api.stepfun.com/step_plan', undefined],
+  ])('keeps the %s Pi Messages route and Step 5 reasoning choices after catalog parsing',
+    (id, baseUrl, modelsUrl) => {
+      const preset = BUNDLED_CATALOG.presets?.find(candidate => candidate.id === id);
+      expect(preset?.regionHint).toBe('cn');
+      expect(Object.keys(preset?.runtimes ?? {})).toEqual(['claude-code', 'pi']);
+      expect(preset?.runtimes['claude-code']?.baseUrl).toBe(baseUrl);
+      expect(preset?.runtimes['claude-code']?.models[0]).not.toHaveProperty('reasoningEfforts');
+      expect(preset?.runtimes.pi).toMatchObject({
+        baseUrl,
+        wireProtocol: 'anthropic-messages',
+        models: [{
+          id: 'step-5',
+          reasoning: true,
+          reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        }],
+      });
+      expect(preset?.runtimes.pi?.modelsUrl).toBe(modelsUrl);
+    },
+  );
+});
 
 describe('sanitizePresets', () => {
   it('materializes the legacy Pi Messages protocol only for the exact Claude endpoint', () => {
@@ -221,9 +239,9 @@ describe('sanitizePresets', () => {
       VALID_PRESET,
       null,
       42,
-      { id: '', name: 'x', runtimes: {} }, // id 空
-      { id: 'no-runtime', name: 'X', runtimes: {} }, // 无 runtime
-      { id: 'bad-agent', name: 'X', runtimes: { gemini: { baseUrl: 'https://x', models: [] } } }, // 非法 agent
+      { id: '', name: 'x', runtimes: {} },
+      { id: 'no-runtime', name: 'X', runtimes: {} },
+      { id: 'bad-agent', name: 'X', runtimes: { gemini: { baseUrl: 'https://x', models: [] } } },
       { id: 'bad-model', name: 'X', runtimes: { codex: { baseUrl: 'https://x', models: [{ id: '' }] } } },
     ]);
     expect(out.map((p) => p.id)).toEqual(['openrouter']);
@@ -493,6 +511,21 @@ describe('sanitizePresets', () => {
     }
   });
 });
+describe('NVIDIA NIM retired models', () => {
+  it('omits the retired DeepSeek V4.1 Flash from all runtimes while keeping active NVIDIA and other-provider models', () => {
+    const nvidia = BUNDLED_CATALOG.presets?.find(preset => preset.id === 'nvidia')!;
+    const retiredId = 'deepseek-ai/deepseek-v4.1-flash';
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const runtime = nvidia.runtimes[agent]!;
+      expect(runtime.models.some(model => model.id === retiredId)).toBe(false);
+      expect(runtime.models.some(model => model.id === 'nvidia/nemotron-3.5-lightning-30b-a3b')).toBe(true);
+    }
+
+    const openCodeGo = BUNDLED_CATALOG.presets?.find(preset => preset.id === 'opencode-go')!;
+    expect(openCodeGo.runtimes.pi?.models.some(model => model.id === 'deepseek-v4.1-flash')).toBe(true);
+  });
+});
+
 describe('parseCatalog presets 容错', () => {
   it('presets 含坏条目时目录仍解析成功、坏条目被清洗', () => {
     const parsed = parseCatalog(minimalCatalog({ presets: [VALID_PRESET, { broken: true }] as never }));
@@ -502,6 +535,97 @@ describe('parseCatalog presets 容错', () => {
   it('presets 全坏 / 缺省时不产出空数组字段', () => {
     expect(parseCatalog(minimalCatalog()).presets).toBeUndefined();
     expect(parseCatalog(minimalCatalog({ presets: [{ broken: true }] as never })).presets).toBeUndefined();
+  });
+});
+
+describe('OpenCode bundled recommendations', () => {
+  it.each(['claude-code', 'codex', 'pi'] as const)(
+    'offers DeepSeek V4.1 Flash Fast on Zen Chat for %s',
+    agent => {
+      const catalog = mergeWithBundled(minimalCatalog({ modelRegistry: BUNDLED_CATALOG.modelRegistry }));
+      const zen = catalog.presets!.find(preset => preset.id === 'opencode')!;
+      const go = catalog.presets!.find(preset => preset.id === 'opencode-go')!;
+      const id = 'deepseek-v4.1-flash-fast';
+      const route = { baseUrl: 'https://opencode.ai/inference/openai/v1', wireProtocol: 'openai-chat' };
+      expect(zen.runtimes[agent]?.models.find(model => model.id === id)).toMatchObject({
+        defaultEnabled: false, contextWindow: 1_000_000, maxOutputTokens: 384_000,
+        api: 'openai-completions', route,
+      });
+      expect(go.runtimes[agent]?.models.some(model => model.id === id)).toBe(false);
+      const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+        [agent]: { ...zen.runtimes[agent], catalogPresetId: zen.id, models: [{ id, name: id }] },
+      } }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+      expect(provider.models[agent]?.find(model => model.id === id)).toMatchObject({
+        api: 'openai-completions', route,
+      });
+    },
+  );
+
+  it.each(['claude-code', 'codex', 'pi'] as const)(
+    'offers GPT-6.3 Astra on Zen Responses for %s',
+    (agent) => {
+      const catalog = mergeWithBundled(minimalCatalog({ modelRegistry: BUNDLED_CATALOG.modelRegistry }));
+      const zen = catalog.presets!.find(preset => preset.id === 'opencode')!;
+      const go = catalog.presets!.find(preset => preset.id === 'opencode-go')!;
+      const runtime = zen.runtimes[agent]!;
+      const id = 'gpt-6.3-astra';
+      const route = {
+        baseUrl: 'https://opencode.ai/inference/openai/v1',
+        wireProtocol: 'openai-responses',
+      };
+      expect(runtime.models.find(model => model.id === id)).toMatchObject({
+        defaultEnabled: false, contextWindow: 1_050_000, maxOutputTokens: 128_000,
+        supportsImageInput: true, api: 'openai-responses', route,
+      });
+      expect(go.runtimes[agent]?.models.some(model => model.id === id)).toBe(false);
+      const provider = buildUserProvider({
+        id: 'fixture', name: 'Fixture',
+        runtimes: { [agent]: { ...runtime, catalogPresetId: zen.id, models: [{ id, name: id }] } },
+      }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+      expect(provider.models[agent]?.find(model => model.id === id)).toMatchObject({
+        api: 'openai-responses', route,
+      });
+    },
+  );
+
+  it.each([
+    ['opencode', 'https://opencode.ai/inference/openai/v1'],
+    ['opencode-go', 'https://opencode.ai/inference/go/openai/v1'],
+  ] as const)('%s keeps Muse Ember opt-in on its own Responses route', (id, baseUrl) => {
+    const catalog = mergeWithBundled(minimalCatalog({
+      modelRegistry: BUNDLED_CATALOG.modelRegistry,
+    }));
+    const preset = catalog.presets!.find(candidate => candidate.id === id)!;
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const runtime = preset.runtimes[agent]!;
+      const model = runtime.models.find(candidate => candidate.id === 'muse-ember-1.1-free');
+      const route = { baseUrl, wireProtocol: 'openai-responses' };
+      expect(model).toMatchObject({
+        defaultEnabled: false, contextWindow: 1_048_576, maxOutputTokens: 270_000,
+        supportsImageInput: true, route,
+      });
+      const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+        [agent]: { ...runtime, catalogPresetId: id, models: [{ id: model!.id, name: model!.name }] },
+      } }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+      expect(provider.models[agent]?.find(candidate => candidate.id === model!.id))
+        .toMatchObject({ api: 'openai-responses', route });
+    }
+  });
+
+  it.each([
+    ['opencode', 'https://opencode.ai/inference/openai/v1', ['amazon-ergo-1.0'], 'tinsel-alpha-free'],
+    ['opencode-go', 'https://opencode.ai/inference/go/openai/v1', ['glm-5.4', 'minimax-m4'], 'subq-savant-1.4-free'],
+  ] as const)('routes the new recommended and optional models on %s', (id, baseUrl, recommended, preview) => {
+    const models = BUNDLED_CATALOG.presets?.find(preset => preset.id === id)?.runtimes.pi?.models ?? [];
+    expect(models.slice(0, recommended.length).map(model => model.id)).toEqual(recommended);
+    for (const modelId of recommended) {
+      expect(models.find(model => model.id === modelId)).toMatchObject({
+        defaultEnabled: true, route: { baseUrl, wireProtocol: 'openai-chat' },
+      });
+    }
+    expect(models.find(model => model.id === preview)).toMatchObject({
+      defaultEnabled: false, route: { baseUrl, wireProtocol: 'openai-responses' },
+    });
   });
 });
 
@@ -675,7 +799,6 @@ describe('presetDisplayName', () => {
     expect(presetDisplayName(p, 'zh')).toBe('智谱 GLM(中国大陆)');
     expect(presetDisplayName(p, 'en')).toBe('Zhipu GLM (China)');
     expect(presetDisplayName(p, 'ja')).toBe('Zhipu GLM (China)');
-    // 无 nameEn(全球厂商预设本就是英文名)→ 一律回落 name。
     expect(presetDisplayName({ name: 'DeepSeek' }, 'en')).toBe('DeepSeek');
     expect(presetDisplayName({ name: 'DeepSeek' }, 'zh-CN')).toBe('DeepSeek');
     expect(presetDisplayName({ name: 'DeepSeek' }, 'zh-TW')).toBe('DeepSeek');
@@ -696,7 +819,6 @@ describe('regionHint 归一化与 locale 排序', () => {
     const out = sanitizePresets([
       { ...VALID_PRESET, id: 'a', nameEn: 42 } as never,
       { ...VALID_PRESET, id: 'b', nameEn: '   ' } as never,
-      // 两字段同时非法:早退式清洗会漏掉 nameEn。
       { ...VALID_PRESET, id: 'c', regionHint: 'mars', nameEn: 42 } as never,
       { ...VALID_PRESET, id: 'd', nameEn: 'OpenRouter Intl' } as never,
     ]);
@@ -724,11 +846,9 @@ describe('regionHint 归一化与 locale 排序', () => {
       mk('minimax-cn', 'cn'),
       mk('minimax-global', 'global'),
     ]);
-    // cn 版本：厂商序 deepseek < minimax < openrouter < zhipu-glm；组内 cn 在前。
     expect(sortPresetsForRegion(presets, 'cn').map((p) => p.id)).toEqual([
       'deepseek', 'minimax-cn', 'minimax-global', 'openrouter', 'zhipu-glm-cn', 'zhipu-glm-global',
     ]);
-    // global 版本：厂商序不变，组内 global 在前。
     expect(sortPresetsForRegion(presets, 'global').map((p) => p.id)).toEqual([
       'deepseek', 'minimax-global', 'minimax-cn', 'openrouter', 'zhipu-glm-global', 'zhipu-glm-cn',
     ]);
@@ -873,8 +993,6 @@ describe('BUNDLED_CATALOG 首批预设自检', () => {
           && url.protocol === 'http:'
           && (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
         const noAuthLocal = p.authMethod === 'none' && isLoopbackHttp;
-        // Magpie deliberately uses API-key auth on its documented local gateway so
-        // Usage can attribute calls to Cindy. Remote connections require a real key.
         const magpieLocal = p.id === 'magpie' && p.authMethod !== 'none' && isLoopbackHttp;
         expect(url.protocol === 'https:' || noAuthLocal || magpieLocal, `${p.id}: ${rt.baseUrl}`).toBe(true);
       }
@@ -910,10 +1028,8 @@ describe('MiniMax OpenAI Responses 预设契约 (issue #345)', () => {
     const preset = BUNDLED_CATALOG.presets?.find((candidate) => candidate.id === id);
     expect(preset?.docsUrl).toBe(docsUrl);
     expect(preset?.runtimes['claude-code']?.baseUrl).toMatch(/\/anthropic$/);
-    // Match the complete ordered recommendation list and its capabilities. V6 adds
-    // resolved interface metadata; route selection is covered by providerInterfaceRoutes.
-    // toMatchObject on arrays still rejects missing/extra entries and reordered models.
     const expected = [
+      { id: 'MiniMax-M4', name: 'MiniMax M4', contextWindow: 1_000_000, supportsImageInput: true },
       { id: 'MiniMax-M3.1-Flash', name: 'MiniMax M3.1 Flash', contextWindow: 1_000_000, supportsImageInput: true },
       { id: 'MiniMax-M3', name: 'MiniMax-M3', contextWindow: 1_000_000, supportsImageInput: true },
       ...['MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.5', 'MiniMax-M2.5-highspeed',
@@ -925,6 +1041,14 @@ describe('MiniMax OpenAI Responses 预设契约 (issue #345)', () => {
       baseUrl: codexBaseUrl,
       models: expected,
     });
+    const piModels = preset?.runtimes.pi?.models.filter(model => model.defaultEnabled !== false);
+    expect(piModels).toMatchObject(expected);
+    expect(piModels?.[0]).toMatchObject({
+      reasoning: true,
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      reasoningDefaultEffort: 'max',
+    });
+    expect(piModels?.[0]?.maxOutputTokens).toBe(id === 'minimax-cn' ? 262_144 : undefined);
   });
 });
 
@@ -987,23 +1111,55 @@ describe('官方渠道预设契约', () => {
     }
   });
 
+  it('offers supported Ark and iFLYTEK models without changing defaults', () => {
+    const arkPreset = preset('volcengine-agent-plan');
+    const ark = arkPreset?.runtimes.pi?.models;
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const models = arkPreset?.runtimes[agent]?.models;
+      expect(models?.find(model => model.id === 'minimax-m4')).toMatchObject({
+        defaultEnabled: false, contextWindow: 1_049_000, maxOutputTokens: 256_000, supportsImageInput: true,
+      });
+      expect(models?.filter(model => model.defaultEnabled !== false).map(model => model.id))
+        .toEqual(['ark-code-latest']);
+    }
+    expect(preset('volcengine-coding-plan')?.runtimes.pi?.models.map(model => model.id))
+      .not.toContain('minimax-m4');
+    expect(ark).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'glm-5.4', defaultEnabled: false }),
+      expect.objectContaining({ id: 'deepseek-v4.1-flash-economy', defaultEnabled: false }),
+    ]));
+    expect(preset('iflytek-maas')?.runtimes.pi?.models).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'spark-x2.6-preview', defaultEnabled: false }),
+      expect.objectContaining({ id: 'xop3qwencodernext', defaultEnabled: false }),
+    ]));
+    expect(preset('tencentcloud-coding-plan')?.runtimes.pi?.models.find(model => model.id === 'glm-5'))
+      .toMatchObject({ defaultEnabled: false });
+  });
+
+  it('omits the two retired MiMo chat IDs from the China API setup', () => {
+    const ids = preset('xiaomi-mimo-api-cn')?.runtimes.pi?.models.map(model => model.id);
+    expect(ids).toContain('mimo-v2.6-pro');
+    expect(ids).not.toContain('mimo-v2.5');
+    expect(ids).not.toContain('mimo-v2.5-pro');
+  });
+
   it('LongCat 同时提供 Anthropic Messages、Codex 与 Pi Chat 端点', () => {
     expect(preset('longcat')?.runtimes).toMatchObject({
       'claude-code': {
         baseUrl: 'https://api.longcat.chat/anthropic',
         modelsUrl: 'https://api.longcat.chat/openai/v1/models',
-        models: [{ id: 'LongCat-2.0', name: 'LongCat 2.0', contextWindow: 1_000_000 }],
+        models: [{ id: 'LongCat-2.5', name: 'LongCat 2.5', contextWindow: 1_000_000, supportsImageInput: true }, { id: 'LongCat-2.0', defaultEnabled: false }],
       },
       codex: {
         baseUrl: 'https://api.longcat.chat/openai/v1',
         modelsUrl: 'https://api.longcat.chat/openai/v1/models',
-        models: [{ id: 'LongCat-2.0', name: 'LongCat 2.0', contextWindow: 1_000_000, api: 'openai-responses', route: { baseUrl: 'https://api.longcat.chat/openai/v1', wireProtocol: 'openai-responses' } }],
+        models: [{ id: 'LongCat-2.5', name: 'LongCat 2.5', contextWindow: 1_000_000, supportsImageInput: true, api: 'openai-responses', route: { baseUrl: 'https://api.longcat.chat/openai/v1', wireProtocol: 'openai-responses' } }, { id: 'LongCat-2.0', defaultEnabled: false }],
       },
       pi: {
         baseUrl: 'https://api.longcat.chat/openai/v1',
         wireProtocol: 'openai-chat',
         modelsUrl: 'https://api.longcat.chat/openai/v1/models',
-        models: [{ id: 'LongCat-2.0', name: 'LongCat 2.0', contextWindow: 1_000_000 }],
+        models: [{ id: 'LongCat-2.5', name: 'LongCat 2.5', contextWindow: 1_000_000, supportsImageInput: true }, { id: 'LongCat-2.0', defaultEnabled: false }],
       },
     });
   });
@@ -1088,7 +1244,6 @@ describe('官方渠道预设契约', () => {
     const codingPlan = preset('aliyun-bailian-coding');
     const personalTokenPlan = preset('aliyun-bailian-token-plan-cn');
     const teamTokenPlan = preset('aliyun-bailian-token-plan-team-cn');
-    // 官方套餐清单（2026-09-26 核对）；窗口取官方最大输入，默认开思考的取思考模式最大输入。
     const qwen = (id: string, name: string, image: boolean) =>
       ({ id, name, contextWindow: 983_616, supportsImageInput: image });
     const codingPlanModels = [
@@ -1156,7 +1311,6 @@ describe('官方渠道预设契约', () => {
       modelsUrl: 'https://coding.dashscope.aliyuncs.com/v1/models',
       models: codingPlanModels,
     });
-    // Codex 走 openai-chat 桥接：桥接未验证图片格式的型号在 Codex 下不声明图片输入。
     const codexChatImages = (models: readonly { id: string; supportsImageInput?: boolean }[], unverified: string[]) =>
       models.map((model) => (unverified.includes(model.id) ? { ...model, supportsImageInput: false } : model));
     expect(codingPlan?.runtimes.codex).toMatchObject({
@@ -1181,6 +1335,59 @@ describe('官方渠道预设契约', () => {
       });
     }
   });
+
+  it.each([
+    ['aliyun-bailian-token-plan-cn', ['glm-5.4']],
+    ['aliyun-bailian-token-plan-team-cn', ['glm-5.4', 'kimi-k3.1-pro']],
+    ['aliyun-bailian-coding', []],
+  ] as const)('%s only offers newly supported models for that channel', (id, expectedIds) => {
+    const catalog = mergeWithBundled(minimalCatalog({
+      modelRegistry: BUNDLED_CATALOG.modelRegistry,
+    }));
+    const plan = catalog.presets!.find(candidate => candidate.id === id)!;
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const runtime = plan.runtimes[agent]!;
+      const offered = runtime.models.filter(model =>
+        ['glm-5.4', 'kimi-k3.1-pro'].includes(model.id));
+      expect(offered.map(model => model.id).sort()).toEqual(expectedIds);
+      for (const model of offered) {
+        expect(model).toMatchObject({ defaultEnabled: false, supportsImageInput: true });
+        expect(model.route?.baseUrl ?? runtime.baseUrl).toBe(agent === 'claude-code'
+          ? 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic'
+          : 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1');
+      }
+    }
+  });
+
+  it.each(['aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn'])(
+    '%s declares Claude Chat and three efforts for DeepSeek V4.1 Flash without switching other models',
+    (id) => {
+      const plan = sanitizePresets(bundledProviders.presets).find(candidate => candidate.id === id)!;
+      const claude = plan.runtimes['claude-code']!;
+      const model = claude.models.find(m => m.id === 'deepseek-v4.1-flash');
+      expect(model).toMatchObject({
+        route: {
+          baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+          wireProtocol: 'openai-chat',
+        },
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: 'high',
+      });
+      expect(claude.baseUrl).toBe('https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic');
+      expect(claude.models.filter(m => m.id !== 'deepseek-v4.1-flash' && m.route?.wireProtocol === 'openai-chat')).toEqual([]);
+      expect(plan.runtimes.codex!.models.find(m => m.id === 'deepseek-v4.1-flash')?.supportsImageInput).toBe(false);
+      expect(plan.runtimes.pi!.baseUrl).toBe('https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1');
+      for (const storedModel of [model!, { id: model!.id, name: model!.name }]) {
+        const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+          'claude-code': { ...claude, catalogPresetId: id, models: [storedModel] },
+        } }, { presets: [plan], modelRegistry: projectRegistryV5(BUNDLED_CATALOG.modelRegistry!) });
+        expect(provider.models['claude-code']?.[0]).toMatchObject({
+          api: 'openai-completions', route: model!.route,
+          efforts: ['low', 'high', 'max'], defaultEffort: 'high',
+        });
+      }
+    },
+  );
 
   it.each(['zhipu-coding-plan-cn', 'zai-coding-plan-global'])(
     '%s 的 Coding Plan 按引擎推荐 GLM-5.4 和已有的 5.3 系列',
@@ -1212,6 +1419,46 @@ describe('官方渠道预设契约', () => {
       expect(
         preset(id)?.runtimes.pi?.models.find((model) => model.id === 'glm-5.3')?.contextWindow,
       ).toBe(1_000_000);
+    },
+  );
+
+  it.each([
+    ['zhipu-coding-plan-cn', 5], ['zhipu-coding-plan-cn', 6],
+    ['zai-coding-plan-global', 5], ['zai-coding-plan-global', 6],
+  ] as const)(
+    '%s 的 Claude Code 在 v%i 目录中按基础 ID 解析 GLM 型号',
+    (id, version) => {
+      const current = BUNDLED_CATALOG.modelRegistry!;
+      const modelRegistry = version === 5 ? projectRegistryV5(current) : current;
+      const plan = preset(id)!;
+      const claude = plan.runtimes['claude-code']!;
+      const models = claude.models.filter(model =>
+        ['glm-5.4[1m]', 'glm-5.3[1m]', 'glm-5.3-flash[1m]'].includes(model.id));
+      expect(models.map(model => model.id)).toEqual(['glm-5.4[1m]', 'glm-5.3[1m]', 'glm-5.3-flash[1m]']);
+      const project = (rows: typeof models) => buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+        'claude-code': { ...claude, catalogPresetId: id, models: rows },
+      } }, { presets: [plan], modelRegistry }).models['claude-code']!;
+      const bare = { id: 'glm-5.4', name: 'GLM-5.4' };
+      expect(project([bare])).toMatchObject([{
+        id: bare.id, contextWindow: 1_000_000, efforts: ['low', 'high', 'max'],
+      }]);
+      const resolved = project(models);
+      expect(resolved.map(model => model.id)).toEqual(models.map(model => model.id));
+      for (const model of resolved) {
+        expect(model, model.id).toMatchObject({
+          api: 'anthropic-messages',
+          route: { baseUrl: claude.baseUrl, wireProtocol: 'anthropic-messages' },
+          contextWindow: 1_000_000,
+          efforts: ['low', 'high', 'max'],
+        });
+      }
+      expect(project([{ ...models[1]!, contextWindow: 123_456, reasoning: false }])).toMatchObject([{
+        contextWindow: 123_456, efforts: [],
+      }]);
+      const customRoute = { baseUrl: claude.baseUrl, wireProtocol: 'anthropic-messages' as const, requestPath: '/custom' };
+      expect(project([{ ...models[1]!, route: customRoute }, { ...bare, route: customRoute }])[1]).toMatchObject({
+        id: bare.id, contextWindow: 500_000, efforts: [], route: customRoute,
+      });
     },
   );
 
@@ -1296,13 +1543,43 @@ describe('官方渠道预设契约', () => {
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
       const models = gemini?.runtimes[agent]?.models;
       expect(models?.find(model => model.id === 'gemini-3.5-flash')?.defaultEnabled).toBe(false);
+      expect(models?.find(model => model.id === 'gemini-4-argon')?.defaultEnabled).toBe(false);
       expect(models?.filter(model => model.defaultEnabled !== false).map(model => model.id))
-        .toContain('gemini-3.6-flash');
+        .toEqual(expect.arrayContaining(['gemini-4-carbon', 'gemini-3.6-flash']));
     }
     expect(gemini?.runtimes.pi).toEqual(expect.objectContaining({
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
       wireProtocol: 'openai-chat',
       modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/models',
     }));
+  });
+
+  it('recommends the OpenRouter GLM-5.4 route only in Pi', () => {
+    const runtimes = preset('openrouter')?.runtimes;
+
+    expect(runtimes?.pi?.models[0]).toMatchObject({
+      id: 'z-ai/glm-5.4',
+      maxOutputTokens: 131_072,
+      supportsImageInput: true,
+    });
+    for (const agent of ['claude-code', 'codex'] as const) {
+      expect(runtimes?.[agent]?.models.some(model => model.id === 'z-ai/glm-5.4')).toBe(false);
+    }
+  });
+
+  it('normalizes the legacy GLM-5.4 output limit without rewriting other model entries', () => {
+    const preset = {
+      ...VALID_PRESET,
+      runtimes: {
+        pi: { baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat' as const, models: [
+          { id: 'z-ai/glm-5.4', name: 'GLM-5.4', maxOutput: 131_072 },
+          { id: 'other-model', name: 'Other model', maxOutput: 64_000 },
+        ] },
+      },
+    };
+    const active = mergeWithBundled(parseCatalog(minimalCatalog({ presets: [preset] })));
+    const models = active.presets?.find(p => p.id === preset.id)?.runtimes.pi?.models;
+    expect(models?.[0]?.maxOutputTokens).toBe(131_072);
+    expect(models?.[1]).toEqual(preset.runtimes.pi.models[1]);
   });
 });

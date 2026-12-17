@@ -1,7 +1,8 @@
 import {
+  HISTORY_VIEW_GAP_MAX_PAGES,
   historyPrefetchVersion,
   historySnapshotCovers,
-  historySnapshotForCache,
+  historySnapshotFromPage,
   isHistoryViewUnavailable,
   selectHistoryPrefetchSessions,
   mergeHistoryPrefetchRequest, type HistoryPrefetchRequest,
@@ -9,8 +10,11 @@ import {
   readContinuousHistoryPage,
 } from '@cindy/maker-shared/message-window';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
-import { fitsHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
+import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import type { DeviceLinkActionsValue } from '@/device-link/deviceLinkActions';
+import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { fitHistorySnapshotForDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
 import {
   detachedRemoteHistorySnapshot,
   isRemoteHistoryViewMounted,
@@ -20,17 +24,34 @@ import { remoteSessionStore } from './remoteSessionStore';
 
 type Reader = Pick<MobileMakerTransport, 'readHistoryView'>;
 
-// Activity version already read ahead, per device and task, valid only while the disk entry it
-// was written to is current (sign-out, account switch and cache clears invalidate it). Memory only.
 const prefetchedAt = new Map<string, { version: string; current(): boolean }>();
 const keyFor = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
-const running = new Map<string, { again: boolean; request: HistoryPrefetchRequest }>();
+const running = new Map<string, { again: boolean; request: HistoryPrefetchRequest; isCurrent(): boolean }>();
 
-/**
- * After a list read that may follow missed pushes, read the latest history page of recently
- * changed tasks into the disk snapshot a task page restores on open. Sequential and best effort:
- * a failed read stops this run and is retried by the next refresh.
- */
+function needsPrefetch(deviceId: string, sessionId: string): boolean {
+  return remoteSessionStore.getSessionDeviceId(sessionId) === deviceId
+    && remoteSessionStore.getSessionRetention(sessionId) === 'regular'
+    && !isRemoteHistoryViewMounted(deviceId, sessionId);
+}
+
+class PrefetchSuperseded extends Error {}
+
+export function historyPrefetchInvoke(invoke: DeviceLinkActionsValue['invoke'], isCurrent: () => boolean): RemoteInvoke {
+  return (deviceId, channel, args) => {
+    const sessionId = args?.[0];
+    if (channel !== 'local-db:messages:view' || typeof sessionId !== 'string') {
+      return Promise.reject(new Error('Expected a history page read'));
+    }
+    const authority = historyDiskAuthority(deviceId, sessionId);
+    return invoke(deviceId, channel, args, {
+      background: true,
+      preSend: () => {
+        if (!isCurrent() || !authority.current() || !needsPrefetch(deviceId, sessionId)) throw new PrefetchSuperseded();
+      },
+    });
+  };
+}
+
 export async function prefetchRemoteHistories(
   deviceId: string,
   reader: Reader,
@@ -38,14 +59,14 @@ export async function prefetchRemoteHistories(
   sessionIds?: ReadonlySet<string>,
   recent = sessionIds === undefined,
 ): Promise<void> {
-  if (!deviceId || isSharedTaskPeer(deviceId)) return;
+  if (!deviceId || isSharedTaskPeer(deviceId) || !isCurrent()) return;
   const run = running.get(deviceId);
-  if (run) {
+  if (run?.isCurrent()) {
     run.again = true;
     run.request = mergeHistoryPrefetchRequest(run.request, sessionIds, recent);
     return;
   }
-  const state = { again: true, request: mergeHistoryPrefetchRequest(undefined, sessionIds, recent) };
+  const state = { again: true, request: mergeHistoryPrefetchRequest(undefined, sessionIds, recent), isCurrent };
   running.set(deviceId, state);
   try {
     while (state.again && isCurrent()) {
@@ -57,45 +78,75 @@ export async function prefetchRemoteHistories(
         {
           limit: request.recent ? undefined : 0, targets: request.targets,
           eligible: (session) => session.status === 'active' && session.pendingLocalCreation !== true
-            && remoteSessionStore.getSessionRetention(session.id) === 'regular'
-            && !isRemoteHistoryViewMounted(deviceId, session.id),
+            && session.source !== 'plugin-page'
+            && (CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source))
+            && needsPrefetch(deviceId, session.id),
           prefetchedAt: (sessionId) => {
             const entry = prefetchedAt.get(keyFor(deviceId, sessionId));
             return entry?.current() ? entry.version : undefined;
           },
         },
       );
-      for (const session of candidates) {
+      for (let index = 0; index < candidates.length; index += 1) {
+        if (index > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+        const session = candidates[index]!;
         if (!isCurrent()) return;
+        if (!needsPrefetch(deviceId, session.id)) continue;
         const authority = historyDiskAuthority(deviceId, session.id);
+        const canRead = () => isCurrent() && authority.current() && needsPrefetch(deviceId, session.id);
         const previous = detachedRemoteHistorySnapshot(deviceId, session.id) ?? await readHistoryDisk(authority);
+        if (!canRead()) continue;
         if (!historySnapshotCovers(previous, session)) {
           const readReceipt = nextHistoryCacheReceipt();
           let page;
-          let latestPage;
+          let gapFailed = false;
           try {
-            page = latestPage = await reader.readHistoryView(session.id);
+            page = await reader.readHistoryView(session.id);
             if (page) page = await readContinuousHistoryPage(page, previous,
               (before) => reader.readHistoryView(session.id, before),
-              () => isCurrent() && authority.current() && !isRemoteHistoryViewMounted(deviceId, session.id));
+              canRead,
+              {
+                maxPages: HISTORY_VIEW_GAP_MAX_PAGES,
+                fallbackOnError: true,
+                onDiagnostic: (info) => {
+                  if (info.gapFallbackOnError) gapFailed = true;
+                  mobileDebugLog('info', 'recovery', 'history prefetch gap', {
+                    hostRef: deviceId.slice(0, 8),
+                    sessionRef: session.id.slice(0, 8),
+                    pages: info.gapPages,
+                    capped: info.gapCapped,
+                    fallbackOnError: info.gapFallbackOnError,
+                  });
+                },
+              });
           } catch (error) {
-            // A Host without the history view serves tasks the old way; nothing to read ahead.
+            if (error instanceof PrefetchSuperseded) continue;
             if (isHistoryViewUnavailable(error)) return;
             throw error;
           }
-          if (!page || !isCurrent() || isRemoteHistoryViewMounted(deviceId, session.id)) continue;
-          const snapshot = historySnapshotForCache(page, previous, fitsHistoryDisk, latestPage);
-          const cached = snapshot ? { ...snapshot, readReceipt } : null;
-          if (!cached || !await writeHistoryDisk(authority, cached)) continue;
-          updateDetachedRemoteHistoryView(deviceId, session.id, cached);
+          if (gapFailed || !page || !canRead()) continue;
+          const merged = { ...historySnapshotFromPage(page, previous), readReceipt };
+          const cached = fitHistorySnapshotForDisk(merged);
+          if (!cached || !await writeHistoryDisk(authority, cached, { preFitted: true }) || !canRead()) continue;
+          updateDetachedRemoteHistoryView(deviceId, session.id, merged);
         }
         const version = historyPrefetchVersion(session);
-        if (version !== undefined) prefetchedAt.set(keyFor(deviceId, session.id), { version, current: authority.current });
+        if (version !== undefined) {
+          const prefetchKey = keyFor(deviceId, session.id);
+          prefetchedAt.delete(prefetchKey);
+          prefetchedAt.set(prefetchKey, { version, current: authority.current });
+          while (prefetchedAt.size > 64) {
+            const oldest = prefetchedAt.keys().next().value;
+            if (oldest === undefined) break;
+            prefetchedAt.delete(oldest);
+          }
+        }
       }
     }
   } catch {
-    // Offline or slow Host: the page opens through its normal read; the next refresh retries.
   } finally {
-    running.delete(deviceId);
+    if (running.get(deviceId) === state) running.delete(deviceId);
   }
 }

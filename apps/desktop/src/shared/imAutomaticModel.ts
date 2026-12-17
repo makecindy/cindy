@@ -7,23 +7,24 @@ import {
 import { resolveNewMakerDefaultTuple } from './newMakerDefaultTuple.js';
 import { resolveNewTaskDefaultRoute } from './draftModelCalibration.js';
 import {
+  activeImDefaultAgentSettings,
   isImDefaultEffort,
-  type ImDefaultAgentKind,
+  type ImDefaultBuiltinAgentKind,
   type ImDefaultSettings,
 } from './imDefaultSettings.js';
 
 export function usesAutomaticImModel(settings: ImDefaultSettings): boolean {
+  if (settings.agentKind === 'acp') return false;
   return !settings.agents[settings.agentKind].model.trim();
 }
 
-/** Shared by personal bots, official hooks and settings. No draft/last-used preference is read. */
 export function resolveAutomaticImSettings<T extends ImDefaultSettings>(
   settings: T,
   providers: readonly ProviderView[],
   options: {
-    agentKind?: ImDefaultAgentKind;
+    agentKind?: ImDefaultBuiltinAgentKind;
     providerId?: string | null;
-    allowAgent?: (agent: ImDefaultAgentKind) => boolean;
+    allowAgent?: (agent: ImDefaultBuiltinAgentKind) => boolean;
     isModelEnabled?: Parameters<typeof resolveNewMakerDefaultTuple>[0]['isModelEnabled'];
   } = {},
 ): T | null {
@@ -34,8 +35,6 @@ export function resolveAutomaticImSettings<T extends ImDefaultSettings>(
   const selectedProviders = options.providerId
     ? providers.filter((p) => p.id === options.providerId)
     : providers;
-  // Filter both recommendation and fallback; the latter permits catalog-hidden models
-  // when an entire provider is hidden, which must not override explicit visibility here.
   const scoped = options.isModelEnabled
     ? selectedProviders.map((provider) => ({
         ...provider,
@@ -66,7 +65,6 @@ export function resolveAutomaticImSettings<T extends ImDefaultSettings>(
         providerId: tuple.providerId,
       }
     : null;
-  // Custom providers and catalogs without a factory recommendation use the same fallback as new tasks.
   if (!route) {
     for (const agentKind of agents) {
       const candidate = resolveNewTaskDefaultRoute({ providers: scoped, agent: agentKind });
@@ -97,12 +95,11 @@ export function resolveAutomaticImSettings<T extends ImDefaultSettings>(
   };
 }
 
-/** Automatic defaults depend on the catalog too. A raw settings fingerprint must trigger re-resolution. */
 export function resolvedImDefaultFingerprint(
   rawFingerprint: string,
   resolved: ImDefaultSettings,
 ): string {
-  const selected = resolved.agents[resolved.agentKind];
+  const selected = activeImDefaultAgentSettings(resolved);
   return JSON.stringify([
     rawFingerprint,
     resolved.agentKind,

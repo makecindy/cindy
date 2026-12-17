@@ -1,7 +1,5 @@
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from './broadcast-tap';
 
-// File preparation, queued reads and capability probes precede a connection ID.
-// Keep their cancellation boundary aligned with established file connections.
 const peers = new Map<string, symbol>();
 export function captureFilePeerScope(peer: string): () => boolean {
   const owner = captureDataOwnerBroadcastScope();

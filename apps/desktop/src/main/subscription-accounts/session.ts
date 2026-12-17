@@ -1,52 +1,110 @@
 import type { AgentEvent, NativeSubscriptionAccount } from '@cindy/maker-core';
 import type { OpenAiGroupProbeResult } from '../../shared/openAiAccountGroup.js';
+import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
 
-// Only the executing host registers these capabilities. Callers resolve a
-// business session through the existing authenticated proxy route first.
-const sessions = new Map<string, NativeSubscriptionAccount>();
+interface SessionSubscriptionAccountBinding {
+  account: NativeSubscriptionAccount;
+  poolAccountId: string;
+  mixedOpenAiPool: boolean;
+  deviceHosted: boolean;
+  abort: AbortController;
+}
+const sessions = new Map<string, SessionSubscriptionAccountBinding>();
 
 export function registerSessionSubscriptionAccount(
   sessionId: string | undefined,
   account: NativeSubscriptionAccount,
+  poolAccountId = account.id,
+  { mixedOpenAiPool = false, deviceHosted = false }: { mixedOpenAiPool?: boolean; deviceHosted?: boolean } = {},
 ): () => void {
   if (!sessionId) return () => {};
   account.assertCurrent();
-  sessions.set(sessionId, account);
+  const previous = sessions.get(sessionId);
+  const binding = { account, poolAccountId, mixedOpenAiPool, deviceHosted, abort: new AbortController() };
+  sessions.set(sessionId, binding);
+  previous?.abort.abort();
   return () => {
-    if (sessions.get(sessionId) === account) sessions.delete(sessionId);
+    binding.abort.abort();
+    if (sessions.get(sessionId) === binding) sessions.delete(sessionId);
   };
+}
+
+export function getSessionSubscriptionAccountSignal(
+  sessionId: string | null | undefined,
+): AbortSignal | undefined {
+  return sessionId ? sessions.get(sessionId)?.abort.signal : undefined;
+}
+
+export function readSessionSubscriptionAccountBinding(
+  sessionId: string | null | undefined,
+): SessionSubscriptionAccountBinding | undefined {
+  const binding = sessionId ? sessions.get(sessionId) : undefined;
+  binding?.account.assertCurrent();
+  return binding;
 }
 
 export function getSessionSubscriptionAccount(
   sessionId: string | null | undefined,
 ): NativeSubscriptionAccount | undefined {
-  const account = sessionId ? sessions.get(sessionId) : undefined;
-  account?.assertCurrent();
-  return account;
+  return readSessionSubscriptionAccountBinding(sessionId)?.account;
 }
 
-interface PoolExecutionRoute {
+interface PoolSessionExecution {
   providerId: string;
   connectionId: string;
   assertCurrent(model?: string): void;
-  /** The live reservation owns the Pi alias; never infer it from request text. */
+}
+
+interface PoolExecutionRoute extends PoolSessionExecution {
   logicalModel?(wireModel: string): string;
   captureTurnRejection(): ((result: OpenAiGroupProbeResult) => void) | undefined;
 }
-const executions = new Map<string, PoolExecutionRoute>();
 
-/** Local capability minted by the owner after a pool reservation. Never comes from IPC. */
-export function bindPoolExecutionRoute(sessionId: string | undefined, route: PoolExecutionRoute): () => void {
+interface NativePoolSessionExecution extends PoolSessionExecution {
+  account: NativeSubscriptionAccount;
+}
+
+const executions = new Map<string, PoolExecutionRoute | NativePoolSessionExecution>();
+
+function bindPoolSessionExecution(
+  sessionId: string | undefined,
+  route: PoolExecutionRoute | NativePoolSessionExecution,
+): () => void {
   if (!sessionId) return () => {};
-  route.assertCurrent();
   executions.set(sessionId, route);
   return () => { if (executions.get(sessionId) === route) executions.delete(sessionId); };
 }
 
-export function readPoolExecutionRoute(sessionId: string | null | undefined) {
+export function bindPoolExecutionRoute(sessionId: string | undefined, route: PoolExecutionRoute): () => void {
+  if (sessionId) route.assertCurrent();
+  return bindPoolSessionExecution(sessionId, route);
+}
+
+export function bindNativePoolSessionExecution(sessionId: string | undefined, route: NativePoolSessionExecution): () => void {
+  return bindPoolSessionExecution(sessionId, route);
+}
+
+export function readPoolSessionExecution(sessionId: string | null | undefined) {
   return sessionId ? executions.get(sessionId) : undefined;
 }
 
-// The execution host can use this before creating a guest recovery offer.
-// It is deliberately kept out of events serialized to other clients.
+export function isPoolSessionExecutionCurrent(
+  sessionId: string | undefined, route: PoolSessionExecution,
+  providerId: string | null | undefined, model?: string,
+): boolean {
+  if (!sessionId || readPoolSessionExecution(sessionId) !== route || route.providerId !== providerId ||
+    (hasSessionProvider(sessionId) && getSessionProvider(sessionId) !== providerId)) return false;
+  try { route.assertCurrent(model); } catch { return false; }
+  return true;
+}
+
+export function readPoolExecutionRoute(sessionId: string | null | undefined) {
+  const route = readPoolSessionExecution(sessionId);
+  return route && 'captureTurnRejection' in route ? route : undefined;
+}
+
+export function isLocalAccountPoolTurn(sessionId: string): boolean {
+  return readPoolExecutionRoute(sessionId) !== undefined || sessions.get(sessionId)?.mixedOpenAiPool === true;
+}
+
 export const poolFailuresAfterOutput = new WeakSet<AgentEvent>();

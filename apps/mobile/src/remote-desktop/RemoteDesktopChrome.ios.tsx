@@ -54,7 +54,6 @@ import type {
   RemoteDesktopToolbar as Toolbar,
 } from "./RemoteDesktopChrome";
 
-// Match the task/header controls: no extra ring around the glass capsule.
 const target = navigationChrome.target;
 const inset = 0;
 const breadth = target + inset * 2;
@@ -113,7 +112,6 @@ export function RemoteDesktopToolbar(props: ComponentProps<typeof Toolbar>) {
       selected: props.operations,
     },
   ];
-  // 代输入 window view: no desktop to navigate, so only keyboard and settings.
   const device = props.device;
   const actions = device
     ? [
@@ -217,9 +215,6 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
   );
   const railTop =
     safe.top + Math.max(0, (size.height - safe.top - safe.bottom - length) / 2);
-  // Keep one RN surface for header and body. Changing SwiftUI siblings while
-  // it is presented can detach the hosted content; page navigation belongs
-  // inside the RN surface, while Sheet/Popover owns presentation only.
   const content = (
     <RNHostView>
       <View
@@ -328,13 +323,8 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
                     size.width - safe.left - safe.right - breadth - spacing.lg,
                   ),
                 }),
-                // A popover can offer less height than the window (Duo reserves
-                // its status rail). Let RNHostView receive that actual proposal
-                // instead of centering an oversized fixed frame and clipping the header.
                 frame({
                   minHeight: target,
-                  // Popover asks for an ideal size before assigning its bounds.
-                  // RN's flex ScrollView has no intrinsic height to offer here.
                   idealHeight: preferredPanelHeight,
                   maxHeight: preferredPanelHeight,
                 }),

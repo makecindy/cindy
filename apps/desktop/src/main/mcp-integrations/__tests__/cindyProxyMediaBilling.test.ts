@@ -86,7 +86,6 @@ describe('legacy Gateway media billing wiring', () => {
 
   it('isolates concurrent Host task contexts and leaves background requests unassociated', async () => {
     getCindyProxyMediaService();
-    // The service is a singleton; reuse its installed fetch adapter.
     const doFetch = mocks.serviceOptions!.imageApi.fetchImplementation!;
     mocks.fetch.mockImplementation(async () => Response.json({ data: [] }));
     const create = () => doFetch('https://gateway.example.invalid/v1/images/generations', {
@@ -94,8 +93,6 @@ describe('legacy Gateway media billing wiring', () => {
     });
     const releases: Array<() => void> = [];
     mocks.recordBilling.mockImplementation(() => new Promise<void>(resolve => { releases.push(resolve); }));
-    // Vitest shares mock import callstacks. Settle each import before the next starts,
-    // while keeping all three accounting operations in flight together.
     const first = withCindyMediaBillingSession('task-a', async () => { await Promise.resolve(); return create(); });
     await vi.waitFor(() => expect(releases).toHaveLength(1));
     const second = withCindyMediaBillingSession('task-b', create);

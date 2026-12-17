@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -14,7 +14,7 @@ import { variantsFor } from './options.mjs';
 import { reloadPage } from './registry.mjs';
 
 const require = createRequire(import.meta.url);
-export const origin = 'http://cindy-ui.test';
+export const origin = 'https://cindy-ui.test';
 const csp =
   "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
@@ -28,7 +28,6 @@ const git = (args) =>
 
 const bundlePrefix = (bundle) => `/b/${bundle.bundleDigest.slice(0, 16)}`;
 
-/** HTML shell + in-memory bundle; anything else is not served (and fails the check). */
 export function pageResponse(url, bundle, context) {
   const parsed = new URL(url);
   if (parsed.origin !== origin) return null;
@@ -45,7 +44,6 @@ export function pageResponse(url, bundle, context) {
     };
   }
   if (parsed.pathname === '/favicon.ico') return { status: 204, body: '' };
-  // Entry files are versioned by bundle; content-hashed assets are shared.
   const key = parsed.pathname.startsWith(`${prefix}/`)
     ? parsed.pathname.slice(prefix.length)
     : parsed.pathname.startsWith('/assets/')
@@ -55,7 +53,6 @@ export function pageResponse(url, bundle, context) {
   return file ? { contentType: file.contentType, body: file.body } : null;
 }
 
-/** Electron reads bundle files from disk through its own protocol handler (see electron.cjs). */
 async function writeBundle(dir, bundle) {
   const prefix = bundlePrefix(bundle);
   for (const [key, file] of bundle.files) {
@@ -66,19 +63,88 @@ async function writeBundle(dir, bundle) {
   }
 }
 
-function browserPath(explicit) {
+function findCachedPlaywrightHeadlessShellMac({
+  env = process.env,
+  homedir = os.homedir(),
+  arch = process.arch,
+  exists = existsSync,
+  readdir = readdirSync,
+} = {}) {
+  const configured = env.PLAYWRIGHT_BROWSERS_PATH?.trim();
+  const cacheDirs = [];
+  const seen = new Set();
+  for (const dir of [
+    configured && configured !== '0' ? configured : null,
+    path.join(homedir, 'Library', 'Caches', 'ms-playwright'),
+  ]) {
+    if (dir && !seen.has(dir)) {
+      seen.add(dir);
+      cacheDirs.push(dir);
+    }
+  }
+  const archDirs =
+    arch === 'arm64'
+      ? ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac']
+      : ['chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac'];
+  for (const cacheDir of cacheDirs) {
+    let entries;
+    try {
+      entries = readdir(cacheDir);
+    } catch {
+      continue;
+    }
+    const shells = entries
+      .map((name) => {
+        const match = /^chromium_headless_shell-(\d+)$/.exec(name);
+        return match ? { name, revision: Number.parseInt(match[1], 10) } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.revision - a.revision);
+    for (const entry of shells) {
+      for (const archDir of archDirs) {
+        const candidate = path.join(cacheDir, entry.name, archDir, 'chrome-headless-shell');
+        if (exists(candidate)) return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+export function browserPath(
+  explicit,
+  {
+    headless = true,
+    platform = process.platform,
+    env = process.env,
+    homedir = os.homedir(),
+    arch = process.arch,
+    exists = existsSync,
+    readdir = readdirSync,
+    playwrightExecutablePath = () => chromium.executablePath(),
+  } = {},
+) {
   if (explicit) return explicit;
-  const installed = chromium.executablePath();
-  if (existsSync(installed)) return installed;
+  const installed = playwrightExecutablePath();
+  if (installed && exists(installed)) return installed;
+  if (platform === 'darwin' && headless) {
+    const headlessShell = findCachedPlaywrightHeadlessShellMac({
+      env,
+      homedir,
+      arch,
+      exists,
+      readdir,
+    });
+    if (headlessShell) return headlessShell;
+  }
   const candidates =
-    process.platform === 'darwin'
+    platform === 'darwin'
       ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
-      : process.platform === 'win32'
-        ? [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]
+      : platform === 'win32'
+        ? [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA]
             .filter(Boolean)
             .map((base) => path.join(base, 'Google/Chrome/Application/chrome.exe'))
         : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
-  const found = candidates.find((p) => existsSync(p));
+  const found = candidates.find((p) => exists(p));
   if (!found)
     throw new Error(
       '未找到浏览器。运行 pnpm --filter desktop exec playwright-core install chromium，或传 --browser <可执行文件路径>。',
@@ -101,11 +167,6 @@ const MODULE_SUFFIXES = [
   '/index.js',
 ];
 
-/**
- * Product source (apps/desktop/src, packages) as of `ref`, read lazily from git: files that
- * differ from the worktree, including ones the worktree has since moved or deleted. The
- * scenario (fixtures, harness) stays current so before/after render the same data.
- */
 function compareOverlay(ref) {
   const absolute = (list) =>
     new Set(
@@ -115,7 +176,6 @@ function compareOverlay(ref) {
         .map((file) => path.join(root, file)),
     );
   const atRef = absolute(git(['ls-tree', '-r', '--name-only', ref, '--', ...COMPARE_SCOPE]));
-  // Untracked files are new since the ref too.
   const changed = absolute(
     git(['diff', '--no-renames', '--name-only', ref, '--', ...COMPARE_SCOPE]) +
       git(['ls-files', '--others', '--exclude-standard', '--', ...COMPARE_SCOPE]),
@@ -126,7 +186,6 @@ function compareOverlay(ref) {
     changed,
     atRef,
     used: new Set(),
-    // Worktree files the ref side resolved past (e.g. foo.tsx where the ref had foo.ts).
     superseded: new Set(),
     has: (file) => changed.has(file) && atRef.has(file),
     get(file) {
@@ -134,7 +193,6 @@ function compareOverlay(ref) {
       this.used.add(file);
       if (!contents.has(file)) {
         const spec = `${ref}:${path.relative(root, file).split(path.sep).join('/')}`;
-        // Images and fonts stay bytes; source, styles and translations are text.
         contents.set(
           file,
           BINARY.test(file)
@@ -144,7 +202,6 @@ function compareOverlay(ref) {
       }
       return contents.get(file);
     },
-    // Resolves an import the way the ref's tree would; null when that matches the worktree.
     resolve(candidate) {
       const first = (exists) => MODULE_SUFFIXES.map((suffix) => candidate + suffix).find(exists);
       const old = first((file) => atRef.has(file));
@@ -156,37 +213,98 @@ function compareOverlay(ref) {
   };
 }
 
-function overviewHtml(rows) {
+function overviewColumnsFor(row) {
+  const isCompare = row.compare ?? row.pairs.some((pair) => pair.length > 1);
+  if (isCompare) return { isCompare: true, cols: 2 };
+  if (row.overviewColumns) return { isCompare: false, cols: row.overviewColumns };
+  const count = row.pairs.flat().length;
+  if (count <= 1) return { isCompare: false, cols: 1 };
+  if (count === 2) return { isCompare: false, cols: 2 };
+  return { isCompare: false, cols: row.viewportWidth && row.viewportWidth <= 800 ? 3 : 2 };
+}
+
+export function overviewCaptureScale(height, pixelRatio, electronPlatform) {
+  const useClip = electronPlatform === 'win32' || (electronPlatform === 'darwin' && pixelRatio === 1);
+  const tooTall = height * (useClip ? 2 : pixelRatio) > 15000;
+  return useClip ? { clipScale: tooTall ? 1 : 2 } : { scale: tooTall ? 'css' : 'device' };
+}
+
+export function chunkOverviewRows(rows, maxVisualRows = OVERVIEW_ROWS) {
+  const chunks = [];
+  let current = [];
+  let used = 0;
+  for (const row of rows) {
+    const { isCompare, cols } = overviewColumnsFor(row);
+    const pairs = isCompare ? row.pairs : row.pairs.flat().map((image) => [image]);
+    const perLine = isCompare ? 1 : cols;
+    const perPage = maxVisualRows * perLine;
+    for (let start = 0; start < Math.max(1, pairs.length); start += perPage) {
+      const part = pairs.slice(start, start + perPage);
+      const cost = Math.max(1, Math.ceil(part.length / perLine));
+      if (used > 0 && used + cost > maxVisualRows) {
+        chunks.push(current);
+        current = [];
+        used = 0;
+      }
+      current.push(pairs.length <= perPage ? row : {
+        ...row, compare: isCompare, overviewColumns: cols, pairs: part,
+      });
+      used += cost;
+    }
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+export function overviewHtml(rows) {
   const esc = (value) => String(value).replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`);
-  const stages = [...new Set(rows.flatMap(row => row.pairs.flat().map(image => image.label)))];
+  const renderFigure = (image) =>
+    `<figure><figcaption>${esc(image.label)}</figcaption><img src="/__evidence/${esc(image.src)}"></figure>`;
   return `<!doctype html><meta charset="utf-8"><style>
-    body{margin:0;padding:16px;font:12px -apple-system,system-ui,sans-serif;background:#f4f4f5;color:#18181b}
-    .row{display:grid;grid-template-columns:repeat(${stages.length},minmax(0,1fr));gap:12px;align-items:start;margin-bottom:24px}
-    .label{grid-column:1/-1;line-height:1.5}.failed{color:#b91c1c;font-weight:600}
-    figure{margin:0;background:#fff;border:1px solid #d4d4d8;border-radius:6px;padding:6px}
-    figcaption{margin-bottom:4px;color:#52525b}img{display:block;width:100%;height:440px;object-fit:contain;object-position:top center}.empty{visibility:hidden}
+    *{box-sizing:border-box}
+    body{margin:0;padding:20px;font:12px -apple-system,system-ui,sans-serif;background:#f4f4f5;color:#18181b}
+    .row{display:flex;flex-direction:column;gap:10px;margin-bottom:28px}
+    .row:last-child{margin-bottom:0}
+    .label{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;line-height:1.4}
+    .title{font-size:14px;font-weight:600;color:#18181b}
+    .meta{color:#52525b}
+    .status{font-weight:500;color:#15803d}
+    .status.failed{color:#b91c1c;font-weight:600}
+    .pairs{display:flex;flex-direction:column;gap:12px}
+    .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+    .shots{display:grid;gap:12px;align-items:start}
+    figure{margin:0;background:#fff;border:1px solid #d4d4d8;border-radius:8px;padding:8px}
+    figcaption{margin-bottom:6px;font-size:12px;font-weight:500;color:#52525b}
+    img{display:block;max-width:100%;max-height:640px;width:auto;height:auto;margin:0 auto;border-radius:4px}
+    .empty{visibility:hidden}
   </style>${rows
-    .map(
-      (row) =>
-        `<div class="row"><div class="label"><b>${esc(row.title)}</b><br>${esc(row.subtitle)}<br><span class="${row.status === 'failed' ? 'failed' : ''}">${esc(row.status)}${row.warnings ? ` · ${row.warnings} warnings` : ''}</span></div>${stages
-          .map((stage) => {
-            const image = row.pairs.flat().find(image => image.label === stage);
-            return image
-              ? `<figure><figcaption>${esc(image.label)}</figcaption><img src="/__evidence/${image.src}"></figure>`
-              : '<figure class="empty" aria-hidden="true"></figure>';
+    .map((row) => {
+      const { isCompare, cols } = overviewColumnsFor(row);
+      const statusText = `${row.status}${row.warnings ? ` · ${row.warnings} warnings` : ''}`;
+      const header = `<div class="label"><span class="title">${esc(row.title)}</span><span class="meta">${esc(row.subtitle)}</span><span class="status${row.status === 'failed' ? ' failed' : ''}">${esc(statusText)}</span></div>`;
+      if (isCompare) {
+        const pairsHtml = row.pairs
+          .map((pair) => {
+            const cells =
+              pair.length >= 2
+                ? pair.slice(0, 2).map(renderFigure).join('')
+                : `<figure class="empty" aria-hidden="true"></figure>${pair[0] ? renderFigure(pair[0]) : ''}`;
+            return `<div class="pair">${cells}</div>`;
           })
-          .join('')}</div>`,
-    )
+          .join('');
+        return `<section class="row">${header}<div class="pairs">${pairsHtml}</div></section>`;
+      }
+      const shotsHtml = row.pairs.flat().map(renderFigure).join('');
+      return `<section class="row">${header}<div class="shots" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${shotsHtml}</div></section>`;
+    })
     .join('')}`;
 }
 
 const KEEP_RUNS = 20;
+const KEEP_PREVIEW_RELOADS = 5;
 const OVERVIEW_ROWS = 6;
-// Scenario-only buttons (finish, remount…) stay clickable but are not part of the product UI,
-// so captures leave them out without moving the layout.
 const HIDE_CONTROLS = '[data-ui-page-control]{visibility:hidden!important}';
 
-/** The default evidence folder keeps the most recent runs only. */
 async function pruneEvidence(outputRoot, current) {
   const runs = await Promise.all(
     (await readdir(outputRoot, { withFileTypes: true }))
@@ -203,6 +321,24 @@ async function pruneEvidence(outputRoot, current) {
   await Promise.all(stale.map((run) => rm(run.dir, { recursive: true, force: true })));
 }
 
+export function createPreviewCapture(page, evidence) {
+  const recent = [];
+  let warned = false;
+  return async (reload) => {
+    const file = path.join(evidence, `reload-${reload}.png`);
+    await writeFile(file, await page.screenshot(), { flag: 'wx' });
+    recent.push(file);
+    if (recent.length <= KEEP_PREVIEW_RELOADS) return;
+    try {
+      await unlink(recent.shift());
+    } catch (error) {
+      if (error.code === 'ENOENT' || warned) return;
+      warned = true;
+      console.warn(`旧预览截图清理失败（${error.code}），本次预览可能保留超过 ${KEEP_PREVIEW_RELOADS} 张重载截图。`);
+    }
+  };
+}
+
 const SCRATCH_PREFIX = 'cindy-ui-check-';
 
 const processAlive = (pid) => {
@@ -214,11 +350,6 @@ const processAlive = (pid) => {
   }
 };
 
-/**
- * A runner that is killed outright cannot remove its scratch folder (profile and bundle).
- * Each folder names its runner's PID; remove those whose runner is gone. A reused PID only
- * keeps a folder for longer. Removal is best effort: a folder still in use stays.
- */
 export async function sweepScratch(tmp = os.tmpdir()) {
   const entries = await readdir(tmp, { withFileTypes: true }).catch(() => []);
   await Promise.all(
@@ -227,7 +358,6 @@ export async function sweepScratch(tmp = os.tmpdir()) {
       .map(async (entry) => {
         const dir = path.join(tmp, entry.name);
         const owner = /^(\d+)-/.exec(entry.name.slice(SCRATCH_PREFIX.length))?.[1];
-        // Legacy previews may remain open indefinitely; without an owner, leave them alone.
         if (owner && !processAlive(Number(owner)))
           await rm(dir, { recursive: true, force: true, maxRetries: 3 });
       })
@@ -235,10 +365,6 @@ export async function sweepScratch(tmp = os.tmpdir()) {
   );
 }
 
-/**
- * Runs every variant with owned, isolated runtime state, then exits.
- * Preview mode keeps the single variant open and rebuilds on source changes.
- */
 export async function runPlan(plan, options, externalSignal) {
   const startedAt = performance.now();
   const outputRoot = options.output ?? path.join(root, 'artifacts/ui-check');
@@ -269,12 +395,9 @@ export async function runPlan(plan, options, externalSignal) {
     summary.commit = git(['rev-parse', 'HEAD']).trim();
     summary.worktreeDirty = git(['status', '--porcelain']).trim().length > 0;
   } catch {
-    // Not a git checkout; evidence still records digests.
   }
   const controller = new AbortController();
   let browser, app, electronPage, stopping, launching;
-  // A relaunch can outlive its variant. Keep ownership until it settles so cleanup
-  // cannot remove a live process's profile or leave a late runtime unclosed.
   const stopRuntime = () =>
     !app && !browser && !launching
       ? Promise.resolve()
@@ -312,7 +435,6 @@ export async function runPlan(plan, options, externalSignal) {
     }
   };
 
-  // The Chromium route handler serves the current variant's in-memory bundle.
   const current = { bundle: null, context: null, blocked: [], overview: '' };
   const routePage = async (context) => {
     await context.route('**/*', (route) => {
@@ -339,10 +461,11 @@ export async function runPlan(plan, options, externalSignal) {
   };
 
   const rows = [];
+  const buildForEngine = (definition, overlay) => buildPage(definition, overlay, options.engine);
   let documents = 0;
   try {
     for (const item of plan.pages) {
-      const after = await measure('buildMs', () => buildPage(item.definition));
+      const after = await measure('buildMs', () => buildForEngine(item.definition));
       item.bundles = { after };
       const page = {
         name: item.definition.name,
@@ -356,10 +479,8 @@ export async function runPlan(plan, options, externalSignal) {
       if (options.compare) {
         const overlay = compareOverlay(options.compare);
         const loaded = [...after.inputs, ...after.styleInputs];
-        // Nothing this page loads differs from the ref: a second render would be identical.
-        // New files count too: one may replace a ref file under another extension.
         if (loaded.some((file) => overlay.changed.has(file)))
-          item.bundles.before = await measure('buildMs', () => buildPage(item.definition, overlay));
+          item.bundles.before = await measure('buildMs', () => buildForEngine(item.definition, overlay));
         const relative = (file) => path.relative(root, file);
         page.compare = {
           ref: options.compare,
@@ -372,7 +493,6 @@ export async function runPlan(plan, options, externalSignal) {
                 !overlay.superseded.has(file),
             )
             .map(relative),
-          // Loaded as a module by Tailwind from disk, so both sides use the current version.
           currentOnBothSides: git(['diff', '--name-only', options.compare, '--', TAILWIND_CONFIG])
             .split('\n')
             .filter(Boolean),
@@ -391,8 +511,6 @@ export async function runPlan(plan, options, externalSignal) {
             ),
           ),
         );
-        // Playwright's Electron launcher always installs signal handlers that exit(130) before
-        // the CLI can write the summary and remove scratch data; the CLI owns interrupts instead.
         const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
         const ownListeners = new Map(signals.map((name) => [name, process.listeners(name)]));
         launching = _electron.launch({
@@ -407,7 +525,6 @@ export async function runPlan(plan, options, externalSignal) {
             CINDY_UI_WIDTH: String(size.width),
             CINDY_UI_HEIGHT: String(size.height),
             CINDY_UI_PREVIEW: options.mode === 'preview' ? '1' : '0',
-            // electron.cjs quits on its own if this runner dies without closing it.
             CINDY_UI_OWNER_PID: String(process.pid),
           },
         }).then((runtime) => {
@@ -424,7 +541,6 @@ export async function runPlan(plan, options, externalSignal) {
         }
         controller.signal.throwIfAborted();
         electronPage = await app.firstWindow({ timeout: options.timeout });
-        // Electron serves the test origin itself (electron.cjs) and cancels any other request.
         electronPage.on('requestfailed', (request) => {
           if (new URL(request.url()).origin !== origin) current.blocked.push(request.url());
         });
@@ -433,7 +549,7 @@ export async function runPlan(plan, options, externalSignal) {
           chrome: process.versions.chrome,
         }));
       } else {
-        const executablePath = browserPath(options.browser);
+        const executablePath = browserPath(options.browser, { headless: options.mode !== 'preview' });
         browser = await chromium.launch({
           executablePath,
           headless: options.mode !== 'preview',
@@ -450,10 +566,6 @@ export async function runPlan(plan, options, externalSignal) {
     let usedElectronWindow = false;
     const freshElectronPage = async (size) => {
       if (usedElectronWindow) {
-        // Electron windows share Playwright's browser context. Replacing only
-        // the window leaves context clocks/init scripts installed, including in
-        // later sandboxed iframes. A fresh runtime isolates every variant, even
-        // after a failed scenario; bundles and evidence stay available on disk.
         await measure('closeMs', stopRuntime);
         app = undefined;
         electronPage = undefined;
@@ -461,25 +573,19 @@ export async function runPlan(plan, options, externalSignal) {
         await launchRuntime(size);
       }
       usedElectronWindow = true;
-      // Windows may clamp a newly created native window to the display work area.
-      // Size it after creation, as for the first window; the renderer assertion
-      // below remains exact, including tall screenshot fixtures.
       await app.evaluate(({ BrowserWindow }, viewport) => {
         BrowserWindow.getAllWindows()[0].setContentSize(viewport.width, viewport.height);
       }, size);
       return electronPage;
     };
 
-    // Resources go into `opened` as soon as they exist, so a variant that fails to start is
-    // still screenshotted, its listeners removed and its context closed by the caller.
-    const openVariant = async (variant, bundle, definition, opened = {}) => {
+    const openVariant = async (variant, bundle, definition, opened = {}, timeout = options.timeout) => {
       let page, context;
       if (app) {
         page = await freshElectronPage(variant.viewport);
       } else {
         context = await browser.newContext({
           viewport: variant.viewport,
-          // Same density as a Retina Mac and as the Electron runner, so crops are comparable.
           deviceScaleFactor: 2,
           serviceWorkers: 'block',
           reducedMotion: options.motion ? 'no-preference' : 'reduce',
@@ -515,11 +621,12 @@ export async function runPlan(plan, options, externalSignal) {
         theme: variant.theme,
         locale: variant.locale,
         platform: variant.platform,
+        platformExplicit: options.platformExplicit,
         viewport: variant.viewport,
         data: definition.cases[variant.case]?.data ?? {},
         storage: definition.cases[variant.case]?.storage,
       };
-      page.setDefaultTimeout(Math.min(options.timeout, 10000));
+      page.setDefaultTimeout(Math.min(timeout, 10000));
       if (app) {
         const document = `/variant-${++documents}.html`;
         current.document = path.join(scratch, 'bundle', document);
@@ -530,7 +637,7 @@ export async function runPlan(plan, options, externalSignal) {
         .waitForFunction(
           () => window.__uiPage?.ready || document.documentElement.dataset.uiPageError,
           undefined,
-          { timeout: options.timeout },
+          { timeout },
         )
         .catch((error) => {
           throw new Error(
@@ -553,10 +660,9 @@ export async function runPlan(plan, options, externalSignal) {
 
     const runVariant = async (item, variant, role) => {
       const definition = item.definition;
-      // Lets an observer (the runner self-test) act once a variant is in progress.
+      const timeout = definition.cases[variant.case]?.timeout ?? options.timeout;
       if (process.env.CINDY_UI_PROGRESS) process.stderr.write(`UI_VARIANT ${variant.id} ${role}\n`);
-      const dir = path.join(variant.id, role === 'before' ? 'before' : '');
-      await mkdir(path.join(evidence, dir), { recursive: true });
+      let dir;
       const result = {
         id: variant.id,
         role,
@@ -578,12 +684,9 @@ export async function runPlan(plan, options, externalSignal) {
       let opened;
       let timer;
       let work;
-      // After a timeout or interrupt the scenario may still be running; it must not capture anymore.
       let timedOut = false;
       let interrupted = false;
       const started = performance.now();
-      // Generic checks run at every capture, so states reached in check() (open menus, new
-      // messages) are checked too. Host mutations are checked once after check().
       const audited = { errors: new Set(), warnings: new Set(), hostMissing: new Set() };
       const auditPage = async () => {
         const audit = await opened.page.evaluate(pageAudit);
@@ -600,6 +703,10 @@ export async function runPlan(plan, options, externalSignal) {
       const capture = async (name, captureOptions = {}, { audit = true, failure = false } = {}) => {
         if ((timedOut || interrupted) && !failure)
           throw new Error(`variant stopped before capture ${name}`);
+        if (!dir) {
+          dir = path.join(result.id, role === 'before' ? 'before' : '');
+          await mkdir(path.join(evidence, dir), { recursive: true });
+        }
         const file = path.join(dir, `${name}.png`);
         const target = captureOptions.locator ?? opened.page;
         await target.screenshot({
@@ -612,12 +719,9 @@ export async function runPlan(plan, options, externalSignal) {
         if (options.focus && !captureOptions.locator) await captureFocus(name);
         if (audit) await auditPage();
       };
-      // `--focus`: a 2x crop around one element plus its measured box, so small spacing and
-      // truncation changes are readable without opening the full screenshot.
       const captureFocus = async (name) => {
         const element = opened.page.locator(options.focus).first();
         const box = (await element.count()) ? await element.boundingBox() : null;
-        // Absent at some captures is normal (e.g. before an event shows it).
         if (!box) return;
         const pad = 16;
         const { width, height } = variant.viewport;
@@ -664,28 +768,39 @@ export async function runPlan(plan, options, externalSignal) {
       try {
         work = (async () => {
           opened = {};
-          await openVariant(variant, item.bundles[role], definition, opened);
+          await openVariant(variant, item.bundles[role], definition, opened, timeout);
           result.timings.readyMs = Math.round(performance.now() - started);
           const { page } = opened;
           if (definition.adhoc && options.cases === 'all' && !item.expanded) {
-            item.expanded = true;
-            const cases = await page.evaluate(() => window.__uiPage.cases ?? null);
+            const { cases, mountedCase } = await page.evaluate(() => {
+              const { cases, ctx } = window.__uiPage;
+              return { cases, mountedCase: ctx.case };
+            });
             if (cases?.length) {
               definition.cases = Object.fromEntries(cases.map((name) => [name, { about: name }]));
-              const all = variantsFor(definition, { ...options, cases: 'all' });
-              Object.assign(variant, all[0]);
+              const all = variantsFor(definition, options);
+              const index = item.variants.indexOf(variant);
+              const sameCase = all.filter((entry) => entry.case === mountedCase);
+              const mounted = sameCase[index];
+              assert.ok(mounted, `Undeclared mounted case: ${mountedCase}`);
+              const otherCases = all.filter((entry) => entry.case !== mountedCase);
+              Object.assign(variant, mounted);
               Object.assign(result, { id: variant.id, case: variant.case, about: variant.case });
-              // Replace the provisional `default` variants with the declared case matrix.
-              item.variants.splice(0, item.variants.length, variant, ...all.slice(1));
+              item.variants.splice(
+                index + 1,
+                item.variants.length - index - 1,
+                ...sameCase.slice(index + 1),
+                ...otherCases,
+              );
             }
+            item.expanded = true;
           }
           await capture('initial');
-          // The pre-change side replays the same steps so every capture has a counterpart;
-          // its assertions only describe the old code and never fail the run.
           if (options.mode === 'check') {
             const checkStarted = performance.now();
             const ui = {
               ...variant,
+              role,
               data: current.context.data,
               definition,
               page,
@@ -718,10 +833,8 @@ export async function runPlan(plan, options, externalSignal) {
           new Promise((_, reject) => {
             timer = setTimeout(() => {
               timedOut = true;
-              const error = new Error(`variant timed out after ${options.timeout}ms`);
+              const error = new Error(`variant timed out after ${timeout}ms`);
               reject(error);
-              // Unblock pending Playwright calls. Chromium: close this variant's context.
-              // Electron: leave the page; only a hung renderer costs the shared window.
               if (launching || (app && !electronPage)) controller.abort(error);
               else if (opened?.context) void opened.context.close().catch(() => {});
               else if (app)
@@ -729,7 +842,7 @@ export async function runPlan(plan, options, externalSignal) {
                   electronPage.goto('about:blank'),
                   delay(3000).then(() => Promise.reject(new Error('renderer hung'))),
                 ]).catch(() => stopRuntime().catch(() => {}));
-            }, options.timeout);
+            }, timeout);
           }),
           new Promise((_, reject) => {
             const stop = () => {
@@ -762,19 +875,15 @@ export async function runPlan(plan, options, externalSignal) {
       } finally {
         clearTimeout(timer);
         if (timedOut || interrupted) {
-          // Pending Playwright calls fail within the page default timeout once the page is gone;
-          // an interrupt closes the runtime, so they fail at once.
           const settled = await Promise.race([
             work.then(
               () => true,
               () => true,
             ),
-            delay(timedOut ? Math.min(options.timeout, 10000) + 2000 : 2000).then(() => false),
+            delay(timedOut ? Math.min(timeout, 10000) + 2000 : 2000).then(() => false),
           ]);
           if (!settled)
             summary.strandedScenarios = [...(summary.strandedScenarios ?? []), variant.id];
-          // A stranded scenario still owns callbacks into shared runner/report state.
-          // Stop rather than allow it to contaminate the following variants.
           if (!settled && (app || launching) && !interrupted) {
             const error = new Error(
               `${variant.id} was still running after its timeout; stopped the run so it cannot affect later variants`,
@@ -800,17 +909,17 @@ export async function runPlan(plan, options, externalSignal) {
       console.log(
         `UI_PREVIEW_READY ${evidence}\n关闭窗口或按 Ctrl+C 结束；源文件变化会重新编译并重置场景。`,
       );
+      const captureReload = createPreviewCapture(opened.page, evidence);
       let reloads = 0;
       while (!controller.signal.aborted && !opened.page.isClosed()) {
         await delay(750, undefined, { signal: controller.signal }).catch(() => {});
         if (controller.signal.aborted || opened.page.isClosed()) break;
         if (!(await inputsChanged(item.bundles.after.fingerprints))) continue;
         try {
-          // The scenario file may have changed too: reload its data, stubs and viewport.
           definition = item.definition = await reloadPage(definition);
           const scenario = definition.cases[variant.case];
           if (!scenario) throw new Error(`case ${variant.case} no longer exists`);
-          item.bundles.after = await buildPage(definition);
+          item.bundles.after = await buildForEngine(definition);
           current.bundle = item.bundles.after;
           const viewport = options.viewports?.[0] ?? scenario.viewport ?? definition.viewport;
           current.context = {
@@ -834,7 +943,7 @@ export async function runPlan(plan, options, externalSignal) {
           await opened.page.reload();
           await opened.page.waitForFunction(() => window.__uiPage?.ready);
           reloads++;
-          await opened.page.screenshot({ path: path.join(evidence, `reload-${reloads}.png`) });
+          await captureReload(reloads);
           console.log('UI_PREVIEW_RELOADED');
         } catch (error) {
           console.error(`预览更新失败：${error.message}。修正文件后会再次尝试。`);
@@ -854,10 +963,11 @@ export async function runPlan(plan, options, externalSignal) {
           const after = await measure('variantsMs', () => runVariant(item, variant, 'after'));
           rows.push({
             title: `${variant.page} · ${variant.case}`,
-            subtitle: `${variant.theme} · ${variant.locale} · ${variant.viewport.width}×${variant.viewport.height}`,
+            subtitle: `${variant.theme} · ${variant.locale} · ${variant.viewport.width}×${variant.viewport.height}${options.platforms.length > 1 ? ' · ' + variant.platform : ''}`,
             status: after.status,
             warnings: after.warnings.length,
-            // Before/after of the same capture sit side by side and wrap as one unit.
+            compare: Boolean(before),
+            viewportWidth: variant.viewport.width,
             pairs: (after.focus.length
               ? after.focus.map((item) => item.file)
               : after.screenshots
@@ -880,14 +990,17 @@ export async function runPlan(plan, options, externalSignal) {
         if (app) await freshElectronPage({ width: 1600, height: 900 });
         const context = app
           ? electronPage.context()
-          : await browser.newContext({ viewport: { width: 1600, height: 900 } });
+          : await browser.newContext({
+              viewport: { width: 1600, height: 900 },
+              deviceScaleFactor: 2,
+            });
         if (!app) await routePage(context);
         const page = app ? electronPage : await context.newPage();
-        // A few rows per image keeps each overview readable when opened at screen size.
         summary.overviews = [];
-        for (let start = 0; start < rows.length; start += OVERVIEW_ROWS) {
-          const suffix = start ? `-${start / OVERVIEW_ROWS + 1}` : '';
-          current.overview = overviewHtml(rows.slice(start, start + OVERVIEW_ROWS));
+        const chunks = chunkOverviewRows(rows);
+        for (let index = 0; index < chunks.length; index++) {
+          const suffix = index ? `-${index + 1}` : '';
+          current.overview = overviewHtml(chunks[index]);
           if (app) {
             await writeFile(
               path.join(scratch, 'bundle', `overview${suffix}.html`),
@@ -900,8 +1013,22 @@ export async function runPlan(plan, options, externalSignal) {
               Array.from(document.images).map((img) => img.decode().catch(() => {})),
             );
           });
+          const { width, height, pixelRatio } = await page.evaluate(() => ({
+            width: window.innerWidth,
+            height: document.documentElement.scrollHeight,
+            pixelRatio: window.devicePixelRatio,
+          }));
+          const { clipScale, scale } = overviewCaptureScale(height, pixelRatio, app ? process.platform : undefined);
           const file = path.join(evidence, `overview${suffix}.png`);
-          await page.screenshot({ path: file, fullPage: true, scale: 'css' });
+          if (clipScale) {
+            const cdp = await context.newCDPSession(page);
+            const capture = await cdp.send('Page.captureScreenshot', {
+              format: 'png', captureBeyondViewport: true,
+              clip: { x: 0, y: 0, width, height, scale: clipScale },
+            });
+            await writeFile(file, Buffer.from(capture.data, 'base64'));
+            await cdp.detach();
+          } else await page.screenshot({ path: file, fullPage: true, scale });
           summary.overviews.push(file);
         }
         summary.overview = summary.overviews[0] ?? null;

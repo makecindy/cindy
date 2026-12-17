@@ -12,8 +12,6 @@ fn lifecycle_messages_match_the_host_controller_contract_fixture() {
         "../../../../src/main/xbox-gamepad/__tests__/fixtures/windowsLifecycle.json"
     ))
     .unwrap();
-    // JavaScript JSON has one number type; native axes/triggers are f64.
-    // Normalize only these declared numeric fields, not arbitrary payloads.
     for frame in fixture["frames"].as_object_mut().unwrap().values_mut() {
         for group in ["axes", "triggers"] {
             for number in frame[group].as_object_mut().unwrap().values_mut() {

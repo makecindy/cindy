@@ -71,6 +71,55 @@ case-only aliases, trailing dots/spaces or special filename characters.
 Do not include `ghost.json`: legacy plugin identification takes precedence.
 No remote asset URLs, arbitrary CSS, executable code or system-prompt changes.
 
+## V2 decorations
+
+Optional `decorations`, beside `colors`, adds vector ornaments that Cindy draws
+at fixed places, such as a hand-drawn underline on hover or a written signature.
+The theme supplies SVG path data, numbers and colors only; Cindy owns the markup,
+placement and animation. For example:
+
+```json
+{
+  "row": {
+    "hover": { "placement": "underline", "viewBox": [0, 0, 120, 8], "fills": ["M0 5 C30 2 60 7 120 4 L120 5 C60 8 30 3 0 6 Z"], "tile": true, "color": "text-primary", "revealMs": 180 },
+    "selected": { "placement": "frame", "viewBox": [0, 0, 96, 40], "paths": ["M5 6 C30 3 70 5 91 5 C93 15 92 28 90 35 C60 37 30 36 6 34 C4 25 4 14 5 6 Z"], "slice": 14, "fadeMs": 70, "fadeFrom": 0.4, "glideMs": 230 }
+  },
+  "composer": { "rest": { "viewBox": [0, 0, 96, 64], "paths": ["M6 6 C40 3 70 5 90 6 C92 25 91 45 89 58 C60 60 30 59 7 57 C5 40 5 20 6 6 Z"], "slice": 20, "outset": 2 } },
+  "selection": { "style": "wavy-underline", "color": "#e8618c" },
+  "signature": { "viewBox": [0, 0, 220, 70], "lines": ["M12 50 C30 10 50 60 70 25"], "lineWidth": 4, "writeMs": 1400 }
+}
+```
+
+| Slot | Where Cindy draws it | Fields |
+| --- | --- | --- |
+| `row.hover`, `row.selected` | Sidebar rows (new task, tasks, plugin pages) and settings navigation | `placement: "frame"` covers the row: `slice` keeps corners undistorted, `inset` −8–16px. `placement: "underline"` sits under the content: `inset` 0–48px each side, `height` 2–24px, `offset` −8–16px from the bottom, `tile` repeats at the artwork's aspect ratio. `revealMs` 0–1000 draws in left to right; `fadeMs` 0–1000 settles opacity from `fadeFrom` 0–1. `row.selected` only: `glideMs` 0–400 slides the ornament from the previously selected row in the same list (sidebar or settings navigation), slightly past it and back; a row scrolled out of view enters from that edge. |
+| `composer.rest`, `composer.focus` | Border of the framed message composer; `focus` falls back to `rest` | Required `slice`; corners render 1 viewBox unit = 1px. `outset` 0–8px. |
+| `selection` | Selected text outside input fields | `wavy-underline` or `underline` with `thickness` 1–4px and optional `background`; `highlight` requires `background`. Input fields keep the palette highlight. |
+| `signature` | Replaces the wordmark on the startup brand stage, written once per launch, and the logo on the new task page, static | `fill` and/or `lines` (with `lineWidth`). `pen` lists strokes in writing order with `width`; give every stroke `delayMs` and `durationMs`, or none and let `writeMs` 0–1800 divide time by stroke length. Writing ends within 1,800ms so it finishes before the shortest startup screen fades. `pen` defaults to `lines`: with `fill` and `lines` but no `pen`, only the lines are written and the fill appears when writing ends. Fill-only artwork needs `pen` to write. |
+
+Artwork: `viewBox` is `[x, y, width, height]`; `paths` are stroked (`strokeWidth`
+0.5–8px) and `fills` are filled, for example pencil ribbons whose width varies.
+Each row/composer state takes at most 32 of each, the signature 256 paths and 128
+pen strokes. A path is SVG path data only (commands and numbers starting with
+`M`, at most 65,536 characters), so it cannot carry markup or URLs. A slice
+leaves a stretchable middle: `2 × slice` is less than viewBox width and height.
+Sliced art renders 1 viewBox unit = 1px, so its viewBox is at most 2,048 wide
+and tall.
+
+Colors: `#rrggbb`, `#rrggbbaa` or a color token ID such as `text-primary`. Tokens
+follow the palette, including aliases such as `chat-input-border`; tokens whose
+value is not a color (HSL components such as `accent`) fall back to the text
+color. Composer art resolves its color when the theme is applied.
+The rows' own hover/selected backgrounds still come from `colors`; make them
+subtle when the ornament should stand alone.
+
+System reduced motion and `appearance.motion: 0` show final states at once and a
+static signature. Only v2 package documents can carry decorations. Cindy ignores
+unknown decoration fields so packages written for newer clients still install;
+the checker reports them so typos are caught. A slot with an invalid known field
+is skipped while the rest of the theme still applies; the checker reports it as
+an error. Clients without decoration support ignore the whole field.
+
 ## Identity, validation and build
 
 Generate identifiers once for an independent theme, for example:
@@ -90,8 +139,8 @@ python3 scripts/validate_theme.py --package-root /task/mist /task/mist/themes/li
 python3 scripts/package_theme.py /task/mist /task/mist.cindy
 ```
 
-The checker validates the manifest, theme schema, references, resource kinds,
-font table bounds and media signatures, plus literal hex contrast. It lists
+The checker validates the manifest, theme schema, decorations, references,
+resource kinds, font table bounds and media signatures, plus literal hex contrast. It lists
 full media/browser decoding and rendering as unchecked. The Host performs the
 final canonical decoding and validation during import/application.
 
@@ -177,13 +226,13 @@ when an installed package with matching ID becomes effective.
 ## Compatibility
 
 V1 (`formatVersion: 1`, `type: "theme"`, `themes`) remains supported for colors,
-mode pairing and brand images. V1 cannot carry `appearance` or `resources`; build
-v2 for those. New clients preserve old theme selection and explicit settings on
+mode pairing and brand images. V1 cannot carry `appearance`, `decorations` or
+`resources`; build v2 for those. New clients preserve old theme selection and explicit settings on
 upgrade. Existing renderer localStorage, setters and storage-event synchronization
 remain authoritative, including rollback to older versions. No startup migration,
 dual write or persisted package projection is needed. Old projection fields are
-ignored if encountered. Loose JSON still ignores unknown `appearance` fields;
-strict appearance validation applies to new package documents.
+ignored if encountered. Loose JSON still ignores unknown `appearance` fields
+and all `decorations`; strict validation applies to new package documents.
 
 Unknown file types or newer versions show “This version does not support this
 file”; malformed known packages have a separate invalid-file result. Older v1

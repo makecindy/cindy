@@ -62,7 +62,6 @@ describe('isBotGroupMessageQuotable', () => {
     expect(isBotGroupMessageQuotable(message({ threadRootId: OTHER }))).toBe(false);
     expect(isBotGroupMessageQuotable(message({ kind: 'notice', authorKind: 'system' }))).toBe(false);
     expect(isBotGroupMessageQuotable(message({ kind: 'plan' }))).toBe(false);
-    // A thread share's own text is only its card's fallback.
     expect(isBotGroupMessageQuotable(message({ threadShare: { messageId: OTHER, threadRootId: OTHER, status: 'available', authorKind: 'bot',
       authorBotId: 'b', authorName: 'Bot', sharedByAuthor: false, content: 'reply', attachments: [], createdAt: 1, edited: false } }))).toBe(false);
   });
@@ -118,6 +117,17 @@ describe('parseBotGroupQuoteView', () => {
 });
 
 describe('resolveBotGroupQuote', () => {
+  it('limits live replies to their own thread and includes its root and deleted originals', () => {
+    const reply = message({ threadRootId: OTHER, content: 'edited reply' });
+    expect(isBotGroupMessageQuotable(reply, OTHER)).toBe(true);
+    expect(isBotGroupMessageQuotable(message({ id: OTHER }), OTHER)).toBe(true);
+    expect(isBotGroupMessageQuotable(message(), OTHER)).toBe(false);
+    expect(isBotGroupMessageQuotable(reply, 'different')).toBe(false);
+    expect(resolveBotGroupQuote(quote(), [reply], OTHER)).toMatchObject({ state: 'live', excerpt: 'edited reply' });
+    expect(resolveBotGroupQuote(quote(), [{ ...reply, deleted: true }], OTHER).state).toBe('deleted');
+    expect(resolveBotGroupQuote(quote(), [reply], 'different').state).toBe('snapshot');
+  });
+
   it('prefers the loaded original over the snapshot', () => {
     expect(resolveBotGroupQuote(quote({ excerpt: 'old' }), [message({ content: 'edited', authorName: 'Cindy' })]))
       .toEqual({ state: 'live', authorName: 'Cindy', excerpt: 'edited', attachmentCount: 0, attachmentName: null });

@@ -2,11 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
 import { createResponsivenessTracker } from '../../main/device-link/responsivenessTracker';
 import { ensureInvokeLinkReady } from '../../main/device-link/linkRecovery';
-import { canRecoverUndeliveredOrcaReport, probeSharedTask, sharedTaskFailureReason, sharedTaskRecoveryError } from '../sharedTaskRecovery.js';
+import { canRecoverUndeliveredOrcaReport, canSwitchSharedHistoryOnRestoreFailure, probeSharedTask, sharedTaskFailureReason, sharedTaskRecoveryError, sharedTaskRecoveryStage } from '../sharedTaskRecovery.js';
 
-// Unit: the actual probe runner must survive a short outage without repeating
-// allocation/open/send. Earlier coverage did not exercise delayed recovery or
-// cancellation between attempts. Fake time keeps all delays in-process.
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 describe('shared task report preparation recovery', () => {
   it('recovers only the failed read after a short outage', async () => {
@@ -20,8 +17,6 @@ describe('shared task report preparation recovery', () => {
     expect(read).toHaveBeenCalledTimes(3);
   });
 
-  // Unit regression: an executor restart/circuit cooldown can exceed the old
-  // four-second retry window. Only the same idempotent probe may be repeated.
   it.each([{ outage: 30_000, calls: 7 }, { outage: 150_000, calls: 13 }])('waits for the original executor after a $outage ms outage', async ({ outage, calls }) => {
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
@@ -39,10 +34,6 @@ describe('shared task report preparation recovery', () => {
     expect(read).toHaveBeenCalledTimes(calls);
   });
 
-  // #11595 review regression (unit): compose the real retry runner, breaker and
-  // pre-invoke link recovery. The previous single-RPC approximation omitted
-  // serial link/caps budgets, including readiness, admission and first write.
-  // In-memory ports and fake time cover the whole cycle without network/I/O.
   it.each([
     { name: 'two serial RPCs', linkWaits: [30_000], capsWaits: [30_000], availableAt: 120_000, expectedProbes: 2 },
     { name: 'late recovery after two failed probes', linkWaits: [1_500, 29_999, 29_999], capsWaits: [29_999, 9_999, 29_999], availableAt: 400_000, expectedProbes: 3 },
@@ -67,8 +58,6 @@ describe('shared task report preparation recovery', () => {
           await delay(linkWaits);
           linkReady = true;
         }, () => {});
-        // A request sent while unavailable cannot retroactively gain a reply.
-        // Availability is external to the probe counter, including a second miss.
         const responds = performance.now() >= availableAt;
         await delay(capsWaits);
         if (!responds) { linkReady = false; throw timeout(); }
@@ -78,7 +67,6 @@ describe('shared task report preparation recovery', () => {
     for (let i = 0; i < 3; i++)
       await expect(tracker.guardInvoke(peer, REMOTE_AGENT_CHANNEL, async () => { throw timeout(); }))
         .rejects.toThrow('probe timed out');
-    // Exercise the real exponential breaker up to its 120s cooldown.
     for (const cooldown of [10_000, 20_000, 40_000, 80_000]) {
       offset += cooldown;
       tracker.probeTick();
@@ -86,11 +74,10 @@ describe('shared task report preparation recovery', () => {
     }
     offset += 120_000;
     warming = false;
-    tracker.probeTick(); // Already in flight when this task starts waiting.
+    tracker.probeTick();
     const result = probeSharedTask('capability', () => tracker.guardInvoke(peer, REMOTE_AGENT_CHANNEL,
       async () => 'original-executor'), () => {})
       .then(value => ({ value }), error => ({ error }));
-    // Offset the 5s tick to exercise the cooldown's final partial tick.
     await vi.advanceTimersByTimeAsync(4_999);
     const tick = setInterval(() => tracker.probeTick(), 5_000);
     try {
@@ -107,10 +94,6 @@ describe('shared task report preparation recovery', () => {
     }
   });
 
-  // #11595 (unit): fast breaker rejections plus extreme jitter used to exhaust
-  // the attempt count or abandon the final delay before the elapsed-time budget.
-  // This covers the runner's last permitted read, not a peer-availability
-  // promise: peer recovery uses the separate outage horizon tested above.
   it.each([0, 0.5, 1])('keeps the last permitted read through the hard stop (random=%s)', async random => {
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(random);
@@ -222,9 +205,6 @@ describe('shared task report preparation recovery', () => {
   });
 });
 
-// #10848, unit: the public wrapper must retain bounded local diagnostics, not
-// secret-bearing Error messages/stacks/metadata. Existing probes tested only
-// the message and could not detect a dropped or unsafe cause.
 describe('shared task bounded diagnostic cause', () => {
   it('retains a safe source code and classification without retaining the upstream object', () => {
     const source = Object.assign(new Error('https://private.invalid secret-account'), { code: 'TIMEOUT', privateData: 'secret' });
@@ -242,5 +222,59 @@ describe('shared task bounded diagnostic cause', () => {
     expect(error.cause).toEqual({ reason: 'unknown' });
     expect(error.message).toContain('[SHARED_TASK_RECOVERY_unknown]');
     expect(error.message).not.toMatch(/PRIVATE_CODE|private|https/);
+  });
+
+  it.each([
+    ['authorization', 'unknown', true],
+    ['capability', 'offline', true],
+    ['executor', 'timeout', true],
+    ['allocation', 'history', true],
+    ['allocation', 'capacity', true],
+    ['authorization', 'authorization', true],
+    ['owner', 'offline', false],
+    ['owner', 'authorization', false],
+    ['allocation', 'denied', false],
+    ['allocation', 'model', false],
+    ['allocation', 'policy', false],
+  ] as const)('classifies %s/%s restore failure for in-group switch: %s', (stage, reason, expected) => {
+    const error = sharedTaskRecoveryError(stage, reason);
+    expect(sharedTaskRecoveryStage(error.message)).toBe(stage);
+    expect(canSwitchSharedHistoryOnRestoreFailure(error)).toBe(expected);
+  });
+
+  it.each([
+    '[REMOTE_AGENT_SHARE_PAUSED] paused',
+    '[REMOTE_AGENT_SHARE_REMOVED] removed',
+    '[REMOTE_AGENT_SHARE_LEGACY_DISABLED] legacy',
+    'plain runtime error',
+  ])('never switches within the group for non-recovery or share-state error: %s', message => {
+    expect(canSwitchSharedHistoryOnRestoreFailure(new Error(message))).toBe(false);
+  });
+
+  it('retries offline probes while peer is restarting and wakes immediately on recovery', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    let wakeCb: (() => void) | null = null;
+    let online = false;
+    const read = vi.fn(async () => {
+      if (!online) throw { code: 'DEVICE_OFFLINE' };
+      return 'reconnected';
+    });
+    const result = probeSharedTask('executor', read, () => {}, undefined, {
+      isRestarting: () => true,
+      onRecovered: (wake) => {
+        wakeCb = wake;
+        return () => { if (wakeCb === wake) wakeCb = null; };
+      },
+      restartingOfflineBudgetMs: 60_000,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(wakeCb).toBeTypeOf('function');
+    online = true;
+    wakeCb!();
+    await expect(result).resolves.toBe('reconnected');
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -159,7 +159,6 @@ export function FontSettingsProvider({ children }: { children: ReactNode }) {
 
   const { uiFamily, codeFamily, uiSize, codeSize } = settings;
   useEffect(() => {
-    // Terminal changes never rewrite UI/code tokens; queued writes still reconcile.
     applyFontSettings({ uiFamily, codeFamily, uiSize, codeSize });
   }, [uiFamily, codeFamily, uiSize, codeSize]);
 
@@ -264,8 +263,6 @@ export function FontSettingsProvider({ children }: { children: ReactNode }) {
     (size: number) => patch({ terminalSize: clampAppearanceTerminalSize(size) }),
     [patch],
   );
-  // Only package defaults need deletion-based resets. Existing settings keep
-  // their original static-default writes and optimistic update behavior.
   const reset = useCallback((fields: string[], preview: Partial<ConfigurableFontSettings>) => {
     if (getBridge() && settingsRef.current.customizedKeys) patch({}, fields);
     else patch(preview);

@@ -1,15 +1,5 @@
 import { z } from 'zod';
 
-/**
- * Provider management of a managed cloud instance, for the same account's cloud settings
- * page. It is a private DeviceLink channel registered only by the cloud runtime; ordinary
- * desktops answer CHANNEL_NOT_ALLOWED, so an older runtime is detected as unsupported.
- *
- * Reads return the full catalog the local providers page uses (hidden and payment-locked
- * models included); execution routing and credentials never cross. Writes reuse the Host's
- * native provider handlers. Credentials and logins stay on the CIS
- * management tickets (see CLOUD_PROVIDER_SETUP_ITEM).
- */
 export const CLOUD_PROVIDER_SETTINGS_CHANNEL = 'cloud:provider-settings:v1';
 export const CLOUD_PROVIDER_SETTINGS_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -24,7 +14,6 @@ export const CLOUD_PROVIDER_SETTINGS_OPS = [
   'refresh',
   'rediscover',
   'model-call',
-  // Image-input capability override of the model panel.
   'image-input',
   'effort',
   'model-edit',
@@ -48,7 +37,6 @@ export const CLOUD_PROVIDER_SETTINGS_OPS = [
 ] as const;
 export type CloudProviderSettingsOp = (typeof CLOUD_PROVIDER_SETTINGS_OPS)[number];
 
-/** Model panel calls served by the instance's native handlers, with its own owner stamp. */
 export const CLOUD_MODEL_CALLS = {
   'context-get': 'maker:model-context-limit:get',
   'context-set': 'maker:model-context-limit:set',
@@ -62,11 +50,6 @@ export const CLOUD_MODEL_CALLS = {
 } as const;
 export type CloudModelCall = keyof typeof CLOUD_MODEL_CALLS;
 
-/**
- * Setup steps that carry secrets (API keys, request headers) or need an interactive login run
- * through this CIS management item: the controller stages the non-secret request on the
- * private channel, then applies it with the secrets in the ticket and reads the result back.
- */
 export const CLOUD_PROVIDER_SETUP_ITEM = 'setup:apply';
 export const CLOUD_PROVIDER_SETUP_KINDS = [
   'models-fetch',
@@ -79,7 +62,6 @@ export const CLOUD_PROVIDER_SETUP_KINDS = [
   'native-login',
 ] as const;
 export type CloudProviderSetupKind = (typeof CLOUD_PROVIDER_SETUP_KINDS)[number];
-/** Ticket field with the secrets: `{ apiKey?, headers?, keys?, runtimeHeaders? }` as JSON. */
 export interface CloudProviderSetupSecrets {
   apiKey?: string;
   headers?: Record<string, string>;
@@ -157,7 +139,6 @@ export const cloudProviderSettingsRequestSchema = z.discriminatedUnion('op', [
       target: modelTarget
         .extend({ relatedTargets: z.array(modelTarget).max(2).optional() })
         .strict(),
-      /** Limit, compaction percentage or image input (null resets), or the desired price quote. */
       value: z
         .union([
           z.number().finite().nullable(),
@@ -206,9 +187,7 @@ export const cloudProviderSettingsRequestSchema = z.discriminatedUnion('op', [
     }),
   z.strictObject({ op: z.literal('cli-scan'), ownerGeneration }),
   z.strictObject({ op: z.literal('presets'), ownerGeneration }),
-  /** One provider as the instance's own Settings page sees it; never credentials. */
   z.strictObject({ op: z.literal('provider-view'), ownerGeneration, providerId: id }),
-  /** Secret-free configuration writes (OAuth drafts, model choices); keys use the ticket. */
   z
     .strictObject({
       op: z.enum(['custom-create', 'custom-update']),
@@ -217,7 +196,6 @@ export const cloudProviderSettingsRequestSchema = z.discriminatedUnion('op', [
       options: updateOptions.optional(),
     }),
   z.strictObject({ op: z.literal('custom-delete'), ownerGeneration, providerId: id }),
-  /** Secret-free probes (saved credentials stay on the instance, or no authentication). */
   z
     .strictObject({
       op: z.enum(['models-fetch', 'test-connection', 'detect']),
@@ -258,7 +236,6 @@ export const cloudProviderSettingsRequestSchema = z.discriminatedUnion('op', [
     .strictObject({
       op: z.literal('share'),
       ownerGeneration,
-      /** Guest actions on this instance: its received shares, its credential trust, leaving. */
       command: z.discriminatedUnion('action', [
         z.strictObject({ action: z.literal('received') }),
         z.strictObject({ action: z.literal('get-credential-consent'), shareId: id }),
@@ -272,7 +249,6 @@ export const cloudProviderSettingsRequestSchema = z.discriminatedUnion('op', [
 export type CloudProviderSettingsRequest = z.infer<typeof cloudProviderSettingsRequestSchema>;
 
 export interface CloudProviderVisibilityState {
-  /** `ready` only; anything else keeps visibility read-only, as on the local page. */
   status: 'ready' | 'pending-migration' | 'unavailable' | 'unreadable';
   revision: string | null;
   overrides: Record<string, boolean>;
@@ -281,14 +257,11 @@ export interface CloudProviderVisibilityState {
 export interface CloudProviderSettingsList {
   version: 1;
   ownerGeneration: number;
-  /** Same shape as the local `maker:provider:list` providers, with routing projected for display. */
   providers: unknown[];
   providerOrder: string[];
   visibility: CloudProviderVisibilityState;
-  /** Remembered reasoning effort by memory slot (`agent:providerId`, `agent:*`) and model. */
   efforts?: Record<string, Record<string, string>>;
   supportedOps: CloudProviderSettingsOp[];
-  /** Guest share actions this instance runs; absent on older instances, which do not run `insights`. */
   shareActions?: CloudProviderShareAction[];
 }
 
@@ -307,10 +280,7 @@ export const CLOUD_PROVIDER_SHARE_ACTIONS: readonly CloudProviderShareAction[] =
 export interface CloudProviderSettingsWriteReceipt {
   ok: true;
   ownerGeneration: number;
-  /** Visibility writes return the new state so a toggle need not re-download the catalog. */
   visibility?: CloudProviderVisibilityState;
-  /** The write changed the catalog itself; refetch `list`. */
   catalogChanged: boolean;
-  /** Result of a model panel call (context limit or price override view, CLI detections). */
   value?: unknown;
 }

@@ -8,7 +8,6 @@ import type { ProviderShareBudgetRule, ProviderShareBudgetStatus, ProviderShareM
 
 const key = 'providerShare.memberBudget.';
 const empty: ProviderShareMemberBudget = { basis: 'member-input-output-7d', enabled: false, recommendedModel: null, rules: [] };
-// Radix Select items cannot use '': this value stands for "no recommendation".
 const NO_RECOMMENDATION = '__none';
 
 export function MemberBudgetEditor({ value, onChange, models, budgetModelIds, recommendationModelIds, disabled, canAddRules, status }: {
@@ -55,7 +54,6 @@ export function MemberBudgetEditor({ value, onChange, models, budgetModelIds, re
         ? (status.modelUsage.find(item => item.model === unifiedModelKeyId(selected))?.tokens ?? 0) / status.totalTokens * 100
         : used?.usedPercent;
       return <div key={rule.id} className="space-y-3 rounded-xl border border-[var(--border-default)] p-4">
-        {/* An empty selection shows the label as the Select placeholder. */}
         <Select label={t(key + 'chooseModels')} width="full" truncateOptions value={selected} disabled={disabled}
           onValueChange={next => updateRule(rule.id, { models: [next] })}
           options={[

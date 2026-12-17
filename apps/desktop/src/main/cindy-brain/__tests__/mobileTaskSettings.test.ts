@@ -17,7 +17,10 @@ const route = {
   effort: 'medium',
   fastMode: true,
 };
-function setup(validate: (config: PluginTaskConfig) => Promise<void> = async () => {}) {
+function setup(
+  validate: (config: PluginTaskConfig) => Promise<void> = async () => {},
+  pluginEngines: Parameters<typeof MobileTaskSettings['prototype']['read']> extends never ? never : Array<Record<string, unknown>> = [],
+) {
   let config: PluginTaskConfig = {
     workingDir: '/private/selected-directory',
     permissionMode: 'plan',
@@ -30,6 +33,7 @@ function setup(validate: (config: PluginTaskConfig) => Promise<void> = async () 
     validate,
     providers,
     agents: async () => ['codex'],
+    pluginEngines: () => pluginEngines as never,
   });
   return {
     service,
@@ -42,8 +46,6 @@ function setup(validate: (config: PluginTaskConfig) => Promise<void> = async () 
   };
 }
 describe('native mobile task preferences', () => {
-  // unit: the remote user settings use the same choices as the local picker;
-  // saving full access keeps the Host-owned directory and returns the saved mode.
   it('offers the ordinary three modes and persists an explicit full-access choice', async () => {
     const h = setup(), before = h.service.read('plugin', 'installed-1');
     expect(before.permissionModes).toEqual(['ask', 'auto', 'bypassPermissions']);
@@ -136,9 +138,6 @@ describe('native mobile task preferences', () => {
     ).rejects.toThrow('OWNER_CHANGED');
     expect(h.write).not.toHaveBeenCalled();
   });
-  // Rule (2026-11-16, model-selector-unified.md): plugin task settings list other computers
-  // and shares like an ordinary task. The location is saved with the model and checked
-  // against that location's catalog, never this Host's; a Host model clears it. tier: unit.
   it('saves a remote run location without the Host catalog and clears it for a Host model', async () => {
     const validate = vi.fn(async (_config: PluginTaskConfig) => {});
     const h = setup(validate),
@@ -162,8 +161,6 @@ describe('native mobile task preferences', () => {
       { expectedRevision: restored.revision, model: null }, () => {});
     expect(reset.config).toEqual({ permissionMode: 'plan' });
   });
-  // Old Desktop controllers resend the complete model while changing permissions or tuning.
-  // That echo must not replace a remote source with the Host's same-named provider. tier: unit.
   it('preserves the remote source in legacy model echoes and accepts an explicit same-named Host choice', async () => {
     const h = setup(), remote = { ...route, agentDeviceId: 'share:abc' };
     const saved = await h.service.update('plugin', 'installed-1',
@@ -178,5 +175,43 @@ describe('native mobile task preferences', () => {
     const local = await h.service.update('plugin', 'installed-1',
       { expectedRevision: tuned.revision, model: { ...route, agentDeviceId: null } }, () => {});
     expect(local.config).toEqual({ ...route, agentDeviceId: null, permissionMode: 'auto' });
+  });
+
+  it('saves validated plugin-engine (acp) routes and rejects invalid fastMode or provider prefix', async () => {
+    const validate = vi.fn(async () => {});
+    const h = setup(validate, [{
+      key: 'antigravity:agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+    }]);
+    const before = h.service.read('plugin', 'installed-1');
+    const acp = {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      fastMode: false,
+    };
+    const saved = await h.service.update('plugin', 'installed-1',
+      { expectedRevision: before.revision, model: acp }, () => {});
+    expect(saved.config).toEqual({ ...acp, permissionMode: 'plan' });
+    const grouped = await h.service.update('plugin', 'installed-1',
+      { expectedRevision: saved.revision, model: { ...acp, modelGroup: 'dashen' } }, () => {});
+    expect(grouped.config).toEqual({ ...acp, modelGroup: 'dashen', permissionMode: 'plan' });
+    await expect(h.service.update('plugin', 'installed-1',
+      { expectedRevision: grouped.revision, model: { ...acp, fastMode: true } }, () => {}))
+      .rejects.toThrow('PLUGIN_SETTINGS_INVALID');
+    await expect(h.service.update('plugin', 'installed-1',
+      { expectedRevision: grouped.revision, model: { ...acp, providerId: 'openai' } }, () => {}))
+      .rejects.toThrow('PLUGIN_SETTINGS_INVALID');
+    await expect(h.service.update('plugin', 'installed-1',
+      { expectedRevision: grouped.revision, model: { ...acp, model: 'missing-model' } }, () => {}))
+      .rejects.toThrow('PLUGIN_MODEL_UNAVAILABLE');
   });
 });

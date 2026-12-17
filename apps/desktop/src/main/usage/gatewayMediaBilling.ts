@@ -12,6 +12,7 @@ import { broadcastSessionSpend } from '../sessionSpendBroadcaster.js';
 import { rebroadcastTodaySpend } from '../usageBroadcaster.js';
 import { getGatewayMediaBillingCurrency } from './modelPricing.js';
 import { parseGatewayMediaBillingHeader } from './gatewayMediaBillingHeader.js';
+import { readGatewayVideoBilling, type GatewayVideoBillingProjection } from './gatewayVideoSettlementHeader.js';
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from './mediaTurnCost.js';
 import { enqueueDurableWrite } from '../messagePersistBroadcaster.desktop.js';
 import { broadcastTurnCostPayload } from '../turnCostBroadcaster.js';
@@ -27,12 +28,23 @@ export type GatewayMediaBillingRecorder = ((response: Response) => Promise<void>
   finish(): void;
 };
 
-/** Capture the account, database and settlement currency before the paid dispatch. */
+export interface GatewayVideoBillingTarget {
+  db: DbClient | null;
+  dbOwnerId: string | null;
+  model: string;
+  providerName?: string;
+  sessionId?: string;
+  userClientId?: string;
+  scheduleId?: string;
+  createdAt: number;
+}
+
 export async function prepareGatewayMediaBilling(input: {
   model: string;
   sessionId?: string;
   db?: DbClient;
   estimatedBilling?: () => { amount: number; currency: 'USD' | 'CNY' } | null;
+  onVideoFinal?: (projection: Extract<GatewayVideoBillingProjection, { mode: 'final' }>, target: GatewayVideoBillingTarget) => Promise<void>;
 }): Promise<GatewayMediaBillingRecorder> {
   const ownerScope = captureDataOwnerBroadcastScope();
   const dbOwnerId = getCurrentDbClientUserId();
@@ -49,7 +61,18 @@ export async function prepareGatewayMediaBilling(input: {
     throw new Error('Media billing account changed before dispatch');
   }
   const finish = db ? retainDbClient(db) : () => undefined;
+  const videoTarget: GatewayVideoBillingTarget = {
+    db, dbOwnerId, model: input.model, providerName, sessionId: input.sessionId,
+    userClientId: userTurn?.clientId, scheduleId: userTurn?.scheduleId, createdAt: Date.now(),
+  };
   const record = async (response: Response): Promise<void> => {
+    if (input.onVideoFinal) {
+      const projection = readGatewayVideoBilling(response, 'creation');
+      if (projection.mode === 'final') {
+        await input.onVideoFinal(projection, videoTarget);
+        return;
+      }
+    }
     if (!response.ok) return;
     const value = response.headers.get('X-Nova-AIGateway-Billing');
     const estimated = input.estimatedBilling?.();
@@ -68,8 +91,6 @@ export async function prepareGatewayMediaBilling(input: {
     }
     try {
       const now = Date.now();
-      // Called only for the original submit response; body reading may proceed in parallel.
-      // Polling and recovery of persisted results never reapply this delta.
       const { session, turnCost } = await enqueueDurableWrite('media-billing', async () => {
         const session = await db.tx('usage.recordMediaSpend', {
           day: localDayKey(now),
@@ -108,7 +129,6 @@ export async function prepareGatewayMediaBilling(input: {
       }
       await rebroadcastTodaySpend(ownerScope);
     } catch (error) {
-      // Never retry a paid request because local accounting failed.
       log.warn(
         'Failed to record Gateway media billing',
         error instanceof Error ? error.message : String(error),

@@ -45,8 +45,6 @@ describe('model list pagination', () => {
     expect(await collectModelDiscoveryPages(page, endpoint, async () => { throw new Error('offline'); })).toHaveLength(1);
   });
 
-  // #11298: refresh may offer to remove models only after reading the whole catalog.
-  // Before this flag, a failed second page silently looked like a shorter catalog.
   it.each([
     ['single page', { data: ['one'] }, async () => ({}), true],
     ['all pages read', { data: ['one'], next_cursor: 'two' }, async () => ({ data: ['two'] }), true],
@@ -55,12 +53,10 @@ describe('model list pagination', () => {
     ['untrusted next link', { data: ['one'], next: 'https://attacker.example/v1/models?page=2' }, async () => ({}), false],
     ['repeated cursor', { data: ['one'], next_cursor: 'repeat' }, async () => ({ data: ['one'], next_cursor: 'repeat' }), false],
     ['has_more without cursor', { data: ['one'], has_more: true }, async () => ({}), false],
-    // Review P2: pagination styles this collector does not follow must not read as complete.
     ['camelCase hasMore', { data: ['one'], hasMore: true, nextCursor: 'two' }, async () => ({}), false],
     ['nested pagination.next', { data: ['one'], pagination: { next: '/v1/models?page=2' } }, async () => ({}), false],
     ['meta.next_cursor', { data: ['one'], meta: { next_cursor: 'two' } }, async () => ({}), false],
     ['total above the collected count', { data: ['one'], total: 3 }, async () => ({}), false],
-    // Second review: generic hints (object links, page counts, nested totals, numeric next).
     ['links.next object', { data: ['one'], links: { next: { href: '/v1/models?page=2' } } }, async () => ({}), false],
     ['pageInfo.hasNextPage', { data: ['one'], pageInfo: { hasNextPage: true } }, async () => ({}), false],
     ['pagination.has_next', { data: ['one'], pagination: { has_next: true } }, async () => ({}), false],
@@ -74,6 +70,40 @@ describe('model list pagination', () => {
     const result = await collectModelDiscoveryPagesWithStatus(first, endpoint, fetchPage);
     expect(result.models?.length).toBeGreaterThan(0);
     expect(result.complete).toBe(complete);
+  });
+
+  const openRouter = 'https://openrouter.ai/api/v1/models';
+  const batch = { id: 'fast:batch', endpoints: ['/api/v1/batches'] };
+
+  it('counts filtered OpenRouter IDs towards the upstream total without offering batch models', async () => {
+    const page = { data: [{ id: 'fast' }, batch], total_count: 2, links: { next: null } };
+    const result = await collectModelDiscoveryPagesWithStatus(page, openRouter, async () => ({ data: [] }));
+    expect(result.models?.map(model => model.id)).toEqual(['fast']);
+    expect(result.complete).toBe(true);
+  });
+
+  it.each([
+    ['distinct IDs across pages', { id: 'other' }, 3, true, ['fast', 'other']],
+    ['a missing model', { id: 'other' }, 4, false, ['fast', 'other']],
+    ['a repeated batch ID', batch, 3, false, ['fast']],
+    ['an ID also listed for chat', { id: batch.id }, 3, false, ['fast', batch.id]],
+    ['a whitespace-only batch ID', { ...batch, id: ' ' }, 3, false, ['fast']],
+    ['an invalid record', { endpoints: batch.endpoints }, 3, false, ['fast']],
+  ] as const)('checks the OpenRouter total against unique catalog IDs: %s', async (_name, entry, total, complete, ids) => {
+    const first = { data: [{ id: 'fast' }, batch], next_cursor: 'page-two' };
+    const result = await collectModelDiscoveryPagesWithStatus(first, openRouter, async url =>
+      new URL(url).searchParams.has('cursor') ? { data: [entry], total_count: total } : { data: [] });
+    expect(result.complete).toBe(complete);
+    expect(result.models?.map(model => model.id)).toEqual(ids);
+  });
+
+  it('counts a batch-only first page without making its models available', async () => {
+    const mixed = { id: 'chat', endpoints: ['/api/v1/batches', '/api/v1/chat/completions'] };
+    const result = await collectModelDiscoveryPagesWithStatus({ data: [batch], next: '?page=2' },
+      openRouter, async url => url.endsWith('?page=2')
+        ? { data: [mixed, { slug: 'other', endpoints: batch.endpoints }], total_count: 3 }
+        : { data: [] });
+    expect(result).toMatchObject({ complete: true, models: [{ id: 'chat' }] });
   });
 
   it('treats a failed OpenRouter speech catalog as incomplete', async () => {

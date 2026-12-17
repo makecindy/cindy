@@ -10,9 +10,6 @@ private typealias PlatformColor = NSColor
 private typealias PlatformFont = NSFont
 #endif
 
-/// The macOS menu bar panel's palette (`apps/desktop/native/menubar`): every neutral is
-/// Cindy's warm black (Light) or warm white (Dark) at an opacity; only state, brand and
-/// harness colors are solid.
 enum WidgetPalette {
   private static func rgb(_ value: UInt32, _ alpha: CGFloat = 1) -> PlatformColor {
     PlatformColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255,
@@ -47,24 +44,20 @@ enum WidgetPalette {
   static let glow = dynamic(rgb(0xEA6B17, 0.09), rgb(0xEA6B17, 0.12))
   static let glow2 = dynamic(PlatformColor(white: 1, alpha: 0.55), rgb(0xFFF4E4, 0.04))
 
-  /// Old-data notices ("updated 7 hours ago"); not a quota state.
   static let warn = Color(rgb(0xEA6B17))
-  /// Quota states, shared with the Mac panel and the apps (`@cindy/maker-shared/quota-level`):
-  /// plenty left is teal, 30% or less is yellow, 10% or less is red.
   static let plenty = dynamic(rgb(0x14B8A6), rgb(0x2DD4BF))
   static let quotaWarn = Color(rgb(0xF3A115))
   static let error = Color(rgb(0xEF4444))
+  static let spare = dynamic(rgb(0x14B8A6), rgb(0x2DD4BF))
   static let claude = Color(rgb(0xD97757))
   static let codex = Color(rgb(0x7A9DFF))
   static let pi = dynamic(rgb(0x14B8A6), rgb(0x2DD4BF))
 
   static let ink5 = neutral(0.05, 0.05)
-  /// Neutral ring arcs (a balance) share the liquid's tone, like the panel.
   static let fill = neutral(0.42, 0.80)
   static let claude2 = Color(rgb(0xE8A184))
   static let claude3 = Color(rgb(0xF2C9B6))
 
-  /// Usage History model palette (`--usage-model-1…5`): teal, rose, violet, indigo, amber.
   private static let models: [Color] = [
     dynamic(rgb(0x14B8A6), rgb(0x2DD4BF)),
     dynamic(rgb(0xF43F5E), rgb(0xFB7185)),
@@ -73,10 +66,8 @@ enum WidgetPalette {
     dynamic(rgb(0xF59E0B), rgb(0xFBBF24)),
   ]
   static func model(_ rank: Int) -> Color { models[rank % models.count] }
-  /// Everything beyond the named models.
   static let otherModel = neutral(0.24, 0.30)
 
-  /// The panel's semantic color names (`MenubarColor`).
   static func named(_ name: String?) -> Color {
     switch name {
     case "ink2": return ink2
@@ -101,7 +92,10 @@ enum WidgetPalette {
     }
   }
 
-  /// Harness colors in stacking order index (0 claude-code, 1 codex, 2 pi).
+  static func when(_ level: String) -> Color? {
+    level == "warn" || level == "error" ? spare : nil
+  }
+
   static func harness(_ index: Int) -> Color {
     switch index {
     case 0: return claude
@@ -110,7 +104,6 @@ enum WidgetPalette {
     }
   }
 
-  /// Tinted / clear home screens keep one hue, so harnesses step down in opacity instead.
   static func accentedOpacity(_ index: Int) -> Double {
     switch index {
     case 0: return 1
@@ -120,7 +113,6 @@ enum WidgetPalette {
   }
 }
 
-/// Barlow Condensed for pure numbers (shipped in the extension, OFL), like the Mac panel.
 enum WidgetNumFont {
   static func font(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
     let face: String
@@ -133,7 +125,6 @@ enum WidgetNumFont {
   }
 }
 
-/// Warm tint with the panel's faint Heart Orange glow in the top-left corner.
 struct WidgetBackdrop: View {
   var body: some View {
     ZStack {

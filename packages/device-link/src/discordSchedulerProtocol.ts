@@ -1,32 +1,17 @@
-/**
- * Dormant Discord scheduler payload shared by Device Link clients.
- *
- * The relay treats this push payload as opaque, but its topic, bounds, and
- * validation belong beside the other Device Link tunnel contracts so every
- * client uses the same wire shape.
- */
-
-/** Device Link push topic reserved for the Discord-only scheduler adapter. */
 export const IM_SCHEDULER_PUSH_CHANNEL = "cindy:discord-scheduler:v1";
 export const MAX_RUNTIME_GAPS = 8;
 
 export interface SchedulerChannelIdentity {
   channel: "discord";
-  /** Discord application id only; credentials never belong in this type. */
   identity: string;
 }
 
 export interface SchedulerChannelBinding extends SchedulerChannelIdentity {
-  /** Opaque lifecycle fence rotated whenever this Desktop's binding changes. */
   bindingGeneration: string;
 }
 
 export interface SchedulerRuntimeFrame {
   identity: string;
-  /**
-   * Recipient binding lifecycle for which this runtime state is valid. A peer
-   * must not relabel an older gap when the recipient advertises a new binding.
-   */
   bindingGeneration: string;
   generation: string;
   state: "active" | "dirty" | "clean";
@@ -39,7 +24,6 @@ export interface SchedulerAdvertisementFrame {
   channels: readonly SchedulerChannelBinding[];
   runtime?: SchedulerRuntimeFrame;
   runtimeGaps?: readonly SchedulerRuntimeFrame[];
-  /** Matches the discovery probe that caused this advertisement. */
   inReplyTo?: string;
 }
 

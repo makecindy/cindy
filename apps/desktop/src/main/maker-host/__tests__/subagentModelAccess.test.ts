@@ -46,6 +46,14 @@ describe('Claude subagent model access', () => {
       .toEqual({ status: 'allowed' });
   });
 
+  it('allows a subscription-prefixed model served by a connected subscription, whatever the parent source', () => {
+    const openai = { id: 'openai', connected: true, suspended: false,
+      models: { 'claude-code': [{ id: 'chatgpt/gpt-6.2-sol' }] } } as never;
+    expect(classify({ model: 'chatgpt/gpt-6.2-sol', providers: [openai] })).toEqual({ status: 'allowed' });
+    expect(classify({ model: 'chatgpt/gpt-6.2-sol', providers: [{ ...(openai as object), connected: false } as never] }))
+      .toEqual({ status: 'denied' });
+  });
+
   it('denies a payment-required model from the authoritative XD snapshot', () => {
     expect(classify({
       model: 'sonnet',

@@ -6,7 +6,7 @@ import { ConfirmDialog } from '../../../src/renderer/components/ui/confirm-dialo
 import {
   PluginModelPickerDialog,
   PluginModelPickerPopover,
-} from '../../../src/renderer/cindy-brain/PluginModelPickerHost';
+} from '../../../src/renderer/cindy-brain/PluginModelPickerViews';
 import {
   beginProvidersRefresh,
   commitProvidersSnapshot,
@@ -115,7 +115,6 @@ void mountPage({
       <CardPicker inDialog={ctx.case === 'card-dialog-config'} />
     ) : ctx.case.startsWith('page-popover') ? (
       <>
-        {/* Geometry fixture only: no native guest transport is simulated as tested here. */}
         {createElement('webview', {
           ref: (element: HTMLElement | null) => {
             if (element) Object.assign(element, { getWebContentsId: () => 42 });

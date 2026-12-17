@@ -8,6 +8,7 @@ import {
   formatShareCountdown,
   formatShareMoney,
   formatShareTokens,
+  formatShareUnitPrice,
   pendingRequestCountByProvider,
   pendingRequestsFromOwned,
   pendingRequestsFromOwnerState,
@@ -42,7 +43,6 @@ describe('providerShareFormat', () => {
     expect(providerShareGate({ remoteControlEnabled: false, invocationEnabled: false })).toBe('remote-off');
     expect(providerShareGate({ remoteControlEnabled: true, invocationEnabled: false })).toBe('invocation-off');
     expect(providerShareGate({ remoteControlEnabled: true, invocationEnabled: true })).toBe('on');
-    // 远程控制状态还没读到时不提示「未开启」。
     expect(providerShareGate({ remoteControlEnabled: null, invocationEnabled: true })).toBe('on');
     expect(providerShareGate({ remoteControlEnabled: null, invocationEnabled: false })).toBe('invocation-off');
   });
@@ -69,6 +69,14 @@ describe('providerShareFormat', () => {
     expect(formatShareTokens(-3)).toBe('0');
     expect(formatShareMoney({ amount: 31.2, currency: 'USD' })).toBe('$31.20');
     expect(formatShareMoney({ amount: 4.7, currency: 'CNY' })).toBe('¥4.70');
+  });
+
+  it('formats the blended price per million tokens', () => {
+    expect(formatShareUnitPrice({ amount: 31_645.16, currency: 'USD' }, 28_900_000_000)).toBe('$1.09');
+    expect(formatShareUnitPrice({ amount: 12, currency: 'CNY' }, 2_000_000)).toBe('¥6.00');
+    expect(formatShareUnitPrice({ amount: 0.001, currency: 'USD' }, 1_000_000_000)).toBe('<$0.01');
+    expect(formatShareUnitPrice(null, 1_000_000)).toBeNull();
+    expect(formatShareUnitPrice({ amount: 3, currency: 'USD' }, 0)).toBeNull();
   });
 
   it('derives an avatar initial from the nickname', () => {
@@ -135,7 +143,6 @@ describe('providerShareFormat', () => {
       quietRequestIds: ['quiet'],
       watchedRequests: [
         { request: request('watched', '2026-10-07T10:01:00Z'), share: { shareId: 'g1', providerId: 'xd', providerLabel: 'Cindy AI' }, hostDeviceId: 'group-host' },
-        // 没有来源电脑的条目不是另一台电脑上的分享，不收。
         { request: request('stray', '2026-10-07T10:02:00Z'), share: { shareId: 'g1', providerId: 'xd', providerLabel: 'Cindy AI' } },
       ],
     });

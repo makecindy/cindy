@@ -3,6 +3,8 @@ import { parseMessageToolUse } from '../messageNormalize.js';
 import {
   createdPathsFromDescriptor,
   describeToolUse,
+  formatCollabToolResultText,
+  formatWaitDuration,
   humanizeToolToken,
   parseToolName,
   sourcePathCandidatesFromDescriptor,
@@ -146,7 +148,6 @@ describe('describeToolUse — command tools', () => {
         commandActions: [{ type: 'search', command: 'grep -n foo src/', query: 'foo', path: 'src/' }],
       }),
     ).toMatchObject({ intent: { action: 'search', target: 'foo', path: 'src/' } });
-    // commandActions 全是 unknown → 回退本地规则解析。
     expect(
       describeToolUse('exec', {
         command: 'pnpm test',
@@ -252,7 +253,6 @@ describe('describeToolUse — pi builtin tools (lowercase, path field)', () => {
   });
 
   it('maps pi read/edit/write/ls to file actions regardless of edit input shape', () => {
-    // legacy 顶层形态也必须仍然是 file/edit 描述符(路径来自 path)。
     expect(describeToolUse('edit', {
       path: '/repo/a.ts',
       oldText: 'x',
@@ -394,6 +394,27 @@ describe('describeToolUse — search / web / todo / task tools', () => {
     expect(describeToolUse('update_plan', null)).toEqual({ kind: 'todo', toolName: 'update_plan' });
   });
 
+  it('maps sleep to wait descriptors and formats wait durations', () => {
+    expect(describeToolUse('sleep', { durationMs: 45_000 })).toEqual({
+      kind: 'wait',
+      toolName: 'sleep',
+      durationMs: 45_000,
+    });
+    expect(describeToolUse('sleep', { duration_ms: 90_000 })).toEqual({
+      kind: 'wait',
+      toolName: 'sleep',
+      durationMs: 90_000,
+    });
+    expect(describeToolUse('sleep', {})).toEqual({
+      kind: 'wait',
+      toolName: 'sleep',
+    });
+    expect(formatWaitDuration(500)).toBe('500ms');
+    expect(formatWaitDuration(45_000)).toBe('45s');
+    expect(formatWaitDuration(90_000)).toBe('1m 30s');
+    expect(formatWaitDuration(3_600_000)).toBe('1h');
+  });
+
   it('extracts Task description and subagent type', () => {
     expect(
       describeToolUse('Task', { description: '搜索代码', subagent_type: 'Explore', prompt: '...' }),
@@ -441,8 +462,85 @@ describe('describeToolUse — mcp / dynamic / collab', () => {
       kind: 'collab',
       toolName: 'collab:wait',
       tool: 'wait',
+      action: 'wait',
       toolLabel: 'wait',
     });
+  });
+
+  it('classifies collab control actions, strips /root paths, rejects raw UUIDs, and falls back to legacy receiver counts', () => {
+    expect(
+      describeToolUse('collab:wait', {
+        senderThreadId: '019d8f44-1111-7222-8333-444444444444',
+        receiverThreadIds: [],
+        targets: ['/root/scout', '019d8f44-2222-7222-8333-444444444444', '/root/nested/reviewer'],
+        targetCount: 2,
+      }),
+    ).toEqual({
+      kind: 'collab',
+      toolName: 'collab:wait',
+      tool: 'wait',
+      action: 'wait',
+      toolLabel: 'wait',
+      targets: ['scout', 'reviewer'],
+      targetCount: 2,
+    });
+
+    const legacy = describeToolUse('collab:wait', {
+      senderThreadId: '019d8f44-1111-7222-8333-444444444444',
+      receiverThreadIds: [
+        '019d8f44-2222-7222-8333-444444444444',
+        '019d8f44-3333-7222-8333-444444444444',
+      ],
+    });
+    expect(legacy).toEqual({
+      kind: 'collab',
+      toolName: 'collab:wait',
+      tool: 'wait',
+      action: 'wait',
+      toolLabel: 'wait',
+      targetCount: 2,
+    });
+
+    expect(
+      describeToolUse('collab:sendInput', {
+        targets: ['scout'],
+        prompt: 'Check the failing test',
+      }),
+    ).toMatchObject({
+      kind: 'collab',
+      action: 'sendInput',
+      toolLabel: 'send input',
+      targets: ['scout'],
+      targetCount: 1,
+      prompt: 'Check the failing test',
+    });
+
+    expect(describeToolUse('collab:resumeAgent', { targets: ['scout'] })).toMatchObject({
+      kind: 'collab',
+      action: 'resume',
+      toolLabel: 'resume agent',
+      targets: ['scout'],
+    });
+
+    expect(describeToolUse('collab:closeAgent', { targets: ['scout'] })).toMatchObject({
+      kind: 'collab',
+      action: 'close',
+      toolLabel: 'close agent',
+      targets: ['scout'],
+    });
+  });
+
+  it('strips internal thread IDs and localizes states in formatCollabToolResultText', () => {
+    const labels = { completed: '已完成', failed: '失败', running: '运行中', stopped: '已停止' };
+    const translate = (state: keyof typeof labels) => labels[state];
+    expect(
+      formatCollabToolResultText(
+        '019d8f44-1111-7222-8333-444444444444: completed\nscout: running\n0123456789abcdef01234567: failed: timeout',
+        translate,
+      ),
+    ).toBe('已完成\nscout: 运行中\n失败: timeout');
+    expect(formatCollabToolResultText('completed', translate)).toBe('已完成');
+    expect(formatCollabToolResultText('019d8f44-1111-7222-8333-444444444444', translate)).toBeNull();
   });
 });
 
@@ -517,17 +615,11 @@ describe('piEditReplacements', () => {
     expect(piEditReplacements({ path: '/repo/a.ts' })).toEqual([]);
     expect(piEditReplacements({ edits: 'nope' })).toEqual([]);
     expect(piEditReplacements({ edits: [null, 42, {}] })).toEqual([]);
-    // 顶层只给一半不成段(pi 自己也要求两侧都是字符串才归一化)。
     expect(piEditReplacements({ oldText: 'x' })).toEqual([]);
     expect(piEditReplacements({ newText: 'y' })).toEqual([]);
   });
 });
 
-/**
- * 这组断言的由来是一次真机事故:伙伴用 cindy_docs 做出了一份 8 页 PPT、文件确实
- * 落盘了,但对话里只有模型自己写的一行路径 —— 没有卡,作品集里也没有。原因是
- * 产物判定只认 Write / file_change,MCP 工具做出来的文件在结构上根本不算产物。
- */
 describe('MCP 工具的产出文件(outPath 约定)', () => {
   it('带 outPath 的 MCP 调用被算作新建了那个文件', () => {
     const d = describeToolUse('mcp__cindy_docs__make_pptx', {
@@ -567,7 +659,6 @@ describe('中间件不算成品(素材候选)', () => {
       outPath: 'documents/report.pdf',
     });
     expect(sourcePathCandidatesFromDescriptor(d)).toContain('tmp/design.html');
-    // 产物本身不会把自己列成素材。
     expect(sourcePathCandidatesFromDescriptor(d)).not.toContain('documents/report.pdf');
   });
 
@@ -582,5 +673,28 @@ describe('中间件不算成品(素材候选)', () => {
   it('不产出文件的调用没有素材候选(读类工具不该反杀任何东西)', () => {
     const d = describeToolUse('mcp__cindy_docs__read_sheet', { path: 'data.xlsx' });
     expect(sourcePathCandidatesFromDescriptor(d)).toEqual([]);
+  });
+});
+
+describe('describeToolUse includeCommandIntent option', () => {
+  it('omits command intent for shell tools while preserving command text and non-command descriptors', () => {
+    const bash = describeToolUse('Bash', { command: 'git status && git diff --stat', cwd: '/repo' }, { includeCommandIntent: false });
+    expect(bash).toEqual({ kind: 'command', toolName: 'Bash', command: 'git status && git diff --stat', cwd: '/repo' });
+    expect(bash).not.toHaveProperty('intent');
+
+    const exec = describeToolUse(
+      'exec',
+      { command: 'cat src/a.ts', commandActions: [{ type: 'read', command: 'cat src/a.ts', path: 'src/a.ts' }] },
+      { includeCommandIntent: false },
+    );
+    expect(exec).toEqual({ kind: 'command', toolName: 'exec', command: 'cat src/a.ts' });
+    expect(exec).not.toHaveProperty('intent');
+
+    const mcp = describeToolUse(
+      'cindy_mcp_call_tool',
+      { server: 'cindy_docs', tool: 'render_pdf', args: { outPath: 'out/report.pdf', htmlPath: 'in/draft.html' } },
+      { includeCommandIntent: false },
+    );
+    expect(mcp).toMatchObject({ kind: 'mcp', createdPath: 'out/report.pdf' });
   });
 });

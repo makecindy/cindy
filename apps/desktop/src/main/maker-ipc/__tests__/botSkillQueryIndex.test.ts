@@ -17,8 +17,6 @@ vi.mock('node:fs', async importOriginal => {
   } };
 });
 
-// Windows inherits the existing 60s I/O budget from vitest.config.ts.
-// Other platforms retain the large-fixture 30s allowance.
 const largeFixtureTimeout = process.platform === 'win32' ? undefined : 30_000;
 
 let home: string;
@@ -48,8 +46,6 @@ it('finds block-scalar description keywords in enabled and disabled Skills, incl
 });
 
 it('reuses its index for different terms/pages without enumerating or opening source Skills', async () => {
-  // No mutation is signalled in this case. Native notification delivery (which
-  // may include delayed setup writes) is exercised separately below.
   observation.native = false;
   await write('alpha', 'Alpha', 'red blue', false, 'Large body\n'.repeat(100_000));
   await write('beta', 'Beta', 'blue', true);
@@ -93,9 +89,6 @@ it('preserves full metadata matching, locale ordering, ties, disabled duplicates
 });
 
 it('refreshes saved/deleted/disabled/external metadata and missing catalogs without mixing owners', async () => {
-  // Exercise the actual watcher callback deterministically. Native notification
-  // timing is covered by the runtime projection's hand-edit test; it can miss
-  // changes made immediately after watch() during this multi-step query test.
   observation.native = false;
   await write('alpha', 'Alpha', 'Original');
   await write('off', 'Off', 'Disabled', true);
@@ -121,7 +114,6 @@ it('refreshes saved/deleted/disabled/external metadata and missing catalogs with
   expect((await query()).total).toBe(1);
 });
 
-// Tier 1. An imported project can drop an obsolete skill directly on disk during a role change.
 it('reads back removals from the project shelf and preserves standard and disabled project skills', async () => {
   const workspace = path.join(root(), 'workspace');
   setBotProjectSkillsDir(home, bot, true);
@@ -200,7 +192,6 @@ it('keeps disabled Skill metadata discoverable without publishing read paths, th
   expect(first.skills[0]).not.toHaveProperty('filePath');
   expect(first.skills[0]).not.toHaveProperty('bodyStartLine');
   expect(first.skills[0]).not.toHaveProperty('dirPath');
-  // A cached query and the full settings read keep the same disabled state.
   expect((await query({ query: 'disabled' })).skills[0]).not.toHaveProperty('filePath');
   expect((await listBotSkills(home, bot))[0]).toMatchObject({ enabled: false, filePath: file });
   expect(await fs.readFile(file, 'utf8')).toBe(before);

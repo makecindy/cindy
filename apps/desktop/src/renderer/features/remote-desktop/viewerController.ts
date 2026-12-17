@@ -5,16 +5,19 @@ import {
   REMOTE_DESKTOP_MAX_FRAME_BYTES,
   RemoteDesktopViewerSession,
   REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS,
-  viewerDisplaySize,
-  fittedDisplayModes,
   findRememberedMode,
   RemoteDesktopViewerMedia,
+  RemoteDesktopAutoVideoRoute,
+  remoteDesktopAttemptEndReason,
   remoteDesktopFailureKey,
   isDesktopInput,
   isRemoteDesktopChannelRequest,
   parseRemoteDesktopChannelReply,
   remoteDesktopChannelTimeoutMs,
+  type ClipboardSyncIntent,
   type RemoteDesktopCapabilities,
+  type RemoteDesktopConnectionRoute,
+  type RemoteDesktopLease,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoSettings,
   type RemoteDesktopRequest,
@@ -22,6 +25,7 @@ import {
   type DesktopInput,
 } from '@cindy/device-link';
 import { mountRemoteDesktopViewer } from '@cindy/maker-shared/remote-desktop-viewer';
+import { readVideoReceiveQuality, type VideoReceiveQuality } from '@cindy/maker-shared/remote-desktop-quality';
 import { extractIpcError } from '@/utils/ipcError';
 import { createLogger } from '@/lib/logger';
 import {
@@ -35,6 +39,7 @@ import type {
 } from '../../../shared/remoteDesktopViewer';
 import {
   DEFAULT_VIEWER_PREFERENCES,
+  parseRememberedViewerResolution,
   type RememberedViewerResolution,
   type RemoteViewerChannelOutcome as ChannelOutcome,
   type RemoteViewerChannelRequest,
@@ -42,11 +47,11 @@ import {
   type RemoteViewerSafety,
   type RemoteViewerCredentialState,
 } from '../../../shared/remoteDesktopViewer';
+import { supportsWindowDisplay, windowDisplaySize, type Size } from './displayChoices';
 
-type Size = { width: number; height: number };
 const log = createLogger('remote-desktop:viewer');
 type FailureSource =
-  'connection-timeout' | 'connect' | 'heartbeat' | 'frame' | 'media' | 'input-overflow' | 'input';
+  'connection-timeout' | 'connect' | 'heartbeat' | 'frame' | 'media' | 'input-overflow' | 'input' | 'request';
 
 export interface ViewerSnapshot {
   target: RemoteViewerState['target'];
@@ -56,6 +61,8 @@ export interface ViewerSnapshot {
   controlPending: boolean;
   caps: RemoteDesktopCapabilities | null;
   displayId: string;
+  followWindow?: boolean;
+  windowTarget?: string | null;
   transport: '' | 'video' | 'direct' | 'relay' | 'screenshots';
   latency: number | null;
   settings: RemoteDesktopVideoSettings;
@@ -64,21 +71,20 @@ export interface ViewerSnapshot {
   preferences: RemoteViewerPreferences;
   safety: RemoteViewerSafety;
   receiveRate: number | null;
+  videoQuality: VideoReceiveQuality | null;
+  turnAvailable: boolean | null;
   closing: boolean;
   credential: RemoteViewerCredentialState | null;
   credentialBusy: boolean;
   credentialNotice: string | null;
-  /** The picture was fitted to this window; restore and same-ratio sizes apply. */
-  fittedDisplay: Size | null;
-  /** 代输入 window view: the one window shown (only it can be clicked or typed into). */
+  fittedDisplay: (Size & { fixed?: boolean }) | null;
+  displayChangeFailed?: boolean;
   window?: { app: string; title?: string } | null;
-  /** Device screen view: the plugin screen shown; clicks are touches on that device. */
+  pasteFailure?: { code: string; attempt: number } | null;
   screen?: RemoteDesktopLeaseScreen | null;
-  /** Device screen view: the picture's upright size now (it changes as the device turns). */
   screenSize?: Size | null;
 }
 
-/** A device picture's upright size as a host reports it; anything else is ignored. */
 function liveScreenShape(value: unknown): Size | null {
   const shape = value as { width?: unknown; height?: unknown } | null;
   return shape &&
@@ -93,24 +99,49 @@ function liveScreenShape(value: unknown): Size | null {
 const sameAspect = (display: Size, width: number, height: number) =>
   width > 0 && height > 0 && Math.abs(display.width / display.height - width / height) < 0.003;
 
-/** macOS reports native fullscreen transitions as a brief hide/show; only a
- * viewer that stays hidden pauses the host's video. Showing resumes at once. */
 const HIDDEN_VIDEO_PAUSE_MS = 1500;
-/** A paste shortcut waits at most this long for the local clipboard to reach the computer. */
 const CLIPBOARD_PASTE_WAIT_MS = 1000;
-/** A copy shortcut pulls the computer's clipboard after it has had time to change. */
 const CLIPBOARD_COPY_DELAY_MS = 200;
 
+const ROUTE_CANDIDATE_TYPES = new Set(['host', 'srflx', 'prflx', 'relay']);
+const ROUTE_NETWORK_TYPES = new Set(['ethernet', 'wifi', 'cellular', 'vpn', 'bluetooth', 'unknown']);
+const ROUTE_PROTOCOLS = new Set(['udp', 'tcp', 'tls']);
+
+function pickAllowed(value: unknown, allowed: Set<string>): string | null {
+  return typeof value === 'string' && allowed.has(value) ? value : null;
+}
+
+function parseRouteDiagnostic(value: unknown): {
+  localType: string | null;
+  remoteType: string | null;
+  localNetwork: string | null;
+  protocol: string | null;
+  relayProtocol: string | null;
+} | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const route = {
+    localType: pickAllowed(raw.localType, ROUTE_CANDIDATE_TYPES),
+    remoteType: pickAllowed(raw.remoteType, ROUTE_CANDIDATE_TYPES),
+    localNetwork: pickAllowed(raw.localNetwork, ROUTE_NETWORK_TYPES),
+    protocol: pickAllowed(raw.protocol, ROUTE_PROTOCOLS),
+    relayProtocol: pickAllowed(raw.relayProtocol, ROUTE_PROTOCOLS),
+  };
+  return Object.values(route).some((entry) => entry !== null) ? route : null;
+}
+
 function connectionBudget(caps: RemoteDesktopCapabilities | null): number {
-  // Match Mobile: system consent has its own two-minute host deadline.
   return (
     REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS +
     (caps?.displays.some((display) => display.id === 'wayland-portal') ? 120_000 : 0) +
-    // A device screen (its caps list no display) that is standing still: older
-    // computers send its first picture only when something on it changes, which
-    // a clock does within a minute. Waiting is right; the connection is fine.
     (caps?.liveScreens && caps.displays.length === 0 ? 60_000 : 0)
   );
+}
+
+function viewerFailureCode(error: unknown): string {
+  if (error instanceof Error && /^(DESKTOP_STOPPED|DESKTOP_PRIVACY_(TIMEOUT|UNAVAILABLE))$/.test(error.message))
+    return error.message;
+  return extractIpcError(error)?.message ?? 'DESKTOP_UNAVAILABLE';
 }
 
 const CLIPBOARD_FAILURE_KEYS: Record<string, string> = {
@@ -120,7 +151,6 @@ const CLIPBOARD_FAILURE_KEYS: Record<string, string> = {
   CLIPBOARD_TOO_LONG: 'remoteDesktop.viewer.clipboardTooLong',
 };
 
-/** Explains a failed manual clipboard transfer (decoded code); same wording as Mobile. */
 export function clipboardFailureKey(error: unknown, action: 'copy' | 'paste'): string {
   return (
     CLIPBOARD_FAILURE_KEYS[error instanceof Error ? error.message : ''] ??
@@ -130,9 +160,6 @@ export function clipboardFailureKey(error: unknown, action: 'copy' | 'paste'): s
   );
 }
 
-/** Desktop presentation adapter. Reuses the Mobile lease, browser media and
- * input queue; only window visibility and native clipboard live on Desktop.
- */
 export class DesktopViewerController {
   private state: ViewerSnapshot = {
     target: null,
@@ -149,6 +176,8 @@ export class DesktopViewerController {
     preferences: { ...DEFAULT_VIEWER_PREFERENCES },
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
+    videoQuality: null,
+    turnAvailable: null,
     closing: false,
     credential: null,
     credentialBusy: false,
@@ -158,13 +187,20 @@ export class DesktopViewerController {
   private scope: RemoteViewerState = { target: null, active: false, generation: -1 };
   private disposed = false;
   private opening = false;
+  private windowsDesktop = false;
+  private privacyRequired = false;
+  private protectedDesktop = false;
   private epoch = 0;
   private resuming = false;
+  private hasPresentedFrame = false;
+  private recoveryRelease: { presented: string | null } | null = null;
+  private pendingDisplayId: string | null = null;
   private retryAt = 0;
   private retryDelay = 1000;
   private connectionTimer: ReturnType<typeof setTimeout> | null = null;
   private frameBusy: string | null = null;
   private heartbeatBusy: string | null = null;
+  private windowHintTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeats = new DesktopHeartbeatHistory();
   private lastRequestFailure: {
     at: number;
@@ -172,16 +208,20 @@ export class DesktopViewerController {
     code: string;
   } | null = null;
   private streaming = false;
+  private videoRoute = new RemoteDesktopAutoVideoRoute();
+  private lastLoggedRoute: string | null = null;
   private clipboardQueue: Promise<void> = Promise.resolve();
   private clipboardQueued = 0;
   private clipboardRevision = 0;
-  /** The sync pass a paste shortcut is waiting on; later pastes share it. */
   private pasteSync: Promise<void> | null = null;
-  /** Serial of the latest paste wait: only it may open the picture's gate. */
+  private pasteGateActive = false;
+  private copyAfterPaste = false;
   private pasteWait = 0;
+  private pasteAttempt = 0;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSettings = false;
-  private offers = new Set<import('@cindy/device-link').RemoteDesktopLease>();
+  private preferenceRevision = 0;
+  private offers = new Map<RemoteDesktopLease, number>();
   private mediaChanging = false;
   private settingsTimer: ReturnType<typeof setTimeout> | null = null;
   private statsAt = 0;
@@ -189,24 +229,19 @@ export class DesktopViewerController {
   private hidden = false;
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null;
   private hiddenBusy = false;
-  /** Counts host video streams; each new offer starts unpaused. */
   private videoStream = 0;
   private videoHidden = false;
   private unlockAttempted = false;
-  private unlockAttempt: Promise<void> = Promise.resolve();
+  private credentialSettings: Promise<void> | null = null;
+  private unlockAttempt: Promise<void> | null = null;
   private channelRequests = new Map<
     string,
     { op: RemoteDesktopRequest['op']; settle(outcome: ChannelOutcome): void }
   >();
-  /** The computer's own mode at the start of a lease; choosing it again forgets the memory. */
   private hostMode: { lease: string; modeId?: string } | null = null;
-  /** The size last asked of a fitted display. A HiDPI host may report a smaller
-   * logical size; the list still shows the entry the user chose as current. */
-  private fittedRequest: { lease: string; size: Size } | null = null;
-  /** The remembered display choice is reapplied once per lease. */
+  private lastWindowRequest: Size | null = null;
+  private windowResizeTimer: ReturnType<typeof setTimeout> | null = null;
   private rememberedLease: string | null = null;
-  /** A remembered choice that failed is not retried in this window, so it cannot loop reconnects. */
-  private rememberedGaveUp = false;
   private credentialRetry: {
     action: 'settings' | 'enable' | 'disable' | 'unlock' | 'biometric';
     enabled?: boolean;
@@ -226,6 +261,7 @@ export class DesktopViewerController {
       request: this.request,
       send: (message) => this.runtime.receive(message),
       loadIce: (attempt) => api.ice(this.scope.generation, attempt),
+      beginDirect: (attempt) => api.ice(this.scope.generation, attempt, true),
       current: () =>
         this.session.lease && this.state.caps
           ? {
@@ -235,20 +271,34 @@ export class DesktopViewerController {
                 ...this.state.settings,
                 audio: this.state.settings.audio && this.state.caps.systemAudio === true,
               },
+              route: this.state.preferences.connectionRoute === 'auto'
+                ? this.videoRoute.current ?? 'auto'
+                : this.state.preferences.connectionRoute,
             }
           : null,
+      onOfferRefused: (refusal) => log.info('remote-desktop offer refused', refusal),
+      onIceAvailability: (turnAvailable) => this.publish({ turnAvailable }),
+      onAttempt: () => {
+        this.videoRoute.rebuild();
+        this.clearVideoQuality();
+      },
+      prepareRoute: (isCurrent) => this.prepareVideoRoute(isCurrent),
       onOfferStart: (lease) => {
-        this.offers.add(lease);
+        this.offers.set(lease, (this.offers.get(lease) ?? 0) + 1);
         this.videoStream++;
         this.videoHidden = false;
       },
       onOfferSettled: (lease) => {
-        this.offers.delete(lease);
-        this.applySettings();
+        const remaining = (this.offers.get(lease) ?? 1) - 1;
+        if (remaining > 0) this.offers.set(lease, remaining);
+        else this.offers.delete(lease);
+        if (this.session.lease === lease) this.applySettings();
       },
     });
+    const platform = globalThis.window?.electronAPI?.platform;
     this.runtime = mountRemoteDesktopViewer(root, (message) => this.message(message), {
       desktop: true,
+      lowLatencyVideo: platform === 'darwin' ? 'after-idle' : platform === 'win32',
       net: REMOTE_DESKTOP_NETWORK,
       iceServers: REMOTE_DESKTOP_ICE_SERVERS,
       keyCodes: DESKTOP_KEY_CODES,
@@ -269,16 +319,14 @@ export class DesktopViewerController {
       setInterval(() => {
         void this.refreshSafety();
         if (this.statsAt && Date.now() - this.statsAt > 5000)
-          this.publish({ receiveRate: null, latency: null });
-      }, 1500),
+          this.publish({ receiveRate: null, latency: null, videoQuality: null });
+      }, 1000),
     ];
   }
   private publish(patch: Partial<ViewerSnapshot>): void {
     const previousBudget = connectionBudget(this.state.caps);
     this.state = { ...this.state, ...patch };
     const budget = connectionBudget(this.state.caps);
-    // Capabilities arrive after the initial timer starts. Change its budget
-    // only when the backend changes, never on repeated caps or media retries.
     if (budget !== previousBudget && this.connectionTimer !== null) {
       clearTimeout(this.connectionTimer);
       this.connectionTimer = null;
@@ -293,16 +341,15 @@ export class DesktopViewerController {
       if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
       this.connectionTimer = null;
     } else if (this.connectionTimer === null) {
-      // Transient failures and media fallback must not renew the total budget.
       this.connectionTimer = setTimeout(() => {
-        this.fail(new Error('DESKTOP_CONNECTION_TIMEOUT'), 'connection-timeout');
+        const code = this.state.status === 'privacyStarting'
+          ? 'DESKTOP_PRIVACY_TIMEOUT'
+          : 'DESKTOP_CONNECTION_TIMEOUT';
+        this.fail(new Error(code), 'connection-timeout');
       }, budget);
     }
     if (!this.disposed) this.changed(this.state);
   }
-  /** Main decides and checks every request, then may hand small ones back to
-   * carry over this window's live media data channel: a direct peer skips the
-   * relay round trip. Anything not sent here goes back to Main for the relay. */
   private async forwardChannelRequest(message: RemoteViewerChannelRequest): Promise<void> {
     const { generation, id, request } = message ?? {};
     if (!this.api.channelReply || typeof id !== 'string' || id.length > 64) return;
@@ -320,11 +367,9 @@ export class DesktopViewerController {
         ? await this.sendOverChannel(id, request)
         : { kind: 'relay' };
     await this.api.channelReply(generation, id, outcome).catch(() => {
-      /* Main settles a retired or stale request itself. */
     });
   }
   private sendOverChannel(id: string, request: RemoteDesktopRequest): Promise<ChannelOutcome> {
-    // Main never reuses an id; a duplicate is not sent twice.
     if (this.channelRequests.has(id)) return Promise.resolve({ kind: 'relay' });
     return new Promise((resolve) => {
       const timer = setTimeout(
@@ -338,14 +383,19 @@ export class DesktopViewerController {
         resolve(outcome);
       };
       this.channelRequests.set(id, { op: request.op, settle });
-      // The viewer answers with channelRequestState / channelReply.
       this.runtime.receive({ type: 'channelRequest', id, request });
     });
   }
-  /** Requests ride the media peer. Once it is gone their outcome is unknown. */
   private abandonChannelRequests(): void {
     for (const pending of [...this.channelRequests.values()])
       pending.settle({ kind: 'error', code: 'INVOKE_TIMEOUT' });
+  }
+  private handleStop(code: string, epoch: number): void {
+    if (
+      (code === 'DESKTOP_STOPPED' || code === 'DESKTOP_PRIVACY_UNAVAILABLE' || code === 'DESKTOP_PRIVACY_TIMEOUT') &&
+      epoch === this.epoch && this.session.lease
+    )
+      this.fail(new Error(code), 'request');
   }
   private request = async <T>(
     request: RemoteDesktopRequest,
@@ -362,27 +412,45 @@ export class DesktopViewerController {
         request.op === 'offer' || request.op === 'ice' ? this.media.attemptId : undefined,
       )) as T;
     } catch (error) {
-      const message = extractIpcError(error)?.message ?? 'DESKTOP_UNAVAILABLE';
-      if (epoch === this.epoch)
+      const message = viewerFailureCode(error);
+      if (epoch === this.epoch) {
         this.lastRequestFailure = {
           at: Date.now(),
           operation: request.op,
           code: desktopDiagnosticCode(message),
         };
+        if (request.op !== 'stop' && 'lease' in request && this.session.lease?.lease === request.lease)
+          this.handleStop(message, epoch);
+      }
       throw new Error(message);
     }
   };
   private updateScope(scope: RemoteViewerState): void {
     if (this.disposed || scope.generation < this.scope.generation) return;
-    if (scope.generation === this.scope.generation && scope.active === this.scope.active) return;
+    if (scope.generation === this.scope.generation && scope.active === this.scope.active) {
+      const target = this.state.target;
+      if (target && scope.target && target.name !== scope.target.name) {
+        this.publish({ target: { ...target, name: scope.target.name } });
+      }
+      return;
+    }
     this.cancel();
     if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
     this.connectionTimer = null;
+    if (this.scope.target?.deviceId !== scope.target?.deviceId) {
+      this.windowsDesktop = false;
+      this.privacyRequired = false;
+    }
     this.scope = scope;
+    this.videoRoute.restart();
     this.resuming = scope.resume === true;
+    this.hasPresentedFrame = false;
+    this.pendingDisplayId = null;
     this.retryDelay = 1000;
     this.publish({
       target: scope.target,
+      followWindow: true,
+      displayId: '',
       error: null,
       status: 'connecting',
       caps: null,
@@ -392,37 +460,33 @@ export class DesktopViewerController {
       credentialBusy: false,
       credentialNotice: null,
       preferences: { ...DEFAULT_VIEWER_PREFERENCES },
+      turnAvailable: null,
       window: null,
       screen: null,
       screenSize: null,
     });
     this.unlockAttempted = false;
     this.credentialRetry = null;
-    this.rememberedGaveUp = false;
-    if (scope.active)
-      void (async () => {
-        try {
-          const preferences = await this.api.preferences?.(scope.generation);
-          if (this.scope !== scope || this.disposed) return;
-          if (preferences)
-            this.publish({
-              preferences,
-              settings: { ...this.state.settings, audio: preferences.audio },
-            });
-        } catch {
-          /* Defaults preserve ordinary viewing if preference storage is unavailable. */
-        }
-        if (this.scope === scope && !this.disposed) void this.connect();
-      })();
+    this.credentialSettings = null;
+    if (scope.active) void this.connect();
   }
   private cancel(preserveFrame = false, preserveLease = false): void {
     this.epoch++;
+    if (this.protectedDesktop) preserveFrame = false;
+    this.protectedDesktop = false;
+    this.recoveryRelease = null;
+    this.showWindowHint(null);
+    this.cancelWindowResize();
+    this.lastWindowRequest = null;
+    this.rememberedLease = null;
+    this.unlockAttempt = null;
     this.heartbeats = new DesktopHeartbeatHistory();
     this.lastRequestFailure = null;
     if (this.settingsTimer) clearTimeout(this.settingsTimer);
     this.settingsTimer = null;
-    // A paste waiting on the old session must not open the next session's gate.
     this.pasteSync = null;
+    this.pasteGateActive = false;
+    this.copyAfterPaste = false;
     if (this.copyTimer) clearTimeout(this.copyTimer);
     this.copyTimer = null;
     this.pendingSettings = false;
@@ -436,8 +500,10 @@ export class DesktopViewerController {
     this.clipboardQueued = 0;
     this.opening = false;
     this.streaming = false;
+    this.lastLoggedRoute = null;
     this.abandonChannelRequests();
     this.media.reset();
+    this.videoRoute.rebuild();
     this.runtime?.receive({ type: 'releaseInput' });
     void this.session.stop(false, preserveLease).catch(() => {});
     this.runtime?.receive({ type: 'stop', preserveFrame });
@@ -448,20 +514,30 @@ export class DesktopViewerController {
       transport: '',
       latency: null,
       receiveRate: null,
+      videoQuality: null,
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
+      ...(!preserveFrame ? { window: null, screen: null, screenSize: null, pasteFailure: null } : {}),
       fittedDisplay: null,
+      displayChangeFailed: false,
     });
   }
-  private async connect(takeover = false): Promise<void> {
-    if (this.opening || !this.scope.active || this.disposed) return;
+  private async connect({ takeover = false, skipResolution = false } = {}): Promise<void> {
+    if (this.opening || !this.scope.active || this.state.closing || this.disposed) return;
     this.opening = true;
     const epoch = this.epoch;
+    const status = this.resuming || this.pendingDisplayId || this.state.status === 'reconnecting'
+      ? 'reconnecting'
+      : 'connecting';
     this.publish({
       error: null,
-      status: this.resuming ? 'reconnecting' : 'connecting',
+      status,
       ready: false,
     });
     try {
+      const preferences = await this.api.preferences?.(this.scope.generation).catch(() => undefined);
+      if (this.epoch !== epoch || this.disposed) return;
+      if (preferences)
+        this.publish({ preferences, settings: { ...this.state.settings, audio: preferences.audio } });
       const resume = this.resuming;
       const { caps, lease } = await this.session.connect({
         displayId: this.state.displayId || undefined,
@@ -477,19 +553,43 @@ export class DesktopViewerController {
               },
             }
           : {}),
-        // Desktop always operates; a host with `autoControl` grants it with the lease.
         control: true,
         isCurrent: () => this.epoch === epoch && !this.disposed && this.scope.active,
-        onCapabilities: (caps) => this.publish({ caps }),
+        requirePrivacy: (caps) => {
+          if (!this.windowsDesktop || this.scope.target?.screen || this.scope.target?.handoff)
+            return false;
+          if (typeof preferences?.privacyScreen !== 'boolean')
+            throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+          if (preferences.privacyScreen) this.privacyRequired = true;
+          if (this.privacyRequired && (!preferences.privacyScreen || caps.platform !== 'win32'))
+            throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+          return this.privacyRequired;
+        },
+        onPrivacyStart: () => {
+          this.protectedDesktop = true;
+          this.publish({ status: 'privacyStarting' });
+        },
+        onCapabilities: (caps) => {
+          if (caps.platform === 'win32') this.windowsDesktop = true;
+          this.publish({ caps });
+          if (this.pendingDisplayId && !caps.displays.some((d) => d.id === this.pendingDisplayId))
+            throw new Error('DESKTOP_DISPLAY_MISSING');
+          if (caps.platform === 'darwin' && !this.scope.target?.screen && !this.scope.target?.handoff && !this.credentialSettings)
+            this.credentialSettings = this.credential('settings');
+        },
         onStart: () => {
           this.resuming = true;
         },
       });
       if (epoch !== this.epoch) return;
+      if (this.pendingDisplayId && lease.display.id !== this.pendingDisplayId)
+        throw new Error('DESKTOP_DISPLAY_MISSING');
+      if (skipResolution) this.rememberedLease = lease.lease;
       this.publish({
         caps,
         displayId: lease.display.id,
-        status: 'connecting',
+        status,
+        ...(this.protectedDesktop && { safety: { ...this.state.safety, privacyActive: true } }),
         window: lease.window ?? null,
         screen: lease.screen ?? null,
         screenSize: lease.screen
@@ -505,12 +605,10 @@ export class DesktopViewerController {
         trickleIce: caps.trickleIce === true,
         audio: caps.systemAudio && this.state.settings.audio,
         macKeyboard: typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin',
-        // Only the controlled computer's own copy/paste modifier is a clipboard shortcut.
         clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
+        pasteOnHost: !!this.scope.target?.handoff,
       });
       this.runtime.receive({ type: 'mode', mode: 'pointer' });
-      // On a device screen the mouse is a finger and typing goes to the device;
-      // a window reused for a computer afterwards gets its pointer back.
       this.runtime.receive(
         lease.screen
           ? {
@@ -553,32 +651,65 @@ export class DesktopViewerController {
       heartbeats: this.heartbeats.snapshot(),
       lastRequestFailure: this.lastRequestFailure,
     };
-    // Capture before cancel resets the session. Hashing never delays recovery.
     void (lease ? desktopDiagnosticId(lease) : Promise.resolve(null))
       .catch(() => null)
       .then((session) => log.debug('viewer failure', { ...diagnostic, session }))
       .catch(() => {});
     const blocked =
       remoteDesktopFailureKey(code) ??
+      (this.state.status === 'privacyStarting'
+        ? /TIMEOUT/.test(code) ? 'privacyStartTimeout' : 'privacyStartFailed'
+        : null) ??
+      (this.pendingDisplayId && code === 'DESKTOP_DISPLAY_MISSING' ? 'disconnected' : null) ??
       (/DESKTOP_(VIEW_ONLY|INPUT_(BUSY|UNAVAILABLE|TIMEOUT))/.test(code)
         ? 'controlUnavailable'
         : null);
+    const stopped = code === 'DESKTOP_STOPPED' || this.hasPresentedFrame;
+    const reconnecting = blocked === null;
     this.cancel(
-      true,
-      !blocked &&
+      reconnecting,
+      reconnecting &&
+        !this.protectedDesktop &&
         this.state.caps?.idleLock === true &&
         this.state.caps.automaticReconnect === true &&
         this.state.preferences.idleTimeoutMinutes > 0,
     );
-    this.publish({ status: 'reconnecting', error: blocked });
+    if (!reconnecting) {
+      this.publish({
+        status: stopped ? 'stopped' : 'disconnected',
+        error: blocked,
+      });
+      return;
+    }
+    this.publish({ status: 'reconnecting', error: null });
     this.retryAt = Date.now() + this.retryDelay;
     this.retryDelay = Math.min(15000, this.retryDelay * 2);
   }
+  private async probeLink(): Promise<boolean> {
+    if (!this.api.linkDirect) return false;
+    try {
+      return (await this.api.linkDirect(this.scope.generation)) === true;
+    } catch {
+      return false;
+    }
+  }
+  private prepareVideoRoute(isCurrent: () => boolean): Promise<void> | undefined {
+    if (
+      !this.api.linkDirect ||
+      !this.videoRoute.needsLink(this.state.preferences.connectionRoute, this.state.caps)
+    )
+      return;
+    return this.probeLink().then((linkDirect) => {
+      if (!isCurrent()) return;
+      this.videoRoute.route(this.state.preferences.connectionRoute, () => linkDirect, this.state.caps);
+    });
+  }
   retry(): void {
-    this.cancel(true);
+    this.videoRoute.restart();
+    this.cancel();
     this.unlockAttempted = false;
     this.resuming = false;
-    void this.connect(this.state.error === 'connectionBusy');
+    void this.connect({ takeover: this.state.error === 'connectionBusy' });
   }
   private async acquireControl(): Promise<void> {
     if (this.state.closing || this.state.controlPending || !this.session.lease) return;
@@ -599,46 +730,39 @@ export class DesktopViewerController {
       }
     }
   }
-  /** Buttons and actual keyboard/mouse forwarding use the same confirmed state.
-   * Menu focus only releases held keys; it does not revoke desktop control. */
-  private syncControl(): void {
+  private syncControl(releaseOnDisable = false): void {
     const controlling =
       this.state.ready && !this.state.controlPending && this.session.lease?.controlling === true;
     if (controlling === this.state.controlling) return;
     this.clipboardRevision++;
     if (!controlling) {
-      // Main retires the sync of a lost control generation (a display switch
-      // with auto-control drops and regains control without a reconnect); a
-      // paste after control returns must start its own pass, not wait on it.
+      this.cancelWindowResize();
       this.pasteSync = null;
+      this.pasteGateActive = false;
+      this.copyAfterPaste = false;
       if (this.copyTimer) clearTimeout(this.copyTimer);
       this.copyTimer = null;
     }
     this.publish({ controlling });
-    this.runtime.receive({ type: 'control', enabled: controlling });
-    if (controlling) void this.applyRememberedResolution();
+    this.runtime.receive({
+      type: 'control',
+      enabled: controlling,
+      ...(!controlling && releaseOnDisable ? { release: true } : {}),
+    });
+    if (controlling) {
+      if (this.state.fittedDisplay) this.scheduleWindowResize();
+      else void this.applyRememberedResolution();
+    }
   }
-  /**
-   * Input for the shown device from the page that draws it (the plugin's own
-   * page): touches, the device's listed buttons and typing, already checked
-   * and in the picture's own terms. Returns whether it was taken.
-   */
   deviceInput(events: DesktopInput[]): boolean {
     if (!this.state.controlling || !this.session.lease?.screen) return false;
     this.runtime.receive({ type: 'events', events });
     return true;
   }
-  /** The picture being received, for a relay that hands it on undrawn. */
   videoTrack(): MediaStreamTrack | null {
     const stream = this.root.querySelector('video')?.srcObject;
     return stream instanceof MediaStream ? (stream.getVideoTracks()[0] ?? null) : null;
   }
-  /**
-   * Lays the picture out at the shape the device shows as it turns. The host
-   * answers once the shape differs from the one known here (or after a few
-   * seconds), so one request is always waiting. A host that cannot answer
-   * leaves the shape the lease started with.
-   */
   private async followScreenShape(lease: import('@cindy/device-link').RemoteDesktopLease) {
     let known: Size | null = null;
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -674,16 +798,89 @@ export class DesktopViewerController {
     if (shape.width === lease.display.width && shape.height === lease.display.height) return;
     lease.display = { ...lease.display, ...shape };
     this.runtime.receive({ type: 'displayGeometry', ...shape, restore: true });
-    this.publish({ screenSize: shape });
+    this.publish({ screenSize: shape, videoQuality: null });
   }
   selectDisplay(displayId: string): void {
     if (
+      this.state.controlPending ||
+      this.media.waitingForDisplay ||
       !this.state.caps?.displays.some((d) => d.id === displayId) ||
       displayId === this.state.displayId
     )
       return;
+    if (this.state.caps.windowDisplay) {
+      this.setFollowWindow(false);
+      if (this.state.controlling) {
+        void this.switchDisplay(displayId);
+        return;
+      }
+    }
+    this.reconnectDisplay(displayId);
+  }
+  setFollowWindow(enabled: boolean): void {
+    this.showWindowHint(null);
+    this.publish({ followWindow: enabled });
+  }
+  async moveWindowHere(): Promise<boolean> {
+    if (!this.state.controlling || this.state.controlPending) return false;
+    const moved = await this.session.moveWindowHere().catch(() => false);
+    if (moved) this.showWindowHint(null);
+    return moved;
+  }
+  private showWindowHint(windowTarget: string | null): void {
+    if (this.windowHintTimer) clearTimeout(this.windowHintTimer);
+    this.windowHintTimer = windowTarget ? setTimeout(() => this.showWindowHint(null), 5000) : null;
+    if ((this.state.windowTarget ?? null) !== windowTarget) this.publish({ windowTarget });
+  }
+  private windowDisplay(raw: unknown): void {
+    const hint = this.session.takeWindowDisplay(raw);
+    if (!hint || !this.state.controlling || this.hidden || this.state.closing) return;
+    if (this.state.followWindow === false || this.state.fittedDisplay || this.mediaChanging)
+      this.showWindowHint(hint.id);
+    else void this.switchDisplay(hint.id, hint.serial);
+  }
+  private async switchDisplay(displayId: string, serial?: number): Promise<void> {
+    const lease = this.session.lease;
+    if (!lease || this.state.controlPending || this.state.closing) return;
+    this.showWindowHint(null);
+    this.publish({ controlPending: true });
+    this.syncControl();
+    try {
+      const next = await this.session.switchDisplay(displayId, serial);
+      if (this.session.lease !== lease) return;
+      if (!next) {
+        if (serial === undefined) this.reconnectDisplay(displayId);
+        else this.showWindowHint(displayId);
+        return;
+      }
+      this.hostMode = null;
+      this.cancelWindowResize();
+      this.lastWindowRequest = null;
+      this.media.displayChanged(next.videoKept);
+      this.publish({
+        displayId,
+        fittedDisplay: null,
+        displayChangeFailed: false,
+        ...(!next.videoKept ? { ready: false, status: 'reconnecting', transport: '' as const } : {}),
+      });
+      this.applyDisplay(next.display, true, false, next.videoKept);
+    } catch (error) {
+      if (this.session.lease !== lease) return;
+      if (error instanceof Error && error.message === 'DESKTOP_DISPLAY_BUSY')
+        this.showWindowHint(displayId);
+      else this.fail(error, 'input');
+    } finally {
+      if (this.session.lease === lease) {
+        this.publish({ controlPending: false });
+        this.syncControl();
+      }
+    }
+  }
+  private reconnectDisplay(displayId: string): void {
     this.cancel(true);
+    this.videoRoute.restart();
     this.resuming = false;
+    this.pendingDisplayId = displayId;
     this.publish({ displayId });
     void this.connect();
   }
@@ -711,17 +908,57 @@ export class DesktopViewerController {
       return;
     this.pendingSettings = false;
     this.mediaChanging = true;
+    this.clearVideoQuality();
     this.runtime.receive({
       type: 'videoSettings',
       audio: this.state.settings.audio && this.state.caps?.systemAudio === true,
     });
   }
+  connectionRoute(route: RemoteDesktopConnectionRoute): void {
+    if (route === this.state.preferences.connectionRoute) return;
+    this.publish({
+      preferences: { ...this.state.preferences, connectionRoute: route },
+      ...(route === 'direct' ? { turnAvailable: null } : {}),
+    });
+    this.media.resetPlan();
+    this.videoRoute.rebuild();
+    void this.preference({ connectionRoute: route });
+    this.pendingSettings = true;
+    if (this.settingsTimer) clearTimeout(this.settingsTimer);
+    this.settingsTimer = setTimeout(() => {
+      this.settingsTimer = null;
+      this.applySettings();
+    }, 0);
+  }
   async preference(patch: Partial<RemoteViewerPreferences>): Promise<void> {
+    if (patch.privacyScreen !== undefined && this.windowsDesktop &&
+        !this.scope.target?.handoff && !this.scope.target?.screen) {
+      if (this.state.closing || this.opening || this.disposed) return;
+      if (patch.privacyScreen) this.privacyRequired = true;
+      this.cancel();
+      this.opening = true;
+      const epoch = this.epoch;
+      this.preferenceRevision++;
+      this.publish({ status: 'connecting', error: null, controlPending: true });
+      try {
+        const value = await this.api.preferences?.(this.scope.generation, patch);
+        if (epoch !== this.epoch || this.disposed) return;
+        if (value?.privacyScreen !== patch.privacyScreen) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+        this.privacyRequired = value.privacyScreen;
+        this.publish({ preferences: value, controlPending: false });
+        this.opening = false;
+        this.retry();
+      } catch {
+        if (epoch === this.epoch) this.fail(new Error('DESKTOP_PRIVACY_UNAVAILABLE'), 'connect');
+      }
+      return;
+    }
     const scope = this.scope;
+    const revision = ++this.preferenceRevision;
     try {
       const preferences = await this.api.preferences?.(scope.generation, patch);
       if (this.scope !== scope || this.disposed || !preferences) return;
-      this.publish({ preferences });
+      if (revision === this.preferenceRevision) this.publish({ preferences });
       void this.refreshSafety();
     } catch {
       if (this.scope === scope)
@@ -734,19 +971,21 @@ export class DesktopViewerController {
     try {
       const safety = await this.api.safety(this.scope.generation, retry);
       if (epoch === this.epoch && !this.disposed) this.publish({ safety });
-    } catch {
-      /* Connection state owns disconnected/retired generations. */
+    } catch (error) {
+      this.handleStop(viewerFailureCode(error), epoch);
     }
   }
   async close(): Promise<void> {
     if (this.state.closing) return;
-    this.releaseInput();
     this.publish({ closing: true });
+    this.cancel(false, true);
     const epoch = this.epoch;
     try {
       await this.api.close(this.scope.generation);
     } catch (error) {
-      if (epoch === this.epoch && !this.disposed) this.publish({ closing: false });
+      if (epoch === this.epoch && !this.disposed) {
+        this.publish({ closing: false, status: 'disconnected', error: 'disconnected' });
+      }
       throw error;
     }
   }
@@ -757,7 +996,7 @@ export class DesktopViewerController {
     if (
       !this.api.credential ||
       this.state.credentialBusy ||
-      !this.state.ready ||
+      (!this.state.ready && action !== 'settings') ||
       this.state.closing
     )
       return;
@@ -800,8 +1039,14 @@ export class DesktopViewerController {
   releaseInput(): void {
     this.runtime.receive({ type: 'releaseInput' });
   }
-  /** Hiding keeps the session but pauses the host's video; showing resumes it. */
+  private clearVideoQuality(): void {
+    if (this.state.videoQuality) this.publish({ videoQuality: null });
+  }
   setHidden(hidden: boolean): void {
+    if (hidden !== this.hidden) {
+      this.runtime.receive({ type: 'statsVisibility', hidden });
+      this.clearVideoQuality();
+    }
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer);
     this.hiddenTimer = null;
     this.hidden = hidden;
@@ -810,7 +1055,11 @@ export class DesktopViewerController {
         this.hiddenTimer = null;
         void this.syncHidden();
       }, HIDDEN_VIDEO_PAUSE_MS);
-    else void this.syncHidden();
+    else {
+      void this.syncHidden();
+      if (this.state.fittedDisplay) this.scheduleWindowResize();
+      else void this.applyRememberedResolution();
+    }
   }
   private hiddenSettled(): boolean {
     return this.hidden && this.hiddenTimer === null;
@@ -838,24 +1087,20 @@ export class DesktopViewerController {
       this.hiddenBusy = false;
     }
     if (stream === this.videoStream) {
-      // Even an unacknowledged request may have applied, so track it as applied:
-      // showing then always sends a resume. A resume that may not have applied
-      // must not leave the picture frozen: rebuild, since a new offer starts unpaused.
       this.videoHidden = hidden;
       if (failed && !hidden && this.session.lease === lease) {
         this.pendingSettings = true;
         this.applySettings();
       }
     }
-    // Terminates: after any outcome videoHidden equals the requested state.
     void this.syncHidden();
   }
   actualSize(): void {
     const lease = this.session.lease;
     if (!lease || !this.state.ready) return;
     this.runtime.receive({ type: 'actualSize' });
+    if (this.state.fittedDisplay) return;
     const toolbar = this.root.parentElement?.querySelector<HTMLElement>('.remote-viewer-toolbar');
-    // Leaving fullscreen drops the macOS system inset the revealed toolbar reserves.
     const inset = Number.parseFloat(
       toolbar?.style.getPropertyValue('--remote-viewer-system-inset') ?? '',
     );
@@ -869,7 +1114,6 @@ export class DesktopViewerController {
         Math.ceil(lease.display.height + toolbarHeight),
       )
       .catch(() => {
-        /* A closed or replaced viewer must not resize its successor. */
       });
   }
   fit(): void {
@@ -896,13 +1140,22 @@ export class DesktopViewerController {
   }
   async clipboard(action: 'copy' | 'paste'): Promise<void> {
     if (!this.state.controlling) throw new Error('DESKTOP_VIEW_ONLY');
+    if (this.scope.target?.handoff) {
+      if (action !== 'paste') throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      this.runtime.receive({ type: 'hostPaste' });
+      return;
+    }
+    return this.transferClipboard(action, true);
+  }
+  private async transferClipboard(action: 'copy' | 'paste', releaseInput: boolean): Promise<void> {
+    if (!this.state.controlling) throw new Error('DESKTOP_VIEW_ONLY');
     if (this.clipboardQueued >= 8) throw new Error('CLIPBOARD_BUSY');
     const epoch = this.epoch;
     const generation = this.scope.generation;
     const revision = this.clipboardRevision;
     if (this.clipboardQueued === 0) this.clipboardQueue = Promise.resolve();
     this.clipboardQueued++;
-    this.releaseInput();
+    if (releaseInput) this.releaseInput();
     const transfer = this.clipboardQueue.then(async () => {
       if (
         epoch !== this.epoch ||
@@ -914,7 +1167,9 @@ export class DesktopViewerController {
       try {
         await this.api.clipboard(generation, action);
       } catch (error) {
-        throw new Error(extractIpcError(error)?.message ?? 'DESKTOP_UNAVAILABLE');
+        const code = viewerFailureCode(error);
+        this.handleStop(code, epoch);
+        throw new Error(code);
       }
     });
     this.clipboardQueue = transfer;
@@ -927,7 +1182,7 @@ export class DesktopViewerController {
   async permissionGuide(): Promise<void> {
     await this.request({ op: 'permissions', action: 'guide' });
   }
-  async displayModes(): Promise<RemoteDesktopDisplayMode[]> {
+  async resolutionModes(): Promise<RemoteDesktopDisplayMode[]> {
     const lease = this.session.lease;
     if (!lease) return [];
     const modes = await this.request<RemoteDesktopDisplayMode[]>({
@@ -937,82 +1192,96 @@ export class DesktopViewerController {
     if (this.session.lease !== lease) throw new Error('DESKTOP_STOPPED');
     if (this.hostMode?.lease !== lease.lease)
       this.hostMode = { lease: lease.lease, modeId: modes.find((mode) => mode.current)?.id };
-    return modes;
-  }
-  /** Choices for the resolution list. A picture fitted to this window offers
-   * sizes of the same ratio instead of the physical monitor's modes; those keep
-   * the monitor's own ratio so the picture is never letterboxed by the host. */
-  async resolutionModes(): Promise<RemoteDesktopDisplayMode[]> {
-    const lease = this.session.lease;
-    if (!lease) return [];
-    if (this.state.fittedDisplay)
-      return fittedDisplayModes(
-        this.state.fittedDisplay,
-        this.fittedRequest?.lease === lease.lease ? this.fittedRequest.size : lease.display,
-      );
-    const modes = await this.displayModes();
-    // CoreGraphics modes keep their own orientation when Electron's display
-    // geometry is rotated. Compare modes in the enumeration's coordinate space.
     const reference = modes.find((mode) => mode.current) ?? lease.display;
     return modes.filter((mode) => sameAspect(mode, reference.width, reference.height));
   }
-  /** Applies an entry of the list just read; the host still rejects a stale mode. */
   async resolution(mode: RemoteDesktopDisplayMode): Promise<void> {
-    if (!this.session.lease) return;
-    const caps = this.state.caps;
-    if (
-      (caps?.resolutionRestore || (caps?.viewerDisplay && caps.viewerDisplayRestore)) &&
-      (caps?.resolutionRestore ||
-        [mode.width, mode.height].every((size) => size >= 320 && size <= 2560))
-    ) {
-      await this.fitDisplay(
-        mode.width,
-        mode.height,
-        true,
-        !this.state.fittedDisplay && caps?.resolutionRestore ? mode.id : undefined,
-      );
-      return;
-    }
-    throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+    if (!this.state.caps?.resolutionRestore || supportsWindowDisplay(this.state.caps))
+      throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+    await this.changeDisplay({
+      kind: 'mode',
+      modeId: mode.id,
+      width: mode.width,
+      height: mode.height,
+    });
   }
-  /** Returns from a fitted picture to the computer's own display and ratio. */
+  private cancelWindowResize(): void {
+    if (this.windowResizeTimer !== null) clearTimeout(this.windowResizeTimer);
+    this.windowResizeTimer = null;
+  }
+  private windowSize(): Size | null {
+    return windowDisplaySize(this.root.clientWidth, this.root.clientHeight);
+  }
+  private canResizeWindow(): boolean {
+    return (
+      !!this.state.fittedDisplay &&
+      !this.state.fittedDisplay.fixed &&
+      this.state.controlling &&
+      !this.state.controlPending &&
+      !this.media.waitingForDisplay &&
+      !this.state.closing &&
+      !this.hidden
+    );
+  }
+  private scheduleWindowResize(): void {
+    this.cancelWindowResize();
+    const lease = this.session.lease;
+    if (!lease?.controlling || !this.canResizeWindow()) return;
+    this.windowResizeTimer = setTimeout(() => {
+      this.windowResizeTimer = null;
+      if (this.session.lease !== lease || !lease.controlling || !this.canResizeWindow()) return;
+      const size = this.windowSize();
+      if (
+        !size ||
+        (this.lastWindowRequest?.width === size.width &&
+          this.lastWindowRequest.height === size.height)
+      )
+        return;
+      void this.changeDisplay({ kind: 'fit', ...size }).catch(() => {
+        if (this.session.lease === lease) this.publish({ displayChangeFailed: true });
+      });
+    }, 250);
+  }
+  async followWindow(): Promise<void> {
+    const size = this.windowSize();
+    if (!size) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+    await this.changeDisplay({ kind: 'fit', ...size });
+  }
+  async fixedResolution({ width, height }: Size): Promise<void> {
+    const choice = parseRememberedViewerResolution({ kind: 'fixed', width, height });
+    if (!choice) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+    await this.changeDisplay(choice);
+  }
   async restoreDisplay(): Promise<void> {
-    const fitted = this.state.fittedDisplay;
-    if (!fitted || !this.state.caps?.viewerDisplayRestore) return;
-    await this.fitDisplay(fitted.width, fitted.height, false, undefined, { restore: true });
+    if (this.state.fittedDisplay) await this.changeDisplay(null);
   }
-  /** `ratio` names the picture shape chosen for the same-ratio size list. */
-  async fitDisplay(
-    width: number,
-    height: number,
-    exactResolution = false,
-    modeId?: string,
-    options: { ratio?: Size; remembered?: boolean; restore?: boolean } = {},
-  ): Promise<void> {
-    if (
-      exactResolution &&
-      !modeId &&
-      ![width, height].every((value) => Number.isInteger(value) && value >= 320 && value <= 2560)
-    )
-      throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
-    const size = exactResolution ? { width, height } : viewerDisplaySize(width, height);
+  private async changeDisplay(choice: RememberedViewerResolution | null): Promise<void> {
+    const modeId = choice?.kind === 'mode' ? choice.modeId : undefined;
+    const restore = choice === null;
+    const size = choice ?? this.state.fittedDisplay;
+    if (!size) return;
     const lease = this.session.lease;
     const caps = this.state.caps;
     if (
-      !size ||
       !lease?.controlling ||
-      !(modeId ? caps?.resolutionRestore : caps?.viewerDisplay) ||
-      this.state.controlPending
+      !caps ||
+      !this.state.controlling ||
+      this.state.closing ||
+      this.state.controlPending ||
+      this.media.waitingForDisplay ||
+      this.scope.target?.handoff ||
+      this.scope.target?.screen ||
+      !(modeId ? caps.resolutionRestore : supportsWindowDisplay(caps))
     )
       return;
-    const fitted = this.state.fittedDisplay;
-    const restore = Boolean(options.restore && fitted && caps?.viewerDisplayRestore);
-    this.publish({ controlPending: true });
+    this.cancelWindowResize();
+    const resizing =
+      choice?.kind === 'fit' && this.state.fittedDisplay && !this.state.fittedDisplay.fixed;
+    if (resizing) this.lastWindowRequest = size;
+    this.publish({ controlPending: true, displayChangeFailed: false });
     this.syncControl();
-    // A host that can follow display changes keeps the running stream; only a
-    // response without `videoKept` falls back to rebuilding it.
-    const keepVideo = caps?.liveDisplaySwitch === true;
-    if (!keepVideo) this.media.reset();
+    const keepVideo = caps.liveDisplaySwitch === true;
+    if (!keepVideo) this.media.retireAttempt();
     const sourceDisplayId = this.state.displayId;
     try {
       const { videoKept, ...next } = await this.session.fitDisplay(
@@ -1021,61 +1290,34 @@ export class DesktopViewerController {
         restore,
         modeId,
         keepVideo,
-        caps?.autoControl === true,
+        caps.autoControl === true,
       );
       if (this.session.lease !== lease) return;
-      // The next connection reapplies this choice; restoring or choosing the
-      // computer's own mode again forgets it. A fit remembers the requested
-      // size: a HiDPI host may answer with a smaller mode of the same ratio.
-      const ownMode = this.hostMode?.lease === lease.lease && this.hostMode.modeId === modeId;
-      void this.rememberResolution(
-        sourceDisplayId,
-        restore || (modeId && ownMode)
-          ? null
-          : modeId
-            ? { kind: 'mode', modeId, width, height }
-            : { kind: 'fit', width: size.width, height: size.height },
-      );
-      this.fittedRequest = modeId || restore ? null : { lease: lease.lease, size: { ...size } };
+      this.lastWindowRequest = choice?.kind === 'fit' ? size : null;
+      const ownMode =
+        modeId && this.hostMode?.lease === lease.lease && this.hostMode.modeId === modeId;
+      if (!resizing) void this.rememberResolution(sourceDisplayId, ownMode ? null : choice);
       this.publish({
-        // Keep the physical source as the reconnect target; the temporary
-        // display is only the current capture/input surface.
         displayId: sourceDisplayId,
-        // The temporary capture surface is lease state, never a reconnectable
-        // display choice in the selector.
         caps,
-        // Keep the chosen ratio rather than a rounded size, so same-ratio
-        // choices do not drift from one resolution change to the next.
         fittedDisplay:
           modeId || restore
             ? null
-            : (options.ratio ??
-              (exactResolution && fitted
-                ? fitted
-                : { width: next.display.width, height: next.display.height })),
+            : {
+                width: next.display.width,
+                height: next.display.height,
+                ...(choice?.kind === 'fixed' ? { fixed: true } : {}),
+              },
       });
-      const geometry = {
-        width: next.display.width,
-        height: next.display.height,
-        restore: restore || Boolean(modeId),
-      };
-      if (videoKept) this.runtime.receive({ type: 'displayGeometry', ...geometry });
-      else {
-        if (keepVideo) this.media.reset();
-        this.streaming = false;
-        this.abandonChannelRequests();
-        this.runtime.receive({
-          type: 'videoSettings',
-          ...geometry,
-          audio: this.state.settings.audio && this.state.caps?.systemAudio === true,
-        });
-      }
+      this.applyDisplay(next.display, restore || Boolean(modeId), keepVideo, videoKept);
       if (!next.controlling) await this.session.control(true);
     } catch (error) {
-      if (options.remembered) this.rememberedGaveUp = true;
+      if (this.session.lease !== lease) return;
       if (error instanceof Error && error.message === 'INVOKE_TIMEOUT') {
         this.cancel(true);
-        void this.connect();
+        void this.connect({ skipResolution: true });
+      } else if (choice?.kind === 'fixed') {
+        this.publish({ displayChangeFailed: true });
       }
       throw error;
     } finally {
@@ -1085,6 +1327,22 @@ export class DesktopViewerController {
       }
     }
   }
+  private applyDisplay(display: Size, restore: boolean, keepVideo: boolean, videoKept?: boolean): void {
+    const geometry = { width: display.width, height: display.height, restore };
+    this.clearVideoQuality();
+    if (videoKept) this.runtime.receive({ type: 'displayGeometry', ...geometry });
+    else {
+      if (keepVideo) this.media.retireAttempt();
+      this.streaming = false;
+      this.lastLoggedRoute = null;
+      this.abandonChannelRequests();
+      this.runtime.receive({
+        type: 'videoSettings',
+        ...geometry,
+        audio: this.state.settings.audio && this.state.caps?.systemAudio === true,
+      });
+    }
+  }
   private async rememberResolution(
     displayId: string,
     value: RememberedViewerResolution | null,
@@ -1092,11 +1350,8 @@ export class DesktopViewerController {
     try {
       await this.api.resolution?.(this.scope.generation, displayId, value);
     } catch {
-      /* Memory is a convenience; the change itself already applied. */
     }
   }
-  /** The host restores its own display when a viewer leaves. Reapply this
-   * window's last choice once per lease, after control and the first frame. */
   private async applyRememberedResolution(): Promise<void> {
     const lease = this.session.lease;
     const caps = this.state.caps;
@@ -1104,45 +1359,36 @@ export class DesktopViewerController {
       !lease ||
       !this.state.ready ||
       !this.state.controlling ||
+      this.hidden ||
       !this.api.resolution ||
-      !(caps?.resolutionRestore || caps?.viewerDisplay) ||
+      !(caps?.resolutionRestore || supportsWindowDisplay(caps)) ||
+      this.scope.target?.handoff ||
+      this.scope.target?.screen ||
       this.state.fittedDisplay ||
-      this.rememberedGaveUp ||
       this.rememberedLease === lease.lease
     )
       return;
     this.rememberedLease = lease.lease;
     const displayId = this.state.displayId;
-    const { id, width, height } = lease.display;
-    // A display change the user made meanwhile wins over the remembered one.
+    const original = lease.display;
     const unchanged = () =>
-      this.session.lease === lease &&
-      lease.display.id === id &&
-      lease.display.width === width &&
-      lease.display.height === height &&
-      !this.state.fittedDisplay;
+      this.session.lease === lease && lease.display === original && !this.state.controlPending;
     try {
       const remembered = await this.api.resolution(this.scope.generation, displayId);
       if (!remembered) return;
-      // A locked computer refuses display changes; let auto-unlock run first.
       await this.unlockAttempt;
       if (!unchanged()) return;
-      if (remembered.kind === 'fit') {
-        if (!caps.viewerDisplay) return;
-        // The ratio is a choice of its own now, not this window's shape.
-        const size = { width: remembered.width, height: remembered.height };
-        await this.fitDisplay(size.width, size.height, true, undefined, {
-          ratio: size,
-          remembered: true,
-        });
+      if (supportsWindowDisplay(caps)) {
+        if (remembered.kind === 'fit') await this.followWindow();
+        if (remembered.kind === 'fixed') await this.fixedResolution(remembered);
         return;
       }
-      if (!caps.resolutionRestore) return;
+      if (!caps?.resolutionRestore || remembered.kind !== 'mode') return;
       const mode = findRememberedMode(await this.resolutionModes(), remembered);
       if (!mode || mode.current || !unchanged()) return;
-      await this.fitDisplay(mode.width, mode.height, true, mode.id, { remembered: true });
+      await this.resolution(mode);
     } catch {
-      /* A failed reapply leaves the computer's own display in place. */
+      if (this.session.lease === lease) this.publish({ displayChangeFailed: true });
     }
   }
   private async heartbeat(): Promise<void> {
@@ -1162,12 +1408,12 @@ export class DesktopViewerController {
       sample.settledAt = Date.now();
       sample.result = result.controlling ? 'controlling' : 'view-only';
       if (epoch === this.epoch) {
-        // Hosts that cannot answer a shape request still report a turn here.
         const shape = lease.screen ? liveScreenShape(result.shape) : null;
         if (shape && this.session.lease === lease) this.applyScreenShape(lease, shape);
         if (!result.controlling && !this.opening && !this.state.controlPending)
           this.fail(new Error('DESKTOP_VIEW_ONLY'), 'heartbeat');
         else this.syncControl();
+        if (result.windowDisplay) this.windowDisplay(result.windowDisplay);
       }
     } catch (error) {
       sample.settledAt = Date.now();
@@ -1186,13 +1432,12 @@ export class DesktopViewerController {
       this.streaming ||
       this.frameBusy === lease.lease ||
       !this.scope.active ||
-      // A device screen has no still picture: its video is the only source.
       lease.screen ||
-      // Screenshot fallback stops polling while hidden, once it has shown a frame.
       (this.hiddenSettled() && this.state.ready)
     )
       return;
     this.frameBusy = lease.lease;
+    const displayRevision = this.media.displayRevision;
     try {
       const result = await this.request<{ jpeg: string | null; cursor?: unknown }>({
         op: 'frame',
@@ -1201,6 +1446,7 @@ export class DesktopViewerController {
       });
       if (
         this.session.lease === lease &&
+        displayRevision === this.media.displayRevision &&
         !this.streaming &&
         typeof result.jpeg === 'string' &&
         result.jpeg.length <= Math.ceil(REMOTE_DESKTOP_MAX_FRAME_BYTES / 3) * 4
@@ -1216,18 +1462,24 @@ export class DesktopViewerController {
         this.statsAt = now;
         this.runtime.receive({
           type: 'frame',
+          epoch: lease.lease,
           jpeg: result.jpeg,
+          ...(displayRevision ? { displayRevision } : {}),
           ...('cursor' in result ? { cursor: result.cursor } : {}),
         });
       }
     } catch (error) {
-      // A screenshot timeout is obsolete once this lease is receiving video.
-      // Host revocation and other explicit failures still terminate normally.
+      if (displayRevision !== this.media.displayRevision) return;
       if (this.streaming && error instanceof Error && error.message === 'INVOKE_TIMEOUT') return;
       if (this.session.lease === lease) this.fail(error, 'frame');
     } finally {
       if (this.frameBusy === lease.lease) this.frameBusy = null;
     }
+  }
+  private waitForMedia(): void {
+    if (this.recoveryRelease) this.recoveryRelease.presented = null;
+    this.publish({ ready: false, status: 'reconnecting', videoQuality: null });
+    this.syncControl(true);
   }
   private message(message: Record<string, unknown>): void {
     const lease = this.session.lease;
@@ -1239,30 +1491,51 @@ export class DesktopViewerController {
       return;
     }
     switch (message.type) {
+      case 'viewportChanged':
+        this.scheduleWindowResize();
+        break;
       case 'scaleMode':
         if (message.mode === 'fit' || message.mode === 'actual' || message.mode === 'custom')
           this.publish({ scaleMode: message.mode });
         break;
       case 'streaming':
+        if (!this.media.streaming(message.attemptId)) break;
         this.streaming = true;
-        this.publish({ transport: 'video', latency: null });
+        this.lastLoggedRoute = null;
+        this.publish({ transport: 'video', latency: null, videoQuality: null });
         this.present('live');
         void this.syncHidden();
         break;
       case 'framePresented':
-        if (this.streaming) break;
-        this.publish({ transport: 'screenshots', latency: null });
+        if (this.streaming || !this.media.screenshotPresented(message.displayRevision)) break;
+        this.publish({ transport: 'screenshots', latency: null, videoQuality: null });
         this.present('compatibility');
         break;
       case 'fallback':
+        if (!this.media.fallback(message)) break;
+        if ((this.videoRoute.current ?? this.state.preferences.connectionRoute) === 'direct')
+          log.info('remote-desktop direct video attempt ended', {
+            reason: remoteDesktopAttemptEndReason(message.reason),
+          });
+        this.videoRoute.attemptEnded(message.reason);
         this.mediaChanging = false;
+        if (this.streaming) this.waitForMedia();
         this.streaming = false;
+        this.lastLoggedRoute = null;
         this.abandonChannelRequests();
-        this.publish({ transport: 'screenshots', status: 'compatibility', latency: null });
+        this.publish({ transport: 'screenshots', latency: null, videoQuality: null });
         this.applySettings();
         break;
+      case 'channelClosed': {
+        if (!this.streaming || !this.media.matches(message.attemptId)) break;
+        const heartbeats = [...this.channelRequests.values()].filter(
+          (pending) => pending.op === 'heartbeat',
+        );
+        if (heartbeats.length === 0) void this.heartbeat();
+        for (const pending of heartbeats) pending.settle({ kind: 'relay' });
+        break;
+      }
       case 'channelRequestState':
-        // The channel could not take it: nothing ran, use the relay.
         if (typeof message.id === 'string' && message.sent !== true)
           this.channelRequests.get(message.id)?.settle({ kind: 'relay' });
         break;
@@ -1271,9 +1544,8 @@ export class DesktopViewerController {
         const pending = reply && this.channelRequests.get(reply.id);
         if (!reply || !pending) break;
         if (reply.ok) pending.settle({ kind: 'result', value: reply.result });
-        else
+        else {
           pending.settle(
-            // Refused before running, or a read-only result that did not fit.
             reply.error === 'DESKTOP_CHANNEL_UNSUPPORTED' ||
               reply.error === 'DESKTOP_CHANNEL_BUSY' ||
               (reply.error === 'DESKTOP_REPLY_TOO_LARGE' &&
@@ -1281,44 +1553,70 @@ export class DesktopViewerController {
               ? { kind: 'relay' }
               : { kind: 'error', code: reply.error },
           );
+          this.handleStop(reply.error, this.epoch);
+        }
         break;
       }
       case 'reconnecting':
-        this.publish({ status: 'reconnecting' });
+        if (message.attemptId !== undefined && !this.media.matches(message.attemptId)) break;
+        this.waitForMedia();
         break;
       case 'network': {
         const transport = message.transport;
-        // Only the presented video may supply its route/RTT. JPEG fallback
-        // must not inherit a previous video's route or latency.
         if (
-          !this.streaming ||
+          !this.streaming || this.hidden || this.state.status === 'reconnecting' ||
+          (message.attemptId !== undefined && !this.media.matches(message.attemptId)) ||
           (transport !== 'video' && transport !== 'direct' && transport !== 'relay')
         )
           break;
+        const latency =
+          typeof message.latencyMs === 'number' &&
+          Number.isFinite(message.latencyMs) &&
+          message.latencyMs >= 0
+            ? message.latencyMs
+            : null;
+        const route = parseRouteDiagnostic(message.route);
+        if (transport === 'direct' || transport === 'relay' || route) {
+          const signature = [
+            transport,
+            route?.localType ?? '',
+            route?.remoteType ?? '',
+            route?.localNetwork ?? '',
+            route?.protocol ?? '',
+            route?.relayProtocol ?? '',
+          ].join(':');
+          if (signature !== this.lastLoggedRoute) {
+            this.lastLoggedRoute = signature;
+            log.info('remote-desktop route', {
+              transport,
+              ...(route ?? {}),
+              latencyMs: latency === null ? null : Math.round(latency),
+            });
+          }
+        }
         this.publish({
           transport,
+          videoQuality: this.mediaChanging ? null : readVideoReceiveQuality(message),
           receiveRate:
             typeof message.bytesPerSecond === 'number' &&
             Number.isFinite(message.bytesPerSecond) &&
             message.bytesPerSecond >= 0
               ? message.bytesPerSecond
               : null,
-          latency:
-            typeof message.latencyMs === 'number' &&
-            Number.isFinite(message.latencyMs) &&
-            message.latencyMs >= 0
-              ? message.latencyMs
-              : null,
+          latency,
         });
         this.statsAt = Date.now();
         break;
       }
+      case 'windowDisplay':
+        this.windowDisplay(message);
+        break;
       case 'inputOverflow':
         this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'), 'input-overflow');
         break;
       case 'clipboardIntent':
         if (message.action === 'paste' || message.action === 'copy')
-          this.clipboardIntent(message.action);
+          this.clipboardIntent(message.action, message.pasteId);
         break;
       case 'input':
         if (
@@ -1328,61 +1626,101 @@ export class DesktopViewerController {
           !message.events.every(isDesktopInput)
         )
           return;
-        void this.request({
-          op: 'input',
-          lease: lease.lease,
-          sequence: message.sequence as number,
-          events: message.events,
-        })
-          .catch((error) => {
-            if (
-              this.session.lease === lease &&
-              !(error instanceof Error && error.message === 'INVOKE_TIMEOUT')
-            )
-              this.fail(error, 'input');
-          })
-          .finally(() => {
-            if (this.session.lease === lease)
-              this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });
-          });
+        if (
+          (!this.state.controlling || this.media.waitingForDisplay || this.state.controlPending) &&
+          !message.events.every((event) => event.kind === 'release')
+        ) {
+          this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });
+          return;
+        }
+        void this.sendInput(lease, message.sequence as number, message.events, message.recoveryRelease === true);
         break;
     }
   }
-  /**
-   * A clipboard shortcut typed into the picture. Paste holds the keys (the
-   * picture gates its queue) until the local clipboard has been pushed, at
-   * most CLIPBOARD_PASTE_WAIT_MS; copy pulls the computer's clipboard shortly
-   * after. Neither waits for the regular poll. One push serves every paste
-   * made while it is in flight, and only the latest paste's wait opens the
-   * gate (the picture re-arms it per paste): an earlier paste's deadline must
-   * not open it, and a second request would only get the pending pass's
-   * snapshot from Main at once.
-   */
-  private clipboardIntent(action: 'copy' | 'paste'): void {
+  private async sendInput(
+    lease: RemoteDesktopLease,
+    sequence: number,
+    events: DesktopInput[],
+    recoveryRelease: boolean,
+  ): Promise<void> {
+    const recovery = recoveryRelease ? { presented: null } : null;
+    if (recovery) this.recoveryRelease = recovery;
+    try {
+      await this.request({ op: 'input', lease: lease.lease, sequence, events });
+    } catch (error) {
+      if (this.session.lease !== lease || (recovery && this.recoveryRelease !== recovery)) return;
+      if (error instanceof Error && error.message === 'INVOKE_TIMEOUT') {
+        if (recovery) this.fail(new Error('DESKTOP_INPUT_TIMEOUT'), 'input');
+        else if (this.scope.target?.handoff) this.fail(error, 'input');
+      } else this.fail(error, 'input');
+      return;
+    } finally {
+      if (this.session.lease === lease)
+        this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence });
+    }
+    if (recovery && this.recoveryRelease === recovery && this.session.lease === lease) {
+      const { presented } = this.recoveryRelease;
+      this.recoveryRelease = null;
+      if (presented !== null) this.present(presented);
+    }
+  }
+  private clipboardIntent(action: 'copy' | 'paste', pasteId?: unknown): void {
+    if (this.scope.target?.handoff) {
+      if (action !== 'paste' || !Number.isSafeInteger(pasteId)) return;
+      const epoch = this.epoch;
+      const attempt = ++this.pasteAttempt;
+      if (this.state.pasteFailure) this.publish({ pasteFailure: null });
+      void this.transferClipboard('paste', false).catch((error: unknown) => {
+        const code = error instanceof Error ? error.message : '';
+        if (epoch !== this.epoch || this.disposed) return;
+        if (code === 'INVOKE_TIMEOUT') {
+          this.fail(error, 'input');
+          return;
+        }
+        if (code !== 'DESKTOP_STOPPED' && attempt === this.pasteAttempt)
+          this.publish({ pasteFailure: { code, attempt } });
+      }).finally(() => {
+        if (epoch === this.epoch && !this.disposed)
+          this.runtime.receive({ type: 'hostPasteDone', pasteId });
+      });
+      return;
+    }
     const wanted =
-      this.state.preferences.clipboardSync && this.state.controlling && !!this.api.clipboardSync;
+      this.state.caps?.clipboardSync === true &&
+      this.state.controlling &&
+      !!this.api.clipboardSync;
     if (action === 'copy') {
       if (!wanted) return;
-      if (this.copyTimer) clearTimeout(this.copyTimer);
-      this.copyTimer = setTimeout(() => {
-        this.copyTimer = null;
-        void this.syncClipboard();
-      }, CLIPBOARD_COPY_DELAY_MS);
+      if (this.pasteGateActive) {
+        if (this.copyTimer) {
+          clearTimeout(this.copyTimer);
+          this.copyTimer = null;
+        }
+        this.copyAfterPaste = true;
+        return;
+      }
+      this.scheduleCopySync(this.epoch);
       return;
     }
     const epoch = this.epoch,
       wait = ++this.pasteWait;
     const release = () => {
-      // The picture resets its gate itself when a session ends or changes.
-      if (!this.disposed && epoch === this.epoch && wait === this.pasteWait)
+      if (!this.disposed && epoch === this.epoch && wait === this.pasteWait) {
+        this.pasteGateActive = false;
         this.runtime.receive({ type: 'inputGate' });
+        if (this.copyAfterPaste) {
+          this.copyAfterPaste = false;
+          this.scheduleCopySync(epoch);
+        }
+      }
     };
     if (!wanted) {
       release();
       return;
     }
+    this.pasteGateActive = true;
     if (!this.pasteSync) {
-      const pending: Promise<void> = this.syncClipboard().finally(() => {
+      const pending: Promise<void> = this.syncClipboard('paste').finally(() => {
         if (this.pasteSync === pending) this.pasteSync = null;
       });
       this.pasteSync = pending;
@@ -1392,30 +1730,58 @@ export class DesktopViewerController {
       new Promise<void>((resolve) => setTimeout(resolve, CLIPBOARD_PASTE_WAIT_MS)),
     ]).then(release, release);
   }
-  private async syncClipboard(): Promise<void> {
+  private scheduleCopySync(epoch: number): void {
+    if (this.disposed || epoch !== this.epoch || !this.state.controlling) return;
+    if (this.copyTimer) clearTimeout(this.copyTimer);
+    this.copyTimer = setTimeout(() => {
+      this.copyTimer = null;
+      if (!this.disposed && epoch === this.epoch && this.state.controlling)
+        void this.syncClipboard('copy');
+    }, CLIPBOARD_COPY_DELAY_MS);
+  }
+  private async syncClipboard(intent?: ClipboardSyncIntent): Promise<void> {
     if (!this.state.ready || this.state.closing || !this.api.clipboardSync) return;
     const epoch = this.epoch;
     try {
-      const safety = await this.api.clipboardSync(this.scope.generation);
+      const safety = await this.api.clipboardSync(this.scope.generation, intent);
       if (epoch === this.epoch && !this.disposed) this.publish({ safety });
-    } catch {
-      /* Connection state owns disconnected/retired generations. */
+    } catch (error) {
+      this.handleStop(viewerFailureCode(error), epoch);
     }
   }
   private present(status: string): void {
+    if (this.recoveryRelease) {
+      this.recoveryRelease.presented = status;
+      return;
+    }
+    this.hasPresentedFrame = true;
     if (status === 'live') this.mediaChanging = false;
     this.retryDelay = 1000;
+    this.pendingDisplayId = null;
     this.publish({ ready: true, status });
-    // Start auto-unlock before control can trigger the remembered display
-    // change, which waits for it: a locked computer refuses display changes.
-    // A device screen is not the computer: nothing there to unlock.
     if (
       !this.unlockAttempted &&
+      !this.unlockAttempt &&
       this.state.caps?.platform === 'darwin' &&
+      !this.scope.target?.handoff &&
       !this.session.lease?.screen
     ) {
-      this.unlockAttempted = true;
-      this.unlockAttempt = this.credential('unlock').catch(() => {});
+      const scope = this.scope;
+      const epoch = this.epoch;
+      this.unlockAttempt = (this.credentialSettings ?? this.credential('settings')).then(async () => {
+        if (
+          this.scope !== scope ||
+          this.epoch !== epoch ||
+          this.disposed ||
+          !this.state.ready ||
+          this.state.closing ||
+          this.state.credentialBusy ||
+          !this.state.credential?.autoUnlock
+        )
+          return;
+        this.unlockAttempted = true;
+        await this.credential('unlock');
+      });
     }
     this.syncControl();
     this.applySettings();

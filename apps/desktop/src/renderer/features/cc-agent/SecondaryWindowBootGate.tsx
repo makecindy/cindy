@@ -1,46 +1,164 @@
-import { isCompanionChatTarget } from '../bots/companionChatTarget';
-/**
- * SecondaryWindowBootGate — 「在新窗口打开」副窗的启动路由网关。
- * ---------------------------------------------------------------------------
- * main/secondary-windows.ts 开副窗时不再写死 `/cc-agent/<id>`,而是把目标
- * sessionId 放进启动参数 `?bootSession=<id>` 并落到本网关路由 `/cc-agent/boot`。
- * 本组件读出 bootSession,经 resolveSessionRoute 解析出 canonical route(普通会话
- * `/cc-agent/<id>` / Orca lead `/cc-agent/<id>` / worker
- * `/cc-agent/<leadId>?worker=<id>`),再 navigate(replace) 过去。
- *
- * 为什么要这一层(对照评论 F2):
- *   - 角色 → 路由的解析逻辑单一来源留在 renderer(resolveSessionRoute),main 不
- *     复刻角色查询(DRY,且 worker 还要查 leadSessionId)。
- *   - 首屏即落到正确路由:解析完成前停在本中性网关(不渲染任何 session 视图),
- *     避免先渲染 worker 单会话再回到 lead 的视觉跳变(规则 7)。
- *   - 本网关与目标路由同属 CCAgentFeatureLayout,navigate 时 feature layout 不重挂,
- *     只换 Outlet 子节点,无 feature 级淡入重跑。
- *
- * 解析期间(resolveSessionRoute 内部要 await IPC,worker 还要查 getByWorkerSession)
- * 渲染中性占位(content-area 底色),不出现空白帧。bootSession 缺失时回落 /cc-agent。
- */
+import { companionWindowBootRoute } from '../bots/companionChatTarget';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 
-import { getBootDeviceId, getBootSessionId, getBootMessageClientId } from '@/lib/secondaryWindow';
+import {
+  applySecondaryWindowAssignment,
+  getBootDeviceId,
+  getBootMessageClientId,
+  getBootSessionId,
+  getSecondaryWindowAssignment,
+  isSecondaryWindowWaitingForAssignment,
+  subscribeSecondaryWindowAssignment,
+} from '@/lib/secondaryWindow';
 import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
+import {
+  isRemoteDeviceMarkedDisconnected,
+  remoteProjectsStore,
+} from '@/features/device-link/remoteProjectsStore';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  clearDesktopRemoteOutboxRuntimeState,
+  hydrateDesktopRemoteOutbox,
+} from '@/lib/desktopRemoteOutbox';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { rebaseDraftFromStorage } from '@/state/newMakerDraft';
+import {
+  makeNewTaskSecondaryWindowRouteState,
+  NEW_TASK_SECONDARY_WINDOW_TARGET,
+  parseNewTaskSecondaryWindowTarget,
+} from './lib/newTaskSecondaryWindow';
 import { SessionEntryError, sessionEntryFailure } from './SessionEntryError';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('SecondaryWindowBootGate');
 
+function notifyPresentationReadyAfterCommit(assignmentId: number): void {
+  if (assignmentId <= 0) return;
+  const notify = window.electronAPI?.maker?.notifySecondaryWindowPresentationReady;
+  if (!notify) return;
+  let sent = false;
+  const flush = () => {
+    if (sent) return;
+    sent = true;
+    notify(assignmentId);
+  };
+  const fallbackTimer = window.setTimeout(flush, 50);
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        window.clearTimeout(fallbackTimer);
+        flush();
+      });
+    });
+  }
+}
+
+interface ReloadedAssignmentRecord {
+  assignmentId: number;
+  sessionIds: Set<string>;
+}
+
+function isRemoteDeviceId(deviceId: string | null | undefined): deviceId is string {
+  return typeof deviceId === 'string' && deviceId.length > 0 && deviceId !== 'local';
+}
+
+function resolveDirectLocalBootSessionId(assignment: {
+  sessionId?: string | null;
+  deviceId?: string | null;
+}): string | null {
+  const sessionId = assignment.sessionId;
+  if (!sessionId || isRemoteDeviceId(assignment.deviceId)) return null;
+  if (parseNewTaskSecondaryWindowTarget(sessionId)) return null;
+  if (companionWindowBootRoute(sessionId)) return null;
+  return sessionId;
+}
+
+function extractCcAgentRouteSessionId(route: string): string | null {
+  const match = /^\/cc-agent\/([^/?#]+)(?:[?#]|$)/.exec(route);
+  if (!match?.[1]) return null;
+  let segment = match[1];
+  try {
+    segment = decodeURIComponent(segment);
+  } catch {
+  }
+  if (segment === 'new' || segment === 'boot') return null;
+  return segment;
+}
+
+function reloadAssignedSessionOnce(
+  ref: { current: ReloadedAssignmentRecord | null },
+  assignmentId: number,
+  sessionId: string,
+  opts?: { allowCacheHydrate?: boolean },
+): boolean {
+  if (assignmentId <= 0 || !sessionId) return false;
+  let entry = ref.current;
+  if (!entry || entry.assignmentId !== assignmentId) {
+    entry = { assignmentId, sessionIds: new Set() };
+    ref.current = entry;
+  }
+  if (entry.sessionIds.has(sessionId)) return false;
+  entry.sessionIds.add(sessionId);
+  if (opts) {
+    makerChatStore.reloadMessages?.(sessionId, opts);
+  } else {
+    makerChatStore.reloadMessages?.(sessionId);
+  }
+  return true;
+}
+
 export function SecondaryWindowBootGate() {
   const navigate = useNavigate();
   const [failure, setFailure] = useState<ReturnType<typeof sessionEntryFailure> | null>(null);
   const [retry, setRetry] = useState(0);
+  const reloadedAssignmentRef = useRef<ReloadedAssignmentRecord | null>(null);
+  const hotAssignment = useSyncExternalStore(
+    subscribeSecondaryWindowAssignment,
+    getSecondaryWindowAssignment,
+  );
+  const waitingForAssignment = isSecondaryWindowWaitingForAssignment();
+
   useEffect(() => {
+    if (!waitingForAssignment) return;
+    const makerApi = window.electronAPI?.maker;
+    const unsubscribe = makerApi?.onSecondaryWindowAssign?.((assignment) => {
+      makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary?.({ finalizeSessions: false });
+      clearDesktopRemoteOutboxRuntimeState();
+      void hydrateDesktopRemoteOutbox(getDataOwnerGeneration().dataOwnerId);
+      applySecondaryWindowAssignment(assignment);
+      const directLocalSessionId = resolveDirectLocalBootSessionId(assignment);
+      if (directLocalSessionId) {
+        reloadAssignedSessionOnce(reloadedAssignmentRef, assignment.assignmentId, directLocalSessionId);
+      }
+      makerChatStore.syncActiveTurnsFromMain();
+    });
+    makerApi?.notifySecondaryWindowRendererReady?.();
+    return () => {
+      unsubscribe?.();
+    };
+  }, [waitingForAssignment]);
+
+  useEffect(() => {
+    if (waitingForAssignment) return;
+
+    const assignmentId = hotAssignment?.assignmentId ?? 0;
     const bootSessionId = getBootSessionId();
     if (!bootSessionId) {
-      // 异常进入(直接打开 /cc-agent/boot 而无 bootSession)→ 回落默认入口。
       navigate('/cc-agent', { replace: true });
+      notifyPresentationReadyAfterCommit(assignmentId);
+      return;
+    }
+    const newTaskDraftHint = parseNewTaskSecondaryWindowTarget(bootSessionId);
+    if (newTaskDraftHint) {
+      rebaseDraftFromStorage();
+      navigate(NEW_TASK_SECONDARY_WINDOW_TARGET, {
+        replace: true,
+        state: makeNewTaskSecondaryWindowRouteState(getBootDeviceId(), newTaskDraftHint),
+      });
+      notifyPresentationReadyAfterCommit(assignmentId);
       return;
     }
 
@@ -50,8 +168,9 @@ export function SecondaryWindowBootGate() {
     const active = () => !cancelled && isDataOwnerGenerationCurrent(owner);
     const bootDeviceId = getBootDeviceId();
     const messageClientId = getBootMessageClientId();
+    const companionRoute = companionWindowBootRoute(bootSessionId);
     void (async () => {
-      if (isCompanionChatTarget(bootSessionId)) return bootSessionId;
+      if (companionRoute) return companionRoute;
       if (!bootDeviceId) return resolveSessionRoute(bootSessionId);
 
       const remoteSession = await confirmSessionOrigin(bootSessionId, bootDeviceId, active);
@@ -59,9 +178,26 @@ export function SecondaryWindowBootGate() {
     })()
       .then((target) => {
         if (!active()) return;
+        if (hotAssignment && !companionRoute) {
+          const isRemoteBoot = isRemoteDeviceId(bootDeviceId);
+          if (!isRemoteBoot || !isRemoteDeviceMarkedDisconnected(bootDeviceId)) {
+            const reloadOpts = isRemoteBoot ? { allowCacheHydrate: true } : undefined;
+            reloadAssignedSessionOnce(reloadedAssignmentRef, assignmentId, bootSessionId, reloadOpts);
+            const routeSessionId = extractCcAgentRouteSessionId(target);
+            if (routeSessionId && routeSessionId !== bootSessionId) {
+              if (!isRemoteBoot) {
+                if (reloadAssignedSessionOnce(reloadedAssignmentRef, assignmentId, routeSessionId)) {
+                  makerChatStore.syncActiveTurnsFromMain();
+                }
+              } else if (remoteProjectsStore.getSessionDeviceId(routeSessionId) === bootDeviceId) {
+                reloadAssignedSessionOnce(reloadedAssignmentRef, assignmentId, routeSessionId, reloadOpts);
+              }
+            }
+          }
+        }
         navigate(target, {
           replace: true,
-          ...(messageClientId
+          ...(!companionRoute && messageClientId
             ? {
                 state: {
                   searchJump: {
@@ -75,6 +211,7 @@ export function SecondaryWindowBootGate() {
               }
             : {}),
         });
+        notifyPresentationReadyAfterCommit(assignmentId);
       })
       .catch((err) => {
         log.warn('failed to resolve boot session route', {
@@ -84,16 +221,15 @@ export function SecondaryWindowBootGate() {
         if (!active()) return;
         if (bootDeviceId) setFailure(sessionEntryFailure(err));
         else navigate('/cc-agent', { replace: true });
+        notifyPresentationReadyAfterCommit(assignmentId);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [navigate, retry]);
+  }, [hotAssignment, navigate, retry, waitingForAssignment]);
 
   if (failure) return <SessionEntryError reason={failure} onRetry={() => setRetry(value => value + 1)} />;
 
-  // 中性占位:解析完成前不渲染任何 session 视图,只铺 content-area 底色撑满,
-  // 避免空白帧 / 单栏闪现(规则 12)。
   return <div className="h-full w-full bg-content-area" />;
 }

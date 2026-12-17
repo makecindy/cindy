@@ -1,5 +1,4 @@
 import type { DeviceCertificate } from './index.js';
-/** Linear-time URL suffix normalization, including long caller-supplied paths. */
 export function stripTrailingSlashes(value: string): string {
   let end = value.length;
   while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
@@ -9,7 +8,6 @@ export interface SharingOrigin { server: string; networkId: string; rootPublicKe
 export function agentNetSharingSubject(accountId: string, accountRegion: 'cn' | 'global', networkRegion: 'cn' | 'global'): string {
   return accountRegion === networkRegion ? accountId : 'x:' + accountRegion + ':' + accountId;
 }
-/** Public origins only. Resource IDs, invitations and device seeds stay local. */
 export interface SharingOrigins { v: 2; networkId: string; certificate: DeviceCertificate; issuedAt: number; origins: SharingOrigin[]; signature: string; }
 export function sharingOriginValid(value: unknown): value is SharingOrigin {
   if (!value || typeof value !== 'object') return false;

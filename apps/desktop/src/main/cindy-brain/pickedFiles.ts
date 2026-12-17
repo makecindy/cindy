@@ -18,14 +18,11 @@ export interface PickedFilesDeps {
   progress?(ghostId: string, callId?: string): (bytes: number | undefined, total: number | undefined, message: string) => void;
 }
 
-/** Reserve the UUID prefix and at least one filename character before opening a picker. */
 export function pickedFileNameBudget(directory: string): number {
-  // The shared safe-path contract caps ASCII segments at 64 and the full path at 256.
   const budget = Math.min(64, 256 - directory.length - 1);
   return budget > 42 && !validateLibraryRelPath(`${directory}/${'x'.repeat(43)}`) ? budget : 0;
 }
 
-/** Bytes flow from one held file handle into Host staging, never through the plugin runtime. */
 export async function importPickedFiles(deps: PickedFilesDeps, ghostId: string, paths: string[], input: {
   into: 'media' | 'library'; path?: string; callId?: string; assertCurrent(): void;
 }): Promise<GhostPipePickResult> {
@@ -38,7 +35,6 @@ export async function importPickedFiles(deps: PickedFilesDeps, ghostId: string, 
   let completed = 0;
   let index = 0;
   const failure = (error: Failure): Failure => {
-    // Never return old-owner refs after cancellation or an account/install change.
     input.assertCurrent();
     return { ...error, files, failedFile: { index, name: path.basename(paths[index]!) } };
   };
@@ -74,8 +70,6 @@ export async function importPickedFiles(deps: PickedFilesDeps, ghostId: string, 
           if (read !== stat.size) throw new Error('FILE_CHANGED');
         }
         if (input.into === 'library') {
-          // Reserve both the 64-character segment and the remaining full-path budget for the 42-character prefix.
-          // The original display name is returned separately, unchanged.
           const safeName = `file-${randomUUID()}-${name.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(-(nameBudget - 42)).replace(/[.]+$/, '')}`;
           const saved = await deps.importLibrary(ghostId, { path: `${directory}/${safeName}`, source: chunks(), totalBytes: stat.size,
             assertCurrent: input.assertCurrent, onProgress: bytes => progress?.(completed + bytes, undefined, '正在导入文件') });

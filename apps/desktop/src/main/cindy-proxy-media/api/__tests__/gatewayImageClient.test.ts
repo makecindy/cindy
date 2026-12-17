@@ -3,6 +3,36 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createGatewayImageClient, GatewayImageError } from '../gatewayImageClient.js';
 
+describe('Images request URLs', () => {
+  it.each([
+    ['https://v1', '/v1', 'https://v1/v1'],
+    ['https://proxy.test/v1', '/v1', 'https://proxy.test/v1'],
+    ['https://proxy.test/tenant/', '/v1', 'https://proxy.test/tenant/v1'],
+    ['https://proxy.test/tenant/v1/', '/v1', 'https://proxy.test/tenant/v1'],
+    ['https://proxy.test/v10', '/v1', 'https://proxy.test/v10/v1'],
+    ['https://proxy.test/tenant', '', 'https://proxy.test/tenant'],
+    ['https://proxy.test/v1', '', 'https://proxy.test/v1'],
+  ])('joins %s with %s/images', async (baseUrl, prefix, expected) => {
+    const fetchImplementation = vi.fn<typeof fetch>(async () => Response.json({ data: [{ b64_json: 'aGk=' }] }));
+    const client = createGatewayImageClient({
+      getApiKey: () => 'test-key',
+      proxy: { baseUrl, generatePath: `${prefix}/images/generations`, editPath: `${prefix}/images/edits` },
+      fetchImplementation,
+    });
+    const params = { model: 'image', prompt: 'test' };
+    await client.generateImage(params);
+    const readFile = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.from('reference'));
+    try {
+      await client.editImage({ ...params, imagePaths: ['reference.png'] });
+    } finally {
+      readFile.mockRestore();
+    }
+    expect(fetchImplementation.mock.calls.map(([url]) => url)).toEqual([
+      `${expected}/images/generations`, `${expected}/images/edits`,
+    ]);
+  });
+});
+
 describe('bounded Images responses', () => {
   const request = (response: Response, maxResponseBytes: number) => createGatewayImageClient({
     getApiKey: () => 'invalid-test-key',
@@ -115,8 +145,6 @@ describe('gatewayImageClient 多来源通用化选项(2026-07)', () => {
     editPath: '/v1/images/edits',
   };
 
-  // #8673 / unit: real generate/edit serializers must carry unknown native
-  // fields. Existing tests only cover size/quality; a single extra field was lost.
   it('serializes native options as JSON or multipart without a parameter allowlist', async () => {
     const fetchImplementation = vi.fn<typeof fetch>(async () => okImageResponse());
     const client = createGatewayImageClient({ getApiKey: () => 'invalid-test-key', proxy, fetchImplementation });
@@ -200,7 +228,6 @@ describe('gatewayImageClient 多来源通用化选项(2026-07)', () => {
     expect((err as Error).message).toContain('不支持画幅/档位参数');
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // #8673: native options must respect the same existing source capability.
     for (const nativeParameters of [{ size: '1024x1024' }, { quality: 'high' }]) {
       await expect(client.generateImage({ model: 'm', prompt: 'p', nativeParameters })).rejects.toThrow('不支持画幅/档位参数');
     }

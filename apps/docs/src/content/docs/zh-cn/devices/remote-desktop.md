@@ -1,0 +1,73 @@
+---
+title: "查看和控制电脑屏幕"
+description: "从手机或电脑控制另一台电脑，或从 Mac 发起任务，在 Windows 上构建和测试项目。"
+sidebar:
+  order: 2
+sources:
+  - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
+  - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
+  - "apps/remote-daemon/src/service/windowsStandby.ts"
+  - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
+  - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/DeviceSwitcherPill.tsx"
+  - "apps/desktop/src/renderer/hooks/useControllableDevices.ts"
+  - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx"
+  - "apps/desktop/src/renderer/features/remote-desktop/viewerController.ts"
+  - "apps/desktop/native/remote-desktop/macos-input.swift"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/remote-desktop/controller.ts"
+  - "apps/desktop/src/main/remote-desktop/index.ts"
+  - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
+  - "apps/remote-daemon/src/platform/defaultAdapter.ts"
+  - "packages/device-link/src/remoteDesktopViewerSession.ts"
+  - "docs/faq.md"
+verified: 2026-12-17
+verifiedRevision: 8edc53f55a1f2ecbaf942c90d7e87f36661a2ba7
+---
+
+要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
+
+## 从手机或电脑打开远程桌面
+
+1. 用手机时，先完成[手机连接电脑](/docs/zh-cn/devices/mobile/)。用另一台电脑时，在两台电脑上登录同一个账号，在被控电脑的 **设置 → 远程连接** 里开启 **允许同账号设备控制本机**。确认能打开目标电脑上的任务。
+2. 在被控制的电脑上打开 **设置 → 远程连接**，开启 **允许远程桌面**。在 Mac 上，按引导在系统设置中授予屏幕录制与辅助功能权限。
+3. 在手机或另一台电脑的设备列表中选中这台电脑，打开 **远程桌面**。能看到画面后，试着滚动一个窗口来确认输入权限。
+4. 用完后点 **断开连接**。如需撤销访问权限，在被控电脑上打开 **设置 → 远程连接 → 我的设备**，找到刚才用来连接的手机或电脑，在它的 **它可以** 一栏关闭 **控制本机**。
+
+能查看任务但看不到画面时，回到被控电脑检查远程桌面开关和屏幕权限。能看见但无法点击时，先检查输入权限。
+
+从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。要再次连接，先关闭显示 **已断开** 的窗口，再从设备列表选择那台电脑，打开 **远程桌面**。
+
+Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了它的计划任务，Cindy 会为当前账号保留停止状态。要恢复服务，请在 **设置 → 远程连接** 中关闭 **允许远程桌面**，再重新开启。
+
+## 连接 Windows 时提示隐私屏未开启
+
+勾选 **连接时打开隐私屏** 后，Cindy 会先检查被控电脑能否在连接前遮住所有显示器。如果不支持，连接会停止。如果看到 **正在开启隐私屏**，请等被控电脑确认遮挡完成。确认后才会显示远程画面并接受输入。等待超时会停止连接，重连时也会重新检查。
+
+当前版本的 Windows 被控端尚未开放这项连接保护。如果需要保护，请保持断开。只有在允许现场的人看到屏幕内容时，才选择以下操作。
+
+- 从电脑连接时，点 **关闭隐私屏并连接**。
+- 从手机连接时，先点 **关闭隐私屏选项**，再点 **连接**。
+
+## 在多屏 Mac 上找不到刚打开的窗口
+
+远程控制 Mac 时，点击程序坞里的应用、在远端按 ⌘ Tab 切换应用，或在访达里双击文件，窗口可能出现在另一块屏幕上。识别到窗口后，远程画面默认会切到那块屏幕，Mac 上的窗口留在原位。仅查看时不会自动切屏。
+
+在电脑端打开 **影音**，在手机端打开 **操作 → 显示**：
+
+- 想停留在一块屏幕上，在 **显示器** 中手动切换到那块屏幕。手动切换会暂停跟随，要恢复时打开 **自动跟随窗口切屏**。
+- 如果画面没有跟着切换，可以点窗口位置提示中的 **切换过去**，或在 **显示器** 中直接选择目标屏幕。
+- 想把窗口本身移到正在看的屏幕上，选择 **将当前窗口移到此屏幕**。这会改变 Mac 上的窗口位置。全屏窗口无法移动时，改用切换显示器。
+
+## 在 Mac 上开发，在 Windows 上测试
+
+1. 两台电脑登录同一 Cindy 账号，保持在线。在 Windows 上打开 **设置 → 远程连接**，开启 **允许同账号设备控制本机**。只给信任的设备保留控制权限。
+2. 在 Mac 上新建任务，点电脑图标旁的 **本机** 或当前设备名，选在线的 Windows 电脑，再选那台电脑上的项目文件夹。找不到目标电脑时，在 Mac 的 **设置 → 远程连接 → 我的设备** 里检查该电脑的 **我可以 → 控制它**。
+3. 选设备不会同步 Mac 上的文件。比如要测浏览器扩展，可以给出 Windows 能访问的仓库地址和已推送的提交号，让 Cindy 在 Windows 的新目录检出并构建。如果连同本地改动一起[移动原任务](/docs/zh-cn/work/tasks/#在另一台电脑继续任务)，Mac 上的原任务会变为只读。
+4. 在任务里说明验收步骤，例如「先报告电脑名和实际提交号，再构建扩展，检查安装后能否打开弹窗。逐项写出结果、失败信息和产物路径」。在 Mac 打开这个任务就能看回复。路径指向 Windows 上的文件。
+
+如果需要 Cindy 在 Windows 上点击或输入，在那台电脑的 **设置 → 自动操作** 中开启 **自动操作电脑**，按提示完成驱动安装，让要测试的窗口保持可见。暂时不启用也能先跑命令行测试，再通过远程桌面自己检查界面。

@@ -16,7 +16,6 @@ vi.mock('lucide-react-native', () => ({ Search: () => null, X: () => null }));
 vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: ({ label, onPress, disabled, busy, destructive, testID }: any) =>
   <button data-testid={testID} data-destructive={destructive ? 'true' : 'false'} data-busy={busy ? 'true' : 'false'} disabled={disabled || busy} onClick={onPress}>{label}</button> }));
 vi.mock('@/components/AppText', () => ({
-  // Styles resolve to token names (see the theme mock), so rendered colours are observable.
   Text: ({ children, style, testID }: any) => <span data-testid={testID} data-color={[style].flat(Infinity).filter(Boolean).reduce((color: string | undefined, item: any) => item.color ?? color, undefined)}>{children}</span>,
   TextInput: (p: any) => <input aria-label={p.accessibilityLabel} value={p.value} maxLength={p.maxLength} disabled={p.editable === false} onInput={e => p.onChangeText(e.currentTarget.value)} onChange={() => {}} />,
 }));
@@ -59,7 +58,6 @@ let memories: Memory[] = [];
 let grantId = 0;
 const grants = new Map<string, { stem: string; operation: 'entry' | 'remove'; revision: number }>();
 const ref = (id: string) => ({ collectionId: 'teammates', kind: 'bot', id });
-/** Host-shaped resources, with one-use actions bound to the entry revision like `bindResource`. */
 function hostResource(id: string, query = '') {
   if (id === 'settings:bot/memory') {
     const shown = memories.filter(item => !query || item.title.includes(query) || item.body.includes(query));
@@ -95,7 +93,6 @@ function Harness({ platform, memoryEnabled = true }: { platform: string; memoryE
 const settle = () => act(async () => { for (let i = 0; i < 3; i++) await new Promise(resolve => setTimeout(resolve, 0)); });
 async function render(platform: string, memoryEnabled = true) { await act(async () => root.render(<Harness platform={platform} memoryEnabled={memoryEnabled} />)); await settle(); }
 const buttons = () => [...container.querySelectorAll('button')];
-/** Visible copy, including native Section titles (rendered as headers, not body text). */
 const shown = (text: string) => container.textContent!.includes(text)
   || [...container.querySelectorAll('section')].some(section => section.getAttribute('aria-label')?.includes(text));
 async function click(text: string) {
@@ -123,7 +120,6 @@ beforeEach(() => {
     parseCompanionProfileData(hostResource(target.id, options?.query), ref(target.id)));
   h.invoke.mockImplementation(async (_invoke: unknown, _target: unknown, request: { actionId: string; input: Record<string, string> }) => {
     const grant = grants.get(request.actionId); const memory = memories.find(item => item.stem === grant?.stem);
-    // Provider conflicts reach the controller only as an opaque failure.
     if (!grant || !memory || memory.revision !== grant.revision) throw new Error('[INTERNAL] remote resource provider failed');
     grants.delete(request.actionId);
     h.perform(grant.operation, request.input);
@@ -258,7 +254,6 @@ it('greys only the titles when memory is off and keeps title, preview and date i
   const row = container.querySelector('[data-testid="companionMemory.user_coffee"]')!;
   const preview = [...row.querySelectorAll('span')].find(node => node.textContent === 'Black, no sugar.')!;
   expect(preview.getAttribute('data-color')).toBe('textSecondary');
-  // Title and preview share the leading column; the date trails it.
   expect(title.parentElement).toBe(preview.parentElement);
   expect(row.lastElementChild!.textContent).not.toBe('');
   expect(row.lastElementChild!.contains(title)).toBe(false);

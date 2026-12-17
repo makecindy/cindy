@@ -1,6 +1,3 @@
-/** Opt-in native regression; isolated Home and loopback fake model, no credentials.
- * CINDY_CODEX_TEST_BINARY=<binary> vitest run src/agents/codex/goal-ownership.native.test.ts
- */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -76,8 +73,6 @@ it.skipIf(!binaryPath)(
       requests.push({ body: JSON.parse(body), response });
       if (replyAutomatically) reply(response);
     });
-    // A 0.166 resumed request can retain obsolete tool descriptions in history.
-    // Probe the live registry and execution instead of searching that history.
     const goalCalls = [
       { name: "get_goal", args: {} },
       { name: "update_goal", args: { status: "paused" } },
@@ -93,7 +88,6 @@ it.skipIf(!binaryPath)(
       ]);
     };
     const expectGoalProbesRejected = (start: number, label: string) => {
-      // Six tool responses plus one final answer, with no Goal-owned extra turn.
       expect(requests).toHaveLength(start + 7);
       const input = requests.at(-1)!.body.input.filter(item => item.output !== undefined);
       for (const { name } of goalCalls) {
@@ -177,7 +171,6 @@ it.skipIf(!binaryPath)(
         status: "active",
       });
       reply(requests[0]!.response);
-      // Reproduce the second, provider-owned turn with no new Host send.
       await expect.poll(() => requests.length, { timeout: 15_000 }).toBe(2);
       expect(JSON.stringify(requests[0]!.body)).toContain("create_goal");
       await original.retire("cold resume fixture");
@@ -216,8 +209,6 @@ it.skipIf(!binaryPath)(
           expect(requests).toHaveLength(2 + step);
           expect(completed).toBe(step);
         }
-        // Stable system/developer content across Host sends; no per-turn
-        // workaround, changing prefix, or extra model request is introduced.
         const prefix = (index: number) =>
           requests[index]!.body.input.filter(
             (item) => item.role === "system" || item.role === "developer",
@@ -240,8 +231,6 @@ it.skipIf(!binaryPath)(
         await subscription.release();
       }
 
-      // Exercise the production oneShot thread/start, not a duplicate of its config.
-      // Only the host acquisition is injected to keep native auth/model I/O isolated.
       const utilityHost = makeHost();
       const agent = new CodexAgent({
         runtimeConfig: {},

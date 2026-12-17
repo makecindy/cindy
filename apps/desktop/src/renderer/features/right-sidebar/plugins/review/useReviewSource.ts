@@ -26,6 +26,7 @@ export const REVIEW_TURN_LOCAL_ONLY_ERROR = 'REVIEW_TURN_LOCAL_ONLY';
 
 export interface ReviewSourceData {
   diffs: FileDiff[];
+  turnFileRoots?: ReadonlyMap<string, string>;
   capped: ReviewCappedDiffData | null;
   loading: boolean;
   error: string | null;
@@ -101,26 +102,34 @@ export function useReviewSource(
     deviceLinkDeviceId: string | null | undefined;
     remoteHostId: string | null;
     workdir?: string | null;
+    enabled?: boolean;
   },
 ): ReviewSourceData {
-  const { hideWhitespace, deviceLinkDeviceId, remoteHostId, workdir = null } = opts;
+  const { hideWhitespace, deviceLinkDeviceId, remoteHostId, workdir = null, enabled = true } = opts;
   const gitDeviceLinkDeviceId = deviceLinkDeviceId ?? null;
   const gitSessionId = descriptor.kind === 'turn-set' ? null : sessionId;
   const branchBaseRef = descriptor.kind === 'branch' ? descriptor.baseRef : null;
   const commitOid = descriptor.kind === 'commit' ? descriptor.commitOid : null;
-  const gitState = useReviewGitState(gitSessionId, hideWhitespace, gitDeviceLinkDeviceId, workdir);
+  const gitState = useReviewGitState(
+    gitSessionId,
+    hideWhitespace,
+    gitDeviceLinkDeviceId,
+    workdir,
+    ...(enabled ? ([] as const) : ([false] as const)),
+  );
   const commitState = useReviewCommitDiff(
     gitSessionId,
     commitOid,
     hideWhitespace,
     gitDeviceLinkDeviceId,
     workdir,
+    ...(enabled ? ([] as const) : ([false] as const)),
   );
   const branchState = useReviewBranchDiff(
     gitSessionId,
     branchBaseRef,
     hideWhitespace,
-    descriptor.kind === 'branch',
+    descriptor.kind === 'branch' && enabled,
     gitDeviceLinkDeviceId,
     workdir,
   );
@@ -191,6 +200,7 @@ export function useReviewSource(
     lastTurnHydrationRequests,
     gitDeviceLinkDeviceId,
     workdir,
+    ...(enabled ? ([] as const) : ([false] as const)),
   );
   const hydratedLastTurnDiffs = useMemo(
     () =>
@@ -223,7 +233,7 @@ export function useReviewSource(
     error: null,
   });
   useEffect(() => {
-    if (descriptor.kind !== 'turn-set' || !turnKey) return;
+    if (!enabled || descriptor.kind !== 'turn-set' || !turnKey) return;
     let cancelled = false;
     if (!sessionId || remoteHostId !== null || deviceLinkDeviceId === undefined) {
       setTurnState({
@@ -234,12 +244,16 @@ export function useReviewSource(
       });
       return;
     }
-    setTurnState((current) => ({
-      key: turnKey,
-      changeSets: current.key === turnKey ? current.changeSets : [],
-      loading: true,
-      error: null,
-    }));
+    setTurnState((current) => {
+      const sameKey = current.key === turnKey;
+      const keepExisting = sameKey && current.changeSets.length > 0;
+      return {
+        key: turnKey,
+        changeSets: sameKey ? current.changeSets : [],
+        loading: !keepExisting,
+        error: null,
+      };
+    });
     const reviewSessionId = turnTargetSessionId ?? sessionId;
     void turnChangeReadApiFor(deviceLinkDeviceId)
       .getTurnChangeSets(reviewSessionId, turnChangeSetIdsKey.split('\0'))
@@ -263,6 +277,7 @@ export function useReviewSource(
   }, [
     descriptor.kind,
     deviceLinkDeviceId,
+    enabled,
     remoteHostId,
     sessionId,
     turnChangeSetIdsKey,
@@ -271,6 +286,12 @@ export function useReviewSource(
     turnTargetSessionId,
   ]);
 
+  const turnFileRoots = useMemo(
+    () => new Map(turnState.changeSets.flatMap((changeSet) =>
+      changeSet.diffs.map((diff) => [diff.id, changeSet.cwd] as const),
+    )),
+    [turnState.changeSets],
+  );
   const refreshTurn = useCallback(() => setTurnReloadToken((value) => value + 1), []);
   const refreshGitSource = useCallback(() => {
     gitState.refresh();
@@ -283,10 +304,11 @@ export function useReviewSource(
     const currentTurnState =
       turnState.key === turnKey
         ? turnState
-        : { key: turnKey, changeSets: [], loading: true, error: null };
+        : { key: turnKey, changeSets: [], loading: enabled, error: null };
     const rawDiffs = currentTurnState.changeSets.flatMap((changeSet) => changeSet.diffs);
     return {
       diffs: filterWhitespaceHiddenDiffs(rawDiffs, hideWhitespace),
+      turnFileRoots: turnState.key === turnKey ? turnFileRoots : undefined,
       capped: null,
       loading: currentTurnState.loading,
       error: currentTurnState.error,

@@ -1,7 +1,3 @@
-/** Live transport tier, independent of desktop focus. This does not test AppKit.
- * Usage: node native-trackpad-transport.verify.mjs /path/to/private-viewer-url
- * The URL/cookie stay in memory and are never printed. Requires an already
- * booted, authorized test device with a zoomable app in the foreground. */
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';

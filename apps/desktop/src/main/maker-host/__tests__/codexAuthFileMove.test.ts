@@ -7,9 +7,6 @@ const { execFileMock } = vi.hoisted(() => ({ execFileMock: vi.fn() }));
 vi.mock('node:child_process', () => ({ execFile: execFileMock }));
 import { moveCodexAuthFile } from '../codex-auth-file-move';
 
-// Unit tier, CI #10588: the real move integration cannot deterministically stop
-// PowerShell before/after File.Move. Drive that process boundary here, retaining
-// real isolated filesystem state and asserting publication/no-overwrite results.
 let root: string;
 let source: string;
 let destination: string;
@@ -37,11 +34,44 @@ beforeEach(async () => {
   execFileMock.mockReset();
 });
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await fs.rm(root, { recursive: true, force: true });
 });
 
 describe('moveCodexAuthFile interrupted publication', () => {
+  it('publishes when the verified retry needs longer than the first startup budget', async () => {
+    vi.useFakeTimers();
+    child(async () => {
+      throw timeout();
+    });
+    let started!: () => void;
+    const retryStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    execFileMock.mockImplementationOnce((_file, _args, options, callback) => {
+      const deadline = setTimeout(() => {
+        clearTimeout(completion);
+        callback(timeout(), '', '');
+      }, options.timeout);
+      const completion = setTimeout(() => {
+        clearTimeout(deadline);
+        void fs.rename(source, destination).then(
+          () => callback(null, '', ''),
+          (error) => callback(error, '', ''),
+        );
+      }, 20_000);
+      started();
+    });
+    const result = expect(moveCodexAuthFile(source, destination)).resolves.toBeUndefined();
+    await retryStarted;
+    await vi.advanceTimersByTimeAsync(20_000);
+    await result;
+    expect(await fs.readFile(destination, 'utf8')).toBe('fake-original-token');
+    await expect(fs.lstat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(execFileMock).toHaveBeenCalledTimes(2);
+  });
+
   it('retries one terminated child when the original source and absent target are verified', async () => {
     child(async () => {
       throw timeout();
@@ -81,10 +111,6 @@ describe('moveCodexAuthFile interrupted publication', () => {
     expect(execFileMock).toHaveBeenCalledTimes(1);
   });
 
-  // Credential storage contract: publication consumes the link itself, not its
-  // referent. Ordinary-file fixtures cannot distinguish two links to one file.
-  // Model both stat APIs so this unit regression also runs without Windows
-  // symlink privileges; real File.Move/symlink behavior has an integration tier.
   it.each([true, false])(
     'accepts a lost symlink move acknowledgement only for the original link (same link: %s)',
     async (sameLink) => {
@@ -108,7 +134,6 @@ describe('moveCodexAuthFile interrupted publication', () => {
       }) as typeof fs.stat);
       child(async () => {
         links.delete(source);
-        // Both links resolve to exactly the same file, but only one is ours.
         links.set(destination, sameLink ? originalLink : originalLink + 1n);
         throw timeout();
       });

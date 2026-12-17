@@ -40,7 +40,6 @@ it('does not rerun failed verification while reconciling another task whose sour
   await transferCompanion(source, chosen, deps, true);
   expect(deps.verifyAutomation).toHaveBeenCalledTimes(2);
   expect(deps.pauseSource).toHaveBeenCalledTimes(3);
-  // Only a new explicit retry may attempt the failed read again.
   await transferCompanion(source, chosen, deps);
   expect(deps.verifyAutomation).toHaveBeenCalledTimes(3);
 });
@@ -52,19 +51,15 @@ it('rejects an explicitly empty avatar before creating any receipt or credential
   expect(deps.saveCheckpoint).not.toHaveBeenCalled();
   expect(deps.saveEnvironment).not.toHaveBeenCalled();
   expect(deps.createCompanion).not.toHaveBeenCalled();
-  // Omitting the optional avatar retains the normal companion default.
   expect((await transferCompanion(snapshot, selection, deps)).status).toBe('complete');
 });
 
-// Imported jobs became project automations (2026-11-08), which only run a prompt: a job that needs
-// its source's script, command or monitor stays at its source, also from an older checkpoint.
 it('keeps a job that needs its source runtime at the source, giving back a handover under way', async () => {
   const items = ['reports/main.py'].map(name => ({
     view: { id: name, name, category: 'connections' as const, selected: true }, asset: { name: `scripts/${name}`, bytes: Buffer.from('fixture') },
   }));
   const task = normalizeAutomation(snapshot.source, { id: 'report', script: 'reports/main.py', no_agent: true, schedule: { kind: 'interval', minutes: 5 } }, indexAutomationDependencies(items), 'UTC');
   expect(task.view.issues).toEqual(['AUTOMATION_CONTEXT_NEEDS_MAPPING']);
-  // A checkpoint saved before the issue existed, its handover already pausing the source.
   delete task.view.issues;
   const source = { ...snapshot, items: [...items, task] };
   const chosen = { ...selection, entryIds: source.items.map(item => item.view.id) };
@@ -115,7 +110,6 @@ it('reports an imported bot that could not become its own connection without blo
   const result = await transferCompanion({ ...snapshot, items }, { ...selection, entryIds: ['bot', task.view.id] }, deps);
   expect(deps.connectImBot).toHaveBeenCalledWith(result.botId, bot);
   expect(result.checks.find(check => check.entryId === 'bot')).toMatchObject({ status: 'needs-attention', message: 'IMPORT_IM_BOT_OWNER_MISSING' });
-  // The credential is still saved and an automation using it still runs.
   expect(vi.mocked(deps.saveEnvironment).mock.calls[0]![1]).toContain(bot);
   expect(bot.view).not.toHaveProperty('issues');
   expect(deps.enableAutomation).toHaveBeenCalledOnce();
@@ -136,10 +130,8 @@ it('hands a bots entry to the source takeover with its durable record, and keeps
   expect(result.checks.find(check => check.entryId === 'bot')).toMatchObject({ status: 'needs-attention', message: 'IMPORT_IM_BOT_SOURCE_STOP_UNCONFIRMED' });
   expect(result.savedEntryIds).toContain('bot');
   expect(receipt()?.bots).toEqual({ bot: { phase: 'stopped', changed: true } });
-  // Background reconciliation never stops or restarts a source on its own.
   await transferCompanion({ ...snapshot, items }, chosen, deps, true);
   expect(deps.takeOverImBot).toHaveBeenCalledTimes(1);
-  // An explicit retry resumes from the persisted record.
   vi.mocked(deps.takeOverImBot).mockResolvedValueOnce(undefined);
   expect((await transferCompanion({ ...snapshot, items }, chosen, deps)).checks.find(check => check.entryId === 'bot')?.status).toBe('taken-over');
   expect(vi.mocked(deps.takeOverImBot).mock.calls[1]![2]).toEqual({ phase: 'stopped', changed: true });
@@ -174,7 +166,6 @@ it.each(['created', 'source-paused'] as const)('resumes a pre-upgrade %s receipt
   });
   const result = await transferCompanion(legacy, selection, deps);
   expect(result).toMatchObject({ botId: 'existing-bot', status: 'complete', saved: true });
-  // The host reconciles creation idempotently under the original bot ID.
   expect(deps.createCompanion).toHaveBeenCalledWith('existing-bot', selection);
   expect(deps.importItem).not.toHaveBeenCalled();
   expect(deps.saveCheckpoint).not.toHaveBeenCalled();
@@ -273,7 +264,6 @@ it('checkpoints full selected skills before acknowledging or copying and resumes
     const { deps, receipt } = harness();
     let durable: ImportSnapshot | undefined;
     vi.mocked(deps.saveCheckpoint).mockImplementation(async (_botId, items) => {
-      // Real JSON serialization mirrors the encrypted store across a process restart.
       durable = JSON.parse(JSON.stringify({ ...source, items }), (_key, value) => value?.type === 'Buffer' ? Buffer.from(value.data) : value);
     });
     vi.mocked(deps.importItem).mockImplementation(async () => {
@@ -479,7 +469,6 @@ it('validates 100,000 sparse selections in linear work and rejects oversized ran
   const chosen = validateImportSelection({ ...selection, entryIds: [], entryRanges }, indexed);
   expect(chosen.map(item => item.sourceIndex)).toEqual(Array.from({ length: size / 2 }, (_, i) => i * 2));
   expect(reads).toBeLessThan(size * 10);
-  // Selected-only checkpoints need not be contiguous or in index order.
   expect(validateImportSelection({ ...selection, entryIds: [], entryRanges }, { ...indexed, items: chosen.toReversed() }))
     .toEqual(chosen.toReversed());
   expect(() => validateImportSelection({ ...selection, entryIds: [], entryRanges: [[0, Number.MAX_SAFE_INTEGER - 1]] }, indexed))

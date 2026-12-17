@@ -26,7 +26,6 @@ async function jsonBody(response: Response): Promise<unknown> {
   } finally { await reader.cancel(); }
 }
 
-/** Candidate checks never write the vault or reuse the network slot's token cache. */
 export async function checkGhostSecret(args: {
   instanceKey: string;
   secret: GhostSecretDecl;
@@ -90,8 +89,6 @@ export async function checkGhostSecret(args: {
       }
     }
     const body = JSON.stringify(result);
-    // Only locally constructed boolean/ISO fields leave this boundary. Substring
-    // matching credentials against that JSON rejects valid short keys (e.g. 'true').
     return { status: 200, body };
   } catch {
     return { status: !isCurrent() ? 403 : controller.signal.aborted ? 504 : 502,

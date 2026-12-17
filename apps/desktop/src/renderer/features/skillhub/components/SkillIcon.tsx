@@ -3,7 +3,6 @@ import { Package } from 'lucide-react';
 
 const DEFAULT_SKILL_ICON_URL = /\/assets\/default-skill-icon(?:-v\d+)?\.svg(?:[?#]|$)/i;
 
-/** 默认占位与本地 Skill 共用 Package 图标；仅真正配置的市场图标使用图片。 */
 export function SkillIcon({ url }: { url?: string }) {
   const normalizedUrl = url?.trim() || null;
   const [failedUrl, setFailedUrl] = useState<string | null>(null);

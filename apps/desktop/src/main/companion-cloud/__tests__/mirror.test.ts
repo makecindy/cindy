@@ -46,8 +46,6 @@ describe('mirrorMessageText', () => {
 
 describe('owner-typed input', () => {
   it('keeps what the owner typed, which the host marks for the auto reviewer', () => {
-    // Regression: this marker means "the owner said this"; treating it as another source dropped
-    // nearly every message the owner sent.
     expect(mirrorMessageText(user('发送', { agentMeta: JSON.stringify({ autoReviewUserText: '发送',
       sourceDevice: { deviceId: 'phone', platform: 'mobile' } }) }))).toBe('发送');
   });
@@ -62,7 +60,6 @@ describe('owner-typed input', () => {
     expect(labelled({ sourcePlugin: { pluginId: 'p', name: 'Art' } })).toBe('〔来自插件「Art」〕\nhi');
     expect(labelled({ sharedTaskAuthor: { memberId: 'm', displayName: 'Ann' } })).toBe('〔来自共享任务成员「Ann」〕\nhi');
     expect(labelled({ sourceGroup: { groupId: 'g' } })).toBe('〔来自群聊〕\nhi');
-    // IM: the person's own words, without the context the host wrapped around them.
     expect(labelled({ imSource: { im: 'feishu', userText: '取消订单' } }, '<group_chat_context>…</group_chat_context>\n取消订单')).toBe('〔来自飞书〕\n取消订单');
   });
 
@@ -133,6 +130,39 @@ describe('companion conversation mirror', () => {
     expect(t.imported()[1]!.map(m => m.content[0]!.text)).toEqual(['again']);
   });
 
+  it('replaces NUL in mirrored text and source labels without changing the local rows or skipping later messages', async () => {
+    const forwarded = user('a\0b\0c\\u0000', { agentMeta: JSON.stringify({
+      origin: { kind: 'session', senderSessionId: 's', senderSessionTitle: 'A\0B' },
+    }) });
+    const rows = [forwarded, reply('\0'), user('next')];
+    const original = structuredClone(rows);
+    const t = setup(rows, call => call === 1);
+    await expect(t.mirror.syncBot('bot', 'actor', 'Mia')).rejects.toThrow('UNAVAILABLE');
+    expect(t.state.bot('bot')?.mirror?.id).toBe('');
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    const imports = t.calls.filter(call => call.route.endsWith('/import'));
+    expect(imports).toHaveLength(2);
+    expect(imports[1]!.data).toEqual(imports[0]!.data);
+    expect(t.imported()[1]!.map(m => m.content[0]!.text)).toEqual(['〔来自任务「A\uFFFDB」〕\na\uFFFDb\uFFFDc\\u0000', '\uFFFD', 'next']);
+    expect(t.state.bot('bot')?.mirror?.id).toBe(rows[2]!.id);
+    expect(rows).toEqual(original);
+  });
+
+  it('replaces NUL in uploaded names and fallback placeholders without duplicating the uploaded file', async () => {
+    const message = row('user', { text: 'see\0this', files: [
+      { name: 'a\0.pdf', path: '/tmp/a.pdf' }, { name: 'b\0.pdf', path: '/tmp/b.pdf' },
+    ] });
+    const t = setup([message], undefined, async (_room, _source, [file]) => {
+      if (file!.path === '/tmp/b.pdf') throw new Error('ATTACHMENT_UNAVAILABLE');
+      return [{ type: 'media', mediaId: 'm-1', caption: file!.name }];
+    });
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    expect(t.imported()[0]![0]!.content).toEqual([
+      { type: 'text', text: 'see\uFFFDthis\n[附件: b\uFFFD.pdf]' },
+      { type: 'media', mediaId: 'm-1', caption: 'a\uFFFD.pdf' },
+    ]);
+  });
+
   it('does not mirror failed sampling attempts as replies', async () => {
     const failed = reply('partial answer', { agentMeta: JSON.stringify({ failedSamplingAttempt: { threadId: 't', turnId: 'u', attempt: 1, itemId: 'i' } }) });
     const rows = [user('hi'), failed, reply('done')];
@@ -154,7 +184,6 @@ describe('companion conversation mirror', () => {
       'hi', 'previous reply', 'another input', 'normal reply from another engine',
     ]);
     expect(t.state.bot('bot')?.mirror?.id).toBe(rows[1]!.id);
-    // A late failure arrives outside the ordinary ten-minute trailing scan.
     pending.agentMeta = JSON.stringify({ samplingAttemptPending: false,
       failedSamplingAttempt: { threadId: 't', turnId: 'u', attempt: 1, itemId: 'i' } });
     rows.push(reply('accepted retry', { createdAt: pending.createdAt + 11 * 60_000 }));
@@ -231,7 +260,6 @@ describe('companion conversation mirror', () => {
     expect(t.imported()[0]![0]!.content).toEqual([{ type: 'text', text: 'look' },
       { type: 'media', mediaId: 'm-1', caption: 'cat.png' }, { type: 'media', mediaId: 'm-2', caption: 'a.pdf' }]);
 
-    // One file fails: it keeps its name, the other still goes up.
     const partial = setup([withFiles], undefined, vi.fn(async (_room: string, _source: string, files: Array<{ name: string }>) => {
       if (files[0]!.name === 'a.pdf') throw new Error('ATTACHMENT_UNAVAILABLE');
       return [{ type: 'media', mediaId: 'm-1', caption: 'cat.png' }];
@@ -296,7 +324,6 @@ describe('companion conversation mirror', () => {
       const find = async () => [{ ...report, id: `${answer.id}:reply:0` }];
       const gone = setup([answer], undefined, vi.fn(async () => { throw new Error('ATTACHMENT_UNAVAILABLE'); }), find);
       await gone.mirror.syncBot('bot', 'actor', 'Mia');
-      // No placeholder is invented for a reply: the text is exactly what the companion said.
       expect(gone.imported()[0]![0]!.content).toEqual([{ type: 'text', text: 'see documents/report.docx' }]);
       const offline = setup([answer], undefined, vi.fn(async () => { throw Object.assign(new Error('MEDIA_UPLOAD_FAILED'), { status: 503 }); }), find);
       await expect(offline.mirror.syncBot('bot', 'actor', 'Mia')).rejects.toThrow('MEDIA_UPLOAD_FAILED');
@@ -335,7 +362,6 @@ describe('companion conversation mirror', () => {
   it('uploads history from before the mirror started, also when the cursor came from a take-over', async () => {
     const old = [user('before'), reply('long ago')];
     const t = setup([...old]);
-    // Take-over: mirroring continues after the newest own row; older rows are still history.
     t.state.update('bot', 'actor', entry => { entry.mirror = { sessionId: 'session-1', createdAt: old[1]!.createdAt, id: old[1]!.id }; });
     await t.mirror.syncBot('bot', 'actor', 'Mia');
     expect(t.imported().flat().map(message => message.content[0]!.text)).toEqual(['before', 'long ago']);
@@ -344,7 +370,6 @@ describe('companion conversation mirror', () => {
   it('advances the cursor only past successfully imported batches', async () => {
     const rows = Array.from({ length: 120 }, (_, i) => user(`u${i}`));
     const t = setup([], call => call === 2);
-    // Start from an existing cursor so the rows are read incrementally.
     t.state.update('bot', 'actor', entry => { entry.mirror = { sessionId: 'session-1', createdAt: 0, id: '' }; });
     t.rows.push(...rows);
     await expect(t.mirror.syncBot('bot', 'actor', 'Mia')).rejects.toThrow('UNAVAILABLE');
@@ -388,7 +413,6 @@ describe('cursor safety', () => {
     const t = setup(rows);
     await t.mirror.syncBot('bot', 'actor', 'Mia');
     expect(t.imported()).toHaveLength(1);
-    // An assistant reply stamped before the cursor but persisted after the last pass.
     const late = reply('late reply', { createdAt: rows[1]!.createdAt - 1 });
     t.rows.push(late);
     t.rows.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
@@ -402,7 +426,6 @@ describe('cursor safety', () => {
     const own = user('mine');
     const t = setup([own]);
     await t.mirror.syncBot('bot', 'actor', 'Mia');
-    // A row brought in by take-over, stamped by a peer clock far in the future.
     t.rows.push(reply('from peer', { clientId: 'cloud-history:x', createdAt: own.createdAt + 86_400_000 }));
     await t.mirror.syncBot('bot', 'actor', 'Mia');
     expect(t.state.bot('bot')?.mirror?.id).toBe(own.id);

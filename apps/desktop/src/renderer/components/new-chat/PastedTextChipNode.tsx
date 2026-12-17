@@ -1,7 +1,3 @@
-/**
- * Atomic long-paste chip for the composer. The full text remains the payload
- * sent to the Agent; the NodeView only collapses its editable presentation.
- */
 import { Node, mergeAttributes, type Editor } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
 import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model';
@@ -11,13 +7,10 @@ import { FileText } from 'lucide-react';
 import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
 
 export interface PastedTextChipAttrs {
-  /** Full original text, inlined unchanged when the message is sent. */
   text: string;
-  /** Localized compact label, including line count. */
   display: string;
 }
 
-/** Update or delete one captured long-paste atom without touching neighbours. */
 export function applyPastedTextChipEdit(
   editor: Editor,
   nodePos: number,
@@ -42,7 +35,6 @@ export function applyPastedTextChipEdit(
   return true;
 }
 
-/** Replace an oversized edited chip with ordinary text while preserving line breaks. */
 export function replacePastedTextChipWithPlainText(
   editor: Editor,
   nodePos: number,
@@ -99,7 +91,6 @@ function PastedTextChipNodeView({ node, selected }: NodeViewProps) {
         tooltipContentClassName="max-h-64 w-80 max-w-[70vw] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]"
         ariaLabel={attrs.display}
         selected={selected}
-        // 同 MentionChipNode:composer 的原子节点不参与文字级 selection。
         textSelectable={false}
         className="cursor-pointer"
       />
@@ -119,8 +110,6 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
     return {
       text: {
         default: '',
-        // Clipboard serialization must carry the full bounded payload so
-        // copying and pasting this atom does not silently drop text.
         parseHTML: (element) => element.getAttribute('data-pasted-text') ?? '',
         renderHTML: (attrs) => ({ 'data-pasted-text': attrs.text }),
       },

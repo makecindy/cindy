@@ -89,8 +89,6 @@ describe('plugin instance registry service', () => {
       },
     };
     expect(pendingCensusMismatches(registry)).toEqual(['hello:pending-but-not-listed']);
-    // Repeated scans of one defect should not flood logs; periodic summaries
-    // and a new owner/cache lifecycle still report the outstanding problem.
     const warn = vi.fn();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
     try {
@@ -110,7 +108,6 @@ describe('plugin instance registry service', () => {
       options.receiptRevision = 'rev-2';
       created.sync();
       expect(warn).toHaveBeenCalledTimes(3);
-      // A changed receipt is a new anomaly, not another repeat of the old one.
       expect(warn).toHaveBeenLastCalledWith(expect.any(String), {
         mismatches: ['hello:pending-but-not-listed'], repeatedChecks: 1,
       });
@@ -122,9 +119,6 @@ describe('plugin instance registry service', () => {
     }
   });
 
-  // Unit regression for PR #6667: even suppressed warnings used to search
-  // every instance again for each mismatch. Count record reads through sync(),
-  // not wall-clock time; the existing single-row test cannot expose this cost.
   it('bounds mismatch diagnostic work by the number of registered instances', () => {
     const relIds = Array.from({ length: 8 }, (_, index) => `plugin-${index}`);
     let relIdReads = 0;

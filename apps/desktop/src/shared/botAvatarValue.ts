@@ -1,10 +1,12 @@
 export const BOT_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 
-/**
- * A Bot profile may point at Cindy-managed image bytes, but never at an
- * arbitrary URL or local path. Keep this parser asset-free so main, renderer
- * and Mobile boundary code can share the exact same shape check.
- */
+export const LIVE_BLACK_CAT_AVATAR = 'cindy://avatar/live/blackcat';
+
+export function isLiveBlackCatAvatar(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return false;
+  return value.trim().toLowerCase() === LIVE_BLACK_CAT_AVATAR;
+}
+
 const MANAGED_BOT_AVATAR_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp)$/;
 const CINDY_BOT_AVATAR_RE = /^cindy:\/\/avatar\/[a-z0-9](?:[a-z0-9/-]{0,79})$/;
 
@@ -30,7 +32,6 @@ export function isSingleBotAvatarGrapheme(value: unknown): value is string {
   return !iterator.next().done && iterator.next().done === true;
 }
 
-/** Persisted avatar values never contain external URLs, local paths or data URIs. */
 export function isSupportedBotAvatarValue(value: unknown): value is string {
   return (
     isManagedBotAvatarUrl(value) || isCindyBotAvatarValue(value) || isSingleBotAvatarGrapheme(value)

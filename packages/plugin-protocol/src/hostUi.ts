@@ -3,9 +3,8 @@ import { PLUGIN_APPEARANCE_FIELDS, type PluginAppearanceField } from './appearan
 const EXTENDED_HOST_UI_POSITIONS = [
   'composer.header', 'sidebar.navigation', 'session.menu', 'settings.section', 'composer.completion',
   'composer.attachment', 'sidebar.section',
-  'window.titlebar', 'workdir.menu',
+  'window.titlebar', 'workdir.menu', 'statusbar.trailing',
 ] as const;
-/** Cindy placement and Host capabilities; page content stays in MCP Apps resources. */
 export const HOST_UI_POSITIONS = [
   'composer.toolbar', 'session.header', 'statusbar', 'message.actions', 'message.menu',
   'turn.footer', 'message.body', 'tool.body', ...EXTENDED_HOST_UI_POSITIONS,
@@ -19,6 +18,7 @@ export interface GhostHostUiView {
   title: string;
   resourceUri: string;
   scope?: 'global' | 'task';
+  readyWhen?: 'document-load';
   [key: string]: unknown;
 }
 export interface GhostHostUiAction {
@@ -38,8 +38,12 @@ export interface GhostHostUiContribution extends GhostHostUiAction {
   position: string;
   kind?: 'button' | 'select' | 'status';
   presentation?: 'sidebar' | 'popover';
+  composerAction?: 'inline';
+  concurrency?: 'queue' | 'replace';
+  visible?: boolean;
+  dynamicItems?: boolean;
   icon?: string;
-  /** Status bar button label in host typography steps. Unknown values use the default. */
+  showPluginName?: boolean;
   fontSize?: 12 | 13 | 14;
   options?: { label: string; value: string }[];
   match?: GhostHostUiMatch;
@@ -64,7 +68,16 @@ export interface GhostHostUiCommand extends GhostHostUiAction {
   shortcut?: string;
   [key: string]: unknown;
 }
+export interface GhostComposerPet {
+  view: string;
+  width: number;
+  height: number;
+  overhang?: number;
+  hitArea?: { x: number; y: number }[];
+  menu?: { id: string; title: string }[];
+}
 export interface GhostHostUi {
+  composerPet?: GhostComposerPet;
   views?: GhostHostUiView[];
   contributions?: GhostHostUiContribution[];
   commands?: GhostHostUiCommand[];
@@ -91,6 +104,15 @@ export function isGhostHostUiSettingValue(field: GhostHostUiSetting, value: unkn
 }
 export const isHostUiPosition = (value: string): value is GhostHostUiPosition =>
   (HOST_UI_POSITIONS as readonly string[]).includes(value);
+export function isInlineComposerAction(item: GhostHostUiContribution, views: GhostHostUi['views']): boolean {
+  return item.composerAction === 'inline' &&
+    (item.position === 'composer.header' || item.position === 'composer.toolbar') &&
+    (item.kind === undefined || item.kind === 'button') && item.tool === undefined &&
+    views?.some(view => view.id === item.view && view.scope === 'task') === true;
+}
+export function isDynamicComposerContribution(item: GhostHostUiContribution): boolean {
+  return item.dynamicItems === true && item.position === 'composer.header' && (item.kind === undefined || item.kind === 'button');
+}
 export function matchesGhostHostUiAttachment(accept: GhostHostUiContribution['accept'], file: { name: string; mimeType: string }): boolean {
   const name = file.name.toLowerCase(), mime = file.mimeType.toLowerCase().split(';')[0].trim();
   return !!accept && (accept.extensions?.some(ext => name.endsWith(ext)) === true || accept.mimeTypes?.some(type =>
@@ -99,11 +121,27 @@ export function matchesGhostHostUiAttachment(accept: GhostHostUiContribution['ac
 export const isHostUiCapability = (value: string): value is GhostHostUiCapability =>
   (HOST_UI_CAPABILITIES as readonly string[]).includes(value);
 
-/** Validate known fields; future fields/positions remain data and confer no authority. */
+function validComposerPet(pet: unknown, views?: GhostHostUiView[]): pet is GhostComposerPet {
+  const integer = (n: unknown, min: number, max: number): n is number =>
+    typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max;
+  if (!object(pet) || Object.keys(pet).some(key => !['view', 'width', 'height', 'overhang', 'hitArea', 'menu'].includes(key))) return false;
+  const { view, width, height, overhang = 0, hitArea, menu } = pet;
+  if (!integer(width, 24, 96) || !integer(height, 24, 96) || !integer(overhang, 0, Math.min(24, height / 2)) ||
+      !id(view) || !views?.some(item => item.id === view && item.scope !== 'task')) return false;
+  if (hitArea !== undefined && (!Array.isArray(hitArea) || hitArea.length < 3 || hitArea.length > 24 ||
+      !hitArea.every(point => object(point) && Object.keys(point).length === 2 &&
+        integer(point.x, 0, width) && integer(point.y, 0, height - overhang)))) return false;
+  if (menu !== undefined && (!Array.isArray(menu) || !menu.length || menu.length > 8 ||
+      !menu.every(item => object(item) && Object.keys(item).length === 2 && id(item.id) && title(item.title) &&
+        item.title.length <= 48 && !/[\r\n]/.test(item.title)) || new Set(menu.map(item => item.id)).size !== menu.length)) return false;
+  return true;
+}
+
 export function parseGhostHostUi(
   raw: unknown,
   resources: ReadonlySet<string>,
   tools: ReadonlySet<string>,
+  source: 'package' | 'stored' = 'package',
 ): GhostHostUi | null {
   if (!object(raw)) return null;
   const views = new Set<string>();
@@ -113,9 +151,12 @@ export function parseGhostHostUi(
       if (!object(view) || !id(view.id) || views.has(view.id) || !title(view.title) ||
           typeof view.resourceUri !== 'string' || !resources.has(view.resourceUri) ||
           (view.scope !== undefined && view.scope !== 'global' && view.scope !== 'task')) return null;
+      if (source === 'package' && view.readyWhen !== undefined &&
+          (view.scope !== 'task' || view.readyWhen !== 'document-load')) return null;
       views.add(view.id);
     }
   }
+  if (raw.composerPet !== undefined && !validComposerPet(raw.composerPet, raw.views as GhostHostUiView[] | undefined)) return null;
   const action = (value: Record<string, unknown>) => {
     const count = Number(value.view !== undefined) + Number(value.tool !== undefined);
     return count === 1 && (value.view === undefined || typeof value.view === 'string' && views.has(value.view)) &&
@@ -128,6 +169,9 @@ export function parseGhostHostUi(
     for (const item of raw.contributions) {
       if (!object(item) || !id(item.id) || ids.has(item.id) || !title(item.title) || !position(item.position) ||
           (item.icon !== undefined && !id(item.icon)) ||
+          (item.visible !== undefined && typeof item.visible !== 'boolean') ||
+          (item.dynamicItems !== undefined && typeof item.dynamicItems !== 'boolean') ||
+          (item.concurrency !== undefined && typeof item.concurrency !== 'string') ||
           (item.kind !== undefined && !['button', 'select', 'status'].includes(item.kind as string))) return null;
       ids.add(item.id);
       if (item.kind === 'status') {
@@ -208,36 +252,44 @@ export function parseGhostHostUi(
   return raw as GhostHostUi;
 }
 
-/** Historical unknown extensions cannot invalidate previously understood authority.
- * New-package validation still uses parseGhostHostUi without this projection. */
 export function parseStoredGhostHostUi(
   raw: unknown,
   resources: ReadonlySet<string>,
   tools: ReadonlySet<string>,
 ): GhostHostUi | null {
-  const strict = parseGhostHostUi(raw, resources, tools);
+  const parse = (value: unknown) => parseGhostHostUi(value, resources, tools, 'stored');
+  const strict = parse(raw);
   if (strict || !object(raw)) return strict;
   const compatible = { ...raw };
+  if (raw.composerPet !== undefined && !parse({ views: raw.views, composerPet: raw.composerPet })) delete compatible.composerPet;
   delete compatible.settings;
   if (Array.isArray(raw.contributions)) {
     compatible.contributions = raw.contributions.filter(item => !object(item) ||
       !(EXTENDED_HOST_UI_POSITIONS as readonly unknown[]).includes(item.position) ||
-      parseGhostHostUi({ views: raw.views, contributions: [item] }, resources, tools));
+      parse({ views: raw.views, contributions: [item] }));
   }
   if (Array.isArray(raw.settings)) {
     const ids = new Set<string>();
     compatible.settings = raw.settings.filter(field => {
-      if (!parseGhostHostUi({ settings: [field] }, resources, tools) || ids.has(field.id)) return false;
+      if (!parse({ settings: [field] }) || ids.has(field.id)) return false;
       ids.add(field.id);
       return true;
     });
   }
-  return parseGhostHostUi(compatible, resources, tools);
+  return parse(compatible);
 }
 
-/** Stable approval subjects include only understood authority, never future data or translated titles. */
+export function composerPetApproval(host?: GhostHostUi): string | undefined {
+  const pet = host?.composerPet;
+  const view = host?.views?.find(view => view.id === pet?.view);
+  if (pet && view) return JSON.stringify({ view: pet.view, resource: view.resourceUri, width: pet.width, height: pet.height,
+    overhang: pet.overhang, hitArea: pet.hitArea?.map(({ x, y }) => [x, y]), menu: pet.menu?.map(item => item.id) });
+}
+
 export function hostUiApprovalSubjects(host: GhostHostUi): { key: string; detail: string }[] {
   const result: { key: string; detail: string }[] = [];
+  const pet = composerPetApproval(host);
+  if (pet) result.push({ key: 'composerPet', detail: pet });
   for (const view of host.views ?? []) result.push({ key: `view:${view.id}`,
     detail: JSON.stringify({ resource: view.resourceUri, scope: view.scope ?? 'global' }) });
   const action = (item: GhostHostUiAction) => ({ view: item.view, tool: item.tool,

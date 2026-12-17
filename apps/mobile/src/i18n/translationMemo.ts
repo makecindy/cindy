@@ -1,8 +1,5 @@
 import { i18n } from '@/i18n';
 
-// Plural and interpolated labels cost tens of microseconds each in i18next on Android,
-// and the task list rebuilds hundreds of them on every task update. A label depends only
-// on the language, key and values, so keep it until the language or resources change.
 const MAX_LABELS = 2000;
 const labels = new Map<string, string>();
 let watching = false;

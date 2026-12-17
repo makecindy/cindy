@@ -1,8 +1,13 @@
 import { useState } from 'react';
+import type { Schedule } from '@cindy/maker-scheduler';
+import { ScheduleFormDialog } from '../../../src/renderer/features/scheduler/components/ScheduleFormDialog';
+import { updateScheduleOnDevice } from '../../../src/renderer/features/scheduler/lib/schedulerTransport';
 import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import { ModelSelectorContent } from '../../../src/renderer/components/new-chat/ModelSelector';
 import { useControlledModelLocations } from '../../../src/renderer/hooks/useControlledModelLocations';
 import { CreateWorkerPopover } from '../../../src/renderer/features/cc-agent/CreateWorkerPopover';
+import { useOrcaWorkerSelection } from '../../../src/renderer/features/cc-agent/hooks/useOrcaWorkerSelection';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { modelCatalogKey } from '../../../src/shared/controlledModelCatalog';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
@@ -21,8 +26,27 @@ const catalogs: Record<string, ProviderView[]> = {
   'share:b-only': [provider('shared', 'Shared')],
 };
 const favoriteSource = { shareId: 'b-only', memberId: 'b-member', providerId: 'shared', owner: { region: 'global' as const } };
+const pluginShareFavoriteSource = {
+  shareId: 'b-plugin', memberId: 'lizi-member', providerId: 'acp-plugin:agy:engine', owner: { region: 'global' as const },
+};
+const hostPluginEngine = {
+  key: 'host:engine', providerId: 'acp-plugin:host:engine', ghostId: 'host', harnessId: 'engine', name: 'Host Engine',
+  availability: { state: 'available' as const }, models: [{ id: 'host-model', displayName: 'Host Model' }],
+  permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+  remoteUse: { supported: true, enabled: true }, defaultModelAllowed: false,
+};
+const sharedPluginEngine = {
+  key: 'agy:engine', providerId: 'acp-plugin:agy:engine', ghostId: 'agy', harnessId: 'engine', name: 'AGY',
+  availability: { state: 'available' as const }, models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+  permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+  remoteUse: { supported: true, enabled: true }, defaultModelAllowed: false,
+};
 const locations = [{ agentDeviceId: 'device-a', name: 'Computer A' },
   { agentDeviceId: 'share:b-only', name: 'B-only share', favoriteSource }];
+const pluginShareLocations = [
+  ...locations,
+  { agentDeviceId: 'share:b-plugin', name: 'Lizi AGY', favoriteSource: pluginShareFavoriteSource },
+];
 let favorites: RemoteModelFavorite[] = [];
 const capabilities = (source: string) => ({ availableModels: (catalogs[source] ?? [])
   .flatMap(p => (p.models.codex ?? []).map(m => ({ ...m, displayName: m.name }))),
@@ -30,7 +54,34 @@ const capabilities = (source: string) => ({ availableModels: (catalogs[source] ?
   supportsOrcaWorkerAgentDevice: true, permissionModes: [{ id: 'auto', displayName: 'Auto' }] });
 const calls: unknown[] = [];
 let lastSelection: unknown = null;
-Object.assign(window, { catalogAcceptance: { calls, selected: () => lastSelection, favorites: () => favorites } });
+let pluginSharePaused = false;
+Object.assign(window, { catalogAcceptance: {
+  calls, selected: () => lastSelection, favorites: () => favorites,
+  pausePluginShare: () => { pluginSharePaused = true; },
+} });
+
+function RevokedWorker() {
+  const { handleCreateWorker } = useOrcaWorkerSelection({ leadSessionId: 'lead-b', deviceId: 'device-b', viewVisible: true });
+  return <><CreateWorkerPopover open deviceId="device-b" catalogHostDeviceId="device-b" leadAgentDeviceId="device-a"
+    remoteAgentDevices={[{ deviceId: 'device-a', name: 'Computer A' }]} onCreate={handleCreateWorker}
+    onClose={() => {}} /><ToastContainer /></>;
+}
+
+function RemoteAutomation() {
+  const [open, setOpen] = useState(true);
+  const [saved, setSaved] = useState<Schedule>({
+    id: 'remote', name: '项目日报', prompt: '汇总项目进展', agentKind: 'codex', modelAgentKind: 'codex',
+    model: 'b-main-model', providerId: 'b-main', effort: 'high', manual: true, recurring: true,
+    cronExpr: '0 9 * * *', timezone: 'Asia/Shanghai', workspaceKind: 'dialogue', useWorktree: false,
+    notify: { desktop: false, feishu: false }, status: 'paused', kind: 'cron', source: 'user',
+    jobType: 'prompt', createdAt: 1, updatedAt: 1,
+  });
+  return open ? <><ToastContainer /><ScheduleFormDialog open initial={saved} targetDeviceId="device-b" targetDeviceName="Computer B"
+    onOpenChange={setOpen} onSubmit={async (input, _, host) => {
+      const patch = await updateScheduleOnDevice(host, saved.id, input);
+      setSaved({ ...saved, ...patch, agentDeviceId: patch.agentDeviceId ?? undefined });
+    }} /></> : <button data-testid="reopen" onClick={() => setOpen(true)}>重新编辑</button>;
+}
 
 function Fixture({ scenario }: { scenario: string }) {
   const local = scenario === 'local';
@@ -40,11 +91,12 @@ function Fixture({ scenario }: { scenario: string }) {
   const [model, setModel] = useState(local ? 'a-open-model' : 'b-main-model');
   const [providerId, setProviderId] = useState(local ? 'a-open' : 'b-main');
   const [open, setOpen] = useState(true);
+  if (scenario === 'worker-revoked') return <RevokedWorker />;
   if (scenario === 'worker') return <CreateWorkerPopover open={open} deviceId="device-b"
     catalogHostDeviceId="device-b" leadAgentDeviceId="share:b-only" remoteAgentDevices={devices}
     onClose={() => setOpen(false)} onCreate={form => { lastSelection = form; setOpen(false); }} />;
   return <main className="mx-auto w-full max-w-[720px] p-4">
-    <ModelSelectorContent modelId={model} currentProviderId={providerId} effort="high"
+    <ModelSelectorContent purpose="chat" modelId={model} currentProviderId={providerId} effort="high"
       onModelChange={setModel} onEffortChange={() => {}} reselectEmitsChange
       deviceId={local ? undefined : modelCatalogKey(source ?? 'device-b', 'device-b')}
       remoteAgent={local ? undefined : { devices, selectedDeviceId: source, homeDeviceId: 'device-b',
@@ -58,25 +110,58 @@ function Fixture({ scenario }: { scenario: string }) {
 }
 
 void mountPage({ route: '/', host: ctx => {
+  let waitingForAuthorization = ctx.case === 'shared-catalog-recovery';
+  if (waitingForAuthorization) {
+    window.addEventListener('fixture:authorized', () => { waitingForAuthorization = false; }, { once: true });
+  }
   const owner = getDataOwnerGeneration();
   commitProvidersSnapshot(beginProvidersRefresh(), { dataOwnerId: owner.dataOwnerId,
     ownerGeneration: owner.generation, providers: catalogs['device-a'], providerOrder: [] });
   return {
+    feishuBot: { getState: async () => ({ status: 'disconnected' }), onStatusChange: subscription('feishu'),
+      onRegistrationStatus: subscription('registration') },
+    wecomGroupNotification: { getState: async () => ({ enabled: false }) },
+    localDb: { projectAliases: { list: async () => [], onChanged: subscription('aliases') },
+      orcaWorkflows: { listWorkersByLead: async () => [], onOrcaWorkerChanged: subscription('workers') } },
+    ghosts: { listControlPointCandidates: async () => [], onChanged: subscription('plugins') },
+    modelGroups: { get: async () => ({ routes: [] }) },
     maker: { getCapabilities: async () => capabilities('device-a'), listAvailableAgents: async () => ['codex'],
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
       onProvidersChanged: subscription('providers'), send: forbid('maker.send') },
-    deviceLink: { onRemotePush: subscription('remotePush'), onPeerLinkReset: subscription('peerReset'),
+    deviceLink: { onControlTargetChanged: subscription('controlTarget'),
+      onRemotePush: subscription('remotePush'), onPeerLinkReset: subscription('peerReset'),
       onStatusChanged: subscription('status'), onPresenceChanged: subscription('presence'),
       invoke: async (host: string, channel: string, args: unknown[] = []) => {
         calls.push({ host, channel, args });
         if (host !== 'device-b') throw new Error('Catalog must be read through B');
+        if (ctx.case === 'automation' || ctx.case === 'automation-plugin-share') {
+          if (channel === 'maker:schedule:update') {
+            lastSelection = JSON.parse(JSON.stringify(args[1]));
+            return lastSelection;
+          }
+          if (channel === 'maker:list-plugin-engines') {
+            return ctx.case === 'automation-plugin-share' ? [hostPluginEngine] : [];
+          }
+          if (channel === 'maker:schedule:webhook-receiver') return 'cloud';
+        }
+        if (ctx.case === 'worker-revoked' && channel === 'maker:worker:create') {
+          throw new Error('[DEVICE_LINK_ACCESS_REVOKED] The model computer has revoked access from the task computer.');
+        }
         let source = host;
         let includeSharedGroupStatus = false;
         if (channel === 'maker:model-catalog:read') {
           const request = args[0] as { op: string; agentDeviceId: string; channel: string; args?: Array<{ includeSharedGroupStatus?: boolean }> };
-          if (request.op === 'locations') return { locations };
+          if (request.op === 'locations') {
+            if (ctx.case === 'automation-plugin-share') return { locations: pluginSharePaused ? locations : pluginShareLocations };
+            return { locations: ctx.case === 'revoked'
+              ? locations.filter(source => source.agentDeviceId !== 'device-a') : locations };
+          }
           source = request.agentDeviceId; channel = request.channel;
           includeSharedGroupStatus = request.args?.[0]?.includeSharedGroupStatus === true;
+        }
+        if (channel === 'maker:list-plugin-engines') {
+          if (source === 'share:b-plugin' && pluginSharePaused) throw new Error('[REMOTE_AGENT_SHARE_PAUSED] paused');
+          return source === 'share:b-plugin' && ctx.case === 'automation-plugin-share' ? [sharedPluginEngine] : [];
         }
         if (channel === 'maker:provider:list' && source === 'share:b-only' && ctx.case === 'shared-group-status') {
           return { providers: catalogs[source].map(p => ({ ...p, groupSize: 2,
@@ -84,6 +169,9 @@ void mountPage({ route: '/', host: ctx => {
           })) };
         }
         if (channel === 'maker:provider:list') return { providers: catalogs[source] ?? [] };
+        if (channel === 'maker:get-capabilities' && source === 'share:b-only' && waitingForAuthorization) {
+          throw new Error('[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_authorization] [SHARED_TASK_STAGE_owner] Shared task recovery failed');
+        }
         if (channel === 'maker:get-capabilities') return capabilities(source);
         if (channel === MODEL_FAVORITES_GET) return favorites;
         if (channel === MODEL_FAVORITES_APPLY) {
@@ -98,4 +186,4 @@ void mountPage({ route: '/', host: ctx => {
         throw new Error(`Unexpected mock read: ${channel}`);
       } },
   };
-}, render: ctx => <Fixture scenario={ctx.case} /> });
+}, render: ctx => (ctx.case === 'automation' || ctx.case === 'automation-plugin-share') ? <RemoteAutomation /> : <Fixture scenario={ctx.case} /> });

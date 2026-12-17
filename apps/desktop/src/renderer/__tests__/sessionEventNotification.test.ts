@@ -1,4 +1,3 @@
-import { DEFAULT_AGENT_ISLAND_SOUND_SETTINGS } from '../../shared/agentIsland';
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,10 +14,6 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 const gates = vi.hoisted(() => ({
   desktop: true,
   feishu: false,
-  islandEnabled: false,
-  soundEnabled: true,
-  completionSound: true,
-  islandSupported: false,
 }));
 
 vi.mock('@/hooks/useNotificationSettings', () => ({
@@ -26,11 +21,6 @@ vi.mock('@/hooks/useNotificationSettings', () => ({
 }));
 vi.mock('@/hooks/useFeishuNotificationSettings', () => ({
   getFeishuNotificationsEnabled: () => gates.feishu,
-}));
-vi.mock('@/hooks/useAgentIslandSettings', () => ({
-  getAgentIslandEnabled: () => gates.islandEnabled,
-  getAgentIslandSoundSettings: () => ({ enabled: gates.soundEnabled, sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: gates.completionSound ? DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds.complete : { type: 'builtin', id: 'none' } } }),
-  isAgentIslandSupported: () => gates.islandSupported,
 }));
 
 const markAttention = vi.fn(() => Promise.resolve());
@@ -72,10 +62,6 @@ describe('shared session event notifications', () => {
     clearRemoteSessionActivity();
     gates.desktop = true;
     gates.feishu = false;
-    gates.islandEnabled = false;
-    gates.soundEnabled = true;
-    gates.completionSound = true;
-    gates.islandSupported = false;
     vi.clearAllMocks();
     getSession.mockResolvedValue({ source: 'desktop', feishuOpenId: null });
     resolveBinding.mockResolvedValue({ attached: false });
@@ -108,10 +94,6 @@ describe('shared session event notifications', () => {
     });
   });
 
-  // #9317 / unit: the production sender is the only place that reaches main.
-  // A needs-reply or error must carry the turn identity the hook built, or main
-  // never records it and the same event toasts again. A completion keeps its own
-  // turn identity there, so its id must not ride along (main rejects it).
   it('forwards the alert identity for a needs-reply or error and drops it on completion', () => {
     sendSessionEventNotification('session-1', 'Task', 'needs-reply', { alertEventId: 'turn:100:ask:1' });
     sendSessionEventNotification('session-1', 'Task', 'error', { alertEventId: 'turn:100:error' });
@@ -136,8 +118,6 @@ describe('shared session event notifications', () => {
     });
   });
 
-  // #6754 review 4373832299 / unit: persisted sources and bindings do not prove
-  // that this request has an IM pointer. Main resolves the actual request target.
   it.each([
     { source: 'desktop', openId: null, attached: false, fallback: true },
     { source: 'feishu', openId: 'ou_native', attached: false, fallback: true },
@@ -152,7 +132,6 @@ describe('shared session event notifications', () => {
     resolveBinding.mockResolvedValue({ attached: entry.attached });
 
     sendSessionEventNotification('handoff', 'Task', 'needs-reply', { inputHandoff: true, inputHandoffRequestId: 'request-1' });
-    // Desktop must not wait for the asynchronous route lookup.
     expect(showSessionEvent).toHaveBeenCalledWith({
       sessionId: 'handoff', title: 'Task', kind: 'needs-reply',
       channels: { desktop: true, feishu: false, mobile: false },
@@ -205,32 +184,23 @@ describe('shared session event notifications', () => {
     expect(resolveBinding).not.toHaveBeenCalled();
   });
 
-  it('lets Agent Island replace desktop notification without suppressing other channels', () => {
-    gates.islandSupported = true;
-    gates.islandEnabled = true;
+  it.each(['done', 'needs-reply', 'error'] as const)('leaves %s desktop arbitration to main while honoring the global desktop toggle', (kind) => {
     gates.feishu = true;
+    gates.desktop = true;
+    sendSessionEventNotification('session-2', 'Cindy', kind);
+    expect(showSessionEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        channels: { desktop: true, feishu: true, mobile: true },
+      }),
+    );
 
-    sendSessionEventNotification('session-2', 'Cindy', 'done');
-
-    expect(showSessionEvent).toHaveBeenCalledWith(
+    gates.desktop = false;
+    sendSessionEventNotification('session-2', 'Cindy', kind);
+    expect(showSessionEvent).toHaveBeenLastCalledWith(
       expect.objectContaining({
         channels: { desktop: false, feishu: true, mobile: true },
       }),
     );
-  });
-
-  // Unit: the old island gate swallowed the OS notification selected as the sound source.
-  it('keeps the OS notification available for an unconfigured event sound with the island enabled', () => {
-    gates.islandSupported = true;
-    gates.islandEnabled = true;
-    gates.completionSound = false;
-    sendSessionEventNotification('system-sound', 'Task', 'done');
-    expect(showSessionEvent).toHaveBeenLastCalledWith(expect.objectContaining({ channels: { desktop: true, feishu: false, mobile: true } }));
-    sendSessionEventNotification('system-sound', 'Task', 'needs-reply');
-    expect(showSessionEvent).toHaveBeenLastCalledWith(expect.objectContaining({ channels: { desktop: false, feishu: false, mobile: true } }));
-    gates.soundEnabled = false;
-    sendSessionEventNotification('system-sound', 'Task', 'needs-reply');
-    expect(showSessionEvent).toHaveBeenLastCalledWith(expect.objectContaining({ channels: { desktop: true, feishu: false, mobile: true } }));
   });
 
   it('leaves the desktop toast of a remote device task to the main-process scope filter', () => {
@@ -238,7 +208,6 @@ describe('shared session event notifications', () => {
 
     sendSessionEventNotification('remote-1', 'Fix login', 'done', { remoteDevice: true });
 
-    // 未读归属那台设备:本机 Dock 角标两条标记路径都不记。
     expect(markAttention).not.toHaveBeenCalled();
     expect(showSessionEvent).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -248,8 +217,6 @@ describe('shared session event notifications', () => {
     );
   });
 
-  // Older execution hosts send pending, then teammate (or nothing) for a V1 background task's
-  // completion; newer hosts never send either. The controller keeps honouring both.
   it.each([true, false])('uses an older execution host decision for remote mobile/Feishu completion calls (%s)', async handled => {
     gates.feishu = true;
     const frame = { sessionId: 'remote-task', phase: 'completed', attention: true, compactDetail: 'Final result' } as const;

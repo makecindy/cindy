@@ -12,6 +12,26 @@ import {
   isLiveScreenOnlyInput,
 } from "../remoteDesktop";
 import { REMOTE_INVOKE_ALLOWLIST, PUSH_FORWARD_ALLOWLIST } from "../allowlist";
+import { mergeAgentNetDeviceRow, normalizeAgentNetReportedName } from "../deviceNameMerge";
+import type { DeviceView } from "../protocol";
+
+it("validates physical display switches and keeps window moves out of raw input", () => {
+  const request = { op: "switchDisplay", lease: "lease", displayId: "2", serial: 42 };
+  expect(parseRemoteDesktopRequest(request)).toEqual(request);
+  expect(isRemoteDesktopChannelRequest(parseRemoteDesktopRequest(request))).toBe(false);
+  for (const serial of [-1, 0.5, "42", Number.MAX_SAFE_INTEGER + 1])
+    expect(() => parseRemoteDesktopRequest({ ...request, serial })).toThrow("INVALID_REQUEST");
+  expect(() => parseRemoteDesktopRequest({ ...request, displayId: "" })).toThrow("INVALID_REQUEST");
+  expect(isDesktopInput({ kind: "moveWindowHere", displayId: "2" })).toBe(false);
+  expect(parseRemoteDesktopRequest({ op: "moveWindowHere", lease: "lease", displayId: "2" }))
+    .toEqual({ op: "moveWindowHere", lease: "lease" });
+});
+
+it('normalizes Agent-Net hello names to the relay metadata contract', () => {
+  expect(normalizeAgentNetReportedName('x'.repeat(100))).toHaveLength(64);
+  expect(normalizeAgentNetReportedName(' \u0000\u001f ')).toBe('Cindy Host');
+  expect(normalizeAgentNetReportedName('👩‍💻'.repeat(40))).toBe('👩‍💻'.repeat(12));
+});
 describe("remote desktop wire boundary", () => {
   it.each([
     { op: "start", displayId: "1" },
@@ -157,7 +177,6 @@ describe("remote desktop wire boundary", () => {
       expect(
         offer({ fps: 30, quality: "ultra", bitrate: 20_000_000, audio: false }),
       ).toMatchObject({ settings: { quality: "hd" } });
-      // Saver only lowers the bitrate; the viewer's frame rate is sent as chosen.
       expect(
         remoteDesktopVideoSettingsWire({ fps: 60, quality: "saver", audio: false }),
       ).toEqual({ fps: 60, quality: "saver", audio: false, bitrate: 2_000_000 });
@@ -290,9 +309,40 @@ describe("remote desktop viewerHidden", () => {
       "INVALID_LEASE",
     );
   });
+
+  it("parses optional offer.iceRoute and rejects invalid route overrides", () => {
+    for (const iceRoute of ["all", "direct", "relay"] as const) {
+      expect(
+        parseRemoteDesktopRequest({
+          op: "offer",
+          lease: "l",
+          sdp: "v=0",
+          attemptId: "a1",
+          iceRegion: "sg-accel",
+          iceRoute,
+        }),
+      ).toEqual({
+        op: "offer",
+        lease: "l",
+        sdp: "v=0",
+        attemptId: "a1",
+        iceRegion: "sg-accel",
+        iceRoute,
+      });
+    }
+    for (const iceRoute of ["auto", "turn", "", 1, null]) {
+      expect(() =>
+        parseRemoteDesktopRequest({
+          op: "offer",
+          lease: "l",
+          sdp: "v=0",
+          iceRoute,
+        }),
+      ).toThrow("INVALID_REQUEST");
+    }
+  });
 });
 
-// Unit: wire compatibility keeps legacy senders unchanged and rejects invalid safety durations.
 it.each([{ op: "start", displayId: "1" }, { op: "heartbeat", lease: "a" }])(
   "validates the optional idle duration on $op", (request) => {
     expect(parseRemoteDesktopRequest(request)).toEqual(request);
@@ -372,7 +422,6 @@ it("validates attested logical identity separately from physical screen routing"
     expect(
       runningLiveScreens({ screens: [{ ...screen, pluginIdentity }] }),
     ).toEqual([]);
-  // Legacy metadata is readable by general viewers, but is not proof for plugin authorization.
   expect(runningLiveScreens({ screens: [screen] })).toHaveLength(1);
 });
 
@@ -396,4 +445,41 @@ it("preserves the expected source constraint on a device start", () => {
       screen: { ...screen, pluginIdentity: 1 },
     }),
   ).toThrow("INVALID_REQUEST");
+});
+
+it("merges optional remoteDesktopEnabled across V1 and V2 rows without leaking offline V1 false", () => {
+  const base = (over: Partial<DeviceView>): DeviceView => ({
+    deviceId: "peer-1",
+    name: "Peer",
+    selfName: "Peer",
+    platform: "win32",
+    appVersion: "0.1.150",
+    lastSeenAt: null,
+    online: true,
+    busy: false,
+    remoteControlEnabled: true,
+    isSelf: false,
+    ...over,
+  });
+
+  const onlineV2Only = mergeAgentNetDeviceRow(
+    base({ online: false, remoteControlEnabled: false, remoteDesktopEnabled: false }),
+    base({ online: true }),
+  ).device;
+  expect(onlineV2Only.online).toBe(true);
+  expect(onlineV2Only).not.toHaveProperty("remoteDesktopEnabled");
+
+  expect(
+    mergeAgentNetDeviceRow(
+      base({ online: true, remoteDesktopEnabled: false }),
+      base({ online: true }),
+    ).device.remoteDesktopEnabled,
+  ).toBe(false);
+
+  expect(
+    mergeAgentNetDeviceRow(
+      base({ online: true, remoteDesktopEnabled: false }),
+      base({ online: true, remoteDesktopEnabled: true }),
+    ).device.remoteDesktopEnabled,
+  ).toBe(true);
 });

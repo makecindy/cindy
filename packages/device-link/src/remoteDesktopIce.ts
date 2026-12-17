@@ -1,4 +1,3 @@
-/** Bounded, additive signaling inside the existing peer-authorized desktop channel. */
 export interface RemoteDesktopIceCandidate {
   candidate: string;
   sdpMid: string | null;
@@ -11,6 +10,7 @@ export interface RemoteDesktopIceRequest {
   attemptId: string;
   candidates: RemoteDesktopIceCandidate[];
   after: number;
+  retire?: true;
 }
 export interface RemoteDesktopIceReply {
   attemptId: string;
@@ -18,20 +18,14 @@ export interface RemoteDesktopIceReply {
   next: number;
   complete: boolean;
 }
-// Independent operators; neither endpoint is a guarantee of mainland reachability.
 export const REMOTE_DESKTOP_ICE_SERVERS = [
   { urls: "stun:stun.cloudflare.com:3478" },
   { urls: "stun:stun.l.google.com:19302" },
 ];
-// Shared by every TURN configuration fetch (desktop/mobile, video/files).
-// Viewer shells allow bridge delivery after this bounded HTTP/resolver budget.
 export const REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS = 8_000;
-// Sequential host stages, followed by transport and WebView delivery headroom.
-// Keep the outer waits derived from these limits so a valid cold start is not discarded.
 export const REMOTE_DESKTOP_OFFER_BUDGET = {
   captureReadyMs: 10_000,
   platformStatusMs: 8_000,
-  // Windows Node-API probe: pipe open 3s, write 5s, and ready read 5s.
   platformHandshakeMs: 13_000,
   sourcesMs: 5_000,
   hostMs: 18_000,
@@ -59,6 +53,21 @@ export const REMOTE_DESKTOP_NETWORK = {
 };
 export function isDesktopAttemptId(value: unknown): value is string {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+}
+export function isLinkLocalHostIceCandidate(candidate: string): boolean {
+  const parts = candidate.trim().split(/\s+/);
+  if (
+    parts.length < 8 ||
+    !parts[0].startsWith("candidate:") ||
+    parts[6] !== "typ" ||
+    parts[7] !== "host"
+  )
+    return false;
+  const address = parts[4].split("%")[0].toLowerCase();
+  const ipv4 = address.startsWith("::ffff:") ? address.slice(7) : address;
+  const octets = /^169\.254\.(\d{1,3})\.(\d{1,3})$/.exec(ipv4);
+  if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
+  return /^fe[89ab][0-9a-f]:/.test(address);
 }
 export function parseDesktopIceCandidates(
   value: unknown,

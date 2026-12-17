@@ -11,15 +11,7 @@ import {
 const log = createLogger('voice-input:overlay-position');
 const POSITION_FILE_NAME = 'voice-input-overlay-position.v1.json';
 
-/**
- * 语音输入全局浮窗「记住位置」的持久化 store。
- *
- * 位置记忆放 main 侧（而非 renderer localStorage）：窗口真实 bounds 只有
- * main 知道，且 Windows 上浮窗每次关闭后销毁重建，renderer 状态活不过
- * 一次会话。写盘只发生在拖动结束 / 双击复位时（低频），读走内存缓存。
- */
 class VoiceInputOverlayPositionStore {
-  /** undefined = 尚未从磁盘加载；null = 无保存位置。 */
   private cached: SavedOverlayPosition | null | undefined;
 
   read(): SavedOverlayPosition | null {

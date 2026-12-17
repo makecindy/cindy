@@ -6,31 +6,31 @@
     "url": "https://github.com/anthropics/claude-code/issues"
   },
   "dist": {
-    "shasum": "42d8d219efe8ffbd5410f6eee1cd50abc86aeac8",
-    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.321.tgz",
+    "shasum": "151207b6634193e9df3b53f4034d853d635c5f5b",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.348.tgz",
     "fileCount": 7,
-    "integrity": "sha512-g9IMBKV0t092/KXM1iHE3LrsPzDaOqeYO6nHtXkztwP42Rf/w+pg/G4h5QVU51p3Nnkf/RyR0xi3V/1GEqmRsA==",
+    "integrity": "sha512-k21/BPgQ1JIJCwVS19sMIf5s5dXYMkbNZC0KFYbGu4BMZxG96jyIOFpLOaGnlPFenXK5DKayWLW1Oc4zissufw==",
     "signatures": [
       {
-        "sig": "MEQCIH7xzoYaceqzSNvKy8RkKXPQsTbIy2zfNDOj9w1spOlzAiB+NvVajEwIrKRwUaou+W5BDINr5m9kMpL24px3gKzMig==",
+        "sig": "MEUCIQCTxmmiuKekotOoIeXJcxkJhpaTkhuaWVcOvhR3XBADnQIgd23hNuhvDR7en7Vypi9Ul8StXHU0+foe4dtdGp6Eq8w=",
         "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
       },
       {
-        "sig": "MEUCIQCghlSkGtKKH2KEHNxGu6WNSOm0HKdrF55mXOj+QzX7yQIgCm/qhGp3iHyQQtsfr40ZRoQ12N2xcUuJ0YvrXVJqwOc=",
+        "sig": "MEQCIAoeMjokpdFAAiQTzPDHy3ctZoIRFvM7pG1Yk0IoX4nnAiBpihOu4PrOctryqKzi3SCi8O8GCMSlnHD+p0HnjtF2dw==",
         "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
       }
     ],
-    "unpackedSize": 202413
+    "unpackedSize": 210975
   },
   "name": "@anthropic-ai/claude-code",
   "type": "module",
-  "_from": "file:staged-npm/anthropic-ai-claude-code-2.1.321.tgz",
+  "_from": "file:anthropic-ai-claude-code-2.1.348.tgz",
   "author": {
     "name": "Anthropic",
     "email": "support@anthropic.com"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=18.0.0"
   },
   "license": "SEE LICENSE IN README.md",
   "scripts": {
@@ -42,12 +42,12 @@
     "email": "npm-oidc-no-reply@github.com",
     "trustedPublisher": {
       "id": "github",
-      "oidcConfigId": "df15d230-bb3e-43de-b950-7df4011b9a31"
+      "oidcConfigId": "79befccb-0986-4cfd-98d4-36fe287f8d9d"
     }
   },
   "homepage": "https://github.com/anthropics/claude-code",
-  "_resolved": "/home/runner/work/apps/apps/staged-npm/anthropic-ai-claude-code-2.1.321.tgz",
-  "_integrity": "sha512-g9IMBKV0t092/KXM1iHE3LrsPzDaOqeYO6nHtXkztwP42Rf/w+pg/G4h5QVU51p3Nnkf/RyR0xi3V/1GEqmRsA==",
+  "_resolved": "/home/runner/work/apps-publisher/apps-publisher/packages/anthropic-ai-claude-code-2.1.348.tgz",
+  "_integrity": "sha512-k21/BPgQ1JIJCwVS19sMIf5s5dXYMkbNZC0KFYbGu4BMZxG96jyIOFpLOaGnlPFenXK5DKayWLW1Oc4zissufw==",
   "_npmVersion": "11.19.1",
   "description": "Use Claude, Anthropic's AI assistant, right from your terminal. Claude can understand your codebase, edit files, run terminal commands, and handle entire workflows for you.",
   "directories": {},
@@ -113,51 +113,55 @@
       "email": "joan@anthropic.com"
     }
   ],
-  "_nodeVersion": "24.22.2",
+  "_nodeVersion": "24.22.3",
   "dependencies": {},
   "_hasShrinkwrap": false,
-  "readmeFilename": "README.md",
   "optionalDependencies": {
-    "@anthropic-ai/claude-code-linux-x64": "2.1.321",
-    "@anthropic-ai/claude-code-win32-x64": "2.1.321",
-    "@anthropic-ai/claude-code-darwin-x64": "2.1.321",
-    "@anthropic-ai/claude-code-linux-arm64": "2.1.321",
-    "@anthropic-ai/claude-code-win32-arm64": "2.1.321",
-    "@anthropic-ai/claude-code-darwin-arm64": "2.1.321",
-    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.321",
-    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.321"
+    "@anthropic-ai/claude-code-linux-x64": "2.1.348",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.348",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.348",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.348",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.348",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.348",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.348",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.348"
   },
   "_npmOperationalInternal": {
-    "tmp": "tmp/claude-code_2.1.321_1794250967537_0.028791774104404366",
+    "tmp": "tmp/claude-code_2.1.348_1797354604215_0.4607289174852578",
     "host": "s3://npm-registry-packages-npm-production"
   },
-  "_id": "@anthropic-ai/claude-code@2.1.321",
-  "version": "2.1.321",
+  "_id": "@anthropic-ai/claude-code@2.1.348",
+  "version": "2.1.348",
   "runtimeAssets": {
     "darwin-arm64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.321/darwin-arm64/claude",
-      "sha256": "abc9feeeca8091d51b623291e044cf0528c2f6b74e0c1d6ef671d52c73f7cd3c",
-      "size": 323686048
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/darwin-arm64/claude",
+      "sha256": "a95db1e78c6bc8c8554f5b88f3db8876b0990f60947bfc394bfd6aab237dedfc",
+      "size": 327151168
     },
     "darwin-x64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.321/darwin-x64/claude",
-      "sha256": "f4e04d8726ee1343999679ad745eca2f6d263c2941f132b1fdca4283ee6d5f02",
-      "size": 338384032
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/darwin-x64/claude",
+      "sha256": "45ed6967930db0554af970dd7685b489b8e3462bc819a1191a60efa050c495d9",
+      "size": 306952032
     },
     "linux-x64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.321/linux-x64/claude",
-      "sha256": "426c33815ca6645a772f722fbff10dbf2cbdb124a8aeab733c1365dbf8bbf61f",
-      "size": 341910032
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/linux-x64/claude",
+      "sha256": "4b9d91c439fe61367d06c797a894a59838b82b8b381425660361cf04cfcc5257",
+      "size": 314901248
     },
     "linux-arm64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.321/linux-arm64/claude",
-      "sha256": "6bea0633074627ba79328e00115ed0588c3acf906a8463612b25db696dbfd3f0",
-      "size": 341501368
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/linux-arm64/claude",
+      "sha256": "e39ac5dcb574a0bb2055c2e1b192f9ec81e4a2b9d42fd07e7fa119d04f06f8ee",
+      "size": 337503896
     },
     "win32-x64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.321/win32-x64/claude.exe",
-      "sha256": "e6dae5fc45902b15751f2591a02f51760351c4788c5fd8291b3f1443d40c13a4",
-      "size": 346487456
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/win32-x64/claude.exe",
+      "sha256": "1884bd6f1669c573bb158d6ccb9561fbd0f041f24eb67fa0897cca8c02c8c3fa",
+      "size": 316988064
+    },
+    "win32-arm64": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/win32-arm64/claude.exe",
+      "sha256": "5aaf8838b2ac19bc2e09c11d82693e639b7256291fe7b8862d74fc2f3cdb345f",
+      "size": 335648928
     }
   }
 }

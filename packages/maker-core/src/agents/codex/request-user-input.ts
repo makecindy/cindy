@@ -18,6 +18,17 @@ export function emptyUserInputResponse(questions: readonly Pick<ToolRequestUserI
   return { answers };
 }
 
+export function rejectedUserInputResponse(
+  questions: readonly Pick<ToolRequestUserInputQuestion, 'id'>[],
+  message: string,
+): ToolRequestUserInputResponse {
+  const answers: ToolRequestUserInputResponse['answers'] = Object.create(null);
+  for (const q of questions) {
+    if (q.id) answers[q.id] = { answers: [message] };
+  }
+  return { answers };
+}
+
 export function normalizeRequestUserInputQuestions(
   questions: readonly ToolRequestUserInputQuestion[],
 ): ToolRequestUserInputQuestion[] {
@@ -47,7 +58,6 @@ export function normalizeDynamicAskUserQuestions(args: unknown): ToolRequestUser
       header: typeof q.header === 'string' ? q.header : '',
       question: typeof q.question === 'string' ? q.question : '',
       isOther: q.isOther === true,
-      // Dynamic fallback is a business-choice tool. It must not collect secrets.
       isSecret: false,
       options: rawOptions
         ? rawOptions.map((rawOption) => {
@@ -96,7 +106,6 @@ export function responseFromAskUserAnswers(
         continue;
       }
     } catch {
-      // Single-select answers are plain labels, not JSON.
     }
     out[q.id] = { answers: [raw] };
   }

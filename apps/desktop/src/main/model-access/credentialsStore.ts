@@ -7,43 +7,19 @@ import type { ModelAccessCredentialSource } from '../../shared/modelAccess.js';
 
 const log = createLogger('modelAccessStore');
 
-/**
- * credentialsStore.ts — XD 网关凭据的「endpoint + 来源标记」持久化(main only)。
- * ---------------------------------------------------------------------------
- * key 本身仍存 safeStorage(providerSecretStore 'xd',与手填链路同一份 .enc);
- * 本 store 只管两个非敏感元数据,落 userData JSON:
- *  - source:'server'(登录自动下发)| 'manual'(用户手填);
- *  - endpoint:source='server' 时服务端下发的推理入口。
- *
- * 核心不变量:**endpoint 与 key 同源**——server 下发的 key 配 server 下发的
- * endpoint;无 server 标记(存量手填 key / 从未同步)时 effectiveEndpoint 返回
- * 空串 = 网关不可用(2026-07-17 定案,端点清单的 xdGatewayBaseUrl 已退役)。
- * 杜绝「手填旧 key + 新 endpoint」的撕裂组合。
- *
- * 账号切换:key 由 providerSecretStore.reconcileOwner 负责清理;本 store 的
- * endpoint 残留在无 key 时是惰性数据(所有消费都要求 key 存在),新账号登录后
- * 首次同步成功即覆盖,无需参与账号清理链。
- */
-
 interface PersistedState {
   source: ModelAccessCredentialSource;
-  /** 仅 source='server' 时有值。 */
   endpoint?: string;
 }
 
 export interface ModelAccessCredentialsStore {
   getSource(): ModelAccessCredentialSource | null;
-  /** source='server' 时返回下发的 endpoint;否则 null。 */
   getServerEndpoint(): string | null;
-  /** 服务端下发成功后记录(覆盖旧标记)。 */
   setServerCredentials(endpoint: string): void;
-  /** 用户手填保存成功后记录(manual 无配套 endpoint,effectiveEndpoint 视为网关不可用)。 */
   setManualSource(): void;
-  /** 清除标记(手填 key 被删除等)。 */
   clear(): void;
 }
 
-/** 低层文件 IO,抽出以便注入测试(规则 14)。 */
 export interface CredentialsStoreIo {
   read(): string | null;
   write(text: string): void;
@@ -68,7 +44,6 @@ function defaultIo(): CredentialsStoreIo {
       try {
         fs.unlinkSync(file());
       } catch {
-        /* 不存在即幂等 */
       }
     },
   };
@@ -80,8 +55,7 @@ export function createModelAccessCredentialsStore(
 ): ModelAccessCredentialsStore {
   const resolvedIo = io ?? defaultIo();
   const resolveOwnerId = ownerIdProvider ?? (io ? () => null : () => getActiveAppSession().dataOwnerId);
-  // 内存缓存:读路径(每次会话 spawn / 路由决策都会读 endpoint)零磁盘 IO(规则 10)。
-  let cached: PersistedState | null | undefined; // undefined = 尚未加载
+  let cached: PersistedState | null | undefined;
 
   let cachedOwnerId: string | null | undefined;
 
@@ -123,7 +97,6 @@ export function createModelAccessCredentialsStore(
       if (state === null) resolvedIo.remove();
       else resolvedIo.write(JSON.stringify(state));
     } catch (err) {
-      // 落盘失败只影响下次冷启动的 endpoint 记忆(冷启动首轮同步前网关暂不可用),不阻断主流程。
       log.warn(
         { err: err instanceof Error ? err.message : String(err) },
         'persist model-access credentials meta failed',
@@ -156,7 +129,6 @@ export function createModelAccessCredentialsStore(
 
 let singleton: ModelAccessCredentialsStore | null = null;
 
-/** 进程内单例(默认 userData 文件 IO)。 */
 export function getModelAccessCredentialsStore(): ModelAccessCredentialsStore {
   if (!singleton) singleton = createModelAccessCredentialsStore();
   return singleton;

@@ -472,8 +472,6 @@ describe('SplitGroup', () => {
     });
     const view = renderSplitGroup('session-b');
 
-    // `/cc-agent/new` 没有 activeSessionId，SplitGroupActive 会暂时卸载，但外层
-    // layout 仍在；新任务创建后路由会直接变成 session-c。
     act(() => {
       view.rerender(
         <MemoryRouter>
@@ -1198,7 +1196,6 @@ describe('SplitGroup', () => {
     expect(separator.getAttribute('aria-valuenow')).toBe('55');
 
     act(() => {
-      // 行方向分割线忽略纵向按键，比例保持不变。
       fireEvent.keyDown(separator, { key: 'ArrowUp' });
     });
     root = splitGroupStore.getSnapshot().root;
@@ -1424,8 +1421,6 @@ describe('SplitGroup', () => {
     expect(resolveSessionRouteMock).not.toHaveBeenCalled();
   });
 
-  // 回归保护（follow-up to #9311/#9310）：防止 macOS 常驻滚动条 + 亚像素取整引发的
-  // ResizeObserver 死循环、双轴滚动条互锁死锁以及奇数像素下的 0.5px 接缝偏移。
   it('亚像素取整、经典滚动条级联与回宽解耦均保持确定性整像素布局', () => {
     let resizeCallback: ResizeObserverCallback | null = null;
     const originalResizeObserver = globalThis.ResizeObserver;
@@ -1454,7 +1449,6 @@ describe('SplitGroup', () => {
         );
       const getSeparator = () => view.container.querySelector('[role="separator"]') as HTMLElement;
 
-      // 1. 视口含小数（clientWidth 向上进位为 1040），向下取整后为奇数 1039px（axisSize=1033 -> 半宽 516.5px）。
       Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1040 });
       Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 728 });
       vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
@@ -1484,7 +1478,6 @@ describe('SplitGroup', () => {
       expect(panes1[1]?.style.left).toBe('523px');
       expect(panes1[1]?.style.width).toBe('516px');
 
-      // 2. 单轴高度不足（215 < 220）导致 15px 纵向经典滚动条挤占宽度（560 < 566）时，双轴同步开启滚动。
       Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 560 });
       Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 200 });
       vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
@@ -1508,7 +1501,6 @@ describe('SplitGroup', () => {
       expect(canvas.style.width).toBe('566px');
       expect(canvas.style.height).toBe('220px');
 
-      // 3. 外框回宽到 575×225（已可容纳 566×220）且上一帧滚动条仍使 clientWidth=560/clientHeight=210 时立即解锁隐藏滚动条。
       Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 560 });
       Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 210 });
       vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({

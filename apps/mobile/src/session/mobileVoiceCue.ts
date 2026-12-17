@@ -1,4 +1,9 @@
 import { createAudioPlayer } from 'expo-audio';
+import {
+  VOICE_INPUT_END_CUE_ATTACK_SECONDS,
+  VOICE_INPUT_END_CUE_GAIN_SCALE,
+  voiceInputEndCueAttackGain,
+} from '@cindy/voice-input-core';
 
 export type MobileVoiceCue = {
   fromFrequency: number;
@@ -14,13 +19,9 @@ export type MobileVoiceCue = {
 
 const SAMPLE_RATE = 44_100;
 const SILENCE_TAIL_SECONDS = 0.025;
-// Fallback release if the player never reports completion (cue is ~0.3 s).
 const CUE_RELEASE_TIMEOUT_MS = 3_000;
-// Web Audio exponential ramps cannot start from 0; desktop starts and ends here.
 const SILENT_GAIN = 0.0001;
 
-// Same note and envelope as desktop apps/desktop/src/renderer/voice-input/startCue.ts:
-// a soft attack, a round body, then a short bell-like decay.
 export const MOBILE_VOICE_INTERACTION_NOTE: MobileVoiceCue = {
   fromFrequency: 880,
   toFrequency: 987.77,
@@ -32,7 +33,6 @@ export const MOBILE_VOICE_INTERACTION_NOTE: MobileVoiceCue = {
   attack: 0.008,
 };
 
-// Desktop's end cue: repeat the note, then answer a minor third lower.
 const LOWER_PITCH_RATIO = 2 ** (-3 / 12);
 export const MOBILE_VOICE_END_CUES: readonly MobileVoiceCue[] = [
   MOBILE_VOICE_INTERACTION_NOTE,
@@ -46,30 +46,10 @@ export const MOBILE_VOICE_END_CUES: readonly MobileVoiceCue[] = [
 
 const END_CUE = buildCueDataUri(MOBILE_VOICE_END_CUES);
 
-/**
- * Plays the optional end-of-dictation feedback, matching desktop's end cue.
- *
- * NOTE: there is intentionally NO start cue on mobile. Playing a cue through
- * expo-audio (`createAudioPlayer().play()`) re-activates the shared iOS
- * AVAudioSession, which silently stalls the concurrent AVAudioEngine capture tap
- * — the tap stops delivering PCM after ~300ms with no interruption / route /
- * configuration-change notification, so the recording captures nothing and the
- * ASR server times out waiting for packets. The end cue is safe because it only
- * plays after capture has stopped. Do NOT reintroduce a start cue through
- * expo-audio during capture; if start feedback is ever wanted, it must be played
- * natively in a way that does not touch the active record session.
- *
- * Audio feedback is intentionally best-effort: recording and transcription must
- * not depend on a platform accepting the generated data URI.
- */
 export function playMobileVoiceInputEndCue(): void {
   playCue(END_CUE);
 }
 
-// Players stay referenced until playback ends. expo-audio tears the native
-// player down when its JS object is garbage-collected; an unreferenced player
-// could be collected mid-cue during the UI updates that follow stop, cutting
-// the sound off after its first note.
 const playingCues = new Set<{ release(): void }>();
 
 function playCue(uri: string): void {
@@ -85,7 +65,6 @@ function playCue(uri: string): void {
         try {
           player.release();
         } catch {
-          // Already released.
         }
       },
     };
@@ -96,7 +75,6 @@ function playCue(uri: string): void {
     timer = setTimeout(() => entry.release(), CUE_RELEASE_TIMEOUT_MS);
     player.play();
   } catch {
-    // Optional feedback only.
   }
 }
 
@@ -111,7 +89,6 @@ function buildCueDataUri(cues: readonly MobileVoiceCue[]): string {
   return `data:audio/wav;base64,${encodeBase64(buildWav(samples))}`;
 }
 
-/** Gain at `t` seconds into a cue, reproducing desktop's exponential ramps. */
 export function mobileVoiceCueGain(cue: MobileVoiceCue, t: number): number {
   const ramp = (from: number, to: number, start: number, end: number): number =>
     from * ((to / from) ** Math.min(1, Math.max(0, (t - start) / (end - start))));
@@ -129,14 +106,18 @@ function mixCue(samples: Int16Array, cue: MobileVoiceCue): void {
   for (let i = 0; i < durationSamples && startSample + i < samples.length; i += 1) {
     const frequencyProgress = Math.min(1, i / rampSamples);
     const frequency = cue.fromFrequency * ((cue.toFrequency / cue.fromFrequency) ** frequencyProgress);
-    const envelope = mobileVoiceCueGain(cue, i / SAMPLE_RATE);
+    const time = i / SAMPLE_RATE;
+    const envelope =
+      time < VOICE_INPUT_END_CUE_ATTACK_SECONDS
+        ? voiceInputEndCueAttackGain(cue, time)
+        : mobileVoiceCueGain(cue, time) * VOICE_INPUT_END_CUE_GAIN_SCALE;
     phase += (2 * Math.PI * frequency) / SAMPLE_RATE;
     const next = samples[startSample + i] + Math.round(Math.sin(phase) * envelope * 32767);
     samples[startSample + i] = Math.max(-32768, Math.min(32767, next));
   }
 }
 
-function buildWav(samples: Int16Array): Uint8Array {
+export function buildWav(samples: Int16Array, sampleRate = SAMPLE_RATE): Uint8Array {
   const dataBytes = samples.length * 2;
   const buffer = new ArrayBuffer(44 + dataBytes);
   const view = new DataView(buffer);
@@ -147,8 +128,8 @@ function buildWav(samples: Int16Array): Uint8Array {
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
-  view.setUint32(24, SAMPLE_RATE, true);
-  view.setUint32(28, SAMPLE_RATE * 2, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   writeAscii(view, 36, 'data');

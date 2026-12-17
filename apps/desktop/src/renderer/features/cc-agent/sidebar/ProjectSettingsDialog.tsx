@@ -1,9 +1,13 @@
 import { FileInput, FolderMinus, Pin, PinOff } from 'lucide-react';
 import { extractIpcError } from '@/utils/ipcError';
 import {
+  classifyProjectSettingsSaveErrorKey,
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
-  projectCreationFolderName,
+  projectCreationDirectoryPreview,
+  type ProjectFolderAvailability,
+  type HostProjectAliasesSnapshot,
+  PROJECT_ALIASES_GET_CHANNEL,
 } from '@cindy/maker-shared/project-alias-sync';
 import { deviceLinkProjectKey } from '../../../../shared/projectKeys';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
@@ -20,36 +24,50 @@ import {
   Pencil,
   ChevronDown,
   ImagePlus,
-  Monitor,
   RotateCcw,
   X,
 } from 'lucide-react';
+import { LinkedDeviceIcon } from '@/features/remote-device/LinkedDeviceIcon';
 import { useTranslation } from 'react-i18next';
+import { toast } from '@/lib/toast';
+import { STORAGE_SETTINGS_PATH } from './environmentHealth';
 import {
   isProjectImage,
   isProjectImageDraft,
   PROJECT_EMOJIS,
-  PROJECT_SYMBOLS,
-  PROJECT_ICON_COLORS,
+  hostProjectSymbols,
+  PROJECT_ICON_SOFT_COLORS,
+  PROJECT_ICON_GRADIENT_COLORS,
+  hostProjectIconColors,
+  isProjectIconGradient,
+  projectIconGradientStopCount,
   parseProjectSymbol,
   parseProjectLetters,
   projectLettersValue,
   projectSymbolValue,
   type ProjectIconColor,
+  HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
+  HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_SETTINGS_SET_CHANNEL,
+  type ProjectImportJob,
   projectDirectoryName,
   defaultProjectLetters,
   defaultProjectColor,
   resolveProjectIcon,
+  resolveProjectNotificationsMuted,
+  resolveProjectSettingsNamePatch,
   projectAliasComparisonKey,
   validProjectIcon,
 } from '@cindy/maker-shared/project-alias-sync';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
 import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { FormField } from '@/components/ui/form-field';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useProjectInfo } from '../hooks/useProjectInfo';
+import { upsertProjectImport } from '../lib/projectImportStore';
 import type { ProjectNode } from '../lib/projectGrouping';
 import {
   getDataOwnerGeneration,
@@ -57,6 +75,16 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { ProjectIcon, useAutomaticProjectIcon } from './ProjectIcon';
 import { ProjectIntro, useProjectIntro } from './ProjectIntro';
+function colorSwatchStyle(color: ProjectIconColor) {
+  if (isProjectIconGradient(color)) {
+    const count = projectIconGradientStopCount(color);
+    const stops = Array.from({ length: count }, (_, index) =>
+      `var(--project-icon-${color}-${index}) ${Math.round(index / (count - 1) * 100)}%`);
+    return { background: `linear-gradient(135deg, ${stops.join(', ')})` };
+  }
+  return { backgroundColor: color === 'default' ? 'var(--text-primary)' :
+    `var(--${PROJECT_ICON_SOFT_COLORS.some((item) => item === color) ? 'project-icon-soft' : 'task-tag'}-${color})` };
+}
 export function projectHostKey(project: ProjectNode): string {
   if (!project.deviceLinkDeviceId) return project.projectKey;
   const hosts = new Set(project.sessions.map((session) => session.remoteHostId ?? null));
@@ -67,6 +95,10 @@ export function projectHostKey(project: ProjectNode): string {
     : `local:${project.workingDir}`;
 }
 
+type ProjectSettingsNavigation =
+  | { create?: false; navigate?: never }
+  | { create: boolean; navigate: (path: string) => void | Promise<void> };
+
 export function ProjectSettingsDialog({
   project,
   isPinned = false,
@@ -75,22 +107,24 @@ export function ProjectSettingsDialog({
   onRemove,
   onClose,
   create = false,
+  navigate,
   onCreated,
+  onImportStarted,
 }: {
   project: ProjectNode;
   isPinned?: boolean;
   onTogglePin?: (project: ProjectNode, currentlyPinned: boolean) => void;
   onImport?: (project: ProjectNode) => void;
   onRemove?: (project: ProjectNode) => void;
-  create?: boolean;
   onCreated?(path: string): void;
+  onImportStarted?(job: ProjectImportJob): void;
   onClose(): void;
-}) {
+} & ProjectSettingsNavigation) {
   const { t } = useTranslation();
   const label = (key: string) => t(`projectSettings.${key}`);
   const [intro, closeIntro] = useProjectIntro(create);
   const colorLabel = (color: ProjectIconColor) =>
-    color === 'default' ? label('colors.default') : t(`taskTags.${color}`);
+    color === 'default' ? label('colors.default') : PROJECT_ICON_SOFT_COLORS.some((item) => item === color) || isProjectIconGradient(color) ? label(`colors.${color}`) : t(`taskTags.${color}`);
   const chooseColor = (color: ProjectIconColor) => {
     setPickerColor(color);
     setColorOpen(false);
@@ -114,21 +148,49 @@ export function ProjectSettingsDialog({
   const [name, setName] = useState(project.displayName);
   const nameEdited = useRef(!!project.displayName.trim());
   const [repositoryUrl, setRepositoryUrl] = useState('');
+  const [shallowClone, setShallowClone] = useState(false);
+  const [importParent, setImportParent] = useState<string>();
+  const [previewRevision, refreshPreview] = useState(0);
+  const [importPreview, setImportPreview] = useState<{ key: string; path: string }>();
   const [source, setSource] = useState<'local' | 'repository'>('local');
   const repositoryExpanded = source === 'repository';
   const chooseSource = (next: 'local' | 'repository') => {
     if (next === source) return;
     setSource(next);
+    setImportParent(undefined);
     setRepositoryUrl('');
+    setShallowClone(false);
     setDirectory('');
     setDirectories([]);
     setError(null);
   };
   const repositoryCreation = create && (snapshot?.settingsVersion ?? 0) >= 7;
+  const isBrowserHostClient =
+    typeof window !== 'undefined' && window.electronAPI?.hostConnection?.client === 'browser';
+  const supportsAsyncImport =
+    create &&
+    (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT &&
+    (Boolean(project.deviceLinkDeviceId) || !isBrowserHostClient);
   const automaticDirectory = repositoryCreation && !directory;
-  const directoryPreview = automaticDirectory
-    ? `${snapshot?.creationRoot ?? ''}/${projectCreationFolderName(name || parseProjectRepository(repositoryUrl)?.name || 'Project')}`
-    : directory;
+  const [conflict, setConflict] = useState<ProjectFolderAvailability | null>(null);
+  const formEpoch = useRef(0);
+  useEffect(() => {
+    setConflict(null);
+    return () => { formEpoch.current++; };
+  }, [project.deviceLinkDeviceId, name, directory, source, snapshot?.creationRoot, snapshot?.ownerStamp?.ownerGeneration]);
+  const importName = name || parseProjectRepository(repositoryUrl)?.name || 'Project';
+  const importRoot = importParent ?? snapshot?.creationRoot;
+  const localImport = repositoryExpanded && automaticDirectory && !!snapshot?.creationRootSource &&
+    !project.deviceLinkDeviceId && !isBrowserHostClient;
+  const previewKey = JSON.stringify([importRoot, importParent, importName, previewRevision]);
+  const verifiedPreview = localImport && importPreview?.key === previewKey ? importPreview.path : undefined;
+  const directoryPreview = verifiedPreview ?? (automaticDirectory
+    ? projectCreationDirectoryPreview(
+        repositoryExpanded ? importRoot : snapshot?.creationRoot,
+        snapshot?.platform,
+        name || parseProjectRepository(repositoryUrl)?.name || 'Project',
+      )
+    : directory);
   const changeRepository = (value: string) => {
     const previous = parseProjectRepository(repositoryUrl);
     const next = parseProjectRepository(value);
@@ -138,7 +200,6 @@ export function ProjectSettingsDialog({
   };
   const changeName = (value: string) => {
     nameEdited.current = !!value.trim();
-    // Names such as Design/2027 must not silently become GitHub repositories.
     const address = isExplicitProjectRepositoryAddress(value);
     const repository = repositoryCreation && address ? parseProjectRepository(value) : null;
     if (repository) {
@@ -151,6 +212,8 @@ export function ProjectSettingsDialog({
 
   const [directories, setDirectories] = useState<readonly ProjectDirectory[]>([]);
   const [initialDirectories, setInitialDirectories] = useState<readonly ProjectDirectory[]>([]);
+  const [notificationsMuted, setNotificationsMuted] = useState(false);
+  const [initialNotificationsMuted, setInitialNotificationsMuted] = useState(false);
   const [icon, setIcon] = useState<string | null>(null);
   const [initial, setInitial] = useState<{ name: string; icon: string | null } | null>(null);
   useEffect(() => {
@@ -161,6 +224,9 @@ export function ProjectSettingsDialog({
       const roots = resolveProjectDirectories(snapshot, key) ?? [];
       setDirectories(roots);
       setInitialDirectories(roots);
+      const muted = resolveProjectNotificationsMuted(snapshot, key);
+      setNotificationsMuted(muted);
+      setInitialNotificationsMuted(muted);
     }
   }, [snapshot, initial, key, project.displayName]);
   const initializedCreationKey = useRef(key);
@@ -174,6 +240,7 @@ export function ProjectSettingsDialog({
       )?.alias ?? '';
     const savedIcon = resolveProjectIcon(snapshot, key);
     const savedDirectories = resolveProjectDirectories(snapshot, key) ?? [];
+    const savedMuted = resolveProjectNotificationsMuted(snapshot, key);
     if (directory) {
       setName((current) =>
         !current.trim() || !nameEdited.current
@@ -185,15 +252,17 @@ export function ProjectSettingsDialog({
     setDirectories((current) =>
       JSON.stringify(current) === JSON.stringify(initialDirectories) ? savedDirectories : current,
     );
+    setNotificationsMuted((current) => (current === initialNotificationsMuted ? savedMuted : current));
     setInitial({ name: savedName, icon: savedIcon });
     setInitialDirectories(savedDirectories);
-  }, [create, key, directory, snapshot, initial, initialDirectories]);
+    setInitialNotificationsMuted(savedMuted);
+  }, [create, key, directory, snapshot, initial, initialDirectories, initialNotificationsMuted]);
   const [stage, setStage] = useState<'profile' | 'icon'>('profile');
   const [mode, setMode] = useState<'symbols' | 'emoji' | 'letters' | 'image'>('symbols');
   const [pickerIcon, setPickerIcon] = useState<string | null>(null);
   const [pickerColor, setPickerColor] = useState<ProjectIconColor>('default');
   const letterValue = (text: string, color = pickerColor) =>
-    projectLettersValue(text, (snapshot?.settingsVersion ?? 0) >= 5 ? color : 'default');
+    projectLettersValue(text, (snapshot?.settingsVersion ?? 0) >= 5 && !isProjectIconGradient(color) ? color : 'default');
   const [colorOpen, setColorOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [customEmoji, setCustomEmoji] = useState('');
@@ -206,12 +275,31 @@ export function ProjectSettingsDialog({
   const lock = useRef(false);
   const file = useRef<HTMLInputElement>(null);
   const [owner] = useState(getDataOwnerGeneration);
+  useEffect(() => {
+    if (!localImport) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      const read = importParent
+        ? window.electronAPI.dialog.previewProjectImport({ parent: importParent, name: importName, projectGrantScope })
+        : window.electronAPI.localDb.projectAliases.snapshot({ previewName: importName }).then((reply) =>
+            reply.ownerStamp?.dataOwnerId === owner.dataOwnerId && reply.ownerStamp?.ownerGeneration === owner.generation
+              ? reply.folderAvailability?.availablePath : undefined);
+      void read.then((path) => {
+        if (!current || !isDataOwnerGenerationCurrent(owner)) return;
+        if (path) setImportPreview({ key: previewKey, path });
+        else setError(t('projectSettings.checkLocationFailed'));
+      }).catch(() => { if (current) setError(t('projectSettings.checkLocationFailed')); });
+    }, 120);
+    return () => { current = false; clearTimeout(timer); };
+  }, [localImport, importName, importParent, projectGrantScope, previewKey, owner, t]);
+  const canEditMute = (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const available = !!initial && (snapshot?.settingsVersion ?? 0) >= (create ? 6 : 2);
   const dirty =
     !!initial &&
     ((create && (!!directory.trim() || !!repositoryUrl.trim())) ||
       name.trim() !== initial.name ||
       icon !== initial.icon ||
+      (canEditMute && notificationsMuted !== initialNotificationsMuted) ||
       JSON.stringify(directories) !== JSON.stringify(initialDirectories));
   const leave = (action?: () => void) => {
     if (busy || imageBusy) return;
@@ -222,6 +310,19 @@ export function ProjectSettingsDialog({
     if (dirty) setDiscard(() => finish);
     else finish();
   };
+  const openStorageSettings = async () => {
+    try {
+      if (window.electronAPI.openSettingsNavigation) {
+        await window.electronAPI.openSettingsNavigation('storage');
+      } else if (navigate) {
+        await navigate(STORAGE_SETTINGS_PATH);
+      } else {
+        toast.error(t('settings.navigation.unavailable'));
+      }
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('settings.navigation.unavailable'));
+    }
+  };
   const close = () => {
     if (busy || imageBusy) return;
     if (stage === 'icon') {
@@ -231,11 +332,31 @@ export function ProjectSettingsDialog({
     }
     leave();
   };
-  const save = async () => {
+  const useExisting = async () => {
+    if (conflict?.existingKind !== 'directory' || busy) return;
+    if (project.deviceLinkDeviceId) {
+      setDirectory(conflict.requestedPath);
+      return;
+    }
+    const epoch = formEpoch.current;
+    setBusy(true);
+    try {
+      const picked = await window.electronAPI.dialog.showOpenDirectory({
+        projectGrantScope, defaultPath: conflict.requestedPath,
+      });
+      if (epoch === formEpoch.current && isDataOwnerGenerationCurrent(owner) && picked.success && picked.path)
+        setDirectory(picked.path);
+    } catch {
+      if (epoch === formEpoch.current) setError(label('failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = async (createNumbered = false) => {
     if (
       lock.current ||
       !available ||
-      !dirty ||
+      !dirty || (localImport && !verifiedPreview) ||
       (create && (snapshot?.settingsVersion ?? 0) < 7 && !directory.trim()) ||
       !snapshot?.ownerStamp ||
       !isDataOwnerGenerationCurrent(owner)
@@ -251,38 +372,89 @@ export function ProjectSettingsDialog({
     const value: {
       name?: string;
       icon?: string | null;
+      notificationsMuted?: boolean;
       directories?: readonly ProjectDirectory[];
     } = {};
-    if (name.trim() !== initial!.name) value.name = name.trim() === defaultName ? '' : name.trim();
-    if (create && !directory && name.trim()) value.name = name.trim();
+    const nextName = resolveProjectSettingsNamePatch({
+      create,
+      directory,
+      name,
+      initialName: initial!.name,
+      defaultName,
+      nameEdited: nameEdited.current,
+    });
+    if (nextName !== undefined) value.name = nextName;
     if (icon !== initial!.icon) value.icon = icon;
+    if (canEditMute && notificationsMuted !== initialNotificationsMuted) {
+      value.notificationsMuted = notificationsMuted;
+    }
     if (
       (create && resolveProjectDirectories(snapshot, key) === undefined) ||
       JSON.stringify(directories) !== JSON.stringify(initialDirectories)
     )
       value.directories = directories;
+    const isRepositoryImport = create && repositoryExpanded && !!repositoryUrl.trim();
     try {
+      if (automaticDirectory && !repositoryExpanded && (snapshot.settingsVersion ?? 0) >= 8 && !createNumbered) {
+        const epoch = formEpoch.current;
+        const reply = (project.deviceLinkDeviceId
+          ? await window.electronAPI.deviceLink.invoke(project.deviceLinkDeviceId, PROJECT_ALIASES_GET_CHANNEL, [{ previewName: name }])
+          : await window.electronAPI.localDb.projectAliases.snapshot({ previewName: name })) as HostProjectAliasesSnapshot;
+        if (formEpoch.current !== epoch || !isDataOwnerGenerationCurrent(owner)) return;
+        if (!reply?.folderAvailability || reply.ownerStamp?.dataOwnerId !== snapshot.ownerStamp.dataOwnerId ||
+            reply.ownerStamp?.ownerGeneration !== snapshot.ownerStamp.ownerGeneration) {
+          setError(label("checkLocationFailed"));
+          return;
+        }
+        if (reply.folderAvailability.existingKind) {
+          setConflict(reply.folderAvailability);
+          return;
+        }
+      }
+      const isAsyncRepositoryImport = isRepositoryImport && supportsAsyncImport;
       const request = {
         create,
         ...(create && repositoryUrl.trim() ? { repositoryUrl: repositoryUrl.trim() } : {}),
+        ...(localImport && importParent ? { importParent } : {}),
+        ...(verifiedPreview ? { previewPath: verifiedPreview } : {}),
+        ...(isAsyncRepositoryImport ? { asyncImport: true } : {}),
+        ...(isAsyncRepositoryImport && shallowClone ? { shallow: true } : {}),
         projectKey: key,
         field: 'profile' as const,
         value,
         projectGrantScope,
         ...snapshot.ownerStamp,
       };
-      let result: { createdProjectKey?: string };
+      let result: { createdProjectKey?: string; importJob?: ProjectImportJob };
       if (project.deviceLinkDeviceId) {
         result = (await window.electronAPI.deviceLink.invoke(
           project.deviceLinkDeviceId,
           PROJECT_SETTINGS_SET_CHANNEL,
           [request],
-        )) as { createdProjectKey?: string };
+        )) as { createdProjectKey?: string; importJob?: ProjectImportJob };
         if ('name' in value && directory && isDataOwnerGenerationCurrent(owner))
           await window.electronAPI.localDb.projectAliases.delete(
             deviceLinkProjectKey(project.deviceLinkDeviceId, directory),
           );
       } else result = await window.electronAPI.localDb.projectAliases.updateInfo(request);
+      if (result?.importJob) {
+        if (isDataOwnerGenerationCurrent(owner)) {
+          const currentJob = upsertProjectImport(project.deviceLinkDeviceId, result.importJob);
+          if (currentJob?.status === 'completed') {
+            const createdDirectory = currentJob.createdProjectKey?.startsWith('local:')
+              ? currentJob.createdProjectKey.slice(6)
+              : currentJob.directory;
+            if (create) onCreated?.(createdDirectory);
+          } else if (
+            currentJob &&
+            (currentJob.status === 'cloning' || currentJob.status === 'cancelling')
+          ) {
+            onImportStarted?.(currentJob);
+          }
+          onClose();
+        }
+        return;
+      }
       const createdDirectory = result?.createdProjectKey?.startsWith('local:')
         ? result.createdProjectKey.slice(6)
         : directory;
@@ -291,8 +463,18 @@ export function ProjectSettingsDialog({
         onClose();
       }
     } catch (error) {
-      if (extractIpcError(error)?.code !== 'MUTATION_CANCELLED')
-        setError(label(create ? 'createFailed' : 'failed'));
+      if (localImport) refreshPreview((n) => n + 1);
+      const parsedError = extractIpcError(error);
+      if (parsedError?.code !== 'MUTATION_CANCELLED') {
+        setError(
+          label(
+            classifyProjectSettingsSaveErrorKey(parsedError?.message ?? '', {
+              create,
+              isRepositoryImport,
+            }),
+          ),
+        );
+      }
     } finally {
       lock.current = false;
       setBusy(false);
@@ -383,10 +565,9 @@ export function ProjectSettingsDialog({
     (mode === 'emoji' &&
       !!customEmoji &&
       (!validProjectIcon(customEmoji) || customEmoji.includes(':')));
-  const symbols = PROJECT_SYMBOLS.filter((item) =>
+  const symbols = hostProjectSymbols(snapshot?.settingsVersion).filter((item) =>
     `${item.name} ${item.keywords}`.toLowerCase().includes(query.toLowerCase().trim()),
   );
-  // The first new project on this computer starts with the introduction; the form follows it.
   if (intro) return <ProjectIntro open onClose={closeIntro} />;
   return (
     <>
@@ -556,21 +737,63 @@ export function ProjectSettingsDialog({
                       </FormField>
                       {busy && repositoryUrl && (
                         <p role="status" className="text-13 text-[var(--text-secondary)]">
-                          {label('cloning')}
+                          {label(supportsAsyncImport ? 'startingClone' : 'cloning')}
                         </p>
+                      )}
+                      {supportsAsyncImport && (
+                        <div className="flex items-start justify-between gap-4 pt-2">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <label
+                              htmlFor="project-shallow-clone-switch"
+                              className="block text-14 font-medium text-[var(--text-primary)]"
+                            >
+                              {label('shallowClone')}
+                            </label>
+                            <p className="text-12 text-[var(--text-secondary)]">
+                              {label('shallowCloneHint')}
+                            </p>
+                          </div>
+                          <Switch
+                            id="project-shallow-clone-switch"
+                            checked={shallowClone}
+                            disabled={busy || !available}
+                            onCheckedChange={setShallowClone}
+                            aria-label={label('shallowClone')}
+                          />
+                        </div>
                       )}
                     </div>
                   )}
                   <div className="flex flex-col gap-3 border-t border-[var(--border-default)] pt-5">
                     <div className="flex items-center gap-2 text-13 text-[var(--text-secondary)]">
-                      <Monitor size={15} />
+                      <LinkedDeviceIcon deviceId={project.deviceLinkDeviceId ?? 'self'} size={15} />
                       <span>{project.deviceLinkDeviceName || label('thisComputer')}</span>
                     </div>
-                    <ProjectDirectoriesEditor
+                    {conflict && (
+                      <div className="flex flex-col gap-2" role="status">
+                        <p className="select-text break-all text-13">{label(conflict.existingKind === 'directory' ? 'folderExists' : 'pathOccupied')} {conflict.requestedPath}</p>
+                        <p className="select-text break-all text-12 text-[var(--text-secondary)]">{conflict.availablePath}</p>
+                        <div className="flex flex-wrap gap-2">
+                          {conflict.existingKind === 'directory' && (
+                            <Button variant="cta" disabled={busy} onClick={() => void useExisting()}>{label('useExistingFolder')}</Button>
+                          )}
+                          <Button variant="secondary" disabled={busy} onClick={() => void save(true)}>
+                            {t('projectSettings.createNamedFolder', { name: projectDirectoryName(conflict.availablePath) })}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                    {!conflict && (<ProjectDirectoriesEditor
+                      importLocation={localImport ? {
+                        source: importParent ? label('thisImport') :
+                          t(snapshot?.creationRootSource === 'setting' ? 'settings.defaults.customizedBadge' :
+                            snapshot?.creationRootSource === 'inferred' ? 'settings.about.storage.projectsRootInferred' : 'settings.about.storage.projectsRootDefault'),
+                        openSettings: () => leave(openStorageSettings),
+                      } : undefined}
                       mainDirectory={directoryPreview}
                       automatic={automaticDirectory}
                       onChooseMainDirectory={
-                        repositoryCreation && source === 'local'
+                        repositoryCreation && (source === 'local' || localImport)
                           ? async () => {
                               if (project.deviceLinkDeviceId) {
                                 setRemoteBrowse('main');
@@ -584,8 +807,10 @@ export function ProjectSettingsDialog({
                                   result.success &&
                                   result.path &&
                                   isDataOwnerGenerationCurrent(owner)
-                                )
-                                  setDirectory(result.path);
+                                ) {
+                                  if (localImport) setImportParent(result.path);
+                                  else setDirectory(result.path);
+                                }
                               } catch {
                                 setError(label('failed'));
                               }
@@ -618,8 +843,30 @@ export function ProjectSettingsDialog({
                           ? () => setRemoteBrowse(directoryPreview ? 'additional' : 'main')
                           : undefined
                       }
-                    />
+                    />)}
                   </div>
+                  {canEditMute && (
+                    <div className="flex items-start justify-between gap-4 border-t border-[var(--border-default)] pt-5">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <label
+                          htmlFor="project-notifications-muted-switch"
+                          className="block text-14 font-medium text-[var(--text-primary)]"
+                        >
+                          {label('muteNotifications')}
+                        </label>
+                        <p className="text-12 text-[var(--text-secondary)]">
+                          {label('muteNotificationsHint')}
+                        </p>
+                      </div>
+                      <Switch
+                        id="project-notifications-muted-switch"
+                        checked={notificationsMuted}
+                        disabled={busy || !available}
+                        onCheckedChange={setNotificationsMuted}
+                        aria-label={label('muteNotifications')}
+                      />
+                    </div>
+                  )}
                 {onTogglePin && (
                   <div className="flex flex-col items-start gap-1 border-t border-[var(--border-default)] pt-3">
                     <Button variant="secondary" tone="quiet" disabled={busy} onClick={() => leave(() => onTogglePin(project, isPinned))}>
@@ -683,6 +930,7 @@ export function ProjectSettingsDialog({
                     onValueChange={(value) => {
                       setMode(value);
                       if (value === 'letters') {
+                        if (isProjectIconGradient(pickerColor)) setPickerColor('default');
                         const next = letters || defaultProjectLetters(name.trim() || defaultName);
                         setLetters(next);
                         if (validProjectIcon(`text:${next}`)) setPickerIcon(letterValue(next));
@@ -714,12 +962,7 @@ export function ProjectSettingsDialog({
                           >
                             <span
                               className="size-4 shrink-0 rounded-full border border-[var(--border-default)]"
-                              style={{
-                                backgroundColor:
-                                  pickerColor === 'default'
-                                    ? 'var(--text-primary)'
-                                    : `var(--task-tag-${pickerColor})`,
-                              }}
+                              style={colorSwatchStyle(pickerColor)}
                             />
                             <span className="truncate">{colorLabel(pickerColor)}</span>
                             <ChevronDown size={14} className="shrink-0" />
@@ -745,13 +988,16 @@ export function ProjectSettingsDialog({
                               </span>
                               {pickerColor === 'default' && <Check size={14} />}
                             </Button>
-                            <div
-                              className="grid grid-cols-6 gap-1"
-                              role="group"
-                              aria-label={t('taskTags.color')}
-                            >
-                              {PROJECT_ICON_COLORS.filter((color) => color !== 'default').map(
-                                (color) => (
+                            {(['soft', 'vivid', 'gradient'] as const).map((group) => {
+                              const available = hostProjectIconColors(snapshot?.settingsVersion, mode === 'letters');
+                              const colors = available.filter((color) => group === 'soft'
+                                ? PROJECT_ICON_SOFT_COLORS.some((item) => item === color)
+                                : group === 'gradient' ? isProjectIconGradient(color)
+                                  : color !== 'default' && !PROJECT_ICON_SOFT_COLORS.some((item) => item === color) && !isProjectIconGradient(color));
+                              return colors.length ? <div key={group}>
+                                <div className="px-2 text-12 text-[var(--text-secondary)]">{label(`colors.${group}`)}</div>
+                                <div className="grid grid-cols-6 gap-1" role="group" aria-label={label(`colors.${group}`)}>
+                                  {colors.map((color) => (
                                   <Button
                                     key={color}
                                     variant="secondary"
@@ -766,13 +1012,14 @@ export function ProjectSettingsDialog({
                                     >
                                       <span
                                         className="size-5 rounded-full border border-[var(--border-default)]"
-                                        style={{ backgroundColor: `var(--task-tag-${color})` }}
+                                        style={colorSwatchStyle(color)}
                                       />
                                     </span>
                                   </Button>
-                                ),
-                              )}
-                            </div>
+                                  ))}
+                                </div>
+                              </div> : null;
+                            })}
                           </div>
                         </PopoverContent>
                       </Popover>
@@ -780,7 +1027,7 @@ export function ProjectSettingsDialog({
                   )}
                   {mode === 'symbols' ? (
                     <>
-                      <Input
+                      <SearchInput
                         value={query}
                         onChange={setQuery}
                         placeholder={label('search')}
@@ -896,7 +1143,7 @@ export function ProjectSettingsDialog({
                   disabled={
                     !available ||
                     (stage === 'profile'
-                      ? !dirty ||
+                      ? !!conflict || !dirty || (localImport && !verifiedPreview) ||
                         (create && (snapshot?.settingsVersion ?? 0) < 7 && !directory.trim())
                       : pickerInvalid)
                   }

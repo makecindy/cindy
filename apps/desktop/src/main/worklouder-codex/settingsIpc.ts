@@ -1,10 +1,9 @@
-/** Testable business logic behind the Work Louder Codex Micro settings IPC. */
-
 import {
   WORKLOUDER_CODEX_AGENT_SLOT_COUNT,
   WORKLOUDER_CODEX_ANALOG_DIRECTIONS,
   WORKLOUDER_CODEX_COMMAND_SLOTS,
   WORKLOUDER_CODEX_ENCODER_ACTIONS,
+  WORKLOUDER_CODEX_TASK_TITLE_MAX_LENGTH,
   WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS,
   isWorkLouderCodexAgentSource,
   isWorkLouderCreatorProgrammableKey,
@@ -123,9 +122,6 @@ function parseLayout(value: unknown): WorkLouderCodexLayout {
       'analogStick',
       'encoder',
       'encoderMode',
-      // `voiceButtonMode` was dropped: the microphone key follows Cindy's own
-      // microphone and has no mode. Still accepted so a settings object saved
-      // by an older build round-trips instead of being rejected outright.
       'voiceButtonMode',
       'separateMicrophoneKeys',
       'merges',
@@ -317,22 +313,12 @@ export function createWorkLouderCodexSettingsIpc(deps: WorkLouderCodexSettingsIp
       await deps.openInputMonitoringSettings();
     },
 
-    /**
-     * Re-check whether the device is still attached, and return the state that
-     * results. Fire-and-forget at the host layer, so the caller polls this to
-     * notice an unplug rather than waiting for a push that never comes.
-     */
     probe(event: unknown): WorkLouderAccessoriesState {
       deps.assertTrustedSender(event);
       deps.probeDevice();
       return deps.getState();
     },
 
-    /**
-     * Take the sidebar's task list for the agent keys. The renderer is the only
-     * side that sees tasks on linked machines, and the only side that knows
-     * which machine filter is applied.
-     */
     publishTasks(event: unknown, value: unknown): void {
       deps.assertTrustedSender(event);
       if (!Array.isArray(value)) {
@@ -349,7 +335,10 @@ export function createWorkLouderCodexSettingsIpc(deps: WorkLouderCodexSettingsIp
         if (row.title !== null && typeof row.title !== 'string') {
           throwIpcError('INVALID_PARAMS', 'Work Louder Codex task title is invalid');
         }
-        if (typeof row.title === 'string' && row.title.length > 512) {
+        if (
+          typeof row.title === 'string' &&
+          row.title.length > WORKLOUDER_CODEX_TASK_TITLE_MAX_LENGTH
+        ) {
           throwIpcError('INVALID_PARAMS', 'Work Louder Codex task title is too long');
         }
         if (

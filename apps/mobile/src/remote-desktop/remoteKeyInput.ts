@@ -2,9 +2,7 @@ export type RemoteKeyEvent = { kind: "key"; code: string; down: boolean };
 export type KeyLatch = "held" | "once" | "locked";
 
 const REMOTE_MODIFIERS = ["ControlLeft", "AltLeft", "ShiftLeft", "MetaLeft"];
-/** Fn only changes which code a key sends; hosts never receive it. */
 export const KEY_FN = "Fn";
-/** Hosts cannot toggle a real Caps Lock, so letters send Shift instead. */
 export const KEY_CAPS = "CapsLock";
 const FN_LAYER: Record<string, string> = {
   ...Object.fromEntries(
@@ -27,12 +25,6 @@ function isLatchable(code: string) {
   return code === KEY_FN || REMOTE_MODIFIERS.includes(code);
 }
 
-/**
- * Key state for every finger on the keyboard. A modifier reaches the host only
- * with a key, so tapping Win or Alt alone cannot open a host menu. Holding it
- * chords with the keys pressed meanwhile; tapping it applies to the next key,
- * tapping again locks it, and a third tap clears it.
- */
 export class RemoteKeyInput {
   private held = new Map<string | number, { code: string; used: boolean }>();
   private presses = new Map<string | number, string[]>();
@@ -46,7 +38,6 @@ export class RemoteKeyInput {
     return this.latches.get(code) ?? null;
   }
 
-  /** True when letters would be typed in upper case. */
   uppercase() {
     return (this.latch("ShiftLeft") !== null) !== this.caps;
   }
@@ -78,8 +69,6 @@ export class RemoteKeyInput {
     this.presses.set(touch, keys);
     for (const [key, latch] of this.latches)
       if (latch === "once") this.latches.delete(key);
-    // The host's modifiers must match this press, not whatever an earlier,
-    // still-held key needed: a used one-shot Shift must not reach the next key.
     const stale = this.remote
       .filter((key) => REMOTE_MODIFIERS.includes(key) && !keys.includes(key))
       .reverse();
@@ -115,26 +104,17 @@ export class RemoteKeyInput {
     return released.map((code) => ({ kind: "key", code, down: false }));
   }
 
-  /** Lets go of everything held on the host, keeping this input's own record. */
   suspend(): RemoteKeyEvent[] {
     return [...this.remote]
       .reverse()
       .map((code) => ({ kind: "key", code, down: false }));
   }
 
-  /**
-   * Presses again the modifiers this input still holds. A shortcut sent around it
-   * (the strip's undo, search) lets go of the modifiers it used, which may be
-   * ones the user is still holding.
-   */
   resync(): RemoteKeyEvent[] {
-    // Only modifiers come back: a typing key's down is the keystroke itself, so
-    // replaying a held one would type it again. Its touch release stays harmless.
     this.remote = this.remote.filter((code) => REMOTE_MODIFIERS.includes(code));
     return this.remote.map((code) => ({ kind: "key", code, down: true }));
   }
 
-  /** Forgets everything; the caller tells the host to release its keys. */
   reset() {
     this.held.clear();
     this.presses.clear();

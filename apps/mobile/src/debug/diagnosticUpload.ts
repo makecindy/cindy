@@ -1,6 +1,5 @@
 import { restoreDiagnosticEvents } from "./diagnosticEvents";
 
-/** Desktop SLS web-tracking wire contract, with mobile's narrower event projection. */
 export interface DiagnosticUploadTarget {
   region: string;
   project: string;
@@ -49,7 +48,6 @@ export type DiagnosticUploadResult =
   | { kind: "uploaded"; uploadCode: string; count: number }
   | { kind: "unavailable" | "consentRequired" | "empty" | "failed" };
 
-/** Dependencies keep tests offline and keep native/auth modules out of the wire contract. */
 export interface DiagnosticUploadDeps {
   rawTarget: string;
   region: string;
@@ -71,7 +69,6 @@ export async function uploadDiagnosticSnapshot(
     if (!(await deps.consent())) return { kind: "consentRequired" };
     const events = restoreDiagnosticEvents(await deps.snapshot());
     if (!events.length) return { kind: "empty" };
-    // Same readable alphabet and region-prefixed format as desktop; rejection sampling avoids bias.
     const alphabet = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
     const limit = Math.floor(256 / alphabet.length) * alphabet.length;
     let code = "";
@@ -104,7 +101,6 @@ export async function uploadDiagnosticSnapshot(
       })),
     });
     const size = new TextEncoder().encode(body).byteLength;
-    // 500 bounded events fit in one desktop-sized batch. Refuse, never silently truncate a payload.
     if (size > 1024 * 1024) return { kind: "failed" };
     if (!(await deps.consent())) return { kind: "consentRequired" };
     const controller = new AbortController();

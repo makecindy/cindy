@@ -13,10 +13,6 @@ export interface DiffResult {
   deletions: number;
 }
 
-/**
- * Find the git repository root for the given working directory.
- * Throws if not inside a git repository (D5: project-context strictly requires git).
- */
 export async function findRepoRoot(cwd: string): Promise<string> {
   const git: SimpleGit = simpleGit(cwd);
   try {
@@ -36,13 +32,8 @@ export async function getCurrentHead(repoRoot: string): Promise<string> {
   return sha.trim();
 }
 
-/**
- * Compute file-level diff stats between two commits (or commit..HEAD).
- * Returns the list of changed files (relative to repo root) and aggregate line counts.
- */
 export async function getDiff(repoRoot: string, fromRef: string, toRef = 'HEAD'): Promise<DiffResult> {
   const git = simpleGit(repoRoot);
-  // simple-git diffSummary parses `git diff --shortstat --numstat`.
   const summary = await git.diffSummary([`${fromRef}..${toRef}`]);
   return {
     files: summary.files.map((f) => f.file),
@@ -56,9 +47,6 @@ export async function getDiff(repoRoot: string, fromRef: string, toRef = 'HEAD')
   };
 }
 
-/**
- * Get the raw unified-diff text for a specific set of files. Used to feed agent adapter.
- */
 export async function getDiffText(
   repoRoot: string,
   fromRef: string,

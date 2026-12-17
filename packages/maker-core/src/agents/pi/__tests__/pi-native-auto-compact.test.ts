@@ -1,8 +1,3 @@
-/**
- * Pi owns automatic threshold and overflow compaction. Cindy observes the native
- * events and only latches deterministic failures for the next-send rollover.
- */
-
 import fsSync, { promises as fs, existsSync, mkdtempSync, mkdirSync, realpathSync, renameSync, symlinkSync, unlinkSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,6 +10,10 @@ const knobs = vi.hoisted(() => ({
   spawnArgs: [] as string[],
   compactCalls: [] as Array<Record<string, unknown>>,
   compactHold: null as null | Promise<void>,
+  compactResult: { success: true, data: {} } as { success: boolean; data?: unknown; error?: string },
+  compactContextTokens: null as number | null,
+  compactClearsUsage: false,
+  outputLimited: undefined as boolean | undefined,
   rpcCalls: [] as Array<Record<string, unknown>>,
   switchSessionSuccess: true,
   bridgeAckSuccess: true,
@@ -75,8 +74,18 @@ vi.mock("../rpc-client.js", () => ({
       knobs.rpcCalls.push(cmd);
       if (cmd.type === 'get_messages') return { success: true, data: { messages: knobs.contextMessages } };
       if (cmd.type === 'get_commands') return { success: true, data: { commands: [
-        { name: 'cindy-native-provider-refresh', source: 'extension' },
+        { name: 'cindy-native-provider-refresh', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } },
+        ...(knobs.outputLimited !== undefined ? [{ name: 'cindy-retry-history', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } }] : []),
       ] } };
+      if (cmd.type === 'prompt' && typeof cmd.message === 'string' && cmd.message.startsWith('/cindy-retry-history ')) {
+        const { nonce } = JSON.parse(decodeURIComponent(cmd.message.split(' ')[1]!));
+        knobs.onEvent?.({ type: 'extension_ui_request', method: 'notify',
+          message: `cindy:retry-history:${nonce}:${JSON.stringify({ leafId: null, branch: null,
+            outputLimited: knobs.outputLimited, contextUsage: {
+              tokens: knobs.contextTokens, contextWindow: knobs.runtimeContextWindow,
+            } })}` });
+        return { success: true };
+      }
       if (cmd.type === 'prompt' && typeof cmd.message === 'string' && cmd.message.startsWith('/cindy-native-provider-refresh ')) {
         const nonce = cmd.message.split(' ')[1];
         knobs.onEvent?.({ type: 'extension_ui_request', method: 'input',
@@ -114,7 +123,9 @@ vi.mock("../rpc-client.js", () => ({
       if (cmd.type === "compact") {
         knobs.compactCalls.push(cmd);
         if (knobs.compactHold) await knobs.compactHold;
-        return { success: true, data: {} };
+        if (knobs.compactContextTokens !== null) knobs.contextTokens = knobs.compactContextTokens;
+        if (knobs.compactClearsUsage) knobs.contextTokens = null;
+        return knobs.compactResult;
       }
       if (cmd.type === "set_auto_compaction") {
         return knobs.autoCompactionSuccess
@@ -141,7 +152,6 @@ vi.mock("../rpc-client.js", () => ({
         if (!knobs.switchSessionSuccess) {
           return { success: false, error: "reload denied" };
         }
-        // Real Pi reconstructs from the process' original CLI route.
         knobs.runtimeProvider = "cindy";
         knobs.runtimeModel = "m";
         knobs.runtimeContextWindow = 200_000;
@@ -211,6 +221,10 @@ describe("PiAgent native auto-compaction ownership", () => {
     knobs.spawnArgs = [];
     knobs.compactCalls = [];
     knobs.compactHold = null;
+    knobs.compactResult = { success: true, data: {} };
+    knobs.compactContextTokens = null;
+    knobs.compactClearsUsage = false;
+    knobs.outputLimited = undefined;
     knobs.rpcCalls = [];
     knobs.switchSessionSuccess = true;
     knobs.bridgeAckSuccess = true;
@@ -329,7 +343,6 @@ describe("PiAgent native auto-compaction ownership", () => {
         logout: async () => {},
         getAuthEnv: async () => ({}),
       },
-      // Keep a host threshold here to prove PiAgent no longer consumes it.
       runtimeConfig: {
         endpoint: "http://127.0.0.1:9",
         autoCompactThresholdPct: 75,
@@ -368,16 +381,132 @@ describe("PiAgent native auto-compaction ownership", () => {
     });
   }
 
-  function settleWithUsage(input: number): void {
+  function settleWithUsage(input: number, stopReason = 'stop'): void {
     knobs.onEvent?.({
       type: "message_end",
       message: {
         role: "assistant",
+        stopReason,
         usage: { input, cacheRead: 0, cacheWrite: 0, output: 8 },
       },
     });
     knobs.onEvent?.({ type: "agent_settled" });
   }
+
+  it('does not inspect retry history on a fresh ordinary send', async () => {
+    knobs.outputLimited = false;
+    const handle = await start();
+    try {
+      knobs.rpcCalls = [];
+      await handle.send({ type: 'user', content: 'Hello' });
+      expect(knobs.rpcCalls.map(call => call.type)).toEqual(['prompt']);
+    } finally { await handle.close(); }
+  });
+
+  it.each([false, true])('compacts a saturated output-limit continuation before dispatch (restored=%s)', async (restored) => {
+    knobs.outputLimited = true;
+    knobs.contextTokens = 199_000;
+    knobs.compactContextTokens = 30_000;
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'saturated', workingDir: cwd, model: 'm', ...(restored ? { resumeSessionId: '/mock/s.jsonl' } : {}),
+    });
+    try {
+      if (!restored) settleWithUsage(199_000, 'length');
+      knobs.rpcCalls = [];
+      await handle.send({ type: 'user', content: 'Continue the incomplete task' });
+      expect(knobs.compactCalls).toHaveLength(1);
+      const compact = knobs.rpcCalls.findIndex(call => call.type === 'compact');
+      const prompt = knobs.rpcCalls.findIndex(call => call.type === 'prompt' && String(call.message).includes('Continue the incomplete task'));
+      expect(compact).toBeGreaterThan(-1);
+      expect(prompt).toBeGreaterThan(compact);
+      expect(knobs.rpcCalls.slice(compact + 1, prompt).some(call => call.type === 'get_session_stats')).toBe(true);
+      expect(knobs.rpcCalls.some(call => call.type === 'switch_session')).toBe(false);
+    } finally { await handle.close(); }
+  });
+
+  it.each([
+    ['normal output exhaustion', true, 20_000],
+    ['normal full context', false, 199_000],
+  ] as const)('preserves %s without a forced recovery compact', async (_label, limited, tokens) => {
+    knobs.outputLimited = limited;
+    knobs.contextTokens = tokens;
+    const handle = await start();
+    try {
+      settleWithUsage(tokens, limited ? 'length' : 'stop');
+      await handle.send({ type: 'user', content: 'Continue' });
+      expect(knobs.compactCalls).toEqual([]);
+      expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Continue')).toBe(true);
+    } finally { await handle.close(); }
+  });
+
+  it('uses the native post-compaction estimate until live usage is available', async () => {
+    knobs.outputLimited = true;
+    knobs.contextTokens = 199_000;
+    knobs.compactResult = { success: true, data: { tokensBefore: 199_000, estimatedTokensAfter: 30_000 } };
+    const handle = await start();
+    try {
+      settleWithUsage(199_000, 'length');
+      knobs.compactClearsUsage = true;
+      await handle.send({ type: 'user', content: 'Continue' });
+      expect(knobs.compactCalls).toHaveLength(1);
+      expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Continue')).toBe(true);
+    } finally { await handle.close(); }
+  });
+
+  it.each(['noop', 'failed', 'unchanged', 'still-full', 'unknown-before', 'unknown-after'])(
+    'does not resend saturated output-limit context when compaction is %s', async (mode) => {
+      knobs.outputLimited = true;
+      knobs.contextTokens = mode === 'unknown-before' ? null : 199_000;
+      if (mode === 'noop') knobs.compactResult = { success: false, error: 'Nothing to compact' };
+      if (mode === 'failed') knobs.compactResult = { success: false, error: 'compaction provider unavailable' };
+      if (mode === 'still-full') knobs.compactContextTokens = 195_000;
+      const handle = await start();
+      const warn = vi.spyOn(noopLogger, 'warn');
+      try {
+        settleWithUsage(199_000, 'length');
+        if (mode === 'unknown-after') {
+          knobs.compactClearsUsage = true;
+        }
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const error = await handle.send({ type: 'user', content: 'Retry' }).then(() => null, cause => cause);
+          expect(error).toMatchObject({
+            diagnostic: 'pi-retry-context-unavailable',
+          });
+          expect(error).not.toHaveProperty('cause');
+          expect(String(error)).not.toContain('compaction provider unavailable');
+        }
+        expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Retry')).toBe(false);
+        expect(knobs.rpcCalls.some(call => call.type === 'switch_session')).toBe(false);
+        expect(warn.mock.calls).toEqual(mode === 'failed' ? Array.from({ length: 2 }, () => [
+          'pi context retry recovery failed',
+          { operation: 'retry-context', stage: 'compact', diagnostic: 'pi-retry-context-unavailable' },
+        ]) : []);
+      } finally { await handle.close(); }
+    },
+  );
+
+  it.each([false, true])('does not dispatch a cancelled retry after native compaction finishes (failed=%s)', async (failed) => {
+    knobs.outputLimited = true;
+    knobs.contextTokens = 199_000;
+    knobs.compactContextTokens = 30_000;
+    let release!: () => void;
+    knobs.compactHold = new Promise<void>(resolve => { release = resolve; });
+    const handle = await start();
+    const controller = new AbortController();
+    const warn = vi.spyOn(noopLogger, 'warn');
+    if (failed) knobs.compactResult = { success: false, error: 'private compaction response' };
+    try {
+      settleWithUsage(199_000, 'length');
+      const send = handle.send({ type: 'user', content: 'Retry after compact' }, { signal: controller.signal })
+        .then(() => null, error => error);
+      await vi.waitFor(() => expect(knobs.compactCalls).toHaveLength(1));
+      controller.abort();
+      release();
+      expect(await send).toBeInstanceOf(Error);
+      expect(warn).not.toHaveBeenCalled();
+      expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Retry after compact')).toBe(false);
+    } finally { release(); await handle.close(); }
+  });
 
   it.each(['ordinary', 'disabled', 'bot-allow', 'bot-deny', 'bot-failed', 'bot-disabled', 'bot-missing', 'bot-user-collision', 'bot-global-disabled'] as const)('loads managed skills through explicit paths: %s', async (mode) => {
     const skill = path.join(agentHome, 'managed', 'learn', 'SKILL.md');
@@ -417,9 +546,6 @@ describe("PiAgent native auto-compaction ownership", () => {
     } finally {await handle.close();}
   });
 
-  // 350 real skill files + 350 session junctions make this case load-sensitive on the
-  // shared Windows PR runners (repeated "Test timed out in 5000ms", #5350). Only the
-  // Windows budget is widened; the fixture size and every assertion stay as in #5318.
   it('keeps hundreds of long managed skill paths out of Windows argv and cleans only session links', {
     timeout: process.platform === 'win32' ? 30_000 : 5_000,
   }, async () => {
@@ -714,8 +840,6 @@ describe("PiAgent native auto-compaction ownership", () => {
     await handle.close();
   });
 
-  // 任务级预算的按模型保留量（buildPiSettingsJsonContent 的 pct=75）：
-  //   reserve = ceil(window - budget * 0.75)
   const budgetReserve = (window: number, budget: number): number =>
     Math.ceil(window - budget * 0.75);
 
@@ -728,11 +852,26 @@ describe("PiAgent native auto-compaction ownership", () => {
     });
   }
 
+  it("bounds recent history per model when the full working threshold fits inside Pi's default retention", async () => {
+    const deps = buildDeps();
+    deps.resolveModelContextLimit = (_provider, model) => model === 'm' ? 32_768 : null;
+    deps.resolveModelCompactionPct = (_provider, model) => model === 'm' ? 60 : null;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'small-budget', workingDir: cwd, model: 'm',
+    });
+    try {
+      const overrides = readLatestPiSettings().compaction?.modelOverrides;
+      expect(overrides?.['cindy/m']).toEqual({ reserveTokens: 180_340, keepRecentTokens: 9_830 });
+      expect(overrides?.['cindy/n']).toEqual({ reserveTokens: 25_000 });
+      expect(knobs.compactCalls).toHaveLength(0);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it("writes the task budget into every selectable model's reserve at startup", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      // 官方 Pi 1.0 切模时按 modelOverrides 选保留量：预算必须落在**每个**可选模型上，
-      // 只写顶层 reserveTokens 会被同模型的 model-level override 盖掉。
       expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
         "cindy/m": { reserveTokens: budgetReserve(200_000, 50_000) },
         "cindy/n": { reserveTokens: budgetReserve(100_000, 50_000) },
@@ -746,13 +885,10 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("keeps the task budget hot-switching across models instead of demanding a rebuild", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      // 启动快照已按预算写好每个模型的保留量 ⇒ 切到另一个模型命中同保留量，保持热切。
       const preview = await handle.previewModelSwitch?.("n");
       expect(["hot", "refresh"]).toContain(preview?.action);
       await handle.setModel!("n");
-      // 切换后生效窗口仍然是本任务的预算（而不是 n 自己的模型级上限 100_000）。
       expect(handle.getUsageSnapshot().contextWindow).toBe(50_000);
-      // 切后写盘与 ctx.workingContextWindow 仍按任务预算，不能被模型级上限顶掉。
       expect(await handle.getContextUsage!()).toMatchObject({ maxTokens: 50_000 });
       expect(readLatestPiSettings().compaction?.reserveTokens).toBe(budgetReserve(100_000, 50_000));
       expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(false);
@@ -765,14 +901,11 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("keeps a second same-budget switch hot after the post-switch settings write", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      // 第一次热切（m → n）：Pi 切模成功后的 settings 写盘不带预算的话，会把
-      // 其它模型的按预算保留量冲回各自上限；下一次同预算再切就预演成重建。
       await handle.setModel!("n");
       expect(readLatestPiSettings().compaction?.modelOverrides).toMatchObject({
         "cindy/m": { reserveTokens: budgetReserve(200_000, 50_000) },
         "cindy/n": { reserveTokens: budgetReserve(100_000, 50_000) },
       });
-      // 同预算连切第二次（n → m）：必须仍是热切，不得走重建。
       const second = await handle.previewModelSwitch?.("m");
       expect(["hot", "refresh"]).toContain(second?.action);
       await handle.setModel!("m");
@@ -785,8 +918,6 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("previews a rebuild when the live reserve does not match the required one", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      // 运行中 Pi 实际配置与要求不一致（例如被控端版本旧 / 快照被别的路径改过）：
-      // 预演必须返回 rebuild，而不是谎称文件改写已生效。
       knobs.nativeSettings = {
         ...(knobs.nativeSettings as { compaction?: Record<string, unknown> }),
         compaction: {
@@ -808,7 +939,6 @@ describe("PiAgent native auto-compaction ownership", () => {
     try {
       expect(await handle.previewModelSwitch?.("n")).toMatchObject({ action: expect.any(String) });
       expect(["hot", "refresh"]).toContain((await handle.previewModelSwitch?.("n"))?.action);
-      // 预算改成另一个值 ⇒ 要求的保留量与运行中配置不再相同，走既有重建分支。
       await expect(
         handle.setModel!("n", { contextWindowBudget: 10_000 }),
       ).rejects.toThrow(/native compaction settings/);
@@ -894,8 +1024,6 @@ describe("PiAgent native auto-compaction ownership", () => {
   });
 
   it("applies stable-root user shellPath to a brand-new session (#3643 cross-start)", async () => {
-    // 用户在稳定根(pi-agent-home/settings.json)配置逃生门;本地 configHome 是
-    // 每会话随机目录,新会话必须能从稳定根拿到配置。
     writeFileSync(
       path.join(agentHome, "settings.json"),
       JSON.stringify({ shellPath: "C:/cygwin64/bin/bash.exe" }, null, 2),
@@ -933,7 +1061,6 @@ describe("PiAgent native auto-compaction ownership", () => {
     walk(agentHome);
     expect(files.length).toBeGreaterThan(0);
     const settingsPath = files[files.length - 1]!;
-    // 用户在会话间隙按 pi docs/windows.md 配置 shell 逃生门。
     const current = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
     writeFileSync(
       settingsPath,
@@ -1047,9 +1174,6 @@ describe("PiAgent native auto-compaction ownership", () => {
   });
 });
 
-// Context diagnostics must follow Pi's active projection (including removals),
-// while native totals remain authoritative. Unit coverage was previously only
-// the native total/window; these inputs distinguish replacement and missing data.
 describe('Pi context text diagnostics', () => {
   it('counts effective sections and tools once after updates and removals', () => {
     const tool = { name: 'read', description: 'read', parameters: {} };

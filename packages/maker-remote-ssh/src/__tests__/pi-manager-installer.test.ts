@@ -16,17 +16,12 @@ vi.mock('node:fs/promises', () => ({
 
 const mockReadFile = vi.mocked(fs.readFile);
 
-// ---------------------------------------------------------------------------
-// helpers
-// ---------------------------------------------------------------------------
-
 type ExecFn = RemoteHost['exec'];
 
 function makeHost(id: string, execFn: ExecFn): RemoteHost {
   return { id, exec: execFn } as Pick<RemoteHost, 'id' | 'exec'> as RemoteHost;
 }
 
-/** ExecResult mock 工厂:补全 signal 字段满足类型(ExecResult 要求)。 */
 function res(exitCode: number, stdout: string, stderr = ''): ExecResult {
   return { exitCode, stdout, stderr, signal: null };
 }
@@ -40,15 +35,9 @@ const FULL_PROBE = [
   'MGR_READY {"managerVersion":"0.1.0","protocolVersion":1}',
 ].join('\n');
 
-// probe stdout without MGR_READY
 const PROBE_NO_MGR = FULL_PROBE.replace(/^MGR_READY.*\n?/m, '');
 
-// probe stdout without NODE_READY
 const PROBE_NO_NODE = FULL_PROBE.replace(/^NODE_READY.*\n?/m, '');
-
-// ---------------------------------------------------------------------------
-// parsePiManagerProbeOutput
-// ---------------------------------------------------------------------------
 
 describe('parsePiManagerProbeOutput', () => {
   it('parses full valid output with all fields', () => {
@@ -129,7 +118,7 @@ describe('parsePiManagerProbeOutput', () => {
     const r = parsePiManagerProbeOutput(PROBE_NO_NODE);
 
     expect(r.nodeReady).toBe(false);
-    expect(r.piManagerInstalled).toBe(true); // MGR_READY still present
+    expect(r.piManagerInstalled).toBe(true);
     expect(r.piManagerProtocolVersion).toBe(1);
   });
 
@@ -142,7 +131,6 @@ describe('parsePiManagerProbeOutput', () => {
     const r = parsePiManagerProbeOutput(out);
 
     expect(r.installDir).toBe('$HOME/.xdt-server/v1');
-    // derived paths fall back to the default installDir when their lines are also missing
     expect(r.nodeBinaryPath).toBe('$HOME/.xdt-server/v1/node/bin/node');
     expect(r.piManagerBinaryPath).toBe('$HOME/.xdt-server/v1/pi-manager/pi-manager.mjs');
     expect(r.piManagerSockPath).toBe('$HOME/.xdt-server/v1/pi-manager/pi-manager.sock');
@@ -181,9 +169,6 @@ describe('parsePiManagerProbeOutput', () => {
   });
 
   it('handles lines with prefix but no value (exact prefix match returns empty string)', () => {
-    // get('NODE_READY') returns '' when line === 'NODE_READY' (exact match)
-    // '' !== null → nodeReady = true
-    // get('MGR_READY') returns '' → JSON.parse('') throws → installed = false
     const out = 'INSTALL_DIR /home/u/.xdt-server/v1\nNODE_READY\nMGR_READY\n';
     const r = parsePiManagerProbeOutput(out);
 
@@ -192,10 +177,6 @@ describe('parsePiManagerProbeOutput', () => {
     expect(r.installDir).toBe('/home/u/.xdt-server/v1');
   });
 });
-
-// ---------------------------------------------------------------------------
-// probePiManager
-// ---------------------------------------------------------------------------
 
 describe('probePiManager', () => {
   it('calls exec with correct command "bash -l -s -- v1" and probe script input', async () => {
@@ -213,16 +194,11 @@ describe('probePiManager', () => {
     expect(calls[0].cmd).toBe('bash -l -s -- v1');
     expect(calls[0].opts?.label).toBe('pi-manager-probe');
     expect(calls[0].opts?.timeoutMs).toBe(15_000);
-    // input is the probe script
     expect(calls[0].opts?.input).toContain('#!/usr/bin/env bash');
     expect(calls[0].opts?.input).toContain('NODE_READY');
     expect(calls[0].opts?.input).toContain('MGR_READY');
   });
 });
-
-// ---------------------------------------------------------------------------
-// installPiManagerBundle
-// ---------------------------------------------------------------------------
 
 describe('installPiManagerBundle', () => {
   const FAKE_BUNDLE = Buffer.alloc(12345, 0x41);
@@ -249,7 +225,6 @@ describe('installPiManagerBundle', () => {
     expect(result.ready).toBe(false);
     expect(result.error).toContain('bundled node not installed');
     expect(events.some((e) => e.kind === 'error')).toBe(true);
-    // never reached upload — readFile was not called
     expect(mockReadFile).not.toHaveBeenCalled();
   });
 
@@ -281,7 +256,6 @@ describe('installPiManagerBundle', () => {
     expect(result.probe.piManagerInstalled).toBe(true);
     expect(mockReadFile).toHaveBeenCalledWith('/fake/pi-manager.mjs');
 
-    // Event order
     expect(events.map((e) => e.kind)).toEqual([
       'probe',
       'install-start',
@@ -291,7 +265,6 @@ describe('installPiManagerBundle', () => {
     ]);
     expect(events.find((e) => e.kind === 'install-upload')?.bytes).toBe(12345);
 
-    // Exec call order
     const labels = execCalls.map((c) => c.label);
     expect(labels).toEqual([
       'pi-manager-probe',
@@ -300,25 +273,18 @@ describe('installPiManagerBundle', () => {
       'pi-manager-probe',
     ]);
 
-    // Upload call carries binary input
     const uploadCall = execCalls.find((c) => c.label === 'pi-manager-upload');
     expect(Buffer.isBuffer(uploadCall?.input)).toBe(true);
     expect(uploadCall?.input.length).toBe(12345);
 
-    // 轮 40-w4-t5 MEDIUM-4:upload 脚本的原子性安全属性必须被断言 —— 否则
-    // 退回 `cat > "$REMOTE_PATH"` 直写后测试仍通过(SSH 中断截断旧 bundle)。
     const uploadCmd = uploadCall?.cmd ?? '';
     expect(uploadCmd).toContain('TMP_PATH=');
-    // trap 被 shellQuote 转义成 \'rm -f —— 断言 trap 与 rm -f 即可。
     expect(uploadCmd).toContain('trap ');
     expect(uploadCmd).toContain('rm -f');
     expect(uploadCmd).toContain('EXPECTED=');
     expect(uploadCmd).toContain('wc -c <');
     expect(uploadCmd).toContain('mv -f');
     expect(uploadCmd).not.toMatch(/cat > "\$REMOTE_PATH"\)/);
-    // 轮 18-U3 MEDIUM:mv 必须出现在 size check 之后 —— 若顺序回归(mv 提前),
-    // size mismatch 也会覆盖正式路径, 旧 bundle 被破坏;这里断言行序,
-    // 行为级保证「校验失败 → exit 1 → 不 mv → 旧 bundle 保留」。
     const sizeCheckIdx = uploadCmd.indexOf('ACTUAL=$(wc -c <');
     const mismatchIdx = uploadCmd.indexOf('size mismatch');
     const mvIdx = uploadCmd.indexOf('mv -f');
@@ -352,7 +318,6 @@ describe('installPiManagerBundle', () => {
     expect(result.error).toContain('12345');
     expect(result.error).toContain('12344');
     expect(events.some((e) => e.kind === 'error')).toBe(true);
-    // error comes after install-done
     const kinds = events.map((e) => e.kind);
     expect(kinds[kinds.length - 1]).toBe('error');
   });
@@ -388,7 +353,6 @@ describe('installPiManagerBundle', () => {
         if (probeCall === 1) {
           return res(0, FULL_PROBE);
         }
-        // re-probe: MGR_READY missing
         return res(0, PROBE_NO_MGR);
       }
       if (opts?.label === 'pi-manager-upload') {
@@ -442,7 +406,6 @@ describe('installPiManagerBundle', () => {
     const events: any[] = [];
     const host = makeHost('h1', async (_cmd, opts) => {
       if (opts?.label === 'pi-manager-probe') {
-        // node not ready → early abort
         return res(0, PROBE_NO_NODE);
       }
       return res(0, '');
@@ -457,10 +420,6 @@ describe('installPiManagerBundle', () => {
     expect(events[events.length - 1].kind).toBe('error');
   });
 });
-
-// ---------------------------------------------------------------------------
-// ensurePiManagerDaemon
-// ---------------------------------------------------------------------------
 
 describe('ensurePiManagerDaemon', () => {
   beforeEach(() => {
@@ -508,7 +467,6 @@ describe('ensurePiManagerDaemon', () => {
 
     await ensurePiManagerDaemon(host);
 
-    // Only probe + check; no spawn / wait
     expect(callLabels).toEqual([
       'pi-manager-probe',
       'pi-manager-daemon-check',
@@ -534,7 +492,6 @@ describe('ensurePiManagerDaemon', () => {
 
     await ensurePiManagerDaemon(host, { protocolVersion: 7 });
 
-    // 两步:先 connect test(ALIVE), 再独立 protocol check(PROTOCOL_OK)
     expect(checkLabels).toEqual([
       'pi-manager-daemon-check',
       'pi-manager-protocol-check',
@@ -542,8 +499,6 @@ describe('ensurePiManagerDaemon', () => {
   });
 
   it('protocolVersion hello mismatch → DEAD → daemon re-spawn (round 18-U3 HIGH behavior)', async () => {
-    // 行为级:check 脚本返回 DEAD(运行中 daemon 协议不匹配 / 不可连)时,
-    // ensurePiManagerDaemon 必须走 spawn 路径(而非静默当作已就绪)。
     const labels: string[] = [];
     const host = makeHost('h1', async (_cmd, opts) => {
       labels.push(opts?.label ?? '');
@@ -551,7 +506,6 @@ describe('ensurePiManagerDaemon', () => {
         return res(0, FULL_PROBE);
       }
       if (opts?.label === 'pi-manager-daemon-check') {
-        // DEAD(旧 daemon 协议不匹配 / 不可连)→ 必须触发 spawn
         return res(0, 'DEAD\n');
       }
       if (opts?.label === 'pi-manager-daemon-spawn') {
@@ -565,7 +519,6 @@ describe('ensurePiManagerDaemon', () => {
 
     await ensurePiManagerDaemon(host, { protocolVersion: 7 });
 
-    // probe → check(DEAD)→ spawn(STARTED)→ wait(READY)
     expect(labels.filter((l) => l !== '')).toEqual([
       'pi-manager-probe',
       'pi-manager-daemon-check',
@@ -590,8 +543,6 @@ describe('ensurePiManagerDaemon', () => {
     await ensurePiManagerDaemon(host);
 
     expect(checkCmds).toHaveLength(1);
-    // 无期望协议:不生成 EXPECTED_PROTOCOL= 赋值行(node -e 内 argv[2] 引用
-    // 和注释里的字符串仍存在, 但变量未定义 → 空值 → 运行时走纯连接分支)。
     expect(checkCmds[0]).not.toContain('EXPECTED_PROTOCOL=');
   });
 
@@ -624,11 +575,9 @@ describe('ensurePiManagerDaemon', () => {
       'pi-manager-daemon-spawn',
       'pi-manager-daemon-wait',
     ]);
-    // 轮 40-w2 LOW:daemon spawn 的 node/pi-manager 路径必须 shellQuote
-    // (路径含单引号时转义为 '\'' 序列, 不出现裸双引号包裹)。
     const spawnCmd = spawnCmds[0];
-    expect(spawnCmd).toContain(`'\\''`); // 单引号转义序列
-    expect(spawnCmd).not.toMatch(/"\$\{probe/); // 不再手写双引号模板
+    expect(spawnCmd).toContain(`'\\''`);
+    expect(spawnCmd).not.toMatch(/"\$\{probe/);
   });
 
   it('throws when daemon spawn fails (non-zero exit or no STARTED)', async () => {
@@ -675,8 +624,6 @@ describe('ensurePiManagerDaemon', () => {
     );
   });
 
-  // ── concurrency dedup ────────────────────────────────────────────────
-
   it('deduplicates concurrent calls for the same host (only one inner execution)', async () => {
     let probeCount = 0;
     let resolveProbe!: () => void;
@@ -705,7 +652,6 @@ describe('ensurePiManagerDaemon', () => {
 
     await Promise.all([p1, p2]);
 
-    // Only one probe call — the second concurrent call was deduped
     expect(probeCount).toBe(1);
   });
 
@@ -731,7 +677,6 @@ describe('ensurePiManagerDaemon', () => {
       ensurePiManagerDaemon(host2),
     ]);
 
-    // Two different hosts → two independent probe calls
     expect(probeCount).toBe(2);
   });
 
@@ -746,17 +691,10 @@ describe('ensurePiManagerDaemon', () => {
       return res(0, '');
     });
 
-    // First call
     await ensurePiManagerDaemon(host);
-    // Second call — must succeed (map was cleaned after first)
     await ensurePiManagerDaemon(host);
-    // Reaching here = pass (no hang, no throw)
   });
 });
-
-// ---------------------------------------------------------------------------
-// uninstallPiManager
-// ---------------------------------------------------------------------------
 
 describe('uninstallPiManager', () => {
   it('probes then removes the pi-manager directory', async () => {
@@ -769,17 +707,13 @@ describe('uninstallPiManager', () => {
     await uninstallPiManager(host);
 
     expect(calls).toHaveLength(2);
-    // First call: probe
     expect(calls[0].opts?.label).toBe('pi-manager-probe');
-    // Second call: rm -rf
     expect(calls[1].cmd).toContain('rm -rf');
     expect(calls[1].cmd).toContain('/pi-manager');
     expect(calls[1].opts?.label).toBe('pi-manager-uninstall');
   });
 
   it('shellQuotes the installDir-derived path (round 11 HIGH-1 — no injection via probe output)', async () => {
-    // probe.installDir 来自远端输出, 进 bash -c 必须 shellQuote —— 路径含
-    // 单引号/空格时引用结构正确, 无法破出引号执行额外命令。
     const calls: Array<{ cmd: string }> = [];
     const sneakyProbe = FULL_PROBE.replace(
       'INSTALL_DIR /home/u/.xdt-server/v1',
@@ -793,11 +727,8 @@ describe('uninstallPiManager', () => {
     await uninstallPiManager(host);
 
     const rmCmd = calls[1].cmd;
-    // 整段脚本经 shellQuote 包裹(bash -c '...'), 路径内单引号被 POSIX 转义
-    // 序列 '\'' 包裹 —— 无法破出引号执行额外命令(轮 11 HIGH-1 修复验证)。
     expect(rmCmd).toMatch(/^bash -c '/);
-    // 单引号被转义(出现 '\'' 序列), 且裸的未引用路径(内含裸单引号)不出现
     expect(rmCmd).toContain(`'\\''`);
-    expect(rmCmd).not.toContain(`x's dir`); // 裸单引号路径不存在
+    expect(rmCmd).not.toContain(`x's dir`);
   });
 });

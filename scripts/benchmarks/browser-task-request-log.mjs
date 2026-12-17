@@ -1,17 +1,3 @@
-/**
- * Timing helpers for running the browser fixture tasks in an app that keeps no local transcript.
- * Opt-in, never part of unit tests. It only sees requests to the local fixture pages and reads no
- * account, credential or conversation. Method and limits: docs/benchmarks/browser-tasks-2026-11-11.
- *
- *   node scripts/benchmarks/browser-task-request-log.mjs proxy <fixture-base> <port> <log>
- *     Forwards http://127.0.0.1:<port> to the fixture server started by
- *     `node --import tsx scripts/eval-browser-tasks.mjs --serve` and appends one JSON line per
- *     request to <log>: {"t": epoch ms, "m": method, "u": path and query}.
- *   node scripts/benchmarks/browser-task-request-log.mjs wait <log> <pattern> [--count 1] [--since <ms>] [--limit 300]
- *     Blocks until <count> requests at or after <since> match <pattern> (a case-insensitive
- *     regular expression tested against "METHOD /path?query"), then prints
- *     {"first", "terminal", "requests", "now"} in epoch ms. Exits 1 after <limit> seconds.
- */
 import http from 'node:http';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';

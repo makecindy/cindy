@@ -2,16 +2,17 @@ import { Modal, StyleSheet, View } from 'react-native';
 import { ModalContentArea } from '@/platform/ModalContentArea';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
-import { MainWindowActionGroup } from '@/components/MobilePrimitives';
+import { MainWindowActionButton, MainWindowActionGroup } from '@/components/MobilePrimitives';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** 任务行选项菜单里的重命名弹窗。首页与设备详情共用。 */
 export function RenameSessionModal({
   draft,
   onCancel,
   onChangeDraft,
   onConfirm,
+  onGenerate,
+  generating = false,
   saving,
   visible,
 }: {
@@ -19,26 +20,37 @@ export function RenameSessionModal({
   onCancel(): void;
   onChangeDraft(value: string): void;
   onConfirm(): void;
+  onGenerate?(): void;
+  generating?: boolean;
   saving: boolean;
   visible: boolean;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const canSave = draft.trim().length > 0 && !saving;
+  const canSave = draft.trim().length > 0 && !saving && !generating;
   return (
     <Modal supportedOrientations={["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]} animationType="fade" transparent visible={visible}
-      // 带取消按钮的对话框:点背景不关闭;保存中连 Android 返回键也不关闭。
       onRequestClose={() => {
         if (!saving) onCancel();
       }}>
       <View style={styles.backdrop} testID="home.renameSession.backdrop">
         <ModalContentArea>
         <View style={styles.card} testID="home.renameSession.modal">
-          <Text style={styles.title}>{t('devices.list.renameSession.title')}</Text>
+          <View style={styles.heading}>
+            <Text style={styles.title}>{t('devices.list.renameSession.title')}</Text>
+            {onGenerate && <MainWindowActionButton action={{
+              label: t('devices.list.renameSession.aiGenerate'),
+              accessibilityLabel: t('devices.list.renameSession.aiGenerate'),
+              busy: generating,
+              disabled: saving || generating,
+              onPress: onGenerate,
+              testID: 'home.renameSession.generate',
+            }} />}
+          </View>
           <TextInput
             autoFocus
-            editable={!saving}
+            editable={!saving && !generating}
             maxLength={128}
             onChangeText={onChangeDraft}
             onSubmitEditing={() => {
@@ -96,13 +108,14 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     padding: spacing.lg,
     width: '100%',
   },
+  heading: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', gap: spacing.sm },
   title: {
+    flexShrink: 1,
     color: colors.textPrimary,
     fontSize: typeScale.title,
     fontWeight: fontWeight.semibold,
     lineHeight: lineHeight.title,
   },
-  // 单行输入统一胶囊形(与登录、设置的单行输入一致)。
   input: {
     backgroundColor: colors.surface,
     borderColor: colors.border,

@@ -1,21 +1,8 @@
 // @vitest-environment jsdom
-/**
- * 任务正跑在供应商组里的某台电脑上时，模型列表把那台聚合在组那一项下(provider-groups.md §10，
- * 2026-10-11 用户反馈：组把任务换到 grok-bot-vm 后，那台在模型列表里单独出现、还被选中，分不清)。
- *
- * 场景：Mac Mini 把 Anthropic 建成了组(Mac Mini 自己 + grok-bot-vm)，任务被组分到 grok-bot-vm 上运行。
- *   1. 归组的任务：grok-bot-vm 的 Anthropic 不单独出现，打开停在组那一项，当前模型显示为选中；在组那一项里
- *      选模型 = 留在 grok-bot-vm 只换模型(带那台上的供应商 id)，不把 Agent 挪到 Mac Mini；
- *   2. 没归组、只是直接用着那台的任务：同样收进组里，但组那一项不显示为正在用，选它照旧是挪过去；
- *   3. 组所在电脑离线(组那一项不在)：那台照常单独显示、照常选中；
- *   4. 归组的任务就在这台电脑上运行：打开同样先停在组那一项，在里面选模型留在这台；
- *   5. 远程控制 Mac Mini 上的任务(组就建在被控电脑上)：同样问得到归组，在组那一项里选模型留在 grok-bot-vm。
- */
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -35,6 +22,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'settings.providers.remote.groupBadge': `供应商组 · ${o.count} 台电脑`,
         'effortLevels.low': '低',
         'effortLevels.high': '高',
+        'effortLevels.max': '最高',
+        'modelGroups.picker.mergedLabel': `${o.name} · 路由 (${o.count}个来源)`,
       };
       return table[key] ?? (o.defaultValue as string | undefined) ?? key;
     },
@@ -46,7 +35,7 @@ vi.mock('@/hooks/useAgentCapabilities', () => ({
   evictDeviceCapabilities: vi.fn(),
   prefetchDeviceCapabilities: vi.fn(async () => {}),
   useAgentCapabilities: () => ({
-    capabilities: { hasFastMode: false, effortLevels: [], availableModels: [] },
+    capabilities: { hasFastMode: true, effortLevels: [], availableModels: [] },
     loading: false,
     error: null,
   }),
@@ -80,8 +69,9 @@ const catalogs = vi.hoisted(() => {
         id: modelId,
         name: modelName,
         contextWindow: 200000,
-        efforts: ['low', 'high'],
+        efforts: ['low', 'high', 'max'],
         defaultEffort: 'high',
+        supportsFastMode: true,
       })),
     },
     ...extra,
@@ -97,11 +87,10 @@ const catalogs = vi.hoisted(() => {
         provider('anthropic', 'Anthropic', models, {
           remoteInvocationEnabled: true,
           group: {
-            strategy: 'least',
+            strategy: 'expiring',
             autoSwitch: true,
             members: [
               member('local', 'local', null, 'anthropic'),
-              // 第二个订阅账号：那台上的供应商 id 带随机后缀。
               member('device:vm:anthropic-9z', 'device', 'vm', 'anthropic-9z'),
               member('device:desk:anthropic-local', 'device', 'desk', 'anthropic-local'),
             ],
@@ -174,7 +163,7 @@ async function renderTask(options: {
   const onProviderChange = vi.fn();
   const readProviderGroup = vi.fn(async () => (options.bound ? { deviceId: 'mini', providerId: 'anthropic' } : null));
   render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'opus',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -191,7 +180,6 @@ async function renderTask(options: {
       },
     }),
   );
-  // 等「这个任务归哪个组」读回来。
   await act(async () => {});
   return { onRelocate, onProviderChange, readProviderGroup };
 }
@@ -219,7 +207,6 @@ describe('任务正跑在组里的某台电脑上', () => {
   it('归组的任务：那台收进组里，打开停在组那一项并选中当前模型', async () => {
     await renderTask({ bound: true });
     expect(screen.queryByRole('button', { name: 'Anthropic · grok-bot-vm' })).toBeNull();
-    // 那台电脑上不在组里的供应商照常列出。
     expect(screen.getByRole('button', { name: 'FP · grok-bot-vm' })).toBeTruthy();
     expect(screen.getByRole('button', { name: GROUP }).getAttribute('aria-pressed')).toBe('true');
     expect(row('Opus').getAttribute('aria-selected')).toBe('true');
@@ -280,10 +267,9 @@ describe('任务正跑在组里的某台电脑上', () => {
 
   it('远程控制被控电脑上归组的任务：组那一项是被控电脑自己的供应商，在里面选模型留在 grok-bot-vm', async () => {
     const onRelocate = vi.fn(async () => true);
-    // 被控电脑回答「归它自己建的组」：位置是任务所在电脑视角，null = 被控电脑自己的供应商。
     const readProviderGroup = vi.fn(async () => ({ deviceId: null, providerId: 'anthropic' }));
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'opus',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -311,4 +297,106 @@ describe('任务正跑在组里的某台电脑上', () => {
       expect.objectContaining({ providerId: 'anthropic-9z', modelId: 'sonnet', agentDevice: { deviceId: 'vm', name: 'grok-bot-vm' } }),
     );
   });
+});
+
+describe('合并供应商路由的当前成员在其他电脑上时，实时档位与 Fast 与面板同步', () => {
+  const routeConfig = {
+    sourceRoutes: [
+      {
+        id: 'auto:anthropic',
+        name: 'Anthropic',
+        strategy: 'expiring' as const,
+        auto: true as const,
+        sources: [
+          { providerId: 'anthropic-9z', agentDeviceId: 'vm' },
+          { providerId: 'anthropic-local' },
+        ],
+      },
+    ],
+    routes: [
+      {
+        id: 'sr:opus',
+        name: 'Opus',
+        strategy: 'expiring' as const,
+        parent: { id: 'auto:anthropic', name: 'Anthropic' },
+        candidates: [
+          { agentKind: 'cc' as const, providerId: 'anthropic-9z', agentDeviceId: 'vm', model: 'opus' },
+          { agentKind: 'cc' as const, providerId: 'anthropic-local', model: 'opus' },
+        ],
+      },
+    ],
+  };
+
+  it.each(['draft', 'session'] as const)(
+    '%s：切换思考深度与 Fast 生效后，行内与浮层停在新值而不回弹',
+    async (mode) => {
+      const onEffortChange = vi.fn();
+      const onFastModeChange = vi.fn();
+
+      function Harness() {
+        const [effort, setEffort] = React.useState<'low' | 'high' | 'max'>('high');
+        const [fastMode, setFastMode] = React.useState<boolean | 'ultrafast'>(false);
+        return React.createElement(ModelSelectorContent, { purpose: 'chat',
+          modelId: 'opus',
+          effort,
+          onModelChange: vi.fn(),
+          onEffortChange: (next) => {
+            onEffortChange(next);
+            setEffort(next as 'low' | 'high' | 'max');
+            return true;
+          },
+          fastMode,
+          onFastModeChange: (next) => {
+            onFastModeChange(next);
+            setFastMode(next);
+            return true;
+          },
+          currentProviderId: 'anthropic-9z',
+          onProviderChange: vi.fn(),
+          ...(mode === 'draft' ? { onUnifiedSelect: vi.fn(() => true) } : { actualRoute: true }),
+          vendorKey: 'cc',
+          remoteAgent: {
+            devices,
+            selectedDeviceId: 'vm',
+          },
+          modelGroups: {
+            config: routeConfig,
+            active: { type: 'route', id: 'sr:opus' },
+            onSelect: vi.fn(),
+            ...(mode === 'draft' ? { onAttach: vi.fn() } : { onPickMerged: vi.fn() }),
+          },
+        });
+      }
+
+      render(React.createElement(Harness));
+      await act(async () => {});
+
+      const selectedOpus = () => within(list()).getByRole('option', { name: /Opus/, selected: true });
+      const opusRow = selectedOpus();
+      expect(opusRow.getAttribute('aria-selected')).toBe('true');
+      expect(within(opusRow).getByText('高')).toBeTruthy();
+
+      const customizeButton = within(opusRow).getByRole('button', { name: '自定义' });
+      await click(customizeButton);
+
+      const slider = await screen.findByRole('slider');
+      expect(slider.getAttribute('aria-valuetext')).toBe('高');
+
+      await act(async () => {
+        fireEvent.keyDown(slider, { key: 'ArrowRight' });
+      });
+
+      expect(onEffortChange).toHaveBeenCalledWith('max');
+      expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('最高');
+      expect(within(selectedOpus()).getByText('最高')).toBeTruthy();
+
+      const speed = () => [...document.querySelectorAll('[data-effort-quick-menu] [role="radiogroup"] [role="radio"]')] as HTMLButtonElement[];
+      expect(speed()).toHaveLength(2);
+      expect(speed()[1]!.getAttribute('aria-checked')).toBe('false');
+      await click(speed()[1]!);
+
+      expect(onFastModeChange).toHaveBeenCalledWith(true);
+      expect(speed()[1]!.getAttribute('aria-checked')).toBe('true');
+    },
+  );
 });

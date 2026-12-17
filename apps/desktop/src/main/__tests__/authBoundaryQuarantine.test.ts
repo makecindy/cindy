@@ -55,11 +55,8 @@ import {
 import { removeGhostSkillLinksForRoots } from '../cindy-brain/skillSlot.js';
 import { configureUserDataDir } from '../userDataPath.js';
 
-// The desktop's own predicate minus `!app.isPackaged` (a test run is never packaged); see
-// main/index.ts and the injection-order guard in authPassiveSharedInstance.test.ts.
 configureProjectionBoundaryPassive(() => process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
 
-/** The instance's profile, as each launcher pins it at startup (main/userDataPath.ts). */
 function useUserDataDir(dir: string): void {
   pathMock.userDataDir = dir;
   configureUserDataDir(dir);
@@ -101,10 +98,6 @@ afterEach(() => {
 });
 
 describe('Ghost skill projection boundary state', () => {
-  // Release table row 25 (25b): the Node Host's resident process injects a refusal so that only the
-  // window or `cindy-host login` publishes the owner; the desktop injects nothing and keeps
-  // committing (every other case in this file commits under the default). Minimal failure: the gate
-  // checked after the quarantine/pending writes, or a refusal that still runs the teardown.
   it('an injected refusal blocks sign-in and logout commits before anything is written', async () => {
     configureProjectionBoundaryOwnerCommit(() => false);
     try {
@@ -132,8 +125,6 @@ describe('Ghost skill projection boundary state', () => {
       path.join(pathMock.userDataDir, 'ghost-skill-projection-boundary.quarantine.json'),
     );
     expect(__testing.lockPath()).toBe(`${__testing.filePath()}.lock`);
-    // Same path as the former machine-wide marker lock, so older builds still
-    // serialize their shared-root writes with this one.
     expect(__testing.sharedSkillRootsLockPath()).toBe(
       path.join(pathMock.homeDir, '.cindy', 'ghost-skill-projection-boundary.json.lock'),
     );

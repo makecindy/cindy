@@ -6,8 +6,6 @@ const current = "a".repeat(40);
 const previous = "b".repeat(40);
 
 describe("simulator native compatibility", () => {
-  // 2026-10-29: avoid expensive calculation when no installed fingerprint can be
-  // compared, and distinguish a calculator timeout from an incompatible app (unit).
   it("skips calculation when the installed fingerprint is missing", () => {
     const compute = vi.fn(() => current);
     expect(inspectSimulatorNativeIdentity({ appPath: '/app', read: () => '', compute }))
@@ -86,8 +84,6 @@ describe("simulator native compatibility", () => {
     expect(compute).toHaveBeenCalledWith("/worktree/mobile", env, 'ios');
   });
 
-  // Windows whoami previously invoked xcrun. Android must compare the APK's
-  // embedded hash against Android's Expo workflow, never iOS or a version label (unit).
   it.each([
     [current, 'native-matched'], [previous, 'native-mismatch'], ['', 'native-unknown'],
   ])('checks an Android APK fingerprint: %s', (hash, code) => {

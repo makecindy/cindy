@@ -74,8 +74,6 @@ if (options.dryRun) {
   process.exit(0);
 }
 
-// Dry runs only validate/print the plan; Java discovery can start slow external
-// processes and is needed only when actually running Maestro.
 const toolEnv = resolveJavaRuntimeEnv(process.env);
 
 if (includesLogin) {

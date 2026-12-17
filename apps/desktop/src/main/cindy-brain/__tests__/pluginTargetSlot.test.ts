@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { Session, AgentEvent } from '@cindy/maker-core';
 import type { DbClient } from '../../localDb/client/DbClient.js';
+import { pluginTaskRequests } from '../../localDb/schema.js';
 import { createPluginTargetStore } from '../../maker-ipc/pluginTargetStore.js';
 import { captureProductTurnFailureOwner, createDeferredProductTurnFailureGate, createProductTurnFailureFinalizer } from '../../maker-ipc/productTurnFailureOwner.js';
 
@@ -68,8 +69,6 @@ describe('plugin target queries and delivery', () => {
       requestKey: 'send', text: 'context' };
     return { slot, call, request, send, create, withdraw, candidates, guard, approvalRevision, assertCreatePermission, assertProjectDispatch };
   }
-  // unit: scoped sends were previously attribution-only. Cover immutable scope,
-  // independent consent, execution availability and revocation at restored dispatch.
   function delegatedFixture() {
     const f = fixture();
     const revision = vi.fn((): string | null => 'approved-install');
@@ -78,8 +77,6 @@ describe('plugin target queries and delivery', () => {
     return { ...f, revision, available, request: { ...f.request, target: { kind: 'bot', id: 'chosen' },
       delegation: { task: 'Produce a report and return it through this plugin.' } } };
   }
-  // A cancel acknowledgement never implied execution ended. Only the live Host
-  // idle/queue check may release a plugin's serialized companion slot.
   it.each([undefined, false, true])('acknowledges settled cancellation only on positive Host evidence: %s', async idle => {
     const f = fixture(); await f.call(f.request);
     if (idle !== undefined) f.slot.adapter!.deliverySettled = async () => idle;
@@ -89,7 +86,6 @@ describe('plugin target queries and delivery', () => {
     else expect(result).not.toHaveProperty('settled');
     await expect(f.call(f.request)).rejects.toMatchObject({ code: 'SUPERSEDED' });
   });
-  // Unit: read-only queries must survive a runtime restart without dispatching again.
   it('queries only its own durable receipt and requires an exact terminal for natural settlement', async () => {
     const f = delegatedFixture();
     const sent = await f.call(f.request);
@@ -103,9 +99,6 @@ describe('plugin target queries and delivery', () => {
     expect(await query()).toMatchObject({ settled:true,result:{outcome:'completed',outputMessageId:'reply'} });
     expect(f.send).toHaveBeenCalledOnce();
   });
-  // P1 regression (unit): successful native terminals had coverage, but a final
-  // recovery failure never persisted a target receipt. Exercise the production
-  // finalizer, SQLite store and public query across a runtime/slot replacement.
   it('persists only the original target receipt when recovery finally fails after a rebuild', async () => {
     const db = new Database(':memory:');
     db.exec(`CREATE TABLE plugin_task_requests (id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL,
@@ -233,8 +226,6 @@ describe('plugin target queries and delivery', () => {
     await f.call(f.request);
     expect([...receipts.values()][0]?.delegation?.task).toBe(original);
   });
-  // unit: a project is a new task, but task/bot sends must never change recipient
-  // permissions. Prior tests did not cover a permission choice or its receipt.
   it('forwards project creation permission once and includes it in request identity', async () => {
     const f = fixture();
     const request = { ...f.request, target: { kind: 'project', id: 'chosen' }, permissionMode: 'bypassPermissions' };
@@ -269,9 +260,6 @@ describe('plugin target queries and delivery', () => {
     expect(f.create).not.toHaveBeenCalled();
     await expect(f.call(request)).resolves.toMatchObject({ accepted: true });
   });
-  // Unit regression for #7615: project inputs have target receipts, not tasks.send
-  // receipts. Both delivery and restored queue acceptance must use the current
-  // plugin dispatch policy; existing task/bot recipients keep their own policy.
   it('rejects a project input when its permission is lowered after task creation', async () => {
     const f = fixture();
     f.assertProjectDispatch.mockImplementation(async () => {
@@ -313,8 +301,6 @@ describe('plugin target queries and delivery', () => {
     const [, taskId, clientId] = f.send.mock.calls[0]!;
     await expect(f.slot.assertQueuedDelivery(taskId, clientId)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   });
-  // unit: actual target delivery must bind context to its receipt. Omitting the
-  // new parameter previously made changed context replay as the same message.
   it('delivers independent context once and rejects changed context on receipt replay', async () => {
     const f = fixture();
     const request = { ...f.request, text: 'Look here', context: 'Window contents' };
@@ -326,8 +312,6 @@ describe('plugin target queries and delivery', () => {
     await expect(f.call({ ...request, context: 'Another window' }))
       .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
   });
-  // Unit regression: the naming adapter receives the title model's material.
-  // Reference boilerplate must not consume its input budget or become the topic.
   it('names new project tasks from instructions without reference material and never renames existing targets', async () => {
     const f = fixture();
     const schedule = vi.fn();
@@ -345,8 +329,6 @@ describe('plugin target queries and delivery', () => {
         .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     }
   });
-  // Unit regression: execute the real public IPC callback with the real target slot.
-  // Slot-only tests miss the outer error mapping; an invalid parent must not look retryable.
   it.each([
     ['INVALID_INVOCATION', 'INVALID_INVOCATION'],
     ['UNSUPPORTED_CAPABILITY', 'UNSUPPORTED_CAPABILITY'],
@@ -391,9 +373,6 @@ describe('plugin target queries and delivery', () => {
     expect(tasks).not.toHaveBeenCalled(); expect(approval).not.toHaveBeenCalled();
     expect(f.send).not.toHaveBeenCalled(); expect(receipts.size).toBe(0);
   });
-  // Production entry: PluginTargetSlot.handle, called by the authorized logic-page pipe.
-  // Contract: query/resolve without UI, explicit target delivery, durable deduplication and cancellation.
-  // In-memory unit tier; storage and runner adapters are mocked, not the public entry.
   it('records accepted target input once and preserves the Host parent across receipt replay', async () => {
     const f = fixture();
     const accepted: string[] = [];
@@ -425,8 +404,6 @@ describe('plugin target queries and delivery', () => {
     await expect(f.call(f.request)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
     expect(f.send).not.toHaveBeenCalled();
   });
-  // unit: the new session selector must share fixed-target availability and authorization
-  // checks; previously resolve({session}) was rejected before reaching the Host adapter.
   it('resolves a session without delivery and rechecks target availability and authorization', async () => {
     const f = fixture();
     expect(await f.call({ kind: 'resolve', session: 'session' })).toEqual({
@@ -463,6 +440,101 @@ describe('plugin target queries and delivery', () => {
     expect(result).toMatchObject({ accepted: true, delivery: 'queue' });
     expect(f.create).toHaveBeenCalledWith('plugin', 'chosen', expect.any(String), 'New task', route, expect.any(Function));
     expect(f.send.mock.calls[0]?.[1]).toBe(f.create.mock.calls[0]?.[2]);
+  });
+  it('advertises remote routes for project task creation independently of delegation', async () => {
+    const f = fixture();
+    expect(await f.call({ kind: 'capabilities' })).toMatchObject({ remoteRoutes: true,
+      delegation: { execution: false } });
+  });
+  it.each(['accepted', 'pending', 'cancelled'] as const)('replays a pre-remote-route SQLite receipt after upgrade with status %s', async status => {
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE plugin_task_requests (id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL,
+      operation TEXT NOT NULL, target_id TEXT NOT NULL, request_key TEXT NOT NULL,
+      fingerprint TEXT NOT NULL, payload TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL,
+      UNIQUE(plugin_id, operation, target_id, request_key));`);
+    try {
+      const receipt = {
+        id: 'plugin-target:df6c18b9-9a5f-4cb4-9b59-6dece6e14533', pluginId: 'plugin', requestKey: 'send',
+        hash: '46de348137c068bf1671058fe99e0a3d4c992f90f44620508ddfe4a2868467b0',
+        target: { kind: 'project', id: 'chosen' }, approvalRevision: 'approved-install', status,
+        taskId: '704a37cf-d138-479b-a513-0d2028d3426c', ...(status === 'accepted' ? { delivery: 'queue' } : {}),
+      };
+      const payload = JSON.stringify(receipt);
+      const dbClient = { drizzle: drizzle(db) } as unknown as DbClient;
+      await dbClient.drizzle.insert(pluginTaskRequests).values({
+        id: receipt.id, pluginId: receipt.pluginId, operation: 'target', targetId: '',
+        requestKey: receipt.requestKey, fingerprint: receipt.hash, payload, revision: 0, createdAt: 1,
+      });
+      const f = fixture();
+      f.slot.adapter!.store = () => createPluginTargetStore(dbClient, () => {});
+      const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: 'high', fastMode: false,
+        agentDeviceId: 'share:provider', modelGroup: 'src:shared-model' };
+      const request = { ...f.request, target: receipt.target, route };
+      if (status === 'accepted') {
+        await expect(f.call(request)).resolves.toEqual({ taskId: receipt.taskId, accepted: true, delivery: 'queue' });
+        await expect(f.call({ ...request, route: { ...route, agentDeviceId: undefined, modelGroup: undefined } }))
+          .resolves.toEqual({ taskId: receipt.taskId, accepted: true, delivery: 'queue' });
+      } else {
+        await expect(f.call(request)).rejects.toMatchObject({ code: status === 'pending' ? 'DELIVERY_UNCERTAIN' : 'SUPERSEDED' });
+      }
+      await expect(f.call({ ...request, text: 'changed' }))
+        .rejects.toMatchObject({ code: status === 'cancelled' ? 'SUPERSEDED' : 'REQUEST_KEY_CONFLICT' });
+      await expect(f.call({ ...request, route: { ...route, model: 'changed' } }))
+        .rejects.toMatchObject({ code: status === 'cancelled' ? 'SUPERSEDED' : 'REQUEST_KEY_CONFLICT' });
+      expect(f.create).not.toHaveBeenCalled();
+      expect(f.send).not.toHaveBeenCalled();
+      expect(await dbClient.drizzle.select({ fingerprint: pluginTaskRequests.fingerprint,
+        payload: pluginTaskRequests.payload, revision: pluginTaskRequests.revision }).from(pluginTaskRequests))
+        .toEqual([{ fingerprint: receipt.hash, payload, revision: 0 }]);
+    } finally { db.close(); }
+  });
+  it.each([
+    { agentDeviceId: 'other-computer' },
+    { agentDeviceId: 'share:provider' },
+    { modelGroup: 'src:shared-model' },
+    { agentDeviceId: 'share:provider', modelGroup: 'src:shared-model' },
+  ])('preserves the complete project model selection %j across creation and replay', async selection => {
+    const f = fixture();
+    const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: 'high', fastMode: false, ...selection };
+    const request = { ...f.request, target: { kind: 'project', id: 'chosen' }, route };
+    const result = await f.call(request);
+    expect([...receipts.values()][0]?.hash).toMatch(/^v2:[0-9a-f]{64}$/);
+    expect(f.create.mock.calls[0]?.[4]).toEqual(route);
+    const restarted = new PluginTargetSlot();
+    restarted.adapter = f.slot.adapter;
+    expect(await restarted.handle('plugin', structuredClone(request), f.guard)).toEqual(result);
+    expect(f.create).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+  it.each([
+    { agentDeviceId: 'share:provider' },
+    { modelGroup: 'src:shared-model' },
+  ])('rejects changing model source or group %j on an existing request', async selection => {
+    const f = fixture();
+    const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: '', fastMode: false };
+    const request = { ...f.request, target: { kind: 'project', id: 'chosen' }, route };
+    await f.call(request);
+    expect([...receipts.values()][0]?.hash).toMatch(/^v2:[0-9a-f]{64}$/);
+    const restarted = new PluginTargetSlot();
+    restarted.adapter = f.slot.adapter;
+    await expect(restarted.handle('plugin', { ...request, route: { ...route, ...selection } }, f.guard))
+      .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+    expect(f.create).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+  it.each([
+    { agentDeviceId: null }, { agentDeviceId: '' }, { agentDeviceId: 'local' },
+    { agentDeviceId: 'other computer' }, { agentDeviceId: 'x'.repeat(129) },
+    { modelGroup: null }, { modelGroup: '' }, { modelGroup: ' ' },
+    { modelGroup: 'x'.repeat(129) }, { modelGroup: 'group\0id' },
+  ])('rejects invalid project model source or group %j before reserving a request', async selection => {
+    const f = fixture();
+    const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: '', fastMode: false, ...selection };
+    await expect(f.call({ ...f.request, target: { kind: 'project', id: 'chosen' }, route }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(receipts.size).toBe(0);
+    expect(f.create).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
   });
   it('carries screenshot bytes once and rejects a changed attachment on the same receipt', async () => {
     const f = fixture();
@@ -603,9 +675,6 @@ describe('plugin target queries and delivery', () => {
       .rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
     expect(f.send).not.toHaveBeenCalled();
   });
-  // Production queue acceptance reuses this entry for live and restored snapshots.
-  // Regression: callbacks in memory disappear on restart; a saved clientId must still
-  // reject revocation/cancellation and canonical changes before the provider starts (unit).
   it.each(['disabled', 'new approval', 'cancelled', 'missing target', 'canonical changed'] as const)(
     'rejects restored queued delivery when %s', async change => {
       const f = fixture();

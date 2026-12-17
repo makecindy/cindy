@@ -2,11 +2,11 @@ import {
   HISTORY_WORK_LINE_TEXT_CHARS, isHistoryDetailTool, hasVisibleHistoryResult,
   type HistoryMessageSource, type HistoryViewPage, type HistoryWorkPatch,
 } from '@cindy/maker-shared/message-window';
+import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
 import type { HistoryPageShape } from '../localDb/ipc/historyViewReader';
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
-/** Conservative classification: interactions, errors and reference-bearing results stay live. */
 export function isDeferredHistoryPush(channel: string, payload: unknown, toolName: (id: string) => string): boolean {
   const push = record(payload);
   if (!push) return false;
@@ -16,8 +16,9 @@ export function isDeferredHistoryPush(channel: string, payload: unknown, toolNam
     if (row.role === 'thinking') return true;
     const content = record(row.content);
     if (row.role === 'tool_use') return isHistoryDetailTool(String(content?.toolName ?? ''));
-    if (row.role !== 'tool_result' || hasVisibleHistoryResult(row.content)) return false;
-    return typeof row.toolUseId === 'string' && isHistoryDetailTool(toolName(row.toolUseId));
+    if (row.role !== 'tool_result' || hasVisibleHistoryResult(row.content) || typeof row.toolUseId !== 'string') return false;
+    const name = toolName(row.toolUseId);
+    return isHistoryDetailTool(name) && !showsGeneratedImages(name, row.content);
   }
   if (channel !== 'maker:event') return false;
   const event = record(push.event);
@@ -28,10 +29,14 @@ export function isDeferredHistoryPush(channel: string, payload: unknown, toolNam
   if (event.type !== 'tool_result' && event.type !== 'tool_result_full') return false;
   if ([push.resolvedContent, data.summary, data.fullText].some(hasVisibleHistoryResult)) return false;
   const ids = typeof data.toolUseId === 'string' ? [data.toolUseId] : data.toolUseIds;
-  return Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === 'string' && isHistoryDetailTool(toolName(id)));
+  return Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === 'string' && isHistoryDetailTool(toolName(id))
+    && ![push.resolvedContent, data.summary, data.fullText].some((body) => showsGeneratedImages(toolName(id), body)));
 }
 
-/** Retain tool-start boundaries so a controller can finish the preceding assistant text. */
+function showsGeneratedImages(toolName: string, content: unknown): boolean {
+  return typeof content === 'string' && generatedImageStepImages(toolName, content).length > 0;
+}
+
 export function deferredToolBoundary(payload: unknown): unknown | null {
   const push = record(payload);
   const event = record(push?.event);
@@ -46,16 +51,10 @@ const HISTORY_WORK_PATCH_MAX_BYTES = 64 * 1024;
 type WorkPageReader = (sessionId: string, onShape: (shape: HistoryPageShape) => void) => Promise<HistoryViewPage<HistoryMessageSource>>;
 let workPageReader: WorkPageReader | null = null;
 
-/** Registered by the history IPC module; dispatch reads the same latest page the controller would. */
 export function setHistoryWorkPageReader(reader: WorkPageReader | null): void {
   workPageReader = reader;
 }
 
-/**
- * The single running top-level item whose replacement turns `delivered` into `next`,
- * or null when anything else on the page changed (new group, prose, cards, a cleared or
- * rewound range, a different page window) and the controller must re-read the page.
- */
 export function historyWorkPatchKey(delivered: HistoryPageShape, next: HistoryPageShape): string | null {
   if (next.running.size !== 1 || delivered.running.size !== 1) return null;
   if (delivered.keys.length !== next.keys.length || delivered.keys.some((key, index) => key !== next.keys[index])) return null;
@@ -69,7 +68,6 @@ export type HistoryWorkPatchResult =
   | { kind: 'unchanged' }
   | { kind: 'refresh' };
 
-/** Build the push that replaces an activity notice for a controller with a delivered shape. */
 export async function buildHistoryWorkPatch(sessionId: string, delivered: HistoryPageShape): Promise<HistoryWorkPatchResult> {
   if (!workPageReader) return { kind: 'refresh' };
   let shape: HistoryPageShape | undefined;
@@ -77,7 +75,6 @@ export async function buildHistoryWorkPatch(sessionId: string, delivered: Histor
   try {
     page = await workPageReader(sessionId, (value) => { shape = value; });
   } catch {
-    // The controller's own read reports a real failure through its existing path.
     return { kind: 'refresh' };
   }
   const key = shape ? historyWorkPatchKey(delivered, shape) : null;
@@ -86,18 +83,10 @@ export async function buildHistoryWorkPatch(sessionId: string, delivered: Histor
   const baseRevision = delivered.running.get(key)!;
   if (item.summary.revision === baseRevision) return { kind: 'unchanged' };
   const patch: HistoryWorkPatch = { version: 1, sessionId, baseRevision, item: { type: 'work', key, summary: item.summary } };
-  // A summary with an unusually long artifact list goes through the page read, which
-  // owns the oversized-frame handling; a push has none.
   if (Buffer.byteLength(JSON.stringify(patch), 'utf8') > HISTORY_WORK_PATCH_MAX_BYTES) return { kind: 'refresh' };
   return { kind: 'patch', shape, patch };
 }
 
-/**
- * Folded thinking deltas normally produce no notice. A work-line controller still needs
- * the opening of the thought, so deltas notify while its visible line can still change.
- * The visible prefix follows the line projection: leading and trailing whitespace is
- * dropped and every whitespace run becomes one space, including runs split across chunks.
- */
 const thinkingLinePrefixes = new Map<string, { blockId: unknown; visible: string; pendingSpace: boolean }>();
 export function thinkingDeltaUpdatesWorkLine(sessionId: string, payload: unknown): boolean {
   const event = record(record(payload)?.event);
@@ -107,7 +96,6 @@ export function thinkingDeltaUpdatesWorkLine(sessionId: string, payload: unknown
   const state = current && current.blockId === data.blockId
     ? current : { blockId: data.blockId, visible: '', pendingSpace: false };
   const before = state.visible;
-  // One character past the line length decides whether the line shows an ellipsis.
   const text = typeof data.text === 'string' ? data.text : '';
   for (let index = 0; index < text.length && state.visible.length <= HISTORY_WORK_LINE_TEXT_CHARS; index += 1) {
     const char = text[index];

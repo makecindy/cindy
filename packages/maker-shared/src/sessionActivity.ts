@@ -1,5 +1,66 @@
 import type { WorkingPhase } from './workingStatus.js';
 
+export const SESSION_ERROR_ATTENTION_TTL_MS = 4 * 60 * 60 * 1_000;
+
+export interface SessionErrorAttentionDeadline {
+  occurredAtMs?: number;
+  turnStartedAtMs?: number;
+  lastLegacyReceiptAtMs?: number;
+  expiresAtMs: number;
+}
+
+function positiveTimeMs(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+export function resolveSessionErrorAttentionDeadline(
+  evidence: { occurredAtMs?: unknown; turnStartedAtMs?: unknown },
+  previous?: SessionErrorAttentionDeadline,
+  nowMs = Date.now(),
+): SessionErrorAttentionDeadline {
+  const occurredAtMs = positiveTimeMs(evidence.occurredAtMs);
+  const turnStartedAtMs = positiveTimeMs(evidence.turnStartedAtMs);
+  const newTurn = turnStartedAtMs !== undefined && previous !== undefined
+    && turnStartedAtMs > (previous.turnStartedAtMs ?? previous.expiresAtMs - SESSION_ERROR_ATTENTION_TTL_MS);
+  if (previous && (occurredAtMs === undefined ? !newTurn : occurredAtMs === previous.occurredAtMs)) {
+    const knownTurn = previous.turnStartedAtMs ?? turnStartedAtMs;
+    const lastLegacyReceiptAtMs = previous.occurredAtMs === undefined ? nowMs : undefined;
+    if (knownTurn === previous.turnStartedAtMs && lastLegacyReceiptAtMs === previous.lastLegacyReceiptAtMs) return previous;
+    return { ...previous, turnStartedAtMs: knownTurn, lastLegacyReceiptAtMs };
+  }
+  return {
+    occurredAtMs,
+    turnStartedAtMs,
+    lastLegacyReceiptAtMs: occurredAtMs === undefined ? nowMs : undefined,
+    expiresAtMs: Math.min(occurredAtMs ?? nowMs, nowMs) + SESSION_ERROR_ATTENTION_TTL_MS,
+  };
+}
+
+export function reconcileLegacySessionErrorDeadline(
+  previous: SessionErrorAttentionDeadline | undefined,
+  session: SessionInterruptionState,
+): SessionErrorAttentionDeadline | undefined {
+  const latestReceipt = previous?.lastLegacyReceiptAtMs;
+  const startedAt = positiveTimeMs(session.activeTurnStartedAt);
+  const endedAt = positiveTimeMs(session.lastTurnEndedAt);
+  if (!previous || latestReceipt === undefined || startedAt === undefined || endedAt === undefined
+    || endedAt < startedAt || endedAt > latestReceipt
+    || startedAt <= (previous.turnStartedAtMs ?? previous.expiresAtMs - SESSION_ERROR_ATTENTION_TTL_MS)) return previous;
+  return resolveSessionErrorAttentionDeadline({ turnStartedAtMs: startedAt }, previous, latestReceipt);
+}
+
+export function sessionErrorAttentionCutoffMs(nowMs: number = Date.now()): number {
+  return nowMs - SESSION_ERROR_ATTENTION_TTL_MS;
+}
+
+export function isSessionErrorAttentionExpired(
+  occurredAtMs: number | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (typeof occurredAtMs !== 'number' || !Number.isFinite(occurredAtMs)) return false;
+  return nowMs - occurredAtMs >= SESSION_ERROR_ATTENTION_TTL_MS;
+}
+
 export function getSessionListActivityAt<Value>(session: {
   lastActivityAt?: Value | null;
   userSendAt?: Value | null;
@@ -8,19 +69,19 @@ export function getSessionListActivityAt<Value>(session: {
   return session.lastActivityAt ?? session.userSendAt ?? session.updatedAt;
 }
 
-/**
- * Canonical session control-plane status projection.
- *
- * The inputs remain owned by their existing lifecycle authorities (Agent Island,
- * persisted session rows, queue/control state). This module only defines the one
- * read model consumed by UI, MCP probes, and future subscribers.
- */
+export function getSessionArchivedActivityAt<Value>(session: {
+  archivedAt?: Value | null;
+  lastActivityAt?: Value | null;
+  userSendAt?: Value | null;
+  updatedAt: Value;
+}): Value {
+  return session.archivedAt ?? getSessionListActivityAt(session);
+}
 
 type OpenValue<Known extends string> = Known | (string & Record<never, never>);
 
 export type SessionRightStatus = 'error' | 'awaiting' | 'running' | 'done' | 'time';
 
-/** Shared by local desktop and every remote controller. */
 export function resolveSessionRightStatus(
   activity: Pick<SessionActivitySnapshot, 'phase' | 'attention'>,
 ): SessionRightStatus {
@@ -29,6 +90,10 @@ export function resolveSessionRightStatus(
   if (activity.phase === 'running') return 'running';
   if (activity.phase === 'completed' && activity.attention) return 'done';
   return 'time';
+}
+
+export function isSessionRightStatusWaitingOrError(status: SessionRightStatus): boolean {
+  return status === 'awaiting' || status === 'error';
 }
 
 export type SessionActivityPhase = OpenValue<
@@ -46,9 +111,7 @@ export type SessionActivitySource = OpenValue<'live' | 'persisted' | 'fallback'>
 export type SessionWorkflowWaitTarget = OpenValue<'user' | 'automation' | 'review' | 'merge'>;
 
 export interface SessionWorkflowState {
-  /** Stable machine key. Unknown title states retain an open `title:*` key. */
   key: string;
-  /** Original user-visible suffix, without rewriting the session title. */
   label: string;
   source: 'title';
   waitingOn?: SessionWorkflowWaitTarget;
@@ -57,15 +120,9 @@ export interface SessionWorkflowState {
 export interface SessionActivitySnapshot {
   sessionId: string;
   phase: SessionActivityPhase;
-  /**
-   * Whether the current turn is still actively running. This stays orthogonal
-   * to `phase`: a durable/stale error may keep the right-side error status at
-   * higher priority while a newer turn continues running.
-   *
-   * Optional on the wire so older device-link snapshots remain readable.
-   */
   currentTurnActive?: boolean;
-  /** Public generation category; never assistant prose, tool arguments or reasoning. */
+  turnInboxPolicy?: 'silent' | 'notify';
+  inflightSilenced?: boolean;
   workingPhase?: WorkingPhase;
   recordStatus?: SessionRecordStatus;
   startedAtMs: number | null;
@@ -79,10 +136,6 @@ export interface SessionActivitySnapshot {
   source: SessionActivitySource;
 }
 
-/**
- * Observable edge emitted when a canonical session activity snapshot changes.
- * A null side marks entry to or exit from the live projection.
- */
 export interface SessionActivityTransition {
   sessionId: string;
   previous: SessionActivitySnapshot | null;
@@ -109,7 +162,6 @@ export interface SessionActivityProjectionInput {
   gracefulStopState?: SessionGracefulStopState;
 }
 
-/** Optional host evidence; old hosts omit it. Read receipts do not dismiss alerts. */
 export interface SessionInterruptionState {
   interruptedTurnStartedAt?: number | null;
   activeTurnStartedAt?: number | null;
@@ -162,7 +214,6 @@ function openWorkflowKey(label: string): string {
   return `title:${normalized || 'unknown'}`;
 }
 
-/** Lift the workflow suffix already carried by the title into a structured facet. */
 export function sessionWorkflowFromTitle(title: string | null | undefined): SessionWorkflowState | null {
   if (!title) return null;
   const label = workflowSuffix(title);
@@ -187,7 +238,6 @@ function resolvePhase(input: SessionActivityProjectionInput): SessionActivityPha
   return 'idle';
 }
 
-/** Build the canonical read model without persisting another status copy. */
 export function projectSessionActivity(
   input: SessionActivityProjectionInput,
 ): SessionActivitySnapshot {

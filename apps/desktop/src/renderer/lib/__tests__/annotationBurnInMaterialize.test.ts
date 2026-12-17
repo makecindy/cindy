@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * materializeAnnotatedAttachmentsForSend — 发送前标注物化的直接单测。
- *
- * 覆盖:烧录成功的产物形态(原图引用、笔迹、标注区域、文件名)、幂等(已烧录
- * 附件原样返回)、remote 剥离元数据、烧录失败的两种处理(降级 + 通知 / 中止抛错)、
- * 共享引用附件的私有化。canvas 与图片解码在 jsdom 中不可用,这里只替换这两个
- * 浏览器原语,materialize 本身的逻辑全部真实执行。
- */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -57,7 +49,6 @@ beforeEach(() => {
     size: 99,
   });
   (window as unknown as { electronAPI: typeof api }).electronAPI = api;
-  // jsdom 未实现 HTMLImageElement.decode:按浏览器语义补一个立即 resolve 的版本。
   Object.defineProperty(HTMLImageElement.prototype, 'decode', {
     configurable: true,
     value: () => Promise.resolve(),
@@ -118,7 +109,6 @@ describe('materializeAnnotatedAttachmentsForSend', () => {
       annotationStrokes: strokes,
       annotationRegions: [{ x0: 0.1, y0: 0.2, x1: 0.3, y1: 0.4 }],
     });
-    // 原图磁盘路径不变(队列 / 历史仍以 url 为准)。
     expect(result.path).toBe('/Users/sam/shot.png');
   });
 
@@ -129,7 +119,6 @@ describe('materializeAnnotatedAttachmentsForSend', () => {
         's1',
       )) ?? [];
     expect(result).toMatchObject({ annotated: true, baseAnnotated: true });
-    // 旧红线位置不可知:只描述新笔迹会与图上红线不符,故不带区域。
     expect(result.annotationRegions).toBeUndefined();
   });
 
@@ -220,7 +209,6 @@ describe('materializeAnnotatedAttachmentsForSend', () => {
     await expect(
       materializeAnnotatedAttachmentsForSend(files, 's1', { burnFailure: 'abort' }),
     ).rejects.toBeInstanceOf(AnnotationBurnInError);
-    // 失败图片之外的图也已烧完(allSettled),但整批中止前不写媒体仓、不私有化。
     expect(api.readCachedImageAsBase64).toHaveBeenCalledTimes(2);
     expect(api.cacheImageFromBuffer).not.toHaveBeenCalled();
     expect(api.cacheMediaForSession).not.toHaveBeenCalled();

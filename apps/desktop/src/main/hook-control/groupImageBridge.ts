@@ -16,6 +16,7 @@ export async function fetchOfficialGroupImage(
   url: string,
   authToken: string,
   token: string,
+  request: typeof fetch = fetch,
 ): Promise<Buffer | null> {
   const endpoint = new URL(url);
   endpoint.protocol =
@@ -28,7 +29,7 @@ export async function fetchOfficialGroupImage(
     endpoint.pathname.replace(/\/ws\/?$/, '').replace(/\/$/, '') + '/telegram/group-image';
   endpoint.search = '';
   endpoint.hash = '';
-  const response = await fetch(endpoint, {
+  const response = await request(endpoint, {
     method: 'POST',
     headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ token }),

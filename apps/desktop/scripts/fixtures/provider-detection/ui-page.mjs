@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 
 async function selectDiscoveredModel(page, ui) {
-  // Discovery reports availability; the user still chooses which model to add.
   await page.getByRole('button', { name: await ui.t('settings.providers.custom.fetch.button'), exact: true }).click();
   const picker = page.getByRole('dialog').last();
   await picker.getByRole('checkbox', { name: 'example-chat', exact: true }).click();
@@ -180,7 +179,6 @@ export default {
       await page.getByRole('button', { name: await ui.t('settings.providers.wizard.finish'), exact: true }).waitFor();
       await ui.capture('models', { locator: page.getByRole('dialog') });
     } else {
-      // Authentication rejection has its own field error; generic fallback copy is intentionally absent.
       await page.getByText(await ui.t(ui.case === 'failed'
         ? 'settings.providers.detection.authRejected' : 'settings.providers.detection.custom'), { exact: true }).waitFor();
       if (['custom', 'manual-fetch'].includes(ui.case)) {

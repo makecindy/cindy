@@ -1,6 +1,3 @@
-/**
- * remoteMediaCacheStore.test.ts — 控制端入方向媒体内存缓存:命中/未命中、LRU 逐出、stream TTL 清理。
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const removeRemote = vi.hoisted(() => vi.fn(async () => {}));
@@ -13,11 +10,13 @@ vi.mock('../../logger', () => ({
 
 import {
   lookup,
+  remoteMediaMemoryCounters,
   recordLocal,
   recordStream,
   retainStream,
   releaseStream,
   sweepIdleStreams,
+  sweepIdleLocalEntries,
   __resetForTests,
   __testing,
 } from '../remoteMediaCacheStore';
@@ -37,6 +36,19 @@ describe('lookup / record', () => {
     expect(lookup(D, 'xdt-image://s/a.png')).toBeUndefined();
     owner.key = 'owner:3';
     expect(lookup(D, 'xdt-image://s/a.png')).toBeUndefined();
+  });
+  it('counts cached payload and distinct backing stores without recording URLs or stream lengths', () => {
+    const page = Buffer.alloc(8192);
+    recordLocal(D, 'first', page.subarray(0, 3), 'image/png');
+    recordLocal(D, 'second', page.subarray(3, 5), 'image/png');
+    recordStream(D, 'remote', 'private', 'video/mp4', 9000);
+    expect(remoteMediaMemoryCounters()).toEqual({
+      remoteMediaLocalEntries: 2, remoteMediaPayloadBytes: 5, remoteMediaBackingBytes: 8192,
+    });
+    sweepIdleLocalEntries(Date.now() + __testing.STREAM_TTL_MS + 1);
+    expect(remoteMediaMemoryCounters()).toEqual({
+      remoteMediaLocalEntries: 0, remoteMediaPayloadBytes: 0, remoteMediaBackingBytes: 0,
+    });
   });
   it('recordLocal 后 lookup 命中(同 key),不同 origUrl 不串', () => {
     recordLocal(D, 'xdt-image://s/a.png', Buffer.from([1, 2, 3]), 'image/png');
@@ -68,10 +80,10 @@ describe('LRU 逐出(按 lastAccess 从旧到新)', () => {
   it('总字节超 cap → 逐出最旧的 local', () => {
     __testing.setLocalCap(10);
     const a = recordLocal(D, 'u1', Buffer.alloc(5), 'image/png');
-    const b = recordLocal(D, 'u2', Buffer.alloc(5), 'image/png'); // 总 10,未超
-    a.lastAccess = 100; // u1 最旧
+    const b = recordLocal(D, 'u2', Buffer.alloc(5), 'image/png');
+    a.lastAccess = 100;
     b.lastAccess = 200;
-    recordLocal(D, 'u3', Buffer.alloc(5), 'image/png'); // 总 15 → 逐出 u1
+    recordLocal(D, 'u3', Buffer.alloc(5), 'image/png');
     expect(lookup(D, 'u1')).toBeUndefined();
     expect(lookup(D, 'u2')).toBeDefined();
     expect(lookup(D, 'u3')).toBeDefined();
@@ -83,9 +95,9 @@ describe('stream 数量上限 LRU', () => {
     __testing.setMaxStreamEntries(2);
     const a = recordStream(D, 'u1', 'oss/1', 'video/mp4', 1);
     const b = recordStream(D, 'u2', 'oss/2', 'video/mp4', 1);
-    a.lastAccess = 100; // u1 最旧
+    a.lastAccess = 100;
     b.lastAccess = 200;
-    recordStream(D, 'u3', 'oss/3', 'video/mp4', 1); // 总 3 > 2 → 逐出 u1
+    recordStream(D, 'u3', 'oss/3', 'video/mp4', 1);
     expect(lookup(D, 'u1')).toBeUndefined();
     expect(removeRemote).toHaveBeenCalledWith('oss/1');
     expect(lookup(D, 'u2')).toBeDefined();
@@ -104,13 +116,25 @@ describe('stream 数量上限 LRU', () => {
   });
 });
 
+it('only drops cold buffers from memory and leaves all remote stream objects alone', () => {
+  const stale = recordLocal(D, 'old', Buffer.from([1]), 'image/png');
+  const fresh = recordLocal(D, 'new', Buffer.from([2]), 'image/png');
+  const stream = recordStream(D, 'stream', 'oss/video', 'video/mp4', 1);
+  stale.lastAccess = stream.lastAccess = fresh.lastAccess - __testing.STREAM_TTL_MS - 1;
+  sweepIdleLocalEntries(fresh.lastAccess);
+  expect(lookup(D, 'old')).toBeUndefined();
+  expect(lookup(D, 'new')).toBe(fresh);
+  expect(lookup(D, 'stream')).toBe(stream);
+  expect(removeRemote).not.toHaveBeenCalled();
+});
+
 describe('sweepIdleStreams', () => {
   it('空闲超 TTL 的 stream → 删条目 + 删 OSS;未超的保留', async () => {
     const stale = recordStream(D, 'old', 'oss/old', 'video/mp4', 1);
     const fresh = recordStream(D, 'new', 'oss/new', 'video/mp4', 1);
     const now = 10_000_000;
-    stale.lastAccess = now - __testing.STREAM_TTL_MS - 1; // 过期
-    fresh.lastAccess = now; // 新鲜
+    stale.lastAccess = now - __testing.STREAM_TTL_MS - 1;
+    fresh.lastAccess = now;
     await sweepIdleStreams(now);
     expect(lookup(D, 'old')).toBeUndefined();
     expect(removeRemote).toHaveBeenCalledWith('oss/old');
@@ -130,18 +154,16 @@ describe('[New-H] in-flight 流不被清理(长播放超 TTL 也不删正在播�
   it('sweepIdleStreams:inFlight>0 的过期流不删;release 后再 sweep 才删', async () => {
     const e = recordStream(D, 'v', 'oss/v', 'video/mp4', 1);
     const now = 10_000_000;
-    e.lastAccess = now - __testing.STREAM_TTL_MS - 1; // 已超 TTL
-    retainStream(e); // 正在播放(in-flight)
+    e.lastAccess = now - __testing.STREAM_TTL_MS - 1;
+    retainStream(e);
     await sweepIdleStreams(now);
-    expect(lookup(D, 'v')).toBeDefined(); // 不删:仍在播放
+    expect(lookup(D, 'v')).toBeDefined();
     expect(removeRemote).not.toHaveBeenCalled();
 
-    // 播放结束 → release 刷新 lastAccess 到 now;此刻按 now 不再算过期,仍不删。
     releaseStream(e);
     await sweepIdleStreams(e.lastAccess);
     expect(lookup(D, 'v')).toBeDefined();
 
-    // 再过 TTL(已无 in-flight)→ 正常清理。
     await sweepIdleStreams(e.lastAccess + __testing.STREAM_TTL_MS + 1);
     expect(lookup(D, 'v')).toBeUndefined();
     expect(removeRemote).toHaveBeenCalledWith('oss/v');
@@ -150,12 +172,11 @@ describe('[New-H] in-flight 流不被清理(长播放超 TTL 也不删正在播�
   it('数量逐出:inFlight>0 的流不参与逐出,即使它最旧', () => {
     __testing.setMaxStreamEntries(2);
     const a = recordStream(D, 'u1', 'oss/1', 'video/mp4', 1);
-    a.lastAccess = 100; // 最旧
-    retainStream(a); // 但正在播放
+    a.lastAccess = 100;
+    retainStream(a);
     const b = recordStream(D, 'u2', 'oss/2', 'video/mp4', 1);
     b.lastAccess = 200;
-    recordStream(D, 'u3', 'oss/3', 'video/mp4', 1); // 3 条 > 2 → 需逐出 1 条
-    // a 在播放被跳过 → 逐出次旧的 u2,而非最旧但在播的 u1。
+    recordStream(D, 'u3', 'oss/3', 'video/mp4', 1);
     expect(lookup(D, 'u1')).toBeDefined();
     expect(removeRemote).not.toHaveBeenCalledWith('oss/1');
     expect(lookup(D, 'u2')).toBeUndefined();
@@ -166,7 +187,7 @@ describe('[New-H] in-flight 流不被清理(长播放超 TTL 也不删正在播�
     const e = recordStream(D, 'v', 'oss/v', 'video/mp4', 1);
     e.lastAccess = 1;
     retainStream(e);
-    retainStream(e); // 两个并发 range
+    retainStream(e);
     expect(e.inFlight).toBe(2);
     releaseStream(e);
     expect(e.inFlight).toBe(1);
@@ -181,7 +202,7 @@ describe('evictEntry', () => {
     expect(evictEntry(D, 'xdt-image://s/big.png')).toBe(true);
     expect(lookup(D, 'xdt-image://s/big.png')).toBeUndefined();
     expect(removeRemote).toHaveBeenCalledWith('oss/big.png');
-    expect(evictEntry(D, 'xdt-image://s/big.png')).toBe(true); // 已不存在 → 幂等 true
+    expect(evictEntry(D, 'xdt-image://s/big.png')).toBe(true);
   });
 
   it('拒绝逐出仍有 in-flight 响应的 stream 条目(不删正在被观看的对象)', async () => {
@@ -192,6 +213,6 @@ describe('evictEntry', () => {
     expect(lookup(D, 'xdt-image://s/big.png')).toBeDefined();
     expect(removeRemote).not.toHaveBeenCalled();
     releaseStream(entry);
-    expect(evictEntry(D, 'xdt-image://s/big.png')).toBe(true); // 消费者走光后可逐出
+    expect(evictEntry(D, 'xdt-image://s/big.png')).toBe(true);
   });
 });

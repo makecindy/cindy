@@ -14,11 +14,6 @@ afterEach(async () => {
   if (scratch) await fs.rm(scratch, { recursive: true, force: true });
 });
 
-// CU-013/014: the spawn-factory unit tests cover installation and isolation, but
-// cannot detect a rule rejected or misinterpreted by the actual Codex parser.
-// E2E tier: install through the production helper, then check a minimal direct
-// driver call and read-only controls with the bundled native executable.
-// No desktop input is executed.
 describe.skipIf(!existsSync(bundledCodex))('native Codex desktop input rules', () => {
   it('rejects direct driver calls while preserving version, status and search', async () => {
     scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-rules-e2e-'));
@@ -29,6 +24,9 @@ describe.skipIf(!existsSync(bundledCodex))('native Codex desktop input rules', (
       'execpolicy', 'check', '--rules', rules, '--resolve-host-executables', '--', ...argv,
     ], { encoding: 'utf8' }));
     expect(check('cua-driver', 'call', 'run_steps').decision).toBe('forbidden');
+    for (const program of ['/Applications/CuaDriver.app/Contents/MacOS/cua-driver', path.join(os.homedir(), '.local', 'bin', 'cua-driver')]) {
+      expect(check(program, 'click').decision).toBe('forbidden');
+    }
     for (const argv of [['cua-driver', '--version'], ['cua-driver', 'status'], ['rg', 'cua-driver call']]) {
       expect(check(...argv).matchedRules).toEqual([]);
     }

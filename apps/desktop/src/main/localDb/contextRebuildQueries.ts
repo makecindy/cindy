@@ -3,23 +3,20 @@ import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
 
-/**
- * The reads context recovery makes before it rebuilds a task, moved unchanged from
- * ipc/messages.ts (which keeps exporting them) so the Node Host can load them without Electron.
- */
-
 const messageRowid = sql<number>`rowid`;
 
 export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
+  createdAt: number;
+  rowid: number;
   reason?: string;
   sourceUserClientId?: string | null;
-  sourceAgentKind?: 'cc' | 'codex' | 'pi';
+  sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
   sourceModel?: string | null;
   sourceProviderId?: string | null;
 } | null> {
   const db = getDbClient().drizzle;
   const [row] = await db
-    .select({ content: messages.content })
+    .select({ content: messages.content, createdAt: messages.createdAt, rowid: messageRowid })
     .from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'context_rebuild')))
     .orderBy(desc(messages.createdAt), desc(messageRowid))
@@ -34,12 +31,15 @@ export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
       sourceProviderId?: unknown;
     };
     return {
+      createdAt: row.createdAt,
+      rowid: row.rowid,
       reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
       sourceUserClientId:
         typeof parsed.sourceUserClientId === 'string' ? parsed.sourceUserClientId : null,
       ...(parsed.sourceAgentKind === 'cc' ||
       parsed.sourceAgentKind === 'codex' ||
-      parsed.sourceAgentKind === 'pi'
+      parsed.sourceAgentKind === 'pi' ||
+      parsed.sourceAgentKind === 'acp'
         ? { sourceAgentKind: parsed.sourceAgentKind }
         : {}),
       ...(typeof parsed.sourceModel === 'string' ? { sourceModel: parsed.sourceModel } : {}),
@@ -52,8 +52,8 @@ export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
   }
 }
 
-/** 换窗身份用：不受 handoff 400 行窗口限制，找最近一条非 rewind 的 user。 */
 export async function findLatestUserMessageForRebuild(sessionId: string): Promise<{
+  rowid: number;
   clientId: string;
   role: string;
   content: unknown;
@@ -71,6 +71,7 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
   const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
   const rows = await db
     .select({
+      rowid: messageRowid,
       clientId: messages.clientId,
       role: messages.role,
       content: messages.content,
@@ -90,12 +91,6 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(30);
   for (const r of rows) {
-    let content: unknown = r.content;
-    try {
-      content = JSON.parse(r.content);
-    } catch {
-      // 与 messageToCamel 同口径
-    }
     let agentMeta: Record<string, unknown> | null = null;
     if (r.agentMeta) {
       try {
@@ -104,7 +99,16 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
           agentMeta = parsed as Record<string, unknown>;
         }
       } catch {
-        // 非法 JSON 视为无 meta
+      }
+    }
+    let content: unknown = r.content;
+    const isVerbatimReceiptText =
+      typeof agentMeta?.autoReviewUserText === 'string' && r.content === agentMeta.autoReviewUserText;
+    const trimmedContent = typeof r.content === 'string' ? r.content.trimStart() : '';
+    if (!isVerbatimReceiptText && (trimmedContent.startsWith('{') || trimmedContent.startsWith('['))) {
+      try {
+        content = JSON.parse(r.content);
+      } catch {
       }
     }
     const text =
@@ -117,6 +121,7 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
           : '';
     if (isSyntheticTriggerText(text)) continue;
     return {
+      rowid: r.rowid,
       clientId: r.clientId,
       role: r.role,
       content,

@@ -14,7 +14,6 @@ const require = createRequire(import.meta.url);
 const babel = require('@babel/core') as Babel;
 const expoPreset = require('babel-preset-expo');
 
-/** Evaluate a pure model module after the same transform used by Android release bundles. */
 function loadProductionModule(relativePath: string): Record<string, unknown> {
   const filename = resolve(process.cwd(), relativePath);
   const transformed = babel.transformFileSync(filename, {

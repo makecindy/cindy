@@ -27,7 +27,6 @@ describe('extractYieldedExecCellIds', () => {
     expect(extractYieldedExecCellIds('Exit 0\n\n> tsc --noEmit\n')).toEqual([]);
   });
 
-  // Windows 路径:执行器状态头以 CRLF 分行时同样是真实 yield,不得漏判(假完成)。
   it('recognizes a CRLF-delimited executor status header', () => {
     expect(extractYieldedExecCellIds(
       'Script running with cell ID 226\r\nWall time 11.0 seconds\r\nOutput:\r\n',
@@ -37,19 +36,14 @@ describe('extractYieldedExecCellIds', () => {
     )).toEqual(['42']);
   });
 
-  // #3763:被引用/示例出现的 marker 文案不是执行器状态头,不得铸造 cell。
   it('ignores quoted or prefixed markers that are not executor status headers', () => {
-    // grep 输出:路径:行号: 前缀,不在物理行首。
     expect(extractYieldedExecCellIds(
       "src/x.test.ts:14:      'Script running with cell ID 226\\nWall time 11.0 seconds',",
     )).toEqual([]);
-    // 源码 cat:缩进 + 引号包裹,\n 是字面转义不是真实换行。
     expect(extractYieldedExecCellIds(
       "      'Script running with cell ID 229\\nWall time 11.0 seconds\\nOutput:\\n',",
     )).toEqual([]);
-    // 行首但缺 Wall time 帧(裸引用一行文案)。
     expect(extractYieldedExecCellIds('Script running with cell ID 777')).toEqual([]);
-    // issue 复现形态:一次读取源码把多个示例 ID 全炸出来 —— 现在必须为空。
     expect(extractYieldedExecCellIds([
       "  it('locks the #3179 rollout yield shape', () => {",
       "    expect(extractYieldedExecCellIds(",
@@ -61,8 +55,6 @@ describe('extractYieldedExecCellIds', () => {
 });
 
 describe('extractYieldedExecCellsFromCodexItem', () => {
-  // 2026-09-11: reading a report printed this complete example at column 0.
-  // The shell had already exited; its stdout was mistaken for a live exec cell.
   it.each([0, 1])('ignores report examples when the command has exit code %s', (exitCode) => {
     for (const aggregatedOutput of [
       'Example:\n```\nScript running with cell ID 42\nWall time 1 second\n```',
@@ -118,7 +110,6 @@ describe('extractYieldedExecCellsFromCodexItem', () => {
     }]);
   });
 
-  // #3763:已完成命令的 stdout 引用 marker 示例,不得铸造 continuation claim。
   it('does not mint cells from a completed exec whose stdout merely quotes markers', () => {
     expect(extractYieldedExecCellsFromCodexItem({
       type: 'commandExecution',

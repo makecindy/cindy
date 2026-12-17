@@ -1,9 +1,17 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import type { Element, Root } from 'hast';
 import type { Plugin, PluggableList } from 'unified';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+import { MarkdownRenderer, normalizeMarkdownRendererContent } from '../MarkdownRenderer';
 
 import { StreamingMarkdownChunk } from '../StreamingMarkdownChunk';
 import { createWordFadeState } from '../rehypeStreamWordFade';
@@ -15,6 +23,76 @@ import {
 } from '../streamingMarkdownChunks';
 
 afterEach(cleanup);
+
+it.each([false, true])('renders pasted mixed list markers in a quote (streaming: %s)', (isStreaming) => {
+  const content = [
+    '整理后的消息：',
+    '',
+    '> 1. 调用说明：',
+    '>    ◦ **国内**',
+    '>      ▪ 细节',
+    '>    ◦ 海外',
+    '> 2. 后续工作',
+  ].join('\n');
+  const { container } = render(<MarkdownRenderer content={content} isStreaming={isStreaming} workingDir="" />);
+  const ordered = container.querySelector('blockquote > ol');
+  expect(ordered?.children).toHaveLength(2);
+  const nested = ordered?.querySelector('li > ul');
+  expect(nested?.children).toHaveLength(2);
+  expect(nested?.querySelector('li > strong')?.textContent).toBe('国内');
+  expect(nested?.querySelector(':scope > li > ul > li')?.textContent?.trim()).toBe('细节');
+  expect(nested?.lastElementChild?.textContent?.trim()).toBe('海外');
+});
+
+it('does not split a loose pasted list while streaming or change literal bullets', () => {
+  const content = [
+    '• 第一项',
+    '',
+    '• 第二项',
+    '',
+    '正文里的 ◦ 是字面字符。[多行链接',
+    '◦ 链接标记](https://example.com)',
+    '',
+    '> ```text',
+    '> ◦ 引用里的代码',
+    '> ```',
+    '',
+    '    • 缩进代码',
+  ].join('\n');
+  const { container } = render(<MarkdownRenderer content={content} isStreaming workingDir="" />);
+  const lists = container.querySelectorAll('ul');
+  expect(lists).toHaveLength(1);
+  expect(lists[0].children).toHaveLength(2);
+  expect(container.textContent).toContain('正文里的 ◦ 是字面字符。');
+  expect(container.querySelector('a')?.textContent).toContain('◦ 链接标记');
+  expect(container.querySelector('blockquote pre')?.textContent).toContain('◦ 引用里的代码');
+  expect(container.querySelectorAll('pre')[1]?.textContent).toContain('• 缩进代码');
+});
+
+it.each([
+  { content: '• 父项\n\n    ◦ 子项', selector: '.msg-markdown > ul', line: 3 },
+  { content: '• 父项\n\n\u2003◦ 子项', selector: '.msg-markdown > ul', line: 3 },
+  { content: '> 1. 父项\n>\n> \u2003◦ 子项\n> \u2003\u2003▪ 孙项', selector: 'blockquote > ol', line: 3, grandchild: true },
+])('renders a loose child from pasted indentation: $content', ({ content, selector, line, grandchild }) => {
+  const { container } = render(<MarkdownRenderer content={content} emitSourceLines workingDir="" />);
+  const child = container.querySelector(`${selector} > li > ul > li`);
+  expect(child?.textContent?.trim().split('\n')[0]).toBe('子项');
+  expect(child?.getAttribute('data-source-line')).toBe(String(line));
+  if (grandchild) expect(child?.querySelector('ul > li')?.textContent?.trim()).toBe('孙项');
+});
+
+it('keeps a pasted em-space child with its parent during streaming', () => {
+  const { container } = render(<MarkdownRenderer isStreaming
+    content={'• 父项\n\n\u2003◦ 子项'} workingDir="" />);
+  expect(container.querySelector('.msg-markdown > ul > li > ul > li')?.textContent?.trim()).toBe('子项');
+});
+
+it('does not invent a parent for a partial Mobile selection', () => {
+  const { container } = render(<MarkdownRenderer
+    content={'父项\n\n\u2003◦ 只选了子项文本'} workingDir="" />);
+  expect(container.querySelector('ul, pre')).toBeNull();
+  expect(container.textContent).toContain('\u2003◦ 只选了子项文本');
+});
 
 describe('splitStreamingMarkdownChunks', () => {
   it('自适应节流只提高复杂长文的间隔并保持有界', () => {
@@ -119,12 +197,20 @@ describe('splitStreamingMarkdownChunks', () => {
     }
   });
 
-  it('多个标题或块级 HTML 出现时保留整篇解析上下文', () => {
-    for (const headings of ['# Same\n\nbody\n\n# same', '# foo\n\nbody\n\n# foo!']) {
-      expect(splitStreamingMarkdownChunks(headings)).toEqual([
-        { start: 0, content: headings },
-      ]);
+  it('保留有缩进歧义的围栏之后跨段引用的整篇上下文', () => {
+    for (const fencedBlock of [
+      '- ```\n  code\n  ```',
+      '1. ~~~\n   code\n   ~~~',
+      '  ```text\n  code\n```',
+    ]) {
+      const markdown = ['[link][ref]', '# Heading', fencedBlock, '[ref]: https://example.com'].join('\n\n');
+
+      expect(splitStreamingMarkdownChunks(markdown)).toEqual([{ start: 0, content: markdown }]);
     }
+  });
+
+  it('块级 HTML 出现时保留整篇解析上下文；多个标题照常分片', () => {
+    expect(splitStreamingMarkdownChunks('# Same\n\nbody\n\n# same').length).toBeGreaterThan(1);
 
     for (const htmlBlock of [
       '<details>\nsummary\n\nbody\n</details>\n\nafter',
@@ -132,11 +218,64 @@ describe('splitStreamingMarkdownChunks', () => {
       '<?instruction\n\nvalue?>\n\nafter',
       '<![CDATA[hidden\n\ncontent]]>\n\nafter',
       '<!DOCTYPE html>\n\nafter',
+      '<script>\nconst x = 1;\n\nconst y = 2;\n</script>\n\nafter',
+      '<table>\n<tr><td>a</td></tr>\n</table>\n\nafter',
     ]) {
       expect(splitStreamingMarkdownChunks(htmlBlock)).toEqual([
         { start: 0, content: htmlBlock },
       ]);
     }
+  });
+
+  it('常见内联 HTML 标签与泛型写法不触发整篇退化，仍按顶层空行分片', () => {
+    for (const inlineHtml of [
+      '# Section 1\n\n<br/>\n\n# Section 2',
+      '# Section 1\n\n<span>inline text</span>\n\n# Section 2',
+      '# Section 1\n\n<kbd>Ctrl</kbd> + <kbd>K</kbd>\n\n# Section 2',
+      '# Section 1\n\n<strong>Note:</strong> details\n\n# Section 2',
+      '# Section 1\n\n<sub>2</sub> + <sup>3</sup>\n\n# Section 2',
+      '# Section 1\n\n<a href="https://example.com">link</a>\n\n# Section 2',
+      '# Section 1\n\n<img src="https://example.com/a.png" alt="a" />\n\n# Section 2',
+      '# Section 1\n\n<T> represents a generic parameter\n\n# Section 2',
+    ]) {
+      const chunks = splitStreamingMarkdownChunks(inlineHtml);
+      expect(chunks.length, inlineHtml).toBeGreaterThan(1);
+      expect(chunks.map((chunk) => chunk.content).join('')).toBe(inlineHtml);
+    }
+  });
+
+  it('跟踪 CommonMark 第 7 类独占行 HTML 块，避免把块内反引号误判为围栏拆散引用链接', () => {
+    const type7Cases = [
+      '[guide]\n\n<span>\n```\n\n[guide]: https://example.com',
+      '[guide]\n\n</span>\n```\n\n[guide]: https://example.com',
+      '[guide]\n\n<span class="note" data-x=\'1\'>\n~~~\n\n[guide]: https://example.com',
+      '# Heading\n<span>\n```\n\n[guide]\n\n[guide]: https://example.com',
+    ];
+    for (const markdown of type7Cases) {
+      expect(splitStreamingMarkdownChunks(markdown), markdown).toEqual([
+        { start: 0, content: markdown },
+      ]);
+      const streamingView = render(<MarkdownRenderer content={markdown} isStreaming workingDir="" />);
+      const staticView = render(<MarkdownRenderer content={markdown} isStreaming={false} workingDir="" />);
+      expect(streamingView.container.querySelector('a')?.getAttribute('href'), markdown).toBe(
+        'https://example.com',
+      );
+      expect(streamingView.container.querySelector('a')?.getAttribute('href'), markdown).toBe(
+        staticView.container.querySelector('a')?.getAttribute('href'),
+      );
+      streamingView.unmount();
+      staticView.unmount();
+    }
+
+    const type7WithoutDef = '# Section 1\n\n<span>\n```\n\n# Section 2';
+    const splitAfterType7 = splitStreamingMarkdownChunks(type7WithoutDef);
+    expect(splitAfterType7.length).toBeGreaterThan(1);
+    expect(splitAfterType7.map((chunk) => chunk.content).join('')).toBe(type7WithoutDef);
+
+    const cannotInterruptParagraph = 'Paragraph\n<span>\n```\n[guide]: https://example.com\n```\n\nAfter';
+    const splitWithRealFence = splitStreamingMarkdownChunks(cannotInterruptParagraph);
+    expect(splitWithRealFence.length).toBeGreaterThan(1);
+    expect(splitWithRealFence.map((chunk) => chunk.content).join('')).toBe(cannotInterruptParagraph);
   });
 });
 
@@ -254,18 +393,96 @@ describe('StreamingMarkdownChunk', () => {
     expect(state.sourceStateByKey.size).toBeGreaterThan(1);
     for (const key of completedKeys) state.timeline.settled.add(key);
 
-    view.rerender(<Harness markdown={`${initial}\n\n# Second`} />);
+    view.rerender(<Harness markdown={`${initial}\n\n[guide]: https://example.com\n\nSecond`} />);
 
     const secondFrame = Array.from(
       view.container.querySelectorAll<HTMLSpanElement>('[data-wf-key]'),
     );
-    const byKey = new Map(secondFrame.map((span) => [span.dataset.wfKey!, span]));
-    expect(completedKeys.every((key) => byKey.has(key))).toBe(true);
-    expect(completedKeys.every((key) => !byKey.get(key)!.classList.contains('stream-word'))).toBe(
-      true,
-    );
-    expect(secondFrame.filter((span) => span.classList.contains('stream-word'))).toHaveLength(1);
-    expect(secondFrame.at(-1)?.textContent).toBe('Second');
+    expect(view.container.textContent).toContain('First');
+    expect(view.container.textContent).toContain('stable prefix');
+    expect(view.container.textContent).toContain('live tail');
+    expect(secondFrame).toHaveLength(1);
+    expect(secondFrame[0]?.classList.contains('stream-word')).toBe(true);
+    expect(secondFrame[0]?.textContent).toBe('Second');
     expect(state.sourceStateByKey.size).toBe(1);
+  });
+});
+
+describe('流式标题 id（MarkdownRenderer）', () => {
+  const headingIds = (root: ParentNode) =>
+    Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6'), (heading) => heading.id);
+
+  function renderedIds(markdown: string, isStreaming: boolean): string[] {
+    const view = render(
+      <MarkdownRenderer workingDir="/task" content={markdown} isStreaming={isStreaming} streamFadeKey="heading-ids" />,
+    );
+    const ids = headingIds(view.container);
+    view.unmount();
+    return ids;
+  }
+
+  const CASES = [
+    ['# Same', 'body', '## **Bold** `code` heading', 'body', '# same', 'body', '# Same', 'body', '## Bold code heading', 'tail'].join('\n\n'),
+    '> # Same\n\nbody\n\n# Same\n\nbody\n\n# Tail',
+    '# A\n\n> ## A\n\n# A',
+    '- # Item\n\nbody\n\n# Item\n\ntail',
+    '# Same\n\n$$\n# Same\n$$\n\nbody\n\n# Same\n\ntail',
+    '# [Guide](https://example.com)\n\nbody\n\n# Guide\n\ntail',
+    '# snake_case\n\nbody\n\n# snake_case\n\ntail',
+    'Title\n=====\n\nbody\n\n# Title\n\ntail',
+    '# Energy $E=mc^2$\n\nbody\n\n# Energy $E=mc^2$\n\ntail',
+    '# Setup\n\n```bash\n# Setup\n```\n\n# Setup\n\ntail',
+  ];
+
+  it('多标题长文分片解析，各种标题写法下 id 都与终版整篇解析一致', () => {
+    expect(renderedIds(CASES[0], false)).toEqual(['same', 'bold-code-heading', 'same-1', 'same-2', 'bold-code-heading-1']);
+    for (const markdown of CASES) {
+      expect(splitStreamingMarkdownChunks(normalizeMarkdownRendererContent(markdown)).length, markdown).toBeGreaterThan(1);
+      const finalIds = renderedIds(markdown, false);
+      expect(finalIds.length, markdown).toBeGreaterThan(0);
+      expect(renderedIds(markdown, true), markdown).toEqual(finalIds);
+    }
+  });
+
+  it('含 HTML/JSX/XML/注释与引用定义行的围栏代码块不会迫使整篇退回单块解析，围栏外仍保持单块', () => {
+    const fencedMarkdown = [
+      '# Section 1',
+      '```tsx\n<div className="box">\n  <Badge />\n</div>\n```',
+      '```html\n<!-- comment at column 0 -->\n[ref]: https://example.com\n```',
+      '# Section 2',
+      'tail paragraph',
+    ].join('\n\n');
+    const chunks = splitStreamingMarkdownChunks(fencedMarkdown);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.map((c) => c.content).join('')).toBe(fencedMarkdown);
+
+    const outsideHtml = '# Section 1\n\n<div class="raw">hello</div>\n\n# Section 2';
+    expect(splitStreamingMarkdownChunks(outsideHtml)).toHaveLength(1);
+    const outsideRefAfterInlineCode = '[link][ref]\n\n```inline```\n\n[ref]: https://example.com';
+    expect(splitStreamingMarkdownChunks(outsideRefAfterInlineCode)).toHaveLength(1);
+  });
+
+  it('流式中途出现的同名标题拿到递增后缀，已显示标题的元素与 id 保持不变', () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', 'Date'],
+    });
+    try {
+      const reply = (content: string) => (
+        <MarkdownRenderer workingDir="/task" content={content} isStreaming streamFadeKey="heading-ids-growth" />
+      );
+      const view = render(reply('# Same\n\nbody'));
+      const first = view.container.querySelector('h1');
+      expect(first?.id).toBe('same');
+      view.rerender(reply('# Same\n\nbody\n\n> ## Same\n\n# Same\n\ntail'));
+      for (let i = 0; i < 120; i++) {
+        act(() => {
+          vi.advanceTimersByTime(1000 / 60);
+        });
+      }
+      expect(headingIds(view.container)).toEqual(['same', 'same-1', 'same-2']);
+      expect(view.container.querySelector('h1')).toBe(first);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

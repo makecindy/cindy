@@ -24,7 +24,10 @@ class CindyChatNotificationsModule : Module() {
     AsyncFunction("resume") {
       appContext.reactContext?.getSharedPreferences("cindy-chat-background", android.content.Context.MODE_PRIVATE)?.edit()?.putBoolean("paused", false)?.apply()
     }
-    OnCreate { ChatConnectionService.refreshRequested = { sendEvent("refreshRequested") } }
+    OnCreate {
+      ChatConnectionService.refreshRequested = { force -> sendEvent("refreshRequested", mapOf("force" to force)) }
+      ChatConnectionService.onRefreshListenerAttached()
+    }
     OnDestroy { ChatConnectionService.refreshRequested = null }
     AsyncFunction("setIdentity") { actor: String ->
       val context = appContext.reactContext ?: return@AsyncFunction
@@ -67,8 +70,6 @@ class CindyChatNotificationsModule : Module() {
       require(token.isNotBlank() && token.length <= 16000 && actor.length <= 128 && owner.length <= 512)
       ChatDelivery.identity(context, actor)
       ChatConnectionService.configure(ChatConnection(owner, actor, baseUrl.trimEnd('/'), token, title, stop, preview, language ?: "en"))
-      // Only a visible activity can initiate the foreground service. Token updates
-      // from an already-running service never start/restart an application.
       if (!ChatConnectionService.running) {
         check(appContext.currentActivity?.hasWindowFocus() == true) { "CHAT_OPEN_APP_REQUIRED" }
         ContextCompat.startForegroundService(context, Intent(context, ChatConnectionService::class.java))

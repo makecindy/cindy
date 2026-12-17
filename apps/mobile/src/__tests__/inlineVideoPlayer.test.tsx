@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Tier 1: tapping a resolved video used to force the gallery open.
-// Exercise the production row with one resolved clip; retain cancellation and lease coverage.
 import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -60,6 +58,7 @@ it('prepares managed media while visible and resolves file paths only after a pl
   await click();
   expect(onOpen).not.toHaveBeenCalled();
   expect(resolve).toHaveBeenCalledTimes(2);
+  expect(resolve.mock.calls[1][1]).toMatchObject({ front: true, prefetch: false });
   expect(h.player).toMatchObject({ autoPlay: true, nativeControls: true });
 });
 it('protects a resolved cover until its decoder fails or the row unmounts', async () => {
@@ -126,8 +125,37 @@ it('rejects a non-video response and previews direct video without remote file a
   expect(h.player.autoPlay).toBe(false);
 });
 
-// Unit: a loopback URL has no extension; export must retain host MIME metadata.
 it.each(['video/webm', 'video/quicktime'])('passes %s to the inline download action', async mimeType => {
   await act(async () => render(vi.fn().mockResolvedValue({ ...result, mimeType, url: 'http://127.0.0.1:10000/opaque' })));
   expect(h.download).toMatchObject({ source: 'http://127.0.0.1:10000/opaque', mimeType });
+});
+
+it('promotes a pending preview on play without repeating the resolution', async () => {
+  const promote = vi.fn();
+  const resolve = vi.fn((_media, opts) => {
+    opts.onQueued(promote);
+    return new Promise(() => {});
+  });
+  render(resolve);
+  expect(resolve.mock.calls[0][1]).toMatchObject({ front: false, prefetch: true });
+  await click();
+  expect(promote).toHaveBeenCalledOnce();
+  expect(resolve).toHaveBeenCalledOnce();
+});
+
+it('releases hidden unplayed streams and preserves playback after the user has started it', async () => {
+  const release = vi.fn();
+  const resolve = vi.fn().mockResolvedValue({ ...result, isAvailable: () => true, protectLocalFile: () => release });
+  await act(async () => render(resolve));
+  render(resolve, false);
+  expect(release).toHaveBeenCalledOnce();
+  expect(container.querySelector('video')).toBeNull();
+  await act(async () => render(resolve));
+  expect(resolve).toHaveBeenCalledTimes(2);
+  await click();
+  render(resolve, false);
+  expect(release).toHaveBeenCalledOnce();
+  expect(container.querySelector('video')).not.toBeNull();
+  act(() => root.render(null));
+  expect(release).toHaveBeenCalledTimes(2);
 });

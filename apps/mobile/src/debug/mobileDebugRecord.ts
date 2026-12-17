@@ -1,19 +1,15 @@
 import type { MobileDebugLevel, MobileDebugScope } from "./mobileDebugLog";
 
-// Defense in depth for explicitly instrumented local events, not a license to capture arbitrary console.
 const privateKey =
   /authorization|cookie|password|secret|token|api.?key|credential|^(body|payload|prompt|messages?|content|text|transcript|headers|args|input|output|data)$/i;
 const MAX_STRING = 4000;
 export function redactMobileDebugText(value: string): string {
-  // Header values can span quoted fields, separators and folded lines. Never guess their end.
   if (
     /\b(?:[\w-]*authorization|[\w-]*cookie)["']?\s*[:=]/i.test(
       value.slice(0, MAX_STRING).replace(/\\+["']/g, '"'),
     )
   )
     return "[redacted credential header]";
-  // Escaped JSON may contain quoted delimiters inside the secret itself. Drop that text
-  // rather than partially matching a value and leaking its suffix (also handles nested encoding).
   if (
     /\\+["']/.test(value.slice(0, MAX_STRING)) &&
     /\b[\w-]{0,40}(?:token|password|secret|api[-_]?key|authorization|cookie)[\w-]{0,40}["']?\s*[:=]/i.test(
@@ -46,7 +42,6 @@ export function redactMobileDebugText(value: string): string {
     .slice(0, MAX_STRING);
 }
 
-/** Keep error causes/stacks, enums and timings; no arbitrary getters/toJSON (Error.stack may be lazy). */
 export function serializeMobileDebugRecord(
   level: MobileDebugLevel,
   scope: MobileDebugScope,
@@ -99,7 +94,6 @@ export function serializeMobileDebugRecord(
     args: args.slice(0, 12).map((arg) => safe(arg)),
   };
   const json = JSON.stringify(record);
-  // Preserve valid NDJSON even when one error object is unusually large.
   return (
     (json.length <= 16_000
       ? json

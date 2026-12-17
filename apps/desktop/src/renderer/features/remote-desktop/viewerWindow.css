@@ -45,7 +45,6 @@
   font-size: var(--text-12);
   line-height: 1.4;
 }
-/* Button owns colors, states, radii and typography; the viewer sizes its toolbar. */
 .remote-viewer-toolbar > .remote-viewer-action {
   width: var(--space-9);
   height: var(--space-9);
@@ -80,7 +79,6 @@
   display: none;
   pointer-events: none;
 }
-/* Match the Mobile ambient backdrop's blur, overscan and translucency. */
 .remote-viewer-content #bg-canvas {
   position: absolute;
   inset: 0;
@@ -128,6 +126,12 @@
   padding: 0;
   resize: none;
 }
+.remote-viewer-connection[data-privacy-failed] {
+  width: max-content;
+  flex-wrap: wrap;
+  justify-content: center;
+  text-align: center;
+}
 .remote-viewer-connection {
   position: absolute;
   left: 50%;
@@ -147,16 +151,21 @@
 .remote-viewer-network {
   color: var(--text-primary);
   font-size: var(--text-12);
+}
+.remote-viewer-quality {
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .remote-viewer-latency {
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .remote-viewer-network-overlay {
   position: absolute;
-  bottom: 12px;
-  left: 12px;
+  bottom: var(--space-3);
+  left: var(--space-3);
+  max-width: calc(100% - 2 * var(--space-3));
   padding: var(--space-1) var(--space-2_5);
   border-radius: var(--radius-full);
   background: var(--surface);
@@ -165,11 +174,10 @@
   z-index: 4;
 }
 @media (max-width: 900px) {
-  .remote-viewer-latency {
+  .remote-viewer-network:not(:has(.remote-viewer-quality)) .remote-viewer-latency {
     display: none;
   }
 }
-/* Each anchored panel has one job. Radix owns focus, dismissal and collision handling. */
 .remote-viewer-popover {
   width: 360px;
   max-width: calc(100vw - 24px);
@@ -246,18 +254,84 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, var(--space-40));
   align-items: center;
 }
-/* Ratio and size labels carry more than one word; give them the row's width. */
 .remote-viewer-field-wide {
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: var(--space-3);
 }
-/* Hints and errors sit below the label/control row and use its full width. */
 .remote-viewer-field > :nth-child(n + 3) {
   grid-column: 1 / -1;
 }
-.remote-viewer-display-select {
-  flex: none;
-  width: 100%;
+.remote-viewer-media {
+  gap: var(--space-3);
+  padding-inline: var(--space-5);
+}
+.remote-viewer-media .remote-viewer-panel-heading {
+  gap: var(--space-1);
+  min-height: var(--space-7);
+  margin-inline-end: calc(-1 * var(--space-1));
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.remote-viewer-media .remote-viewer-panel-heading strong {
+  font-size: var(--text-15);
+}
+.remote-viewer-media .remote-viewer-panel-section {
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+}
+.remote-viewer-media .remote-viewer-field:not(.remote-viewer-field-wide) {
+  display: flex;
+  flex-flow: row wrap;
+  justify-content: space-between;
+}
+.remote-viewer-media .remote-viewer-field > .cindy-segmented {
+  min-width: min(100%, var(--space-40));
+  width: max-content;
+}
+.remote-viewer-media .remote-viewer-field .cindy-segmented-option {
+  padding-inline: var(--space-2);
+}
+.remote-viewer-media .remote-viewer-field > div:first-child {
+  justify-content: flex-start;
+  gap: var(--space-0_5);
+}
+.remote-viewer-media > *,
+.remote-viewer-media .remote-viewer-panel-section > * {
+  flex-shrink: 0;
+}
+.remote-viewer-choices.cindy-segmented {
+  gap: var(--space-2);
+  overflow: visible;
+  border-radius: var(--radius-xl);
+  background: transparent;
+}
+.remote-viewer-choices .cindy-segmented-option {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+  border-color: var(--border-default);
+}
+.remote-viewer-ratios.cindy-segmented {
+  border-radius: var(--radius);
+}
+.remote-viewer-choices .cindy-segmented-plate {
+  border: 1px solid var(--focus-ring);
+  background: color-mix(in srgb, var(--focus-ring) 8%, transparent);
+  box-shadow: none;
+}
+.remote-viewer-choices .cindy-segmented-option[data-selected='true'] {
+  border-color: transparent;
+  color: var(--info-700);
+}
+.remote-viewer-preset[aria-pressed='true'],
+.remote-viewer-custom[aria-pressed='true'] {
+  --button-face-bg: color-mix(in srgb, var(--focus-ring) 8%, transparent);
+  color: var(--info-700);
+  font-weight: 500;
+}
+.remote-viewer-media .remote-viewer-network {
+  color: var(--text-secondary);
 }
 @media (max-width: 620px) {
   .remote-viewer-toolbar {
@@ -275,14 +349,10 @@
   inset: 0 0 auto;
   transition: transform 150ms ease-out;
   transform: translateY(calc(-100% + 8px));
-  /* Controls stay below the macOS menu bar and titlebar that slide in with the
-     reveal; the band keeps the toolbar background once macOS slides them away. */
   padding-top: var(--remote-viewer-system-inset, 0px);
   min-height: calc(52px + var(--remote-viewer-system-inset, 0px));
-  /* Drag regions never receive pointer events; fullscreen has no window to drag. */
   -webkit-app-region: no-drag;
 }
-/* Wide toolbars keep their fixed 60px control row; wrapped narrow ones stay auto. */
 @media (min-width: 621px) {
   .remote-viewer-fullscreen .remote-viewer-toolbar {
     height: calc(60px + var(--remote-viewer-system-inset, 0px));
@@ -300,8 +370,6 @@
   }
 }
 
-/* Each group is one borderless track (same recipe as SegmentedControl); the
-   tools inside stay flat, so the toolbar never nests a frame inside a frame. */
 .remote-viewer-toolgroup,
 .remote-viewer-zoom-group,
 .remote-viewer-panels {
@@ -314,8 +382,6 @@
   background: var(--segmented-track);
   -webkit-app-region: no-drag;
 }
-/* Toolbar tools and popover/feedback close buttons (the popover is portaled
-   outside the window root). .cindy-button outranks Button's own utilities. */
 .cindy-button.remote-viewer-tool {
   width: var(--space-8);
   height: var(--space-8);
@@ -326,7 +392,6 @@
 .cindy-button.remote-viewer-tool[aria-pressed='true'] {
   color: var(--text-primary);
 }
-/* Like a selected segment, a pressed tool keeps its face on hover and press. */
 .cindy-button.remote-viewer-tool[aria-pressed='true'],
 .cindy-button.remote-viewer-tool[aria-pressed='true']:enabled:is(:hover, :active) {
   --button-face-bg: var(--segmented-selected-bg);
@@ -336,6 +401,5 @@
   width: 1px;
   height: var(--space-4);
   margin-inline: var(--space-0_5);
-  /* --border-default nearly matches the Light track; derive from the tool ink instead. */
   background: color-mix(in srgb, var(--segmented-option-fg) 35%, transparent);
 }

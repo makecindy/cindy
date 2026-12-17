@@ -25,6 +25,20 @@ describe('remotePathVerdict', () => {
     expect(peekRemotePathVerdict('dev', '/w', '/w/x')).toBe('nonfile');
   });
 
+  it('keeps a device-local result and two SSH session results separate for the same path', async () => {
+    const hostA = { deviceId: 'dev', remoteHostId: 'ssh-a', sessionId: 'session-a' };
+    const hostB = { ...hostA, remoteHostId: 'ssh-b' };
+    const otherSession = { ...hostA, sessionId: 'session-b' };
+    const workdir = '/w';
+    const absPath = '/w/same.txt';
+    await expect(verifyRemotePathCached('dev', workdir, absPath, statOf('missing'))).resolves.toBe('nonfile');
+    await expect(verifyRemotePathCached(hostA, workdir, absPath, statOf('file'))).resolves.toBe('file');
+    await expect(verifyRemotePathCached(hostB, workdir, absPath, statOf('dir'))).resolves.toBe('directory');
+    expect(peekRemotePathVerdict(otherSession, workdir, absPath)).toBeUndefined();
+    expect(peekRemotePathVerdict(hostA, workdir, absPath)).toBe('file');
+    expect(peekRemotePathVerdict('dev', workdir, absPath)).toBe('nonfile');
+  });
+
   it('stat 异常(断链等)→ unknown,不 throw', async () => {
     const stat = vi.fn(async () => {
       throw new Error('link down');
@@ -40,12 +54,9 @@ describe('remotePathVerdict', () => {
       });
       await expect(verifyRemotePathCached('dev', '/w', '/w/x.ts', failing)).resolves.toBe('unknown');
       expect(failing).toHaveBeenCalledTimes(1);
-      // 负缓存不进 peek:重挂的 chip 仍走异步验证路径,乐观点亮语义不变。
       expect(peekRemotePathVerdict('dev', '/w', '/w/x.ts')).toBeUndefined();
-      // TTL 内重验:同步拿 unknown,不再打 stat(防断续链路下的重验风暴)。
       await expect(verifyRemotePathCached('dev', '/w', '/w/x.ts', failing)).resolves.toBe('unknown');
       expect(failing).toHaveBeenCalledTimes(1);
-      // TTL 过期 + 链路恢复:重验拿到确定态并落缓存,自愈不受负缓存影响。
       vi.advanceTimersByTime(30_000 + 1);
       expect(await verifyRemotePathCached('dev', '/w', '/w/x.ts', statOf('missing'))).toBe('nonfile');
       expect(peekRemotePathVerdict('dev', '/w', '/w/x.ts')).toBe('nonfile');
@@ -55,9 +66,6 @@ describe('remotePathVerdict', () => {
   });
 
   it('缓存变化按 key 通知:确定态落库与 TTL 到期都要有通道', async () => {
-    // 渲染层不自己存结论,只在收到「本 key 变了」时重新派生。两种变化都得通知:
-    // 确定态落库(把别处的乐观点亮降级成纯文本)、TTL 到期(该重验了)。
-    // 按 key 而非全量广播:一屏几十个 chip,广播会让首屏 N 次 stat 引发 N×N 次重渲染。
     vi.useFakeTimers();
     try {
       const failing = vi.fn(async (): Promise<RemotePathStatResult> => {
@@ -73,7 +81,6 @@ describe('remotePathVerdict', () => {
       await vi.advanceTimersByTimeAsync(30_000 + 1);
       expect(keys, 'TTL 到期没通知 —— 挂载中的 chip 永远等不到重验').toEqual([mine, mine]);
 
-      // 到期后负缓存已清,重验真的重发 stat,并且确定态落库再通知一次。
       expect(await verifyRemotePathCached('dev', '/w', '/w/a', statOf('file'))).toBe('file');
       expect(keys).toEqual([mine, mine, mine]);
 
@@ -160,5 +167,61 @@ describe('remotePathVerdict', () => {
     await verifyRemotePathCached('dev1', '/w', '/w/a.ts', statOf('file'));
     expect(peekRemotePathVerdict('dev2', '/w', '/w/a.ts')).toBeUndefined();
     expect(peekRemotePathVerdict('dev1', '/w2', '/w/a.ts')).toBeUndefined();
+  });
+
+  it('backs off repeated unknown failures exponentially and dispatches keyed listeners only for their own key', async () => {
+    vi.useFakeTimers();
+    try {
+      const failing = vi.fn(async (): Promise<RemotePathStatResult> => {
+        throw new Error('offline');
+      });
+      const keyA = remotePathVerdictKey('dev', '/w', '/w/a.ts');
+      const keyB = remotePathVerdictKey('dev', '/w', '/w/b.ts');
+      const seenA: string[] = [];
+      const seenB: string[] = [];
+      const offA = subscribeRemotePathVerdictChange((key) => seenA.push(key), keyA);
+      const offB = subscribeRemotePathVerdictChange((key) => seenB.push(key), keyB);
+
+      await verifyRemotePathCached('dev', '/w', '/w/a.ts', failing);
+      expect(seenA).toEqual([keyA]);
+      expect(seenB).toEqual([]);
+      expect(failing).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(30_001);
+      await verifyRemotePathCached('dev', '/w', '/w/a.ts', failing);
+      expect(failing).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(30_001);
+      await verifyRemotePathCached('dev', '/w', '/w/a.ts', failing);
+      expect(failing).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await verifyRemotePathCached('dev', '/w', '/w/a.ts', statOf('file'));
+      expect(peekRemotePathVerdict('dev', '/w', '/w/a.ts')).toBe('file');
+      expect(seenB).toEqual([]);
+      offA();
+      offB();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('notifies a newly failing path at its own deadline even when a longer sweep is already scheduled', async () => {
+    vi.useFakeTimers();
+    try {
+      const failing = vi.fn(async (): Promise<RemotePathStatResult> => { throw new Error('offline'); });
+      for (let i = 0; i < 3; i += 1) {
+        await verifyRemotePathCached('dev', '/w', '/w/long', failing);
+        vi.advanceTimersByTime(300_000);
+      }
+      await verifyRemotePathCached('dev', '/w', '/w/long', failing);
+      const listener = vi.fn();
+      subscribeRemotePathVerdictChange(listener, remotePathVerdictKey('dev', '/w', '/w/short'));
+      await verifyRemotePathCached('dev', '/w', '/w/short', failing);
+      listener.mockClear();
+      vi.advanceTimersByTime(30_001);
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,9 +1,3 @@
-/**
- * Windows-only NSIS integration check, outside the default unit tier.
- * Runs the production macro against a unique scratch registry subtree, never
- * real startup entries. Set CINDY_NSIS_BIN if makensis is not already cached.
- * Usage: node apps/desktop/scripts/test-login-item-uninstall.mjs
- */
 import assert from 'node:assert/strict';
 import console from 'node:console';
 import { spawnSync } from 'node:child_process';
@@ -82,8 +76,6 @@ try {
       'StrCpy $R0 "caller-register"',
     );
     if (scenario.command) lines.push(`WriteRegStr HKCU "${runKey}" "CindyTest" '${scenario.command}'`);
-    // Cleanup must preserve or delete the entire value regardless of type.
-    // DWORD markers let NSIS assert both enabled/disabled states with ReadRegStr.
     if (scenario.approval) lines.push(`WriteRegDWORD HKCU "${approvedKey}" "CindyTest" ${scenario.approval}`);
     lines.push(
       '!insertmacro cindyRemoveLoginItemOnUninstall',

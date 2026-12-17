@@ -2,12 +2,10 @@ import { historyWorkSummaries, retainHistoryViewPrefix, type HistoryMessageSourc
 import type { HistoryViewSnapshot, HistoryWorkDetailState } from './historyViewController.js';
 import { historyViewEndMs } from './historyViewHandoff.js';
 
-/** Recently changed tasks read ahead after a list refresh; older tasks wait to be opened. */
 export const HISTORY_PREFETCH_SESSION_LIMIT = 5;
 
 export interface HistoryPrefetchRequest { recent: boolean; targets: Set<string> }
 
-/** Recent tasks have a budget; explicit completion targets must survive that budget. */
 export function mergeHistoryPrefetchRequest(
   previous: HistoryPrefetchRequest | undefined, targets?: ReadonlySet<string>, recent = targets === undefined,
 ): HistoryPrefetchRequest {
@@ -21,35 +19,24 @@ export interface HistoryPrefetchSession {
   lastTurnEndedAt?: number | null;
 }
 
-/** Durable turn-end patches, rather than activity text, trigger read ahead. */
 export function historyTurnEnded(previous: { lastTurnEndedAt?: number | null }, patch: { lastTurnEndedAt?: unknown }): boolean {
   return typeof patch.lastTurnEndedAt === 'number' && Number.isFinite(patch.lastTurnEndedAt)
     && patch.lastTurnEndedAt > (previous.lastTurnEndedAt ?? 0);
 }
 
-/** A turn that started after the last one ended keeps writing rows without touching `updatedAt`. */
 function isTurnRunning(session: HistoryPrefetchSession): boolean {
   return typeof session.activeTurnStartedAt === 'number'
     && session.activeTurnStartedAt > (session.lastTurnEndedAt ?? 0);
 }
 
-/** `updatedAt` misses turn ends and is not bumped per message; the turn fields fill that gap. */
 function activityMs(session: HistoryPrefetchSession): number {
   return Math.max(Date.parse(session.updatedAt) || 0, session.lastTurnEndedAt ?? 0, session.activeTurnStartedAt ?? 0);
 }
 
-/**
- * Version a read ahead is valid for. A running task has none: it changes until its turn ends,
- * so every refresh after a gap reads it again.
- */
 export function historyPrefetchVersion(session: HistoryPrefetchSession): string | undefined {
   return isTurnRunning(session) ? undefined : String(activityMs(session));
 }
 
-/**
- * Pick the most recently active tasks not yet read ahead at their current version. Only the
- * newest `limit` eligible tasks are considered, so a quiet list never walks into older tasks.
- */
 export function selectHistoryPrefetchSessions<S extends HistoryPrefetchSession>(
   sessions: readonly S[],
   options: { eligible(session: S): boolean; prefetchedAt(sessionId: string): string | undefined; limit?: number; targets?: ReadonlySet<string> },
@@ -66,7 +53,6 @@ export function selectHistoryPrefetchSessions<S extends HistoryPrefetchSession>(
     });
 }
 
-/** A cached snapshot that already reaches the task's last activity needs no read ahead. */
 export function historySnapshotCovers<T extends HistoryMessageSource>(
   snapshot: Pick<HistoryViewSnapshot<T>, 'items'> | null | undefined,
   session: HistoryPrefetchSession,
@@ -74,10 +60,6 @@ export function historySnapshotCovers<T extends HistoryMessageSource>(
   return !!snapshot && !isTurnRunning(session) && historyViewEndMs(snapshot) >= activityMs(session);
 }
 
-/**
- * Read ahead uses the same continuous-prefix rule as an open view. Unchanged work keeps
- * its cached body even after collapse; expansion is a display preference, not retention.
- */
 export function historySnapshotFromPage<T extends HistoryMessageSource>(
   page: HistoryViewPage<T>,
   previous: HistoryViewSnapshot<T> | null | undefined,
@@ -98,7 +80,6 @@ export function historySnapshotFromPage<T extends HistoryMessageSource>(
   };
 }
 
-/** Fit read-ahead to the existing platform budget before invoking a cache writer. */
 export function historySnapshotForCache<T extends HistoryMessageSource>(
   page: HistoryViewPage<T>,
   previous: HistoryViewSnapshot<T> | null | undefined,
@@ -112,12 +93,8 @@ export function historySnapshotForCache<T extends HistoryMessageSource>(
   });
   const expandedOnly = withoutCollapsed(merged);
   if (fits(expandedOnly)) return expandedOnly;
-  // A filled gap can itself exceed the cache. Restore the original latest page
-  // and its cursor, so omitted rows stay reachable online; never slice a work range.
   const latest = withoutCollapsed(historySnapshotFromPage(latestPage, previous ? { ...previous, items: [] } : null));
   if (fits(latest)) return latest;
   const folded = { ...latest, details: new Map<string, HistoryWorkDetailState<T>>(), expanded: new Set<string>() };
-  // A latest page that cannot fit even folded must not clear the existing mirror or
-  // be recorded as successfully prefetched. The next normal refresh may try again.
   return fits(folded) ? folded : null;
 }

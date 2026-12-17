@@ -1,12 +1,5 @@
-/**
- * useUserPrompt — React 包装，订阅 userPromptStore 的变化。
- *
- * 真正的 storage 实现在 lib/userPromptStore.ts，本 hook 只负责把它接入 React 状态。
- * 非 React 路径（如 ChatInput 启 session 时透传）应直接用 store 的 getUserPrompt()，
- * 避免无谓的 hook context 依赖。
- */
-
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import {
   getUserPrompt,
@@ -16,17 +9,19 @@ import {
 
 export function useUserPrompt(): {
   value: string;
-  setValue: (next: string) => void;
+  ownerKey: string;
+  setValue: (next: string) => Promise<void>;
 } {
   const [value, setValueState] = useState<string>(getUserPrompt);
 
-  const setValue = useCallback((next: string) => {
-    setUserPrompt(next);
-    // 走 store.setUserPrompt 之后，subscribe 回调会更新本地 state，
-    // 这里不重复 setValueState。
-  }, []);
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const setValue = useCallback(async (next: string) => {
+    if (!isDataOwnerGenerationCurrent(owner)) throw new Error('USER_PROMPT_OWNER_CHANGED');
+    const result = await setUserPrompt(next, value, () => isDataOwnerGenerationCurrent(owner));
+    if (result === 'conflict') throw new Error('USER_PROMPT_CONFLICT');
+  }, [owner, value]);
 
   useEffect(() => subscribeUserPrompt(setValueState), []);
 
-  return { value, setValue };
+  return { value, setValue, ownerKey: JSON.stringify([owner.dataOwnerId, owner.generation]) };
 }

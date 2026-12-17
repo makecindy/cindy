@@ -20,8 +20,6 @@ vi.mock('react-i18next', () => ({
 }));
 
 describe('SettingsSidebarNav', () => {
-  // Unit: search uses the real approved manifest projection; built-in catalog
-  // coverage does not prove plugin fields are searchable or disappear on revoke.
   it('searches registered plugin fields and restores the original navigation on revocation', () => {
     const ghost: InstalledGhost = { enabled: true, dir: '/fixture', namespace: 'local', approval: { state: 'approved', revision: 'one' },
       manifest: { schemaVersion: 3, id: 'example', name: 'Example', kind: 'chip', version: '1', entry: 'main.js', mcpApps: {
@@ -60,7 +58,8 @@ describe('SettingsSidebarNav', () => {
     render(<SettingsSidebarNav tabIds={TAB_IDS} activeTab="general" onSelectTab={vi.fn()} />);
 
     const tabs = screen.getAllByRole('tab');
-    expect(tabs).toHaveLength(TAB_IDS.length);
+    expect(tabs).toHaveLength(TAB_IDS.length - 1);
+    expect(tabs.some((tab) => tab.id.includes('model-groups'))).toBe(false);
     for (const tab of tabs) {
       expect(tab.querySelector('svg')).not.toBeNull();
     }

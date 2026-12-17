@@ -14,7 +14,6 @@ import type { PluginMarketItem } from '../../../../shared/pluginMarket';
 
 const toastMocks = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 
-// This section fixture has no auth/device-link host. Source discovery has dedicated hook coverage.
 vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: () => ({ leadAgentDeviceId: null, devices: undefined }),
 }));
@@ -48,14 +47,15 @@ vi.mock('@/cindy-brain/GhostSettingsWebview', () => ({
   ),
 }));
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
 const ownerGeneration = vi.hoisted(() => ({ value: 1 }));
+const authUser = vi.hoisted(() => ({ value: null as { membershipKind: 'personal' | 'org' } | null }));
 vi.mock('@/contexts/AuthContext', () => ({
-  useOptionalAuthUser: () => null,
+  useAuth: () => ({ user: authUser.value }),
+  useOptionalAuthUser: () => authUser.value,
+  useOptionalAuthDeviceId: () => null,
   useOptionalDataOwnerGeneration: () => ownerGeneration.value,
 }));
 
-// 本文件只测详情页其它区块;介绍区带着完整 Markdown 渲染器(会初始化真实 i18n),另有专门测试。
 vi.mock('../PluginReadmeSection', () => ({
   PluginReadmeSection: () => null,
   usePluginReadme: () => ({ readme: null, pending: false }),
@@ -81,6 +81,7 @@ vi.mock('react-i18next', async () => {
         'settings.ghosts.detail.closeDialog': 'Close dialog',
         'settings.ghosts.perm.networkHost': `Access ${String(options?.host ?? '')}`,
         'settings.ghosts.perm.networkHostDetail': 'Can access this declared domain.',
+        'settings.ghosts.perm.uiPageAccess': `Pages ${String(options?.pages ?? '')}, tools ${String(options?.tools ?? '')}`,
         'settings.ghosts.perm.cindyTextOneshotModelDetail': `Takes effect when the model (${String(options?.model ?? '')}) is available in the catalog.`,
         'settings.ghosts.perm.command': `Command ${String(options?.command ?? '')}`,
         'settings.ghosts.perm.tool': `Tool ${String(options?.name ?? '')}`,
@@ -108,6 +109,7 @@ vi.mock('react-i18next', async () => {
           'This authorization does not include newly added permissions. Reconnect to enable them.',
       };
       return key.startsWith('settings.ghosts.perm.hostUi.') || key === 'settings.ghosts.detail.toolCount' ||
+        key === 'settings.ghosts.page.origin.organization' || key.startsWith('newChat.pluginEngines.byok') ||
         key.startsWith('settings.ghosts.detail.infoPackageSize') ? localized.t(key, options) :
         labels[key] ?? (options?.value !== undefined ? `${options.value} ${key}` : key);
     },
@@ -205,8 +207,32 @@ beforeEach(() => {
   });
 });
 
-// Unit / round2 §4.2. Real detail markup with controlled viewport/record heights
-// distinguishes successive layout passes and catches remeasurement after opening.
+it('shows enterprise management instead of team sharing in the installed detail header', () => {
+  const { container } = render(<GhostPluginDetailView ghost={null}
+    detail={{ ...detail, origin: 'organization', byokManagedBy: ['Acme AI'] }} panelStatus={null}
+    onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+    onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+  const header = within(container.querySelector<HTMLElement>('[data-v5-detail-header]')!);
+  expect(header.getByText('Enterprise managed')).toBeTruthy();
+  expect(header.queryByText('Team shared')).toBeNull();
+  expect(screen.getByText('Managed by BYOK provider Acme AI')).toBeTruthy();
+});
+
+it('explains the current account’s missing BYOK access without claiming the administrator has not bound the plugin', () => {
+  const heading = 'This account has no available BYOK binding. Ask your enterprise administrator to check the provider binding and your model access.';
+  const element = (patch: Partial<GhostPluginDetail>) => <GhostPluginDetailView ghost={null}
+    detail={{ ...detail, ...patch }} panelStatus={null}
+    onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+    onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />;
+  const view = render(element({ byokBindingRequired: true }));
+  expect(screen.getByText(heading)).toBeTruthy();
+  view.rerender(element({}));
+  expect(screen.queryByText(heading)).toBeNull();
+  view.rerender(element({ byokManagedBy: ['Acme AI'], byokBindingRequired: true }));
+  expect(screen.queryByText(heading)).toBeNull();
+  expect(screen.getByText('Managed by BYOK provider Acme AI')).toBeTruthy();
+});
+
 describe('detail content defaults', () => {
   const summary = 'Full description for the plugin with useful context.';
   const update = { version: '1.2.3', publishedAt: '2026-11-25T12:00:00Z', releaseNotes: 'Release notes' };
@@ -217,6 +243,34 @@ describe('detail content defaults', () => {
   };
   const recordRow = (name: string) => within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }))
     .getByText(name).closest('details')!;
+
+  it('opens local plugin storage from the record and reads usage only when expanded', async () => {
+    const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
+    const libraryOverview = vi.fn(async () => ({ state: 'ready', location: 'default', usedBytes: 1024, fileCount: 1, diskFreeBytes: null }));
+    Object.assign(window.electronAPI, { ghosts: { libraryOverview } });
+    const ghost: InstalledGhost = {
+      dir: '/fixture', enabled: true, approval: { state: 'approved', revision: 'storage-fixture' },
+      manifest: { id: local.id, schemaVersion: 3, name: local.name, version: '1.0.0', kind: 'chip', entry: 'main.js', library: true },
+    };
+    const view = (remote: boolean) => (
+      <ConfirmDialogProvider><GhostPluginDetailView {...props} ghost={ghost} remote={remote} /></ConfirmDialogProvider>
+    );
+    const { rerender } = render(view(false));
+    const storage = recordRow('settings.ghosts.library.title');
+    expect(storage.open).toBe(false);
+    expect(libraryOverview).not.toHaveBeenCalled();
+    fireEvent.click(storage.querySelector('summary')!);
+    expect(await within(storage).findByText('settings.ghosts.library.locationDefault')).toBeTruthy();
+    expect(libraryOverview).toHaveBeenCalledExactlyOnceWith(local.id);
+    const refresh = within(storage).getByRole('button', { name: 'settings.ghosts.library.refresh' });
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    act(() => refresh.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('settings.ghosts.library.refresh');
+    fireEvent.click(storage.querySelector('summary')!);
+    expect(storage.open).toBe(false);
+    rerender(view(true));
+    expect(screen.queryByText('settings.ghosts.library.title')).toBeNull();
+  });
 
   function geometry(height: number, bottom: (article: HTMLElement) => number, lines = 4) {
     const viewport = { height };
@@ -288,7 +342,7 @@ describe('detail content defaults', () => {
     const { rerender } = render(<GhostPluginDetailView {...props} detail={model} />);
     const permissions = recordRow('Permissions');
     const facts = recordRow('Details');
-    expect(measure).toHaveBeenCalledTimes(4); // compact, description, permissions, facts
+    expect(measure).toHaveBeenCalledTimes(4);
     expect(permissions.open).toBe(true);
     expect(facts.open).toBe(true);
     expect(within(permissions).getAllByRole('listitem')).toHaveLength(3);
@@ -335,10 +389,6 @@ describe('detail content defaults', () => {
   });
 });
 
-// Tier 1: the real Host account controls must submit an exact chosen reference,
-// revoke only the consuming account, and discard another owner's late reply.
-// #10130: an ordinary credential declaration must not add an empty section to
-// an existing plugin. Prior cases only exercised controls with usable sources.
 it.each(['empty', 'available', 'in-use'] as const)('shows account reuse controls only for %s groups', async state => {
   const source = { instanceKey: 'source', secretKey: 'google', accountId: 'original',
     pluginName: 'Source', label: 'Saved account', scopes: ['read'] };
@@ -361,8 +411,6 @@ it.each(['empty', 'available', 'in-use'] as const)('shows account reuse controls
   }
 });
 
-// #10130 / 4560156890: backend revocation must project through the existing
-// Refresh action, without inventing another UI state or reconnecting a source.
 it.each(['archived', 'removed', 'replacement'] as const)('refreshes revoked source reuse as %s', async state => {
   const source = { kind: 'secret' as const, instanceKey: 'source', secretKey: 'token', accountId: 'saved',
     pluginName: 'Source', label: 'PAT', scopes: [] };
@@ -386,8 +434,25 @@ it.each(['archived', 'removed', 'replacement'] as const)('refreshes revoked sour
   });
 });
 
-// A failed catalogue read is not a successful empty result: preserve the
-// existing error and refresh path, then hide only after an empty read succeeds.
+it.each(['success', 'failure'])('ignores a late account refresh %s after removal', async outcome => {
+  const groups = [{ key: 'token', label: 'Account', accounts: [], options: [
+    { instanceKey: 'source', secretKey: 'token', accountId: 'saved', pluginName: 'Source', scopes: [] },
+  ] }];
+  const late = Promise.withResolvers<typeof groups>();
+  const reusableAccounts = vi.fn().mockResolvedValueOnce(groups).mockReturnValueOnce(late.promise).mockResolvedValueOnce([]);
+  Object.assign(window.electronAPI, { ghosts: { reusableAccounts } });
+  const { container } = render(<GhostAccountReuseSection ghostId="consumer" declared enabled />);
+  const refresh = await screen.findByRole('button', { name: 'settings.ghosts.detail.reuseAccountRefresh' });
+  fireEvent.click(refresh);
+  fireEvent.click(refresh);
+  await waitFor(() => expect(container.childElementCount).toBe(0));
+  await act(async () => {
+    if (outcome === 'success') late.resolve(groups);
+    else late.reject(new Error('old failure'));
+  });
+  expect(container.childElementCount).toBe(0);
+});
+
 it('keeps the account catalogue error and refresh until a successful empty read', async () => {
   const reusableAccounts = vi.fn().mockRejectedValueOnce(new Error('PRECONDITION_FAILED')).mockResolvedValue([]);
   Object.assign(window.electronAPI, { ghosts: { reusableAccounts, reuseAccount: vi.fn() } });
@@ -400,9 +465,6 @@ it('keeps the account catalogue error and refresh until a successful empty read'
   expect(reusableAccounts).toHaveBeenCalledTimes(2);
 });
 
-// #10130 / 5c89: initial-state cases miss an enabled flip after empty hiding.
-// Unit tier: use the real section to expose newly available choices and discard
-// a disabled catalogue reply, while retaining the existing Stop action.
 it.each(['empty', 'pending'] as const)('reloads the account catalogue when enabling from %s', async initial => {
   let finish!: (value: unknown) => void;
   const reusableAccounts = vi.fn().mockImplementationOnce(() => initial === 'empty' ? Promise.resolve([])
@@ -424,9 +486,6 @@ it.each(['empty', 'pending'] as const)('reloads the account catalogue when enabl
   }
 });
 
-// #10130 / 4577503125: updating an enabled plugin can change its compatible
-// sources without changing id, enabled or the presence of credential declarations.
-// Unit tier: exercise the actual detail parent and existing unmount cleanup.
 it.each(['empty', 'pending'] as const)('reloads a hidden account catalogue after an install revision changes from %s', async initial => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   let finish!: (value: unknown) => void;
@@ -526,8 +585,6 @@ afterEach(() => {
 });
 
 describe('Ghost plugin detail sections', () => {
-  // Unit: the installed Host declarations previously added a supplementary
-  // consent button. Only the pre-existing legacy page confirmation may remain.
   it.each([true, undefined] as const)('keeps Host UI out of the legacy page confirmation (%s)', uiCapabilityApproved => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     const ghost: InstalledGhost = { enabled: true, dir: '/fixture', uiCapabilityApproved,
@@ -542,7 +599,6 @@ describe('Ghost plugin detail sections', () => {
     expect(screen.queryByRole('button', { name: 'settings.ghosts.installConsent.updateNeedsConsent' }) !== null).toBe(uiCapabilityApproved !== true);
   });
 
-  // Unit: the real permission summary previously interpolated raw Host subjects.
   it('renders readable host capability details in the plugin permission summary', () => {
     const view = render(<PermissionSummary items={[{ key: 'ui:host:capability:draft', kind: 'panel',
       labelKey: 'uiHost', detailKey: 'uiHostAccess', detailArgs: { subject: 'capability:draft', access: 'draft' } }]} />);
@@ -551,31 +607,104 @@ describe('Ghost plugin detail sections', () => {
     expect(view.container.textContent).not.toContain('capability:draft');
   });
 
-  // Unit / round2 §4.2: linked MCP tools have their own five-row limit,
-  // independent of the tools in the facts accordion.
-  it('reveals interaction-page tools after the first five without opening details', () => {
-    const tools = Array.from({ length: 6 }, (_, index) => ({ name: `view_${index}`, description: 'Open a view' }));
+  it.each([false, true])('keeps MCP Apps in permissions and hides app-only tools (chat card=%s)', chatCard => {
     const ghost: InstalledGhost = { enabled: true, dir: '/fixture', uiCapabilityApproved: true,
       approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'board', name: 'Board',
-        version: '1', kind: 'chip', entry: 'main.js', tools, mcpApps: {
-          ui: { resources: [{ uri: 'ui://board', file: 'board.html' }],
-            tools: Object.fromEntries(tools.map(tool => [tool.name, { resourceUri: 'ui://board' }])) },
+        version: '1', kind: 'chip', entry: 'main.js', tools: [
+          { name: 'read_prompt', description: 'Read a saved prompt' },
+          { name: 'open_board', description: 'Open a board' },
+        ], mcpApps: {
+          ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {
+            read_prompt: { visibility: ['app'] },
+            ...(chatCard ? { open_board: { resourceUri: 'ui://board' } } : {}),
+          } },
+          host: {
+            views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'task' }],
+            contributions: [{ id: 'append', title: 'Add a prompt', position: 'composer.header', view: 'board', composerAction: 'inline' }],
+            capabilities: ['draft'],
+          },
         } } };
     render(<GhostPluginDetailView ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
       onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
       onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
-    const heading = screen.getByRole('heading', { name: 'settings.ghosts.perm.mcpUi' });
-    const interaction = within(heading.closest('section')!);
-    expect(interaction.getAllByRole('listitem')).toHaveLength(5);
-    const more = interaction.getByRole('button', { name: 'settings.ghosts.detail.remainingPermissions' });
-    fireEvent.click(more);
-    expect(interaction.getByText('view_5')).toBeTruthy();
-    expect(screen.getByText('Details').closest('details')?.open).toBe(false);
-    fireEvent.click(more);
-    expect(interaction.queryByText('view_5')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'settings.ghosts.perm.mcpUi' })).toBeNull();
+    expect(screen.queryByText('read_prompt')).toBeNull();
+    const record = within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }));
+    fireEvent.click(record.getByText('Permissions').closest('summary')!);
+    expect(Boolean(screen.queryByText('settings.ghosts.perm.mcpUi'))).toBe(chatCard);
+    const permission = screen.getByText('Read and edit the message draft').closest('li')!;
+    const technicalDetails = within(permission).getByText(/Pages ui:\/\/board, tools .*read_prompt/).closest('details')!;
+    expect(technicalDetails.open).toBe(false);
+    fireEvent.click(within(technicalDetails).getByText('Details'));
+    expect(technicalDetails.open).toBe(true);
+    expect(screen.queryByText('read_prompt')).toBeNull();
+    expect(screen.getByText('open_board')).toBeTruthy();
   });
-  // Unit / round-4: installed detail no longer exposes personal call history.
-  // Extend the remote-only regression to local detail; retain shared header metrics.
+  it.each([false, true])('shows where the Cindy identity goes only for this computer (remote=%s)', remote => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const ghost: InstalledGhost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+      publishingSource: { kind: 'public-market', pluginId: 'p1' },
+      manifest: { schemaVersion: 3, id: 'identity-demo', name: 'Identity Demo', version: '1', kind: 'chip', entry: 'main.js',
+        tools: [], network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity',
+          source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } } };
+    authUser.value = { membershipKind: 'personal' };
+    try {
+      render(<GhostPluginDetailView remote={remote} ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
+        onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+      expect(Boolean(screen.queryByText('settings.ghosts.perm.identityUseTitle'))).toBe(!remote);
+    } finally {
+      authUser.value = null;
+    }
+  });
+
+  it('does not show the Cindy identity block for a locally installed plugin', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const ghost: InstalledGhost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+      namespace: 'local', namespaceState: 'confirmed', publishingSource: { kind: 'local', source: 'manual' },
+      manifest: { schemaVersion: 3, id: 'identity-demo', name: 'Identity Demo', version: '1', kind: 'chip', entry: 'main.js',
+        tools: [], network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity',
+          source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } } };
+    render(<GhostPluginDetailView ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
+      onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(screen.queryByText('settings.ghosts.perm.identityUseTitle')).toBeNull();
+  });
+
+  it.each([
+    ['an enterprise-space Forge copy', 'org', { namespace: 'acme', namespaceState: 'confirmed', installationSource: { kind: 'local' },
+      publishingSource: { kind: 'local', source: 'agent-forge' } }, false, 'networkSecretOrganizationIdentity'],
+    ['a root legacy enterprise install', 'personal', { namespace: null, namespaceState: 'confirmed', installationSource: { kind: 'unknown' } },
+      false, 'networkSecretOrganizationIdentity'],
+    ['a local Forge copy under an enterprise identity', 'org', { namespace: 'local', namespaceState: 'confirmed',
+      installationSource: { kind: 'local' }, publishingSource: { kind: 'local', source: 'agent-forge' } }, false,
+    'networkSecretOrganizationIdentity'],
+    ['a local Forge copy under a personal identity', 'personal', { namespace: 'local', namespaceState: 'confirmed',
+      installationSource: { kind: 'local' }, publishingSource: { kind: 'local', source: 'agent-forge' } }, false,
+    'networkSecretPublicIdentity'],
+    ['a local Forge copy on another device', 'personal', { namespace: 'local', namespaceState: 'confirmed',
+      installationSource: { kind: 'local' }, publishingSource: { kind: 'local', source: 'agent-forge' } }, true,
+    'networkSecretOrganizationIdentity'],
+    ['a public market install', 'org', { namespace: null, namespaceState: 'confirmed', installationSource: { kind: 'market' },
+      publishingSource: { kind: 'public-market', pluginId: 'p1' } }, false, 'networkSecretPublicIdentity'],
+  ] as const)('words the Cindy identity permission of %s', (_name, membershipKind, source, remote, labelKey) => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    authUser.value = { membershipKind };
+    const ghost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' }, ...source,
+      manifest: { schemaVersion: 3, id: 'identity-demo', name: 'Identity Demo', version: '1', kind: 'chip', entry: 'main.js',
+        tools: [], network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity',
+          source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } } } as InstalledGhost;
+    try {
+      render(<GhostPluginDetailView remote={remote} ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
+        onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+      expect(screen.getAllByText('settings.ghosts.perm.' + labelKey).length).toBeGreaterThan(0);
+      expect(screen.queryByText('settings.ghosts.perm.networkSecretIdentity')).toBeNull();
+    } finally {
+      authUser.value = null;
+    }
+  });
+
   it.each([false, true])('shows shared counts without personal usage for an installation (remote=%s)', remote => {
     vi.stubGlobal(
       'ResizeObserver',
@@ -656,7 +785,6 @@ describe('Ghost plugin detail sections', () => {
     expect(within(version).getByText('Only version changes')).toBeTruthy();
   });
 
-  // The route can replace an installed detail without unmounting the view.
   it('shows exactly one set of release notes when switching between installed plugins', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const props = {
@@ -729,7 +857,6 @@ describe('Ghost plugin detail sections', () => {
       expect(screen.queryByText('settings.ghosts.contribution.versionConsumedHint')).toBeNull();
       expect(screen.queryByText('Complete package release notes')).toBeNull();
       expect(publish).not.toHaveBeenCalled();
-      // A previous cancelled/rejected/approved result does not hide a new eligible version.
       rerender(view({ ...preview, version: '1.1.0', preflight: { ...preview.preflight!, target: { ...preview.preflight!.target, version: '1.1.0' }, pendingRelease: null, blockers: [], actions: { canSubmit: true } } }));
       const submit = screen.getByRole('button', { name: 'settings.ghosts.contribution.publishPlugin' });
       expect(submit).toHaveProperty('disabled', false);
@@ -901,7 +1028,6 @@ describe('Ghost plugin detail sections', () => {
     const tools = within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }))
       .getByText('Tools').closest('details')!;
     expect(heading.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Outside a router the open action is omitted; showing in the task list stays available.
     expect(screen.queryByRole('button', { name: 'settings.ghosts.backgroundTasks.open' })).toBeNull();
     expect(tasks.getAllByRole('button', { name: 'settings.ghosts.backgroundTasks.reveal' })).toHaveLength(5);
   });
@@ -923,7 +1049,6 @@ describe('Ghost plugin detail sections', () => {
     rerender(view(true));
     expect(screen.queryByRole('button', { name: 'settings.ghosts.perm.agentTasksRequest' })).toBeNull();
   });
-  // unit: a declined first-use observe prompt is not retried by the plugin; this Host button is the only re-approval path.
   it('offers a separate observe permission retry that requests only observe', () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     const requestTaskApproval = vi.fn(async () => ({ granted: false }));
@@ -937,7 +1062,6 @@ describe('Ghost plugin detail sections', () => {
     rerender(view(true));
     expect(screen.queryByRole('button', { name: 'settings.ghosts.perm.agentObserveRequest' })).toBeNull();
   });
-  // unit: a declined first-use companions prompt is not retried by the plugin; this Host button is the only re-approval path.
   it('offers a separate companions permission retry that requests only companions', () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     const requestTaskApproval = vi.fn(async () => ({ granted: false }));
@@ -951,8 +1075,6 @@ describe('Ghost plugin detail sections', () => {
     rerender(view(true));
     expect(screen.queryByRole('button', { name: 'settings.ghosts.perm.agentCompanionsRequest' })).toBeNull();
   });
-  // Unit: accepted installation grants the manifest's Host declarations. The old
-  // detail actions created a second grant; existing tasks/observe actions stay separate.
   it.each([
     { name: 'tool groups', manifest: { agent: { hostTools: ['history', 'future-group'] } } },
     { name: 'event topics', manifest: { subscribe: { topics: ['message', 'task-state'] } } },
@@ -1214,7 +1336,6 @@ describe('Ghost plugin detail sections', () => {
 
     const scrollSurface = container.querySelector('main');
     const detailFrame = container.querySelector('article');
-    // 吸顶顶栏与正文共用列表内容框，进出详情时水平边缘对齐。
     const topBar = container.querySelector('[data-testid="plugin-detail-top-bar"]');
     const topBarFrame = topBar?.querySelector(':scope > div');
     const backButton = topBar?.querySelector('button');
@@ -1337,11 +1458,9 @@ describe('Ghost plugin detail sections', () => {
 
       expect(screen.getByText('settings.ghosts.reapproval.noticeTitle')).toBeTruthy();
       expect(screen.getByText(bodyKey)).toBeTruthy();
-      // 缺批准时"使用"与"更新"都不该顶在最前面,主动作是重新确认。
       expect(screen.queryByRole('button', { name: 'settings.ghosts.market.updateTo' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.chatAction' })).toBeNull();
 
-      // 共享 Switch 和关联文字标签遵循同一禁用门控。
       const toggle = screen.getByRole('switch', {
         name: 'settings.ghosts.enableAria',
       }) as HTMLButtonElement;
@@ -1396,8 +1515,6 @@ describe('Ghost plugin detail sections', () => {
       screen.getByRole('button', { name: 'settings.ghosts.detail.moreActions' }),
       { button: 0, ctrlKey: false },
     );
-    // ⋮ 菜单固定为「从文件更新」兜底路径(市场更新已提级到头部 CTA),
-    // 更新进行中同样置灰。
     const menuUpdate = screen.getByRole('menuitem', {
       name: 'settings.ghosts.detail.updateFromFile',
     });
@@ -1432,10 +1549,7 @@ describe('Ghost plugin detail sections', () => {
         disconnect() {}
       },
     );
-    // vitest 默认 DEV=true,这里显式模拟打包产物(DEV=false)。
     vi.stubEnv('DEV', false);
-    // 显式标注类型:JSX prop 位置的内联展开会让 tsc 现推一个巨大的匿名类型,
-    // desktop 的 typecheck 本就贴着 CI 的 4GB 堆上限跑,能省则省。
     const officialDetail: GhostPluginDetail = { ...detail, id: 'cindy-art', ghostId: 'cindy-art' };
     render(
       <GhostPluginDetailView
@@ -1530,7 +1644,6 @@ describe('Ghost plugin detail sections', () => {
       toggleDisabled: false,
     };
 
-    // 未提供 onExport(纯市场视图):菜单里不出现导出项。
     const { unmount } = render(<GhostPluginDetailView {...baseProps} />);
     fireEvent.pointerDown(
       screen.getByRole('button', { name: 'settings.ghosts.detail.moreActions' }),
@@ -1541,7 +1654,6 @@ describe('Ghost plugin detail sections', () => {
     ).toBeNull();
     unmount();
 
-    // 提供 onExport(已装插件):点击触发导出回调。
     const onExport = vi.fn();
     render(<GhostPluginDetailView {...baseProps} onExport={onExport} />);
     fireEvent.pointerDown(
@@ -1559,7 +1671,6 @@ describe('Ghost plugin detail sections', () => {
     expect(container.querySelector('dl')).toBeNull();
   });
 
-  // Unit: the published size is identified by the visible version, including on another computer.
   it.each([
     [false, '1.2.3', 1_258_291, '1.2 MB'],
     [false, '1.2.2', 1_258_291, '1.2 MB (v1.2.3)'],
@@ -1855,9 +1966,6 @@ it('shows downloads and weekly uses in order before the installed version and up
   expect(screen.getByRole('group', { name: 'settings.ghosts.detail.heroWeeklyUsage 0' })).toBeTruthy();
 });
 
-// Chat files handed to a plugin: the user sees each 7-day copy and deletes one
-// only after confirming. Rule: plugin-security-and-authoring.md §4 handoff.
-// Gap: new local section. Tier: renderer unit with the shared confirm dialog.
 it('deletes one handed-over file only after confirmation', async () => {
   const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
   const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');
@@ -1889,7 +1997,6 @@ it('deletes one handed-over file only after confirmation', async () => {
   expect(screen.getByText('second.csv')).toBeTruthy();
 });
 
-// Copies are account data: an account switch with the same instance id reloads the list.
 it('reloads handed-over files when the data owner changes', async () => {
   const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
   const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');
@@ -1908,14 +2015,13 @@ it('reloads handed-over files when the data owner changes', async () => {
   expect(screen.queryByText('owner-a.csv')).toBeNull();
 });
 
-// The user can see the copies in Finder / Explorer; with nothing handed over the
-// folder button stays unavailable. Tier: renderer unit through the real section.
 it('opens the instance handoff folder only once a copy exists', async () => {
   const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
   const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');
   const copy = { ref: 'handoff:00000000-0000-4000-8000-000000000003', name: 'sales.csv', mimeType: 'text/csv', size: 1, sha256: 'a'.repeat(64), createdAt: 1, expiresAt: 2 };
-  const handoffList = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([copy]);
-  const handoffFolder = vi.fn(async () => '/data/ghost-handoff/art');
+  const handoffList = vi.fn().mockResolvedValueOnce({ files: [], source: 'empty' })
+    .mockResolvedValue({ files: [copy], source: 'current' });
+  const handoffFolder = vi.fn(async (..._args: unknown[]) => '/data/ghost-handoff/art');
   const openPath = vi.fn().mockResolvedValue({ success: true });
   Object.assign(window.electronAPI, { openPath, ghosts: { handoffList, handoffDelete: vi.fn(), handoffFolder } });
   render(<ConfirmDialogProvider><GhostHandoffFilesSection ghostId="art" declared /></ConfirmDialogProvider>);
@@ -1928,12 +2034,30 @@ it('opens the instance handoff folder only once a copy exists', async () => {
   await screen.findByText('sales.csv');
   expect(open).toHaveProperty('disabled', false);
   fireEvent.click(open);
-  expect(openPath).toHaveBeenCalledExactlyOnceWith('/data/ghost-handoff/art');
-  expect(handoffFolder).toHaveBeenCalledWith('art');
+  expect(openPath).not.toHaveBeenCalled();
+  expect(handoffFolder).toHaveBeenLastCalledWith('art', 'current', true);
+  let refuse!: (error: Error) => void;
+  handoffFolder.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+  handoffList.mockResolvedValueOnce({ files: [{ ...copy, name: 'new.csv' }], source: 'later' });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.handoff.refresh' }));
+  expect(open).toHaveProperty('disabled', true);
+  await waitFor(() => expect(refuse).toBeTypeOf('function'));
+  expect(screen.queryByText('new.csv')).not.toBeNull();
+  await act(async () => refuse(new Error('Host unavailable')));
+  expect(screen.getByText('new.csv')).toBeTruthy();
+  expect(open).toHaveProperty('disabled', true);
+  expect(handoffList).toHaveBeenCalledTimes(3);
+  let finishOlder!: (value: string) => void;
+  handoffFolder.mockImplementationOnce(() => new Promise(resolve => { finishOlder = resolve; }))
+    .mockRejectedValueOnce(new Error('Contract unavailable'));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.handoff.refresh' }));
+  await waitFor(() => expect(finishOlder).toBeTypeOf('function'));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.handoff.refresh' }));
+  await waitFor(() => expect(handoffFolder).toHaveBeenCalledTimes(6));
+  await act(async () => finishOlder('/data/ghost-handoff/art'));
+  expect(open).toHaveProperty('disabled', true);
 });
 
-// Codex 4431547660: a delete that finishes after switching plugins must not show
-// the previous plugin's files or folder. Tier: renderer unit, same mounted section.
 it('ignores the refresh of a delete that finishes after switching plugins', async () => {
   const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
   const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');

@@ -1,7 +1,3 @@
-/**
- * SaveDepositVault 单测:下行落盘票据(workdir 钳制 / 文件名消毒去重 /
- * TTL / 次数与字节双预算 / ghostId 绑定)。临时目录一律 os.tmpdir(规则 23)。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,10 +36,8 @@ describe('sanitizeSaveFileName', () => {
     expect(sanitizeSaveFileName('CON.tar.gz')).toBe('_CON.tar.gz');
     expect(sanitizeSaveFileName('COM3')).toBe('_COM3');
     expect(sanitizeSaveFileName('LPT9.txt')).toBe('_LPT9.txt');
-    // 非保留:形近但不命中(COM10 / CONSOLE 都是合法名)。
     expect(sanitizeSaveFileName('COM10.txt')).toBe('COM10.txt');
     expect(sanitizeSaveFileName('CONSOLE.txt')).toBe('CONSOLE.txt');
-    // 尾部点/空格会被 Windows 静默截断 → 主机先剥,回执名 = 落盘名。
     expect(sanitizeSaveFileName('report. ')).toBe('report');
     expect(sanitizeSaveFileName('foo...')).toBe('foo');
   });
@@ -73,7 +67,6 @@ describe('SaveDepositVault', () => {
     const w1 = await vault.write('g1', token, '../../evil.txt', new Uint8Array([1, 2]));
     expect(w1).toEqual({ fileName: 'evil.txt' });
     expect(fs.readFileSync(path.join(saveDir, 'evil.txt'))).toEqual(Buffer.from([1, 2]));
-    // 同名第二次:去重后缀,原文件不被覆盖。
     const w2 = await vault.write('g1', token, 'evil.txt', new Uint8Array([3]));
     expect(w2).toEqual({ fileName: 'evil (1).txt' });
     expect(fs.readFileSync(path.join(saveDir, 'evil.txt'))).toEqual(Buffer.from([1, 2]));

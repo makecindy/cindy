@@ -16,7 +16,6 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import {
   formatLocalAgentConnectionCode,
-  type LocalAgentConnection,
   type LocalAgentDeveloperConnection,
   type LocalAgentInstanceInfo,
 } from '../../shared/localAgent.js';
@@ -32,14 +31,28 @@ import { localAgentMessage } from './messages.js';
 import { createLocalAgentGroupRouteResolver } from './groupRoute.js';
 import { listProviderGroups } from '../provider-group/store.js';
 
+import { createLocalAgentSettingsCore } from './settingsCore.js';
 import { confirmLocalAgent, cancelLocalAgentConfirmations } from './confirmation.js';
 
 const log = createLogger('local-agent');
+
+const STARTUP_LOCK_WAIT_MS = 5_000;
+
+const STARTUP_RETRY_BASE_MS = 1_000;
+const STARTUP_RETRY_MAX_MS = 30_000;
+const OWNER_PENDING_RETRY_BASE_MS = 500;
+const OWNER_PENDING = Symbol('owner-pending');
+
 let current: Promise<Awaited<ReturnType<typeof createLocalAgentServer>>> | undefined;
 let startupFailure: unknown;
 let teardown = Promise.resolve();
 let readyServer: Awaited<ReturnType<typeof createLocalAgentServer>> | undefined;
 let currentOwner: string | undefined;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let retryAttempt = 0;
+let leaseAbort: AbortController | undefined;
+let installEpoch = 0;
+let reportedFailureCode: string | undefined;
 
 function instanceInfo(): LocalAgentInstanceInfo {
   return {
@@ -58,9 +71,42 @@ function notifySettings(): void {
   }
 }
 
-/** A shared profile has one discovery endpoint and one grant writer. Reuse the
- * existing process lock so a passive/preview instance cannot resurrect revoked grants. */
-async function startWithProfileLease(deps: LocalAgentServerDeps) {
+function failureCode(failure: unknown): string {
+  if (failure === OWNER_PENDING) return 'OWNER_PENDING';
+  return failure instanceof LocalAgentError ? failure.code : 'LOCAL_AGENT_FAILED';
+}
+
+function cancelStartupRetry(): void {
+  if (!retryTimer) return;
+  clearTimeout(retryTimer);
+  retryTimer = undefined;
+}
+
+function startupRetryDelay(failure: unknown, attempt: number): number {
+  const base = failure === OWNER_PENDING ? OWNER_PENDING_RETRY_BASE_MS : STARTUP_RETRY_BASE_MS;
+  return Math.min(base * 2 ** Math.max(0, attempt - 1), STARTUP_RETRY_MAX_MS);
+}
+
+function scheduleStartupRetry(maker: Maker, failure: unknown): void {
+  cancelStartupRetry();
+  retryAttempt += 1;
+  const epoch = installEpoch;
+  const delay = startupRetryDelay(failure, retryAttempt);
+  const timer = setTimeout(() => {
+    if (retryTimer === timer) retryTimer = undefined;
+    if (epoch !== installEpoch || current) return;
+    startLocalAgentHost(maker);
+  }, delay);
+  timer.unref?.();
+  retryTimer = timer;
+  log.debug('local agent API startup retry scheduled', {
+    code: failureCode(failure),
+    attempt: retryAttempt,
+    delayMs: delay,
+  });
+}
+
+async function startWithProfileLease(deps: LocalAgentServerDeps, signal?: AbortSignal) {
   const discovery = deps.discoveryDirectory ?? deps.directory;
   await fs.mkdir(discovery, { recursive: true, mode: 0o700 });
   let ready!: (server: Awaited<ReturnType<typeof createLocalAgentServer>>) => void;
@@ -77,7 +123,7 @@ async function startWithProfileLease(deps: LocalAgentServerDeps) {
   });
   const lifetime = withCrossProcessLock(
     path.join(discovery, 'host.lock'),
-    { label: 'local-agent-host', waitMs: 0 },
+    { label: 'local-agent-host', waitMs: STARTUP_LOCK_WAIT_MS },
     async (status) => {
       if (!status.held)
         throw new LocalAgentError(
@@ -100,6 +146,7 @@ async function startWithProfileLease(deps: LocalAgentServerDeps) {
         await server.close();
       }
     },
+    signal,
   );
   void lifetime.catch(failed);
   return started;
@@ -107,8 +154,19 @@ async function startWithProfileLease(deps: LocalAgentServerDeps) {
 
 export function installLocalAgentHost(maker: Maker): void {
   if (current) return;
+  installEpoch += 1;
+  cancelStartupRetry();
+  retryAttempt = 0;
+  reportedFailureCode = undefined;
+  startLocalAgentHost(maker);
+}
+
+function startLocalAgentHost(maker: Maker): void {
   const session = getActiveAppSession();
-  if (!session.dataOwnerId || isAppSessionBoundaryPending()) return;
+  if (!session.dataOwnerId || isAppSessionBoundaryPending()) {
+    scheduleStartupRetry(maker, OWNER_PENDING);
+    return;
+  }
   const scope = createHash('sha256').update(`${session.mode}:${session.dataOwnerId}`).digest('hex');
   const liveOwner = activeOwnerScopeKey();
   const directory = ownerScopedUserDataPath('local-agent');
@@ -122,6 +180,8 @@ export function installLocalAgentHost(maker: Maker): void {
       : '';
   };
   startupFailure = undefined;
+  const lease = new AbortController();
+  leaseAbort = lease;
   const pending: Promise<Awaited<ReturnType<typeof createLocalAgentServer>>> = teardown.then(() =>
     startWithProfileLease({
       directory,
@@ -160,8 +220,6 @@ export function installLocalAgentHost(maker: Maker): void {
         return approved && !signal.aborted && scopeNow() === scope;
       },
       open: async (input, bridge) => {
-        // Load group orchestration only when an application actually opens a
-        // session; the HTTP discovery/startup path must stay lightweight.
         const [{ getProviderGroupRemoteClient, getProviderGroupApplicationLoad, getProviderGroupRouter }, { getSelfDeviceId }] = await Promise.all([
           import('../provider-group/runtime.js'), import('../device-link/index.js'),
         ]);
@@ -183,7 +241,7 @@ export function installLocalAgentHost(maker: Maker): void {
         if (scopeNow() !== scope) return;
         notifySettings();
       },
-    }),
+    }, lease.signal),
   );
   current = pending;
   currentOwner = liveOwner;
@@ -193,25 +251,37 @@ export function installLocalAgentHost(maker: Maker): void {
     (server) => {
       if (current === pending && scopeNow() === scope) {
         readyServer = server;
+        if (reportedFailureCode) {
+          log.info('local agent API recovered after startup retry', {
+            code: reportedFailureCode,
+            attempts: retryAttempt,
+          });
+          reportedFailureCode = undefined;
+        }
+        retryAttempt = 0;
         notifySettings();
       }
     },
     () => {},
   );
   void pending.catch((error) => {
-    if (current === pending) {
+    if (lease.signal.aborted) return;
+    const stillCurrent = current === pending;
+    if (stillCurrent) {
       current = undefined;
       readyServer = undefined;
       startupFailure = error;
       notifySettings();
     }
-    log.warn('local agent API startup failed', {
-      code: error instanceof LocalAgentError ? error.code : 'LOCAL_AGENT_FAILED',
-    });
+    const code = failureCode(error);
+    if (reportedFailureCode !== code) {
+      reportedFailureCode = code;
+      log.warn('local agent API startup failed', { code });
+    }
+    if (stillCurrent) scheduleStartupRetry(maker, error);
   });
 }
 
-/** Read only this process's held endpoint. Never borrow a shared profile's discovery file. */
 export async function localAgentDeveloperConnection(
   assertCaller = () => {},
 ): Promise<LocalAgentDeveloperConnection | null> {
@@ -249,91 +319,18 @@ async function settingsOperation<T>(action: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function localAgentConnections(
-  assertCaller = () => {},
-): Promise<LocalAgentConnection[]> {
-  return settingsOperation(async () => {
-    if (!current && startupFailure) throw startupFailure;
-    const server = current ? await current : undefined;
-    assertCaller();
-    return server?.connections() ?? [];
-  });
-}
-
-export async function revokeLocalAgentConnections(
-  connectionId?: unknown,
-  assertCaller = () => {},
-): Promise<boolean> {
-  if (
-    connectionId !== undefined &&
-    (typeof connectionId !== 'string' || !connectionId || connectionId.length > 128)
-  ) {
-    throwIpcError('INVALID_PARAMS', t('localAgent.invalidConnection'));
-  }
-  return settingsOperation(async () => {
-    const owner = activeOwnerScopeKey();
-    const pendingServer = current;
-    const server = pendingServer ? await pendingServer : undefined;
-    assertCaller();
-    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return false;
-    if (!server) return false;
-    const selected =
-      connectionId === undefined
-        ? undefined
-        : server.connections().find((connection) => connection.id === connectionId);
-    if (connectionId !== undefined && !selected) return false;
-    const approved = await confirmLocalAgent({
-      title: t('localAgent.title'),
-      message: selected
-        ? t('localAgent.revokeOneMessage').replaceAll('{{app}}', () => selected.name)
-        : t('localAgent.revokeMessage'),
-      detail: selected ? t('localAgent.revokeOneDetail') : t('localAgent.revokeDetail'),
-      cancelText: t('localAgent.cancel'),
-      confirmText: t('localAgent.revoke'),
-    });
-    assertCaller();
-    if (
-      !approved ||
-      owner !== activeOwnerScopeKey() ||
-      isAppSessionBoundaryPending() ||
-      current !== pendingServer
-    )
-      return false;
-    if (selected) return server.revoke(selected.id);
-    await server.revokeAll();
-    return true;
-  });
-}
-
-export async function setLocalAgentCreateVisibleSessions(
-  connectionId: unknown,
-  enabled: unknown,
-  assertCaller = () => {},
-): Promise<boolean> {
-  if (
-    typeof connectionId !== 'string' ||
-    !connectionId ||
-    connectionId.length > 128 ||
-    typeof enabled !== 'boolean'
-  )
-    throwIpcError('INVALID_PARAMS', t('localAgent.invalidConnection'));
-  return settingsOperation(async () => {
-    const owner = activeOwnerScopeKey();
-    const pendingServer = current;
-    const server = pendingServer ? await pendingServer : undefined;
-    assertCaller();
-    if (
-      !server ||
-      current !== pendingServer ||
-      owner !== activeOwnerScopeKey() ||
-      isAppSessionBoundaryPending()
-    )
-      return false;
-    return server.setCreateVisibleSessions(connectionId, enabled);
-  });
-}
+export const { localAgentConnections, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } = createLocalAgentSettingsCore({
+  current: () => current, startupFailure: () => startupFailure, owner: activeOwnerScopeKey,
+  boundaryPending: isAppSessionBoundaryPending, confirm: confirmLocalAgent, operation: settingsOperation, t,
+});
 
 export async function disposeLocalAgentHost(): Promise<void> {
+  installEpoch += 1;
+  cancelStartupRetry();
+  retryAttempt = 0;
+  reportedFailureCode = undefined;
+  leaseAbort?.abort();
+  leaseAbort = undefined;
   cancelLocalAgentConfirmations();
   const previous = current;
   current = undefined;

@@ -1,11 +1,7 @@
-/**
- * 首页任务搜索条。对齐桌面 SidebarInlineSearch 展开态:
- * 圆角 pill、左侧放大镜、占位「搜索标题或内容…」、有字时清空、右侧筛选钮。
- */
 import { LoaderCircle, Search, SlidersHorizontal, X } from "lucide-react-native";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { TextInput } from "@/components/AppText";
+import { Text, TextInput } from "@/components/AppText";
 import { FilterReminderDot } from "@/components/FilterReminderDot";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
@@ -15,8 +11,10 @@ import {
 } from "@/platform/chrome";
 import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
 import {
+  fontWeight,
   iconSize,
   iconStroke,
+  lineHeight,
   radius,
   spacing,
   typeScale,
@@ -34,6 +32,7 @@ export function HomeSearchBar({
   padded = true,
   query,
   searching = false,
+  poolCapped = false,
   testIDs,
 }: {
   autoFocus: boolean;
@@ -47,6 +46,7 @@ export function HomeSearchBar({
   padded?: boolean;
   query: string;
   searching?: boolean;
+  poolCapped?: boolean;
   testIDs?: {
     clear?: string;
     filter?: string;
@@ -154,12 +154,20 @@ export function HomeSearchBar({
           filterButton
         )}
       </View>
+      {poolCapped && !searching ? <Text style={styles.partial}>{t("devices.list.search.partial")}</Text> : null}
     </View>
   );
 }
 
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
+    partial: {
+      color: colors.textSecondary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+      marginTop: spacing.xs,
+    },
     row: {
       paddingBottom: spacing.sm,
       paddingHorizontal: spacing.lg,
@@ -180,7 +188,6 @@ const makeStyles = (colors: ThemeColors) =>
       paddingLeft: spacing.lg,
       paddingRight: spacing.xs,
     },
-    // §3「次级正文 · 搜索框」15;单行输入框不设行高(iOS 占位字 / 光标偏位)。
     input: {
       color: colors.textPrimary,
       flex: 1,

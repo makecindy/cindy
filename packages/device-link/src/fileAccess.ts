@@ -1,6 +1,6 @@
+import type { FilePeerVideoCompat } from './filePeer.js';
 import { validFileVersion } from './fileTransferPolicy';
 
-/** Shared file read policy. UI entry points never choose a transport. */
 export const FILE_INLINE_MAX_BYTES = 64 * 1024;
 
 export interface DeviceFileResult {
@@ -8,41 +8,43 @@ export interface DeviceFileResult {
   size: number;
   mimeType: string;
   inlineBase64?: string;
-  /** Only emitted when the caller explicitly requests preparation. */
   transferRequired?: boolean;
-  /** Opaque source identity, emitted only after current authorization and stat. */
+  playbackBase64?: string;
+  playbackOffset?: number;
   version?: string;
+  supportsFileExport?: true;
+}
+
+export type MediaFileExportRequest =
+  | { action: 'start'; version: string }
+  | { action: 'status' | 'accept' | 'cancel'; transferId: string };
+
+export interface MediaFileExportProgress {
+  transferId: string;
+  uploaded: number;
 }
 
 export function assertFileReadActive(signal?: AbortSignal): void {
   if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
 }
 
-/** Old hosts ignore prepareOnly and return their ordinary OSS/inline response. */
 export async function readDeviceFile<T extends DeviceFileResult>(options: {
-  prepare(): Promise<DeviceFileResult>;
+  prepare(cacheValidation?: boolean): Promise<DeviceFileResult>;
   peer(metadata: DeviceFileResult): Promise<T | null>;
-  /** Retained seekable reader over the file data channel, capability negotiated. */
   peerStream?(metadata: DeviceFileResult): Promise<T | null>;
-  fallback(): Promise<DeviceFileResult>;
-  /** Metadata-only preparation is opt-in; old hosts may still return bytes. */
+  fallback(prepared: DeviceFileResult): Promise<DeviceFileResult>;
+  isFallbackPreview?(result: DeviceFileResult): boolean;
   inline?(): Promise<DeviceFileResult>;
-  /** Recheck the source after two-stage export before retaining a reusable copy. */
   revalidate?(): Promise<DeviceFileResult>;
-  /** Small files share the platform's versioned disk store with peer downloads. */
   inlineCache?: {
     read(metadata: DeviceFileResult): Promise<DeviceFileResult | null>;
     store(result: DeviceFileResult): Promise<void>;
   };
-  /** Same-owner local bytes may render before the host responds. Explicit refresh omits this. */
   cacheFirst?: {
     read(): Promise<DeviceFileResult | T | null>;
-    /** Finish retaining a changed fallback before disposing its temporary result. */
     retain?(result: DeviceFileResult | T): Promise<void>;
   };
-  /** Retained preview/playback URL, rather than an immediate complete-file copy. */
   stream?: boolean;
-  /** Adapter returns expiring staging URLs without copying them into consumer-owned storage. */
   peerResultIsTransient?: boolean;
   signal?: AbortSignal;
   isCurrent?(): boolean;
@@ -66,10 +68,9 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
     if (!active()) return discardCancelled(cached ?? { ossKey: '', size: 0, mimeType: '' });
     if (cached) {
       const { retain } = options.cacheFirst;
-      // Revalidation belongs to this read; an obsolete caller cannot suppress a reopen.
       void Promise.resolve().then(async () => {
         assertActive();
-        const metadata = await options.prepare();
+        const metadata = await options.prepare(true);
         if (!active()) return discardCancelled(metadata);
         if (validFileVersion(cached.version) && metadata.version === cached.version && metadata.size === cached.size) {
           if (metadata.ossKey) await options.discard?.(metadata);
@@ -78,7 +79,7 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
         const fresh = await readDeviceFile({ ...options, cacheFirst: undefined, prepare: async () => metadata });
         try { await retain?.(fresh); }
         finally { await options.discard?.(fresh); }
-      }).catch(() => { /* Background failure must not replace an already usable preview. */ });
+      }).catch(() => { });
       return cached;
     }
   }
@@ -99,8 +100,6 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
     }
   }
   const mediaStream = isMediaStream(prepared);
-  // Small audio/video files arrive inline too, but playback still needs a retained
-  // URL. Reuse the streaming path without re-uploading an old host's OSS result.
   const inlineMediaStream = mediaStream && !prepared.ossKey &&
     typeof prepared.inlineBase64 === "string";
   if (prepared.transferRequired !== true && !inlineMediaStream) return prepared;
@@ -115,22 +114,18 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
   if (direct && !active()) return discardCancelled(direct);
   else assertActive();
   if (direct) {
-    // Older hosts' peer endpoint omits media MIME mappings. Use the authorized
-    // metadata only for exactly the same version/size; never infer from a URL.
-    // Preserve object identity: adapters attach staging leases through WeakMaps.
     if (direct.mimeType === 'application/octet-stream' && validFileVersion(prepared.version) &&
       direct.version === prepared.version && direct.size === prepared.size &&
       /^(audio|video)\//i.test(prepared.mimeType)) direct.mimeType = prepared.mimeType;
     return direct;
   }
-  const result = await options.fallback();
+  const result = await options.fallback(prepared);
   if (!active()) return discardCancelled(result);
+  if (options.isFallbackPreview?.(result)) return result;
   if (!mediaStream && !result.version && validFileVersion(prepared.version) && options.revalidate) {
     try {
       const after = await options.revalidate();
       assertActive();
-      // A result without a version can still be persisted by an outer cache.
-      // Reject inconsistent exports here, before any consumer can publish them.
       if (after.version !== prepared.version || after.size !== prepared.size || result.size !== prepared.size)
         throw new Error('FILE_PEER_CHANGED');
       return { ...result, version: prepared.version, mimeType: prepared.mimeType };
@@ -139,7 +134,6 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
   return result;
 }
 
-/** Directory and bounded text previews retain the existing host-side semantics. */
 export function createDeviceFileOperations(
   invoke: <T>(args: Record<string, unknown>) => Promise<T>,
 ) {
@@ -151,14 +145,19 @@ export function createDeviceFileOperations(
   };
 }
 
-/** Large OSS uploads outlive a single relay invocation; keep their existing job protocol. */
+export interface ExportDeviceFileOptions {
+  videoCompat?: FilePeerVideoCompat;
+  reusable?: boolean;
+  skipCache?: boolean;
+}
+
 export async function exportDeviceFile(
   invoke: <T>(args: Record<string, unknown>) => Promise<T>,
   workdir: string,
   relPath: string,
   signal?: AbortSignal,
-  /** Host-reported upload bytes; hosts that omit `uploaded` simply report no progress. */
   onProgress?: (uploaded: number, total: number) => void,
+  options?: ExportDeviceFileOptions,
 ): Promise<DeviceFileResult> {
   assertFileReadActive(signal);
   const start = await invoke<{
@@ -166,7 +165,14 @@ export async function exportDeviceFile(
     transferId: string;
     size: number;
     message?: string;
-  }>({ op: "exportFileStart", workdir, relPath });
+  }>({
+    op: "exportFileStart",
+    workdir,
+    relPath,
+    ...(options?.videoCompat ? { videoCompat: options.videoCompat } : {}),
+    ...(options?.reusable ? { reusable: true } : {}),
+    ...(options?.skipCache ? { skipCache: true } : {}),
+  });
   assertFileReadActive(signal);
   if (!start.ok) throw new Error(start.message ?? "FILE_EXPORT_FAILED");
   const deadline = Date.now() + 30 * 60_000;
@@ -177,33 +183,41 @@ export async function exportDeviceFile(
       state: string;
       key?: string;
       message?: string;
+      size?: number;
       uploaded?: number;
+      mimeType?: string;
     }>({ op: "exportFileStatus", workdir, transferId: start.transferId });
     assertFileReadActive(signal);
     if (!status.ok || status.state === "error")
       throw new Error(status.message ?? "FILE_EXPORT_FAILED");
+    const totalSize =
+      typeof status.size === "number" && Number.isFinite(status.size) && status.size > 0
+        ? status.size
+        : start.size;
     if (
       status.state === "uploading" &&
       typeof status.uploaded === "number" &&
       Number.isFinite(status.uploaded) &&
-      start.size > 0
+      totalSize > 0
     )
       onProgress?.(
-        Math.min(Math.max(0, status.uploaded), start.size),
-        start.size,
+        Math.min(Math.max(0, status.uploaded), totalSize),
+        totalSize,
       );
     if (status.state === "done" && status.key)
       return {
         ossKey: status.key,
-        size: start.size,
-        mimeType: "application/octet-stream",
+        size: totalSize,
+        mimeType:
+          typeof status.mimeType === "string" && status.mimeType.length > 0
+            ? status.mimeType
+            : "application/octet-stream",
       };
     if (Date.now() > deadline) throw new Error("FILE_EXPORT_TIMEOUT");
     await new Promise<void>((resolve) => setTimeout(resolve, 700));
   }
 }
 
-/** Serialize work per connection; busy peers should queue, not spill into OSS. */
 export function createFileReadQueue() {
   const tails = new Map<string, Promise<void>>();
   return function run<T>(key: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {

@@ -81,7 +81,6 @@ describe('ProviderShareApplyDialog', () => {
     await waitFor(() => expect(dialogState()).toBe('wait'));
     expect(state.command).toHaveBeenLastCalledWith({ action: 'send-request', link: 'https://x.test/provider-share/join#abc' });
     expect(screen.getByTestId('provider-share-pairing-code').textContent).toBe('4827');
-    // The waiting UI can commit before its passive effects register the request and listener.
     await waitFor(() => {
       expect(isProviderShareRequestTrackedByDialog('req-1')).toBe(true);
       expect(state.settledListeners.size).toBe(1);

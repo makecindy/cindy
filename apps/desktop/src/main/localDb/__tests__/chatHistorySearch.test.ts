@@ -100,7 +100,6 @@ describe('searchChatHistoryHybrid', () => {
   });
 
   it('short-circuits before both arms when the workdir filter matches no stored directory', async () => {
-    // resolveStoredWorkingDirCandidates 的 distinct 扫描返回空 → 库里没有该目录任何拼写
     dbMocks.query.mockResolvedValue([]);
 
     const result = await searchChatHistoryHybrid({
@@ -116,7 +115,6 @@ describe('searchChatHistoryHybrid', () => {
       offset: 0,
     });
 
-    // 只允许候选解析那一次 DB 查询;FTS arm、vec 探针、query embedding 都不该发生
     expect(dbMocks.query).toHaveBeenCalledTimes(1);
     expect(dbMocks.queryOne).not.toHaveBeenCalled();
     expect(embeddingMocks.embedSync).not.toHaveBeenCalled();
@@ -547,11 +545,6 @@ describe('searchChatHistoryHybrid', () => {
     expect(dbMocks.query).toHaveBeenCalledTimes(4);
   });
 
-  // Test value (unit): the production prepared search must preserve ordered hits,
-  // contexts, cursors and truncation while paging a concentrated task's matches.
-  // Existing tests only share embeddings, leaving FTS/KNN and fusion repeated.
-  // Minimal input: four hits, first two in one task, a three-hit pool and two pages;
-  // exercise both hybrid retrieval and embedding failure's keyword fallback.
   it.each([false, true])('reuses retrieval without changing pages (embedding failure: %s)', async (embeddingFails) => {
     const rows = Array.from({ length: 4 }, (_, index) => ({
       messageId: `m${index + 1}`,
@@ -607,9 +600,6 @@ describe('searchChatHistoryHybrid', () => {
     expect(embeddingMocks.embedSync).toHaveBeenCalledTimes(1);
   });
 
-  // Test value (unit): request-local reuse must not retain results across a new
-  // search. No existing test changes stored hits or query between prepared calls.
-  // Minimal input: a single result replaced between requests, then another query.
   it('refreshes retrieval for each prepared search, including the same query', async () => {
     dbMocks.select.mockImplementation(() => ({
       from: () => ({ where: () => Promise.resolve([]) }),

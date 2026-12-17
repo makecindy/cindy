@@ -28,9 +28,6 @@ afterEach(async () => {
 });
 
 describe('preparePinnedClaudeSkillInvocation', () => {
-  // #8549 (unit): the provider must expand the exact attested file for
-  // /cindy:learn. Existing coverage only exercised the unqualified aliases;
-  // the bare namespaced command is the smallest previously failing input.
   it.each([
     { input: '/learn release flow', args: 'release flow' },
     { input: '/skill:learn release flow', args: 'release flow' },

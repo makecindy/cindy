@@ -1,16 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果:右侧栏插件面板页签的图标由 `plugin-view` 这个 tab kind 的
- *   `TabPillIcon` 绘制。可观察的是页签里出现的是插件品牌图 <img>,还是系统图标。
- * - Bug / 规则依据:插件面板页签此前只读 `manifest.mainView.icon`,未声明 mainView 的
- *   面板插件(如 hindsight-memory)一律显示默认拼图,与同为插件页签的 `plugin-task`
- *   使用 `iconDataUrl` 的行为不一致。
- * - 最小失败输入:插件带 iconDataUrl 但不声明 mainView。
- * - tier:unit(jsdom,useInstalledGhosts 用固定清单桩)
- */
-
 import { cleanup, render } from '@testing-library/react';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,7 +12,6 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
 
 import * as registry from '../../../registry';
 
-// 副作用导入:注册 kind="plugin-view"。
 import '../../../plugins/plugin-view';
 
 const INSTANCE_ID = 'hindsight-memory';

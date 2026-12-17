@@ -14,10 +14,6 @@ vi.mock('@/lib/sessionService', () => ({
   update: vi.fn(), touchUserSend: vi.fn(),
 }));
 
-// Unit, real chat and draft stores with the preload boundary controlled. Existing
-// Device Link tests don't exercise a local Host's missed terminal event. No real
-// timers, accounts or model execution. Assert visible state, not source patterns.
-// Measured standalone: 4 cases, 1.9 s total (11 ms test body).
 const id = 'host-recovery-task';
 const flush = async () => { for (let n = 0; n < 50; n++) await Promise.resolve(); };
 const projection = (): AgentInputProjection => ({

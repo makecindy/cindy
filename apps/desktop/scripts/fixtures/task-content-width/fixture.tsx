@@ -59,8 +59,6 @@ export function Task({ sessionIdProp, compactToolbar }: { sessionIdProp?: string
   </main>;
 }
 
-// The real layout engine owns the divider and pane widths. Only the unrelated
-// right-panel contents and sidebar navigation use synthetic read-only data.
 function ReferencePanel() {
   const width = usePanelWidth('right-tabs');
   return <aside style={{ width: width ?? '50%' }} className="h-full min-w-0 shrink-0 overflow-hidden border-l border-border bg-content-area" data-width-reference>

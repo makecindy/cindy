@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
-// The cloud providers page uses the local add-provider wizard and connection form against the
-// instance: secret-free steps go over the private channel, keys only in the setup ticket.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 
 import { CLOUD_PROVIDER_SETTINGS_CHANNEL } from '../../../../shared/cloudProviderSettings';
 import type { ManagementItem } from '../../../../shared/settingsManagement';
 import type { CloudSettingsClient } from '../client';
-import { CloudProvidersSettings } from '../CloudProvidersSettings';
+import { RemoteProvidersPage } from '../RemoteProvidersPage';
 import { splitProviderSecrets } from '../cloudProviderSetup';
+import { REMOTE_PROVIDERS_PAGE_READS } from '../remoteProvidersPageSource';
 
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
@@ -17,6 +17,9 @@ vi.mock('react-i18next', async (original) => ({
     t: (key: string) => key,
     i18n: { language: 'en', resolvedLanguage: 'en' },
   }),
+}));
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({ mode: 'cloud', user: { membershipKind: 'personal' }, dataOwnerId: 'account-1', exitLocalMode: vi.fn() }),
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }),
@@ -166,9 +169,12 @@ function setup({
               'models-fetch',
               'setup-stage',
               'setup-result',
-              'xd',
-              'byok',
+              'presentation',
+              'custom-delete',
+              'model-disable',
+              ...REMOTE_PROVIDERS_PAGE_READS,
             ],
+            shareActions: ['received', 'get-credential-consent', 'insights'],
           };
         case 'presets':
           return receipt({ presets });
@@ -181,6 +187,11 @@ function setup({
           });
         case 'cli-scan':
           return receipt({ detections: [] });
+        case 'share':
+          return receipt([]);
+        case 'codex-limits':
+        case 'account-usage':
+          return receipt(null);
         case 'provider-view':
           return receipt(providers.find((p) => p.id === request.providerId));
         case 'setup-stage':
@@ -224,10 +235,8 @@ function setup({
       values?: Record<string, string>;
       operationId?: string;
     }) => {
-      // Every list issues fresh single-use tickets, as the instance does.
       if (request.operation === 'list') {
         lists += 1;
-        // The page's first ticket list is still on its way.
         if (holdFirstList && lists === 1) await heldList;
         const ticket = {
           ...setupItem.actions[0]!,
@@ -237,20 +246,21 @@ function setup({
       }
       if (request.operation === 'run') {
         runs.push(request.values!);
-        // The instance is still working on the first ticket operation.
         if (holdFirstRun && runs.length === 1) await held;
       }
       return { kind: 'operation', operationId: request.operationId, phase: 'succeeded' };
     },
   );
   render(
-    <CloudProvidersSettings
-      client={{ manage } as unknown as CloudSettingsClient}
-      online
-      active
-      name="Cloud one"
-      deviceId="cloud-device-000000000000000000000001"
-    />,
+    <MemoryRouter>
+      <RemoteProvidersPage
+        client={{ manage } as unknown as CloudSettingsClient}
+        online
+        active
+        name="Cloud one"
+        deviceId="cloud-device-000000000000000000000001"
+      />
+    </MemoryRouter>,
   );
   return { invoke, manage, stages, runs, release, releaseList };
 }
@@ -260,13 +270,11 @@ describe('cloud provider setup with the local wizard', () => {
     const { invoke, stages, runs } = setup();
     fireEvent.click(await screen.findByRole('button', { name: /settings.providers.addProvider/ }));
     const dialog = await screen.findByRole('dialog');
-    // The local wizard's catalog and steps, read from the instance.
     expect(within(dialog).getByRole('button', { name: 'settings.providers.wizard.customAction' })).toBeTruthy();
     fireEvent.click(await within(dialog).findByRole('button', { name: /DeepSeek/ }));
     expect(within(dialog).getByText('settings.providers.wizard.stepModels')).toBeTruthy();
     fireEvent.change(within(dialog).getByPlaceholderText('sk-…'), { target: { value: KEY } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.wizard.next' }));
-    // Step 3 lists the models the instance discovered with the key.
     fireEvent.click(await within(dialog).findByRole('checkbox', { name: /DeepSeek Reasoner/ }));
     fireEvent.click(
       within(dialog).getByRole('button', { name: 'settings.providers.wizard.finish' }),
@@ -286,7 +294,6 @@ describe('cloud provider setup with the local wizard', () => {
       ['deepseek-chat', undefined],
       ['deepseek-reasoner', undefined],
     ]);
-    // The key travels only in the setup ticket, never over DeviceLink.
     expect(JSON.stringify(invoke.mock.calls)).not.toContain(KEY);
     expect(runs.map((values) => JSON.parse(values.secrets!))).toEqual([
       { apiKey: KEY },
@@ -328,8 +335,6 @@ describe('adding before the ticket list is read', () => {
 });
 
 describe('cloud provider setup while a keyed detection is running', () => {
-  // The page polls the instance until it is idle; the clock follows real time so the dialog still
-  // renders, and the test advances it to let that poll observe the running detection.
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -355,7 +360,6 @@ describe('cloud provider setup while a keyed detection is running', () => {
       within(dialog).getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'),
       { target: { value: KEY } },
     );
-    // The form detects the provider with the key; that ticket operation is still running.
     await waitFor(() => expect(runs).toHaveLength(1));
     fireEvent.click(
       within(dialog).getByRole('button', { name: 'settings.providers.connection.manualAdd' }),
@@ -369,11 +373,9 @@ describe('cloud provider setup while a keyed detection is running', () => {
     fireEvent.click(
       within(dialog).getByRole('button', { name: 'settings.providers.connection.saveProvider' }),
     );
-    // The save reaches the instance while the detection still holds it.
     await waitFor(() => expect(stages.map((stage) => stage.kind)).toContain('custom-create'), {
       timeout: 3000,
     });
-    // Its ticket run waits while the instance is still running the detection.
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(runs).toHaveLength(1);
     release();
@@ -419,7 +421,7 @@ describe('cloud provider headers like the local page', () => {
     expect(await screen.findByText('settings.providers.pill.configured')).toBeTruthy();
     await openMenu();
     expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
-      'settings.providers.pill.rename',
+      'settings.providers.menu.appearance',
       'settings.providers.custom.editAria',
       'settings.providers.menu.disableProvider',
       'settings.providers.custom.deleteAria',

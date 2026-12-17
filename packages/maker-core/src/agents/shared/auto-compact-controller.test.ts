@@ -89,11 +89,9 @@ describe('AutoCompactController', () => {
   it('recomputes ratio when the context window changes (large → small model switch)', () => {
     const controller = makeController(() => 75);
 
-    // 150K / 1M = 15% — 远低于阈值
     controller.onUsageUpdate(150_000, 1_000_000);
     expect(controller.shouldCompactNow()).toBe(false);
 
-    // 切到 200K 窗口模型: 150K / 200K = 75% — 立即可触发
     controller.onContextWindowChanged(200_000);
     expect(controller.shouldCompactNow()).toBe(true);
   });
@@ -121,8 +119,8 @@ describe('AutoCompactController', () => {
   it('window change can also lower the ratio (small → large model switch)', () => {
     const controller = makeController(() => 75);
 
-    controller.onUsageUpdate(150_000, 200_000); // 75%
-    controller.onContextWindowChanged(1_000_000); // 15%
+    controller.onUsageUpdate(150_000, 200_000);
+    controller.onContextWindowChanged(1_000_000);
 
     expect(controller.shouldCompactNow()).toBe(false);
   });

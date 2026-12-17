@@ -1,17 +1,3 @@
-/**
- * Wire SessionRegistry methods into ManagerServer RPC handlers.
- *
- * Each query/* and session/* method on the wire maps 1:1 to a SessionRegistry
- * call. Errors thrown by the registry surface as RPC errors with .code field
- * (SESSION_NOT_FOUND / SESSION_ALREADY_EXISTS / SESSION_KILL_PENDING / SESSION_KILL_TIMEOUT / SDK_ERROR / INVALID_PARAMS).
- *
- * The attach lifecycle is handled here too — when a client attaches we install
- * a notify callback on the session that translates events into RpcNotification
- * messages and pushes them through the client's socket. On client disconnect
- * (socket close) we detach the callback from any session it had attached to.
- */
-
-
 import {
   METHODS,
   NOTIFICATIONS,
@@ -43,31 +29,17 @@ import { encodeMessage } from './codec.js';
 import { prepareRemoteClaudeEnv } from './remote-claude-env.js';
 
 
-/**
- * Per-connection client context — tracks which sessions a given socket has
- * subscribed to so we can detach on close. We piggyback on net.Socket via a
- * Map keyed by socket identity (ManagerServer doesn't expose ctx publicly,
- * so we maintain our own).
- */
 interface ClientSubscriptions {
-  /** sessionId → notify callback we registered for this client. */
   bySession: Map<string, AttachedNotify>;
 }
 
 import type { ClientCtx } from './server.js';
 
-/**
- * Install handlers + return utilities for cross-layer wiring.
- * Idempotent within a server instance — calling twice is supported (just overrides handlers).
- */
 export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry): {
   getAttachedClientCtx: (sessionId: string) => ClientCtx | undefined;
   onClientDisconnected: (ctx: ClientCtx) => void;
 } {
-  // Track per-socket subscriptions. We use the server context's `socket` as the
-  // map key (referenced via the ctx the handler receives).
   const subscriptionsByCtx = new WeakMap<object, ClientSubscriptions>();
-  // Track which ClientCtx is currently attached to each session (for reverse-request routing).
   const attachedCtxBySession = new Map<string, ClientCtx>();
 
   function getSubs(ctx: object): ClientSubscriptions {
@@ -79,11 +51,6 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     return subs;
   }
 
-  /**
-   * Build a notify callback bound to a specific ctx (so we can write
-   * notifications back to the right socket). Stored on the session via
-   * registry.attach so the consume loop can call it on each SDK event.
-   */
   function makeNotify(ctx: { socket: { write(s: string): boolean; destroyed: boolean } }): AttachedNotify {
     return (kind: 'event' | 'closed' | 'replaced', payload: unknown): void => {
       if (ctx.socket.destroyed) return;
@@ -105,12 +72,10 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
           }),
         );
       } catch {
-        /* socket gone — registry.detachAll cleans up on disconnect */
       }
     };
   }
 
-  /* ----------------------------- query/start ----------------------------- */
   const queryStart: MethodHandler = async (params, ctx) => {
     const p = (params ?? {}) as Partial<QueryStartParams>;
     requireString(p.sessionId, 'sessionId');
@@ -119,7 +84,6 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     if (typeof p.env !== 'object' || p.env === null) {
       throwInvalid('env must be an object');
     }
-    // Reject in-process MCP configs at the protocol boundary (instance != serializable)
     if (p.mcpServers) {
       for (const [name, cfg] of Object.entries(p.mcpServers)) {
         if (typeof cfg === 'object' && cfg !== null && 'instance' in (cfg as object)) {
@@ -145,12 +109,6 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
         ...(p.resumeSdkSessionId ? { resumeSdkSessionId: p.resumeSdkSessionId } : {}),
         ...(p.extraOptions ? { extraOptions: p.extraOptions } : {}),
       });
-      // Auto-attach this client on start (typical flow — caller is the same
-      // client that will consume events).
-      // **sinceSeq: 0** 必须传: registry.create() 已经 spawn 了 SDK consume loop,
-      // SDK 在 create() 返回到这里 attach() 之间可能已 emit initial system event
-      // (含 sdk session_id metadata 等), 那条事件 已进 ring buffer。不传 sinceSeq
-      // 会跳过 replay → client 永远拿不到 initial event, 历史 session_id 也丢。
       const notify = makeNotify(ctx as never);
       registry.attach(session.sessionId, notify, { sinceSeq: 0 });
       getSubs(ctx as never).bySession.set(session.sessionId, notify);
@@ -165,7 +123,6 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     }
   };
 
-  /* ----------------------------- query/send ----------------------------- */
   const querySend: MethodHandler = async (params) => {
     const p = (params ?? {}) as Partial<QuerySendParams>;
     requireString(p.sessionId, 'sessionId');
@@ -178,7 +135,6 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     }
   };
 
-  /* ----------------------------- query/setModel ----------------------------- */
   const querySetModel: MethodHandler = async (params) => {
     const p = (params ?? {}) as Partial<QuerySetModelParams>;
     requireString(p.sessionId, 'sessionId');
@@ -191,7 +147,6 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     }
   };
 
-  /* ----------------------------- query/setPermissionMode ----------------------------- */
   const querySetPermissionMode: MethodHandler = async (params) => {
     const p = (params ?? {}) as Partial<QuerySetPermissionModeParams>;
     requireString(p.sessionId, 'sessionId');
@@ -204,7 +159,6 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     }
   };
 
-  /* ----------------------------- query/applyFlagSettings ----------------------------- */
   const queryApplyFlagSettings: MethodHandler = async (params) => {
     const p = (params ?? {}) as Partial<QueryApplyFlagSettingsParams>;
     requireString(p.sessionId, 'sessionId');
@@ -219,7 +173,6 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     }
   };
 
-  /* ----------------------------- query/getContextUsage ----------------------------- */
   const queryGetContextUsage: MethodHandler = async (params) => {
     const p = (params ?? {}) as Partial<QueryGetContextUsageParams>;
     requireString(p.sessionId, 'sessionId');
@@ -230,7 +183,6 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     }
   };
 
-  /* ----------------------------- query/interrupt ----------------------------- */
   const queryInterrupt: MethodHandler = async (params) => {
     const p = (params ?? {}) as Partial<QueryInterruptParams>;
     requireString(p.sessionId, 'sessionId');
@@ -242,7 +194,6 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     }
   };
 
-  /* ----------------------------- query/stopTask ----------------------------- */
   const queryStopTask: MethodHandler = async (params) => {
     const p = (params ?? {}) as Partial<QueryStopTaskParams>;
     requireString(p.sessionId, 'sessionId');
@@ -255,12 +206,10 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     }
   };
 
-  /* ----------------------------- query/close ----------------------------- */
   const queryClose: MethodHandler = async (params, ctx) => {
     const p = (params ?? {}) as Partial<QueryCloseParams>;
     requireString(p.sessionId, 'sessionId');
     await registry.close(p.sessionId!);
-    // Detach any subscription this client had on this session.
     const subs = getSubs(ctx as never);
     const notify = subs.bySession.get(p.sessionId!);
     if (notify) {
@@ -271,12 +220,10 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     return { ok: true };
   };
 
-  /* ----------------------------- session/attach ----------------------------- */
   const sessionAttach: MethodHandler = async (params, ctx) => {
     const p = (params ?? {}) as Partial<SessionAttachParams>;
     requireString(p.sessionId, 'sessionId');
     try {
-      // Reject any in-flight approval requests bound to the old ctx before replacing.
       const oldCtx = attachedCtxBySession.get(p.sessionId!);
       if (oldCtx && oldCtx !== ctx) {
         server.rejectPendingForCtx(oldCtx);
@@ -299,13 +246,11 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     }
   };
 
-  /* ----------------------------- session/list ----------------------------- */
   const sessionList: MethodHandler = async () => {
     const result: SessionListResult = { sessions: registry.list() };
     return result;
   };
 
-  /* ----------------------------- session/kill ----------------------------- */
   const sessionKill: MethodHandler = async (params) => {
     const p = (params ?? {}) as Partial<SessionKillParams>;
     requireString(p.sessionId, 'sessionId');
@@ -343,8 +288,6 @@ export function wireSdkHandlers(server: ManagerServer, registry: SessionRegistry
     },
   };
 }
-
-/* ============================== helpers ============================== */
 
 function requireString(v: unknown, field: string): asserts v is string {
   if (typeof v !== 'string' || v.length === 0) {
@@ -432,10 +375,6 @@ function throwInvalid(message: string): never {
   throw err;
 }
 
-/**
- * Map registry errors (.code) to RPC errors (.code). Anything without a
- * recognized code is re-thrown as INTERNAL.
- */
 function mapRegistryError(err: unknown): Error {
   const e = err as { code?: string; message?: string };
   const code =

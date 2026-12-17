@@ -1,17 +1,3 @@
-/**
- * agentSlot — 插件请求 Cindy Agent 新回合的主机守门层。
- *
- * 安全边界：
- * - 插件必须在 ghost.json 声明 `agent` 槽；
- * - 常规调用必须消费真实卡片点击签发的一次性票据，票据绑定 ghost + session；
- * - 后台调用必须额外声明 `agent.background`，且只能访问真人曾为该插件点击过的会话；
- * - 插件模板只会成为普通 user 消息，绝不进入 system prompt；
- * - 模板替换、长度限制、单次消费和并发限制全部由主机执行。
- *
- * 真正的 session 创建 / fork / 排队通过 runner 注入，避免本模块反向依赖
- * maker-ipc。这样规则可单测，Electron handler 只做身份反查和转发。
- */
-
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -73,10 +59,6 @@ export interface GhostAgentSlotDeps {
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
   };
-  /**
-   * 执行落到一条可见任务时，由主机把左侧切过去。
-   * 只对 user-action 调用 — 后台 continue/new/fork 不能抢当前任务。
-   */
   onRevealSession?: (sessionId: string) => void;
 }
 
@@ -88,7 +70,6 @@ function invalid(message: string): GhostPipeAgentResult {
   return { ok: false, errorCode: 'INVALID_REQUEST', message };
 }
 
-/** 插件 Agent 回合的权限、模板和一次性票据守门器。 */
 export class GhostAgentSlot {
   private readonly grants = new Map<string, UserActionGrant>();
   private readonly associatedSessions = new Map<string, Set<string>>();
@@ -102,31 +83,22 @@ export class GhostAgentSlot {
     this.onRevealSession = deps.onRevealSession ?? null;
   }
 
-  /** maker-ipc 初始化完成后注入真实 session runner；传 null 用于退出清理。 */
   setRunner(runner: GhostAgentTurnRunner | null): void {
     this.runner = runner;
   }
 
-  /** maker-ipc 初始化完成后注入任务聚焦；传 null 用于退出清理。 */
   setRevealSession(reveal: ((sessionId: string) => void) | null): void {
     this.onRevealSession = reveal;
   }
 
-  /** 插件停用/卸载时清除该 ghost 的所有会话关联和节流状态，防止权限残留。 */
   clearGhost(ghostId: string): void {
     this.associatedSessions.delete(ghostId);
     this.lastBackgroundAt.delete(ghostId);
-    // 活票同清:旧包代码已拿到的点击通行票不得跨更新/重装被新装入的
-    // 同 id 包继续消费(票据 TTL 两分钟,窗口虽小但语义必须干净)。
     for (const [token, grant] of this.grants) {
       if (grant.ghostId === ghostId) this.grants.delete(token);
     }
   }
 
-  /**
-   * 为一次已由宿主验证的真实卡片点击签发通行票。
-   * 没有会话归属或插件未申请 agent 槽时不签发。
-   */
   issueUserActionToken(ghostId: string, sessionId: string | null): string | null {
     if (!sessionId) return null;
     const ghost = this.deps.getGhost(ghostId);
@@ -158,7 +130,6 @@ export class GhostAgentSlot {
     return token;
   }
 
-  /** 消费卡片点击票。派活切任务与 agent.run 共用，一次作废。 */
   consumeUserActionToken(token: string, ghostId: string): boolean {
     const peeked = this.peekGrant(token, ghostId);
     if (!peeked.ok) return false;
@@ -166,7 +137,6 @@ export class GhostAgentSlot {
     return true;
   }
 
-  /** 处理电子脑的 agent-request；所有失败都折叠成结构化返回。 */
   async handleRequest(ghostId: string, payload: unknown): Promise<GhostPipeAgentResult> {
     const ghost = this.deps.getGhost(ghostId);
     if (!ghost?.enabled || !ghost.manifest.agent) {
@@ -226,8 +196,6 @@ export class GhostAgentSlot {
       return invalid(`event 转成 JSON 后不能超过 ${MAX_EVENT_JSON_CHARS} 字符`);
     }
 
-    // 只扫描作者写下的模板一次。若用户文字本身刚好包含 {{event_json}}，
-    // 不能把用户原文里的这几个字再次当成模板占位符改掉。
     const prompt = payload.promptTemplate.replace(
       /\{\{user_message\}\}|\{\{event_json\}\}/g,
       (placeholder) =>
@@ -293,8 +261,6 @@ export class GhostAgentSlot {
       };
     }
 
-    // 所有输入与主机可用性检查通过后才消费票据；runner 失败也不退票，
-    // 防止插件利用重试把一次点击放大成多次 Agent 回合。
     if (trigger === 'user-action') this.grants.delete(payload.userActionToken as string);
     else this.lastBackgroundAt.set(ghostId, this.now());
 
@@ -355,12 +321,10 @@ export class GhostAgentSlot {
     _mode: GhostAgentRunMode,
     sessionId: string,
   ): void {
-    // 只认用户当次点击。后台 new/fork 也会开可见任务，但不能抢前台。
     if (trigger !== 'user-action') return;
     try {
       this.onRevealSession?.(sessionId);
     } catch {
-      // 聚焦失败不能让已经成功的回合对插件变失败。
     }
   }
 

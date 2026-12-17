@@ -23,26 +23,28 @@ function deps(overrides: Partial<WebHostCallDeps> = {}) {
 }
 
 describe('Host calls from the cloud service browser pages', () => {
-  // Unit: the personal instructions' text travels over DeviceLink only; the web relay neither
-  // declares nor accepts their channel.
   it('never relays the personal instructions through the cloud service', () => {
     expect(SETTINGS_WEB_CHANNELS).not.toContain('cloud:personalization:v1');
     expect(settingsWebCommandSchema.safeParse({ kind: 'channel', channel: 'cloud:personalization:v1', args: [{ op: 'read' }] }).success).toBe(false);
   });
 
-  // Unit: favourites and provider management changes count as maintenance work; once maintenance
-  // has begun they are refused with a retryable code, while reads still answer.
   it('refuses changes from a browser page once maintenance has begun', async () => {
     const gate = connectTestMaintenanceGate();
     onTestFinished(disconnectTestMaintenanceGate);
-    const f = deps();
+    const read = { action: 'manage-group', command: { action: 'get', providerId: 'anthropic' } };
+    const save = { action: 'manage-group', command: { action: 'save-if-current', providerId: 'anthropic' } };
+    const f = deps({ providerGroup: vi.fn(async (_controller: string, raw: unknown) => {
+      if ((raw as typeof read).command.action !== 'get') throw new Error('[CLOUD_MAINTENANCE_RETRY] maintenance is in progress; try again shortly');
+      return { managed: raw };
+    }) });
     gate.preparing = true;
     await expect(executeWebHostCall(input({ kind: 'channel', channel: 'maker:model-favorites:apply', args: [{}] }), f.deps))
       .resolves.toEqual({ ok: false, code: 'CLOUD_MAINTENANCE_RETRY' });
-    await expect(executeWebHostCall(input({ kind: 'channel', channel: 'provider-group:remote', args: [{ action: 'manage-group' }] }), f.deps))
-      .resolves.toEqual({ ok: false, code: 'CLOUD_MAINTENANCE_RETRY' });
     expect(f.deps.invoke).not.toHaveBeenCalled();
-    expect(f.deps.providerGroup).not.toHaveBeenCalled();
+    await expect(executeWebHostCall(input({ kind: 'channel', channel: 'provider-group:remote', args: [save] }), f.deps))
+      .resolves.toEqual({ ok: false, code: 'CLOUD_MAINTENANCE_RETRY' });
+    await expect(executeWebHostCall(input({ kind: 'channel', channel: 'provider-group:remote', args: [read] }), f.deps))
+      .resolves.toEqual({ ok: true, channel: { managed: read } });
     await expect(executeWebHostCall(input({ kind: 'channel', channel: 'maker:model-favorites:get', args: [] }), f.deps))
       .resolves.toMatchObject({ ok: true });
   });
@@ -89,7 +91,6 @@ describe('Host calls from the cloud service browser pages', () => {
     expect(await executeWebHostCall(input({ kind: 'channel', channel: 'provider-group:remote', args: [manage] }), f.deps)).toEqual({ ok: true, channel: { managed: manage } });
     expect(f.deps.providerGroup).toHaveBeenCalledWith(`web:${sessionKey}`, manage);
     expect(f.contexts).toEqual([[`web:${sessionKey}`, 'provider-group:remote']]);
-    // Group scheduling and continuity between the owner's computers never come from a browser.
     for (const raw of [{ action: 'continuity-inspect', id: 'x' }, { action: 'usage-part' }, null, 'manage-group']) {
       expect(await executeWebHostCall(input({ kind: 'channel', channel: 'provider-group:remote', args: [raw] }), f.deps)).toEqual({ ok: false, code: 'INVALID_PARAMS' });
     }

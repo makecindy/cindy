@@ -10,7 +10,6 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { makeDialogueNewMakerRouteState, type NewMakerRouteState } from './newMakerRouteState';
 
-/** undefined preserves the draft; null is affirmative evidence of local execution. */
 function resolveCurrentTaskDevice(pathname: string): string | null | undefined {
   const remoteBot = matchPath('/bots/remote/:deviceId/:botId', pathname);
   if (remoteBot) return remoteBot.params.deviceId;
@@ -36,16 +35,16 @@ function resolveCurrentTaskDevice(pathname: string): string | null | undefined {
 
   const deviceId = getStickySessionDeviceId(sessionId);
   if (deviceId) return deviceId;
-  // The ordinary cache includes SSH rows but excludes Bot rows. Neither a
-  // cache hit nor a miss alone proves the task runs on this computer.
   const session = sessionsStore.findById(sessionId);
   if (session?.remoteHostId) return undefined;
   if (session || findBotProfileForSession(getBotProfiles(), sessionId)) return null;
   return undefined;
 }
 
-/** Prefer the last creation. Until one is recorded, inherit the current task's computer. */
-export function makeGenericNewMakerRouteState(pathname: string): NewMakerRouteState {
+export function makeGenericNewMakerRouteState(
+  pathname: string,
+  ownerId: string | null = getDataOwnerGeneration().dataOwnerId,
+): NewMakerRouteState {
   if (consumePendingLocalPluginEngineNavigation()) {
     const state = makeDialogueNewMakerRouteState(null);
     return {
@@ -57,7 +56,7 @@ export function makeGenericNewMakerRouteState(pathname: string): NewMakerRouteSt
       },
     };
   }
-  if (getLastCreatedTaskWorkspace(getDataOwnerGeneration().dataOwnerId)) {
+  if (getLastCreatedTaskWorkspace(ownerId)) {
     return { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true };
   }
   const deviceId = resolveCurrentTaskDevice(pathname);

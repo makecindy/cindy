@@ -31,12 +31,10 @@ export interface PreferenceSettingsReaders {
   appearance: typeof inspectAppearanceSettings;
 }
 const stores: PreferenceSettingsReaders = {
-  // New-task defaults and custom instructions live in the app window, out of this synchronous read.
   newTaskDefaults: () => ({ status: 'unavailable', revision: null }), personalization: () => ({ status: 'unavailable', revision: null }),
   databaseWarning: inspectDatabaseSizeWarningSettings, appearance: inspectAppearanceSettings,
 };
 
-/** 固定字段映射只拿领域允许的值，不上传revision、profile身份、历史或正文。 */
 export function inspectPreferenceSettingsForSnapshot(platform: NodeJS.Platform, readers: PreferenceSettingsReaders = stores): ReadonlySettingsInspection {
   const fields: Record<string, ReadonlySettingInspection> = {};
   for (const domain of Object.keys(firstDomains) as Array<keyof typeof firstDomains>) {
@@ -51,8 +49,6 @@ export function inspectPreferenceSettingsForSnapshot(platform: NodeJS.Platform, 
       fields[id] = inspectedValue(id === 'newTaskDefaults.fast' && value === 'ultrafast' ? true : value, customized ? 'override' : 'default');
     }
   }
-  // Desktop preferences live in the app window; this synchronous read cannot
-  // reach them, so they are reported as on any desktop.
   for (const id of PREFERENCE_SETTINGS_FIELD_IDS.filter(id => id.startsWith('desktop.'))) {
     fields[id] = platform !== 'darwin' && id.startsWith('desktop.agentIsland') ? { status: 'unsupported' } : { status: 'unavailable' };
   }

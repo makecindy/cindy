@@ -8,7 +8,6 @@ import { createLogger } from '../logger.js';
 
 const log = createLogger('agent-island:sound');
 
-/** Same level the island helper plays at (`AgentIslandSoundPlayer`). */
 const VOLUME = '0.58';
 
 function builtinSoundPath(id: string): string {
@@ -18,10 +17,6 @@ function builtinSoundPath(id: string): string {
   return path.join(base, 'sounds', `${id}.mp3`);
 }
 
-/**
- * Plays an Agent Notch event sound without the native helper, which is suspended while
- * Agent Notch is off. macOS only; the Live Activity that needs it is macOS-only too.
- */
 export function playAgentIslandSoundWithAfplay(sound: AgentIslandSoundChoice): void {
   const file = sound.type === 'builtin'
     ? (isAgentIslandSoundId(sound.id) ? builtinSoundPath(sound.id) : null)

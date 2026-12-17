@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RemoteDesktopPermissions } from '../RemoteDesktopPermissions';
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+const t = vi.hoisted(() => vi.fn((key: string) => key));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t }) }));
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -44,8 +45,21 @@ it('offers a separate system window only for the pane the host could not finish'
   expect(openPermission).toHaveBeenCalledExactlyOnceWith('accessibility');
 });
 
-// Local settings must identify the running bundle when two installed apps share
-// a display name. Opening the guide alone must never open Finder or a TCC prompt.
+it('names the independent service in both permission instructions when the main app is already authorized', async () => {
+  const app = 'Cindy Remote Daemon';
+  const status = { screenRecording: 'missing', accessibility: 'missing', permissionAppName: app } as const;
+  const permissionResponse = Promise.withResolvers<typeof status>();
+  Object.assign(window, { electronAPI: { platform: 'darwin', osRelease: '27.3.0', macPermissionAppName: 'Cindy', remoteDesktop: {
+    permissions: vi.fn(() => permissionResponse.promise),
+  } } });
+  render(<RemoteDesktopPermissions />);
+  await act(async () => { permissionResponse.resolve(status); });
+  expect(screen.getByText('macControlPermission.reviewWholeMac')).toBeTruthy();
+  expect(t).toHaveBeenCalledWith('remoteDesktop.permissionsIntro', { app });
+  expect(t).toHaveBeenCalledWith('remoteDesktop.screenRecordingHelp', { app });
+  expect(t).toHaveBeenCalledWith('macControlPermission.reviewWholeMac', { app });
+});
+
 it('reveals the exact local installation only when requested', async () => {
   const appBundlePath = '/Users/test/Applications/Cindy Personal.app';
   const showItemInFolder = vi.fn().mockResolvedValue({ success: true });
@@ -59,14 +73,10 @@ it('reveals the exact local installation only when requested', async () => {
   expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: appBundlePath });
 });
 
-// macOS 27.3 beta 2 (26C5047e), measured with a probe allowed to control one chosen app:
-// system-wide (HID) keyboard and mouse events are dropped even for that app, so remote
-// control needs the whole Mac. Older macOS must keep its own Accessibility help unchanged.
 it.each([
   ['26.4.0', {}, 'remoteDesktop.accessibilityHelp'],
   ['27.3.0', {}, 'macControlPermission.reviewWholeMac'],
   ['27.3.0', { accessibilityChosenAppsOnly: true }, 'macControlPermission.chosenAppsOnly'],
-  // The flag is only meaningful where macOS has per-app control.
   ['27.2.0', { accessibilityChosenAppsOnly: true }, 'remoteDesktop.accessibilityHelp'],
 ])('on macOS %s %j explains the keyboard and mouse permission with %s', async (osRelease, extra, help) => {
   Object.assign(window, { electronAPI: { platform: 'darwin', osRelease, remoteDesktop: {

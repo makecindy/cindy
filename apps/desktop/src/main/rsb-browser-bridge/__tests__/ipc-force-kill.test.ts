@@ -1,10 +1,3 @@
-// Verifies the `force-kill` IPC handler:
-//  - registry hit + host match → forcefullyCrashRenderer + {ok:true}
-//  - registry miss + valid fallback webContentsId(webview guest、宿主为 sender)
-//    → 兜底解析后 kill(页面在首个 dom-ready 前锁死 renderer 的场景)
-//  - fallback 指向非 webview / 宿主不符 → 拒绝(不放松 report 同款信任模型)
-//  - forcefullyCrashRenderer 抛 → [INTERNAL](TOCTOU 竞态转统一 IPC 错误协议)
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => {

@@ -26,7 +26,6 @@ function confirmationFromResult(result: ModelWindowConfirmationResult | undefine
   return contextWindow;
 }
 
-/** A staged selection is consumed by the recovery send; immediate routes retain window confirmation. */
 export async function setModelWithWindowConfirmation(
   options: ConfirmedModelSwitchOptions,
 ): Promise<'applied' | 'confirmed' | 'pending' | false> {

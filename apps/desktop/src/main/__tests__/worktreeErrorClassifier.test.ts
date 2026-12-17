@@ -1,15 +1,17 @@
-/**
- * worktree-parallel-sessions: classifyError 6 类 + unknown 兜底单测。
- *
- * 验证 stderr 关键词、errno code、命中顺序。dubious-ownership 自动重试在 gitExec
- * 那层, 这里测的是"重试仍失败后"分类正确性。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { classifyError } from '../worktree/errorClassifier';
 
 describe('classifyError', () => {
+  it.each([
+    { code: 'EEXIST', syscall: 'mkdir', path: '/repo/.cindy-worktrees' },
+    { code: 'ENOTDIR', syscall: 'realpath', path: '/repo/.cindy-worktrees/first' },
+  ])('describes an occupied managed directory on $syscall without exposing filesystem details', (cause) => {
+    expect(classifyError({ cause })).toEqual({
+      kind: 'unknown', message: '项目中的 .cindy-worktrees 已被占用，无法创建工作树目录',
+    });
+  });
+
   it('classifies git-not-installed via spawn ENOENT', () => {
     const err = classifyError({
       cause: { code: 'ENOENT', syscall: 'spawn git' },

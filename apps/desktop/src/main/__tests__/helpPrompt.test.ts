@@ -146,7 +146,6 @@ describe('truncateHelpHistory', () => {
   });
 
   it('keeps the most recent MAX_HELP_MESSAGES when over the cap, when the tail naturally starts with a user', () => {
-    // n=20 → slice(-12) = indices 8..19. h[8] is even index → user. Tail naturally starts with user.
     const h = make(20);
     const t = truncateHelpHistory(h);
     expect(t).toEqual(h.slice(-12));
@@ -155,15 +154,10 @@ describe('truncateHelpHistory', () => {
   });
 
   it('drops a leading assistant from the tail so each assistant in the result has its paired user as immediate predecessor', () => {
-    // n=13 → slice(-12) = indices 1..12. h[1] is odd index → assistant. The
-    // truncator must drop h[1] so the kept tail starts at h[2] (user).
-    // Without this drop, the UI would mistakenly pair h[1] (assistant) with
-    // h[0] from the kept-anchor design (old behavior) or with nothing (current
-    // design), breaking the "prefill feedback with the right question" path.
     const h = make(13);
     const t = truncateHelpHistory(h);
     expect(t[0].role).toBe('user');
-    expect(t).toEqual(h.slice(2)); // h[2..12], 11 elements
+    expect(t).toEqual(h.slice(2));
     expect(t).toHaveLength(11);
   });
 

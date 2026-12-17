@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["buddy-workspace:choose", "buddy-workspace:reset", "dialogue-workspace:choose", "dialogue-workspace:reset", "projects-root:choose", "projects-root:reset"]
+}

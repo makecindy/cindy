@@ -1,7 +1,6 @@
 import path from 'node:path';
 import { CompanionImportError, object } from './types.js';
 
-/** The native command payload is data, never a prompt or a shell command line. */
 export function importedCommand(job: Record<string, unknown>) {
   const payload = object(job.payload);
   if (payload.kind !== 'command') return undefined;

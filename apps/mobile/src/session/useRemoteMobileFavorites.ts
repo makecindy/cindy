@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import {
   MODEL_FAVORITES_GET,
@@ -7,21 +7,49 @@ import {
   type RemoteModelFavorite,
   type ModelFavoriteMutation,
 } from "@cindy/device-link";
-import {
-  useDeviceLink,
-  subscribeRemoteFavoritesChanged,
-} from "@/device-link/DeviceLinkContext";
+import { withTransientRemoteRetry } from "@cindy/maker-shared/device-link-contract";
+import { subscribeRemoteFavoritesChanged } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkPeerRecovery } from "@/device-link/deviceLinkStateStore";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import { startFocusedTopicSubscription } from "@/device-link/focusedTopicSubscription";
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from "@/device-link/selfHostedRelayRouting";
 import { useUnresponsiveDevices } from "@/device-link/unresponsiveDevicesStore";
-import { subscribeMobileAuthOwner } from "@/auth/authOwnerGeneration";
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from "@/auth/authOwnerGeneration";
+import {
+  coldStartRelayKey,
+  getColdStartRevision,
+  getColdStartScope,
+  getColdStartValue,
+  putColdStartValue,
+  subscribeColdStart,
+} from "./mobileColdStartCache";
 import type { MobileModelFavorite } from "./unifiedMobileModels";
 
-// 上次从那台电脑读到的收藏(账号 + 电脑):每次打开选择器先显示它,再在后台读最新的。
-// 只用于显示与起草改动;写入仍带 expected 交给那台电脑核对,旧快照改不坏真相。
 const lastFavorites = new Map<string, RemoteModelFavorite[]>();
-subscribeMobileAuthOwner(() => lastFavorites.clear());
-export function __resetRemoteMobileFavoritesCacheForTest(): void {
+export function clearRemoteMobileFavoritesCache(): void {
   lastFavorites.clear();
+}
+subscribeMobileAuthOwner(clearRemoteMobileFavoritesCache);
+subscribeSelfHostedRelayRoute(clearRemoteMobileFavoritesCache);
+export function __resetRemoteMobileFavoritesCacheForTest(): void {
+  clearRemoteMobileFavoritesCache();
+}
+const getAuthOwnerGeneration = () => getMobileAuthOwner().generation;
+function canUseColdStartFavorites(): boolean {
+  const scope = getColdStartScope();
+  if (!scope) return false;
+  const owner = getMobileAuthOwner();
+  if (owner.switching) return false;
+  if (!owner.accountKey || scope.accountKey !== owner.accountKey) return false;
+  return scope.relayKey === coldStartRelayKey(getActiveSelfHostedRelay());
 }
 
 export function mobileFavorite(item: RemoteModelFavorite): MobileModelFavorite {
@@ -32,7 +60,6 @@ export function mobileFavorite(item: RemoteModelFavorite): MobileModelFavorite {
     fast: item.fast ?? false,
   };
 }
-/** Convert exactly one UI action to an operation, never send a stale full table. */
 export function mobileFavoriteMutation(
   before: RemoteModelFavorite[],
   after: MobileModelFavorite[],
@@ -62,7 +89,6 @@ export function mobileFavoriteMutation(
     modelId: next.modelId,
     agent: next.agent === "claude-code" ? ("cc" as const) : next.agent,
     ...(next.effort ? { effort: next.effort } : {}),
-    // 速度是三态。收成 true 后，星标对不上 ultrafast，再点会再加一条。
     ...(next.fast === "ultrafast"
       ? { fast: "ultrafast" as const }
       : next.fast
@@ -72,13 +98,39 @@ export function mobileFavoriteMutation(
   const expected = before.find((value) => value.uid === next.uid);
   return expected ? { kind: "update", expected, item } : { kind: "add", item };
 }
+function parseScopeIdentity(scope: string): { accountId: string; deviceId: string } {
+  try {
+    const parsed = JSON.parse(scope);
+    if (!Array.isArray(parsed)) return { accountId: "", deviceId: "" };
+    return {
+      accountId: typeof parsed[0] === "string" ? parsed[0] : "",
+      deviceId: typeof parsed[1] === "string" ? parsed[1] : "",
+    };
+  } catch {
+    return { accountId: "", deviceId: "" };
+  }
+}
+
 export function useRemoteMobileFavorites(scope: string, visible: boolean) {
-  const { invoke, connectionEpoch, status, subscribe, unsubscribe, recoveringDeviceIds } =
-    useDeviceLink();
-  const [accountId, deviceId] = JSON.parse(scope) as [string, string];
-  const cacheKey = JSON.stringify([accountId, deviceId]);
-  const unavailable = useUnresponsiveDevices().has(deviceId) || recoveringDeviceIds.has(deviceId);
-  const binding = JSON.stringify([scope, connectionEpoch, status, visible]);
+  const { accountId, deviceId } = parseScopeIdentity(scope);
+  const { invoke, openLink, subscribe, unsubscribe } = useDeviceLinkActions();
+  const { connectionEpoch, status, recovering } = useDeviceLinkPeerRecovery(deviceId || undefined);
+  const unresponsiveDevices = useUnresponsiveDevices();
+  const ownerGeneration = useSyncExternalStore(
+    subscribeMobileAuthOwner,
+    getAuthOwnerGeneration,
+    getAuthOwnerGeneration,
+  );
+  const relayGeneration = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
+  useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const cacheKey = JSON.stringify([accountId, ownerGeneration, relayKey, relayGeneration, deviceId]);
+  const unavailable = !!deviceId && (unresponsiveDevices.has(deviceId) || recovering);
+  const binding = JSON.stringify([scope, ownerGeneration, relayKey, relayGeneration, connectionEpoch, status, visible]);
   const current = useRef(binding);
   current.current = binding;
   const seq = useRef(0);
@@ -86,29 +138,53 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
     binding: string;
     items: RemoteModelFavorite[];
   } | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const [errorState, setErrorState] = useState<{
+    binding: string;
+    error: unknown;
+  } | null>(null);
   const valid = () => current.current === binding;
-  const refresh = async () => {
-    if (!visible || status !== "online" || unavailable) return;
+  const refresh = async (options?: { throwOnError?: boolean }) => {
+    if (!deviceId || !visible || status !== "online" || unavailable) return;
     const request = ++seq.current;
+    const owner = getMobileAuthOwner();
+    const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
     try {
       const items = parseModelFavorites(
-        await invoke(deviceId, MODEL_FAVORITES_GET, []),
+        await withTransientRemoteRetry(async () => {
+          if (openLink) await openLink(deviceId);
+          return invoke(deviceId, MODEL_FAVORITES_GET, []);
+        }, {
+          maxAttempts: 3,
+          shouldRetry: () => valid() && seq.current === request,
+        }),
       );
-      if (valid() && seq.current === request) {
+      if (
+        valid()
+        && seq.current === request
+        && isMobileAuthOwnerCurrent(owner)
+        && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
+      ) {
         lastFavorites.set(cacheKey, items);
+        if (canUseColdStartFavorites()) {
+          putColdStartValue("favorites", deviceId, items);
+        }
         setState({ binding, items });
-        setError(null);
+        setErrorState(null);
       }
     } catch (error) {
-      if (valid() && seq.current === request) {
-        // A transient failed refresh must not erase this binding's last snapshot.
-        setError(error);
+      if (
+        valid()
+        && seq.current === request
+        && isMobileAuthOwnerCurrent(owner)
+        && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
+      ) {
+        setErrorState({ binding, error });
       }
+      if (options?.throwOnError) throw error;
     }
   };
   useEffect(() => {
-    if (!visible || status !== "online" || unavailable) return;
+    if (!deviceId || !visible || status !== "online" || unavailable) return;
     void refresh();
     const off = subscribeRemoteFavoritesChanged((source) => {
       if (source === deviceId) void refresh();
@@ -129,27 +205,55 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
       app.remove();
       ++seq.current;
     };
-  }, [binding, invoke, subscribe, unsubscribe, unavailable]);
-  const cached = lastFavorites.get(cacheKey);
+  }, [binding, deviceId, invoke, subscribe, unsubscribe, unavailable]);
+  const cached = deviceId ? lastFavorites.get(cacheKey) : undefined;
+  const diskCached = cached === undefined && deviceId && canUseColdStartFavorites()
+    ? (getColdStartValue("favorites", deviceId) ?? undefined)
+    : undefined;
   const loaded = state?.binding === binding || cached !== undefined;
-  const items = state?.binding === binding ? state.items : (cached ?? []);
+  const items = state?.binding === binding ? state.items : (cached ?? diskCached ?? []);
+  const error = errorState?.binding === binding ? errorState.error : null;
   return {
-    ready: loaded && status === "online" && !unavailable,
+    ready: !!deviceId && loaded && status === "online" && !unavailable,
     items: items.map(mobileFavorite),
     error,
     save: async (next: MobileModelFavorite[]) => {
       const mutation = mobileFavoriteMutation(items, next);
       if (!mutation) return;
-      if (!valid() || !loaded || status !== "online")
+      if (!deviceId || !valid() || !loaded || status !== "online")
         throw new Error("Favorites not ready");
-      ++seq.current;
+      const saveSeq = ++seq.current;
+      const owner = getMobileAuthOwner();
+      const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
       try {
-        await invoke(deviceId, MODEL_FAVORITES_APPLY, [mutation]);
-        if (!valid()) throw new Error("Device changed");
-        await refresh();
+        const applied = await invoke(deviceId, MODEL_FAVORITES_APPLY, [mutation]);
+        if (
+          !valid()
+          || !isMobileAuthOwnerCurrent(owner)
+          || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration
+        ) throw new Error("Device changed");
+        let parsed: RemoteModelFavorite[] | null = null;
+        try {
+          parsed = parseModelFavorites(applied);
+        } catch {
+          parsed = null;
+        }
+        if (parsed !== null && seq.current === saveSeq) {
+          lastFavorites.set(cacheKey, parsed);
+          if (canUseColdStartFavorites()) {
+            putColdStartValue("favorites", deviceId, parsed);
+          }
+          setState({ binding, items: parsed });
+          setErrorState(null);
+        }
+        await refresh({ throwOnError: parsed === null });
       } catch (error) {
-        if (valid()) {
-          setError(error);
+        if (
+          valid()
+          && isMobileAuthOwnerCurrent(owner)
+          && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
+        ) {
+          setErrorState({ binding, error });
           void refresh();
         }
         throw error;

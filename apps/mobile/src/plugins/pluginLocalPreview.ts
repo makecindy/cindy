@@ -13,7 +13,6 @@ import type { MobileHtmlPreview } from "@/session/mobileHtmlPreview";
 import { createFileReadQueue } from "@cindy/device-link";
 import type { PluginPageFetchResult } from "@cindy/device-link";
 
-/** Reuse the installed native resource server. Remote localhost is fetched by its execution Host. */
 export async function preparePluginLocalPreview(
   source: string,
   read: (

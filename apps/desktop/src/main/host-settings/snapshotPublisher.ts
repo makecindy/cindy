@@ -22,7 +22,6 @@ const MAX_RESPONSE_BYTES = 4 * 1024;
 const CHANGE_DEBOUNCE_MS = 750;
 const CAPABILITIES_REFRESH_MS = 5 * 60_000;
 
-/** 仅在调用时读取的认证上下文，不持久化、不回传、不写日志。 */
 export interface SnapshotPublishContext {
   scopeKey: string;
   baseUrl: string;
@@ -35,7 +34,6 @@ export type SnapshotPublishResult =
   | { status: 'unavailable' | 'invalid' };
 export type SnapshotFetch = (url: string, init: RequestInit) => Promise<Response>;
 
-/** 只追加固定业务路径，禁止凭据、查询、片段及非 HTTPS 地址。 */
 export function settingsSnapshotPublishUrl(base: string): string | null {
   try {
     const url = new URL(base);
@@ -58,7 +56,6 @@ function integer(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** 对端错误也不可信；流式限长，绝不把原文带入错误或日志。 */
 async function readResponseJson(response: Response): Promise<unknown> {
   const size = Number(response.headers.get('content-length'));
   if (Number.isFinite(size) && size > MAX_RESPONSE_BYTES) {
@@ -88,12 +85,10 @@ async function readResponseJson(response: Response): Promise<unknown> {
   }
 }
 
-/** 只有明确缺少能力入口的旧端才降至 v1；鉴权或网络失败不触发另一种上报。 */
 export async function getSettingsSnapshotProtocol(
   fetcher: SnapshotFetch,
   context: SnapshotPublishContext,
   signal: AbortSignal,
-  /** Told how long a throttled or unavailable service asked to wait. */
   onRetryAfter?: (delayMs: number) => void,
 ): Promise<1 | 2 | null> {
   const publishUrl = settingsSnapshotPublishUrl(context.baseUrl);
@@ -123,7 +118,6 @@ export async function getSettingsSnapshotProtocol(
   }
 }
 
-/** 无 Cookie、无跳转、无自动刷新凭据的窄上报 transport。 */
 export async function postSettingsSnapshot(
   fetcher: SnapshotFetch,
   context: SnapshotPublishContext,
@@ -149,8 +143,6 @@ export async function postSettingsSnapshot(
       signal,
     });
     if (response.status === 429) {
-      // The service's Retry-After is the earliest next report, however long; the local interval
-      // applies only without a valid one.
       const delay = retryAfterDelayMs(response);
       await response.body?.cancel();
       return { status: 'rateLimited', retryAfterMs: delay === null
@@ -185,7 +177,6 @@ export async function postSettingsSnapshot(
   }
 }
 
-/** 可注入的单请求上报器：只保留“需重采样”意图，不保留或回放旧设置队列。 */
 export function createSettingsSnapshotPublisher(deps: {
   getContext: () => SnapshotPublishContext | null;
   readDomains: () => SettingsSnapshotDomains;
@@ -261,7 +252,6 @@ export function createSettingsSnapshotPublisher(deps: {
       let version: 1 | 2 | null = 1;
       if (deps.readV2) {
         if (!protocol || protocol.expiresAt <= now()) {
-          // The capabilities check and the reports keep the same earliest next request.
           version = await getSettingsSnapshotProtocol(deps.fetch, context, controller.signal, (delayMs) => {
             nextAllowedAt = Math.max(nextAllowedAt, now() + delayMs);
           });
@@ -297,10 +287,8 @@ export function createSettingsSnapshotPublisher(deps: {
         dirty = true;
       }
       if (result.status === 'rateLimited') nextAllowedAt = now() + result.retryAfterMs;
-      // 观察者只收到分类，不拿到 payload、身份或异常；异常不得打断后台上报。
-      try { deps.onResult?.(result.status); } catch { /* 不传播观察者异常。 */ }
+      try { deps.onResult?.(result.status); } catch { }
     } catch {
-      // 投影读失败不影响设置写入与任务运行，下一轮重新采样。
     } finally {
       clearTimeout(deadline);
       if (request === controller) request = null;

@@ -1,6 +1,3 @@
-// Real Pi process + production Host assembly + the Host's loopback proxy and subscription bridge.
-// The upstream is a local fixture, not a model, a gateway or a provider. The ChatGPT login is a
-// synthetic file in this profile's own codex-home; HOME is a new empty directory.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -10,7 +7,7 @@ import { createServer } from 'node:http';
 const piBinary = process.env.CINDY_TEST_PI_BINARY;
 if (!piBinary || !path.isAbsolute(piBinary)) throw new Error('Set CINDY_TEST_PI_BINARY to the Pi binary (apps/pi-bin/<platform>/pi)');
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-pi-native-e2e-')));
-process.env.HOME = path.join(root, 'home'); // Isolated process, never the user's CLI home.
+process.env.HOME = path.join(root, 'home');
 process.env.USERPROFILE = process.env.HOME;
 await fs.mkdir(process.env.HOME);
 for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CONFIG_DIR', 'XDT_OFFICIAL_SHARED_PROFILE',
@@ -36,14 +33,12 @@ const responsesSse = [
   { type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1 } } },
 ];
 let chatgptRejects = false;
-// The third-party OpenAI-compatible route of a Pi task: refuses a request carrying a long prompt
-// cache retention, as a provider without that option does.
 const rejectsCacheRetention = { requests: [] };
 const upstream = createServer(async (req, res) => {
   let raw = '';
   for await (const chunk of req) raw += chunk;
   let body = null;
-  try { body = raw ? JSON.parse(raw) : null; } catch { /* opaque */ }
+  try { body = raw ? JSON.parse(raw) : null; } catch { }
   requests.push({ url: req.url, apiKey: req.headers['x-api-key'], authorization: req.headers.authorization, model: body?.model,
     accountId: req.headers['chatgpt-account-id'] });
   if (req.url?.startsWith('/pi-openai/')) {
@@ -59,13 +54,11 @@ const upstream = createServer(async (req, res) => {
     res.end(responsesSse.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
     return;
   }
-  // The xAI backend (the bridge's https://api.x.ai/ is redirected here): the same Responses stream.
   if (req.url?.startsWith('/xai/')) {
     res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
     res.end(responsesSse.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
     return;
   }
-  // The ChatGPT subscription backend (the bridge's https://chatgpt.com/ is redirected here).
   if (req.url?.startsWith('/chatgpt/')) {
     if (chatgptRejects) {
       res.writeHead(401, { 'content-type': 'application/json' })
@@ -92,7 +85,6 @@ const upstream = createServer(async (req, res) => {
   res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id: 'msg_fixture', type: 'message', role: 'assistant',
     model: body?.model, content: [{ type: 'text', text: 'synthetic complete' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }));
 });
-// Tunnels (any optional HTTPS probe) fail fast instead of hanging.
 const connects = [];
 upstream.on('connect', (req, socket) => { connects.push(req.url); socket.destroy(); });
 await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
@@ -165,24 +157,20 @@ try {
   credentials.write(`owner_${dataOwnerStorageKey(ownerId)}_${customProviderSecretStorageKey('cprov-pi', 'pi')}`, 'synthetic-pi-key');
   await config.list();
   mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
-  // A synthetic ChatGPT login in this profile's own codex-home, as an explicit Cindy login leaves it.
   const codexHome = path.join(profile, 'codex-home');
   await fs.mkdir(codexHome, { recursive: true });
   await fs.writeFile(path.join(codexHome, 'auth.json'), JSON.stringify({
     tokens: { access_token: 'synthetic-chatgpt-token', account_id: 'synthetic-workspace' } }), { mode: 0o600 });
   bindNativeProviderAuth('openai', { instanceIsolated: true });
-  // A synthetic SuperGrok login (unexpired, no refresh token) in this profile's own secret store.
   assert.ok(config.builtinStore.set('xai', JSON.stringify({ access_token: 'synthetic-grok-token', expires_at: Date.now() + 3_600_000,
     obtained_at: Date.now(), identity: 'fixture@example.test' })));
   bindNativeProviderAuth('xai', { instanceIsolated: true });
-  // The bridge's upstream is https://chatgpt.com/; send it to the fixture instead.
   const realFetch = hostOutbound.outboundFetch;
   hostOutbound.outboundFetch = (url, ...rest) => {
     const target = String(url instanceof Request ? url.url : url);
     if (target.startsWith('https://api.x.ai/')) return realFetch(`${endpoint}/xai/${target.slice('https://api.x.ai/'.length)}`, ...rest);
     return realFetch(target.startsWith('https://chatgpt.com/') ? `${endpoint}/chatgpt/${target.slice('https://chatgpt.com/'.length)}` : url, ...rest);
   };
-  // The Codex runtime owns the subscription bridge; no Codex process is started here.
   codexRuntime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
     availabilityPolicy: createAvailabilityPolicy(async () => { throw new Error('Unexpected share mutation'); }), publish: () => {} });
   proxy = createHostClaudeProxyRuntime({ profileDir: profile, gateway: () => modelAccess.gateway,
@@ -222,8 +210,6 @@ try {
     }
   };
 
-  // 1. ChatGPT subscription through Pi's native openai-codex provider: Pi talks to the Host's
-  // loopback proxy, the bridge carries the profile's own login to the ChatGPT backend.
   let before = requests.length;
   const subscription = await runTurn({ sessionId: 'pi-subscription', providerId: 'openai', model: 'chatgpt/gpt-5.4' });
   assert.equal(subscription.last.type, 'done', JSON.stringify(subscription.last));
@@ -241,7 +227,6 @@ try {
   assert.ok(requests.every(r => r.apiKey !== proxy.inboundSecret() && !String(r.authorization ?? '').includes(proxy.inboundSecret())));
   console.log(`PASS Pi ChatGPT subscription: ${chatgptRequests.length} request(s) to the ChatGPT backend with the profile's login, nothing elsewhere`);
 
-  // 2. SuperGrok through Pi's native xai provider: the proxy carries the profile's Grok login to xAI.
   before = requests.length;
   const grok = await runTurn({ sessionId: 'pi-supergrok', providerId: 'xai', model: 'grok-4.6' });
   assert.equal(grok.last.type, 'done', JSON.stringify(grok.last));
@@ -255,11 +240,6 @@ try {
   assert.ok(requests.every(r => r.apiKey !== proxy.inboundSecret() && !String(r.authorization ?? '').includes(proxy.inboundSecret())));
   console.log(`PASS Pi SuperGrok: ${xaiRequests.length} request(s) to xAI with the profile's Grok login, nothing elsewhere`);
 
-  // 3. A Pi task on a third-party route that refuses the long prompt cache retention option, through
-  // the queue as main.ts wires it with that kind of context recovery open. Pi's own cache recovery
-  // (installed by Cindy, cache-recovery-source.ts) retries the refused request without the option in
-  // the same turn and learns the route: the error never reaches the Host, so Cindy's recovery of this
-  // kind is not involved (it is the fallback for a Pi without that recovery; release table).
   {
     const task = 'pi-cache-option';
     await new OwnerSessionStorage({ db: () => database }).create({ id: task,
@@ -308,9 +288,6 @@ try {
     console.log('PASS Pi third-party route refusing the cache retention option: Pi retries without it in the turn and learns the route; no client error, no rebuild; the next message goes without it');
   }
 
-  // 4. Idle runtime release, through the queue as main.ts wires it (idle-release.ts): an ordinary Pi
-  // task idle for 30 minutes (a test clock, no real wait) releases its Pi process; the next message
-  // resumes the same native session, whose history reaches the provider.
   {
     const task = 'pi-idle-release';
     await new OwnerSessionStorage({ db: () => database }).create({ id: task,
@@ -377,9 +354,7 @@ try {
   await config?.close();
   if (database) { clearCurrentDbClient(database); await database.dispose(); }
   configureHostOwner({ userDataDir: profile, ownerId: null });
-  // Evidence for reports: every model request went to this local fixture.
   console.log(`fixture upstream requests: ${requests.length} (all to ${endpoint})`);
-  // Pi first tries the ChatGPT WebSocket; its tunnel is refused here and Pi falls back to HTTP.
   console.log(`refused tunnels: ${connects.length}${connects.length ? ` (${[...new Set(connects)].join(', ')})` : ''}`);
   upstream.closeAllConnections();
   await new Promise(resolve => upstream.close(resolve));

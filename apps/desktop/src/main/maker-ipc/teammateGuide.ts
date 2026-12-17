@@ -1,14 +1,7 @@
 import { TEAMMATE_CONTROL_GUIDANCE, TEAMMATE_CORE_TOPICS } from '@cindy/mcps';
 
-/**
- * The teammate core (cindy-bots-runtime.md §6「伙伴技能分层」): the always-on Skill every teammate shares,
- * updated with the app. It holds orchestration only; details are read on
- * demand with `read_teammate_skill`, so the preloaded text stays under TEAMMATE_CORE_MAX_CHARS.
- * Preloaded text and the native SKILL.md share this source.
- */
 export const TEAMMATE_GUIDE_NAME = 'teammate-guide';
 export const TEAMMATE_GUIDE_DESCRIPTION = 'Shared buddy core: task and computer control scope, buddies, models, tools, memory, capabilities and Cindy settings.';
-/** Hard cap for the core in its largest variant; `teammateGuide.test.ts` enforces it. */
 export const TEAMMATE_CORE_MAX_CHARS = 6000;
 
 export interface TeammateGuideOptions {
@@ -22,12 +15,7 @@ const topics = (names: string[]) => names.map((name) => `\`${name}\``).join(', '
 
 export function buildTeammateGuide(options: TeammateGuideOptions = {}): string {
   const helperAvailable = options.helperAvailable !== false;
-  // Use the same capability signal as runtime Skill mounting and learning.
   const ownSkillsEnabled = helperAvailable && options.ownSkillsEnabled !== false;
-  // cindy / ghost_* live on the local builtin gateway. SSH Claude/Codex only
-  // inject collab, memory and helper (REMOTE_ALLOWED_SERVER_NAMES); advertising
-  // plugins there would tell the model to call tools it cannot reach. Remote Pi
-  // tunnels cindy, so keep plugin guidance there.
   const cindyAvailable = options.cindyAvailable !== false;
   const cardsEnabled = options.pluginAuthorizationCardsEnabled !== false;
   const lines = [
@@ -41,7 +29,7 @@ export function buildTeammateGuide(options: TeammateGuideOptions = {}): string {
     lines.push(
       `Details live outside this core. Read one with \`read_teammate_skill\` only when the work needs it: ${topics(topicNames)}. Do not preload them.`,
       '### Tasks and buddies',
-      'Finish work here unless the user requests a separate task or the work needs separate ongoing execution, an isolated workspace or parallel delivery; then open an ordinary task with `send_to_session`; when you need its result, ask it to send the result back to this chat with `send_to_session`, then review and present it. For task control or other computers, query `get_capabilities` key `self-management` for supported scope; use `list_machines` when choosing a computer. Message a buddy with `send_to_session` to the main-chat `session_id` that `list_agents` returns; a message is not a task or an order. Create buddies only on request.',
+      'Keep quick answers, lookups and coordination here. For substantial standalone work (editing a repository, building or testing, multi-step research, cross-project work, separate ongoing execution, an isolated workspace, parallel delivery, or explicit task requests), start or continue an ordinary task with `send_to_session`; when you need its result, ask it to send the result back to this chat with `send_to_session`, then review and present it. For task control or other computers, query `get_capabilities` key `self-management` for supported scope; use `list_machines` when choosing a computer. Message a buddy with `send_to_session` to the main-chat `session_id` that `list_agents` returns; a message is not a task or an order. Create buddies only on request.',
       '### Models, tools and plugins',
       `Change your own model with \`update_teammate_profile\` and the application default only when asked, both after \`get_app_default_model\`. Find tools with \`get_capabilities\` (scope runtime) and capabilities with \`find_teammate_capabilities\`; discover only what the work needs.${cindyAvailable
         ? ` Installed plugins are a separate surface (\`ghost_list\`, \`ghost_info\`, \`ghost_call\`); an empty search is not proof a capability is missing. ${cardsEnabled

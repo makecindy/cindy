@@ -238,7 +238,6 @@ describe('createOtaRequestCoordinator', () => {
       await client.fetchUpdateAsync();
     });
 
-    // 新 coordinator 模拟 JS reload / 冷启动：只共享真实持久层，不复用内存 baseline。
     const h = createHarness({
       currentUpdateId: 'u2',
       stored: first.getStored(),
@@ -345,7 +344,6 @@ describe('createOtaRequestCoordinator', () => {
       checkResult: { isAvailable: true, manifest: { id: 'u2' } },
       fetchResult: { isNew: true, manifest: { id: 'u2' } },
     });
-    // 已有 legacy 基线，下一次写就是提交 shared 基线。
     h.writeBaseline.mockRejectedValueOnce(new Error('storage unavailable'));
 
     await expect(h.run(async (client) => {

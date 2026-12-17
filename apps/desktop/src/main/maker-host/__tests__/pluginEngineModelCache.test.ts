@@ -1,24 +1,11 @@
-/**
- * Plugin engine model list kept across restarts (docs/plans/acp-plugin-bridge.md).
- *
- * 测试价值
- * - 生产入口与可观察结果：acp-host 在引擎报告模型时调用的 rememberPluginHarnessModels，与模型
- *   选择器经 pluginEnginesIpc 读取的 getCachedPluginHarnessModels；看清空内存(等同重启)后
- *   读到的列表与账号目录里的文件。
- * - 规则依据：设计「模型列表在任务启动后从配置项获得，按插件 Agent + 账号缓存，下次直接显示」；
- *   credentials-and-local-storage.md 的账号隔离、原子写入、损坏按空读取。
- * - 现有覆盖缺口：2026-11-18 实机重启开发版后 DSH 的模型列表消失(只缓存在内存)。
- * - 最小失败输入：报告过模型后清空内存读到空列表；另一个账号读到本账号的列表；损坏文件抛错。
- *   PR #11549：两个模型 ID 的前 200 字符相同，重启后仍应按各自完整 ID 提供选择。
- * - tier：unit(真实文件读写在临时目录，账号目录由替身给出)。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ root: '', owner: 'owner-a' }));
+const h = vi.hoisted(() => ({ root: '', owner: 'owner-a', lifetime: 0 }));
 vi.mock('../../appSessionState.js', () => ({
+  getDataOwnerLifetime: () => h.lifetime,
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', h.owner, ...parts),
 }));
 
@@ -32,11 +19,24 @@ const offered = [
 beforeEach(() => {
   h.root = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-models-'));
   h.owner = 'owner-a';
+  h.lifetime = 0;
   cache.resetPluginHarnessModelCacheForTests();
 });
 afterEach(() => fs.rmSync(h.root, { recursive: true, force: true }));
 
 describe('plugin engine model list', () => {
+  it('does not share live observations across owners or account providers', () => {
+    const provider = `acp-plugin:${KEY}`;
+    const old = cache.observePluginEngineModelDetails(provider);
+    const sample = { modelId: 'v4-pro', contextWindow: 64000, imageInput: false };
+    old(sample);
+    expect(cache.getReportedPluginEngineModelDetails(provider)).toEqual([sample]);
+    expect(cache.getReportedPluginEngineModelDetails(`${provider}~00000001`)).toEqual([]);
+    h.lifetime += 1;
+    old({ ...sample, contextWindow: 128000 });
+    expect(cache.getReportedPluginEngineModelDetails(provider)).toEqual([]);
+  });
+
   it('survives a restart, keeps only display fields and stays per account', () => {
     cache.rememberPluginHarnessModels(KEY, offered);
     const expected = [
@@ -45,7 +45,7 @@ describe('plugin engine model list', () => {
     ];
     expect(cache.getCachedPluginHarnessModels(KEY)).toEqual(expected);
 
-    cache.resetPluginHarnessModelCacheForTests(); // a restart: nothing in memory
+    cache.resetPluginHarnessModelCacheForTests();
     expect(cache.getCachedPluginHarnessModels(KEY)).toEqual(expected);
 
     h.owner = 'owner-b';
@@ -91,7 +91,6 @@ describe('plugin engine model list', () => {
     expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([]);
   });
 
-  // 2026-11-19:思考深度只对当前选中的模型可知(其余标 effortsUnknown),换模型后不能把已知档位抹掉。
   it('keeps the levels last seen for a model while a report marks them unknown', () => {
     const flash = { id: 'flash', displayName: 'Flash' };
     const pro = { id: 'pro', displayName: 'Pro' };
@@ -107,8 +106,29 @@ describe('plugin engine model list', () => {
       { ...flash, efforts: ['low', 'high', 'max'] },
       { ...pro, efforts: ['low', 'high'] },
     ]);
-    // A report that knows the model has no levels clears them.
     cache.rememberPluginHarnessModels(KEY, [{ ...flash, efforts: [] }, { ...pro, efforts: [], effortsUnknown: true }]);
     expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([flash, { ...pro, efforts: ['low', 'high'] }]);
+  });
+
+  it('persists per-harness ACP resume support across restarts, isolates owners, and normalizes account/host-routed IDs', () => {
+    const provider = `acp-plugin:${KEY}`;
+    expect(cache.getPluginEngineResumeSupport(provider)).toBeNull();
+
+    cache.rememberPluginHarnessResumeSupport(KEY, false);
+    expect(cache.getPluginEngineResumeSupport(provider)).toBe(false);
+    expect(cache.getPluginEngineResumeSupport(`${provider}~00000001`)).toBe(false);
+    expect(cache.getPluginEngineResumeSupport(`${provider}@xd`)).toBe(false);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getPluginEngineResumeSupport(provider)).toBe(false);
+
+    cache.rememberPluginHarnessResumeSupport(KEY, true);
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getPluginEngineResumeSupport(provider)).toBe(true);
+
+    h.owner = 'owner-b';
+    expect(cache.getPluginEngineResumeSupport(provider)).toBeNull();
+    h.owner = 'owner-a';
+    expect(cache.getPluginEngineResumeSupport(provider)).toBe(true);
   });
 });

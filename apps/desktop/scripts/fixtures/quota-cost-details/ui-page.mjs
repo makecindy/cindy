@@ -14,7 +14,6 @@ export default {
     const card = page.getByTestId('quota-hover-card');
     await page.getByTestId('usage-cost-details').waitFor();
     const { width } = await card.boundingBox();
-    // 费用说明长句不得把 w-max 卡片撑宽：卡片宽度仍由额度行决定（最小 340px）。
     assert.ok(width <= 400, `quota card width ${width}px should stay near its 340px minimum`);
   },
 };

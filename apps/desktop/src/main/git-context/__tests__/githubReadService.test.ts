@@ -1,9 +1,10 @@
-/** Unit: public reads preserve independent cursors across restart; errors never acknowledge work.
- * Existing badge tests cover summary caching, not the durable read protocol. Minimal change: one edited comment.
- */
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { GithubReadService, type Journal } from '../githubReadService';
 import { GithubReadTransport } from '../githubReadTransport';
+import { createSharedGithubRateLimitStore } from '../sharedGithubRateLimit';
 import { parseGithubPr } from '@cindy/maker-shared';
 
 const host = vi.hoisted(() => ({
@@ -13,10 +14,8 @@ const host = vi.hoisted(() => ({
 vi.mock('../../authManager', () => ({ getDeviceId: () => 'computer' }));
 vi.mock('../../localDb/client/current', () => ({ getCurrentDbClientSnapshot: () => host.account }));
 vi.mock('../../maker-host/outbound-fetch.desktop', () => ({ outboundFetch: host.fetch }));
-vi.mock('../ghCliTokenSource', () => ({
-  getSharedGhCliTokenSource: () => ({
-    readTokenDetailed: async () => ({ ok: true, token: 'fake' }),
-  }),
+vi.mock('../githubToken.desktop.js', () => ({
+  readGithubTokenDetailed: async () => ({ ok: true, token: 'fake', source: 'gh-cli' }),
 }));
 
 function setup() {
@@ -117,7 +116,6 @@ describe('shared GitHub read protocol', () => {
       [],
     );
   });
-  // r4434503933: a complete empty comment list must retract the old fact; partial reads cannot.
   it('records deletions once across restart without confusing incomplete reads or reappearing items', async () => {
     const h = setup();
     const service = h.service();
@@ -214,7 +212,182 @@ it('shares conditional reads, avoids credential bleed, and honors identity-wide 
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
-// A paginated thread must be complete, while repeated consumers must not mutate cached GraphQL nodes.
+it('separates secondary retry-after backoff from primary x-ratelimit-reset and buckets primary exhaustion', async () => {
+  let now = 1_700_000_000_000;
+  const oneHourLaterSec = String(Math.floor((now + 3_600_000) / 1000));
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 429,
+        headers: {
+          'retry-after': '60',
+          'x-ratelimit-remaining': '3884',
+          'x-ratelimit-reset': oneHourLaterSec,
+        },
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ ok: 'recovered' }))
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 429,
+        headers: {
+          'x-ratelimit-remaining': '3800',
+          'x-ratelimit-reset': String(Math.floor((now + 3_700_000) / 1000)),
+        },
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ ok: 'fallback-recovered' }))
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 403,
+        headers: {
+          'x-ratelimit-remaining': '3799',
+          'x-ratelimit-reset': String(Math.floor((now + 3_700_000) / 1000)),
+        },
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ ok: 'after-403' }))
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 403,
+        headers: {
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': String(Math.floor((now + 600_000) / 1000)),
+        },
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ ok: 'rest-still-works' }))
+    .mockResolvedValueOnce(Response.json({ data: { ok: true } }));
+
+  const transport = new GithubReadTransport(fetcher, () => now);
+
+  await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/1')).rejects.toThrow('GITHUB_HTTP_429');
+  now += 59_000;
+  await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/2')).rejects.toThrow('GITHUB_RATE_LIMITED');
+  now += 2_000;
+  await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/2')).resolves.toEqual({ ok: 'recovered' });
+
+  await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/3')).rejects.toThrow('GITHUB_HTTP_429');
+  now += 61_000;
+  await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/4')).resolves.toEqual({
+    ok: 'fallback-recovered',
+  });
+
+  await expect(transport.read('acct', 'tok', '/repos/private/repo/pulls/1')).rejects.toThrow(
+    'GITHUB_HTTP_403',
+  );
+  await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/5')).resolves.toEqual({
+    ok: 'after-403',
+  });
+
+  await expect(
+    transport.read('acct', 'tok', '/graphql', { body: { query: '{ viewer { login } }' } }),
+  ).rejects.toThrow('GITHUB_HTTP_403');
+  now += 120_000;
+  await expect(
+    transport.read('acct', 'tok', '/graphql', { body: { query: '{ viewer { id } }' } }),
+  ).rejects.toThrow('GITHUB_RATE_LIMITED');
+  await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/6')).resolves.toEqual({
+    ok: 'rest-still-works',
+  });
+  now += 500_000;
+  await expect(
+    transport.read('acct', 'tok', '/graphql', { body: { query: '{ viewer { id } }' } }),
+  ).resolves.toEqual({ data: { ok: true } });
+  expect(fetcher).toHaveBeenCalledTimes(9);
+});
+
+it('caps in-flight GitHub reads and fails queued reads fast on rate limit or invalidation', async () => {
+  let active = 0;
+  let peak = 0;
+  const gates: Array<() => void> = [];
+  const fetcher = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        gates.push(() => {
+          active -= 1;
+          resolve(Response.json({ ok: true }));
+        });
+      }),
+  );
+  const transport = new GithubReadTransport(fetcher, () => 1_000);
+  const batch = Array.from({ length: 10 }, (_, i) =>
+    transport.read('acct', 'tok', `/repos/o/r/pulls/${i + 1}`),
+  );
+  await Promise.resolve();
+  expect(peak).toBe(6);
+  expect(fetcher).toHaveBeenCalledTimes(6);
+  while (gates.length > 0) {
+    gates.shift()!();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  await expect(Promise.all(batch)).resolves.toHaveLength(10);
+  expect(peak).toBe(6);
+
+  const rateLimitGates: Array<(response: Response) => void> = [];
+  const rateLimitedFetcher = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        rateLimitGates.push(resolve);
+      }),
+  );
+  const limited = new GithubReadTransport(rateLimitedFetcher, () => 1_000, 2);
+  const r1 = limited.read('acct', 'tok', '/repos/o/r/pulls/1');
+  const r2 = limited.read('acct', 'tok', '/repos/o/r/pulls/2');
+  const r3 = limited.read('acct', 'tok', '/repos/o/r/pulls/3');
+  await Promise.resolve();
+  expect(rateLimitedFetcher).toHaveBeenCalledTimes(2);
+  rateLimitGates[0](new Response(null, { status: 429, headers: { 'retry-after': '60' } }));
+  rateLimitGates[1](Response.json({ ok: true }));
+  await expect(r1).rejects.toThrow('GITHUB_HTTP_429');
+  await expect(r2).resolves.toEqual({ ok: true });
+  await expect(r3).rejects.toThrow('GITHUB_RATE_LIMITED');
+  expect(rateLimitedFetcher).toHaveBeenCalledTimes(2);
+
+  const authGates: Array<(response: Response) => void> = [];
+  const authFetcher = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        authGates.push(resolve);
+      }),
+  );
+  const invalidating = new GithubReadTransport(authFetcher, () => 1_000, 1);
+  const a1 = invalidating.read('acct', 'tok', '/repos/o/r/pulls/1');
+  const a2 = invalidating.read('acct', 'tok', '/repos/o/r/pulls/2');
+  await Promise.resolve();
+  invalidating.invalidate();
+  await expect(a2).rejects.toThrow('GITHUB_AUTH_CHANGED');
+  authGates[0](Response.json({ ok: true }));
+  await expect(a1).rejects.toThrow('GITHUB_AUTH_CHANGED');
+  expect(authFetcher).toHaveBeenCalledTimes(1);
+});
+
+it('removes a cancelled queued read and lets the same key queue again', async () => {
+  const release = Promise.withResolvers<Response>();
+  const paths: string[] = [];
+  const transport = new GithubReadTransport(async input => {
+    const path = new URL(String(input)).pathname;
+    paths.push(path);
+    if (path === '/first') return release.promise;
+    return Response.json({ path });
+  }, Date.now, 1);
+  const first = transport.read('account', 'fixture-token', '/first');
+  const controller = new AbortController();
+  const queued = transport.read('account', 'fixture-token', '/queued', { signal: controller.signal });
+  const cancelled = expect(queued).rejects.toMatchObject({ name: 'AbortError' });
+  controller.abort();
+  await cancelled;
+  const next = transport.read('account', 'fixture-token', '/next');
+  const retry = transport.read('account', 'fixture-token', '/queued');
+  release.resolve(Response.json({ path: '/first' }));
+  await Promise.all([first, next, retry]);
+  expect(paths).toEqual(['/first', '/next', '/queued']);
+});
+
 it('follows outer and nested review pagination without modifying shared cached responses', async () => {
   const { readGithubDetails } = await import('../githubPrDetails');
   const page = (nodes: unknown[], next: string | null = null) => ({
@@ -261,6 +434,29 @@ it('follows outer and nested review pagination without modifying shared cached r
   expect(b.observed_at).toBe(a.observed_at);
 });
 
+it('bounds panel reviews to three GitHub pages and omits review bodies and threads', async () => {
+  const { readGithubDetails } = await import('../githubPrDetails');
+  let pages = 0;
+  const fetcher = vi.fn(async (_input, init) => {
+    const { query } = JSON.parse(init.body);
+    expect(query).toContain('reviews(first:100');
+    expect(query).not.toMatch(/(body|reviewThreads|comments)/);
+    pages += 1;
+    return Response.json({ data: { repository: { pullRequest: { reviews: {
+      nodes: Array.from({ length: 100 }, () => ({ state: 'APPROVED', author: { login: 'reviewer' } })),
+      pageInfo: { hasNextPage: true, endCursor: String(pages) },
+    } } } } });
+  });
+  const details = await readGithubDetails({
+    transport: new GithubReadTransport(fetcher as typeof fetch),
+    scope: 'test', token: 'fake', pr: { owner: 'o', repo: 'r', prNumber: 1 },
+    kind: 'reviews', head: 'abc', base: 'main', view: 'panel',
+  });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(details.items).toHaveLength(300);
+  expect(details).toMatchObject({ partial: true, errors: ['PAGE_LIMIT_REACHED'] });
+});
+
 it('rejects an in-flight response after authorization invalidation', async () => {
   let finish!: (response: Response) => void;
   const fetcher = vi.fn(
@@ -276,8 +472,6 @@ it('rejects an in-flight response after authorization invalidation', async () =>
   await expect(pending).rejects.toThrow('GITHUB_AUTH_CHANGED');
 });
 
-// r4434503941: exercise host assembly, not a mocked details callback. One batched first page
-// plus one continuation must remain two network requests even under explicit refresh (unit tier).
 it('reuses refreshed observation first pages and refreshes only their continuations', async () => {
   const { createGithubReadService } = await import('../githubReadHost');
   let journal: string | undefined;
@@ -360,4 +554,411 @@ it('reuses refreshed observation first pages and refreshes only their continuati
   });
   expect(direct.items).toMatchObject([{ body: 'three' }, { body: 'three' }]);
   expect(host.fetch).toHaveBeenCalledTimes(6);
+});
+
+it('keeps REST ETags across >100 interleaved GraphQL ttl:0 status reads and revalidates with 304', async () => {
+  const etags = new Map<string, string>();
+  const seenIfNoneMatch = new Map<string, string | null>();
+  let graphqlCalls = 0;
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (method === 'POST') {
+      graphqlCalls += 1;
+      return Response.json({ data: { call: graphqlCalls } });
+    }
+    const headers = init?.headers as Record<string, string> | undefined;
+    const inm = headers?.['If-None-Match'] ?? null;
+    seenIfNoneMatch.set(url, inm);
+    const expected = etags.get(url);
+    if (expected && inm === expected) {
+      return new Response(null, { status: 304 });
+    }
+    const tag = `W/"etag-${url.split('/').pop()}"`;
+    etags.set(url, tag);
+    return new Response(JSON.stringify({ url, seq: 1 }), {
+      status: 200,
+      headers: { 'content-type': 'application/json', etag: tag },
+    });
+  });
+
+  const transport = new GithubReadTransport(fetcher as typeof fetch, () => 10_000, 12);
+  const count = 120;
+  for (let i = 1; i <= count; i += 1) {
+    await transport.read('acct', 'tok', `/repos/o/r/pulls/${i}`, { ttl: 0 });
+    await transport.read('acct', 'tok', '/graphql', {
+      body: { query: 'query Summary($n:Int!){}', variables: { n: i } },
+      ttl: 0,
+    });
+  }
+  expect(graphqlCalls).toBe(count);
+
+  for (let i = 1; i <= count; i += 1) {
+    const path = `/repos/o/r/pulls/${i}`;
+    const res = await transport.read('acct', 'tok', path, { ttl: 0 });
+    expect(res).toEqual({ url: `https://api.github.com${path}`, seq: 1 });
+    expect(seenIfNoneMatch.get(`https://api.github.com${path}`)).toBe(`W/"etag-${i}"`);
+  }
+
+  const freshGql = await transport.read('acct', 'tok', '/graphql', {
+    body: { query: 'query Summary($n:Int!){}', variables: { n: 1 } },
+    ttl: 0,
+  });
+  expect(freshGql).toEqual({ data: { call: count + 1 } });
+});
+
+it('enforces maxCacheEntries when a 304 revalidation reinserts an entry evicted while in flight', async () => {
+  let release304!: (response: Response) => void;
+  let holdNextA = false;
+  const seenIfNoneMatch: Array<{ path: string; inm: string | null }> = [];
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    const headers = init?.headers as Record<string, string> | undefined;
+    seenIfNoneMatch.push({ path, inm: headers?.['If-None-Match'] ?? null });
+    if (path === '/repos/o/r/pulls/1' && holdNextA) {
+      holdNextA = false;
+      return new Promise<Response>((resolve) => {
+        release304 = resolve;
+      });
+    }
+    return new Response(JSON.stringify({ path }), {
+      status: 200,
+      headers: { 'content-type': 'application/json', etag: `W/"${path}"` },
+    });
+  });
+
+  const transport = new GithubReadTransport(fetcher as typeof fetch, () => 10_000, 6, 2);
+  await transport.read('acct', 'tok', '/repos/o/r/pulls/1', { ttl: 0 });
+  await transport.read('acct', 'tok', '/repos/o/r/pulls/2', { ttl: 0 });
+
+  holdNextA = true;
+  const revalidating = transport.read('acct', 'tok', '/repos/o/r/pulls/1', { ttl: 0 });
+  await Promise.resolve();
+  await transport.read('acct', 'tok', '/repos/o/r/pulls/3', { ttl: 0 });
+  await transport.read('acct', 'tok', '/repos/o/r/pulls/4', { ttl: 0 });
+  release304(new Response(null, { status: 304 }));
+  await expect(revalidating).resolves.toEqual({ path: '/repos/o/r/pulls/1' });
+
+  seenIfNoneMatch.length = 0;
+  await transport.read('acct', 'tok', '/repos/o/r/pulls/4', { ttl: 0 });
+  await transport.read('acct', 'tok', '/repos/o/r/pulls/1', { ttl: 0 });
+  await transport.read('acct', 'tok', '/repos/o/r/pulls/3', { ttl: 0 });
+  expect(seenIfNoneMatch).toEqual([
+    { path: '/repos/o/r/pulls/4', inm: 'W/"/repos/o/r/pulls/4"' },
+    { path: '/repos/o/r/pulls/1', inm: 'W/"/repos/o/r/pulls/1"' },
+    { path: '/repos/o/r/pulls/3', inm: null },
+  ]);
+});
+
+it('arms GraphQL rate-limit backoff on HTTP 200 RATE_LIMITED errors and exhausted remaining headers without caching errors', async () => {
+  let now = 1_700_000_000_000;
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          errors: [{ type: 'RATE_LIMITED', message: 'API rate limit already exceeded for user' }],
+        }),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(Math.floor((now + 600_000) / 1000)),
+          },
+        },
+      ),
+    )
+    .mockResolvedValueOnce(Response.json({ ok: 'rest-ok' }))
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          errors: [{ type: 'RATE_LIMITED', message: 'You have exceeded a secondary rate limit.' }],
+        }),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'retry-after': '45',
+            'x-ratelimit-remaining': '4500',
+            'x-ratelimit-reset': String(Math.floor((now + 4_200_000) / 1000)),
+          },
+        },
+      ),
+    )
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: { viewer: { login: 'dash' } } }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': String(Math.floor((now + 900_000) / 1000)),
+        },
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ data: { viewer: { login: 'dash-recovered' } } }));
+
+  const transport = new GithubReadTransport(fetcher as typeof fetch, () => now);
+  const queryA = { body: { query: '{ viewer { login } }' }, ttl: 60_000 };
+  const queryB = { body: { query: '{ viewer { id } }' }, ttl: 60_000 };
+
+  await expect(transport.read('acct', 'tok', '/graphql', queryA)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  now += 120_000;
+  await expect(transport.read('acct', 'tok', '/graphql', queryA)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  await expect(transport.read('acct', 'tok', '/graphql', queryB)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/1')).resolves.toEqual({ ok: 'rest-ok' });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+
+  now += 500_000;
+  await expect(transport.read('acct', 'tok', '/graphql', queryA)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  now += 30_000;
+  await expect(transport.read('acct', 'tok', '/graphql', queryB)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  expect(fetcher).toHaveBeenCalledTimes(3);
+
+  now += 20_000;
+  await expect(transport.read('acct', 'tok', '/graphql', queryA)).resolves.toEqual({
+    data: { viewer: { login: 'dash' } },
+  });
+  await expect(transport.read('acct', 'tok', '/graphql', queryB)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  expect(fetcher).toHaveBeenCalledTimes(4);
+
+  now += 300_000;
+  await expect(transport.read('acct', 'tok', '/graphql', queryB)).resolves.toEqual({
+    data: { viewer: { login: 'dash-recovered' } },
+  });
+  expect(fetcher).toHaveBeenCalledTimes(5);
+});
+
+it('tracks x-ratelimit pressure per resource bucket and auto-recovers after resetAt or invalidate', async () => {
+  let now = 1_700_000_000_000;
+  const resetSec = String(Math.floor((now + 1_800_000) / 1000));
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({ ok: 1 }, {
+        headers: {
+          'x-ratelimit-resource': 'core',
+          'x-ratelimit-limit': '5000',
+          'x-ratelimit-remaining': '900',
+          'x-ratelimit-reset': resetSec,
+        },
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ data: { ok: 2 } }, {
+        headers: {
+          'x-ratelimit-resource': 'graphql',
+          'x-ratelimit-limit': '5000',
+          'x-ratelimit-remaining': '100',
+          'x-ratelimit-reset': resetSec,
+        },
+      }),
+    );
+  const transport = new GithubReadTransport(fetcher as typeof fetch, () => now);
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('normal');
+
+  await transport.read('acct', 'tok', '/repos/o/r/pulls/1', { ttl: 0 });
+  expect(transport.getRateLimitPressure('acct', 'rest')).toMatchObject({ level: 'low', remaining: 900, limit: 5000 });
+  expect(transport.getRateLimitPressure('acct', 'graphql').level).toBe('normal');
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('low');
+
+  await transport.read('acct', 'tok', '/graphql', { body: { query: '{ viewer { login } }' }, ttl: 0 });
+  expect(transport.getRateLimitPressure('acct', 'graphql')).toMatchObject({ level: 'critical', remaining: 100, limit: 5000 });
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('critical');
+
+  now += 1_801_000;
+  expect(transport.getRateLimitPressure('acct', 'rest').level).toBe('normal');
+  expect(transport.getRateLimitPressure('acct', 'graphql').level).toBe('normal');
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('normal');
+
+  now -= 1_000_000;
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('critical');
+  transport.invalidate();
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('normal');
+});
+
+it('syncs bucketed cross-process .rate-limit.json across GraphQL and REST without leaking secrets or breaking legacy gates', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-shared-'));
+  const filePath = path.join(tmpDir, '.rate-limit.json');
+  try {
+    let now = 1_700_000_000_000;
+
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        until: now + 600_000,
+        reportedAt: now - 1_000,
+        reportedBy: 'external-gate',
+        summary: 'GitHub GraphQL API rate limit reached',
+        updatedAt: now - 1_000,
+      }),
+      'utf8',
+    );
+    const fetcherA = vi.fn(async () =>
+      Response.json(
+        { ok: 'rest-ok' },
+        {
+          headers: {
+            'x-ratelimit-resource': 'core',
+            'x-ratelimit-limit': '5000',
+            'x-ratelimit-remaining': '4200',
+            'x-ratelimit-reset': String(Math.floor((now + 1_800_000) / 1000)),
+          },
+        },
+      ),
+    );
+    const transportA = new GithubReadTransport(fetcherA as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir: tmpDir }),
+    });
+    await expect(
+      transportA.read('acct', 'ghp_secret_token_never_persisted', '/graphql', {
+        body: { query: '{ viewer { login } }' },
+        ttl: 0,
+      }),
+    ).rejects.toThrow('GITHUB_RATE_LIMITED');
+    expect(fetcherA).toHaveBeenCalledTimes(0);
+    expect(transportA.getRateLimitPressure('acct', 'graphql').level).toBe('exhausted');
+    expect(transportA.getRateLimitPressure('acct', 'rest').level).toBe('normal');
+    await expect(
+      transportA.read('acct', 'ghp_secret_token_never_persisted', '/repos/o/r/pulls/1', { ttl: 0 }),
+    ).resolves.toEqual({ ok: 'rest-ok' });
+    await transportA.flushSharedRateLimitWrites();
+    expect(fetcherA).toHaveBeenCalledTimes(1);
+
+    now += 700_000;
+    const restResetMs = now + 900_000;
+    const fetcherB = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 403,
+          headers: {
+            'x-ratelimit-resource': 'core',
+            'x-ratelimit-limit': '5000',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(Math.floor(restResetMs / 1000)),
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }],
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'x-ratelimit-resource': 'graphql',
+              'x-ratelimit-limit': '5000',
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-reset': String(Math.floor((now + 1_200_000) / 1000)),
+            },
+          },
+        ),
+      );
+    const transportB = new GithubReadTransport(fetcherB as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir: tmpDir }),
+    });
+    await expect(
+      transportB.read('acct', 'ghp_secret_token_never_persisted', '/repos/o/r/pulls/2', { ttl: 0 }),
+    ).rejects.toThrow('GITHUB_HTTP_403');
+    await transportB.flushSharedRateLimitWrites();
+
+    const afterRestRaw = await fs.readFile(filePath, 'utf8');
+    expect(afterRestRaw).not.toContain('ghp_secret_token_never_persisted');
+    expect(afterRestRaw).not.toContain('acct');
+    const afterRest = JSON.parse(afterRestRaw) as Record<string, unknown>;
+    expect(afterRest.until).toBe(0);
+    expect((afterRest.buckets as Record<string, Record<string, unknown>>).rest).toMatchObject({
+      until: Math.floor(restResetMs / 1000) * 1000,
+      remaining: 0,
+      limit: 5000,
+    });
+
+    await expect(
+      transportB.read('acct', 'ghp_secret_token_never_persisted', '/graphql', {
+        body: { query: '{ viewer { id } }' },
+        ttl: 0,
+      }),
+    ).rejects.toThrow('GITHUB_RATE_LIMITED');
+    await transportB.flushSharedRateLimitWrites();
+    const afterGql = JSON.parse(await fs.readFile(filePath, 'utf8')) as {
+      until: number;
+      bucket: string;
+      reportedBy: string;
+      buckets: { graphql: { until: number; remaining: number }; rest: { until: number; remaining: number } };
+    };
+    expect(afterGql.until).toBe(Math.floor((now + 1_200_000) / 1000) * 1000);
+    expect(afterGql.bucket).toBe('graphql');
+    expect(afterGql.reportedBy).toBe('cindy-desktop');
+    expect(afterGql.buckets.graphql).toMatchObject({ until: afterGql.until, remaining: 0 });
+    expect(afterGql.buckets.rest).toMatchObject({
+      until: Math.floor(restResetMs / 1000) * 1000,
+      remaining: 0,
+    });
+
+    if (process.platform !== 'win32') {
+      const fileStat = await fs.stat(filePath);
+      expect(fileStat.mode & 0o777).toBe(0o600);
+    }
+
+    const transportC = new GithubReadTransport(vi.fn(async () => Response.json({ ok: true }, {
+      headers: {
+        'x-ratelimit-resource': 'graphql',
+        'x-ratelimit-limit': '5000',
+        'x-ratelimit-remaining': '4800',
+        'x-ratelimit-reset': String(afterGql.until / 1000),
+      },
+    })) as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir: tmpDir }),
+    });
+    await transportC.refreshSharedRateLimit(true);
+    expect(transportC.getRateLimitPressure('acct', 'graphql').level).toBe('exhausted');
+    expect(transportC.getRateLimitPressure('acct', 'rest').level).toBe('exhausted');
+    now += 1_000;
+    transportC.invalidate();
+    await transportC.refreshSharedRateLimit(true);
+    expect(transportC.getCombinedRateLimitPressure('acct')).toBe('normal');
+    await transportC.read('new-acct', 'fake-token', '/graphql', { body: { query: '{}' }, ttl: 0 });
+    await transportC.flushSharedRateLimitWrites();
+    await transportC.refreshSharedRateLimit(true);
+    expect(transportC.getCombinedRateLimitPressure('new-acct')).toBe('normal');
+    expect(JSON.parse(await fs.readFile(filePath, 'utf8'))).toMatchObject({
+      until: 0,
+      buckets: { graphql: { until: 0, remaining: 4800 } },
+    });
+
+    await fs.writeFile(filePath, '{corrupt json', 'utf8');
+    const okFetcher = vi.fn(async () => Response.json({ ok: 'survived-corrupt' }));
+    const transportD = new GithubReadTransport(okFetcher as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir: tmpDir }),
+    });
+    await expect(transportD.read('acct', 'tok', '/repos/o/r/pulls/9', { ttl: 0 })).resolves.toEqual({
+      ok: 'survived-corrupt',
+    });
+    expect(okFetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+it('preserves simultaneous GraphQL and REST observations from two stores', async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-writers-'));
+  try {
+    const writerA = createSharedGithubRateLimitStore({ stateDir });
+    const writerB = createSharedGithubRateLimitStore({ stateDir });
+    const now = Date.now();
+    const until = now + 60_000;
+    await Promise.all([
+      writerA.record({ bucket: 'graphql', now, until, immediate: true }),
+      writerB.record({ bucket: 'rest', now, remaining: 4000, immediate: true }),
+    ]);
+    expect(await writerA.refresh(now, true)).toMatchObject({
+      until,
+      buckets: { graphql: { until }, rest: { remaining: 4000 } },
+    });
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
 });

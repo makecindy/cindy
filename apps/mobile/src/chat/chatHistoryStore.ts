@@ -1,19 +1,37 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import type { ChatHistoryState, ChatHistoryStore } from '@cindy/maker-shared/chat-history';
-import type { HistoryDiskIO } from '@/session/historyDiskStore';
+import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
+import { measureAndDigestUtf8, type HistoryDiskIO } from '@/session/historyDiskStore';
+
+const WRITE_DEBOUNCE_MS = 1_000;
+
+interface CommittedMeta {
+  version: number | null;
+  generation: string | null;
+  stateDigest: string | null;
+}
+
+interface PendingWrite {
+  version: number;
+  generation: string;
+  payload: string;
+  isCurrent: () => boolean;
+  timer: ReturnType<typeof setTimeout>;
+  rollback: () => void;
+  onFlushFailure?: () => void;
+}
 
 const writes = new Map<string, Promise<unknown>>();
-// What this process last saw or committed for each file. Every writer goes through this
-// module, so a store that already knows a room compares against it instead of re-reading
-// and re-parsing the whole room before each write.
-const committed = new Map<string, { version: number | null; generation: string | null }>();
+const committed = new Map<string, CommittedMeta>();
+const pendingWrites = new Map<string, PendingWrite>();
 let io: Promise<HistoryDiskIO> | undefined;
 let epoch = 0;
 let clearing: Promise<void> | undefined;
 const disk = () => io ??= import('@/session/historyDiskStoreExpo')
-  .then(({ createHistoryDiskIO }) => createHistoryDiskIO('chat-history-v1'))
+  .then(({ createHistoryDiskIO }) => createHistoryDiskIO('chat-history-v1', { storage: 'cache' }))
   .catch(error => { io = undefined; throw error; });
+const digestStateJson = (stateJson: string) => measureAndDigestUtf8(stateJson).digest;
 async function persist(operation: () => Promise<void>) {
   try { await operation(); }
   catch (error) {
@@ -22,24 +40,102 @@ async function persist(operation: () => Promise<void>) {
   }
 }
 
-/** Private, disposable files share the existing atomic replacement backend; no AsyncStorage quota. */
-export function createMobileChatHistoryStore(owner: string, realm: string, endpoint: string, human: string, current: () => boolean): ChatHistoryStore {
+function invalidateCommittedIfMatching(key: string, version: number, generation: string): void {
+  const currentCommitted = committed.get(key);
+  if (currentCommitted?.version === version && currentCommitted?.generation === generation) {
+    committed.delete(key);
+  }
+}
+
+function rollbackPendingWrite(key: string, pending: PendingWrite): void {
+  if (pendingWrites.get(key) === pending) {
+    pendingWrites.delete(key);
+  }
+  clearTimeout(pending.timer);
+  invalidateCommittedIfMatching(key, pending.version, pending.generation);
+  pending.rollback();
+}
+
+function notifyPendingWriteFailure(pending: PendingWrite): void {
+  if (!pending.isCurrent()) return;
+  try {
+    pending.onFlushFailure?.();
+  } catch {
+    return;
+  }
+}
+
+async function flushPendingWriteLocked(files: HistoryDiskIO, key: string): Promise<void> {
+  const pending = pendingWrites.get(key);
+  if (!pending) return;
+  pendingWrites.delete(key);
+  clearTimeout(pending.timer);
+  if (!pending.isCurrent()) {
+    rollbackPendingWrite(key, pending);
+    return;
+  }
+  try {
+    await persist(() => files.write(key, pending.payload));
+  } catch (error) {
+    rollbackPendingWrite(key, pending);
+    notifyPendingWriteFailure(pending);
+    throw error;
+  }
+  if (!pending.isCurrent()) {
+    invalidateCommittedIfMatching(key, pending.version, pending.generation);
+    throw new Error('OWNER_CHANGED');
+  }
+}
+
+function flushPendingWrite(key: string): Promise<void> {
+  if (!pendingWrites.has(key)) return Promise.resolve();
+  const run = (writes.get(key) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+    const latest = pendingWrites.get(key);
+    if (!latest) return;
+    if (!latest.isCurrent()) {
+      rollbackPendingWrite(key, latest);
+      return;
+    }
+    let files: HistoryDiskIO;
+    try {
+      files = await disk();
+    } catch (error) {
+      rollbackPendingWrite(key, latest);
+      notifyPendingWriteFailure(latest);
+      throw error;
+    }
+    await flushPendingWriteLocked(files, key);
+  });
+  const tracked = run.finally(() => { if (writes.get(key) === tracked) writes.delete(key); });
+  writes.set(key, tracked);
+  return tracked;
+}
+
+export function createMobileChatHistoryStore(
+  owner: string,
+  realm: string,
+  endpoint: string,
+  human: string,
+  current: () => boolean,
+  onDeferredWriteError?: (room: string) => void,
+): ChatHistoryStore {
   const generation = epoch;
   const versions = new Map<string, number | null>();
   const generations = new Map<string, string | null>();
-  const assertCurrent = () => { if (!owner || !current() || generation !== epoch || clearing) throw new Error('OWNER_CHANGED'); };
+  const isCurrent = () => !!owner && current() && generation === epoch && !clearing;
+  const assertCurrent = () => { if (!isCurrent()) throw new Error('OWNER_CHANGED'); };
   function serial<T>(room: string, action: (files: HistoryDiskIO, key: string) => Promise<T>): Promise<T> {
     const key = `${bytesToHex(sha256(JSON.stringify([owner, realm, endpoint, human, room])))}.json`;
-    const pending = (writes.get(key) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+    const run = (writes.get(key) ?? Promise.resolve()).catch(() => undefined).then(async () => {
       assertCurrent();
       const files = await disk(); assertCurrent();
       const result = await action(files, key);
       assertCurrent();
       return result;
     });
-    writes.set(key, pending);
-    void pending.finally(() => { if (writes.get(key) === pending) writes.delete(key); }).catch(() => undefined);
-    return pending;
+    const tracked = run.finally(() => { if (writes.get(key) === tracked) writes.delete(key); });
+    writes.set(key, tracked);
+    return tracked;
   }
   const decode = (text: string | null): { version: number; state: ChatHistoryState } | null => {
     if (!text) return null;
@@ -48,44 +144,104 @@ export function createMobileChatHistoryStore(owner: string, realm: string, endpo
   };
   return {
     read: room => serial(room, async (files, key) => {
+      await flushPendingWriteLocked(files, key).catch(() => undefined);
       const value = decode(await files.read(key));
+      const stateDigest = value ? digestStateJson(JSON.stringify(value.state)) : null;
       versions.set(room, value?.version ?? null);
       generations.set(room, value?.state.generation ?? null);
-      committed.set(key, { version: value?.version ?? null, generation: value?.state.generation ?? null });
+      committed.set(key, { version: value?.version ?? null, generation: value?.state.generation ?? null, stateDigest });
       return value?.state;
     }),
     write: (room, state) => serial(room, async (files, key) => {
-      // A store that has never read or written this room still checks the file itself.
-      let old = versions.has(room) ? committed.get(key) : undefined;
+      const pendingBefore = pendingWrites.get(key);
+      if (pendingBefore && !pendingBefore.isCurrent()) {
+        rollbackPendingWrite(key, pendingBefore);
+      }
+      let old = versions.has(room) || pendingWrites.has(key) ? committed.get(key) : undefined;
       if (!old) {
         const value = decode(await files.read(key));
-        old = { version: value?.version ?? null, generation: value?.state.generation ?? null };
+        const stateDigest = value ? digestStateJson(JSON.stringify(value.state)) : null;
+        old = { version: value?.version ?? null, generation: value?.state.generation ?? null, stateDigest };
         committed.set(key, old);
       }
       if (old.version !== (versions.get(room) ?? null)
         || old.generation !== (generations.get(room) ?? null)) throw new Error('CHAT_CACHE_CONFLICT');
       assertCurrent();
       if (!state) {
+        const pending = pendingWrites.get(key);
+        if (pending) {
+          rollbackPendingWrite(key, pending);
+        }
         await persist(() => files.remove(key));
-        versions.set(room, null); generations.set(room, null); committed.set(key, { version: null, generation: null });
+        versions.set(room, null); generations.set(room, null);
+        committed.set(key, { version: null, generation: null, stateDigest: null });
         return;
       }
+      const stateJson = JSON.stringify(state);
+      const stateDigest = digestStateJson(stateJson);
+      if (old.version !== null && old.generation === state.generation && old.stateDigest === stateDigest) {
+        return;
+      }
+      const hadVersion = versions.has(room);
+      const prevVersion = versions.get(room) ?? null;
+      const hadGeneration = generations.has(room);
+      const prevGeneration = generations.get(room) ?? null;
       const version = (old.version ?? 0) + 1;
-      const payload = JSON.stringify({ version, state });
-      await persist(() => files.write(key, payload));
+      const payload = `{"version":${version},"state":${stateJson}}`;
       versions.set(room, version); generations.set(room, state.generation);
-      committed.set(key, { version, generation: state.generation });
+      committed.set(key, { version, generation: state.generation, stateDigest });
+      const existing = pendingWrites.get(key);
+      if (existing) {
+        existing.version = version;
+        existing.generation = state.generation;
+        existing.payload = payload;
+        existing.isCurrent = isCurrent;
+        existing.onFlushFailure = onDeferredWriteError ? () => onDeferredWriteError(room) : undefined;
+      } else {
+        const timer = setTimeout(() => {
+          void flushPendingWrite(key).catch(() => undefined);
+        }, WRITE_DEBOUNCE_MS);
+        const entry: PendingWrite = {
+          version,
+          generation: state.generation,
+          payload,
+          isCurrent,
+          timer,
+          rollback: () => {
+            if (versions.get(room) !== entry.version || generations.get(room) !== entry.generation) return;
+            if (hadVersion) versions.set(room, prevVersion);
+            else versions.delete(room);
+            if (hadGeneration) generations.set(room, prevGeneration);
+            else generations.delete(room);
+          },
+          onFlushFailure: onDeferredWriteError ? () => onDeferredWriteError(room) : undefined,
+        };
+        pendingWrites.set(key, entry);
+      }
     }),
   };
 }
 
-/** Changes whenever every earlier store has been fenced, so a shared history is rebuilt. */
 export const mobileChatHistoryStoreEpoch = () => epoch;
 
-/** Fence old mounts synchronously, drain native writes, then remove every account's files. */
+export async function flushMobileChatHistoryStore(): Promise<void> {
+  while (pendingWrites.size > 0 || writes.size > 0) {
+    const tasks: Array<Promise<unknown>> = [...writes.values()];
+    for (const key of [...pendingWrites.keys()]) {
+      tasks.push(flushPendingWrite(key));
+    }
+    if (tasks.length === 0) break;
+    await Promise.allSettled(tasks);
+  }
+}
+
+registerBackgroundCacheFlusher('chat-history', flushMobileChatHistoryStore);
+
 export function clearMobileChatHistoryStore(): Promise<void> {
   if (clearing) return clearing;
   epoch++; committed.clear();
+  for (const pending of pendingWrites.values()) clearTimeout(pending.timer);
+  pendingWrites.clear();
   const pending = [...writes.values()];
   clearing = (async () => {
     await Promise.allSettled(pending);

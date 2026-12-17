@@ -1,7 +1,9 @@
 import { File } from 'expo-file-system';
 import { getRandomBytesAsync, randomUUID } from 'expo-crypto';
 import { openNativeByteStream, toBase64Url, type NativeMediaStream } from '@cindy/agent-net/portable';
-import { FILE_PEER_MAX_BYTES, FILE_PEER_RANGE_BYTES, validFileVersion, type DeviceFileResult } from '@cindy/device-link';
+import { FILE_PEER_MAX_BYTES, FILE_PEER_START_BYTES, FILE_PEER_RANGE_BYTES, FILE_PEER_WRITE_BATCH_BYTES, validFileVersion, type DeviceFileResult, type FilePeerVideoCompat } from '@cindy/device-link';
+import { reportPeerPlaybackRange } from './peerPlaybackStart';
+import type { FastMediaRead } from './peerMediaRead';
 import { MobileAgentNetEngine } from './agentNetNative';
 import { tryMobilePeerFileRange, peerMediaUri, releasePeerMedia, recordPeerMediaPlayback } from './peerFileRegistry';
 
@@ -9,27 +11,35 @@ interface ReadActivity { (state: 'queued' | 'active', loaded?: number): void; si
 const streams = new Set<NativeMediaStream>();
 let opening = 0;
 
-/** Byte requests use the existing WebRTC file receiver. Loopback is local only;
- * it holds no account credentials and never permits a caller-supplied URL. */
 export async function openPeerMediaStream(device: string, url: string, metadata: DeviceFileResult,
-  current: () => boolean, signal?: AbortSignal): Promise<DeviceFileResult | null> {
+  current: () => boolean, signal?: AbortSignal, videoCompat?: FilePeerVideoCompat, fastRead?: FastMediaRead): Promise<DeviceFileResult | null> {
   if (!MobileAgentNetEngine.available() || !validFileVersion(metadata.version) ||
     !Number.isSafeInteger(metadata.size) || metadata.size <= 0 || metadata.size > FILE_PEER_MAX_BYTES ||
     !/^(video|audio)\//.test(metadata.mimeType)) return null;
   for (const stream of streams) if (!stream.isOpen()) streams.delete(stream);
   if (streams.size + opening >= 4) return null;
   opening++;
-  try { return await open(device, url, metadata, current, signal); }
+  try { return await open(device, url, metadata, current, signal, videoCompat, fastRead); }
   finally { opening--; }
 }
 
 async function open(device: string, url: string, metadata: DeviceFileResult,
-  current: () => boolean, signal?: AbortSignal): Promise<DeviceFileResult | null> {
+  current: () => boolean, signal?: AbortSignal, videoCompat?: FilePeerVideoCompat, fastRead?: FastMediaRead): Promise<DeviceFileResult | null> {
   const guard = () => { if (!current() || signal?.aborted) throw new Error('FILE_PEER_CANCELLED'); };
   const fetchRange = async (start: number, end: number, readSignal?: AbortSignal, activity?: ReadActivity) => {
     guard();
+    if (fastRead) {
+      activity?.('active');
+      const bytes = await fastRead(start, end, readSignal, loaded => activity?.('active', loaded));
+      guard();
+      if (readSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
+      if (bytes) {
+        if (bytes.length !== end - start + 1) throw new Error('FILE_PEER_SIZE');
+        return bytes;
+      }
+    }
     const value = await tryMobilePeerFileRange(device, url, { start, end, version: metadata.version! }, readSignal,
-      loaded => activity?.('active', loaded), () => activity?.('active'));
+      loaded => activity?.('active', loaded), () => activity?.('active'), videoCompat);
     if (!value) { guard(); return null; }
     const uri = peerMediaUri(value);
     try {
@@ -40,9 +50,6 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
       return bytes;
     } finally { if (uri) releasePeerMedia(uri); }
   };
-  // Native players can retry the same HTTP block while probing or buffering.
-  // Retain only the most recent block (at most 1 MiB), including its in-flight
-  // request, so a retry does not queue another transfer over the file channel.
   let cached: { start: number; end: number; bytes: Promise<Uint8Array | null>;
     state: 'queued' | 'active'; loaded: number; listeners: Set<ReadActivity>; controller: AbortController } | undefined;
   const read = async (start: number, end: number, readSignal?: AbortSignal, activity?: ReadActivity) => {
@@ -55,8 +62,8 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
       const abort = () => entry.controller.abort();
       readSignal?.addEventListener('abort', abort, { once: true });
       entry.bytes = fetchRange(start, end, entry.controller.signal, (state, loaded = entry.loaded) => {
-        entry.state = state; entry.loaded = loaded;
-        for (const listener of entry.listeners) if (!listener.signal?.aborted) listener(state, loaded);
+        entry.state = state; entry.loaded = Math.max(loaded, entry.loaded);
+        for (const listener of entry.listeners) if (!listener.signal?.aborted) listener(state, entry.loaded);
       }).finally(() => readSignal?.removeEventListener('abort', abort));
     }
     const entry = cached;
@@ -78,9 +85,8 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
       }
     }
   };
-  // Probe the negotiated path before publishing a player URL. Old hosts return
-  // null without receiving a range request; their full-file/OSS path is unchanged.
-  let first = await read(0, Math.min(metadata.size, FILE_PEER_RANGE_BYTES) - 1, signal);
+  const prefixBytes = Math.min(metadata.size, fastRead ? FILE_PEER_START_BYTES : FILE_PEER_RANGE_BYTES);
+  let first = await read(0, prefixBytes - 1, signal);
   if (!first) return null;
   const engine = await MobileAgentNetEngine.create({ seed: toBase64Url(await getRandomBytesAsync(32)),
     context: 'cindy-file-player', deviceId: randomUUID(), udp: false }, guard);
@@ -88,15 +94,23 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
   try {
     stream = await openNativeByteStream(engine, metadata.mimeType, async options => ({
       size: metadata.size,
+      ...(fastRead ? {
+        prefixBytes, blockBytes: FILE_PEER_WRITE_BATCH_BYTES,
+        served: (start: number, end: number) => reportPeerPlaybackRange(stream.url, start, end, metadata.size, prefixBytes),
+      } : {}),
       async read(start, end, write, activity) {
         guard();
-        let bytes: Uint8Array | null;
-        if (first && end < first.length) bytes = first.slice(start, end + 1);
-        else { first = null; bytes = await read(start, end, options.signal, activity); }
-        if (!bytes) throw new Error('FILE_PEER_UNAVAILABLE');
-        guard(); await write(bytes, 0);
+        const prefix = first?.subarray(start, end + 1);
+        const offset = prefix?.length ?? 0;
+        const needsRange = start + offset <= end;
+        const bytes = needsRange ? await read(start + offset, end, options.signal, activity) : null;
+        guard();
+        if (activity?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
+        if (!bytes && needsRange) throw new Error('FILE_PEER_UNAVAILABLE');
+        if (prefix?.length) await write(prefix, 0);
+        if (bytes) await write(bytes, offset);
       },
-      async close() { first = null; cached?.controller.abort(); cached = undefined; },
+      async close() { first = null; cached?.controller.abort(); cached = undefined; fastRead?.close(); },
     }), { assertCurrent: guard, signal });
   } catch (error) { await engine.destroy(); throw error; }
   streams.add(stream);

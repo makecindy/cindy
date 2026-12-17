@@ -1,27 +1,85 @@
+import { useMemo } from 'react';
 import { getStartingSessionIds } from '@/lib/sessionStartingStore';
 import type { Session } from '@/lib/ccAgent.types';
-import type { RemoteSessionActivityPhase } from '@/features/device-link/remoteSessionActivityStore';
+import { useRemoteRunningActivityAtByRow, type RemoteSessionActivityPhase } from '@/features/device-link/remoteSessionActivityStore';
+import { useLocalRunningActivityAtMap } from '@/state/agentIslandActivity';
+import { liveTaskPriorityRank } from '@cindy/maker-shared/live-task-priority';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 import type { MainListPriorityContext } from './mainListModel';
+import { useRemoteFailedScheduleRows } from '@/features/device-link/remoteProjectsStore';
+import { useRemoteOrcaQuestionLeadRows } from './orcaLeadWorkerAttention';
 
-/** Click capture and list sorting must see the same local and remote activity. */
+export function useRemoteSidebarWaitingRows(): ReadonlySet<string> {
+  const failedRuns = useRemoteFailedScheduleRows();
+  const pendingQuestions = useRemoteOrcaQuestionLeadRows();
+  return useMemo(() => new Set([...failedRuns, ...pendingQuestions]), [failedRuns, pendingQuestions]);
+}
+
+export function useSidebarRunningActivity(enabled: boolean): ReadonlyMap<string, number> | undefined {
+  const local = useLocalRunningActivityAtMap(enabled, 'first');
+  const remote = useRemoteRunningActivityAtByRow(enabled, 'first');
+  return useMemo(() => buildRunningActivityAtByRow(local, remote), [local, remote]);
+}
+
+export function buildRunningActivityAtByRow(
+  localRunningActivityAt: ReadonlyMap<string, number>,
+  remoteRunningActivityAtByRow: ReadonlyMap<string, number>,
+): ReadonlyMap<string, number> | undefined {
+  if (localRunningActivityAt.size === 0 && remoteRunningActivityAtByRow.size === 0) {
+    return undefined;
+  }
+  const combined = new Map<string, number>();
+  for (const [sessionId, ts] of localRunningActivityAt) {
+    if (Number.isFinite(ts) && ts > 0) combined.set(`:${sessionId}`, ts);
+  }
+  for (const [rowKey, ts] of remoteRunningActivityAtByRow) {
+    if (Number.isFinite(ts) && ts > 0) combined.set(rowKey, ts);
+  }
+  return combined.size > 0 ? combined : undefined;
+}
+
+export function isRemoteTaskRunning(phase: RemoteSessionActivityPhase | undefined, starting: boolean): boolean {
+  return phase === 'running' || (!phase && starting);
+}
+
+export function remoteSidebarPriorityRank(
+  session: Session,
+  phase: RemoteSessionActivityPhase | undefined,
+  ctx: MainListPriorityContext,
+  starting: ReadonlySet<string>,
+) {
+  const rowKey = sessionRowKey(session);
+  return liveTaskPriorityRank({
+    running: isRemoteTaskRunning(phase, starting.has(session.id)),
+    waiting: phase === 'needs-interaction' || phase === 'error' || ctx.remoteWaitingRows?.has(rowKey) === true,
+    unread: phase === 'completed' || ctx.remoteUnreadScheduleRows?.has(rowKey) === true,
+  });
+}
+
 export function sidebarPriorityContext(
   ctx: MainListPriorityContext,
   sessions: Iterable<Session>,
   remotePhaseOf: (session: Session) => RemoteSessionActivityPhase | undefined,
+  { projectRemotePhasesById = true } = {},
 ): MainListPriorityContext {
   const starting = getStartingSessionIds();
   const running = new Set(ctx.runningSessionIds);
   const attention = new Set(ctx.attentionSessionIds);
   const waiting = new Set(ctx.waitingSessionIds);
-  const remoteRunningByRow = new Map(ctx.remoteRunningByRow);
+  const remotePriorityByRow = new Map(ctx.remotePriorityByRow);
+  const remoteRunningRows = new Set(ctx.remoteRunningRows);
   for (const session of sessions) {
     const phase = remotePhaseOf(session);
     if (session.deviceLinkDeviceId) {
-      // Preserve a new send before its first host push; terminal evidence still ends the old turn.
-      remoteRunningByRow.set(sessionRowKey(session), phase === 'running' || (!phase && starting.has(session.id)));
+      const rowKey = sessionRowKey(session);
+      remotePriorityByRow.set(rowKey, remoteSidebarPriorityRank(session, phase, ctx, starting));
+      if (isRemoteTaskRunning(phase, starting.has(session.id))) {
+        remoteRunningRows.add(rowKey);
+      } else {
+        remoteRunningRows.delete(rowKey);
+      }
     }
-    if (!phase) continue;
+    if (!phase || !projectRemotePhasesById) continue;
     if (phase === 'running') {
       running.add(session.id);
     } else {
@@ -31,7 +89,8 @@ export function sidebarPriorityContext(
   }
   return {
     ...ctx,
-    remoteRunningByRow,
+    remoteRunningRows,
+    remotePriorityByRow,
     runningSessionIds: running,
     attentionSessionIds: attention,
     waitingSessionIds: waiting,

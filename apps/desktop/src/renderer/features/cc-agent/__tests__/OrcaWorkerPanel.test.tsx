@@ -3,8 +3,9 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { OrcaWorkerPanel } from '../OrcaWorkerPanel';
-import { requestNewWorkerFromShortcut } from '../lib/newWorkerShortcut';
+import { requestNewWorkerFromShortcut, requestNewWorkerWhenPanelVisible } from '../lib/newWorkerShortcut';
 import { OrcaWorkersTabBody } from '../../right-sidebar/plugins/orca-workers/OrcaWorkersTabBody';
 
 const mocks = vi.hoisted(() => ({
@@ -36,11 +37,19 @@ vi.mock('react-router-dom', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-router-dom')>(),
   useNavigate: () => vi.fn(),
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock('@/hooks/useAgentIslandSettings', () => ({ isAgentIslandSupported: () => false }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => mocks.sidebarWindow }));
-vi.mock('@/hooks/useCCSessions', () => ({
-  useCCSessions: () => ({ sessions: mocks.sessions, isLoading: mocks.sessionsLoading }),
+vi.mock('@/lib/sessionsStore', () => ({
+  sessionsStore: {
+    getByFilter: () => (mocks.sessionsLoading ? null : mocks.sessions),
+    findById: (id: string) => mocks.sessions.find(session => session.id === id) ?? null,
+    ensureByFilter: async () => undefined,
+    subscribe: () => () => undefined,
+  },
 }));
 const origins = vi.hoisted(() => {
   const map = new Map<string, string>();
@@ -48,6 +57,7 @@ const origins = vi.hoisted(() => {
   return {
     map,
     store: {
+      getVisibleMergedRemoteSessions: () => [],
       getSessionDeviceId: (sessionId: string) => map.get(sessionId),
       pinSessionOrigin: (deviceId: string, sessionId: string) => {
         map.set(sessionId, deviceId);
@@ -61,8 +71,8 @@ const origins = vi.hoisted(() => {
   };
 });
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  useRemoteProjectSessions: () => [],
   remoteProjectsStore: origins.store,
+  getSessionDeviceId: origins.store.getSessionDeviceId,
 }));
 vi.mock('@/hooks/useWindowVisible', () => ({
   useWindowVisible: () => mocks.windowVisible,
@@ -74,7 +84,8 @@ vi.mock('../hooks/useOrcaWorkerAttentionWatcher', () => ({
 vi.mock('../hooks/useStopOrcaCollab', () => ({
   useStopOrcaCollabWithoutNavigation: () => ({ requestStop: vi.fn() }),
 }));
-vi.mock('../hooks/workerProjectionStore', () => ({
+vi.mock('../hooks/workerProjectionStore', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/workerProjectionStore')>(),
   useWorkerProjectionOwner: vi.fn(),
   revalidateActiveWorkersProjection: mocks.refreshProjection,
   revalidateActiveWorkerSettings: mocks.refreshSettings,
@@ -169,6 +180,38 @@ describe('OrcaWorkerPanel New Maker shortcut', () => {
     cleanup();
   });
 
+  it.each([undefined, '0'])('opens the toolbar create form in single mode and exposes append behind the team switch (%s)', async flag => {
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', flag);
+    try {
+      mocks.refreshCreationState.mockResolvedValue({
+        status: 'applied',
+        hardLimit: 5,
+        workers: [{
+          workerId: 'existing', sessionId: 'existing-session', teamId: 'team', leadSessionId: 'lead-1',
+          role: 'developer', label: 'developer', agent: 'codex', model: 'codex/gpt-5.5', status: 'idle',
+        }],
+      });
+      render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} viewVisible />);
+
+      await act(async () => (mocks.toolbarProps.onOpenCreate as () => void)());
+      expect(mocks.setCreateOpen).toHaveBeenCalledExactlyOnceWith(true);
+      expect(mocks.createProps.openInSingleMode).toBe(flag === '0');
+      if (flag !== '0') {
+        expect(mocks.createProps.appendTeam).toMatchObject({
+          id: 'team',
+          existingMembers: [{ id: 'existing' }],
+        });
+        expect(mocks.createProps.teamEnable).toMatchObject({ onSubmit: expect.any(Function) });
+      } else {
+        expect(mocks.createProps.appendTeam).toBeUndefined();
+        expect(mocks.createProps.teamEnable).toBeUndefined();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('opens the existing create dialog only from the visible collaboration panel', async () => {
     mocks.refreshCreationState.mockResolvedValue({
       status: 'applied',
@@ -180,6 +223,41 @@ describe('OrcaWorkerPanel New Maker shortcut', () => {
     await expect(requestNewWorkerFromShortcut()).resolves.toBe(true);
     expect(mocks.refreshCreationState).toHaveBeenCalledOnce();
     expect(mocks.setCreateOpen).toHaveBeenCalledWith(true);
+  });
+
+  it('does not open a visible panel for a different Lead', async () => {
+    mocks.refreshCreationState.mockResolvedValue({ status: 'applied', workers: [], hardLimit: 2 });
+    render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+
+    await expect(requestNewWorkerFromShortcut('lead-2')).resolves.toBe(false);
+    expect(mocks.refreshCreationState).not.toHaveBeenCalled();
+    await expect(requestNewWorkerFromShortcut('lead-1')).resolves.toBe(true);
+    expect(mocks.setCreateOpen).toHaveBeenCalledWith(true);
+  });
+
+  it('opens the requested Lead form when its collapsed panel becomes visible', async () => {
+    mocks.refreshCreationState.mockResolvedValue({ status: 'applied', workers: [], hardLimit: 2 });
+    const panel = render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible={false} />);
+    const request = requestNewWorkerWhenPanelVisible('lead-1', () => true);
+    panel.rerender(<OrcaWorkerPanel leadSessionId="lead-2" viewVisible />);
+    expect(mocks.setCreateOpen).not.toHaveBeenCalled();
+    panel.rerender(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+
+    await expect(request).resolves.toBe(true);
+    expect(mocks.refreshCreationState).toHaveBeenCalledOnce();
+    expect(mocks.setCreateOpen).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it('drops the deferred form request when its source is no longer current', async () => {
+    const panel = render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible={false} />);
+    let current = true;
+    const request = requestNewWorkerWhenPanelVisible('lead-1', () => current);
+    current = false;
+    panel.rerender(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+
+    await expect(request).resolves.toBe(false);
+    expect(mocks.refreshCreationState).not.toHaveBeenCalled();
+    expect(mocks.setCreateOpen).not.toHaveBeenCalled();
   });
 
   it('consumes the shortcut without opening when the refreshed team is at the hard limit', async () => {
@@ -246,6 +324,20 @@ describe('OrcaWorkerPanel settings navigation wiring', () => {
     render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
     expect(mocks.toolbarProps.onOpenSettings).toBeUndefined();
     expect(mocks.toolbarProps.onEditWorker).toBeUndefined();
+    expect(mocks.createProps.pluginEnginesEnabled).toBe(false);
+    expect(mocks.createProps.projectSelectionEnabled).toBe(false);
+  });
+
+  it.each([
+    ['local', { deviceId: null, sshRemote: false }, true],
+    ['remote device-link', { deviceId: 'dev-1', sshRemote: false }, true],
+    ['unresolved', { deviceId: undefined, sshRemote: false }, false],
+    ['ssh', { deviceId: null, sshRemote: true }, false],
+    ['shared task peer', { deviceId: sharedTaskHostPeer('st-1', 'dev-1'), sshRemote: false }, false],
+  ] as const)('gates CreateWorkerPopover pluginEnginesEnabled for %s lead', (_label, props, expected) => {
+    render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible {...props} />);
+    expect(mocks.createProps.pluginEnginesEnabled).toBe(expected);
+    expect(mocks.createProps.projectSelectionEnabled).toBe(props.deviceId !== undefined);
   });
 });
 
@@ -309,17 +401,6 @@ describe('OrcaWorkerPanel worker on another computer', () => {
     expect(origins.map.has('proxy-1')).toBe(false);
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：真实 OrcaWorkerPanel；远程 Lead 的同机 worker 在任务视图挂载时
-   *   已登记到 Lead 的设备，列表里其它同机 worker 也已登记（工具栏的项目行不再走本机 IPC）。
-   * - Bug 依据：2026-11-17 唤醒后 Mac Studio 的分片尚未刷新，worker 不在镜像里，协同面板走本机
-   *   local-db:sessions:get → 「找不到这条任务」，并报 maker:worker:project-label「Local project required」。
-   * - 规则：remote-and-mobile-adaptation「Orca 远程 worker」—— 数据库读取失败不得回退到本机。
-   * - 现有覆盖缺口：只覆盖了单独运行设备的 worker（RemoteWorkerSessionPane 自行登记）与本机 Lead。
-   * - 最小失败输入：deviceId='studio'，选中 worker 无 executionDevice，归属表为空。
-   * - tier：unit（jsdom）。
-   */
   it('routes a remote Lead\'s same-device workers to that device before the task view mounts', () => {
     origins.map.clear();
     const localWorker: Record<string, unknown> = { ...remoteWorker };
@@ -338,16 +419,12 @@ describe('OrcaWorkerPanel worker on another computer', () => {
     render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="studio" viewVisible />);
     expect(mocks.sessionViewProps).toMatchObject({ sessionIdProp: 'proxy-1', originAtMount: 'studio' });
     expect(origins.map.get('proxy-2')).toBe('studio');
-    // A worker on its own execution device keeps that device's pane; no lead-device pin.
     expect(origins.map.has('proxy-3')).toBe(false);
-    // An origin already known for another device is never overwritten.
     expect(origins.map.get('proxy-known')).toBe('mac-mini');
     origins.map.clear();
   });
 
-  // PR #6787: the work computer no longer depends on the Lead's Agent location.
-  // Exercise the real panel's dialog contract, retaining SSH/controlled limits.
-  it('offers execution devices for a confirmed local Lead independently of its Agent location', () => {
+  it('offers execution devices for a confirmed local or controlled Lead independently of its Agent location', () => {
     const { rerender } = render(
       <OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} agentDeviceId={null} viewVisible />,
     );
@@ -355,6 +432,10 @@ describe('OrcaWorkerPanel worker on another computer', () => {
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} agentDeviceId={null} sshRemote viewVisible />);
     expect(mocks.createProps.executionDevicesEnabled).toBe(false);
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" agentDeviceId={null} viewVisible />);
+    expect(mocks.createProps.executionDevicesEnabled).toBe(true);
+    rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" agentDeviceId={null} sshRemote viewVisible />);
+    expect(mocks.createProps.executionDevicesEnabled).toBe(false);
+    rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={sharedTaskHostPeer('st-1', 'dev-1')} viewVisible />);
     expect(mocks.createProps.executionDevicesEnabled).toBe(false);
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} agentDeviceId="agent-pc" viewVisible />);
     expect(mocks.createProps.executionDevicesEnabled).toBe(true);
@@ -371,11 +452,21 @@ describe('OrcaWorkerPanel worker on another computer', () => {
     expect(mocks.workerAgentInput).toMatchObject({ controlledDeviceId: null, leadAgentDeviceId: 'agent-pc' });
     expect(mocks.createProps).toMatchObject({
       leadAgentDeviceId: 'agent-pc',
+      actualLeadAgentDeviceId: 'agent-pc',
       remoteAgentDevices: [{ deviceId: 'agent-pc', name: 'Agent PC' }],
     });
-    // Lead 的 Agent 位置还没解析时不按任何一台读候选。
+    const previousDevices = mocks.workerAgentDevices;
+    mocks.workerAgentDevices = { leadAgentDeviceId: null, devices: undefined };
+    rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" agentDeviceId="self-pc" viewVisible />);
+    expect(mocks.createProps).toMatchObject({
+      leadAgentDeviceId: null,
+      actualLeadAgentDeviceId: 'self-pc',
+      remoteAgentDevices: undefined,
+    });
+    mocks.workerAgentDevices = previousDevices;
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" viewVisible />);
     expect(mocks.workerAgentInput).toMatchObject({ controlledDeviceId: undefined });
+    expect(mocks.createProps.actualLeadAgentDeviceId).toBe('unknown');
   });
 });
 
@@ -434,7 +525,6 @@ describe('OrcaWorkerPanel in the separate sidebar window', () => {
     expect(view.getByText('orca.split.workerHiddenInSeparateWindow')).toBeTruthy();
     fireEvent.click(view.getByRole('button', { name: 'orca.split.viewWorkerInMainWindow' }));
     expect(onViewWorkerInMainWindow).toHaveBeenCalledWith('worker-s1');
-    // 对话没显示出来，不能当作用户在看：不自动确认「已完成」，也不清提醒。
     expect(mocks.selectionInput).toMatchObject({ viewVisible: false });
     expect(mocks.toolbarProps.clearAttentionWhenVisible).toBe(false);
   });
@@ -512,11 +602,6 @@ describe('OrcaWorkersTabBody Lead Agent context', () => {
     mocks.sidebarWindow = false;
   });
 
-  // Detached tabs own their watcher even while hidden. Only an actually
-  // visible collaboration view may refresh its projection. The detached window
-  // shows a placeholder instead of the Worker conversation, so even a visible
-  // detached tab must not clear attention.
-  // Hook tests alone cannot catch dropping these caller-side lifecycle inputs.
   it('keeps detached attention watching while hidden and refreshes only on visibility', () => {
     mocks.sidebarWindow = true;
     mocks.sessions = [{ id: 'lead-1', orcaRole: 'lead' }];

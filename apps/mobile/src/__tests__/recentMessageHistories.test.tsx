@@ -8,7 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 const state = vi.hoisted(() => ({ focused: true, onTask: true, width: 390, height: 844, native: false, upgrade: false,
   sheetParams: {} as Record<string, string> }));
-const appLifecycle = vi.hoisted(() => ({ currentState: 'active', listeners: new Set<(state: string) => void>() }));
+const paper = vi.hoisted(() => ({ selected: 'none', appearance: { visibility: 100 } }));
+vi.mock('@/theme/wallpaper', async importOriginal => ({
+  ...await importOriginal<typeof import('@/theme/wallpaper')>(), useWallpaper: () => paper,
+}));
+const appLifecycle = vi.hoisted(() => ({ currentState: 'active', listeners: new Set<(state: string) => void>(), warnings: new Set<() => void>() }));
 const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>, push: vi.fn(), invoke: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ connectionEpoch: 1, invoke: companionQueries.invoke }) }));
@@ -16,7 +20,6 @@ vi.mock('@/session/BotGroupMessageText', () => ({ BotGroupMarkdownText: () => nu
 vi.mock('@/session/MessageRenderer', () => ({ MessageRenderer: ({ companionThreads }: any) =>
   <div data-companion-summary={companionThreads?.threads.get('root')?.replyCount ?? 'missing'} data-thread-busy={companionThreads?.busy}
     onClick={() => companionThreads?.open({ source: { id: 'root' }, body: 'Synthetic message' })} /> }));
-// Deferred transport results: local hook state survives a retained history, but not a new route.
 vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: any[], options: any) => {
   const [value, setValue] = useState<unknown>(null);
   const identity = JSON.stringify([channel, args]);
@@ -52,7 +55,6 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({
 vi.mock('@/session/useHomeMode', () => ({ useHomeMode: () => ({ mode: 'tasks' }) }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 vi.mock('@/session/sessionPaneLayout', () => ({ sessionPaneLayout: () => ({ persistent: true, detail: { x: 0 }, resizeBounds: null }) }));
-// Resize gestures have their own tests; this suite exercises the resident hosts.
 vi.mock('@/session/SessionPaneDivider', () => ({ useSessionPaneDivider: () => ({ gesture: {}, edge: null, rowInset: 0 }),
   PaneEdgeInsetProvider: ({ children }: any) => children, usePaneEdgeInset: () => 0 }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
@@ -73,6 +75,11 @@ vi.mock('react-native', () => ({
   AppState: {
     get currentState() { return appLifecycle.currentState; },
     addEventListener: (_event: string, listener: (state: string) => void) => {
+      if (_event === 'memoryWarning') {
+        const notify = () => listener('');
+        appLifecycle.warnings.add(notify);
+        return { remove: () => appLifecycle.warnings.delete(notify) };
+      }
       appLifecycle.listeners.add(listener);
       return { remove: () => appLifecycle.listeners.delete(listener) };
     },
@@ -92,15 +99,14 @@ vi.mock('react-native', () => ({
 }));
 import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
-import { recentTaskKey, rememberRecentTask } from '@/session/recentTasks';
+import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
+import { getRecentTasks, recentTaskKey, rememberRecentTask } from '@/session/recentTasks';
 import { useCompanionThreads } from '@/session/CompanionThreads';
 import { MessageRenderer } from '@/session/MessageRenderer';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
 const key = (id: string) => recentTaskKey({ deviceId: 'pc', sessionId: id });
 const remember = (id: string) => rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: 'pc', deviceName: 'PC', sessionId: id } });
 
-// Execute the production query ownership and its renderer prop. Keep unrelated page controls
-// outside this harness; the real resident provider must preserve the query with its message list.
 const pageSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const page = pageSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'SessionScreenContent')!;
 const threadDeclaration = page.body!.statements.find(node => ts.isVariableStatement(node)
@@ -162,14 +168,76 @@ describe('resident five-task message lists outside route lifetimes', () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     setMobileAuthOwner(null); setMobileAuthOwner('one'); state.focused = true; state.onTask = true;
     state.width = 390; state.height = 844;
-    state.native = false; state.upgrade = false;
+    state.native = false; state.upgrade = false; paper.selected = 'none'; paper.appearance.visibility = 100;
     appLifecycle.currentState = 'active';
     state.sheetParams = {};
     mounts.clear(); unmounts.length = 0;
     companionQueries.pending = []; companionQueries.invoke.mockReset();
     container = document.createElement('div'); root = createRoot(container);
   });
-  afterEach(async () => { await act(async () => root.unmount()); });
+  afterEach(async () => { await act(async () => root.unmount()); clearRemoteHistoryViews(); });
+
+  function mountHistory(id: string, text: string) {
+    const reader = { readHistoryView: vi.fn(), readWorkDetails: vi.fn(), setHistoryExpanded: vi.fn(async () => undefined) };
+    const entry = getRemoteHistoryView('pc', id, reader);
+    const release = mountRemoteHistoryView(entry, reader, false);
+    entry.view.applyPrefetchedSnapshot({
+      ...entry.view.getSnapshot(), ready: true,
+      items: [{ type: 'messages', key: id, messages: [{ id, clientId: id, sessionId: id, role: 'assistant',
+        content: text, toolUseId: null, agentMeta: null, createdAt: '2026-09-08T00:00:00Z' }] }],
+    });
+    return release;
+  }
+
+  it('unmounts the detached native tree when its controller exceeds the history budget without losing the route', async () => {
+    state.native = true;
+    await show('a');
+    const release = mountHistory('a', 'x'.repeat(17 * 1024 * 1024));
+    await show('b');
+    await act(async () => release());
+    expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+    expect(unmounts).toEqual(['a']);
+    expect(getRecentTasks().map(task => task.params.sessionId)).toEqual(['a', 'b']);
+    await show('a', 'fresh');
+    expect(mounts.get('a')).toBe(2);
+    expect(container.querySelector('[data-task="a"]')?.textContent).toBe('fresh:0');
+  });
+
+  it('releases both detached controllers and resident trees on a memory warning while keeping the current task', async () => {
+    state.native = true;
+    await show('a');
+    const release = mountHistory('a', 'old');
+    await show('b');
+    const releaseActive = mountHistory('b', 'current');
+    await act(async () => release());
+    expect(findRemoteHistoryView('pc', 'a')).toBeDefined();
+    expect(unmounts).toEqual([]);
+    await act(async () => appLifecycle.warnings.forEach(listener => listener()));
+    expect(unmounts).toEqual(['a']);
+    expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+    expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
+    expect(mounts.get('b')).toBe(1);
+    releaseActive();
+  });
+  it('exposes the task wallpaper through the active Android history only while visible', async () => {
+    const clip = (id: string) => {
+      const owner = container.querySelector(`[data-task="${id}"]`)!.closest<HTMLElement>('[aria-hidden]')!;
+      return JSON.parse(owner.dataset.layout!)[1].backgroundColor;
+    };
+    await show('a');
+    const plain = clip('a');
+    expect(plain).toMatch(/^#/);
+    paper.selected = 'custom';
+    for (const visibility of [50, 100]) {
+      paper.appearance.visibility = visibility;
+      await show('b');
+      expect(clip('b')).toBe('transparent');
+      expect(clip('a')).toBe(plain);
+    }
+    paper.appearance.visibility = 0;
+    await show('b');
+    expect(clip('b')).toBe(plain);
+  });
   it('retains companion capabilities and thread summaries across route replacement without enabling unvalidated actions', async () => {
     const showCompanion = async (id: string, controlsReady = true) => act(async () => {
       remember(id);
@@ -256,8 +324,6 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.closest('[data-layout*="844"]')).not.toBeNull();
     expect(mounts.get('a')).toBe(1);
   });
-  // Android modal regression: opening a side chat previously hid its main task.
-  // Unit tier: retain only that parent visually; input and live subscriptions stay paused.
   it('keeps the covered parent visible without activating hidden histories', async () => {
     await show('b'); await show('a');
     state.focused = false;
@@ -299,9 +365,6 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(container.querySelector('button')).toBeNull();
     expect(unmounts).toEqual(['a']);
   });
-  // Regression: preview -> interactive back exposes the native slot before JS
-  // focus returns. The slot must accept its retained surface while subscriptions
-  // and positioning remain paused. Existing reentry tests only used focused slots.
   it('keeps the native docking slot ready while a file preview covers the task', async () => {
     state.native = true;
     await show('a', 'cached');
@@ -334,11 +397,35 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.textContent).toBe('fresh:420');
     expect(mounts.get('a')).toBe(1);
   });
-  it('evicts only the least recently used task when opening a sixth', async () => {
-    for (const id of ['a','b','c','d','e','a','f']) await show(id);
+  it('caps native-host resident lists at three and evicts the least recently used task while preserving a side-chat covered parent', async () => {
+    state.native = true;
+    for (const id of ['a', 'b', 'c', 'a', 'd']) await show(id);
     expect(unmounts).toEqual(['b']);
-    expect(container.querySelectorAll('button')).toHaveLength(5);
-    await show('b'); expect(mounts.get('b')).toBe(2);
+    expect(container.querySelectorAll('button')).toHaveLength(3);
+    expect(container.querySelector('[data-task="a"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="c"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    await show('b');
+    expect(mounts.get('b')).toBe(2);
+    expect(unmounts).toEqual(['b', 'c']);
+    state.sheetParams = { sideChat: '1', sideChatParentId: 'a', deviceId: 'pc' };
+    await show('e');
+    expect(container.querySelector('[data-task="a"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="b"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="e"]')).not.toBeNull();
+  });
+  it('caps Android JS fallback resident lists at two while preserving a side-chat covered parent', async () => {
+    for (const id of ['a','b','c','d']) await show(id);
+    expect(unmounts).toEqual(['a', 'b']);
+    expect(container.querySelectorAll('button')).toHaveLength(2);
+    expect(container.querySelector('[data-task="c"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    state.sheetParams = { sideChat: '1', sideChatParentId: 'c', deviceId: 'pc' };
+    await show('e');
+    expect(container.querySelector('[data-task="c"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="e"]')).not.toBeNull();
   });
   it('pauses hidden lists and disables their input/accessibility without removing them', async () => {
     await show('a'); await show(null);
@@ -444,5 +531,27 @@ describe('resident five-task message lists outside route lifetimes', () => {
     await act(async () => setMobileAuthOwner('two'));
     expect(container.querySelectorAll('button')).toHaveLength(0);
     expect(unmounts).toEqual(['a','b']);
+  });
+  it('skips republishing retained history state when the rendered props and child are unchanged', async () => {
+    remember('a');
+    let siblingRenders = 0;
+    const Sibling = () => {
+      siblingRenders++;
+      return null;
+    };
+    const stableSibling = <Sibling />;
+    const StableScene = ({ tick }: { tick: number }) => (
+      <RecentMessageHistoriesProvider>
+        <div data-tick={tick} />
+        <RecentMessageHistories activeKey={key('a')}>
+          {stableSibling}
+        </RecentMessageHistories>
+      </RecentMessageHistoriesProvider>
+    );
+    await act(async () => root.render(<StableScene tick={1} />));
+    const afterFirst = siblingRenders;
+    await act(async () => root.render(<StableScene tick={2} />));
+    await act(async () => root.render(<StableScene tick={3} />));
+    expect(siblingRenders).toBe(afterFirst);
   });
 });

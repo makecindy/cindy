@@ -1,7 +1,7 @@
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { resolveWechatWorkingDir } from './channelSettings';
 import { ui } from './uiText';
-import { sessionIdFor, type WechatIM } from './WechatIM';
+import { sessionIdFor, type WechatIM } from './WechatIMCore.js';
 
 function ensureWorkingDir(botId: string): string {
   return resolveWechatWorkingDir(botId);
@@ -24,6 +24,8 @@ export function buildWechatAdapter(
     companionLane: (userId) => wechatIm.isOwner(userId)
       ? { kind: 'owner-dm' }
       : { kind: 'guest-dm', userId },
+    turnPolicyOptionalForMode: (mode, policy) =>
+      mode === 'bypassPermissions' && policy.autoReviewContext?.requesterAuthority === 'owner',
     sessions: {
       source: 'wechat',
       sessionIdFor,

@@ -1,4 +1,3 @@
-/** Real Pi RPC → production loopback proxy → fake upstream affinity regression. */
 import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -11,7 +10,6 @@ import { PiAgent } from '../../../../../../packages/maker-core/src/agents/pi/ind
 import type { AgentDeps, AgentSessionHandle } from '../../../../../../packages/maker-core/src/agents/base-agent.js';
 import type { Logger } from '../../../../../../packages/maker-core/src/interfaces/logger.js';
 
-// Skill discovery is unrelated to this isolated Gateway transport fixture.
 vi.mock('../managed-skills.js', () => ({ listCindyManagedSkills: async () => [], cindyManagedSkillRoots: async () => [] }));
 vi.mock('../model-discovery/xai.js', () => ({ discardXaiModelsDiskCache: vi.fn(async () => {}) }));
 vi.mock('../grok-oauth-login.desktop.js', () => ({ hasGrokOAuthLogin: () => false }));
@@ -31,7 +29,6 @@ function sse(events: Array<{ event: string; data: unknown }>): string {
     .join('');
 }
 
-/** 最小合法的 Anthropic Messages SSE 流:一段 text + usage。 */
 function anthropicStreamBody(text: string, model: string): string {
   return sse([
     {
@@ -89,8 +86,6 @@ function chatCompletionsStreamBody(text: string, model: string): string {
 }
 
 
-// Resolve the caller-created temporary directory before starting any HTTP/Pi processes.
-// Opt-in audit output contains only synthetic identity/status fields, never bodies or auth.
 function createEvidenceWriter(): (record: Record<string, unknown>) => void {
   const directory = process.env.CINDY_TEST_PI_EVIDENCE_DIR;
   if (!directory) return () => {};
@@ -130,12 +125,6 @@ async function sendTurn(handle: AgentSessionHandle, content: string) {
   expect(seen.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } });
 }
 
-/**
- * #7296 integration: production Gateway spec → models.json → real Pi → proxy → fake upstream.
- * The existing affinity fixture never produced tools. A current-turn tool call without thinking
- * and a normal ID is the minimal failure; follow it with signed reasoning to guard preservation.
- * Real processes/sockets stay in the integration tier; only synthetic data and invalid keys.
- */
 describe.skipIf(!existsSync(binary))('Gateway DeepSeek reasoning replay (real Pi RPC and proxy)', () => {
   it.each([
     ['deepseek/deepseek-v4.1-flash', false],
@@ -358,7 +347,6 @@ describe.skipIf(!existsSync(binary))('Gateway session affinity (real Pi RPC and 
         for (const header of ['x-session-affinity', 'session_id', 'x-client-request-id']) {
           expect(requests[0]!.headers[header]).toBeUndefined();
         }
-        // The exact positive contract rejects the pre-fix behavior, even though inference succeeds.
         expect(() => assertAffinity(requests[0]!.headers, affinityId)).toThrow();
         writeEvidence({ case: `${api}/${scenario}`, phase, settlement: 'completed', positiveContractRejected: true });
         return;
@@ -388,7 +376,6 @@ describe.skipIf(!existsSync(binary))('Gateway session affinity (real Pi RPC and 
       expect(requests[3]!.body).not.toContain('AFFINITY_FIRST_TURN');
       await handle.close(); handle = undefined;
 
-      // Direct BYOM uses its own native provider without Gateway policy injection.
       deps.resolvePiNativeProviders = async () => ({ providers: [{
         id: 'fixture-byom', name: 'Fixture BYOM', baseUrl: endpoint, api,
         apiKeyEnvVar: 'CINDY_FIXTURE_BYOM_KEY', models: [{ id: 'fixture-model', name: 'Fixture model' }],

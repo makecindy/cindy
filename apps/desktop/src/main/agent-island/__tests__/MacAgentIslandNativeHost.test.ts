@@ -11,8 +11,15 @@ import type { Readable, Writable } from 'node:stream';
 import {
   createDefaultAgentIslandDisplayConfig,
   createEmptyAgentIslandPillSnapshot,
+  parseAgentIslandRemoteSessions,
   type AgentIslandDisplayState,
 } from '../../../shared/agentIsland.js';
+import {
+  applyAgentIslandEvent,
+  applyAgentIslandUserPrompt,
+  buildAgentIslandDisplayState,
+  createAgentIslandState,
+} from '../state.js';
 import type { AgentIslandNativeFrame } from '../MacAgentIslandNativeHost.js';
 
 const h = vi.hoisted(() => ({
@@ -218,8 +225,6 @@ describe('MacAgentIslandNativeHost', () => {
     expect(h.spawn).toHaveBeenCalledTimes(4);
   });
 
-  // The native protocol must accept only the two completion actions; no existing
-  // callback test covers malformed completion events (unit tier).
   it('forwards completion actions and rejects unknown actions', async () => {
     const child = createFakeChild();
     h.spawn.mockReturnValue(child);
@@ -491,7 +496,195 @@ describe('MacAgentIslandNativeHost', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('deduplicates identical compact updates whose only change is updatedAt', async () => {
+    const child = createFakeChild();
+    h.spawn.mockReturnValue(child);
+    const writes: string[] = [];
+    child.stdin.on('data', (chunk) => writes.push(String(chunk)));
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.publish({ ...createDisplayState(), updatedAt: 1_000 }, createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    (child.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(100);
+    host.publish({ ...createDisplayState(), updatedAt: 2_500 }, createFrame());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(writes).toHaveLength(1);
+
+    host.publish({ ...createDisplayState(), totalCount: 1, updatedAt: 3_000 }, createFrame());
+    expect(writes).toHaveLength(2);
+    host.stop();
+  });
+
+  it('coalesces rapid same-mode updates and flushes urgent mode transitions immediately', async () => {
+    const child = createFakeChild();
+    h.spawn.mockReturnValue(child);
+    const writes: Array<{ state: AgentIslandDisplayState }> = [];
+    child.stdin.on('data', (chunk) => {
+      for (const line of String(chunk).trim().split('\n')) {
+        if (!line) continue;
+        const parsed = JSON.parse(line) as { type: string; state?: AgentIslandDisplayState };
+        if (parsed.type === 'update' && parsed.state) {
+          writes.push({ state: parsed.state });
+        }
+      }
+    });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.publish({ ...createDisplayState(), totalCount: 1 }, createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    (child.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toHaveLength(1);
+
+    host.publish({ ...createDisplayState(), totalCount: 2 }, createFrame());
+    host.publish({ ...createDisplayState(), totalCount: 3 }, createFrame());
+    host.publish({ ...createDisplayState(), totalCount: 4 }, createFrame());
+    expect(writes).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(60);
+    expect(writes).toHaveLength(2);
+    expect(writes[1].state.totalCount).toBe(4);
+
+    host.publish({ ...createDisplayState(), totalCount: 4, mode: 'expanded', notchStatus: 'expanded' }, createFrame());
+    expect(writes).toHaveLength(3);
+    expect(writes[2].state.mode).toBe('expanded');
+    host.stop();
+  });
+
+  it('resets update deduplication after helper restart so the fresh helper receives full state', async () => {
+    const children: FakeNativeProcess[] = [];
+    const writesByChild: string[][] = [];
+    h.spawn.mockImplementation(() => {
+      const child = createFakeChild();
+      const writes: string[] = [];
+      child.stdin.on('data', (chunk) => writes.push(String(chunk)));
+      children.push(child);
+      writesByChild.push(writes);
+      return child;
+    });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.publish(createDisplayState(), createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    (children[0].stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writesByChild[0]).toHaveLength(1);
+
+    children[0].emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    (children[1].stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writesByChild[1]).toHaveLength(1);
+    host.stop();
+  });
+
+  it('keeps emoji intact at truncation boundaries and writes well-formed JSON lines for updates and sounds', async () => {
+    const child = createFakeChild();
+    h.spawn.mockReturnValue(child);
+    const writtenLines: string[] = [];
+    child.stdin.on('data', (chunk) => writtenLines.push(String(chunk)));
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    const islandState = createAgentIslandState();
+    const userPrompt = `${'a'.repeat(71)}🚀 extra user prompt`;
+    const assistantText = `${'b'.repeat(279)}🚀 extra assistant text`;
+    applyAgentIslandUserPrompt(islandState, { sessionId: 's-emoji', title: null, agentKind: 'codex' }, userPrompt, 1_000);
+    applyAgentIslandEvent(
+      islandState,
+      { sessionId: 's-emoji', title: null, agentKind: 'codex' },
+      { type: 'text', data: { text: assistantText } },
+      1_100,
+    );
+    const remoteTitle = `${'c'.repeat(1023)}🚀 remote tail`;
+    const parsedRemote = parseAgentIslandRemoteSessions([{
+      sessionId: 'remote-1',
+      deviceId: 'dev-1',
+      deviceName: 'Mac Studio',
+      title: remoteTitle,
+      workingDir: '/tmp/work',
+      workspaceKind: 'project',
+      agentKind: 'codex',
+      phase: 'running',
+      detail: remoteTitle,
+    }]);
+    expect(parsedRemote?.[0]?.title).toBe(`${'c'.repeat(1023)}🚀`);
+    expect(parsedRemote?.[0]?.detail).toBe(`${'c'.repeat(1023)}🚀`);
+
+    const displayState = buildAgentIslandDisplayState(islandState, 1_200);
+    const pollutedState: AgentIslandDisplayState = {
+      ...displayState,
+      sessions: [
+        ...displayState.sessions,
+        {
+          ...displayState.sessions[0]!,
+          sessionId: 's-raw-lone',
+          title: 'Broken \ud83d title',
+          detail: 'Broken \ude00 detail',
+        },
+      ],
+    };
+
+    host.publish(pollutedState, createFrame());
+    host.playSound({ type: 'custom', path: '/tmp/sound-\ud83d.wav', name: 'sound.wav' });
+    await vi.advanceTimersByTimeAsync(0);
+    (child.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const lines = writtenLines.join('').trim().split('\n');
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    const loneSurrogateEscape = /\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})|(?<!\\ud[89ab][0-9a-f]{2})\\ud[c-f][0-9a-f]{2}/i;
+    for (const line of lines) {
+      expect(line).not.toMatch(loneSurrogateEscape);
+      expectAllIslandStringsWellFormed(JSON.parse(line));
+    }
+    const updateMessage = JSON.parse(lines[0]!) as {
+      type: string;
+      state: {
+        pillSnapshot: { priorityCompactTitle: string };
+        sessions: Array<{ sessionId: string; title: string; activityLines: Array<{ kind: string; text: string }>; detail: string }>;
+      };
+    };
+    expect(updateMessage.type).toBe('update');
+    expect(updateMessage.state.pillSnapshot.priorityCompactTitle).toBe(`${'a'.repeat(25)}...`);
+    const emojiSession = updateMessage.state.sessions.find((session) => session.sessionId === 's-emoji');
+    expect(emojiSession?.activityLines.some((line) => line.kind === 'user' && line.text === userPrompt)).toBe(true);
+    expect(emojiSession?.activityLines.some((line) => line.kind === 'assistant' && line.text === `${'b'.repeat(279)}🚀`)).toBe(true);
+    const rawLoneSession = updateMessage.state.sessions.find((session) => session.sessionId === 's-raw-lone');
+    expect(rawLoneSession?.title).toBe('Broken \ufffd title');
+    expect(rawLoneSession?.detail).toBe('Broken \ufffd detail');
+
+    const soundMessage = JSON.parse(lines[1]!) as { type: string; soundPath: string };
+    expect(soundMessage).toEqual({ type: 'play-sound', soundPath: '/tmp/sound-\ufffd.wav' });
+    host.stop();
+  });
 });
+
+function expectAllIslandStringsWellFormed(value: unknown): void {
+  if (typeof value === 'string') {
+    expect(value.isWellFormed()).toBe(true);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) expectAllIslandStringsWellFormed(item);
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const [key, nested] of Object.entries(value)) {
+      expect(key.isWellFormed()).toBe(true);
+      expectAllIslandStringsWellFormed(nested);
+    }
+  }
+}
 
 function createFakeChild(): FakeNativeProcess {
   const child = new EventEmitter() as FakeNativeProcess & {

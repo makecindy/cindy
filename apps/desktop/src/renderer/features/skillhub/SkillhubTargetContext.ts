@@ -20,8 +20,8 @@ export type SkillhubBrowseApi = Pick<
   | 'readSiblingFile'
 >;
 
-/** A selected computer supplies data/executors to the existing Skill views. */
 export interface SkillhubTarget {
+  deviceId?: string;
   name: string;
   ready: boolean;
   writable: boolean;

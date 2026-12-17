@@ -1,5 +1,3 @@
-//! Loopback-only player adapter. The host supplies authenticated plaintext in
-//! bounded blocks; no network credential, remote URL or media key enters here.
 use std::{collections::{BTreeMap, VecDeque}, io::{Read, Write}, net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, SyncSender}}, thread, time::{Duration, Instant}};
 use serde_json::{Value, json};
@@ -13,12 +11,9 @@ struct Ticket {
 }
 impl Ticket {
     fn update(&mut self, state: &str, loaded: u64, now: Instant) -> Result<(), &'static str> {
-        // A 1 MiB HTTP range can straddle two authenticated 1 MiB blocks,
-        // each with a 16-byte tag. Wire progress is not plaintext length.
         if loaded > 2 * BLOCK + 32 || loaded < self.loaded || !["queued", "active"].contains(&state) {
             return Err("INVALID_MEDIA_PROGRESS");
         }
-        // Only a read that has not received bytes may be put on the file queue.
         if state == "queued" {
             if self.loaded != 0 || loaded != 0 { return Err("INVALID_MEDIA_PROGRESS"); }
             self.queued = true;
@@ -42,9 +37,6 @@ struct Shared {
 impl Shared {
     fn expired(&self, id: u64, now: Instant) -> bool {
         let last_poll = *self.last_poll.lock().unwrap();
-        // Reply owns the sender after removing its ticket, while decoding and
-        // handing data to the channel. Absence is not a timeout: recv will
-        // deliver that reply or report Disconnected if its validation fails.
         self.tickets.lock().unwrap().get(&id).is_some_and(|t| t.expired(now, last_poll))
     }
 }
@@ -60,6 +52,8 @@ impl Drop for MediaHttp {
 impl MediaHttp {
     pub fn start(command: &Value) -> Result<(Self, Value), &'static str> {
         let size = command["size"].as_u64().filter(|n| *n <= 2 * 1024 * 1024 * 1024).ok_or("INVALID_MEDIA_SIZE")?;
+        let prefix = command["prefixBytes"].as_u64().filter(|n| *n <= BLOCK && *n <= size).unwrap_or(0);
+        let block = command["blockBytes"].as_u64().filter(|n| (64 * 1024..=BLOCK).contains(n)).unwrap_or(BLOCK);
         let content_type = text(command, "contentType")?;
         if content_type.len() > 128 || !content_type.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(&b)) || !content_type.contains('/') {
             return Err("INVALID_MEDIA_CONTENT_TYPE");
@@ -87,7 +81,7 @@ impl MediaHttp {
                         clients.insert(client_id, copy); drop(clients);
                         let state = worker.clone(); let path = path.clone(); let kind = content_type.clone();
                         thread::spawn(move || {
-                            let _ = serve(&mut stream, &state, size, &kind, &path);
+                            let _ = serve(&mut stream, &state, size, &kind, &path, prefix, block);
                             let _ = stream.shutdown(Shutdown::Both);
                             state.clients.lock().unwrap().remove(&client_id);
                         });
@@ -105,7 +99,6 @@ impl MediaHttp {
                 *self.shared.last_poll.lock().unwrap() = now;
                 let requests: Vec<_> = self.shared.requests.lock().unwrap().drain(..).collect();
                 let mut tickets = self.shared.tickets.lock().unwrap();
-                // Legacy JS has no activity callbacks: dequeue starts its idle budget.
                 for r in &requests { if let Some(ticket) = tickets.get_mut(&r.id) {
                     ticket.queued = false; ticket.last_progress = now;
                 } }
@@ -151,7 +144,12 @@ fn interval(input: Option<&str>, size: u64) -> Option<(u64, u64)> {
     let end: u64 = if end.is_empty() { size - 1 } else { end.parse().ok()? };
     (start < size && end >= start).then_some((start, end.min(size - 1)))
 }
-fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &str) -> std::io::Result<()> {
+fn block_end(start: u64, end: u64, prefix: u64, block: u64) -> u64 {
+    if prefix == 0 { return end.min(start + block - 1); }
+    if start < prefix { return end.min(prefix - 1); }
+    end.min(start + block - 1 - (start - prefix) % block)
+}
+fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &str, prefix: u64, block: u64) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut bytes = Vec::new();
@@ -179,7 +177,8 @@ fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &s
     stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\nContent-Type: {kind}\r\nAccept-Ranges: bytes\r\n{content_range}Cache-Control: no-store\r\nConnection: close\r\n\r\n").as_bytes())?;
     if parts[0] == "HEAD" || size == 0 { return Ok(()); }
     while start <= end && !state.stopped.load(Ordering::Acquire) {
-        let to = end.min(start + BLOCK - 1); let id = state.sequence.fetch_add(1, Ordering::Relaxed);
+        let to = block_end(start, end, prefix, block);
+        let id = state.sequence.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::sync_channel(1);
         state.tickets.lock().unwrap().insert(id, Ticket { length: (to - start + 1) as usize, sender, queued: true, loaded: 0, last_progress: Instant::now() });
         state.requests.lock().unwrap().push_back(Request { id, start, end: to });
@@ -192,7 +191,6 @@ fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &s
             if state.stopped.load(Ordering::Acquire) { break None; }
             let now = Instant::now();
             if state.expired(id, now) { break None; }
-            // A cancelled player must not hold a queued read alive just because JS polls.
             stream.set_nonblocking(true)?;
             let disconnected = match stream.peek(&mut [0; 1]) {
                 Ok(0) => true,
@@ -213,8 +211,17 @@ fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &s
 #[cfg(test)]
 mod tests {
     use super::*;
-    // #10142: the real ticket policy is independent of elapsed transfer/queue
-    // duration. No sleeps: exercise the same Instant-based expiry predicate.
+    #[test]
+    fn delivers_verified_prefix_first_and_realigns_seek_reads() {
+        let prefix = 128 * 1024;
+        let block = 256 * 1024;
+        assert_eq!(block_end(0, 1, prefix, block), 1);
+        assert_eq!(block_end(2, BLOCK, prefix, block), prefix - 1);
+        assert_eq!(block_end(prefix, BLOCK, prefix, block), prefix + block - 1);
+        assert_eq!(block_end(prefix + block + 37, BLOCK, prefix, block), prefix + 2 * block - 1);
+        assert_eq!(block_end(BLOCK - 17, BLOCK, prefix, block), BLOCK);
+        assert_eq!(block_end(37, 2 * BLOCK, 0, BLOCK), BLOCK + 36);
+    }
     #[test]
     fn progress_and_queue_have_separate_idle_budgets() {
         let now = Instant::now(); let (sender, _) = mpsc::sync_channel(1);
@@ -241,8 +248,6 @@ mod tests {
             last_poll: Mutex::new(now), clients: Mutex::new(BTreeMap::new()), requests: Mutex::new(VecDeque::new()),
             tickets: Mutex::new(BTreeMap::from([(1, Ticket { length: 1, sender, queued: false, loaded: 0, last_progress: now })])) };
         assert!(state.expired(1, now + INACTIVITY));
-        // Same order as httpMediaReply: claim ticket, decode, then send. A
-        // concurrent recv_timeout boundary must keep waiting during the gap.
         let reply = state.tickets.lock().unwrap().remove(&1).unwrap();
         assert!(!state.expired(1, now + INACTIVITY));
         reply.sender.send(Ok(vec![74])).unwrap();

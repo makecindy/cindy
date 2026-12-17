@@ -5,6 +5,8 @@ import { projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/me
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView,
   mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { remoteSessionStore } from '../session/remoteSessionStore';
+import { clearComposerDraft, saveComposerDraft } from '../session/composerDraftStore';
+import { companionReplyQuoteScope, getPendingCompanionReplyQuote, setPendingCompanionReplyQuote } from '../session/companionReplyQuote';
 import { buildMobileHistoryRenderItems } from '../session/mobileHistoryRender';
 import type { RemoteMessage, RemoteSession } from '../session/types';
 
@@ -25,6 +27,27 @@ function mount(entry: ReturnType<typeof getRemoteHistoryView>, source = reader()
 afterEach(() => { releases.splice(0).forEach(release => release()); clearRemoteHistoryViews(); });
 
 describe('history reentry', () => {
+  it('clears a pending companion quote only when its message is explicitly deleted', () => {
+    const scope = companionReplyQuoteScope('quote-device', 'quote-session');
+    const quote = { clientId: 'target', role: 'assistant' as const, excerpt: 'Quoted answer' };
+    setPendingCompanionReplyQuote(scope, quote);
+    try {
+      remoteSessionStore.applyRemotePush('another-device', 'local-db:messages:deleted', {
+        sessionId: 'quote-session', clientIds: ['target'],
+      });
+      remoteSessionStore.applyRemotePush('quote-device', 'local-db:messages:deleted', {
+        sessionId: 'quote-session', clientIds: ['other-message'],
+      });
+      expect(getPendingCompanionReplyQuote(scope)).toBe(quote);
+      remoteSessionStore.applyRemotePush('quote-device', 'local-db:messages:deleted', {
+        sessionId: 'quote-session', clientIds: ['target'],
+      });
+      expect(getPendingCompanionReplyQuote(scope)).toBeNull();
+    } finally {
+      setPendingCompanionReplyQuote(scope, null);
+    }
+  });
+
   it.each(['invoke', 'push', 'initial-invoke', 'initial-push'])('retires deleted history through %s without another notification', async (operation) => {
     const source = reader();
     let settle!: (value: HistoryViewPage<RemoteMessage>) => void;
@@ -58,7 +81,6 @@ describe('history reentry', () => {
     const release = mount(entry, source);
     await entry.view.refresh();
     expect(String(entry.view.getSnapshot().error)).toContain('UNSUPPORTED_CAPABILITY');
-    // Within one entry the raw fallback stays put.
     await entry.view.refresh();
     expect(source.readHistoryView).toHaveBeenCalledTimes(1);
     release();
@@ -88,14 +110,32 @@ describe('history reentry', () => {
     expect(reopened.view.getSnapshot()).toMatchObject({ ready: true, loading: false });
     expect(next.readHistoryView).not.toHaveBeenCalled();
     expect(reopened.view.getSnapshot().items).toBe(items);
-    // Resume belongs to the session sync coordinator, which starts one read
-    // after its subscription grace period instead of activation starting another.
     const sync = reopened.view.refresh(false, true);
     resolve(page());
     await sync;
     expect(reopened.view.getSnapshot().items).toBe(items);
     expect(first.readHistoryView).toHaveBeenCalledTimes(1);
     expect(next.readHistoryView).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['blur', 'offline'])('withdraws a waiting read on %s without delaying the next visit', async transition => {
+    const source = reader();
+    const entry = getRemoteHistoryView('d', 's', source);
+    mount(entry, source);
+    let signal: AbortSignal | undefined;
+    source.readHistoryView.mockImplementationOnce((...args: [string?, string?, AbortSignal?]) => {
+      signal = args[2];
+      return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal?.reason)));
+    });
+    const waiting = entry.view.refresh();
+    if (transition === 'blur') entry.view.setActive(false);
+    else entry.view.setNetworkAvailable(false);
+    expect(signal?.aborted).toBe(true);
+    entry.view.setActive(true);
+    entry.view.setNetworkAvailable(true);
+    await Promise.all([waiting, entry.view.refresh()]);
+    expect(source.readHistoryView).toHaveBeenCalledTimes(2);
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: true, stale: false, error: null });
   });
 
   it('does not let a pre-blur response overwrite cached content or the reactivated generation', async () => {
@@ -186,6 +226,26 @@ describe('history reentry', () => {
     expect(findRemoteHistoryView('other', 's')).toBe(active.view);
   });
 
+  it('budgets detached views newest first, leaving mounted tasks and recent navigation intact', async () => {
+    const open = async (id: string, chars: number) => {
+      const source = reader();
+      source.readHistoryView.mockResolvedValue(page(id.repeat(chars)));
+      const entry = getRemoteHistoryView('d', id, source);
+      const release = mount(entry, source);
+      await entry.view.refresh();
+      return release;
+    };
+    const keepMounted = await open('a', 17 * 1024 * 1024);
+    (await open('b', 9 * 1024 * 1024))();
+    (await open('c', 9 * 1024 * 1024))();
+    expect(findRemoteHistoryView('d', 'a')?.isActive()).toBe(true);
+    expect(findRemoteHistoryView('d', 'b')).toBeUndefined();
+    expect(findRemoteHistoryView('d', 'c')).toBeDefined();
+    keepMounted();
+    expect(findRemoteHistoryView('d', 'a')).toBeUndefined();
+    expect(findRemoteHistoryView('d', 'c')).toBeDefined();
+  });
+
   it('keeps large histories with the five resident lists and drops them on shared eviction', async () => {
     const source = reader();
     source.readHistoryView.mockResolvedValue(page('x'.repeat(3 * 1024 * 1024)));
@@ -264,5 +324,36 @@ describe('history reentry', () => {
     expect(focus).toContain('historyView.view.setActive(true)');
     expect(focus).not.toContain('.reset()');
     expect(source).toContain('options.replaceMessages && historyView.view.getSnapshot().ready');
+  });
+
+  it('evicts non-visible idle draft sessions as tier-2 once global message budget is exceeded', () => {
+    remoteSessionStore.clear();
+    const makeRows = (sessionId: string, count: number): RemoteMessage[] =>
+      Array.from({ length: count }, (_, idx) => ({
+        id: `${sessionId}-${idx}`,
+        clientId: `${sessionId}-${idx}`,
+        sessionId,
+        role: 'assistant',
+        content: 'payload',
+        toolUseId: null,
+        agentMeta: null,
+        createdAt: `2026-09-08T00:${String(Math.floor(idx / 60)).padStart(2, '0')}:${String(idx % 60).padStart(2, '0')}Z`,
+      }));
+    saveComposerDraft('draft-old', 'unsent text');
+    try {
+      remoteSessionStore.setMessages('draft-old', makeRows('draft-old', 30));
+      remoteSessionStore.setMessages('plain-old', makeRows('plain-old', 30));
+      for (let i = 0; i < 30; i += 1) {
+        const sid = `draft-extra-${i}`;
+        saveComposerDraft(sid, 'unsent text');
+        remoteSessionStore.setMessages(sid, makeRows(sid, 30));
+      }
+      expect(remoteSessionStore.getMessages('plain-old')).toHaveLength(0);
+      expect(remoteSessionStore.getMessages('draft-old')).toHaveLength(0);
+    } finally {
+      clearComposerDraft('draft-old');
+      for (let i = 0; i < 30; i += 1) clearComposerDraft(`draft-extra-${i}`);
+      remoteSessionStore.clear();
+    }
   });
 });

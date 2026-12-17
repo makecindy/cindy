@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  SLASH_COMMAND_CACHE_TTL_MS,
   buildComposerPaletteCacheKey,
   evictComposerPaletteCacheForDevice,
   readAtResourceScanCache,
   readSlashCommandCache,
+  readSlashCommandCacheEntry,
   resetComposerPaletteCache,
   writeAtResourceScanCache,
   writeSlashCommandCache,
@@ -19,9 +21,6 @@ describe('composerPaletteCache eviction', () => {
   });
 
   it('evictComposerPaletteCacheForDevice 清掉该设备全部 @ / slash 条目,不误伤他机(分隔符回归)', () => {
-    // 回归背景(codex review R13):key 构造曾用裸 NUL 字节分隔而驱逐前缀误用空格,
-    // startsWith 永不命中——设备撤销/重连后旧 @ 资源与 slash 列表一直陈化。
-    // workingDir 刻意带空格:空格分隔的 key 口径下这类路径还会产生歧义。
     const keyA1 = buildComposerPaletteCacheKey('dev-a', 'cc', '/repo/my project');
     const keyA2 = buildComposerPaletteCacheKey('dev-a', 'codex', '/repo/other');
     const keyB = buildComposerPaletteCacheKey('dev-b', 'cc', '/repo/my project');
@@ -42,7 +41,6 @@ describe('composerPaletteCache eviction', () => {
     const key = buildComposerPaletteCacheKey('dev-a', 'cc', '/w');
     expect(key).toBe('dev-a\u0000cc\u0000/w\u0000');
     expect(key.startsWith('dev-a\u0000')).toBe(true);
-    // 前缀是设备 id + 分隔符:同前缀字符串的另一设备 id(如 dev-a2)不会被误驱逐。
     const other = buildComposerPaletteCacheKey('dev-a2', 'cc', '/w');
     writeSlashCommandCache(other, [command('/keep')]);
     evictComposerPaletteCacheForDevice('dev-a');
@@ -61,5 +59,28 @@ describe('composerPaletteCache eviction', () => {
     expect(readSlashCommandCache(preview)?.[0]?.name).toBe('/preview');
     expect(readSlashCommandCache(sessionOne)?.[0]?.name).toBe('/one');
     expect(readSlashCommandCache(sessionTwo)?.[0]?.name).toBe('/two');
+  });
+
+  it('tracks slash command cache freshness across SLASH_COMMAND_CACHE_TTL_MS while retaining stale fallback', () => {
+    vi.useFakeTimers();
+    try {
+      const key = buildComposerPaletteCacheKey('dev-a', 'cc', '/repo', 'session-ttl');
+      writeSlashCommandCache(key, [command('/cached')]);
+      expect(readSlashCommandCacheEntry(key)).toEqual({
+        commands: [command('/cached')],
+        fresh: true,
+      });
+
+      vi.advanceTimersByTime(SLASH_COMMAND_CACHE_TTL_MS - 1);
+      expect(readSlashCommandCacheEntry(key)?.fresh).toBe(true);
+
+      vi.advanceTimersByTime(1);
+      expect(readSlashCommandCacheEntry(key)).toEqual({
+        commands: [command('/cached')],
+        fresh: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

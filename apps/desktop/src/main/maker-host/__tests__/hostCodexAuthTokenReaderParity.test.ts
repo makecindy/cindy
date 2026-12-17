@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 可观察结果：同一组情形下，桌面 maker-host/index.ts 的 createCodexAuthTokenReader 回调（原样从源码
- *   取出，在 VM 里执行，同 codexAuthTokenReaderBoundary.test.ts）与 Host 的读取器
- *   （apps/host/src/agent/codex-token-reader.ts，Host 自己的代码）给出相同的结果：返回的令牌或报错，
- *   以及是否读了凭据。
- * - 规则依据：放行表第 19 行丙 4。先取 oauth-bearer 状态、已登录才读凭据；每次读取都核对会话边界、
- *   owner、区域与 Codex 引擎，跨 await 核对 owner 范围。
- * - 最小失败输入：不经状态直接读；读状态期间 owner、区域、引擎或边界变化后仍返回令牌。
- * - tier：unit（两边都在进程内；状态、凭据与会话都是测试给出的，不读真实登录）。
- */
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
@@ -83,7 +72,6 @@ describe('Host and desktop Codex token readers decide the same way', () => {
       expect({ scenario: scenario.name, host: h }).toEqual({ scenario: scenario.name, host: d });
       results[scenario.name] = d;
     }
-    // What the desktop decides, so a change on both sides cannot pass unnoticed.
     expect(results).toEqual({
       'stable': { value: { accessToken: 'fixture-token', chatgptAccountId: 'account-b' }, reads: 1 },
       'not signed in': { error: 'Codex account credentials are unavailable', reads: 0 },

@@ -1,5 +1,3 @@
-// Unit: the cloud storage usage channel. Owner-gated and read-only; one failed measurement
-// leaves only its own figure unknown, and only byte counts cross (never paths or names).
 import { describe, expect, it, vi } from 'vitest';
 import { cloudStorageUsageSchema } from '../../../shared/cloudStorageUsage';
 import { createStorageUsageChannel, type StorageUsageChannelDeps } from '../storageUsageChannel';

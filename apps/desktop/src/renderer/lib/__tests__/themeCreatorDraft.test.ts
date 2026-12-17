@@ -5,14 +5,13 @@ import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '../composerDraftStore';
 import { prefillThemeCreatorDraft } from '../themeCreatorDraft';
 
-const host = vi.hoisted(() => ({ commands: vi.fn(), resetTargets: vi.fn(), vendor: 'cc' }));
+const host = vi.hoisted(() => ({ commands: vi.fn(), vendor: 'cc' }));
 vi.mock('../slashCommands', () => ({
   loadAllCommands: (...args: unknown[]) => host.commands(...args),
   isSlashCommandUnavailable: (command: { runtimeStatus?: string }) => command.runtimeStatus === 'failed',
 }));
 vi.mock('@/state/newMakerDraft', () => ({
   getDraft: () => ({ vendor: host.vendor }),
-  resetDraftWorkspaceTargets: () => host.resetTargets(),
 }));
 
 const command = (patch: Record<string, unknown> = {}): UnifiedCommand => ({
@@ -21,15 +20,11 @@ const command = (patch: Record<string, unknown> = {}): UnifiedCommand => ({
   ...patch,
 } as UnifiedCommand);
 
-// Unit: exercise the production entry and real draft store. A plain prompt would
-// lose official identity, overwrite user work or inherit an unrelated workspace.
-// Existing issue/diagnosis tests do not route an authenticated built-in Skill.
 describe('theme creator draft', () => {
   beforeEach(() => {
     clearDraft(NEW_MAKER_DRAFT_KEY);
     setDataOwnerGeneration('theme-owner');
     host.vendor = 'cc';
-    host.resetTargets.mockClear();
     host.commands.mockReset().mockResolvedValue([command()]);
   });
   afterEach(() => {
@@ -51,7 +46,6 @@ describe('theme creator draft', () => {
     expect(draft.builtInSkillIntent).toEqual({ name: 'cindy-theme-creator', commandName: name });
     expect(draft.focusAtEnd).toBe(true);
     expect(host.commands).toHaveBeenCalledWith('claude-code', null, { forceReload: true });
-    expect(host.resetTargets).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -62,7 +56,6 @@ describe('theme creator draft', () => {
     const previous = getDraft(NEW_MAKER_DRAFT_KEY);
     expect(await prefillThemeCreatorDraft('Create a theme')).toBe('unavailable');
     expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBe(previous);
-    expect(host.resetTargets).not.toHaveBeenCalled();
   });
 
   it('reopens an edited theme draft without inserting the preset again', async () => {
@@ -86,7 +79,6 @@ describe('theme creator draft', () => {
     finish([command()]);
     expect(await pending).toBe('context-changed');
     expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
-    expect(host.resetTargets).not.toHaveBeenCalled();
   });
 
   it('preserves the draft when host command discovery fails', async () => {
@@ -95,6 +87,5 @@ describe('theme creator draft', () => {
     const previous = getDraft(NEW_MAKER_DRAFT_KEY);
     await expect(prefillThemeCreatorDraft('Create a theme')).rejects.toThrow('Host unavailable');
     expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBe(previous);
-    expect(host.resetTargets).not.toHaveBeenCalled();
   });
 });

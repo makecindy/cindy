@@ -816,9 +816,6 @@ describe('useBrowserComment', () => {
     },
   );
 
-  // #9639: a child hash navigation must not invalidate the main document's
-  // selection generation or pending editor. Unit tier; real Electron event
-  // provenance is checked separately because jsdom has no WebView navigation.
   it.each(['starting', 'selecting', 'pending'] as const)(
     'keeps %s comments usable across child-frame navigation', async (phase) => {
       const webview = makeWebview();
@@ -855,4 +852,31 @@ describe('useBrowserComment', () => {
       expect(result!.pendingTarget).toBeNull();
     },
   );
+
+  it('exits idempotently via exit() without re-entering when already off', async () => {
+    const webview = makeWebview();
+    let result: UseBrowserCommentResult | null = null;
+    render(
+      createElement(HookProbe, {
+        webview: webview.value,
+        onResult: (next) => {
+          result = next;
+        },
+      }),
+    );
+
+    act(() => result!.exit());
+    expect(result!.mode).toBe('off');
+    expect(webview.send).not.toHaveBeenCalled();
+
+    await enterSelecting(webview, () => result!);
+    act(() => result!.exit());
+    expect(result!.mode).toBe('off');
+    expect(lastCommand(webview).command).toBe(BROWSER_COMMENT_EXIT_MODE_CHANNEL);
+
+    const sendsAfterExit = webview.send.mock.calls.length;
+    act(() => result!.exit());
+    expect(result!.mode).toBe('off');
+    expect(webview.send).toHaveBeenCalledTimes(sendsAfterExit);
+  });
 });

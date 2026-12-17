@@ -16,7 +16,6 @@ vi.mock("react-native", async () => {
     Text: box,
     ActivityIndicator: () => null,
     Image: ({ source }: { source: { uri: string } }) => createElement("img", { src: source.uri }),
-    // The picture is laid out at 400×300; a press lands at (100, 225) inside it.
     Pressable: ({
       children,
       onPress,
@@ -120,7 +119,6 @@ const shot = (overrides: Partial<InputHandoffSnapshot> = {}): InputHandoffSnapsh
   ...overrides,
 });
 
-/** A Host exchange that shows the picture, then waits for the owner's answer. */
 function exchange() {
   const answers: InputHandoffSubmission[] = [];
   const errors: unknown[] = [];

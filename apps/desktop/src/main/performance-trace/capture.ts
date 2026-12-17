@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { app, BrowserWindow, contentTracing, type WebContents } from 'electron';
 import { Session } from 'node:inspector';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -87,7 +88,6 @@ export async function beginNativeTrace({
   }
   try {
     assertCurrent();
-    // Never steal an existing debugger/DevTools connection.
     if (sender.debugger.isAttached()) throw new Error('Debugger already attached');
     sender.debugger.attach('1.3');
     attached = true;
@@ -122,7 +122,6 @@ export async function beginNativeTrace({
     try {
       await bounded(starting);
     } catch (error) {
-      // A late start must not leave tracing active forever or stop a newer recording.
       void starting
         .then(() => contentTracing.stopRecording())
         .then((file) => rm(file, { force: true }))
@@ -182,7 +181,7 @@ export async function beginNativeTrace({
   const onDestroyed = () => {
     void onStop();
   };
-  sender.once('destroyed', onDestroyed);
+  const offDestroyed = onceWebContentsEvent(sender, 'destroyed', onDestroyed);
   const onMinimize = () =>
     onEvent([{ at: Date.now(), kind: 'visibility', label: 'minimized', durationMs: 0 }]);
   const onRestore = () =>
@@ -196,7 +195,7 @@ export async function beginNativeTrace({
       stopped = true;
       clearInterval(interval);
       loopDelay.disable();
-      sender.removeListener('destroyed', onDestroyed);
+      offDestroyed();
       window?.removeListener('minimize', onMinimize);
       window?.removeListener('restore', onRestore);
       const collect = async (
@@ -241,8 +240,6 @@ export async function beginNativeTrace({
               contentTracing
                 .stopRecording()
                 .then(async (file) => {
-                  // Chromium first writes its own temporary file. Never send an invalidated
-                  // capture directly to an account directory, including a late native stop.
                   const target = path.join(dir, 'chromium-trace.json');
                   try {
                     if (!discard && isCurrent()) {

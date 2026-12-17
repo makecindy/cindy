@@ -100,7 +100,6 @@ function MessageRow({ summary, initial, selected, initiallyExpanded, accountId, 
   </section>;
 }
 
-/** One chronological reader, no provider-specific UI or eagerly fetched hidden bodies. */
 export function MailConversationView({ mail, openMailbox, read, retry }: Props) {
   const { t } = useTranslation();
   const container = useRef<HTMLDivElement>(null);
@@ -115,8 +114,6 @@ export function MailConversationView({ mail, openMailbox, read, retry }: Props) 
     let position = parent.scrollTop;
     let observer: ResizeObserver | undefined;
     const align = () => {
-      // Keep the initial selection in view as neighboring bodies finish loading.
-      // Once scrolling moves away from our last position, leave control to the user.
       if (parent.scrollTop !== position) { observer?.disconnect(); return; }
       parent.scrollTop += selected.getBoundingClientRect().top - parent.getBoundingClientRect().top;
       position = parent.scrollTop;

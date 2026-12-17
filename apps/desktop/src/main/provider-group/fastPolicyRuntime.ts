@@ -9,6 +9,7 @@ import { activeOwnerScopeKey } from '../appSessionState.js';
 import { readProviderGroup, listProviderGroups } from './store.js';
 import { groupFastPolicyStore } from './fastPolicyStore.js';
 import { checkProviderShareDelegation } from '../device-link/providerShareApi.js';
+import { providerShareDelegationErrorKind } from '../device-link/providerShareDelegationChecks.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 
 const eligible = (group: string) =>
@@ -17,9 +18,6 @@ const LOCAL_TARGET = '@local';
 const targets = (group: string) => {
   const config = readProviderGroup(group);
   if (!config) return [];
-  // A guest may already have been assigned here by another group. Local
-  // enforcement is independent of membership, so its source must also receive
-  // later prohibitions/releases when this group has only remote members.
   return [
     ...new Set([
       LOCAL_TARGET,
@@ -66,14 +64,20 @@ async function send(
   assertCurrent: () => void,
   bestEffort = false,
 ): Promise<boolean> {
+  const throwTerminal = (error: unknown) => {
+    switch (providerShareDelegationErrorKind(error)) {
+      case 'denied': throw new Error('[REMOTE_AGENT_ACCESS_DENIED] Subscription Fast policy request denied');
+      case 'invalid': throw new Error('[REMOTE_AGENT_INVALID] Invalid Subscription Fast policy request');
+      case 'rate': throw new Error('[REMOTE_AGENT_RATE_LIMITED] Subscription Fast policy rate limited');
+    }
+  };
   assertCurrent();
   const invoke = async (request: Record<string, unknown>) => {
     try {
       return await remoteBackgroundInvoke(device, REMOTE_AGENT_CHANNEL, [request]);
-    } catch {
-      // Transport failures can reject instead of returning an IPC error. Keep
-      // them retryable without disguising an owner change as a link failure.
+    } catch (error) {
       assertCurrent();
+      throwTerminal(error);
       throw new Error(
         '[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy executor is unreachable',
       );
@@ -82,6 +86,7 @@ async function send(
   const caps = await invoke({ op: 'caps' });
   assertCurrent();
   if (!caps.ok) {
+    throwTerminal(caps.error);
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy executor is unreachable');
   }
   if (!parseRemoteAgentCaps(caps.result).subscriptionFastPolicy) {
@@ -89,12 +94,11 @@ async function send(
       '[REMOTE_AGENT_PEER_TOO_OLD] Update this computer to enforce the subscription Fast policy',
     );
   }
-  // New executors can continue at ordinary speed without a fresh policy ACK.
-  // Older executors still need the original enforcement handshake.
   let result;
   try { result = await invoke({ op: 'fast-policy', ...command }); }
   catch (error) {
     assertCurrent();
+    throwTerminal(error);
     if (bestEffort && parseRemoteAgentCaps(caps.result).subscriptionFastPolicyCache) return false;
     throw error;
   }
@@ -107,13 +111,13 @@ async function send(
     ack.revision !== command.revision ||
     ack.allowFast !== command.allowFast
   ) {
+    if (!result.ok) throwTerminal(result.error);
     if (bestEffort && parseRemoteAgentCaps(caps.result).subscriptionFastPolicyCache) return false;
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy has not been confirmed');
   }
   return true;
 }
 
-/** Piggyback on an already authenticated task grant/renewal; never grants model access. */
 export async function groupFastPolicyForGrant(group: string): Promise<RemoteAgentFastPolicy | undefined> {
   if (!eligible(group)) return undefined;
   const assertCurrent = captureProviderManagementScope();
@@ -135,8 +139,6 @@ export async function receiveGroupFastPolicy(
     const guest = providerShareGuestPeer(delegated.shareId, delegated.memberId, delegated.guestDeviceId);
     const self = getSelfDeviceId();
     if (!self) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Computer identity is not ready');
-    // Prebind before M grants an executable task lease. Only the server-approved
-    // O may name this guest's task; an unrelated same-account device is not O.
     const approved = await checkProviderShareDelegation({ ...delegated, executorDeviceId: self });
     assertCurrent();
     if (getSelfDeviceId() !== self || !approved.active || approved.ownerDeviceId !== origin
@@ -190,7 +192,6 @@ export async function bindLocalHostedGroupFastPolicy(
   }
 }
 
-/** Registration is authenticated from group owner to executor, before returning a route to the consumer. */
 export async function bindGroupFastPolicy(input: {
   group: string;
   deviceId?: string | null;
@@ -238,9 +239,6 @@ export async function bindGroupFastPolicy(input: {
       );
     } catch (error) {
       assertCurrent();
-      // A delegated direct task needs a durable per-task binding even while
-      // Fast is allowed, so a later group prohibition can reach this task.
-      // Legacy same-account relays retain allowed-by-default compatibility.
       if (!state.allowFast || input.providerShareGuest) throw error;
     }
   } else {
@@ -270,8 +268,6 @@ export function syncGroupFastPolicy(group: string): Promise<void> {
     return current.then(() => {
       assertCurrent();
       const state = groupFastPolicyStore.outgoing()[group];
-      // Share an in-flight retry instead of queuing another full retry for
-      // every poll. A genuine settings change still waits for its own revision.
       if (
         !state ||
         state.allowFast !== (!eligible(group) || readProviderGroup(group)?.allowFast !== false) ||
@@ -296,8 +292,6 @@ export function syncGroupFastPolicy(group: string): Promise<void> {
     const active = new Set(destinations);
     const retryTargets = retriesFor(group, state.revision);
     for (const device of retryTargets.keys()) {
-      // A revision ACK can predate a failed periodic refresh. Only the
-      // successful send below (or target removal) ends that retry cooldown.
       if (state.targets[device] === undefined) {
         retryTargets.delete(device);
       }
@@ -343,7 +337,6 @@ export function syncGroupFastPolicy(group: string): Promise<void> {
   return work;
 }
 
-/** Poll pending revisions; each failed target backs off without resetting shared links. */
 export function startGroupFastPolicySync(): () => void {
   const sync = () => {
     const outgoing = groupFastPolicyStore.outgoing();

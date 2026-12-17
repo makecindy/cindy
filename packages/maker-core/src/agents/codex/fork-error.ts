@@ -8,7 +8,6 @@ export type CodexForkStage =
   | "host-retire"
   | "child-sanitize";
 
-/** Carries the original fork failure and its phase through cleanup. */
 export class CodexForkError extends Error {
   cleanupFailed = false;
   constructor(

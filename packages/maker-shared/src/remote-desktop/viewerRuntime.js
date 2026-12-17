@@ -1,4 +1,3 @@
-/** Shared browser viewer. Mobile bundles this exact source; Desktop imports it as a CSP-safe module. */
 export function mountRemoteDesktopViewer(root, postMessage, config) {
   const cleanups = [];
   const listen = (target, type, fn, options) => {
@@ -28,8 +27,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       const fit = fillHeight
         ? vh / Math.max(1, dh)
         : Math.min(vw / Math.max(1, dw), vh / Math.max(1, dh));
-      // Keep the detail limit at two viewer points per desktop point. Mobile
-      // permits shrinking below fit; Desktop retains its own zoom policy.
       const maxZoom = Math.max(1, 2 / fit);
       const scale = fit * Math.max(minZoom, Math.min(maxZoom, zoom));
       const width = dw * scale;
@@ -48,15 +45,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     /* BEGIN NETWORK_STATS */
     function networkStats(stats, previous) {
       const rows = [...stats.values()];
-      const video = rows.find(
+      const videos = rows.filter(
         (s) =>
           s.type === "inbound-rtp" &&
           (s.kind === "video" || s.mediaType === "video"),
       );
-      const transport = rows.find(
-        (s) => s.type === "transport" && s.selectedCandidatePairId,
-      );
-      const pair = transport
+      const video = videos[0];
+      const transport = video?.transportId
+        ? stats.get(video.transportId)
+        : rows.find((s) => s.type === "transport" && s.selectedCandidatePairId);
+      const pair = transport?.selectedCandidatePairId
         ? stats.get(transport.selectedCandidatePairId)
         : rows.find(
             (s) =>
@@ -74,45 +72,197 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               direct.includes(remote?.candidateType)
             ? "direct"
             : "video";
-      const sample =
-        video &&
-        Number.isFinite(video.bytesReceived) &&
-        Number.isFinite(video.timestamp)
-          ? {
-              id: video.id,
-              path: pair?.id,
-              bytes: video.bytesReceived,
-              time: video.timestamp,
-            }
-          : null;
-      let bytesPerSecond = null;
+      const counter = (value, signed = false) =>
+        Number.isSafeInteger(value) && (signed || value >= 0) ? value : null;
+      let sample = video && Number.isFinite(video.timestamp)
+        ? {
+            id: video.id,
+            ssrc: video.ssrc,
+            path: pair?.id,
+            bytes: counter(video.bytesReceived),
+            frames: counter(video.framesDecoded),
+            received: counter(video.packetsReceived),
+            lost: counter(video.packetsLost, true),
+            time: video.timestamp,
+            unambiguous: videos.length === 1 && !!transport?.selectedCandidatePairId && !!pair?.id,
+          }
+        : null;
+      let bytesPerSecond = null, decodedFps = null, packetLossPercent = null;
       if (
-        sample &&
-        previous &&
-        sample.id === previous.id &&
-        sample.path === previous.path &&
-        sample.time > previous.time &&
-        sample.bytes >= previous.bytes
-      )
-        bytesPerSecond =
-          ((sample.bytes - previous.bytes) * 1000) /
-          (sample.time - previous.time);
+        sample && previous && sample.id === previous.id &&
+        sample.ssrc === previous.ssrc && sample.path === previous.path
+      ) {
+        const elapsed = sample.time - previous.time;
+        if (elapsed <= 0) sample = null;
+        else {
+          const delta = (metric) => {
+            const value = sample[metric], before = previous[metric];
+            return value !== null && before !== null && value >= before ? value - before : null;
+          };
+          const bytes = delta("bytes");
+          if (bytes !== null) bytesPerSecond = bytes * 1000 / elapsed;
+          if (elapsed <= 5000 && sample.unambiguous && previous.unambiguous) {
+            const frames = delta("frames"), received = delta("received"), lost = delta("lost");
+            if (frames !== null) decodedFps = frames * 1000 / elapsed;
+            if (received !== null && lost !== null && received + lost > 0)
+              packetLossPercent = lost * 100 / (received + lost);
+          }
+        }
+      }
       const latencyMs =
         Number.isFinite(pair?.currentRoundTripTime) &&
         pair.currentRoundTripTime >= 0
           ? pair.currentRoundTripTime * 1000
           : null;
-      return { transport: route, bytesPerSecond, latencyMs, sample };
+      const pick = (value, allowed) =>
+        typeof value === "string" && allowed.includes(value) ? value : null;
+      const candidateTypes = ["host", "srflx", "prflx", "relay"];
+      const networkTypes = [
+        "ethernet",
+        "wifi",
+        "cellular",
+        "vpn",
+        "bluetooth",
+        "unknown",
+      ];
+      const protocols = ["udp", "tcp", "tls"];
+      const path =
+        local || remote
+          ? {
+              localType: pick(local?.candidateType, candidateTypes),
+              remoteType: pick(remote?.candidateType, candidateTypes),
+              localNetwork: pick(local?.networkType, networkTypes),
+              protocol: pick(local?.protocol, protocols),
+              relayProtocol: pick(local?.relayProtocol, protocols),
+            }
+          : null;
+      return {
+        transport: route,
+        bytesPerSecond,
+        latencyMs,
+        decodedFps,
+        packetLossPercent,
+        sample: sample && [sample.bytes, sample.frames, sample.received, sample.lost].some((value) => value !== null) ? sample : null,
+        route: path,
+      };
     };
 
   /* END NETWORK_STATS */ const stage = find("stage"),
     image = find("image"),
     video = find("video"),
     cursor = find("cursor");
-  // Shared ambient backdrop. Minimal viewer embeds may omit its subtree.
+  const fastVideo =
+    config.lowLatencyVideo &&
+    typeof globalThis.MediaStreamTrackProcessor === "function"
+      ? document.createElement("canvas")
+      : null;
+  const fastVideoContext =
+    fastVideo?.getContext("2d", { desynchronized: true, alpha: false }) ??
+    null;
+  if (fastVideo && fastVideoContext) {
+    fastVideo.id = "video-fast";
+    fastVideo.setAttribute("aria-hidden", "true");
+    Object.assign(fastVideo.style, {
+      position: "absolute",
+      pointerEvents: "none",
+      display: "none",
+      zIndex: "2",
+    });
+    video.after(fastVideo);
+    listen(fastVideo, "contextlost", stopFastVideo);
+  }
+  let fastVideoFeed = null;
+  function stopFastVideo() {
+    if (fastVideoFeed) fastVideoFeed.stop();
+    fastVideoFeed = null;
+    if (fastVideo) fastVideo.style.display = "none";
+  }
+  function startFastVideo(track) {
+    stopFastVideo();
+    if (!fastVideoContext || !fastVideo.isConnected || fastVideoContext.isContextLost?.()) return;
+    const afterIdle = config.lowLatencyVideo === "after-idle";
+    if (afterIdle && typeof video.requestVideoFrameCallback !== "function") return;
+    let copy, reader;
+    try {
+      copy = track.clone();
+      reader = new globalThis.MediaStreamTrackProcessor({
+        track: copy,
+      }).readable.getReader();
+    } catch {
+      copy?.stop();
+      return;
+    }
+    let stopped = false;
+    const previousVisibility = video.style.visibility;
+    const idleGapMs = 250, motionGapMs = 90, motionFrames = 5;
+    let lastDecodedAt = null, continuous = 0, paintedRtp = null, handoff = null;
+    function returnToVideo(_, metadata) {
+      handoff = null;
+      if (stopped) return;
+      if (!Number.isInteger(metadata?.rtpTimestamp)) {
+        stopFastVideo();
+        return;
+      }
+      if (continuous >= motionFrames && metadata.rtpTimestamp === paintedRtp) {
+        video.style.visibility = previousVisibility;
+        fastVideo.style.display = "none";
+      }
+    }
+    const feed = {
+      stop() {
+        stopped = true;
+        if (handoff !== null) video.cancelVideoFrameCallback?.(handoff);
+        video.style.visibility = previousVisibility;
+        reader.cancel().catch(() => {});
+        copy.stop();
+      },
+    };
+    fastVideoFeed = feed;
+    const pump = async () => {
+      try {
+        while (!stopped) {
+          const { value: frame, done } = await reader.read();
+          if (done) break;
+          try {
+            if (stopped) break;
+            if (afterIdle) {
+              const now = performance.now();
+              const gap = lastDecodedAt === null ? 0 : now - lastDecodedAt;
+              lastDecodedAt = now;
+              if (!videoPresented || (fastVideo.style.display !== "block" && gap <= idleGapMs))
+                continue;
+              paintedRtp = frame.metadata?.()?.rtpTimestamp;
+              if (!Number.isInteger(paintedRtp)) break;
+              continuous = gap <= motionGapMs ? continuous + 1 : 0;
+            }
+            const width = frame.displayWidth,
+              height = frame.displayHeight;
+            if (fastVideo.width !== width || fastVideo.height !== height) {
+              fastVideo.width = width;
+              fastVideo.height = height;
+            }
+            fastVideoContext.drawImage(frame, 0, 0, width, height);
+            if (videoPresented && fastVideo.style.display !== "block") {
+              fastVideo.style.display = "block";
+              video.style.visibility = "hidden";
+            }
+            if (afterIdle && continuous >= motionFrames && handoff === null)
+              handoff = video.requestVideoFrameCallback(returnToVideo);
+          } finally {
+            frame.close();
+          }
+        }
+      } catch {}
+      if (fastVideoFeed === feed) stopFastVideo();
+    };
+    pump();
+  }
   const bg = find("bg") || null,
     bgCanvas = find("bg-canvas") || null,
     bgContext = bgCanvas ? bgCanvas.getContext("2d") : null;
+  const reducedBackdrop =
+    config.desktop ||
+    (!config.nativeMedia && /\bAndroid\b/i.test(window.navigator?.userAgent || ""));
   let dw = 1920,
     dh = 1080,
     viewerSized = false,
@@ -131,14 +281,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     pc = null,
     dc = null,
     seq = 0,
+    moveSeq = 0,
     generation = 0,
     epoch = null,
     gestureFrame = null;
   let remoteCursor = null,
     lastLocalMove = 0,
     localCursorAwake = false;
-  // The lower native pad is always relative input, independently of the video
-  // surface's touch mode. Keep its contact alive while the finger pauses too.
   let nativeTouchpad = null;
   let touchCursor = null,
     touchCursorTimer = null,
@@ -148,10 +297,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   let pending = [],
     pendingSince = 0,
     sending = false,
-    // Deadline while a paste shortcut holds the queue (desktop only; 0 = open),
-    // and which modifier is copy/paste on the controlled computer.
     inputGateUntil = 0,
     clipboardModifier = "control",
+    pasteOnHost = false,
+    hostPaste = null,
+    hostPasteSerial = 0,
     cx = 0.5,
     cy = 0.5,
     drag = false,
@@ -161,8 +311,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     hold = null,
     moved = false;
   const pointers = new Map();
-  // Device touch (a plugin live screen): fingers are touches on the device, never
-  // a mouse or a local pan/zoom. A device without touch input takes no contacts.
   let deviceTouch = false,
     deviceTouchMax = 0;
   const deviceContacts = new Map();
@@ -177,14 +325,22 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const keyboardInput = find("keyboard-input");
   let keyboardEnabled = false,
+    resumeKeyboard = false,
     composing = false;
   const keyboardSentinel = "\u200b";
   function resetKeyboard() {
     keyboardInput.value = keyboardSentinel;
     keyboardInput.setSelectionRange(1, 1);
   }
-  function showKeyboard(enabled) {
+  function showKeyboard(enabled, recovering = false) {
+    resumeKeyboard =
+      recovering &&
+      config.desktop &&
+      !document.hidden &&
+      document.activeElement === keyboardInput &&
+      document.hasFocus();
     keyboardEnabled = enabled && control;
+    if (config.desktop) keyboardInput.readOnly = !keyboardEnabled;
     if (!keyboardEnabled) {
       composing = false;
       resetKeyboard();
@@ -193,8 +349,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     if (composing) return;
     if (config.desktop && document.activeElement === keyboardInput) return;
-    // Keep focus inside the native evaluateJavaScript call; WebKit can reject
-    // keyboard presentation after requestAnimationFrame loses user activation.
     keyboardInput.blur();
     resetKeyboard();
     keyboardInput.focus({ preventScroll: true });
@@ -209,7 +363,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!keyboardEnabled || !control || composing) return;
     const text = keyboardInput.value.replace(keyboardSentinel, "");
     if (text) {
-      // Text packets have a UTF-16 budget; never split a surrogate pair.
       let chunk = "";
       for (const character of text) {
         if (chunk.length + character.length > 4096) {
@@ -255,8 +408,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     wheelY = null;
     wheelGrip.style.transform = "translateY(0px)";
   }
-  let statsTimer = null,
-    statsSample = null;
+  listen(document, "visibilitychange", () => {
+    if (document.hidden) resumeKeyboard = false;
+    resetStats();
+  });
   const post = (message) => postMessage({ ...message, epoch });
   const clamp = (v) => Math.max(0, Math.min(1, v));
   let fillHeight = false;
@@ -275,11 +430,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     manualViewMoved = false,
     followRest = null,
     shown = null;
-  // Insets guide centering and pan limits without clipping the full-screen
-  // video surface or adding an opaque strip beside the Dynamic Island.
-  // Keep the host's requested insets intact: a skin/posture update can arrive
-  // before the WebView grows from its old frame. Bound against the live size
-  // when laying out, so that resize restores the complete reserved region.
   const insetForSize = (inset, size) => Math.min(inset, Math.max(0, size - 1));
   const viewportTop = () => insetForSize(viewportTopInset, stage.clientHeight);
   const viewportBottom = () =>
@@ -297,9 +447,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         viewportLeft() -
         (fillHeight ? insetForSize(viewportRightInset, stage.clientWidth) : 0),
     );
-  // Center between the measured top controls and the keyboard edge (stage bottom).
-  // The usable center is (topInset + stageHeight) / 2, so shift by topInset / 2.
-  // Keep the fitted size and cap the shift when the desktop is too tall to fit.
   const verticalOffset = (height) =>
     (usesViewportInsets() ? viewportTop() : 0) +
     (fillHeight
@@ -330,7 +477,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             zoom,
             fx,
             fy,
-            // Mobile fits both axes; retain Desktop scale semantics.
             config.desktop ? fillHeight && !viewerSized : false,
             config.desktop ? 1 : 0.1,
           );
@@ -341,18 +487,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       y: viewportHeight() / 2 + verticalOffset(r.height) - (centered ? 0.5 : fy) * r.height,
     };
   };
-  // 0 at fit, 1 at the pinch limit for the current viewport and display.
   const zoomProgress = (r = layout()) =>
     r.maxZoom > 1
       ? Math.max(0, Math.min(1, (zoom - 1) / (r.maxZoom - 1)))
       : 0;
-  // The backdrop uses 5% / 90% / 5% source segments. The middle 90%
-  // keeps the fitted picture's scale; each outer 5% stretches uniformly
-  // to fill the remaining space, horizontally or vertically as needed.
-  // Zoom and pan never move the backdrop: where the picture covers it, the
-  // opaque picture simply occludes it, so input mapping stays uniform. Returns
-  // null when the fitted picture already covers the stage, unless a Desktop
-  // viewer has shrunk its foreground below fit and still needs the backdrop.
   const bgEdgeFraction = 0.05;
   const bgCenterFraction = 1 - 2 * bgEdgeFraction;
   function backgroundSegments(vw, vh, dw, dh, fill, includeFitted = false) {
@@ -378,14 +516,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     return null;
   }
-  // Native video renders beneath this WebView, so z-order cannot hide the
-  // status behind the picture; cut the picture's rectangle out instead.
-  // Measure the status only after its text or the stage changes, not per frame.
   let statusOrigin = null;
   function clipNetworkStatus(r = layout()) {
     const status = find("network-status");
     if (!status) return;
-    if (!nativeVideoActive || status.style.display === "none") {
+    if (!nativeVideoActive || status.style.display === "none" || status.hasAttribute("data-quality")) {
       status.style.clipPath = "";
       return;
     }
@@ -398,7 +533,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     status.style.clipPath = `polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,${left}px ${top}px,${right}px ${top}px,${right}px ${bottom}px,${left}px ${bottom}px,${left}px ${top}px)`;
   }
   function paintBackground() {
-    if (nativeVideoActive) {
+    if (nativeVideoActive || (!epoch && !image.src)) {
       if (bg) bg.style.display = "none";
       return;
     }
@@ -422,13 +557,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       stopBackgroundLoop();
       return;
     }
+    if (
+      reducedBackdrop &&
+      bgLoopFrame !== null &&
+      bgAxis === seg.axis &&
+      bgLayout?.vw === vw && bgLayout.vh === vh &&
+      bgLayout.w === seg.w && bgLayout.h === seg.h
+    ) return;
+    bgLayout = { vw, vh, w: seg.w, h: seg.h };
     bg.style.display = "block";
     bgAxis = seg.axis;
-    // The ambient layer also fills the notch and the area beneath native
-    // controls. Only the interactive picture respects viewport insets.
     const originX = 0;
-    // Source segments are resolved at draw time from the live source dimensions;
-    // these dest rects only encode where each segment lands on the stage.
     bgRects =
       seg.axis === "x"
         ? [
@@ -471,10 +610,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               h: seg.sideH,
             },
           ];
-    // Keep the backing store at stage resolution (capped) so the stretched
-    // edges stay crisp without oversized allocations.
-    bgDpr = Math.min(2, window.devicePixelRatio || 1);
-    const bw = Math.round(stage.clientWidth * bgDpr),
+    bgDpr = reducedBackdrop ? 0.25 : Math.min(2, window.devicePixelRatio || 1);
+    const bw = Math.round(vw * bgDpr),
       bh = Math.round(vh * bgDpr);
     if (bgCanvas.width !== bw || bgCanvas.height !== bh) {
       bgCanvas.width = bw;
@@ -483,30 +620,26 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     scheduleBackgroundDraw();
     startBackgroundLoop();
   }
-  // One canvas, three draws: each source segment stretches into whatever bar
-  // the picture leaves open. The live video feeds it once presented; until
-  // then the decoded JPEG frame does, so the backdrop always matches the
-  // picture's own pixels and scale in the center segment.
   let bgRects = null,
+    bgLayout = null,
     bgAxis = "x",
     bgDpr = 1,
     bgDrawFrame = null,
-    bgLoopFrame = null;
+    bgLoopFrame = null,
+    bgDrawnAt = -Infinity,
+    bgTrailing = null;
+  const bgIntervalMs = reducedBackdrop ? 100 : 0;
   function drawBackground() {
     if (!bgContext || !bgRects) return;
     const useVideo =
       videoPresented && video.videoWidth > 0 && video.videoHeight > 0;
     const src = useVideo ? video : image;
-    // drawImage source rects live in the source's own pixel space, which can
-    // differ from dw/dh; fractions of the real bitmap keep every segment lined
-    // up with what the picture element actually shows.
     const sw = useVideo ? video.videoWidth : image.naturalWidth;
     const sh = useVideo ? video.videoHeight : image.naturalHeight;
-    // Cursor updates can schedule a repaint while the next JPEG is loading.
-    // Keep the last backdrop until the replacement has drawable pixels.
     if ((!useVideo && !image.complete) || !(sw > 0 && sh > 0)) return;
+    bgDrawnAt = performance.now();
     bgContext.setTransform(bgDpr, 0, 0, bgDpr, 0, 0);
-    bgContext.clearRect(0, 0, stage.clientWidth, stage.clientHeight);
+    bgContext.clearRect(0, 0, bgCanvas.width / bgDpr, bgCanvas.height / bgDpr);
     const horizontal = bgAxis === "x";
     const sourceLength = horizontal ? sw : sh;
     const cuts = [0, bgEdgeFraction, 1 - bgEdgeFraction, 1];
@@ -546,26 +679,37 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const frame = video.requestVideoFrameCallback(() => {
       if (bgLoopFrame !== frame) return;
       bgLoopFrame = null;
-      drawBackground();
+      drawStreamingBackground();
       startBackgroundLoop();
     });
     bgLoopFrame = frame;
   }
-  // Only the streaming loop stops here; a pending one-shot draw is harmless
-  // (it re-paints the preserved frame) and must survive reconnects.
+  function drawStreamingBackground() {
+    const wait = bgIntervalMs - (performance.now() - bgDrawnAt);
+    if (wait <= 0) {
+      clearTimeout(bgTrailing);
+      bgTrailing = null;
+      drawBackground();
+    } else if (bgTrailing === null)
+      bgTrailing = setTimeout(() => {
+        bgTrailing = null;
+        drawBackground();
+      }, wait);
+  }
   function stopBackgroundLoop() {
     if (bgLoopFrame !== null) video.cancelVideoFrameCallback?.(bgLoopFrame);
     bgLoopFrame = null;
+    clearTimeout(bgTrailing);
+    bgTrailing = null;
   }
   function clearBackground() {
     stopBackgroundLoop();
+    if (bgDrawFrame !== null) cancelAnimationFrame(bgDrawFrame);
+    bgDrawFrame = null;
     bgRects = null;
-    // Resizing a canvas resets its bitmap; same-value assignment still clears.
     if (bgCanvas) bgCanvas.width = bgCanvas.width;
   }
   listen(image, "load", () => scheduleBackgroundDraw());
-  // Older WebViews update the ambient layer on media progress, never with an
-  // idle display-refresh loop. Geometry changes still get a one-shot repaint.
   listen(video, "timeupdate", () => {
     if (videoPresented && typeof video.requestVideoFrameCallback !== "function")
       scheduleBackgroundDraw();
@@ -573,12 +717,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function panBounds(r) {
     const vw = viewportWidth(),
       vh = viewportHeight();
-    // Automatic cursor/keyboard positioning grows edge clearance with zoom.
-    // Manual phone gestures can use that travel even at or below fit; each axis
-    // reaches at most 240 points or 40% of its viewport.
     const ramp = Math.min(0.5, r.maxZoom - 1);
-    // On a phone, fit is only a snap point: retain panning travel even at or
-    // below it. Desktop keeps the existing zoom-dependent edge clearance.
     const grown =
       !config.desktop && (manualViewMoved || zoom < 1)
         ? 1
@@ -600,8 +739,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       minY: y.min + verticalOffset(r.height),
       maxY: y.max + verticalOffset(r.height),
     };
-    // A camera position required to expose the cursor is a valid resting point,
-    // not elastic overshoot. Preserve it across the next pan/pinch handoff.
     if (followRest) {
       const restX = viewportLeft() + vw / 2 - followRest.fx * r.width,
         restY = vh / 2 + verticalOffset(r.height) - followRest.fy * r.height;
@@ -615,8 +752,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     return bounds;
   }
   const bounded = (v, min, max) => Math.max(min, Math.min(max, v));
-  // Convert displayed overshoot back to finger travel before the next delta,
-  // so reversing direction unwinds smoothly without an edge jump.
   function rubber(v, min, max, inverse = false) {
     const edge = bounded(v, min, max),
       d = v - edge;
@@ -641,7 +776,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const left = viewportLeft(),
       right = left + viewportWidth(),
       bottom = Math.max(1, stage.clientHeight - viewportBottom());
-    // Keep the entire cursor, including its hotspot offset, clear of chrome.
     const minX = Math.min(right - 1, left + margin + hotX),
       minY = Math.min(
         bottom - 1,
@@ -654,7 +788,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       maxY: Math.max(minY, bottom - margin - (h - hotY)),
     };
   }
-  // Same test the camera uses: zoom, or a desktop wider/taller than the view.
   const cursorCanHide = (r) =>
     zoom > 1 ||
     r.width > viewportWidth() ||
@@ -663,8 +796,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     r.x + r.width > viewportLeft() + viewportWidth() ||
     r.y < (usesViewportInsets() ? viewportTop() : 0) ||
     r.y + r.height > stage.clientHeight - viewportBottom();
-  // Move by the least needed to bring a covered cursor back inside the safe
-  // margin; a cursor that is wholly on screen already stays where it is.
   const revealedBy = (px, py) => {
     const seen = cursorViewport(0),
       safe = cursorViewport();
@@ -679,7 +810,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           : 0,
     };
   };
-  // Settle inside the pan limits, then move only as far as the cursor needs.
   function revealCursor() {
     stopPanAnimation();
     followRest = null;
@@ -700,8 +830,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const r = layout(),
       v = cursorViewport();
     if (cursorNeedsEntry) {
-      // Re-enter at the nearest visible edge; do not pull a manually positioned
-      // desktop back to the old off-screen cursor before applying this movement.
       cx = clamp((bounded(r.x + cx * r.width, v.minX, v.maxX) - r.x) / r.width);
       cy = clamp(
         (bounded(r.y + cy * r.height, v.minY, v.maxY) - r.y) / r.height,
@@ -729,8 +857,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function settlePan(snap = false, endedPinch = false) {
     stopPanAnimation();
     const r = layout(), fromZoom = zoom;
-    // The fingers always own the scale. Magnetism is evaluated only after the
-    // last finger lifts, symmetrically for enlargement and reduction near fit.
     const fitSnap = snap && endedPinch && !config.desktop && zoom >= 0.8 && zoom <= 1.2;
     const targetZoom = fitSnap ? 1 : zoom;
     zoom = targetZoom;
@@ -740,8 +866,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (snap && !config.desktop && targetZoom === 1) {
       const centerX = viewportLeft() + (viewportWidth() - target.width) / 2,
         centerY = verticalOffset(target.height) + (viewportHeight() - target.height) / 2;
-      // A visible release zone makes returning to fit easy, without resisting
-      // the drag. Cap it on larger screens so deliberate offsets stay put.
       const snapX = Math.min(96, viewportWidth() * 0.2),
         snapY = Math.min(96, viewportHeight() * 0.2);
       if (fitSnap || Math.abs(x - centerX) <= snapX) x = centerX;
@@ -772,21 +896,26 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     };
     panAnimation = requestAnimationFrame(tick);
   }
-  function render() {
+  let portraitWidth = 0;
+  function setPortraitCrop(width) {
+    if (!Number.isInteger(width) || width < 0 || width > 16384 || width === portraitWidth)
+      return;
+    portraitWidth = width;
+    render();
+  }
+  function render(resendViewport = false) {
     const r = layout();
-    const v = cursorViewport(0),
-      shownX = r.x + cx * r.width,
-      shownY = r.y + cy * r.height;
+    const previous = shown;
     shown = {
       ...r,
       stageWidth: stage.clientWidth,
-      cursorVisible:
-        shownX >= v.minX &&
-        shownX <= v.maxX &&
-        shownY >= v.minY &&
-        shownY <= v.maxY,
+      cursorBounds: cursorViewport(0),
     };
-    if (config.nativeMedia && epoch)
+    if (
+      config.nativeMedia && epoch &&
+      (resendViewport || !previous || previous.x !== r.x || previous.y !== r.y ||
+        previous.width !== r.width || previous.height !== r.height)
+    )
       post({
         type: "nativeViewport",
         fillHeight: false,
@@ -815,8 +944,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       directTouch && !touchFeedback && !reducedMotion.matches
         ? "opacity 120ms ease-out"
         : "none";
-    for (const el of [image, video]) {
-      el.style.width = r.width + "px";
+    for (const el of fastVideo ? [image, video, fastVideo] : [image, video]) {
+      const crop = el !== image && portraitWidth >= 64 ? Math.ceil(portraitWidth / 4) * 4 - portraitWidth : 0;
+      el.style.width = r.width * (crop ? 1 + crop / portraitWidth : 1) + "px";
+      if (el !== image)
+        el.style.clipPath = crop ? "inset(0 " + r.width * crop / portraitWidth + "px 0 0)" : "";
       el.style.height = r.height + "px";
       el.style.left = r.x + "px";
       el.style.top = r.y + "px";
@@ -857,8 +989,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           : "none";
     }
     if (config.desktop) {
-      // Let the local OS own pointer size, DPI and accessibility preferences.
-      // Never use a remote URL or bitmap as the desktop's native cursor.
       cursor.style.display = "none";
       const shape = remoteCursor?.shape;
       stage.style.cursor =
@@ -887,7 +1017,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           : "default";
     }
   }
-  // Literal source is required: Hermes function.toString() yields bytecode.
   function validCursor(v) {
     return (
       !!v &&
@@ -922,7 +1051,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!validCursor(value)) return;
     if (!remoteCursor || remoteCursor.png !== value.png)
       cursorImage.src = "data:image/png;base64," + value.png;
-    // Keep delayed host coordinates from pulling the local touchpad backwards.
     const nativeOwnsCursor = nativeTouchpad &&
       (nativeTouchpad.down ||
         performance.now() - Math.max(lastLocalMove, nativeTouchpad.endedAt ?? 0) <= 200);
@@ -939,20 +1067,72 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     remoteCursor = value;
     render();
   }
-  function resetCursor() {
+  function clearCursor() {
     clearTimeout(touchCursorTimer);
     touchCursorVisible = false;
     touchCursor = null;
     localCursorAwake = false;
     remoteCursor = null;
     cursorImage.removeAttribute("src");
+  }
+  function resetCursor() {
+    clearCursor();
     render();
   }
-  function queue(event) {
+  let dcFlushTimer = null;
+  let lastDcFlush = -Infinity;
+  const DIRECT_INPUT_COALESCE_MS = 4;
+  let nativeFlushScheduled = false;
+  function isUnorderedMoveBatch(events) {
+    return (
+      events.length > 0 &&
+      events.every(
+        (event) =>
+          event.kind === "move" || (event.kind === "touch" && onlyMoves(event)),
+      )
+    );
+  }
+  function directChannelReady() {
+    return (
+      !pasteOnHost &&
+      pc?.connectionState === "connected" &&
+      dc &&
+      dc.readyState === "open" &&
+      dc.bufferedAmount < 16384
+    );
+  }
+  function scheduleDirectFlush(immediate) {
+    if (sending || hostPaste || inputGateUntil) return;
+    if (nativeVideoActive) {
+      if (nativeFlushScheduled) return;
+      nativeFlushScheduled = true;
+      Promise.resolve().then(() => {
+        nativeFlushScheduled = false;
+        if (nativeVideoActive && epoch && control) flush();
+      });
+      return;
+    }
+    if (!directChannelReady()) return;
+    const now = performance.now();
+    const wait = immediate
+      ? 0
+      : Math.max(0, DIRECT_INPUT_COALESCE_MS - (now - lastDcFlush));
+    if (wait === 0) {
+      clearTimeout(dcFlushTimer);
+      dcFlushTimer = null;
+      flush();
+      return;
+    }
+    if (dcFlushTimer === null) {
+      dcFlushTimer = setTimeout(() => {
+        dcFlushTimer = null;
+        flush();
+      }, wait);
+    }
+  }
+  function queue(event, deferFlush = false) {
     if (!control) return;
     if (!pending.length) pendingSince = performance.now();
-    // Remote visibility can remain hidden after synthetic mouse movement. Wake
-    // the local touchpad cursor until the host reports a visible cursor again.
     if (event.kind === "move" && (mode === "pointer" || nativeTouchpad)) localCursorAwake = true;
     if (event.kind === "key" || event.kind === "text") {
       localCursorAwake = false;
@@ -963,7 +1143,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const tail = pending[pending.length - 1];
     if (event.kind === "move" && tail?.kind === "move")
       pending[pending.length - 1] = event;
-    // A touch snapshot that only moves the same contacts replaces the previous one.
     else if (
       event.kind === "touch" &&
       tail?.kind === "touch" &&
@@ -972,8 +1151,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       tail.touches.map((t) => t.id).join() === event.touches.map((t) => t.id).join()
     )
       pending[pending.length - 1] = event;
-    // Coalesce only adjacent scrolls, preserving button/key ordering. Bound the
-    // accumulated distance so a delayed ACK cannot replay a large scroll backlog.
     else if (event.kind === "scroll" && tail?.kind === "scroll") {
       tail.dx = Math.max(-2000, Math.min(2000, tail.dx + event.dx));
       tail.dy = Math.max(-2000, Math.min(2000, tail.dy + event.dy));
@@ -982,21 +1159,24 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       pending = [{ kind: "release" }];
       control = false;
       post({ type: "inputOverflow" });
+      return;
+    }
+    if (!deferFlush) {
+      const coalesced =
+        event.kind === "move" ||
+        event.kind === "scroll" ||
+        (event.kind === "touch" && onlyMoves(event));
+      scheduleDirectFlush(!coalesced);
     }
   }
   let tapRelease = null;
   function flush() {
-    if (!pending.length) return;
-    // A paste shortcut waits for the controller to push the local clipboard
-    // first. That hold is deliberate (and each further paste re-arms it), so
-    // the batch's freshness clock only starts once the gate opens.
+    if (!pending.length || hostPaste) return;
     if (inputGateUntil) {
       if (performance.now() < inputGateUntil) return;
       inputGateUntil = 0;
       pendingSince = performance.now();
     }
-    // Input is an intent about the picture the user saw, not durable work.
-    // Never replay old clicks/typing after a stalled ACK or data channel drains.
     if (performance.now() - pendingSince >= 2000) {
       pending = [];
       control = false;
@@ -1006,22 +1186,36 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     if (sending) return;
-    // Do not route around a congested live data channel: the relay could
-    // overtake its already-buffered key/button events and reorder input.
-    if (pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
-    const events = pending.splice(0, 64),
-      sequence = ++seq;
+    const pasteAt = pending.findIndex((event) => event.kind === "hostPaste");
+    if (pasteAt === 0) {
+      hostPaste = pending.shift();
+      post({ type: "clipboardIntent", action: "paste", pasteId: hostPaste.id });
+      return;
+    }
+    if (!pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
+    const events = pending.splice(0, pasteAt < 0 ? 64 : Math.min(64, pasteAt));
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
     if (fieldTap) tapRelease = null;
-    if (
-      pc?.connectionState === "connected" &&
-      dc &&
-      dc.readyState === "open" &&
-      dc.bufferedAmount < 16384
-    ) {
+    if (directChannelReady()) {
+      clearTimeout(dcFlushTimer);
+      dcFlushTimer = null;
+      lastDcFlush = performance.now();
+      const useMoveChannel =
+        !fieldTap &&
+        isUnorderedMoveBatch(events) &&
+        moveDc &&
+        moveDc.readyState === "open" &&
+        moveDc.bufferedAmount < 16384;
       try {
-        dc.send(JSON.stringify({ sequence, events }));
-        if (fieldTap) post({ type: "fieldTap", sequence });
+        if (useMoveChannel) {
+          const sequence = ++moveSeq;
+          moveDc.send(JSON.stringify({ sequence, after: lastChannelSequence, events }));
+        } else {
+          const sequence = ++seq;
+          dc.send(JSON.stringify({ sequence, events }));
+          lastChannelSequence = sequence;
+          if (fieldTap) post({ type: "fieldTap", sequence });
+        }
       } catch {
         pending = [];
         control = false;
@@ -1029,13 +1223,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         post({ type: "inputOverflow" });
       }
     } else {
+      const sequence = ++seq;
       sending = true;
       post({ type: "input", sequence, events, ...(fieldTap ? { fieldTap: true } : {}) });
     }
   }
   const inputTimer = setInterval(() => {
-    // Hold displacement controls speed, even without further pointer moves.
-    // Skip missed ticks while awaiting ACK instead of building a scroll backlog.
     if (wheelY?.moved && !sending) {
       const offset = Math.max(-24, Math.min(24, wheelY.y - wheelY.start));
       if (Math.abs(offset) > 4)
@@ -1043,7 +1236,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     flush();
   }, 33);
-  cleanups.push(() => clearInterval(inputTimer));
+  cleanups.push(() => {
+    clearInterval(inputTimer);
+    clearTimeout(dcFlushTimer);
+    dcFlushTimer = null;
+  });
   function release() {
     deviceContacts.clear();
     nativeTouchpad = null;
@@ -1052,11 +1249,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clearTimeout(hold);
     if (gestureFrame !== null) cancelAnimationFrame(gestureFrame);
     gestureFrame = null;
-    // A paste still waiting for its clipboard push is abandoned, never sent
-    // late; the release itself must reach the computer at once.
     if (inputGateUntil) {
       inputGateUntil = 0;
       pending = [];
+    }
+    if (hostPaste || pending.some((event) => event.kind === "hostPaste")) {
+      pending = [];
+      if (hostPaste) hostPaste.modifiers = [];
+      forgetKeys();
     }
     if (control) {
       queue({ kind: "release" });
@@ -1133,7 +1333,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!e.nativeInput) wheel.setPointerCapture(e.pointerId);
     wheelY = { id: e.pointerId, y: e.clientY, start: e.clientY, moved: false };
   });
-  // A small dead zone preserves middle clicks; displacement drives the timer.
   listenMouse(wheel, "pointermove", (e) => {
     if (!wheelY || wheelY.id !== e.pointerId) return;
     e.preventDefault();
@@ -1170,22 +1369,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       scrollMouse(e.key === "ArrowUp" ? -120 : 120);
     }
   });
-  function insideDesktop(p) {
-    const r = layout();
+  function insideDesktop(p, r = layout()) {
     return (
       p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
     );
   }
-  function point(p, constrain = true) {
-    const r = layout(), x = (p.x - r.x) / r.width, y = (p.y - r.y) / r.height;
-    // Host input is bounded to the desktop. A camera gesture may start in the
-    // surrounding space and must keep that actual anchor to avoid a jump.
+  function point(p, constrain = true, r = layout()) {
+    const x = (p.x - r.x) / r.width, y = (p.y - r.y) / r.height;
     return { x: constrain ? clamp(x) : x, y: constrain ? clamp(y) : y };
   }
   function onlyMoves(event) {
     return event.touches.every((t) => t.phase === "moved" || t.phase === "stationary");
   }
-  /** Device touch: every contact goes to the device; nothing pans or zooms the picture. */
   function deviceTouchInput(e) {
     e.preventDefault();
     if (!control) return;
@@ -1200,7 +1395,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       while (used.has(id)) id++;
       const p = point(local);
       deviceContacts.set(e.pointerId, { id, x: p.x, y: p.y, phase: "began" });
-      // A swipe that starts at the very edge is a system gesture (Home, back).
       if (deviceContacts.size === 1) {
         const r = layout(),
           band = Math.max(12, Math.min(28, Math.min(r.width, r.height) * 0.04));
@@ -1255,13 +1449,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const p = edgePointer;
     const dt = Math.min(32, Math.max(0, now - edgeTime)) / 1000;
     edgeTime = now;
-    // rAF timestamps describe the frame start and can precede the pointer
-    // handler's performance.now(). A zero-time first frame is not a boundary.
     if (dt === 0) {
       edgeFrame = requestAnimationFrame(edgePanTick);
       return;
     }
-    // A narrow edge band accelerates smoothly to 720 local pixels per second.
     const velocity = (position, extent) => {
       const band = Math.min(28, extent / 4);
       return position < band
@@ -1286,7 +1477,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     stopPanAnimation();
     manualViewMoved = true;
     place(x, y, r);
-    // Keep remote hover/drag attached to the local pointer as the picture moves.
     if (control) {
       const next = point(p);
       cx = next.x;
@@ -1296,8 +1486,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     render();
     edgeFrame = requestAnimationFrame(edgePanTick);
   }
-  function trackEdgePointer(e) {
-    const p = desktopPoint(e);
+  function trackEdgePointer(p, picture) {
     if (
       !epoch ||
       desktopPan ||
@@ -1305,7 +1494,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       p.x > viewportLeft() + viewportWidth() ||
       p.y < 0 ||
       p.y > viewportHeight() ||
-      !insideDesktop(p)
+      !insideDesktop(p, picture)
     ) {
       stopEdgePan();
       return;
@@ -1344,7 +1533,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         render();
       }, 450);
     }
-    queue({ kind: "button", button, down: true, x: cx, y: cy });
+    queue({ kind: "button", button, down: true, x: cx, y: cy }, true);
     const up = { kind: "button", button, down: false, x: cx, y: cy };
     if (!config.desktop && control && button === 0) tapRelease = up;
     queue(up);
@@ -1380,8 +1569,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (multi.kind !== "pinch") {
       const pinchSlop = Math.max(6, Math.min(12, multi.d * 0.04));
       if (span >= pinchSlop && span > travel * 0.65) {
-        // A parallel scroll may deliver its two pointer updates in different
-        // frames. Confirm separation briefly before taking over as a pinch.
         if (!multi.candidate)
           multi.candidate = {
             at: Date.now(),
@@ -1423,8 +1610,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         ),
       );
       if (touchAtFit() && requestedZoom > 1) {
-        // The centered picture has moved under the fingers since the pinch
-        // started. Anchor further enlargement to the picture at fit.
         zoom = 1;
         multi.anchor = point(next, false);
       }
@@ -1437,8 +1622,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         multi.anchor.y +
         (viewportHeight() / 2 + verticalOffset(r.height) - next.y) / r.height;
       if (!config.desktop && mode === "touch" && zoom > 1) {
-        // Bring any pan back continuously over the same near-fit range used
-        // on release. A pinch starting inside that range starts at full weight.
         const range = multi.zoom > 1 ? Math.min(0.2, multi.zoom - 1) : 0.2;
         const weight = Math.min(1, (zoom - 1) / range);
         fx = 0.5 + (fx - 0.5) * weight;
@@ -1455,23 +1638,19 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       const dx = next.x - multi.lastX,
         dy = next.y - multi.lastY;
       if (control && mode !== "pan") {
-        // Hosts scroll whatever is under the desktop cursor. Touch mode has no
-        // visible pointer, so aim it at the fingers once they are over the
-        // desktop; like taps, scrolling over the letterbox does nothing.
-        if (!multi.aimed && insideDesktop(next)) {
-          const p = point(next);
-          cx = p.x;
-          cy = p.y;
-          queue({ kind: "move", x: cx, y: cy });
-          multi.aimed = true;
-        }
-        // Hosts inject whole pixels; carry fractions so slow drags still scroll.
         const sx = multi.restX - dx,
           sy = multi.restY - dy,
           wx = Math.trunc(sx),
           wy = Math.trunc(sy);
         multi.restX = sx - wx;
         multi.restY = sy - wy;
+        if (!multi.aimed && (wx || wy) && insideDesktop(next)) {
+          const p = point(next);
+          cx = p.x;
+          cy = p.y;
+          queue({ kind: "move", x: cx, y: cy }, true);
+          multi.aimed = true;
+        }
         if (multi.aimed && (wx || wy))
           queue({
             kind: "scroll",
@@ -1484,6 +1663,29 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       multi.lastX = next.x;
       multi.lastY = next.y;
     }
+    render();
+  }
+  const SECOND_FINGER_GRACE_MS = 50;
+  function beginMobileDrag() {
+    if (!start || drag || !control || mode === "pan" || pointers.size !== 1 || heldMouse.size)
+      return false;
+    if (mode === "touch") {
+      if (!insideDesktop(start)) return false;
+      const p = point(start);
+      cx = p.x;
+      cy = p.y;
+    }
+    queue({ kind: "button", button: 0, down: true, x: cx, y: cy });
+    drag = true;
+    return true;
+  }
+  function beginPendingDrag() {
+    if (!start?.pendingDrag || !touchAtFit() || !beginMobileDrag()) return;
+    start.pendingDrag = false;
+    const p = point(last);
+    cx = p.x;
+    cy = p.y;
+    queue({ kind: "move", x: cx, y: cy });
     render();
   }
   listen(stage, "pointerdown", (e) => {
@@ -1515,26 +1717,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
       cursorNeedsEntry = true;
-      start = { x: e.clientX, y: e.clientY };
+      start = { x: e.clientX, y: e.clientY, time: performance.now() };
       last = start;
       moved = false;
       hold = setTimeout(() => {
-        if (
-          control &&
-          mode !== "pan" &&
-          !moved &&
-          pointers.size === 1 &&
-          !heldMouse.size &&
-          (mode !== "touch" || insideDesktop(start))
-        ) {
-          if (mode === "touch") {
-            const p = point(start);
-            cx = p.x;
-            cy = p.y;
-          }
-          queue({ kind: "button", button: 0, down: true, x: cx, y: cy });
-          drag = true;
-        }
+        if (!moved) beginMobileDrag();
       }, 400);
     } else {
       clearTimeout(hold);
@@ -1552,6 +1739,23 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       };
     }
   });
+  let rawMovePointer = null;
+  function desktopMove(e) {
+    const local = desktopPoint(e);
+    const picture = shown ?? layout();
+    trackEdgePointer(local, picture);
+    if (!control) return;
+    if (!heldMouse.size && !insideDesktop(local, picture)) return;
+    const p = point(local, true, picture);
+    cx = p.x;
+    cy = p.y;
+    queue({ kind: "move", x: cx, y: cy });
+  }
+  listen(stage, "pointerrawupdate", (e) => {
+    if (deviceTouch || !config.desktop || desktopPan?.id === e.pointerId) return;
+    rawMovePointer = e.pointerId;
+    desktopMove(e);
+  });
   listen(stage, "pointermove", (e) => {
     if (deviceTouch) return deviceTouchInput(e);
     if (config.desktop) {
@@ -1565,15 +1769,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pan(dx, dy);
         return;
       }
-      trackEdgePointer(e);
-      if (!control) return;
-      const local = desktopPoint(e);
-      if (!heldMouse.size && !insideDesktop(local)) return;
-      const p = point(local);
-      cx = p.x;
-      cy = p.y;
-      queue({ kind: "move", x: cx, y: cy });
-      render();
+      if (rawMovePointer === e.pointerId) return;
+      desktopMove(e);
       return;
     }
     if (!pointers.has(e.pointerId)) return;
@@ -1588,9 +1785,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       dx = now.x - last.x,
       dy = now.y - last.y;
     last = now;
-    if (Math.hypot(now.x - start.x, now.y - start.y) > 6) {
+    if (!moved && Math.hypot(now.x - start.x, now.y - start.y) > 6) {
       moved = true;
       clearTimeout(hold);
+      if (control && touchAtFit() && !drag && !heldMouse.size && insideDesktop(start)) {
+        const wait = SECOND_FINGER_GRACE_MS - (performance.now() - start.time);
+        if (wait > 0) {
+          start.pendingDrag = true;
+          hold = setTimeout(beginPendingDrag, wait);
+        } else beginMobileDrag();
+      }
     }
     if (
       !control ||
@@ -1635,8 +1839,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (gestureFrame !== null) cancelAnimationFrame(gestureFrame);
       gestureFrame = null;
     }
+    if (start?.pendingDrag) {
+      last = { x: e.clientX, y: e.clientY };
+      beginPendingDrag();
+    }
     pointers.delete(e.pointerId);
     if (drag) {
+      if (mode === "touch") {
+        const p = point({ x: e.clientX, y: e.clientY });
+        cx = p.x;
+        cy = p.y;
+      }
       queue({ kind: "button", button: 0, down: false, x: cx, y: cy });
       drag = false;
     } else if (
@@ -1658,8 +1871,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     start = null;
     last = null;
     const endedPinch = multi?.kind === "pinch";
-    // Keep the gesture kind while one finger is still down; do not snap until
-    // all fingers lift. A new pair or cancellation replaces/clears it normally.
     if (!pointers.size) multi = null;
     render();
     if (!pointers.size && manualViewMoved) settlePan(true, endedPinch);
@@ -1670,9 +1881,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     release();
     settlePan();
   });
-  listen(stage, "lostpointercapture", () => {
+  listen(stage, "lostpointercapture", (e) => {
     desktopPan = null;
-    if (config.desktop && heldMouse.size) release();
+    if (config.desktop ? heldMouse.size : pointers.has(e.pointerId)) release();
   });
   let wheelRestX = 0,
     wheelRestY = 0;
@@ -1688,8 +1899,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         }
         const factor =
           e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1;
-        // Hosts inject whole pixels; carry fractions so slow trackpad and
-        // scaled-display deltas still scroll.
         const sx = wheelRestX + e.deltaX * factor,
           sy = wheelRestY + e.deltaY * factor,
           wx = Math.trunc(sx) || 0,
@@ -1702,26 +1911,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           dx: Math.max(-2000, Math.min(2000, wx)),
           dy: Math.max(-2000, Math.min(2000, wy)),
         });
-        // Let the existing input tick coalesce trackpad bursts. Key/button
-        // edges still flush immediately, preserving their order with scrolls.
       },
       { passive: false },
     );
   listen(config.desktop ? stage : document, "contextmenu", (e) =>
     e.preventDefault(),
   );
-  // Scope selection suppression to the desktop surface, preserving the hidden
-  // textarea's native keyboard/IME editing and programmatic selection.
   listen(stage, "selectstart", (e) => e.preventDefault());
   listen(stage, "dragstart", (e) => e.preventDefault());
   const normalizedKey = (code) =>
     /^(Shift|Control|Alt|Meta)Right$/.test(code)
       ? code.replace(/Right$/, "Left")
       : code;
-  // Remote key state: a key is held from its first keydown until its keyup.
-  // macOS sends no keyup for keys first pressed while Command is held (Cmd+C);
-  // only those are released together with Command. Membership is decided once,
-  // on the not-held -> held transition, so auto-repeat never reclassifies a key.
   const hardwareKeys = new Set();
   const commandKeys = new Set();
   const isModifier = (code) => /^(Shift|Control|Alt|Meta)Left$/.test(code);
@@ -1739,7 +1940,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (code === "MetaLeft") {
       for (const held of commandKeys)
         if (hardwareKeys.delete(held) && send)
-          queue({ kind: "key", code: held, down: false });
+          queue({ kind: "key", code: held, down: false }, true);
       commandKeys.clear();
     }
     if (send) queue({ kind: "key", code, down: false });
@@ -1749,18 +1950,41 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     hardwareKeys.clear();
     commandKeys.clear();
   }
-  // Desktop only. Cmd/Ctrl+V holds the queue until the controller has pushed
-  // the local clipboard (or `inputGate` / the deadline releases it); Cmd/Ctrl+C
-  // and +X ask it to pull the computer's new copy soon after. Both are intents:
-  // the keys themselves still reach the computer unchanged.
+  function queueHostPaste() {
+    if (!pasteOnHost || !control) return;
+    queue({ kind: "hostPaste", id: ++hostPasteSerial, modifiers: [...hardwareKeys].filter(isModifier) });
+    flush();
+  }
   function clipboardShortcut(e, code) {
+    if (!config.desktop || e.altKey) return false;
+    const shiftInsertPaste =
+      clipboardModifier === "control" &&
+      e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      code === "Insert";
+    const ctrlInsertCopy =
+      clipboardModifier === "control" &&
+      e.ctrlKey &&
+      !e.shiftKey &&
+      !e.metaKey &&
+      code === "Insert";
     const chord = clipboardModifier === "meta" ? e.metaKey : e.ctrlKey;
-    if (!config.desktop || e.repeat || e.altKey || !chord) return;
-    if (code === "KeyV") {
+    const isPaste = (chord && code === "KeyV") || shiftInsertPaste;
+    const isCopy =
+      (chord && (code === "KeyC" || code === "KeyX")) || ctrlInsertCopy;
+    if (!isPaste && !isCopy) return false;
+    if (isPaste && pasteOnHost) {
+      if (!e.repeat) queueHostPaste();
+      return true;
+    }
+    if (e.repeat) return false;
+    if (isPaste) {
       inputGateUntil = performance.now() + 1200;
       post({ type: "clipboardIntent", action: "paste" });
-    } else if (code === "KeyC" || code === "KeyX")
+    } else if (isCopy)
       post({ type: "clipboardIntent", action: "copy" });
+    return false;
   }
   listen(document, "keydown", (e) => {
     if (config.desktop) {
@@ -1778,9 +2002,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       )
         return;
     }
-    // The focused textarea delivers characters through input (and editing
-    // keys through beforeinput). Forwarding their keydown too types twice on
-    // iOS, where the software keyboard reports both events.
     if (
       (config.desktop || keyboardEnabled) &&
       document.activeElement === keyboardInput &&
@@ -1796,7 +2017,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (control && validKeys.has(normalizedKey(e.code))) {
       e.preventDefault();
       const code = normalizedKey(e.code);
-      clipboardShortcut(e, code);
+      if (clipboardShortcut(e, code)) return;
       pressKey(code);
     }
   });
@@ -1804,12 +2025,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const code = normalizedKey(e.code);
     if (releaseKey(code, control && validKeys.has(code))) e.preventDefault();
   });
-  if (config.desktop)
+  if (config.desktop) {
+    listen(document, "focusin", () => {
+      resumeKeyboard = false;
+    });
     listen(keyboardInput, "blur", () => {
       forgetKeys();
       release();
     });
+  }
   listen(window, "blur", () => {
+    resumeKeyboard = false;
     release();
     settlePan();
   });
@@ -1820,11 +2046,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       height: usableHeight(),
     });
   }
-  // A height-only resize is the keyboard or a panel: hold a visible cursor
-  // where it was on screen, then move only as far as the new size requires.
   function keepCursorAcrossResize() {
     const before = shown;
-    if (!before?.cursorVisible) {
+    if (!before) return settlePan();
+    const bounds = before.cursorBounds;
+    const x = before.x + cx * before.width, y = before.y + cy * before.height;
+    if (x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY) {
       settlePan();
       return;
     }
@@ -1852,8 +2079,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     () => stopBackgroundLoop(),
     () => clearTimeout(touchCursorTimer),
   );
-  // Keep one bounded frame in this document only; never persist desktop pixels.
-  // Snapshot before detaching the track. A JPEG fallback already lives in image.
   function retainFrame() {
     if (
       !videoPresented ||
@@ -1873,17 +2098,28 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
       const context = canvas.getContext("2d");
       if (context) {
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const picture = fastVideo?.style.display === "block" ? fastVideo : video;
+        context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+        image.onload = null;
         image.src = canvas.toDataURL("image/jpeg", 0.7);
       }
     } catch {
-      /* Keep the previous compatibility frame if WebKit cannot read video. */
     } finally {
       canvas.width = 0;
       canvas.height = 0;
     }
   }
   /* BEGIN RTC */
+
+  var moveDc = null, lastChannelSequence = 0;
+  let statsTimer = null,
+    statsSample = null,
+    statsRevision = 0,
+    statsHidden = false;
+  function resetStats() {
+    statsSample = null;
+    statsRevision++;
+  }
 
   let trickleIce = false,
     attemptId = null,
@@ -1901,8 +2137,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function revealVideo(g) {
     post({ type: "videoFrameReady", attemptId });
-    // Keep the JPEG decoded and painted as a backing layer. Promote the video
-    // only after its first frame; removing the image exposes WebKit repaint gaps.
     videoPaintCallback = requestAnimationFrame(() => {
       if (g !== generation) return;
       videoPaintCallback = requestAnimationFrame(() => {
@@ -1948,6 +2182,30 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     remoteSeen = new Set(),
     exchangeUntil = 0,
     remoteComplete = false;
+  let hostFirst = null;
+  function deferIceCandidate(side, candidate) {
+    if (!hostFirst || !/ typ (srflx|relay)(?: |$)/i.test(candidate.candidate))
+      return false;
+    hostFirst[side].push(candidate);
+    return true;
+  }
+  function finishHostCheck(rtc, g) {
+    if (g !== generation || pc !== rtc || !hostFirst) return;
+    clearTimeout(hostFirst.timer);
+    const { local, remote } = hostFirst;
+    hostFirst = null;
+    localCandidates.push(...local);
+    for (const candidate of remote) {
+      rtc.addIceCandidate(candidate).catch(() => {
+        if (g === generation && rtc.connectionState !== "connected")
+          failRtc("candidates");
+      });
+    }
+    if (local.length && !icePending) {
+      clearTimeout(iceTimer);
+      pollIce();
+    }
+  }
   function clearRtcTimers() {
     for (const timer of [
       retryTimer,
@@ -1977,6 +2235,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clearRtcTimers();
     cancelVideoHandoff();
     videoPresented = false;
+    clearTimeout(hostFirst?.timer);
+    hostFirst = null;
     localCandidates = [];
     localAck = remoteAfter = 0;
     icePending = null;
@@ -1984,13 +2244,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     attemptId = null;
     clearInterval(statsTimer);
     statsTimer = null;
-    statsSample = null;
+    resetStats();
+    if (moveDc) moveDc.close();
     if (dc) dc.close();
     if (pc) pc.close();
     pc = null;
     dc = null;
+    moveDc = null;
+    lastChannelSequence = 0;
+    if (typeof stopFastVideo === "function") stopFastVideo();
     video.onplaying = null;
     video.srcObject = null;
+    if (typeof setPortraitCrop === "function") setPortraitCrop(0);
     video.style.display = "none";
     video.style.zIndex = "0";
     image.style.display = "block";
@@ -2005,10 +2270,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     release();
     closeRtc();
     post({ type: "fallback", attemptId: failedAttempt, reason });
-    // Local consent is bounded by the host's picker lifetime. Reuse this retry
-    // timer without consuming the finite network-recovery attempts.
     const capturePending = reason === "capture-pending";
-    if (canRetry && epoch && (capturePending || retries < net.retryMs.length)) {
+    const maxRetries =
+      reason === "connect-timeout" && !lastAttemptHadTurn
+        ? Math.min(1, net.retryMs.length)
+        : net.retryMs.length;
+    if (canRetry && epoch && (capturePending || retries < maxRetries)) {
       const delay = capturePending
         ? net.retryMs[net.retryMs.length - 1]
         : net.retryMs[retries++];
@@ -2078,16 +2345,21 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         const key = JSON.stringify(candidate);
         if (remoteSeen.has(key)) continue;
         if (remoteSeen.size >= net.maxCandidates) throw new Error();
-        await rtc.addIceCandidate(candidate);
+        if (!deferIceCandidate("remote", candidate))
+          await rtc.addIceCandidate(candidate);
         if (g !== generation) return;
         remoteSeen.add(key);
+        if (hostFirst && / typ host(?: |$)/i.test(candidate.candidate))
+          hostFirst.remoteHost = true;
       }
       if (g !== generation) return;
       localAck += batch.sent;
       remoteAfter = message.next;
       remoteComplete = message.complete === true;
       icePending = null;
-      if (!(
+      if (hostFirst && remoteComplete && !hostFirst.remoteHost)
+        finishHostCheck(rtc, g);
+      if (!icePending && !(
         remoteComplete &&
         rtc.iceGatheringState === "complete" &&
         localAck === localCandidates.length
@@ -2097,18 +2369,68 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (g === generation) failRtc("candidates");
     }
   }
+  const androidPlayback = new WeakMap();
+  function androidPlayoutAnswer(sdp) {
+    if (
+      config.desktop || config.nativeMedia || typeof MediaStream !== "function" ||
+      !/\bAndroid\b/i.test(window.navigator?.userAgent || "") || typeof sdp !== "string"
+    ) return sdp;
+    const sections = sdp.split(/(?=^m=)/m);
+    const audio = sections.filter((part) => part.startsWith("m=audio "));
+    const picture = sections.filter((part) => part.startsWith("m=video "));
+    if (audio.length !== 1 || picture.length !== 1) return sdp;
+    const streamId = (section) => {
+      const ids = section.match(/^a=msid:.*$/gm);
+      return ids?.length === 1 && !/^m=\w+ 0 |^a=(inactive|recvonly)$/m.test(section)
+        ? /^a=msid:([a-z0-9-]{1,56}) \S+$/i.exec(ids[0])?.[1]
+        : null;
+    };
+    const id = streamId(audio[0]);
+    if (!id || id === "-" || id !== streamId(picture[0])) return sdp;
+    const separate = "cindy-a-" + id;
+    const audioSection = audio[0].replace(
+      /^(a=(?:ssrc:\d+ )?msid:)(\S+)(?= )/gm,
+      (line, prefix, stream) => stream === id ? prefix + separate : line,
+    );
+    sections[sections.indexOf(audio[0])] = audioSection;
+    sections[0] = sections[0].replace(
+      /^a=msid-semantic:[ \t]*WMS[ \t]+(\S+)$/gm,
+      (line, stream) => stream === id ? line + " " + separate : line,
+    );
+    return sections.join("");
+  }
   async function receiveAnswer(message) {
     if (!pc || message.attemptId !== attemptId) return;
     const rtc = pc,
       g = generation;
     try {
-      await rtc.setRemoteDescription({ type: "answer", sdp: message.sdp });
+      const sdp = androidPlayoutAnswer(message.sdp);
+      const split = sdp !== message.sdp;
+      try {
+        if (split) androidPlayback.set(rtc, new MediaStream());
+        await rtc.setRemoteDescription({ type: "answer", sdp });
+      } catch (error) {
+        if (!split || g !== generation || pc !== rtc) throw error;
+        androidPlayback.delete(rtc);
+        await rtc.setRemoteDescription({ type: "answer", sdp: message.sdp });
+      }
       if (g !== generation) return;
       clearTimeout(deadlineTimer);
       deadlineTimer = setTimeout(() => {
         if (g === generation && rtc.connectionState !== "connected")
           failRtc("connect-timeout");
       }, net.connectMs);
+      if (hostFirst) {
+        if (localCandidates.some((c) => / typ host(?: |$)/i.test(c.candidate))) {
+          hostFirst.remoteHost = /^a=candidate:.* typ host(?: |$)/im.test(message.sdp);
+          hostFirst.timer = setTimeout(() => {
+            if (rtc.connectionState !== "connected") finishHostCheck(rtc, g);
+          }, 650);
+        } else {
+          localCandidates.push(...hostFirst.local);
+          hostFirst = null;
+        }
+      }
       exchangeUntil = Date.now() + net.exchangeMs;
       pollIce();
     } catch {
@@ -2140,37 +2462,98 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     configPending = false;
     clearTimeout(deadlineTimer);
     deadlineTimer = null;
-    await startRtc(generation, message.iceServers);
+    await startRtc(generation, message.iceServers, message.iceTransportPolicy);
   }
-  async function startRtc(g, servers) {
+  function isLinkLocalHostCandidate(line) {
+    const parts = String(line || "")
+      .trim()
+      .split(/\s+/);
+    if (
+      parts.length < 8 ||
+      !parts[0].startsWith("candidate:") ||
+      parts[6] !== "typ" ||
+      parts[7] !== "host"
+    )
+      return false;
+    const address = parts[4].split("%")[0].toLowerCase();
+    const ipv4 = address.startsWith("::ffff:") ? address.slice(7) : address;
+    const octets = /^169\.254\.(\d{1,3})\.(\d{1,3})$/.exec(ipv4);
+    if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
+    return /^fe[89ab][0-9a-f]:/.test(address);
+  }
+  let lastAttemptHadTurn = true;
+  function serversIncludeTurn(servers) {
+    if (!Array.isArray(servers)) return false;
+    return servers.some((entry) => {
+      const urls = Array.isArray(entry?.urls)
+        ? entry.urls
+        : typeof entry?.urls === "string"
+          ? [entry.urls]
+          : [];
+      return urls.some((u) => typeof u === "string" && /^turns?:/.test(u));
+    });
+  }
+  async function startRtc(g, servers, transportPolicy) {
+    lastAttemptHadTurn = serversIncludeTurn(servers);
     try {
-      const rtc = new RTCPeerConnection({ iceServers: servers });
+      const rtc = new RTCPeerConnection({
+        iceServers: servers,
+        ...(transportPolicy === "relay" || transportPolicy === "all"
+          ? { iceTransportPolicy: transportPolicy }
+          : {}),
+        bundlePolicy: "max-bundle",
+      });
       pc = rtc;
-      dc = rtc.createDataChannel("input-v1");
+      if (
+        typeof config !== "undefined" && config.desktop && trickleIce &&
+        transportPolicy !== "relay" &&
+        servers?.some((server) =>
+          [server.urls].flat().some((url) => /^turns?:/i.test(url)),
+        )
+      ) hostFirst = { local: [], remote: [], timer: null };
+      dc = rtc.createDataChannel("input-v1", { protocol: "portrait-crop-v1" });
+      if (typeof config !== "undefined" && config.desktop) {
+        dc.onclose = () => {
+          if (g === generation && pc === rtc)
+            post({ type: "channelClosed", attemptId });
+        };
+      }
+      const fastChannel = rtc.createDataChannel("input-move-v1", {
+        ordered: false,
+        maxRetransmits: 0,
+      });
+      moveDc = fastChannel && fastChannel !== dc ? fastChannel : null;
       rtc.addTransceiver("video", { direction: "recvonly" });
       rtc.addTransceiver("audio", { direction: "recvonly" });
       rtc.onicecandidate = ({ candidate }) => {
-        if (g !== generation || !candidate?.candidate || !trickleIce) return;
-        if (localCandidates.length >= net.maxCandidates) {
-          failRtc("candidate-limit", false);
+        if (
+          g !== generation ||
+          !candidate?.candidate ||
+          !trickleIce ||
+          isLinkLocalHostCandidate(candidate.candidate) ||
+          localCandidates.length + (hostFirst?.local.length ?? 0) >= net.maxCandidates
+        )
           return;
-        }
-        localCandidates.push({
+        const entry = {
           candidate: candidate.candidate,
           sdpMid: candidate.sdpMid,
           sdpMLineIndex: candidate.sdpMLineIndex,
           ...(candidate.usernameFragment
             ? { usernameFragment: candidate.usernameFragment }
             : {}),
-        });
-        // Gathering continues after the offer; the serial exchange flushes late addresses.
+        };
+        if (!deferIceCandidate("local", entry)) localCandidates.push(entry);
       };
       dc.onmessage = (e) => {
         try {
           if (g !== generation || pc !== rtc) return;
           if (typeof e.data !== "string" || e.data.length > 80000) return;
           const message = JSON.parse(e.data);
+          if (message.type === "portraitCrop" && typeof setPortraitCrop === "function")
+            setPortraitCrop(message.width);
           if (message.type === "cursor") receiveCursor(message.cursor);
+          if (message.type === "windowDisplay")
+            post({ type: "windowDisplay", id: message.id, serial: message.serial });
           if (
             message.type === "reply" &&
             typeof message.id === "string" &&
@@ -2195,31 +2578,67 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         } catch {}
       };
       let readingStats = false;
+      const canSample = () => g === generation && pc === rtc &&
+        rtc.connectionState === "connected" && !document.hidden && !statsHidden;
       statsTimer = setInterval(async () => {
-        if (readingStats || g !== generation) return;
+        if (readingStats || !canSample()) return;
         readingStats = true;
+        const revision = statsRevision;
         try {
           const stats = await rtc.getStats();
-          if (g !== generation || pc !== rtc) return;
+          if (!canSample() || statsRevision !== revision) return;
           const result = networkStats(stats, statsSample);
           statsSample = result.sample;
           post({
             type: "network",
+            attemptId,
             transport: result.transport,
             bytesPerSecond: result.bytesPerSecond,
             latencyMs: result.latencyMs,
+            decodedFps: result.decodedFps,
+            packetLossPercent: result.packetLossPercent,
+            ...(result.route ? { route: result.route } : {}),
           });
         } catch {
+          if (canSample() && statsRevision === revision) {
+            resetStats();
+            post({ type: "network", attemptId, transport: "video" });
+          }
         } finally {
           readingStats = false;
         }
       }, 1000);
       rtc.ontrack = (e) => {
         if (g !== generation) return;
-        video.srcObject = e.streams[0] || new MediaStream([e.track]);
+        const receiver = e.receiver;
+        if (receiver) {
+          try {
+            const targetMs = e.track.kind === "video" ? 0 : 20;
+            if ("jitterBufferTarget" in receiver)
+              receiver.jitterBufferTarget = targetMs;
+            if ("playoutDelayHint" in receiver)
+              receiver.playoutDelayHint = targetMs / 1000;
+          } catch {}
+        }
+        if (e.track.kind === "video") {
+          resetStats();
+          if (typeof startFastVideo === "function") startFastVideo(e.track);
+        }
+        const playback = androidPlayback.get(rtc);
+        if (playback) {
+          playback.addTrack(e.track);
+          if (video.srcObject !== playback) video.srcObject = playback;
+        } else {
+          video.srcObject = e.streams[0] || new MediaStream([e.track]);
+        }
+        if (
+          e.track.kind === "video" &&
+          typeof video.requestVideoFrameCallback === "function"
+        )
+          watchFirstFrame();
         video.play().catch(() => {});
       };
-      video.onplaying = () => {
+      const watchFirstFrame = () => {
         if (
           g !== generation ||
           videoPresented ||
@@ -2239,6 +2658,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           });
         } else waitForVideoFrame(g);
       };
+      video.onplaying = watchFirstFrame;
       rtc.onconnectionstatechange = () => {
         if (g !== generation) return;
         if (["failed", "closed"].includes(rtc.connectionState)) {
@@ -2246,6 +2666,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           return;
         }
         if (rtc.connectionState === "disconnected") {
+          if (hostFirst) {
+            exchangeUntil = Date.now() + net.disconnectedMs;
+            finishHostCheck(rtc, g);
+          }
+          resetStats();
           clearTimeout(stableTimer);
           stableTimer = null;
           if (!disconnectTimer) {
@@ -2330,9 +2755,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     switch (message.type) {
-      // A small control request routed over the live data channel. The host
-      // only receives it after advertising support; otherwise the parent uses
-      // the relay. `sent` tells the parent whether the channel took it.
       case "channelRequest": {
         const id =
           typeof message.id === "string" && message.id.length <= 64
@@ -2397,18 +2819,41 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         retries = 0;
         if (!config.nativeMedia) connect();
         break;
-      // The host kept the stream across a display change: layout only.
       case "displayGeometry":
+        resetStats();
         applyDisplayGeometry(message);
+        break;
+      case "statsVisibility":
+        if (statsHidden !== (message.hidden === true)) {
+          statsHidden = message.hidden === true;
+          resetStats();
+        }
         break;
       case "keyboard":
         showKeyboard(message.enabled === true);
         break;
       case "resume":
+        resetStats();
+        if (config.nativeMedia && epoch) render(true);
         if (video.srcObject) video.play().catch(() => {});
         break;
       case "releaseInput":
+        resumeKeyboard = false;
         release();
+        break;
+      case "hostPaste":
+        queueHostPaste();
+        break;
+      case "hostPasteDone":
+        if (hostPaste && message.pasteId === hostPaste.id) {
+          const modifiers = hostPaste.modifiers;
+          hostPaste = null;
+          if (control) {
+            pending.unshift(...modifiers.map((code) => ({ kind: "key", code, down: true })));
+            pendingSince = performance.now();
+            flush();
+          }
+        }
         break;
       case "inputGate":
         if (inputGateUntil) pendingSince = performance.now();
@@ -2442,6 +2887,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         status.textContent =
           typeof message.text === "string" ? message.text : "";
         status.style.display = status.textContent ? "block" : "none";
+        if (message.quality === true) status.setAttribute("data-quality", "");
+        else status.removeAttribute("data-quality");
         for (const key of ["top", "right", "fontSize"]) {
           if (Number.isFinite(message[key]) && message[key] >= 0)
             status.style[key] = message[key] + "px";
@@ -2513,12 +2960,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           keyboardOpen = fillHeight && message.keyboardOpen === true;
         const keepHorizontal =
           fillHeight && (keyboardOpen || keyboardViewportOpen);
-        // Hiding the rail for the keyboard must not enlarge a width-fitted desktop.
         if (keyboardOpen && (!keyboardViewportOpen || !keyboardFitWidth)) {
           keyboardFitWidth = { stageWidth: stage.clientWidth, width: viewportWidth() };
         }
         if (!keyboardOpen) keyboardFitWidth = null;
-        // Opening is observable before the native keyboard has a measured height.
         keyboardViewportOpen = keyboardOpen;
         const fitChanged = fitToInsets !== (message.fitToInsets === true);
         fitToInsets = message.fitToInsets === true;
@@ -2544,8 +2989,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           sideInsetsChanged = sideInsetsChanged || inset !== viewportRightInset;
           viewportRightInset = inset;
         }
-        // Hiding the side toolbar changes the viewport center. Keep the image's
-        // actual horizontal position instead of following that center sideways.
         if (keepHorizontal) {
           stopPanAnimation();
           const r = layout();
@@ -2556,8 +2999,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           const wasOpen = keyboardViewportInset > 0;
           keyboardViewportInset = keyboardInset;
           if (fillHeight && (keyboardInset > 0 || wasOpen)) {
-            // A visible cursor holds still; otherwise move just enough to
-            // show it. Closing first returns to the normal pan limits.
             const r = layout();
             let y = r.y;
             if (keyboardInset === 0) {
@@ -2572,7 +3013,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           }
         }
         if (keepHorizontal) {
-          // Restoring the toolbar can cover the cursor even after a zero-height opening.
           if (!keyboardOpen || keyboardInset > 0) {
             const r = layout(),
               v = cursorViewport(),
@@ -2605,6 +3045,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         ])
           if (Number.isFinite(value) && value >= 0 && value <= 4096)
             mouseButtons.style[edge] = value + "px";
+        const wheelRightInset = message.wheelRightInset;
+        if (
+          Number.isFinite(wheelRightInset) &&
+          wheelRightInset >= 0 &&
+          wheelRightInset <= 4096
+        ) {
+          wheel.style.marginRight = wheelRightInset + "px";
+        }
         showMouseButtons = message.enabled === true;
         for (const name of ["left", "right", "wheel"])
           if (typeof message.labels?.[name] === "string")
@@ -2616,9 +3064,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       }
       case "init":
+        resumeKeyboard = false;
+        image.onload = null;
         nativeVideoActive = false;
-        // Clear instead of forcing visible: the stylesheet hides an image with
-        // no frame yet, otherwise the browser paints a broken-image box.
         image.style.visibility = "";
         desktopScale = null;
         reportedScaleMode = null;
@@ -2641,6 +3089,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         macKeyboard = config.desktop && message.macKeyboard === true;
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
+        pasteOnHost = config.desktop && message.pasteOnHost === true;
+        hostPaste = null;
         inputGateUntil = 0;
         dw = message.width;
         dh = message.height;
@@ -2648,15 +3098,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         video.muted = !message.audio;
         trickleIce = message.trickleIce === true;
         retries = 0;
-        render();
+        render(true);
         if (!config.nativeMedia) connect();
         break;
       case "nativeVideo":
         if (!config.nativeMedia || message.epoch !== epoch) break;
         nativeVideoActive = message.active === true;
         image.style.visibility = nativeVideoActive ? "hidden" : "";
-        clipNetworkStatus();
-        paintBackground();
+        render(true);
         break;
       case "nativeCursor":
         if (config.nativeMedia && message.epoch === epoch)
@@ -2667,8 +3116,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         fillHeight = message.fillHeight === true;
         release();
         render();
-        // Orientation can change which side insets apply after the DOM has
-        // already resized. Report that final area even without another resize.
         reportViewport();
         break;
       case "answer":
@@ -2688,35 +3135,47 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           );
         break;
       case "frame": {
+        if (!epoch || (message.epoch !== undefined && message.epoch !== epoch)) break;
         if ("cursor" in message) receiveCursor(message.cursor);
         else resetCursor();
         const frameEpoch = epoch;
-        image.onload = () => {
-          if (epoch === frameEpoch) {
-            scheduleBackgroundDraw();
+        const loaded = () => {
+          if (epoch !== frameEpoch || image.onload !== loaded) return;
+          scheduleBackgroundDraw();
+          const displayRevision = message.displayRevision;
+          if (displayRevision === undefined) {
             post({ type: "framePresented" });
+            return;
           }
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (epoch === frameEpoch && image.onload === loaded && !nativeVideoActive)
+              post({ type: "framePresented", displayRevision });
+          }));
         };
+        image.onload = loaded;
         image.src = "data:image/jpeg;base64," + message.jpeg;
         break;
       }
       case "control": {
-        // A local view-only switch keeps host control, so its release must
-        // still reach the host even if a batch was waiting for its ACK.
         const releaseHost =
           control && message.enabled !== true && message.release === true;
+        const queuedRelease = !config.desktop && pending[0]?.kind === "release";
+        if (releaseHost || queuedRelease) control = false;
         release();
-        // A new control intent abandons the previous relay batch. Advance the
-        // existing sequence fence so a late old ACK cannot unlock a new batch.
         seq++;
         sending = false;
         inputGateUntil = 0;
         control = message.enabled;
-        if (!control) showKeyboard(false);
+        if (!control) showKeyboard(false, releaseHost);
+        else if (resumeKeyboard)
+          showKeyboard(document.activeElement === document.body);
         pending = [];
-        if (releaseHost) {
+        if (releaseHost && config.desktop) {
+          sending = true;
+          post({ type: "input", sequence: ++seq, events: [{ kind: "release" }], recoveryRelease: true });
+        } else if (releaseHost || queuedRelease) {
           pending = [{ kind: "release" }];
-          pendingSince = performance.now();
+          if (!queuedRelease) pendingSince = performance.now();
           flush();
         }
         updateMouseButtons();
@@ -2753,7 +3212,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         manualViewMoved = true;
         stopPanAnimation();
         const fitScale = Math.min(viewportWidth() / dw, viewportHeight() / dh);
-        // Include actual size even when it lies outside the fit-relative range.
         desktopScale = Math.max(
           Math.min(fitScale, 1) * 0.1,
           Math.min(Math.max(5 * fitScale, 5), layout().scale * message.factor),
@@ -2791,8 +3249,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         fy = 0.5;
         render();
         break;
-      // Cover the viewport instead of fitting inside it (a device screen whose
-      // shape differs from the phone's); the overflow stays pannable.
       case "fill": {
         if (config.desktop) break;
         stopPanAnimation();
@@ -2814,10 +3270,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         flush();
         break;
       case "ack":
-        if (message.epoch === epoch && message.sequence === seq)
+        if (sending && message.epoch === epoch && message.sequence === seq) {
           sending = false;
+          if (nativeVideoActive && control) flush();
+        }
         break;
       case "stop":
+        image.onload = null;
         nativeVideoActive = false;
         image.style.visibility = "";
         showKeyboard(false);
@@ -2826,14 +3285,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pending = [];
         sending = false;
         epoch = null;
+        hostPaste = null;
+        clearCursor();
         closeRtc(message.preserveFrame === true);
         updateMouseButtons();
         render();
         break;
     }
   }
-  // iOS can report equal left/right safe areas in both landscape directions.
-  // Its interface angle distinguishes the notch side even on a 180-degree turn.
   const reportOrientation = () => {
     const angle =
       typeof window.orientation === "number"
@@ -2852,9 +3311,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     dispose: () => {
       release();
       epoch = null;
+      image.onload = null;
+      clearCursor();
       closeRtc(false);
-      if (bgDrawFrame !== null) cancelAnimationFrame(bgDrawFrame);
-      bgDrawFrame = null;
       for (const cleanup of cleanups) cleanup();
     },
   };

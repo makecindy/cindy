@@ -11,9 +11,11 @@ const validators: Record<NeutralHookProvider, (url: string) => string> = {
   x: validateXExternalUrl,
   feishu: validateFeishuExternalUrl,
   discord: validateDiscordExternalUrl,
+  wecom: () => {
+    throw new Error('WeCom bindings carry no provider links');
+  },
 };
 
-/** Resolve and validate the instance's current link before returning it to its controller. */
 export function providerActionUrlFromIpc(
   manager: Pick<HookControlManager, 'providerActionUrl'>,
   provider: NeutralHookProvider,

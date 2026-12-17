@@ -4,8 +4,6 @@ import { Keyboard } from 'react-native';
 import { homeDismissCount } from '@/session/teammateNavigation';
 import { TaskListTransitionContext } from '@/session/SessionDrawerNavigationContext';
 
-/** Peer conversations return to the actual list, not the previously viewed peer.
- * Threads and message links keep their own one-level-back behavior. */
 export function useTaskListBack(): () => void {
   const router = useRouter();
   const navigation = useNavigation();

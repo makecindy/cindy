@@ -24,8 +24,6 @@ export const minimaxSpeechAdapter: SpeechAdapter = {
   pcm: miniMaxPcmStream,
 };
 
-/** MiniMax terminal audio is an aggregate, never another chunk.
- * https://platform.minimax.io/docs/api-reference/speech-t2a-http */
 function miniMaxPcmStream(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
   let finished = false;
   return ssePcmStream(

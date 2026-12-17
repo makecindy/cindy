@@ -1,0 +1,980 @@
+import assert from 'node:assert/strict';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { getTableColumns, getTableName } from 'drizzle-orm';
+import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { worktreeProbeQueue } from '../../../desktop/src/main/worktree/worktreeProbeQueue.ts';
+import { worktreeProbeMetrics } from '../../../desktop/src/main/worktree/worktreeProbeDemand.ts';
+import { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.ts';
+import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../desktop/src/shared/sessionSource.ts';
+import { holdError } from '../agent/profile-hold.ts';
+import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.ts';
+import { createWebAuth } from '../web-auth.mjs';
+import { createEventHub } from '../events.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostServer } from '../server.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { gitWorktreeIpcBindings } from './git-worktree.ts';
+
+function fingerprint(root: string, observeMtimes = false) {
+  return fs.readdirSync(root, { recursive: true }).map(String).sort().map(file => {
+    const absolute = path.join(root, file);
+    const entry = fs.lstatSync(absolute, { bigint: true });
+    const value = entry.isDirectory() ? null : entry.isSymbolicLink() ? fs.readlinkSync(absolute)
+      : createHash('sha256').update(fs.readFileSync(absolute)).digest('hex');
+    return { file: file.split(path.sep).join('/'), value,
+      mtime: observeMtimes && !entry.isDirectory() ? entry.mtimeNs : null };
+  });
+}
+
+async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
+  context.mock.method(os, 'loadavg', () => [0, 0, 0]);
+  const t = lifoCleanup(context);
+  const priorityCommands: string[] = [];
+  const launchAtNormalPriority = (run: typeof childProcess.spawn | typeof childProcess.execFile) =>
+    (file: string, args: unknown, ...rest: unknown[]) => {
+      if (file === '/usr/sbin/taskpolicy' && Array.isArray(args) && args[0] === '-b') {
+        priorityCommands.push(args[1]);
+        return Reflect.apply(run, childProcess, [args[1], args.slice(2), ...rest]);
+      }
+      return Reflect.apply(run, childProcess, [file, args, ...rest]);
+    };
+  if (process.platform === 'darwin') {
+    const spawn = context.mock.method(childProcess, 'spawn', launchAtNormalPriority(childProcess.spawn));
+    const exec = context.mock.method(childProcess, 'execFile', launchAtNormalPriority(childProcess.execFile));
+    syncBuiltinESMExports();
+    t.after(() => { spawn.mock.restore(); exec.mock.restore(); syncBuiltinESMExports(); });
+  }
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-nav-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(profile);
+  fs.mkdirSync(repo);
+  configureUserDataDir(profile);
+  configureAppDataDir(path.join(root, 'app-data'));
+  const git = (...args: string[]) => execFileSync('git', args, {
+    cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  git('init', '-b', 'main');
+  git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '--allow-empty', '-m', 'initial');
+  git('branch', 'feature/one');
+  const linked = path.join(repo, '.cindy-worktrees', 'linked');
+  git('worktree', 'add', '-b', 'cindy/linked', linked, 'main');
+  const idle = path.join(repo, '.cindy-worktrees', 'idle');
+  git('worktree', 'add', '-b', 'cindy/idle', idle, 'main');
+  const foreign = path.join(repo, '.cindy-worktrees', 'foreign');
+  git('worktree', 'add', '-b', 'cindy/foreign', foreign, 'main');
+  const quarantine = path.join(repo, 'quarantine');
+  git('worktree', 'add', '--detach', quarantine, 'main');
+  for (const checkout of [foreign, quarantine]) fs.mkdirSync(path.join(checkout, 'subdir'));
+  const outside = path.join(root, 'outside');
+  git('worktree', 'add', '-b', 'outside', outside, 'main');
+  fs.symlinkSync(outside, path.join(repo, 'directory-alias'), 'junction');
+  const otherRepo = path.join(root, 'other-repo');
+  fs.mkdirSync(otherRepo);
+  const otherGit = (...args: string[]) => git('-C', otherRepo, ...args);
+  otherGit('init', '-b', 'main');
+  otherGit('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '--allow-empty', '-m', 'initial');
+  const nested = path.join(repo, 'nested-checkout');
+  otherGit('worktree', 'add', '--detach', nested, 'main');
+
+  const meta = { sessionId: 'session-a', name: 'linked', path: linked, baseRepo: repo,
+    branch: 'cindy/linked', sourceBranch: 'main', createdAt: '2026-12-06T00:00:00.000Z' };
+  fs.writeFileSync(path.join(profile, 'worktrees.json.bak'), JSON.stringify({ worktrees: {
+    'session-a': meta,
+    'session-b': { ...meta, sessionId: 'session-b', path: foreign, quarantinePath: quarantine,
+      ownerStamp: { dataOwnerId: 'synthetic-b' } },
+  } }));
+
+  let owner = { dataOwnerId: 'synthetic-a', ownerGeneration: 1 };
+  fs.writeFileSync(path.join(profile, 'worktree-provisioning.json'), JSON.stringify({ entries:
+    ['synthetic-a', 'synthetic-b'].map((ownerScopeKey, index) => ({
+      ownerScopeKey, sessionId: ['session-a', 'session-b'][index], baseRepo: repo,
+      workingDir: repo, status: 'provisioning', startedAt: 1,
+    })),
+  }));
+  const unexpected = () => { throw new Error('Read attempted a provisioning mutation'); };
+  const provisioning = createHandoffProvisioningService({
+    getUserDataDir: () => profile, getOwnerScopeKey: () => owner.dataOwnerId,
+    captureOwnerToken: () => owner, isOwnerTokenCurrent: token => token === owner,
+    readSessionLifecycle: unexpected, bindWorktreeToSession: unexpected,
+    setProvisioningLock: unexpected, createWorktree: unexpected, discardOrphanWorktree: unexpected,
+    isQueueBusy: unexpected,
+  });
+
+  const db = new Database(path.join(profile, 'fixture.sqlite'));
+  t.after(() => db.close());
+  db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
+  db.exec('CREATE TABLE ' + getTableName(sessions) + ' (' + Object.values(getTableColumns(sessions))
+    .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+  db.exec('CREATE TABLE ' + getTableName(recentWorkdirs) + ' (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
+  const insertSession = db.prepare('INSERT INTO sessions (id, source, status, workspace_kind, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  for (let i = 0; i < nonRepoRoots; i++) {
+    const dir = fs.mkdtempSync(path.join(root, 'non-repo-'));
+    insertSession.run('session-' + i, DESKTOP_VISIBLE_SESSION_SOURCES[0], 'archived', 'project', dir, dir, null);
+  }
+  insertSession.run('session-a', DESKTOP_VISIBLE_SESSION_SOURCES[0], 'running', 'project', linked, repo, linked);
+  insertSession.run('session-idle', DESKTOP_VISIBLE_SESSION_SOURCES[0], 'archived', 'project', idle, repo, idle);
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
+  setCurrentDbClient(client, owner.dataOwnerId);
+  t.after(() => clearCurrentDbClient(client));
+  const lifecycle = createHostWorktreeLifecycle(profile);
+  const outcomes: string[] = [];
+  const bindings = gitWorktreeIpcBindings({
+    assertWritable: () => { throw holdError('Synthetic hold'); }, profileHoldGeneration: () => 0,
+    getWorktree: () => lifecycle,
+    listWorktreeProvisioning: provisioning.listSnapshots,
+    isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
+    isOwnerBoundaryPending: () => false,
+  });
+  const instanceId = 'git-worktree-6b';
+  const token = 'synthetic-local-api-token';
+  const route = createHostIpcRoute({ instanceId, readOwnerStamp: () => owner,
+    entries: HOST_IPC_FAMILIES['git-worktree'], bindings, assertWritable: () => { throw holdError('Synthetic hold'); },
+    log: event => outcomes.push(event.outcome) });
+  const server = createHostServer({ instanceId, token, probe: () => ({}), isOwnerReady: () => true,
+    ipcRoute: route, webAuth: createWebAuth(), events: createEventHub(),
+    getAuthState: () => ({ ...owner, canEnterApp: true }) });
+  server.listen(0, '127.0.0.1');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const baseUrl = 'http://127.0.0.1:' + address.port;
+  async function invoke(channel: string, args: unknown[], signal?: AbortSignal) {
+    const entry = findHostIpcEntry(channel);
+    assert.ok(entry);
+    const response = await fetch(baseUrl + hostIpcPath(channel), {
+      method: 'POST', signal,
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json',
+        'x-cindy-host-instance': instanceId, 'x-cindy-ipc-contract': hostIpcFingerprint(entry) },
+      body: JSON.stringify({ owner, args }),
+    });
+    return { status: response.status, body: await response.json() };
+  }
+  const read = async (channel: string, ...args: unknown[]) => {
+    const request = async (name: string, params: unknown[]) => {
+      const { status, body } = await invoke('worktree:' + name, params);
+      assert.equal(status, 200, JSON.stringify(body));
+      return body.result;
+    };
+    if (channel !== 'cleanup-candidates' && channel !== 'storage-overview') return request(channel, args);
+    return request(channel + ':v3', channel === 'cleanup-candidates'
+      ? [{ ...(args[0] as object), viewId: 'test-candidates', forceRefresh: true }]
+      : [true, false, 'test-overview', repo, { forceRefresh: true }]);
+  };
+  return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read, priorityCommands,
+    switchOwner: () => { owner = { dataOwnerId: 'synthetic-b', ownerGeneration: 2 }; },
+  };
+}
+
+test('Host browses a registered local project before its first task, but not an arbitrary repository', { timeout: 30_000 }, async t => {
+  const { db, otherRepo, outside, invoke, read } = await fixture(t);
+  assert.equal((await invoke('worktree:detect-cwd', [{ cwd: otherRepo }])).status, 403);
+  assert.equal((await invoke('worktree:list-branches', [{ baseRepo: otherRepo }])).status, 403);
+  await drizzle(db).insert(recentWorkdirs).values({ path: otherRepo, lastUsedAt: 1 });
+  const before = db.prepare('SELECT total_changes() AS count').get();
+  assert.equal((await read('detect-cwd', { cwd: otherRepo })).isGitRepo, true);
+  assert.deepEqual(await read('list-branches', { baseRepo: otherRepo }), { branches: ['main'], current: 'main' });
+  assert.ok((await read('suggest-name', { baseRepo: otherRepo })).name.trim());
+  assert.equal((await invoke('worktree:cleanup-candidates', [{ baseRepo: otherRepo }])).status, 403);
+  assert.equal((await invoke('worktree:detect-cwd', [{ cwd: outside }])).status, 403);
+  assert.deepEqual(db.prepare('SELECT total_changes() AS count').get(), before);
+});
+
+test('Host volume, obsolete follow-up and cancellation never spawn a probe process', { timeout: 15_000 }, async t => {
+  const { repo, outside, foreign, invoke, git } = await fixture(t);
+  git('switch', '-c', 'local-feature');
+  worktreeProbeMetrics.reset();
+  const volume = await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: repo, cacheOnly: true }]);
+  assert.equal(volume.status, 200);
+  assert.ok(volume.body.result.diskTotalBytes > 0);
+  assert.equal(volume.body.result.mainBranch, 'local-feature');
+  assert.equal(volume.body.result.defaultBranch, 'main');
+  assert.equal((await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: outside, cacheOnly: true }])).status, 403);
+  assert.equal((await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: foreign, cacheOnly: true }])).status, 403);
+  const stopped = await invoke('worktree:storage-overview:v3', [false, true, 'closed-view']);
+  assert.equal(stopped.status, 200);
+  assert.deepEqual(stopped.body.result.repos, []);
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+});
+
+test('Host scoped overview probes only a small sample of the selected repository', { timeout: 25_000 }, async t => {
+  const { repo, git, invoke, otherRepo, db } = await fixture(t);
+  await drizzle(db).insert(recentWorkdirs).values({ path: otherRepo, lastUsedAt: 1 });
+  for (const index of [1, 2, 3]) {
+    git('worktree', 'add', '-b', `cindy/sample-${index}`, path.join(repo, '.cindy-worktrees', `sample-${index}`), 'main');
+  }
+  worktreeProbeMetrics.reset();
+  const response = await invoke('worktree:storage-overview:v3', [false, false, 'selected-view', repo]);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.deepEqual(response.body.result.repos.map((row: { baseRepo: string }) => row.baseRepo), [repo]);
+  const counters = worktreeProbeMetrics.snapshot();
+  assert.equal(counters.find(metric => metric.key === 'overview:status')?.count, 3);
+  assert.equal(counters.find(metric => metric.key === 'overview:worktree list')?.count, 1);
+  assert.ok(counters.some(metric => metric.key === 'overview:rev-parse'));
+  assert.ok(counters.every(metric => metric.elapsedMs >= 0));
+});
+
+test('Host measures only the registered local session worktree and shares the size cache', { timeout: 15_000 }, async t => {
+  const { db, foreign, invoke, priorityCommands } = await fixture(t);
+  worktreeProbeMetrics.reset();
+  const request = (sessionId: string, viewId: string) =>
+    invoke('worktree:current-size:v1', [{ sessionId, viewId }]);
+  for (const sessionId of ['session-b', 'missing', 'session-idle']) {
+    const result = await request(sessionId, 'unauthorized-size');
+    assert.equal(result.status, 200);
+    assert.equal(result.body.result, null);
+  }
+  const responses = await Promise.all([request('session-a', 'own-size-one'), request('session-a', 'own-size-two')]);
+  for (const result of responses) {
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.ok(result.body.result.bytes > 0);
+  }
+  assert.deepEqual(responses[0].body.result, responses[1].body.result);
+  assert.deepEqual((await request('session-a', 'own-size-cached')).body.result, responses[0].body.result);
+  assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
+    process.platform === 'win32' ? [] : [['current-size:du', 1]]);
+  if (process.platform === 'darwin') assert.deepEqual(priorityCommands, ['du']);
+  db.prepare("UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'").run();
+  assert.equal((await request('session-a', 'remote-size')).body.result, null);
+  assert.equal((await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
+});
+
+test('current size measures a registered local checkout without a project directory', { timeout: 15_000 }, async t => {
+  const { db, invoke } = await fixture(t);
+  db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+  worktreeProbeMetrics.reset();
+  const measure = (viewId: string) => invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId }]);
+  const response = await measure('no-project-directory');
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.ok(response.body.result.bytes > 0);
+  assert.deepEqual((await measure('no-project-directory-cached')).body.result, response.body.result);
+  assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
+    process.platform === 'win32' ? [] : [['current-size:du', 1]]);
+});
+
+test('current size rejects mismatched checkout metadata without a project directory', { timeout: 15_000 }, async t => {
+  const { db, git, repo, linked, idle, invoke } = await fixture(t);
+  db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+  worktreeProbeMetrics.reset();
+  const rejectMeasurement = async (viewId: string) => {
+    const response = await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId }]);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.body.result, null);
+    assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+  };
+
+  const setCheckout = db.prepare("UPDATE sessions SET worktree_path = ? WHERE id = 'session-a'");
+  setCheckout.run(idle);
+  await rejectMeasurement('wrong-checkout-path');
+  setCheckout.run(linked);
+
+  const gitDir = git('-C', linked, 'rev-parse', '--absolute-git-dir').trim();
+  const backlink = path.join(gitDir, 'gitdir');
+  const originalBacklink = fs.readFileSync(backlink);
+  fs.writeFileSync(backlink, path.join(idle, '.git') + '\n');
+  await rejectMeasurement('wrong-backlink');
+  fs.writeFileSync(backlink, originalBacklink);
+
+  fs.writeFileSync(path.join(gitDir, 'commondir'), path.join(repo, '.git', 'worktrees') + '\n');
+  await rejectMeasurement('wrong-common-directory');
+});
+
+test('current size rechecks the session before starting an admitted scan', { timeout: 15_000 }, async t => {
+  const { db, invoke, lifecycle } = await fixture(t);
+  worktreeProbeMetrics.reset();
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = lifecycle.browse.currentSize;
+  lifecycle.browse.currentSize = (sessionId, input, signal, admit) =>
+    original(sessionId, input, signal, async meta => {
+      ready.resolve();
+      await release.promise;
+      return admit(meta);
+    });
+  t.after(() => { release.resolve(); lifecycle.browse.currentSize = original; });
+  const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'before-spawn' }]);
+  await ready.promise;
+  db.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'").run();
+  release.resolve();
+  const result = await read;
+  assert.equal(result.status, 200);
+  assert.equal(result.body.result, null);
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+});
+
+test('current size does not start measuring a checkout replaced during session admission', { timeout: 15_000 }, async t => {
+  const { db, invoke, lifecycle, linked } = await fixture(t);
+  db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+  worktreeProbeMetrics.reset();
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = lifecycle.browse.currentSize;
+  lifecycle.browse.currentSize = (sessionId, input, signal, admit) =>
+    original(sessionId, input, signal, async meta => {
+      ready.resolve();
+      await release.promise;
+      return admit(meta);
+    });
+  t.after(() => { release.resolve(); lifecycle.browse.currentSize = original; });
+  const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'replace-during-admission' }]);
+  await ready.promise;
+  const originalDirectory = linked + '-original';
+  fs.renameSync(linked, originalDirectory);
+  fs.mkdirSync(linked);
+  fs.copyFileSync(path.join(originalDirectory, '.git'), path.join(linked, '.git'));
+  release.resolve();
+  const response = await read;
+  assert.equal(response.status, 200);
+  assert.equal(response.body.result, null);
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+});
+
+for (const change of ['commondir', 'registration'] as const) {
+  test(`current size rechecks ${change} changed while queued`, { timeout: 15_000 }, async t => {
+    const { db, invoke, git, profile, repo, linked } = await fixture(t);
+    db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+    const gitDir = git('-C', linked, 'rev-parse', '--absolute-git-dir').trim();
+    worktreeProbeMetrics.reset();
+    const release = Promise.withResolvers<void>();
+    const blocker = worktreeProbeQueue.enqueue(() => release.promise);
+    t.after(() => release.resolve());
+    const queued = Promise.withResolvers<void>();
+    const enqueue = worktreeProbeQueue.enqueue.bind(worktreeProbeQueue);
+    t.mock.method(worktreeProbeQueue, 'enqueue', (probe: () => Promise<unknown>, signal?: AbortSignal) => {
+      const result = enqueue(probe, signal);
+      queued.resolve();
+      return result;
+    });
+    const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'changed-while-queued' }]);
+    await queued.promise;
+    if (change === 'commondir') fs.writeFileSync(path.join(gitDir, 'commondir'), path.join(repo, '.git', 'worktrees') + '\n');
+    else fs.writeFileSync(path.join(profile, 'worktrees.json'), JSON.stringify({ worktrees: {} }));
+    release.resolve();
+    await blocker;
+    const response = await read;
+    assert.equal(response.status, 200);
+    assert.equal(response.body.result, null);
+    assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+  });
+}
+
+test('closing the IPC request aborts the current size subscriber', { timeout: 15_000 }, async t => {
+  const { invoke, lifecycle } = await fixture(t);
+  const ready = Promise.withResolvers<AbortSignal>();
+  const cancelled = Promise.withResolvers<void>();
+  const original = lifecycle.browse.currentSize;
+  lifecycle.browse.currentSize = async (_sessionId, _input, signal) => {
+    signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
+    ready.resolve(signal);
+    await cancelled.promise;
+    return null;
+  };
+  t.after(() => { cancelled.resolve(); lifecycle.browse.currentSize = original; });
+  const controller = new AbortController();
+  const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'ipc-close' }], controller.signal);
+  const signal = await ready.promise;
+  controller.abort();
+  await assert.rejects(read, { name: 'AbortError' });
+  await cancelled.promise;
+  assert.equal(signal.aborted, true);
+});
+
+test('Host scope hides foreign registrations and the passive summary never browses checkouts', { timeout: 25_000 }, async t => {
+  const { repo, idle, outside, foreign, invoke } = await fixture(t);
+  const response = await invoke('worktree:cleanup-candidates:v3', [{ baseRepo: repo, viewId: 'scoped-clearance', currentPath: foreign }]);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  const candidates = response.body.result;
+  assert.equal(candidates.candidateCount, candidates.items.length);
+  assert.ok(candidates.items.some((item: { path: string }) => item.path === idle));
+  assert.ok(candidates.items.every((item: { path: string }) => item.path !== foreign && item.path !== outside));
+  const legacy = await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: repo }]);
+  assert.equal(legacy.status, 200, JSON.stringify(legacy.body));
+  assert.ok(legacy.body.result.items.some((item: { path: string }) => item.path === idle));
+  assert.ok(!legacy.body.result.items.some((item: { path: string }) => [foreign, outside].includes(item.path)));
+  assert.equal(legacy.body.result.candidateCount, undefined);
+  worktreeProbeMetrics.reset();
+  const clutter = await invoke('worktree:workspace-clutter-summary:v3', [{ baseRepo: repo }]);
+  assert.equal(clutter.status, 200);
+  assert.equal(clutter.body.result.countsPartial, true);
+  assert.ok(!clutter.body.result.protectedWorktreePaths.includes(foreign));
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+});
+
+test('Host Git navigation reads under hold without changing the profile, SQLite or Git', { timeout: 30_000 }, async t => {
+  const { root, repo, linked, idle, foreign, quarantine, outside, nested, db, outcomes, invoke, read } =
+    await fixture(t, { nonRepoRoots: 25 });
+  const before = fingerprint(root);
+  const changes = db.prepare('SELECT total_changes() AS count');
+  const beforeChanges = changes.get();
+  assert.deepEqual(await read('list-branches', { baseRepo: repo }), {
+    branches: ['cindy/foreign', 'cindy/idle', 'cindy/linked', 'feature/one', 'main', 'outside'], current: 'main',
+  });
+  assert.match((await read('suggest-name', { baseRepo: repo })).name, /\S/);
+  assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: false, state: 'clean' });
+  assert.deepEqual(await read('removal-preview', 'session-b'), { hasWorktree: false, dirty: false });
+  const candidates = await read('cleanup-candidates', { baseRepo: repo });
+  assert.deepEqual(candidates.items.map((item: { path: string; protectedReason?: string }) =>
+    [item.path, item.protectedReason]), [[idle, undefined], [linked, 'running-session']]);
+  const clutter = await read('workspace-clutter-summary', { baseRepo: repo });
+  assert.equal(clutter.worktreeCount, 2);
+  assert.deepEqual(clutter.protectedWorktreePaths, [linked]);
+  assert.equal(clutter.idleWorktreeCount, 1);
+  const clutterV3 = await read('workspace-clutter-summary:v3', { baseRepo: repo });
+  assert.equal(clutterV3.countsPartial, true);
+  assert.ok(clutterV3.sizeMeasuredAt === undefined || Number.isFinite(clutterV3.sizeMeasuredAt));
+  const storage = await read('storage-overview');
+  assert.deepEqual(storage.repos.map((item: { baseRepo: string; idleCount: number; safePaths: string[] }) =>
+    [item.baseRepo, item.idleCount, item.safePaths]), [[repo, 1, [idle]]]);
+  assert.equal((await read('detect-cwd', { cwd: linked })).isInsideWorktree, true);
+  assert.equal((await read('detect-cwd', { cwd: repo })).supportsCheckout, false);
+  const policyRead = findHostIpcEntry('worktree:get-auto-cleanup-policy');
+  const policyWrite = findHostIpcEntry('worktree:set-auto-cleanup-policy');
+  assert.ok(policyRead && policyWrite, 'auto-cleanup policy GET and SET move together');
+  for (const entry of [policyRead, policyWrite]) {
+    assert.deepEqual([entry.audience, entry.sender, entry.nativeOnly, entry.documentScope],
+      [['local'], 'trusted-app-renderer', true, 'connection'], entry.channel);
+  }
+  assert.deepEqual([policyRead.access, policyRead.awaitsAcceptedWork, policyRead.params],
+    ['read', undefined, []]);
+  assert.deepEqual([policyWrite.access, policyWrite.awaitsAcceptedWork, policyWrite.params.length],
+    ['write', true, 1]);
+  assert.deepEqual(policyWrite.result, policyRead.result);
+  const provisioning = await read('provisioning:list');
+  assert.deepEqual(provisioning.map((item: { sessionId: string; interruptedOnRestart?: boolean }) =>
+    [item.sessionId, item.interruptedOnRestart]), [['session-a', true]]);
+
+  for (const channel of ['list-branches', 'suggest-name', 'cleanup-candidates', 'workspace-clutter-summary']) {
+    for (const baseRepo of [outside, foreign, path.join(quarantine, 'subdir')]) {
+      const rejection = await invoke('worktree:' + channel, [{ baseRepo }]);
+      assert.equal(rejection.status, 403, channel + ' ' + baseRepo);
+      assert.equal(rejection.body.error.code, 'PERMISSION_DENIED');
+    }
+  }
+  for (const cwd of [path.join(repo, 'directory-alias'), nested, foreign, quarantine,
+    path.join(foreign, 'subdir'), path.join(quarantine, 'subdir')]) {
+    const rejection = await invoke('worktree:detect-cwd', [{ cwd }]);
+    assert.equal(rejection.status, 403, cwd);
+  }
+  assert.equal((await invoke('worktree:detect-cwd', [{ cwd: repo, other: 'unexpected' }])).status, 400);
+  assert.equal(outcomes.includes('result_mismatch'), false);
+  assert.deepEqual(changes.get(), beforeChanges);
+  assert.deepEqual(fingerprint(root), before);
+});
+
+test('Host distinguishes unverified checkouts from missing managed Git registrations', { timeout: 30_000 }, async context => {
+  const { root, repo, linked, idle, foreign, read } = await fixture(context);
+  fs.rmSync(path.join(linked, '.git'));
+  assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: true, state: 'check-failed' });
+
+  for (const checkout of [linked, idle, foreign]) fs.rmSync(checkout, { recursive: true });
+  const before = fingerprint(root);
+  assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: false, dirty: false });
+  assert.deepEqual(await read('removal-preview', 'session-b'), { hasWorktree: false, dirty: false });
+  const candidates = await read('cleanup-candidates', { baseRepo: repo });
+  assert.deepEqual(candidates.items.map((item: { path: string; category: string; protectedReason?: string; unchecked?: boolean }) =>
+    [item.path, item.category, item.protectedReason, item.unchecked]), [
+    [idle, 'caution', undefined, true], [linked, 'protected', 'running-session', undefined],
+  ]);
+  const storage = await read('storage-overview');
+  assert.deepEqual(storage.repos.map((item: { baseRepo: string; safePaths: string[] }) =>
+    [item.baseRepo, item.safePaths]), [[repo, []]]);
+  assert.deepEqual(fingerprint(root), before);
+});
+
+const CLEANUP_READS = ['removal-preview', 'cleanup-candidates', 'storage-overview'] as const;
+function cleanupRequest(channel: typeof CLEANUP_READS[number], repo: string) {
+  if (channel === 'removal-preview') return ['session-a'];
+  if (channel === 'cleanup-candidates') return [{ baseRepo: repo }];
+  return [];
+}
+
+function gitReadFingerprint(repo: string, splitIndex: boolean) {
+  return fingerprint(repo, true).map(entry =>
+    splitIndex && /^\.git\/(?:worktrees\/[^/]+\/)?sharedindex\.[0-9a-f]+$/.test(entry.file)
+      ? { ...entry, mtime: null } : entry);
+}
+
+for (const kind of ['lfs', 'split-index']) {
+  test(`Host cleanup reads under hold preserve ${kind} user state and report unstaged edits`, { timeout: 30_000 }, async t => {
+    const { db, git, profile, repo, linked, idle, read } = await fixture(t);
+    db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
+    const tracked = path.join(linked, 'tracked.bin');
+    const inCheckout = (...args: string[]) => git('-C', linked, ...args);
+    if (kind === 'lfs') {
+      git('lfs', 'install', '--local', '--skip-repo');
+      inCheckout('lfs', 'track', '*.bin');
+      inCheckout('add', '.gitattributes');
+    }
+    fs.writeFileSync(tracked, 'initial');
+    inCheckout('add', 'tracked.bin');
+    inCheckout('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-m', 'tracked file');
+    git('update-ref', 'refs/heads/main', inCheckout('rev-parse', 'HEAD').trim());
+    if (kind === 'split-index') inCheckout('update-index', '--split-index');
+    const gitDir = inCheckout('rev-parse', '--absolute-git-dir').trim();
+    const sharedIndexes = fs.readdirSync(gitDir).filter(name => name.startsWith('sharedindex.'));
+    assert.equal(sharedIndexes.length > 0, kind === 'split-index');
+    const past = new Date(Date.now() - 86_400_000);
+    const profileBefore = fingerprint(profile, true);
+
+    if (kind === 'lfs') {
+      fs.utimesSync(tracked, past, past);
+      const before = gitReadFingerprint(repo, false);
+      assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: true, state: 'dirty' });
+      assert.deepEqual(gitReadFingerprint(repo, false), before);
+      assert.deepEqual(fingerprint(profile, true), profileBefore);
+    }
+
+    for (const [i, channel] of CLEANUP_READS.entries()) {
+      await t.test(channel, async () => {
+        const content = 'edited' + i;
+        fs.writeFileSync(tracked, content);
+        fs.utimesSync(tracked, past, past);
+        for (const name of sharedIndexes) fs.utimesSync(path.join(gitDir, name), past, past);
+        const before = gitReadFingerprint(repo, kind === 'split-index');
+        const result = await read(channel, ...cleanupRequest(channel, repo));
+        assert.deepEqual(gitReadFingerprint(repo, kind === 'split-index'), before);
+        assert.deepEqual(fingerprint(profile, true), profileBefore);
+        if (channel === 'removal-preview') {
+          assert.deepEqual(result, { hasWorktree: true, dirty: true, state: 'dirty' });
+        } else if (channel === 'cleanup-candidates') {
+          const item = result.items.find((entry: { path: string }) => entry.path === linked);
+          assert.equal(item?.category, 'caution');
+          assert.equal(item?.dirtyFiles, 1);
+        } else {
+          assert.equal(result.unavailableCount, undefined);
+          assert.deepEqual(result.repos.map((item: { safePaths: string[] }) => item.safePaths), [[idle]]);
+        }
+      });
+    }
+
+  });
+}
+
+for (const config of ['explicit split-index false', 'global LFS']) {
+  test(`ordinary checkouts stay clean with ${config}`, { timeout: 30_000 }, async t => {
+    const { t: cleanup, root, db, git, repo, linked, idle, read } = await fixture(t);
+    db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
+    if (config === 'global LFS') {
+      const previous = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = path.join(root, 'isolated.gitconfig');
+      cleanup.after(() => {
+        if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = previous;
+      });
+      git('lfs', 'install', '--skip-repo');
+      assert.ok(git('config', '--global', '--get', 'filter.lfs.process').includes('git-lfs'));
+    } else {
+      git('config', '--local', 'core.splitIndex', 'false');
+    }
+    const before = fingerprint(root, true);
+    assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: false, state: 'clean' });
+    const candidates = await read('cleanup-candidates', { baseRepo: repo });
+    assert.deepEqual(candidates.items.filter((item: { category: string }) => item.category === 'safe')
+      .map((item: { path: string }) => item.path).sort(), [idle, linked].sort());
+    const storage = await read('storage-overview');
+    assert.equal(storage.unavailableCount, undefined);
+    assert.deepEqual(storage.repos[0].safePaths.sort(), [idle, linked].sort());
+    assert.deepEqual(fingerprint(root, true), before);
+  });
+}
+
+test('Host status reads ignore a Python clean filter and leave the checkout and profile intact', { timeout: 30_000 }, async t => {
+  const { root, db, git, profile, repo, linked, idle, read } = await fixture(t);
+  db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
+  const inCheckout = (...args: string[]) => git('-C', linked, ...args);
+  const tracked = path.join(linked, 'tracked.txt');
+  fs.writeFileSync(path.join(linked, '.gitattributes'), 'tracked.txt filter=normalize\n');
+  fs.writeFileSync(tracked, 'initial\n');
+  inCheckout('add', '.gitattributes', 'tracked.txt');
+  inCheckout('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-m', 'track text');
+  git('update-ref', 'refs/heads/main', inCheckout('rev-parse', 'HEAD').trim());
+  git('config', 'extensions.worktreeConfig', 'true');
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  inCheckout('config', '--worktree', 'filter.normalize.clean',
+    `PYTHONPYCACHEPREFIX=.cache/pyc ${python} -c 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().replace(bytes((13, 10)), bytes((10,))))'`);
+  inCheckout('config', '--worktree', 'filter.normalize.required', 'true');
+  fs.writeFileSync(tracked, 'edited!\n');
+  const past = new Date(Date.now() - 86_400_000);
+  fs.utimesSync(tracked, past, past);
+  const cache = path.join(linked, '.cache');
+  const profileBefore = fingerprint(profile, true);
+  const before = fingerprint(root, true);
+
+  for (const channel of CLEANUP_READS) {
+    await t.test(channel, async () => {
+      const result = await read(channel, ...cleanupRequest(channel, repo));
+      try {
+        assert.equal(fs.existsSync(cache), false, 'custom clean filter wrote a project cache');
+        assert.deepEqual(fingerprint(root, true), before);
+        assert.deepEqual(fingerprint(profile, true), profileBefore);
+      } finally {
+        fs.rmSync(cache, { recursive: true, force: true });
+      }
+      if (channel === 'removal-preview') {
+        assert.deepEqual(result, { hasWorktree: true, dirty: true, state: 'dirty' });
+      } else if (channel === 'cleanup-candidates') {
+        const item = result.items.find((entry: { path: string }) => entry.path === linked);
+        assert.equal(item?.category, 'caution');
+        assert.equal(item?.dirtyFiles, 1);
+      } else {
+        assert.equal(result.unavailableCount, undefined);
+        assert.deepEqual(result.repos[0].safePaths, [idle]);
+      }
+    });
+  }
+});
+
+test('the shared status probe protects a checkout with a populated submodule', { timeout: 30_000 }, async t => {
+  const { root, db, git, repo, linked, idle, read } = await fixture(t);
+  db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
+  const inCheckout = (...args: string[]) => git('-C', linked, ...args);
+  const target = inCheckout('rev-parse', 'HEAD').trim();
+  inCheckout('update-index', '--add', '--cacheinfo', '160000,' + target + ',child');
+  inCheckout('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-m', 'reference submodule');
+  fs.mkdirSync(path.join(linked, 'child'));
+  assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: false, state: 'clean' });
+
+  inCheckout('init', '-b', 'main', 'child');
+  const before = fingerprint(root, true);
+  assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: true, state: 'check-failed' });
+  const candidates = await read('cleanup-candidates', { baseRepo: repo });
+  const candidate = candidates.items.find((item: { path: string }) => item.path === linked);
+  assert.equal(candidate?.category, 'protected');
+  assert.equal(candidate?.protectedReason, 'check-unavailable');
+  const storage = await read('storage-overview');
+  assert.equal(storage.unavailableCount, 1);
+  assert.deepEqual(storage.repos[0].safePaths, [idle]);
+  assert.equal(storage.totalIdleBytes, storage.safeReclaimableBytes);
+  assert.deepEqual(fingerprint(root, true), before);
+});
+
+test('an unreadable checkout index is protected and excluded from reclaimable storage', { timeout: 30_000 }, async t => {
+  const { root, db, git, repo, linked, idle, read } = await fixture(t);
+  db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
+  const index = git('-C', linked, 'rev-parse', '--path-format=absolute', '--git-path', 'index').trim();
+  fs.writeFileSync(index, 'invalid index header');
+  const before = fingerprint(root, true);
+
+  assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: true, state: 'check-failed' });
+  const candidates = await read('cleanup-candidates', { baseRepo: repo });
+  const rejected = candidates.items.find((item: { path: string }) => item.path === linked);
+  assert.equal(rejected?.category, 'protected');
+  assert.equal(rejected?.protectedReason, 'check-unavailable');
+  assert.ok(rejected?.sizeBytes > 0);
+  const remaining = candidates.items.find((item: { path: string }) => item.path === idle);
+  const storage = await read('storage-overview');
+  assert.equal(storage.unavailableCount, 1);
+  assert.deepEqual(storage.repos[0].safePaths, [idle]);
+  assert.equal(storage.totalIdleBytes, remaining.sizeBytes);
+  assert.equal(storage.safeReclaimableBytes, remaining.sizeBytes);
+  assert.deepEqual(fingerprint(root, true), before);
+});
+
+test('Host detect-cwd bounds linked checkout metadata and keeps normal results', { timeout: 30_000 }, async t => {
+  const { linked, nested, git, invoke, read } = await fixture(t);
+  const gitDir = git('-C', linked, 'rev-parse', '--absolute-git-dir').trim();
+  const pointerPath = path.join(linked, '.git');
+  const commonPath = path.join(gitDir, 'commondir');
+  const headPath = path.join(gitDir, 'HEAD');
+  const metadataPaths = [pointerPath, commonPath, headPath];
+  const wholeReads: string[] = [];
+  const readFile = fsp.readFile;
+  t.mock.method(fsp, 'readFile', ((file, options) => {
+    if (typeof file === 'string' && metadataPaths.includes(file)) wholeReads.push(file);
+    return readFile(file, options);
+  }) as typeof fsp.readFile);
+  const detect = () => read('detect-cwd', { cwd: linked });
+  const expected = {
+    isGitRepo: true, isInsideWorktree: true, gitInstalled: true,
+    supportsRecoveryKeyDiscard: true, supportsCheckout: false, repoRoot: linked, currentBranch: 'cindy/linked',
+  };
+  assert.deepEqual(await detect(), expected);
+  assert.deepEqual(await detect(), expected);
+
+  function replaceMetadata(file: string, contents: string | Buffer): void {
+    const data = typeof contents === 'string' ? Buffer.from(contents) : contents;
+    const descriptor = fs.openSync(file, 'r+');
+    try {
+      fs.writeFileSync(descriptor, data);
+      fs.ftruncateSync(descriptor, data.length);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+  }
+  for (const file of metadataPaths) {
+    const original = fs.readFileSync(file);
+    try {
+      replaceMetadata(file, Buffer.concat([original, Buffer.alloc(8192, 0x20)]));
+      const response = await invoke('worktree:detect-cwd', [{ cwd: linked }]);
+      assert.ok(response.status === 403 || (response.status === 200 && !response.body.result.currentBranch),
+        path.basename(file) + ' ' + JSON.stringify(response));
+    } finally {
+      replaceMetadata(file, original);
+    }
+  }
+  const pointer = fs.readFileSync(pointerPath);
+  try {
+    const foreignGitDir = git('-C', nested, 'rev-parse', '--absolute-git-dir').trim();
+    replaceMetadata(pointerPath, 'gitdir: ' + foreignGitDir + '\n');
+    assert.equal((await invoke('worktree:detect-cwd', [{ cwd: linked }])).status, 403);
+  } finally {
+    replaceMetadata(pointerPath, pointer);
+  }
+  assert.deepEqual(await detect(), expected);
+  assert.deepEqual(wholeReads, [], 'Host must not read entire Git metadata files on normal or repeated requests');
+});
+
+test('Host detect-cwd reports when Git is not installed', {
+  skip: process.platform === 'win32' && 'Windows searches system directories in addition to PATH', timeout: 15_000,
+}, async t => {
+  const { t: cleanup, root, repo, read } = await fixture(t);
+  const previous = process.env.PATH;
+  const empty = fs.mkdtempSync(path.join(root, 'empty-path-'));
+  process.env.PATH = empty;
+  cleanup.after(() => { process.env.PATH = previous; });
+  const detected = await read('detect-cwd', { cwd: repo });
+  assert.equal(detected.gitInstalled, false);
+  assert.equal(detected.isGitRepo, false);
+});
+
+test('Host drops the result of a read admitted for a previous owner', { timeout: 15_000 }, async t => {
+  const { repo, lifecycle, invoke, switchOwner } = await fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const original = lifecycle.browse.listBranches;
+  lifecycle.browse.listBranches = async (dir, budget) => {
+    const result = await original(dir, budget);
+    entered.resolve();
+    await finish.promise;
+    return result;
+  };
+  const pending = invoke('worktree:list-branches', [{ baseRepo: repo }]);
+  await Promise.race([entered.promise, pending.then(() => assert.fail('Read returned before entering the handler'))]);
+  switchOwner();
+  finish.resolve();
+  const stale = await pending;
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error.code, 'owner_scope_changed');
+});
+
+test('Host branch list enforces the Git output and time ceilings', {
+  skip: process.platform === 'win32' && 'POSIX executable fixture', timeout: 26_000,
+}, async t => {
+  const { t: cleanup, root, repo, invoke } = await fixture(t);
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const shim = fs.mkdtempSync(path.join(root, 'git-shim-'));
+  const modeFile = path.join(shim, 'mode');
+  const timeoutCompleted = path.join(shim, 'timeout-completed');
+  fs.writeFileSync(path.join(shim, 'git'), [
+    '#!' + process.execPath,
+    "const args = process.argv.slice(2);",
+    "const fs = require('node:fs');",
+    "const mode = fs.readFileSync(" + JSON.stringify(modeFile) + ", 'utf8');",
+    "if (args.includes('--format=%(refname:short)')) {",
+    "  if (mode === 'timeout') { setTimeout(() => {",
+    "    fs.writeFileSync(" + JSON.stringify(timeoutCompleted) + ", 'completed');",
+    "    process.stdout.write('main' + String.fromCharCode(10));",
+    "  }, 13000); }",
+    "  else { process.stdout.write('main\\n'); process.stderr.write(Buffer.alloc(5 * 1024 * 1024, 120)); }",
+    "} else {",
+    "  const git = require('node:child_process').spawnSync(" + JSON.stringify(realGit) + ", args, { stdio: 'inherit' });",
+    "  process.exitCode = git.status ?? 1;",
+    "}",
+    "",
+  ].join('\n'), { mode: 0o755 });
+  const previous = process.env.PATH;
+  process.env.PATH = shim + path.delimiter + previous;
+  cleanup.after(() => { process.env.PATH = previous; });
+  for (const mode of ['overflow', 'timeout']) {
+    fs.writeFileSync(modeFile, mode);
+    const result = await invoke('worktree:list-branches', [{ baseRepo: repo }]);
+    assert.equal(result.status, 500, mode);
+    assert.equal(result.body.error.code, 'INTERNAL');
+  }
+  assert.equal(fs.existsSync(timeoutCompleted), false, 'the timed-out child was stopped');
+});
+
+test('Host worktree:list-sparse-profiles reads repo-configured profiles within read scope', { timeout: 15_000 }, async t => {
+  const { repo, otherRepo, read, invoke } = await fixture(t);
+  assert.deepEqual(await read('list-sparse-profiles', { baseRepo: repo }), {
+    profiles: [],
+  });
+  fs.mkdirSync(path.join(repo, '.cindy'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+    schema_version: 1,
+    default_profile: 'docs',
+    profiles: {
+      docs: { summary: 'Docs only', sparse_mode: 'cone', sparse_paths: ['docs'] },
+    },
+  }));
+  const listed = await read('list-sparse-profiles', { baseRepo: repo });
+  assert.equal(listed.defaultProfile, 'docs');
+  assert.deepEqual(listed.profiles, [
+    { id: 'docs', summary: 'Docs only', pathCount: 1 },
+  ]);
+  const denied = await invoke('worktree:list-sparse-profiles', [{ baseRepo: otherRepo }]);
+  assert.equal(denied.status, 403);
+});
+
+test('Host cleanup reads never start fsmonitor and trip consecutive timeout circuit through boundedStatusGit', { timeout: 120_000 }, async t => {
+  const { root, db, git, repo, linked, idle, lifecycle, read } = await fixture(t);
+  db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
+  const extraIdle: string[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const wt = path.join(repo, '.cindy-worktrees', `idle-extra-${i}`);
+    git('worktree', 'add', '-b', `cindy/idle-extra-${i}`, wt, 'main');
+    extraIdle.push(wt);
+  }
+  const allOwned = [linked, idle, ...extraIdle];
+  const markerPath = path.join(root, 'host-fsmonitor-hook.marker');
+  const hookScriptPath = path.join(root, 'host-fsmonitor-hook.cjs');
+
+  const isDaemonRunning = (cwd: string): boolean => {
+    try {
+      git('-C', cwd, 'fsmonitor--daemon', 'status');
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const stopDaemonQuietly = (cwd: string): void => {
+    try {
+      git('-C', cwd, 'fsmonitor--daemon', 'stop');
+    } catch {
+    }
+  };
+
+  try {
+    git('config', 'core.fsmonitor', 'true');
+    const healthyCandidates = await read('cleanup-candidates', { baseRepo: repo });
+    assert.equal(healthyCandidates.items.length, allOwned.length);
+    assert.equal(healthyCandidates.items.every((item: { category: string }) => item.category === 'safe'), true);
+    for (const wt of allOwned) assert.equal(isDaemonRunning(wt), false);
+
+    fs.writeFileSync(
+      hookScriptPath,
+      `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran');\n`,
+    );
+    git('config', 'extensions.worktreeConfig', 'true');
+    git('-C', idle, 'config', '--worktree', 'core.fsmonitor', `${JSON.stringify(process.execPath)} ${JSON.stringify(hookScriptPath)}`);
+    git('config', '--unset', 'core.fsmonitor');
+
+    const hookChecked = await read('cleanup-candidates', { baseRepo: repo });
+    assert.equal(hookChecked.items.length, allOwned.length);
+    assert.equal(fs.existsSync(markerPath), false);
+
+    const wrapForExpiredStatus = <T extends Parameters<typeof lifecycle.browse.cleanupCandidates>[1]>(input: T) => {
+      let resolvedOwned = 0;
+      let statusPhase = false;
+      let expiredAt = 0;
+      let deadlineReadsInStatusPhase = 0;
+      const wrappedBudget = input.backgroundGitBudget?.() ?? { ...input.budget };
+      Object.defineProperty(wrappedBudget, 'deadlineAtMs', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          if (statusPhase) {
+            deadlineReadsInStatusPhase += 1;
+            return expiredAt;
+          }
+          return input.budget.deadlineAtMs;
+        },
+      });
+      const wrapped: T = {
+        ...input,
+        backgroundGitBudget: () => wrappedBudget,
+        resolveCheckout: async (candidate: string, signal?: AbortSignal) => {
+          const checkout = await input.resolveCheckout(candidate, signal);
+          if (checkout) {
+            resolvedOwned += 1;
+            if (resolvedOwned >= allOwned.length) {
+              expiredAt = performance.now() - 1;
+              statusPhase = true;
+            }
+          }
+          return checkout;
+        },
+      };
+      return { wrapped, getDeadlineReadsInStatusPhase: () => deadlineReadsInStatusPhase };
+    };
+
+    const originalCleanupCandidates = lifecycle.browse.cleanupCandidates;
+    const candidateDeadlineCounters: Array<() => number> = [];
+    lifecycle.browse.cleanupCandidates = async (dir, input, ...options) => {
+      const { wrapped, getDeadlineReadsInStatusPhase } = wrapForExpiredStatus(input);
+      try {
+        return await originalCleanupCandidates(dir, wrapped, ...options);
+      } finally {
+        candidateDeadlineCounters.push(getDeadlineReadsInStatusPhase);
+      }
+    };
+    try {
+      const timedOutCandidates = await read('cleanup-candidates', { baseRepo: repo });
+      assert.equal(timedOutCandidates.items.length, allOwned.length);
+      assert.equal(
+        timedOutCandidates.items.every(
+          (item: { category: string; protectedReason?: string }) =>
+            item.category === 'protected' && item.protectedReason === 'check-unavailable',
+        ),
+        true,
+      );
+      const candidateStatusDeadlineReads = candidateDeadlineCounters.reduce((sum, readCount) => sum + readCount(), 0);
+      assert.ok(candidateStatusDeadlineReads > 0);
+      assert.ok(candidateStatusDeadlineReads < allOwned.length * 2);
+    } finally {
+      lifecycle.browse.cleanupCandidates = originalCleanupCandidates;
+    }
+
+    const originalStorageOverview = lifecycle.browse.storageOverview;
+    const overviewDeadlineCounters: Array<() => number> = [];
+    lifecycle.browse.storageOverview = async (repos, ...options) => {
+      const wrappedRepos = new Map(repos);
+      const readers: Array<() => number> = [];
+      for (const [key, scope] of repos) {
+        const { wrapped, getDeadlineReadsInStatusPhase } = wrapForExpiredStatus(scope);
+        wrappedRepos.set(key, wrapped);
+        readers.push(getDeadlineReadsInStatusPhase);
+      }
+      try {
+        return await originalStorageOverview(wrappedRepos, ...options);
+      } finally {
+        overviewDeadlineCounters.push(...readers);
+      }
+    };
+    try {
+      const cooled = await read('storage-overview');
+      assert.equal(cooled.unavailableCount, 1);
+      assert.deepEqual(cooled.repos, []);
+      assert.equal(overviewDeadlineCounters.reduce((sum, count) => sum + count(), 0), 0);
+      const realNow = Date.now;
+      t.mock.method(Date, 'now', () => realNow() + 60_000);
+      const overview = await read('storage-overview');
+      assert.equal(overview.unavailableCount, allOwned.length);
+      assert.equal(overview.repos[0].candidateCount, allOwned.length);
+      assert.deepEqual(overview.repos[0].safePaths, []);
+      const overviewStatusDeadlineReads = overviewDeadlineCounters.reduce((sum, readCount) => sum + readCount(), 0);
+      assert.ok(overviewStatusDeadlineReads > 0);
+      assert.ok(overviewStatusDeadlineReads < allOwned.length * 2);
+    } finally {
+      lifecycle.browse.storageOverview = originalStorageOverview;
+    }
+  } finally {
+    for (const wt of [repo, ...allOwned]) stopDaemonQuietly(wt);
+  }
+});

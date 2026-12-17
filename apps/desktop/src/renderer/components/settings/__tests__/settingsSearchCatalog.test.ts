@@ -10,6 +10,7 @@ import { AGENT_ISLAND_SOUND_EVENTS, AGENT_ISLAND_SOUND_OPTIONS } from '../../../
 import {
   buildSettingsSearchDocuments,
   isLegacyAppearanceDeepLink,
+  isLegacyModelSettingsDeepLink,
   normalizeSettingsSearchText,
   resolveSettingsSearchTarget,
   searchSettings,
@@ -33,10 +34,6 @@ const translations: Record<string, string> = {
 
 const t = ((key: string) => translations[key] ?? key) as unknown as TFunction;
 
-// Regression: visible settings were absent from the hand-maintained catalog; Chinese
-// compound queries and common names also returned no results. Exercise the production
-// search with real locales (unit tier), rather than checking source strings.
-
 const searchI18n = createInstance();
 await searchI18n.init({ lng: 'zh-CN', fallbackLng: 'en', resources: {
   'zh-CN': { translation: zhCN }, en: { translation: en },
@@ -46,6 +43,38 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  it('only indexes the official WeCom card for a cloud account with a visible card', () => {
+    for (const mode of ['cloud', 'local', 'signed-out'] as const) {
+      for (const officialWecomVisible of [undefined, false, true]) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, ['im-bot'], {
+          ...searchContext, mode, officialWecomVisible,
+        });
+        const results = searchSettings(documents, '企业微信组织');
+        if (mode === 'cloud' && officialWecomVisible) {
+          expect(results.map(({ entry }) => entry.targetId)).toEqual(['cindy-im-wecom']);
+        } else {
+          expect(results).toEqual([]);
+        }
+        expect(searchSettings(documents, '企业微信').map(({ entry }) => entry.id)).toContain('imBot.wecom');
+      }
+    }
+  });
+  it('finds the Google auxiliary compatibility explanation before opening settings', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.auxiliaryModels.compatibilityHint', { lng });
+      expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'settings.auxiliaryModels.title')?.entry)
+        .toMatchObject({ tab: 'model-groups', targetId: 'settings-search-target-personalization-auxiliary-models' });
+    }
+  });
+  it('finds connection key replacement by its localized sync title before opening settings', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.providers.custom.keySync.title', { lng });
+      expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'providers.connectionKeys')?.entry)
+        .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
+    }
+  });
   it('finds the local API import entry by its titles and source app names before mounting settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const query of [
@@ -57,8 +86,6 @@ describe('settings discoverability regressions', () => {
       expect(result?.entry, query).toMatchObject({ tab: 'providers', targetId: 'settings-provider-local-import' });
     }
   });
-  // Unit regression (#8481): automatic mode renders no slot explanations.
-  // Existing catalog tests did not query those hidden descriptions.
   it('does not advertise custom-only auxiliary slot explanations', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const slot of ['preferred', 'fallback1', 'fallback2']) {
@@ -67,8 +94,6 @@ describe('settings discoverability regressions', () => {
         .not.toContain('settings.auxiliaryModels.' + slot + '.label');
     }
   });
-  // Unit regressions (#8481): generic titles did not cover visible storage
-  // explanations or the speaker card's unsupported/enrolled branches.
   it('finds storage rows by their visible descriptions', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
@@ -80,22 +105,22 @@ describe('settings discoverability regressions', () => {
   });
   it.each([undefined, { supported: false, enrolled: false }, { supported: true, enrolled: false }, { supported: true, enrolled: true }])(
     'indexes only rendered speaker-filter text for %j', (speakerFilter) => {
-      const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, speakerFilter });
-      for (const lng of ['zh-CN', 'en']) {
-        for (const [key, visible] of [
-          ['hint', speakerFilter?.supported !== false],
-          ['unsupported', speakerFilter?.supported === false],
-          ...['strictness.label', 'strictness.hint', 'strictness.options.relaxed', 'strictness.options.standard', 'strictness.options.strict']
-            .map((key) => [key, speakerFilter?.supported === true && speakerFilter.enrolled] as const),
-        ] as const) {
-          const query = searchI18n.t(`settings.voiceInput.speakerFilter.${key}`, { lng });
-          expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.voiceInput.speakerFilter.label'), query).toBe(visible);
+      for (const platform of ['darwin', 'win32', 'linux'] as const) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform, speakerFilter });
+        for (const lng of ['zh-CN', 'en']) {
+          for (const [key, visible] of [
+            ['hint', speakerFilter?.supported !== false],
+            ['unsupported', speakerFilter?.supported === false],
+            ...['strictness.label', 'strictness.hint', 'strictness.options.relaxed', 'strictness.options.standard', 'strictness.options.strict']
+              .map((key) => [key, speakerFilter?.supported === true && speakerFilter.enrolled] as const),
+          ] as const) {
+            const query = searchI18n.t(`settings.voiceInput.speakerFilter.${key}`, { lng });
+            expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.voiceInput.speakerFilter.label'), `${platform}:${query}`).toBe(visible);
+          }
         }
       }
     },
   );
-  // Unit regression (#8481): backend title coverage missed the visible selected
-  // description. Query real translated explanations through the production index.
   it('finds browser settings by each backend description', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
@@ -106,12 +131,10 @@ describe('settings discoverability regressions', () => {
     }
     expect(searchSettings(documents, 'with your existing sign-ins').some(({ entry }) => entry.id === 'computerUse.browserTarget')).toBe(true);
   });
-  // #4932: backend-description coverage missed the Browser switch's scope hints.
-  // Unit tier: search the existing Automation switch by its translated hints.
-  it('finds the Browser automation switch by both scope hints', () => {
+  it('finds the Browser automation switch by its scope hints', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
-      for (const hint of ['userDefaultToggleHint', 'toggleHint']) {
+      for (const hint of ['userDefaultScopeHint', 'userDefaultToggleHint', 'toggleHint']) {
         const query = searchI18n.t(`settings.computerUse.browser.${hint}`, { lng });
         const result = searchSettings(documents, query).find(
           ({ entry }) => entry.id === 'settings.computerUse.browser.title',
@@ -123,8 +146,6 @@ describe('settings discoverability regressions', () => {
       }
     }
   });
-  // Unit regressions (#8481): prior coverage checked generic wallpaper/sound
-  // titles, not visible picker names. Query real translations via production search.
   it('finds the wallpaper picker by each selectable wallpaper name', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
@@ -148,14 +169,10 @@ describe('settings discoverability regressions', () => {
         ...AGENT_ISLAND_SOUND_OPTIONS.map((option) => `soundOptions.${option}`),
       ]) {
         const query = searchI18n.t(`settings.agentIsland.${key}`, { lng });
-        // The row's hint is indexed whenever the row exists and may contain a short label such as "Follow system".
-        const inHint = agentIsland.supported && agentIsland.enabled && searchI18n.t('settings.agentIsland.soundHint', { lng }).toLowerCase().includes(query.toLowerCase());
-        expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.agentIsland.soundLabel'), query).toBe(visible || inHint);
+        expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.agentIsland.soundLabel'), query).toBe(visible);
       }
     }
   });
-  // Character and sounds also serve the Live Activity, so they stay findable when it is the
-  // only surface on; display and subtle reminders belong to Agent Notch alone. Unit tier.
   it('keeps shared island settings searchable with only the Live Activity on', () => {
     const agentIsland = { supported: true, enabled: false, soundEnabled: true, liveActivitySupported: true, liveActivity: true };
     const ids = new Set(buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform: 'darwin', agentIsland })
@@ -163,19 +180,15 @@ describe('settings discoverability regressions', () => {
     expect(['settings.agentIsland.skinLabel', 'settings.agentIsland.soundLabel'].every((id) => ids.has(id))).toBe(true);
     expect(['settings.agentIsland.displayLabel', 'settings.agentIsland.subtleRemindersLabel'].some((id) => ids.has(id))).toBe(false);
   });
-  // Unit regression (#8481): hidden motion selectors must not advertise options.
   it.each([false, true])('filters wallpaper motion labels with selector visible=%s', (wallpaperMotionAvailable) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, wallpaperMotionAvailable });
     for (const lng of ['zh-CN', 'en']) {
       for (const option of ['motionStatic', 'motionDynamic']) {
         const results = searchSettings(documents, searchI18n.t(`settings.appearance.wallpaper.${option}`, { lng }));
-        // Dynamic also appears in the always-visible custom-wallpaper hint.
         expect(results.some(({ entry }) => entry.id === 'settings.appearance.wallpaper.customChoose')).toBe(option === 'motionDynamic' || wallpaperMotionAvailable);
       }
     }
     expect(documents.some(({ entry }) => entry.id === 'settings.appearance.wallpaper.customChoose')).toBe(true);
-    // Unit regression (#8481): motion coverage missed the always-visible sliders.
-    // Search their real labels/hints through the production index in both states.
     for (const lng of ['zh-CN', 'en']) {
       for (const key of ['visibilityLabel', 'visibilityHint', 'blurLabel', 'blurHint']) {
         const query = searchI18n.t(`settings.appearance.wallpaper.${key}`, { lng });
@@ -184,8 +197,6 @@ describe('settings discoverability regressions', () => {
       }
     }
   });
-  // Unit regression (#8481): script/style controls mount only for an explicitly
-  // selected classical locale; ordinary and system preferences leave them absent.
   it.each(['en', 'zh-CN', 'zh-TW', 'system', 'zh-Hans-x-lzh', 'zh-Hant-x-lzh'])(
     'finds classical controls only when mounted for %s', (locale) => {
       const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, locale });
@@ -201,22 +212,20 @@ describe('settings discoverability regressions', () => {
       }
     },
   );
-  // Unit regression (#8481): disabled refinement leaves both child controls
-  // unmounted. Query real translated labels instead of inspecting declarations.
   it.each([false, true])('filters refinement children with refinementEnabled=%s', (voiceRefinementEnabled) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, voiceRefinementEnabled });
     for (const lng of ['zh-CN', 'en']) {
-      for (const field of ['instructions', 'dictionary']) {
-        const id = `settings.voiceInput.refinement.${field}.label`;
-        const matches = searchSettings(documents, searchI18n.t(id, { lng }));
-        expect(matches.some(({ entry }) => entry.id === id)).toBe(voiceRefinementEnabled);
-      }
+      const instructionsId = 'settings.voiceInput.refinement.instructions.label';
+      const instructionsMatches = searchSettings(documents, searchI18n.t(instructionsId, { lng }));
+      expect(instructionsMatches.some(({ entry }) => entry.id === instructionsId)).toBe(voiceRefinementEnabled);
+
+      const dictionaryId = 'settings.voiceInput.refinement.dictionary.label';
+      const dictionaryMatches = searchSettings(documents, searchI18n.t(dictionaryId, { lng }));
+      expect(dictionaryMatches.some(({ entry }) => entry.id === dictionaryId)).toBe(true);
     }
     expect(documents.some(({ entry }) => entry.id === 'settings.voiceInput.refinement.enabled.label')).toBe(true);
   });
 
-  // Unit regression (#8481): an unloaded, managed, or non-custom ASR selection
-  // exposed unmounted fields. Existing title tests only covered visible fields.
   it.each([
     ['cloud', undefined, false, false],
     ['cloud', { serviceMode: 'cindy', asrProvider: 'custom-realtime-asr' }, false, false],
@@ -256,18 +265,14 @@ describe('settings discoverability regressions', () => {
     ['鸿蒙字体', 'settings.appearance.font.uiFamily.label'],
     ['全速', 'settings.agentResource.preset'],
     ['Qwen 实时 ASR', 'voiceInput.customAsrProtocol'],
-    // Option descriptions must be searchable in the current locale and English.
     ['无需配置任何密钥', 'voiceInput.serviceSource'],
-    ['ASR-capable service', 'voiceInput.serviceSource'],
+    ['realtime ASR service', 'voiceInput.serviceSource'],
     ['系统默认浏览器', 'settings.linkOpen.web.label'],
   ])('finds %s without opening the page first', (query, id) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     expect(searchSettings(documents, query).map(({ entry }) => entry.id)).toContain(id);
   });
 
-  // Unit regressions (PR #8481): visible Linux descriptions and close options
-  // were missing from search. Existing title queries do not cover these texts.
-  // Use real translations through production search and reject other-platform text.
   it.each(['linux', 'win32', 'darwin'])('indexes the visible platform descriptions on %s', (platform) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform });
     for (const [id, standardKey, linuxKey] of [
@@ -283,6 +288,47 @@ describe('settings discoverability regressions', () => {
     }
   });
 
+  it.each([
+    { label: 'Linux X11', voiceGlobalShortcutSupported: true, visibleKey: 'settings.voiceInput.shortcut.hint', hiddenKey: 'settings.voiceInput.shortcut.linuxUnsupported' },
+    { label: 'Linux Wayland', voiceGlobalShortcutSupported: false, visibleKey: 'settings.voiceInput.shortcut.linuxUnsupported', hiddenKey: 'settings.voiceInput.shortcut.hint' },
+  ])('indexes the matching Linux voice shortcut description on $label', ({ voiceGlobalShortcutSupported, visibleKey, hiddenKey }) => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      voiceGlobalShortcutSupported,
+    });
+    for (const lng of ['zh-CN', 'en']) {
+      expect(searchSettings(documents, searchI18n.t(visibleKey, { lng })).map(({ entry }) => entry.id))
+        .toContain('settings.voiceInput.shortcut.label');
+      expect(searchSettings(documents, searchI18n.t(hiddenKey, { lng })).map(({ entry }) => entry.id))
+        .not.toContain('settings.voiceInput.shortcut.label');
+    }
+  });
+
+  it('explains the Wayland limitation and X11 fallback in the Linux voice shortcut description', () => {
+    const waylandDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      voiceGlobalShortcutSupported: false,
+    });
+    const x11Docs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      voiceGlobalShortcutSupported: true,
+    });
+
+    for (const query of ['Wayland', 'X11', 'Xorg']) {
+      expect(searchSettings(waylandDocs, query).map(({ entry }) => entry.id))
+        .toContain('settings.voiceInput.shortcut.label');
+      expect(searchSettings(x11Docs, query).map(({ entry }) => entry.id))
+        .not.toContain('settings.voiceInput.shortcut.label');
+    }
+    for (const staleQuery of ['Linux 首版', 'first Linux release']) {
+      expect(searchSettings(waylandDocs, staleQuery).map(({ entry }) => entry.id))
+        .not.toContain('settings.voiceInput.shortcut.label');
+    }
+  });
+
   it.each(['linux', 'win32', 'darwin'])('finds only visible close-behavior choices on %s', (platform) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform });
     for (const lng of ['zh-CN', 'en']) {
@@ -294,16 +340,11 @@ describe('settings discoverability regressions', () => {
         const query = searchI18n.t(`settings.windowBehavior.closeBehavior.${option}`, { lng });
         const ids = searchSettings(documents, query).map(({ entry }) => entry.id);
         if ((visibleOn as readonly string[]).includes(platform)) expect(ids).toContain('settings.windowBehavior.closeBehavior.label');
-        // On Windows, "Minimize window" also legitimately matches the row title
-        // plus "Minimize to tray"; that overlapping query cannot prove invisibility.
         else if (platform !== 'win32') expect(ids).not.toContain('settings.windowBehavior.closeBehavior.label');
       }
     }
   });
 
-  // Unit regression (PR #8481): generic setting queries miss the mascot choices
-  // rendered by AgentIslandSection. Real translated names/descriptions must locate
-  // the skin selector on macOS, and must not reveal a hidden settings tab.
   it.each([
     { supported: true, enabled: true },
     { supported: true, enabled: false },
@@ -330,9 +371,6 @@ describe('settings discoverability regressions', () => {
     expect(documents.some(({ entry }) => entry.id === 'settings.agentIsland.enableLabel')).toBe(agentIsland.supported);
   });
 
-  // Unit regression (PR #8481): option descriptions previously ignored local mode.
-  // Existing cloud queries do not cover hidden options; exercise production search
-  // with local mode + "no keys to configure", using real locales and retaining BYOK.
   it('does not find cloud-only voice options in local mode', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
       ...searchContext, mode: 'local',
@@ -347,8 +385,6 @@ describe('settings discoverability regressions', () => {
     }
   });
 
-  // Unit regression (#8481): the local service hint was visible but unsearchable.
-  // Option visibility coverage above does not exercise the row's description.
   it.each(['local', 'cloud'] as const)('indexes only the visible voice service hint in %s mode', (mode) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, mode });
     for (const lng of ['zh-CN', 'en']) {
@@ -374,8 +410,6 @@ describe('settings discoverability regressions', () => {
     expect(searchSettings(documents, '!!!')).toEqual([]);
   });
 
-  // Unit regression: hidden shortcut rows never mount, so returning their labels
-  // creates an unlocatable result. Exercise real translated queries on both platforms.
   it.each(['win32', 'darwin'])('only finds visible shortcut settings on %s', (platform) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform });
     const result = searchSettings(documents, '截图').find(({ entry }) => entry.id === 'shortcuts.region-screenshot');
@@ -385,7 +419,14 @@ describe('settings discoverability regressions', () => {
       .not.toContain('shortcuts.close-tab-or-window');
   });
 
-  // #8494: the English alias returned no shortcut row.
+  it.each([true, false])('gates Linux screenshot search on X11 (%s)', (linuxX11) => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext, platform: 'linux', linuxX11,
+    });
+    const result = searchSettings(documents, '截图').some(({ entry }) => entry.id === 'shortcuts.region-screenshot');
+    expect(result).toBe(linuxX11);
+  });
+
   it.each([
     ['zh-CN', '截屏'],
     ['en', 'screen capture'],
@@ -402,16 +443,125 @@ describe('settings discoverability regressions', () => {
     const result = searchSettings(documents, shortcut).find(({ entry }) => entry.id === 'settings.composer.sendShortcut.label');
     expect(result?.title).toBe(searchI18n.t('settings.composer.sendShortcut.label', { shortcut }));
   });
+
+  it('indexes Wayland portal vs unavailable copy accurately for voice and screenshot shortcuts', () => {
+    const portalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: true },
+    });
+    const noPortalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: false },
+    });
+    const hyprlandPortalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: true, isHyprland: true },
+    });
+    const appIdRequiredDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: false,
+        unavailableReason: 'app-id-required',
+      },
+    });
+    const helperDependencyMissingDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: false,
+        unavailableReason: 'helper-dependency-missing',
+      },
+    });
+
+    for (const lng of ['zh-CN', 'en']) {
+      expect(
+        searchSettings(
+          hyprlandPortalDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalHyprlandAvailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          hyprlandPortalDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalAvailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalAvailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.linuxUnsupported', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(noPortalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(appIdRequiredDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalAppIdRequired', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(appIdRequiredDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          helperDependencyMissingDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          helperDependencyMissingDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.shortcuts.waylandScreenshotUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('shortcuts.region-screenshot');
+      expect(
+        searchSettings(noPortalDocs, searchI18n.t('settings.shortcuts.waylandScreenshotUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('shortcuts.region-screenshot');
+      const screenshotDesc = searchI18n
+        .t('settings.shortcuts.items.region-screenshot.description', { lng })
+        .replace(/\{\{[^}]+\}\}/g, '');
+      expect(
+        searchSettings(portalDocs, screenshotDesc).map(({ entry }) => entry.id),
+      ).not.toContain('shortcuts.region-screenshot');
+    }
+  });
 });
 
 describe('settings search catalog', () => {
-  // PR #9055 CI regression: discover the dynamic MCP notice even before a group is mounted.
   it('finds MCP duplicate choices and resolves their notice anchor', () => {
     const matches = searchSettings(buildSettingsSearchDocuments(t, ['builtin-tools']), 'MCP');
     expect(matches.some(match => match.entry.id === 'mcp.duplicates')).toBe(true);
     expect(resolveSettingsSearchTarget('builtin-tools', 'mcp.duplicates')).toBe('settings-mcp-duplicates');
   });
-  // Search is another entry point: login alone does not grant cloud access.
   it.each([undefined, false, true])('requires affirmative cloud admission for search (%s)', (canAccessCloudInstances) => {
     const documents = buildSettingsSearchDocuments(t, TAB_IDS, {
       region: 'cn', mode: 'cloud', membershipKind: 'org', platform: 'darwin', canAccessCloudInstances,
@@ -436,6 +586,16 @@ describe('settings search catalog', () => {
     const matches = searchSettings(documents, 'appearance');
 
     expect(matches[0]?.entry.id).toBe('appearance');
+  });
+
+  it('routes legacy Subagent and auxiliary model deep links to the smart routing page', () => {
+    expect(isLegacyModelSettingsDeepLink('personalization', 'personalization.auxiliaryModels')).toBe(true);
+    expect(isLegacyModelSettingsDeepLink('personalization', 'personalization.subagents')).toBe(true);
+    expect(isLegacyModelSettingsDeepLink('personalization', 'settings.subagentModels.smartRouting.label')).toBe(true);
+    expect(isLegacyModelSettingsDeepLink('personalization', 'personalization.userPrompt')).toBe(false);
+    expect(resolveSettingsSearchTarget('model-groups', 'personalization.auxiliaryModels')).toBe(
+      'settings-search-target-personalization-auxiliary-models',
+    );
   });
 
   it('routes legacy appearance deep links to the Appearance tab', () => {
@@ -504,6 +664,16 @@ describe('settings search catalog', () => {
     expect(searchSettings(documents, 'remote host')[0]?.entry.id).toBe('remoteControl.ssh');
   });
 
+  it('finds the Windows tray hover card switch by the wording users search for', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const query of ['托盘弹窗', '悬停弹窗', '托盘自动弹出']) {
+      expect(
+        searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.windowBehavior.trayCard.label'),
+        query,
+      ).toBe(true);
+    }
+  });
+
   it('keeps the declaration catalog complete and unique', () => {
     expect(validateSettingsSearchCatalog()).toEqual([]);
     expect(new Set(SETTINGS_SEARCH_MODULES.map(({ id }) => id)).size).toBe(
@@ -524,7 +694,6 @@ describe('settings search catalog', () => {
       '../../../i18n/locales/*/common.json',
       { eager: true, import: 'default' },
     );
-    // Cloud copy joins the common namespace at load time; search must see it too.
     const cloud = import.meta.glob<Record<string, unknown>>(
       '../../../i18n/locales/*/cloud.json',
       { eager: true, import: 'default' },
@@ -557,7 +726,14 @@ describe('settings search catalog', () => {
         region: 'global',
         mode: 'cloud',
         membershipKind: 'personal',
+        canAccessCloudInstances: true,
+        officialWecomVisible: true,
       });
+      for (const query of ['领取', 'claim']) {
+        expect(searchSettings(documents, query).some(
+          ({ entry }) => entry.id === 'remoteControl.cloudInstances',
+        ), language + ': ' + query).toBe(false);
+      }
       for (const document of documents) {
         expect(
           searchSettings(documents, document.title).some(
@@ -582,7 +758,6 @@ describe('settings search catalog', () => {
       );
     expect(ids()).not.toContain('remoteControl.devices');
     expect(ids({ mode: 'cloud' })).toContain('remoteControl.devices');
-    // 云主机入口只给组织成员:个人账号搜不到「云主机」,否则搜到后页面上没有这一行(PR #12823 评审)。
     expect(ids({ mode: 'cloud', membershipKind: 'personal' })).not.toContain('remoteControl.cloudComputer');
     expect(ids({ mode: 'cloud', membershipKind: 'org' })).toContain('remoteControl.cloudComputer');
     for (const region of ['cn', 'dev', 'global'] as const) {
@@ -599,20 +774,55 @@ describe('settings search catalog', () => {
     expect(ids()).not.toContain('imBot.cindy');
   });
 
-  // A managed cloud instance's own settings must not offer keep-awake or a quit-on-close choice.
-  it('hides app behavior entries in a managed cloud instance', () => {
+  it.each(['linux', 'win32', 'darwin'])('hides app behavior and away sections on managed %s instances', (platform) => {
     const ids = (managedCloudInstance?: boolean) =>
+      buildSettingsSearchDocuments(t, TAB_IDS, {
+        ...searchContext,
+        platform,
+        osRelease: '24.0.0',
+        linuxTrayCardAvailable: true,
+        managedCloudInstance,
+      })
+        .filter(({ entry }) => ['settings-window-behavior', 'settings-away-from-computer'].includes(entry.fallbackTargetId ?? entry.targetId))
+        .map(({ entry }) => entry.id);
+    const desktop = ids(false);
+    expect(ids()).toEqual(desktop);
+    expect(desktop).toEqual(expect.arrayContaining([
+      'general.windowBehavior',
+      'general.awayFromComputer',
+      'settings.devices.keepAwake',
+      'settings.windowBehavior.loginItem.label',
+      'settings.windowBehavior.swallowActivationClickLabel',
+      ...(platform === 'darwin'
+        ? ['settings.windowBehavior.menubar.label', 'settings.windowBehavior.awayGuard.shortcut.label']
+        : ['settings.windowBehavior.closeBehavior.label']),
+      ...(platform === 'win32'
+        ? ['settings.windowBehavior.trayCard.label']
+        : ['settings.awayFromComputer.mode.system', 'settings.windowBehavior.awayGuard.label', 'settings.windowBehavior.awayGuard.delay.label']),
+      ...(platform === 'linux' ? ['settings.windowBehavior.linuxTrayCard.label'] : []),
+    ]));
+    expect(ids(true)).toEqual([]);
+  });
+
+  it('indexes linuxTrayCardLabel only when linuxTrayCardAvailable is true on Linux', () => {
+    const ids = (override: Record<string, unknown> = {}) =>
       buildSettingsSearchDocuments(t, TAB_IDS, {
         platform: 'linux',
         region: 'cn',
         mode: 'cloud',
         membershipKind: 'personal',
-        managedCloudInstance,
+        ...override,
       }).map(({ entry }) => entry.id);
-    for (const id of ['settings.devices.keepAwake', 'settings.windowBehavior.closeBehavior.label']) {
-      expect(ids()).toContain(id);
-      expect(ids(false)).toContain(id);
-      expect(ids(true)).not.toContain(id);
-    }
+
+    expect(ids()).not.toContain('settings.windowBehavior.linuxTrayCard.label');
+    expect(ids({ linuxTrayCardAvailable: false })).not.toContain(
+      'settings.windowBehavior.linuxTrayCard.label',
+    );
+    expect(ids({ linuxTrayCardAvailable: true })).toContain(
+      'settings.windowBehavior.linuxTrayCard.label',
+    );
+    expect(ids({ platform: 'win32', linuxTrayCardAvailable: true })).not.toContain(
+      'settings.windowBehavior.linuxTrayCard.label',
+    );
   });
 });

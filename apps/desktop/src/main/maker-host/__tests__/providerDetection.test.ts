@@ -1,8 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { detectProviderDeployment } from '../provider-detection.js';
-// Protects scheme-2 request budgets/credential scope through the real discovery transport.
-// Existing fetch tests do not dispatch identity probes. Missing/hostile diagnostics are the
-// smallest failure inputs; unit injection avoids network and services. No real credentials.
 const spec = { agent: 'pi' as const, authMethod: 'apiKey' as const, baseUrl: 'https://relay.example/team/v1', apiKey: 'fake-test-key', headers: { 'X-Project': 'example' } };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 afterEach(() => vi.useRealTimers());

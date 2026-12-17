@@ -3,12 +3,21 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { EXEC_SERVER_NOT_FOUND_CODE } from './execServerShortcut';
+import { rpcEnvelope } from './linkActivity';
 
 const MANIFEST_DIRS = ['.codex-plugin', '.claude-plugin', '.cursor-plugin'];
-// Includes the virtual workspace padding and host ancestors; bounded per connection.
 const MAX_LEVELS = 64;
 const MAX_MESSAGE_CHARS = 16 * 1024;
-const READ_ONLY = new Set(['fs/getMetadata', 'fs/canonicalize', 'fs/readFile', 'fs/readDirectory', 'fs/readDir', 'fs/listDirectory', 'fs/walk']);
+const READ_ONLY = new Set([
+  'fs/getMetadata',
+  'fs/getMetadataBatch',
+  'fs/canonicalize',
+  'fs/readFile',
+  'fs/readDirectory',
+  'fs/readDir',
+  'fs/listDirectory',
+  'fs/walk',
+]);
 
 interface Rpc {
   id?: string | number;
@@ -28,40 +37,52 @@ interface BatchDeps {
   shortcut(data: string): string | null;
   forward(data: string): void;
   answer(data: string): void;
+  onProgress?(): void;
+  initialActive?: boolean;
 }
 
-/**
- * Codex probes three plugin manifests serially up the Skill's ancestry. Pipeline these
- * ordinary metadata RPCs over the existing tunnel; the task's native exec-server still
- * resolves every unknown path and enforces its sandbox. No new wire method or capability.
- * Only native NotFound replies are cached, for this connection's startup and exact params.
- * Held queries consume their exact in-flight result, including success and errors;
- * only absence is cached. Later existing/denied paths are queried normally.
- */
 export function createExecServerStartupBatch(deps: BatchDeps) {
   const prefix = `cindy-startup-${randomUUID()}-`;
-  const pending = new Map<string, string>(); // internal id -> original file URI
+  const pending = new Map<string, { uri: string; generation: number }>();
+  const pendingUris = new Map<string, number>();
   const absent = new Set<string>();
+  const probedDirs = new Set<string>();
   const waiters = new Map<string, string[]>();
   let scope: string | undefined;
-  let active = true;
-  let attempted = false;
+  let active = deps.initialActive ?? true;
+  let generation = 0;
+  let levelsProbed = 0;
+  let nextSeq = 0;
 
   function finish(): void {
     active = false;
+    generation += 1;
+    scope = undefined;
+    levelsProbed = 0;
     absent.clear();
+    probedDirs.clear();
+    pendingUris.clear();
     for (const messages of waiters.values()) for (const message of messages) deps.forward(message);
     waiters.clear();
-    // Retain pending ids until their replies arrive, so synthetic replies never reach Codex.
+  }
+
+  function beginWindow(): void {
+    finish();
+    active = true;
   }
 
   function request(data: string): boolean {
     if (!active) return false;
-    if (data.length > MAX_MESSAGE_CHARS) { finish(); return false; }
+    if (data.length > MAX_MESSAGE_CHARS) {
+      const method = rpcEnvelope(data)?.method;
+      if (method && READ_ONLY.has(method)) return false;
+      finish();
+      return false;
+    }
     const rpc = parse(data);
     if (!rpc) { finish(); return false; }
     if (typeof rpc.method !== 'string') return false;
-    if (rpc.method === 'process/start' || (rpc.method?.startsWith('fs/') && !READ_ONLY.has(rpc.method))) {
+    if (rpc.method === 'process/start' || (rpc.method.startsWith('fs/') && !READ_ONLY.has(rpc.method))) {
       finish();
       return false;
     }
@@ -71,73 +92,76 @@ export function createExecServerStartupBatch(deps: BatchDeps) {
     let target: string;
     try { target = fileURLToPath(uri); } catch { return false; }
     if (path.basename(target) !== 'plugin.json' || !MANIFEST_DIRS.includes(path.basename(path.dirname(target)))) return false;
+    const canonicalUri = pathToFileURL(target).href;
     const rest = { ...rpc.params };
     delete rest.path;
     const currentScope = JSON.stringify(rest);
-    if (attempted && currentScope !== scope) return false;
+    if (scope !== undefined && currentScope !== scope) return false;
 
-    if (!attempted) {
-      attempted = true;
-      scope = currentScope;
-      // Build the whole batch before forwarding: even a synchronous test transport may reply.
+    if (absent.has(canonicalUri)) {
+      deps.answer(JSON.stringify({ id: rpc.id, error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } }));
+      return true;
+    }
+    if (pendingUris.has(canonicalUri)) {
+      const messages = waiters.get(canonicalUri) ?? [];
+      if (messages.length >= 16) return false;
+      messages.push(data);
+      waiters.set(canonicalUri, messages);
+      return true;
+    }
+
+    const startDir = path.dirname(path.dirname(target));
+    if (levelsProbed < MAX_LEVELS && !probedDirs.has(startDir)) {
+      scope ??= currentScope;
       const batch: string[] = [];
-      let dir = path.dirname(path.dirname(target));
-      for (let level = 0; level < MAX_LEVELS; level += 1) {
+      let dir = startDir;
+      while (levelsProbed < MAX_LEVELS && !probedDirs.has(dir)) {
+        probedDirs.add(dir);
+        levelsProbed += 1;
         for (const marker of MANIFEST_DIRS) {
           const candidate = pathToFileURL(path.join(dir, marker, 'plugin.json')).href;
-          const id = `${prefix}${batch.length}`;
+          if (absent.has(candidate) || pendingUris.has(candidate)) continue;
+          const id = `${prefix}${nextSeq++}`;
           const message = JSON.stringify({ ...rpc, id, params: { ...rpc.params, path: candidate } });
           if (deps.shortcut(message) !== null) continue;
-          pending.set(id, candidate);
+          pending.set(id, { uri: candidate, generation });
+          pendingUris.set(candidate, (pendingUris.get(candidate) ?? 0) + 1);
           batch.push(message);
         }
         const parent = path.dirname(dir);
         if (parent === dir) break;
         dir = parent;
       }
-      // Match exact URIs; unfamiliar encodings keep their original query semantics.
-      const held = [...pending.values()].includes(uri);
-      if (held) waiters.set(uri, [data]);
+      const held = pendingUris.has(canonicalUri);
+      if (held) waiters.set(canonicalUri, [data]);
       for (const message of batch) deps.forward(message);
       return held;
-    }
-    if (absent.has(uri)) {
-      deps.answer(JSON.stringify({ id: rpc.id, error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'No such file or directory (os error 2)' } }));
-      return true;
-    }
-    if ([...pending.values()].includes(uri)) {
-      const messages = waiters.get(uri) ?? [];
-      // Native startup is serial; cap retained duplicate queries if a peer misbehaves.
-      if (messages.length >= 16) return false;
-      messages.push(data);
-      waiters.set(uri, messages);
-      return true;
     }
     return false;
   }
 
   function response(data: string): boolean {
-    // Replies are already bounded/reassembled by the tunnel. Applying the request
-    // optimization limit here would leak internal ids and strand their original queries.
-    if (!pending.size) return false;
+    if (!pending.size || !data.includes(prefix)) return false;
     const rpc = parse(data);
     if (!rpc || rpc.method !== undefined || typeof rpc.id !== 'string') return false;
-    const uri = pending.get(rpc.id);
-    if (uri === undefined) return false;
+    const entry = pending.get(rpc.id);
+    if (entry === undefined) return false;
     pending.delete(rpc.id);
-    if (active && rpc.error?.code === EXEC_SERVER_NOT_FOUND_CODE) absent.add(uri);
-    const messages = waiters.get(uri) ?? [];
-    waiters.delete(uri);
+    deps.onProgress?.();
+    if (entry.generation !== generation) return true;
+    const remaining = (pendingUris.get(entry.uri) ?? 1) - 1;
+    if (remaining <= 0) pendingUris.delete(entry.uri);
+    else pendingUris.set(entry.uri, remaining);
+    if (active && rpc.error?.code === EXEC_SERVER_NOT_FOUND_CODE) absent.add(entry.uri);
+    const messages = waiters.get(entry.uri) ?? [];
+    waiters.delete(entry.uri);
     for (const message of messages) {
       if (active) {
-        // The held query has the same URI and params/sandbox as this native RPC.
-        // Deliver its result once rather than discarding it and paying another RTT.
-        // Success and non-NotFound errors are not retained for later requests.
         deps.answer(JSON.stringify({ ...rpc, id: parse(message)!.id }));
       } else deps.forward(message);
     }
     return true;
   }
 
-  return { request, response, finish };
+  return { request, response, finish, beginWindow };
 }

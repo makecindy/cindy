@@ -1,8 +1,3 @@
-/**
- * Unit: native preview must validate the resolved file before handing it to the OS.
- * Thumbnail tests exercise a different IPC consumer. A harmless-looking symlink
- * into a blocked directory is the minimal input that would disclose a protected file.
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import os from 'node:os';

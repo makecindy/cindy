@@ -1,5 +1,3 @@
-// Real Claude Code process + production Host assembly + the Host's loopback proxy.
-// The upstream is a local fixture, not a model, a gateway or a provider.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -9,7 +7,7 @@ import { createServer } from 'node:http';
 const binary = process.env.CINDY_TEST_CLAUDE_BINARY;
 if (!binary || !path.isAbsolute(binary)) throw new Error('Set CINDY_TEST_CLAUDE_BINARY to the native Claude Code binary');
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-claude-proxy-e2e-')));
-process.env.HOME = path.join(root, 'home'); // Isolated process, never the user's CLI home.
+process.env.HOME = path.join(root, 'home');
 process.env.USERPROFILE = process.env.HOME;
 await fs.mkdir(process.env.HOME);
 for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CONFIG_DIR', 'XDT_OFFICIAL_SHARED_PROFILE']) delete process.env[key];
@@ -34,17 +32,14 @@ const responsesSse = [
   { type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1 } } },
 ];
 let chatgptRejects = false;
-// While set, every gateway message request is refused as too long for the window, including the
-// CLI's own compaction of the conversation: the overflow reaches Cindy only when that fails too.
 let overflowing = false;
 const upstream = createServer(async (req, res) => {
   let raw = '';
   for await (const chunk of req) raw += chunk;
   let body = null;
-  try { body = raw ? JSON.parse(raw) : null; } catch { /* opaque */ }
+  try { body = raw ? JSON.parse(raw) : null; } catch { }
   requests.push({ url: req.url, apiKey: req.headers['x-api-key'], authorization: req.headers.authorization, model: body?.model,
     accountId: req.headers['chatgpt-account-id'], messages: body?.messages });
-  // The ChatGPT subscription backend (the bridge's https://chatgpt.com/ is redirected here).
   if (req.url?.startsWith('/chatgpt/')) {
     if (chatgptRejects) {
       res.writeHead(401, { 'content-type': 'application/json' })
@@ -63,7 +58,6 @@ const upstream = createServer(async (req, res) => {
     res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":{"message":"No optional endpoint in fixture"}}');
     return;
   }
-  // The gateway accepts only its current key (custom providers have their own path).
   if (req.url.startsWith('/v1/messages') && req.headers['x-api-key'] !== gatewayKey) {
     res.writeHead(401, { 'content-type': 'application/json' }).end('{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}');
     return;
@@ -82,7 +76,6 @@ const upstream = createServer(async (req, res) => {
   res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id: 'msg_fixture', type: 'message', role: 'assistant',
     model: body?.model, content: [{ type: 'text', text: 'synthetic complete' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }));
 });
-// Tunnels (any optional HTTPS probe) fail fast instead of hanging.
 const connects = [];
 upstream.on('connect', (req, socket) => { connects.push(req.url); socket.destroy(); });
 await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
@@ -152,19 +145,16 @@ try {
   credentials.write(`owner_${dataOwnerStorageKey(ownerId)}_${customProviderSecretStorageKey('cprov-claude', 'claude-code')}`, 'synthetic-custom-key');
   await config.list();
   mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
-  // A synthetic ChatGPT login in this profile's own codex-home, as an explicit Cindy login leaves it.
   const codexHome = path.join(profile, 'codex-home');
   await fs.mkdir(codexHome, { recursive: true });
   await fs.writeFile(path.join(codexHome, 'auth.json'), JSON.stringify({
     tokens: { access_token: 'synthetic-chatgpt-token', account_id: 'synthetic-workspace' } }), { mode: 0o600 });
   bindNativeProviderAuth('openai', { instanceIsolated: true });
-  // The bridge's upstream is https://chatgpt.com/; send it to the fixture instead.
   const realFetch = hostOutbound.outboundFetch;
   hostOutbound.outboundFetch = (url, ...rest) => {
     const target = String(url instanceof Request ? url.url : url);
     return realFetch(target.startsWith('https://chatgpt.com/') ? `${endpoint}/chatgpt/${target.slice('https://chatgpt.com/'.length)}` : url, ...rest);
   };
-  // The Codex runtime owns the subscription bridge; no Codex process is started here.
   codexRuntime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
     availabilityPolicy: createAvailabilityPolicy(async () => { throw new Error('Unexpected share mutation'); }), publish: () => {} });
   proxy = createHostClaudeProxyRuntime({ profileDir: profile, gateway: () => modelAccess.gateway,
@@ -203,7 +193,6 @@ try {
     }
   };
 
-  // 1. Gateway lane: the CLI carries the gateway key; the proxy forwards it to the gateway.
   let before = requests.length;
   const gateway = await runTurn({ sessionId: 'claude-gateway', providerId: 'xd', model: 'claude-sonnet-4-5' });
   assert.equal(gateway.last.type, 'done', JSON.stringify(gateway.last));
@@ -215,10 +204,6 @@ try {
   }
   console.log(`PASS gateway lane: ${gatewayRequests.length} message request(s) with the gateway key`);
 
-  // 1b. The gateway key changes while a Claude process is running. The process keeps what it was
-  // started with; its next request reaches the gateway with the new key, without a restart.
-  // This process's child processes, by parent process id (`ps` has no Windows counterpart; there the
-  // same pairs come from Win32_Process). The listing process itself is left out.
   const childPids = async () => {
     const { execFile } = await import('node:child_process');
     let lister;
@@ -261,8 +246,6 @@ try {
   const pidsBefore = await childPids();
   assert.ok(pidsBefore.length > 0, 'the Claude process is running');
   gatewayKey = 'synthetic-gateway-key-rotated';
-  // Requests that arrive while the key changes: the proxy admits each one (there is a key
-  // throughout), whichever key it then carries upstream.
   const during = Array.from({ length: 6 }, () => fetch(new URL('/v1/messages', proxy.endpoint()), { method: 'POST',
     headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', 'x-api-key': proxy.gatewayInboundSecret() },
     body: JSON.stringify({ model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: 'hi' }] }) })
@@ -287,7 +270,6 @@ try {
   clearSessionProvider('claude-gateway-rotation');
   console.log(`PASS key change mid-run: the running Claude process (pid ${pidsBefore.join(',')}) sent ${rotatedRequests.length} request(s) with the new key; the old key was refused by the gateway fixture; the Host secrets never left the Host`);
 
-  // 2. Custom provider: the CLI holds only the proxy runtime secret; the proxy routes with the provider's key.
   before = requests.length;
   const custom = await runTurn({ sessionId: 'claude-custom', providerId: 'cprov-claude', model: 'fixture-claude-model' });
   assert.equal(custom.last.type, 'done', JSON.stringify(custom.last));
@@ -300,7 +282,6 @@ try {
   assert.ok(requests.every(r => r.apiKey !== proxy.inboundSecret() && !String(r.authorization ?? '').includes(proxy.inboundSecret())));
   console.log(`PASS custom provider: ${customRequests.length} request(s) to the provider path with its key; the runtime secret never left the Host`);
 
-  // 3. ChatGPT subscription: the bridge carries the profile's own login to the ChatGPT backend; nothing reaches the gateway.
   before = requests.length;
   const subscription = await runTurn({ sessionId: 'claude-subscription', providerId: null, model: 'chatgpt/gpt-5.4' });
   assert.equal(subscription.last.type, 'done', JSON.stringify(subscription.last));
@@ -314,7 +295,6 @@ try {
   assert.equal(requests.slice(before).filter(r => r.url.includes('/v1/messages') && !r.url.includes('count_tokens')).length, 0);
   console.log(`PASS ChatGPT subscription: ${chatgptRequests.length} request(s) to the ChatGPT backend with the profile's login, none to the gateway`);
 
-  // 4. The backend revokes that login: the bridge invalidates it in the profile, and the next turn does not reuse it.
   chatgptRejects = true;
   before = requests.length;
   const revoked = await runTurn({ sessionId: 'claude-subscription-revoked', providerId: null, model: 'chatgpt/gpt-5.4' });
@@ -323,8 +303,6 @@ try {
   assert.equal(marker?.reason, 'token_revoked');
   assert.equal(marker?.credentialScope, 'instance-isolated');
   await assert.rejects(fs.access(path.join(codexHome, 'auth.json')));
-  // The next ChatGPT request (as the CLI would send it) finds no login and sends nothing upstream.
-  // (A full CLI turn here only retries the local failure with backoff, as on the desktop.)
   const afterRevoked = requests.length;
   const next = await fetch(new URL('/v1/messages', proxy.endpoint()), { method: 'POST',
     headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', 'x-api-key': gatewayKey },
@@ -335,16 +313,11 @@ try {
   assert.equal(requests.slice(before).filter(r => r.url.includes('/v1/messages') && !r.url.includes('count_tokens')).length, 0);
   console.log(`PASS revoked login: marker ${marker.reason}, auth.json removed, the next request got ${next.status} and sent nothing upstream`);
 
-  // 4b. A one-shot request without a Claude Code login: the gateway secret with the loopback
-  // address (getOneShotAuth); the gateway receives the current key.
   before = requests.length;
   assert.equal(await graph.maker.oneShot('claude-code', 'return synthetic complete', { model: 'claude-sonnet-4-5', timeoutMs: 30_000 }), 'synthetic complete');
   assert.deepEqual(requests.slice(before).map(r => [r.url, r.apiKey]), [['/v1/messages', gatewayKey]]);
   console.log('PASS one-shot without a Claude Code login: through the loopback proxy, the gateway received the current key');
 
-  // 5. A Claude Code login is connected (synthetic status and binding): the Host's own one-shot
-  // request uses the gateway key on the gateway endpoint, as the desktop's getOneShotAuth, and
-  // never the subscription.
   const { publishClaudeCliLoginStatus } = await import('../../desktop/src/main/maker-host/claude-native-cli-status.ts');
   publishClaudeCliLoginStatus({ loggedIn: true, email: 'fixture@example.test', subscriptionType: 'pro', authMethod: 'claude.ai' });
   bindNativeProviderAuth('anthropic', { instanceIsolated: true });
@@ -357,10 +330,6 @@ try {
   assert.equal(connects.length, connectsBefore);
   console.log('PASS one-shot with a Claude Code login: one request to the gateway with the gateway key, none elsewhere');
 
-  // ---- Context recovery of an overflow on the gateway, through the queue as main.ts wires it ----
-  // One ordinary turn, then the gateway refuses the next request as too long. While the task is
-  // rebuilt the gateway key changes; the replay reaches the gateway with the new key, carrying the
-  // summary of the first turn once, and the client sees no error.
   {
     const recoveryTask = 'claude-recovery';
     await new OwnerSessionStorage({ db: () => database }).create({ id: recoveryTask,
@@ -370,8 +339,6 @@ try {
     const readSession = async id => (await database.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1))[0];
     const store = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: event => hub.publish(event) });
     let rotatedDuringRebuild = null;
-    // The rebuild's card is written between the rebuild's commit and the replay: the gateway takes
-    // requests again there, and on the first rebuild its key changes.
     const persistMessage = async (id, input, options) => {
       if (String(input.clientId).startsWith('context-rebuild-card:')) {
         overflowing = false;
@@ -439,8 +406,6 @@ try {
       assert.equal(count(lastUserText(next[0]), firstLine), 0, 'the next message carries no summary');
       assert.equal(JSON.parse((await rowsOf('context_rebuild'))[0].content).consumed, true);
 
-      // The same recovery for a message sent through /api/chat: the replay's events carry the
-      // message's client id, so its stream carries the answer and ends on the replay's done.
       const chat = createChatHandler({ readSession, events: hub,
         enqueue: (id, input) => queue.enqueue(id, input), inputStatus: (id, clientId) => queue.inputStatus(id, clientId) });
       const chatServer = createServer((req, res) => { void chat(req, res); });
@@ -448,7 +413,6 @@ try {
       try {
         const beforeChat = requests.length;
         overflowing = true;
-        // A stream that never ends fails here on the timeout.
         const body = await fetch(`http://127.0.0.1:${chatServer.address().port}/chat`, { method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ sessionId: recoveryTask, clientId: 'claude-recovery-chat', prompt: 'now return synthetic complete again' }),
@@ -469,8 +433,6 @@ try {
       unsubscribe();
       overflowing = false;
       await queue.dispose();
-      // The replay's Claude process has exited (and removed its session file) before the files
-      // under the run's root are scanned below; closing a session does not wait for the exit.
       await graph.maker.closeSession(recoveryTask).catch(() => {});
       const exitDeadline = Date.now() + 10_000;
       // real-wait: the process exits on its own schedule.
@@ -479,10 +441,6 @@ try {
     console.log('PASS Claude context overflow recovery on the gateway through the production wiring: the key changed during the rebuild and the replay used the new key, carrying the summary once; no client error; the next message carries no summary; a message sent through /api/chat is recovered and its stream ends on the replay');
   }
 
-  // ---- Idle runtime release, through the queue as main.ts wires it (idle-release.ts) ----
-  // An ordinary Claude task idle for its configured minutes (a test clock, no real wait) releases
-  // its Claude process; the next message resumes the same native session, whose history reaches
-  // the gateway.
   {
     const idleTask = 'claude-idle-release';
     await new OwnerSessionStorage({ db: () => database }).create({ id: idleTask,
@@ -541,7 +499,6 @@ try {
     console.log('PASS Claude idle release through the production wiring: released after 30 idle minutes (test clock); the next message resumes the same native session with its history');
   }
 
-  // Neither proxy secret is written anywhere: logs, the CLI's home and config, the profile.
   const secrets = [proxy.inboundSecret(), proxy.gatewayInboundSecret()];
   let scanned = 0;
   for (const entry of await fs.readdir(root, { recursive: true, withFileTypes: true })) {
@@ -566,7 +523,6 @@ try {
   await config?.close();
   if (database) { clearCurrentDbClient(database); await database.dispose(); }
   configureHostOwner({ userDataDir: profile, ownerId: null });
-  // Evidence for reports: every model request went to this local fixture.
   console.log(`fixture upstream requests: ${requests.length} (all to ${endpoint})`);
   upstream.closeAllConnections();
   await new Promise(resolve => upstream.close(resolve));

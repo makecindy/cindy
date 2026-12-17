@@ -14,13 +14,11 @@ function run(command, args) {
   return result.stdout.trim();
 }
 const version = run('pkg-config', ['--modversion', 'hyprland']);
-// Internal render/input hooks are deliberately version-bound, never best-effort.
 if (version !== '0.56.2') throw new Error('Unsupported Hyprland headers');
 const flags = run('pkg-config', ['--cflags', 'hyprland']).split(/\s+/);
 const digest = createHash('sha256');
 for (const name of ['main.cpp', 'gate.hpp', 'build.mjs'])
   digest.update(fs.readFileSync(path.join(root, name)));
-// Embed the exact Mac artwork; no runtime file or network access in Hyprland.
 const artwork = [];
 for (const [symbol, name] of [
   ['hero', 'illustration.webp'],

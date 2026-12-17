@@ -40,11 +40,9 @@ describe('provider party usage store', () => {
     const store = createProviderPartyUsageStore(file, { now: () => now });
     expect(store.record({ kind: 'local' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [sample('opus', 10, 5)] }))
       .toBe('2026-10-07');
-    // 同一个模型在组里另一台运行：分开记。
     store.record({ kind: 'local' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'device:studio:anthropic-2', samples: [sample('opus', 3, 1)] });
     store.record({ kind: 'device', deviceId: 'studio' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [sample('opus', 7, 3)] });
     store.record({ kind: 'relay', deviceId: 'mini' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [sample('opus', 2, 2)] });
-    // 别的供应商不混进来。
     store.record({ kind: 'local' }, { kind: 'codex', providerId: 'openai', memberKey: 'local', samples: [sample('gpt', 1, 1)] });
     now = new Date(2026, 8, 20, 12).getTime();
     store.record({ kind: 'local' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [sample('opus', 100, 50)] });
@@ -58,7 +56,6 @@ describe('provider party usage store', () => {
     ]);
     expect(month.devices).toHaveLength(1);
     expect(month.devices[0]).toMatchObject({ deviceId: 'studio' });
-    // 替受邀者转来的单独一项，不算进我的其他电脑。
     expect(month.relays).toEqual([expect.objectContaining({ deviceId: 'mini' })]);
     expect(store.query('anthropic', 'all').local?.models[0]).toMatchObject({ memberKey: 'local', turns: 2, inputTokens: 110, outputTokens: 55 });
     expect(store.query('xai', 'all')).toEqual({ local: null, devices: [], relays: [] });
@@ -90,7 +87,6 @@ describe('provider party usage store', () => {
       version: 1,
       rows: [
         { day: '2026-10-01', providerId: 'p', deviceId: '', kind: 'pi', model: 'x', turns: 1 },
-        // 本机的行不能带设备，其他电脑的行必须带设备。
         { day: '2026-10-01', providerId: 'p', party: 'local', deviceId: 'x', memberKey: 'local', kind: 'pi', model: 'x', turns: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0, lastAt: 1 },
         { day: '2026-10-01', providerId: 'p', party: 'nobody', deviceId: 'x', memberKey: 'local', kind: 'pi', model: 'x', turns: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0, lastAt: 1 },
       ],
@@ -102,19 +98,16 @@ describe('provider party usage store', () => {
     const file = path.join(dir, 'usage.json');
     const now = new Date(2026, 9, 11, 9).getTime();
     const store = createProviderPartyUsageStore(file, { now: () => now });
-    // 这台电脑经 mini 的组、在组里的 studio 上运行：只用来报告给 mini，不算进本机的 anthropic。
     store.record({ kind: 'group', deviceId: 'mini' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'device:studio:a2', samples: [sample('opus', 40, 2)] });
     expect(store.query('anthropic', 'all')).toEqual({ local: null, devices: [], relays: [] });
     expect(store.groupOwners()).toEqual(['mini']);
     expect(store.groupReport('mini', null)).toEqual([
       expect.objectContaining({ day: '2026-10-11', providerId: 'anthropic', memberKey: 'device:studio:a2', inputTokens: 40 }),
     ]);
-    // 报告端与组所在电脑可能跨时区，边界前两天也要带上供接收端按时间戳归一。
     expect(store.groupReport('mini', '2026-10-12')).toHaveLength(1);
     expect(store.groupReport('mini', '2026-10-14')).toEqual([]);
     expect(store.groupReport('other', null)).toEqual([]);
 
-    // 组所在电脑这边：laptop 报来的整体替换它从那天起的行，并进 laptop 那台。
     store.record({ kind: 'device', deviceId: 'laptop' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [sample('opus', 1, 1)] });
     store.replaceReported('laptop', null, [reportRow('2026-10-09', 'device:studio:a2', 5), reportRow('2026-10-10', 'device:studio:a2', 6)]);
     store.replaceReported('laptop', '2026-10-10', [reportRow('2026-10-10', 'device:studio:a2', 8)]);
@@ -124,12 +117,10 @@ describe('provider party usage store', () => {
       expect.objectContaining({ memberKey: 'local', inputTokens: 1 }),
       expect.objectContaining({ memberKey: 'device:studio:a2', inputTokens: 8 }),
     ]));
-    // 再报一次同样的一份不会多算。
     store.replaceReported('laptop', '2026-10-10', [reportRow('2026-10-10', 'device:studio:a2', 8)]);
     expect(store.query('anthropic', 'all').devices[0]?.models.find((model) => model.memberKey !== 'local')).toMatchObject({ inputTokens: 8 });
   });
 
-  // 「用量」块按天筛选(provider-groups.md §7)：你自己(本机、我的其他电脑与报告来的)合成一份，转来的按那台分开。
   it('lists daily usage for one provider with you combined across your computers and relays kept apart', () => {
     const file = path.join(dir, 'usage.json');
     let now = new Date(2026, 9, 10, 9).getTime();
@@ -139,19 +130,16 @@ describe('provider party usage store', () => {
     store.record({ kind: 'local' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [sample('opus', 20, 2)] });
     store.record({ kind: 'device', deviceId: 'studio' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [sample('opus', 5, 5)] });
     store.record({ kind: 'relay', deviceId: 'mini' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [sample('opus', 2, 2)] });
-    // 要报告给另一台的组的不算；别的供应商不混进来。
     store.record({ kind: 'group', deviceId: 'mini' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'device:studio:a2', samples: [sample('opus', 40, 2)] });
     store.record({ kind: 'local' }, { kind: 'codex', providerId: 'openai', memberKey: 'local', samples: [sample('gpt', 1, 1)] });
     store.replaceReported('laptop', null, [reportRow('2026-10-11', 'device:studio:a2', 6)]);
 
     const history = store.history('anthropic');
-    // 新的日子在前；本机与 studio 同一天、同一台组内电脑的合成一行。
     expect(history.self.days.map((row) => [row.day, row.memberKey, row.turns, row.inputTokens])).toEqual([
       ['2026-10-11', 'local', 2, 25],
       ['2026-10-11', 'device:studio:a2', 1, 6],
       ['2026-10-10', 'local', 1, 10],
     ]);
-    // 报告行的 lastAt 由接收端按本地时区归一；这份 fixture 的报告时刻是当天 12 点。
     expect(history.self.lastUsedAt).toBe(new Date(2026, 9, 11, 12).getTime());
     expect(history.relays).toEqual([
       expect.objectContaining({ deviceId: 'mini', days: [expect.objectContaining({ day: '2026-10-11', inputTokens: 2 })] }),

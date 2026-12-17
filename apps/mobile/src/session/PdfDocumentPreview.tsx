@@ -20,14 +20,21 @@ import {
 import { PreviewGlassGroup, PreviewIconButton, PreviewToolLabel } from "./PreviewChrome";
 import { preparePdfPreviewSource } from "./pdfPreviewSource";
 import { buildPdfWebViewHtml } from "./pdfWebViewHtml";
+import {
+  getCachedPdfRuntime,
+  loadPdfRuntime,
+  type MobilePdfRuntime,
+} from "./webviewRuntimeAssets";
 
-/** PDF.js on both native WebViews: real selectable pages, bounded raster memory, offline fonts. */
 export function PdfDocumentPreview({ uri }: { uri: string }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const web = useRef<WebView>(null);
   const [base64, setBase64] = useState<string | null>(null);
+  const [pdfRuntime, setPdfRuntime] = useState<MobilePdfRuntime | null>(() =>
+    getCachedPdfRuntime(),
+  );
   const [failure, setFailure] = useState(false);
   const [oversize, setOversize] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -49,22 +56,42 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     setStatus({ page: 1, pages: 0, zoom: 1 });
     setMatches(null);
     setQuery("");
-    void preparePdfPreviewSource(uri, abort.signal)
-      .then(async (source) => {
+    const releaseRetained = () => {
+      const fn = release;
+      release = undefined;
+      fn?.();
+    };
+    const sourcePromise = preparePdfPreviewSource(uri, abort.signal).then(
+      (source) => {
+        if (cancelled || abort.signal.aborted) {
+          source.release();
+          throw new Error("ABORTED");
+        }
         release = source.release;
+        return source;
+      },
+    );
+    void Promise.all([sourcePromise, loadPdfRuntime()])
+      .then(async ([source, runtime]) => {
         if (cancelled) {
-          release();
+          releaseRetained();
           return;
         }
         const file = new File(source.uri);
         if (file.size > 30 * 1024 * 1024) {
+          releaseRetained();
           setOversize(true);
           return;
         }
         const bytes = await file.base64();
-        if (!cancelled) setBase64(bytes);
+        if (!cancelled) {
+          setPdfRuntime(runtime);
+          setBase64(bytes);
+        }
       })
       .catch((error) => {
+        abort.abort();
+        releaseRetained();
         if (!cancelled) {
           if (error instanceof Error && error.message === "PDF_TOO_LARGE")
             setOversize(true);
@@ -74,12 +101,13 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     return () => {
       cancelled = true;
       abort.abort();
-      release?.();
+      releaseRetained();
     };
   }, [uri, retry]);
   const html = useMemo(
-    () => (base64 ? buildPdfWebViewHtml(base64, colors) : null),
-    [base64, colors.surface, colors.textPrimary],
+    () =>
+      base64 && pdfRuntime ? buildPdfWebViewHtml(base64, colors, pdfRuntime) : null,
+    [base64, pdfRuntime, colors.surface, colors.textPrimary],
   );
   const command = (value: Record<string, unknown>) =>
     web.current?.injectJavaScript(
@@ -100,7 +128,6 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
       else if (data.type === "search" && Number.isFinite(data.matches))
         setMatches(data.matches);
     } catch {
-      /* Unrecognized renderer messages cannot invoke host actions. */
     }
   };
   return (
@@ -219,7 +246,6 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
             />
           </PreviewGlassGroup>
           ) : null}
-          {/* 缩放靠捏合与双击(阅读器按新倍率重新绘制,不发糊),手机不放缩放按钮。 */}
           <PreviewGlassGroup>
             <PreviewIconButton
               icon={Search}
@@ -254,7 +280,6 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,
     },
-    // 页码与缩放 / 查找两枚胶囊并排,窄屏自动换行。
     toolRow: {
       flexDirection: "row",
       flexWrap: "wrap",

@@ -3,6 +3,7 @@ import {
   DESKTOP_MOTION,
   desktopEncoderLimits,
   desktopFrameChange,
+  desktopScaleResolutionDownBy,
   desktopVideoFramerate,
   desktopVideoProfile,
   withDesktopBitrateHints,
@@ -27,10 +28,21 @@ const offer = [
 
 describe('remote desktop quality tiers', () => {
   it('lets the host own each tier while the viewer owns the frame rate', () => {
-    expect(desktopVideoProfile().degradation).toBe('maintain-framerate');
+    expect(desktopVideoProfile()).toMatchObject({
+      degradation: 'balanced',
+      contentHint: 'motion',
+      captureMaxEdge: 2560,
+    });
+    expect(desktopVideoProfile({ fps: 60, quality: 'saver', audio: false })).toMatchObject({
+      degradation: 'maintain-framerate',
+      contentHint: 'motion',
+      captureMaxEdge: 1920,
+    });
     expect(desktopVideoProfile({ fps: 60, quality: 'hd', audio: false })).toMatchObject({
       degradation: 'maintain-resolution',
       sharpWhenStill: false,
+      contentHint: 'text',
+      captureMaxEdge: 3840,
     });
     expect(desktopVideoFramerate({ fps: 60, quality: 'saver', audio: false })).toBe(60);
     expect(desktopVideoFramerate({ fps: 60, quality: 'auto', audio: false })).toBe(60);
@@ -69,7 +81,6 @@ describe('remote desktop quality tiers', () => {
     expect(lines).toContain('a=fmtp:97 apt=96');
     expect(lines).toContain('a=fmtp:101 apt=100');
     expect(lines).toContain('a=fmtp:111 minptime=10;useinbandfec=1');
-    // The inserted VP8 line stays inside the video section, before the next m= line.
     expect(lines.indexOf(`a=fmtp:100 ${hints}`)).toBeLessThan(
       lines.indexOf('m=application 9 UDP/DTLS/SCTP webrtc-datachannel'),
     );
@@ -102,5 +113,31 @@ describe('remote desktop quality tiers', () => {
     scrolled.fill(140, 0, scrolled.length / 4);
     expect(desktopFrameChange(still, scrolled)).toBeGreaterThan(DESKTOP_MOTION.changedShare);
     expect(desktopFrameChange(still, new Uint8ClampedArray(4))).toBe(1);
+  });
+
+  it('picks even-aligned scaleResolutionDownBy for non-16:9 high-DPI displays', () => {
+    expect(desktopScaleResolutionDownBy(3840, 2160, 2560)).toBe(1.5);
+    expect(desktopScaleResolutionDownBy(3840, 2160, 1920)).toBe(2);
+    expect(desktopScaleResolutionDownBy(2560, 1440, 2560)).toBeUndefined();
+    expect(desktopScaleResolutionDownBy(0, 1080, 1920)).toBeUndefined();
+    const cases: Array<[number, number, number]> = [
+      [2940, 1912, 2560],
+      [2940, 1912, 1920],
+      [3024, 1964, 2560],
+      [3456, 2234, 2560],
+      [3840, 1600, 2560],
+      [1912, 2940, 2560],
+    ];
+    for (const [width, height, maxEdge] of cases) {
+      const scale = desktopScaleResolutionDownBy(width, height, maxEdge);
+      expect(scale).toBeGreaterThan(1);
+      const outW = Math.round(width / scale!);
+      const outH = Math.round(height / scale!);
+      expect(Math.max(outW, outH)).toBeLessThanOrEqual(maxEdge);
+      expect(outW % 8).toBe(0);
+      expect(outH % 8).toBe(0);
+      expect(Math.round(outW * 0.75) % 2).toBe(0);
+      expect(Math.round(outH * 0.75) % 2).toBe(0);
+    }
   });
 });

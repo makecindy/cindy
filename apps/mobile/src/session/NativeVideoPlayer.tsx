@@ -1,15 +1,11 @@
-/**
- * 文件预览里的视频播放:系统原生播放器(iOS AVPlayerViewController / Android ExoPlayer)。
- * 控件、全屏、旋转都交给系统,随系统版本自动是当代样式;本组件只补两件事:
- * 缓冲时显示已加载百分比,所在页失活(翻页 / 压栈)时暂停,回到本页不代用户续播。
- */
 import { useEvent } from "expo";
 import { GlassView } from "expo-glass-effect";
 import { useVideoPlayer, VideoView } from "expo-video";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
+  Platform,
   StyleSheet,
   View,
   type StyleProp,
@@ -17,13 +13,14 @@ import {
 } from "react-native";
 import { Text } from "@/components/AppText";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
-import { sanitizeDiagnosticText } from "@/debug/fileDiagnostics";
+import { watchPeerPlaybackStart } from "@/device-link/peerPlaybackStart";
+import type { MessageImageOpen } from "./messageImageOpen";
+import { nextFileTrace, sanitizeDiagnosticText } from "@/debug/fileDiagnostics";
 import { createMediaPlayerWebViewLifecycle } from "@/session/mediaPlayerWebViewLifecycle";
 import { transferPercent } from "@/session/transferProgress";
 import { useLiquidGlassAvailable } from "@/session/useLiquidGlassAvailable";
 import { lineHeight, radius, spacing, typeScale } from "@/theme/tokens";
 
-/** 每次起播 AVPlayer 都会短暂进入 loading 评估缓冲,短于此时长不打扰。 */
 const BUFFERING_HINT_DELAY_MS = 400;
 const BUFFER_SAMPLE_MS = 500;
 const HINT_SPINNER = "#FFFFFF";
@@ -37,37 +34,55 @@ export function NativeVideoPlayer({
   autoPlay = false,
   nativeControls = true,
   onVideoSize,
+  timing,
 }: {
+  timing?: MessageImageOpen;
   onError(detail: string): void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
   url: string;
-  /** 所在页是否为当前可见页:可见 → 失活沿暂停一次。 */
   visible: boolean;
-  /** Only true after an explicit play action in the message stream. */
   autoPlay?: boolean;
-  /** A message cover hides controls until the user starts inline playback. */
   nativeControls?: boolean;
-  /** Intrinsic display size, available once the native track renders. */
   onVideoSize?: (size: { width: number; height: number }) => void;
 }) {
   const { t } = useTranslation();
   const liquidGlass = useLiquidGlassAvailable();
+  const [session] = useState(() => ({ id: nextFileTrace(), start: performance.now() }));
+  const displayed = useRef(false);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = visible;
+    return () => { active.current = false; };
+  }, [visible]);
+  const localStream = /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{43}$/.test(url);
   const player = useVideoPlayer(url, player => {
-    // Local seekable bridges fetch remote bytes on demand. Avoid the system's
-    // whole-short-clip read-ahead competing with a later seek over the file lane.
-    if (/^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{43}$/.test(url))
+    if (localStream)
       player.bufferOptions = { preferredForwardBufferDuration: 5 };
   });
   const pendingPlay = useRef(false);
+  useLayoutEffect(() => {
+    if (!autoPlay || !visible) return;
+    const stop = localStream && Platform.OS === "ios" ? watchPeerPlaybackStart(url, () => player.duration, () => {
+      if (!active.current || !displayed.current || pendingPlay.current || player.playing
+        || player.status !== "loading" || player.currentTime !== 0) return;
+      player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: false };
+      player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: true };
+    }) : undefined;
+    const subscription = player.addListener("playingChange", event => {
+      if (event.isPlaying && active.current) {
+        stop?.();
+        timing?.playing();
+      }
+    });
+    return () => { stop?.(); subscription.remove(); };
+  }, [autoPlay, localStream, player, timing, url, visible]);
   useEffect(() => { pendingPlay.current = autoPlay; }, [autoPlay, player]);
   const { status, error } = useEvent(player, "statusChange", {
     status: player.status,
   });
   useEffect(() => {
     if (!visible) pendingPlay.current = false;
-    // A network source may not accept play() before it is ready. Consume the
-    // explicit play intent once; buffering or returning onscreen never resumes it.
     if (pendingPlay.current && visible && status === 'readyToPlay') {
       pendingPlay.current = false;
       player.play();
@@ -85,13 +100,16 @@ export function NativeVideoPlayer({
       "native video state",
       {
         state: status,
+        playerId: session.id,
+        openId: timing?.openId,
+        elapsedMs: Math.round(performance.now() - session.start),
         mediaError: error?.message
           ? sanitizeDiagnosticText(error.message)
           : null,
       },
     );
     if (status === "error") onErrorRef.current(error?.message ?? "media error");
-  }, [error, status]);
+  }, [error, session, status, timing]);
 
   useEffect(() => {
     if (status !== "loading") {
@@ -102,9 +120,8 @@ export function NativeVideoPlayer({
     return () => clearTimeout(timer);
   }, [status]);
 
-  // 缓冲期间 AVPlayer 不发 timeUpdate(暂停时也不发),主动采样已加载到的位置。
   useEffect(() => {
-    if (!buffering) return undefined;
+    if (!visible || !buffering) return undefined;
     const sample = () => {
       const duration = player.duration;
       const loaded = player.bufferedPosition;
@@ -117,9 +134,8 @@ export function NativeVideoPlayer({
     sample();
     const timer = setInterval(sample, BUFFER_SAMPLE_MS);
     return () => clearInterval(timer);
-  }, [buffering, player]);
+  }, [buffering, player, visible]);
 
-  // 与 WebView 播放器共用同一判据:只在「可见 → 失活」沿暂停一次。
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   useEffect(() => {
     if (lifecycleRef.current.onVisibilityChange(visible)) player.pause();
@@ -138,6 +154,16 @@ export function NativeVideoPlayer({
         fullscreenOptions={{ enable: nativeControls, orientation: "default" }}
         nativeControls={nativeControls}
         onFirstFrameRender={() => {
+          if (!active.current) return;
+          if (!displayed.current) {
+            displayed.current = true;
+            mobileDebugLog("debug", "files", "native video first frame", {
+              playerId: session.id,
+              openId: timing?.openId,
+              elapsedMs: Math.round(performance.now() - session.start),
+            });
+            timing?.record("firstFrame");
+          }
           const size = player.videoTrack?.size;
           if (size && Number.isFinite(size.width) && Number.isFinite(size.height)
             && size.width > 0 && size.height > 0) onVideoSize?.(size);
@@ -172,8 +198,6 @@ export function NativeVideoPlayer({
   );
 }
 
-// 视频画布双模式恒深(与图片 lightbox 同一做法):系统播放控件按深底设计,
-// 叠在上面的提示也按恒深配色,不随主题反相。
 const styles = StyleSheet.create({
   stage: { backgroundColor: "#000000", flex: 1, overflow: "hidden" },
   hintAnchor: {

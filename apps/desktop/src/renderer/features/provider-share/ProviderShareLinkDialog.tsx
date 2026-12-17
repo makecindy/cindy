@@ -1,8 +1,4 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
-/**
- * 生成分享链接(设计稿场景 3)：一次性链接、5 分钟倒计时、过期后可重新生成。
- * 打开即生成；「重新生成链接」再要一条新的，旧链接仍按自己的 5 分钟过期(不提供撤回)。
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -24,7 +20,6 @@ type LinkState =
   | { status: 'ready'; link: string; expiresAt: string }
   | { status: 'error'; message: string };
 
-/** 每秒刷新一次剩余时间；到期后停止计时。 */
 export function useShareLinkCountdown(expiresAt: string | null): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -56,7 +51,6 @@ export function ProviderShareLinkDialog({
   const [copied, setCopied] = useState(false);
   const requestSeq = useRef(0);
   const copiedTimer = useRef<number | null>(null);
-  // 生成链接只跟供应商走：切换界面语言不能再生成一条新链接。
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -92,8 +86,6 @@ export function ProviderShareLinkDialog({
   const copy = useCallback(async () => {
     if (state.status !== 'ready' || expired) return;
     try {
-      // Main verifies the write; on Linux/Wayland navigator.clipboard can
-      // resolve while the system clipboard stays empty.
       await window.electronAPI.copyTextToClipboard({ text: state.link });
       setCopied(true);
       if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
@@ -139,7 +131,6 @@ export function ProviderShareLinkDialog({
               {copied ? t('providerShare.link.copied') : t('providerShare.link.copy')}
             </Button>
           </div>
-          {/* 不挂 aria-live：每秒变化的倒计时会被读屏连续播报。 */}
           <p className="mt-2.5 flex flex-wrap gap-1.5 text-12 text-[var(--text-secondary)]">
             <span>{t('providerShare.link.oneTime')}</span>
             <span aria-hidden="true">·</span>

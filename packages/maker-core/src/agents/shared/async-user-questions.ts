@@ -1,6 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement } from '@cindy/maker-shared';
-import type { AskUserQuestionItem, SendOrigin, InteractionDecision, InteractionRequest } from '../../types/events.js';
+import type {
+  AskUserQuestionImageAttachment,
+  AskUserQuestionItem,
+  SendOrigin,
+  InteractionDecision,
+  InteractionRequest,
+} from '../../types/events.js';
+
+export interface AsyncQuestionChannelReply {
+  origin: SendOrigin;
+  onDispatching(): (() => void) | undefined;
+}
+const channelReplyKey = Symbol('async-question-channel-reply');
+type RoutedDecision = InteractionDecision & { [channelReplyKey]?: AsyncQuestionChannelReply };
+export function withAsyncQuestionChannelReply<T extends InteractionDecision>(decision: T, reply: AsyncQuestionChannelReply) {
+  return { ...decision, [channelReplyKey]: reply };
+}
 
 interface PendingQuestion {
   origin: SendOrigin | null;
@@ -10,11 +26,32 @@ interface PendingQuestion {
   question: AskUserQuestionItem;
   submission?: Promise<void>;
   delivered?: boolean;
-  submissionText?: string;
-  deliveryMessage?: { answerText: string; text: string; displayText: string };
+  submissionKey?: string;
+  deliveryMessage?: {
+    submissionKey: string;
+    text: string;
+    displayText: string;
+    autoReviewText: string;
+    attachments?: AskUserQuestionImageAttachment[];
+  };
 }
 
-/** Session-owned questions outlive provider turns; each question is independently answerable. */
+function attachmentSubmissionIdentity(attachments?: readonly AskUserQuestionImageAttachment[]): string {
+  if (!attachments?.length) return '';
+  return JSON.stringify(
+    attachments.map((item) => [
+      item.id,
+      item.url ?? '',
+      item.path,
+      item.name,
+      item.size,
+      item.mimeType,
+      item.annotated === true,
+      item.base64 ? item.base64.length : 0,
+    ]),
+  );
+}
+
 export class AsyncUserQuestions {
   private readonly pending = new Map<string, PendingQuestion>();
   private sendTail: Promise<void> = Promise.resolve();
@@ -24,8 +61,16 @@ export class AsyncUserQuestions {
     isActive(generation: number): boolean;
     isLateAnswer(generation: number): boolean;
     resolve(request: InteractionRequest): Promise<InteractionDecision>;
-    /** `text` goes to the model; `displayText` is the same answer as people read it. */
-    deliver(text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null): Promise<void>;
+    deliver(
+      text: string,
+      signal: AbortSignal,
+      requestId: string,
+      displayText: string,
+      origin: SendOrigin | null,
+      autoReviewText: string,
+      attachments?: AskUserQuestionImageAttachment[],
+      channelReply?: AsyncQuestionChannelReply,
+    ): Promise<void>;
     dismiss(requestId: string, reason: string, withdrawalReason?: string): void;
     reportError(error: unknown): void;
   }) {}
@@ -45,33 +90,51 @@ export class AsyncUserQuestions {
     return { request_id: batchId, questions: receipts, pending_count: this.pending.size };
   }
 
-  /** Admit an explicit UI answer before consuming its card. Failed admission is retryable. */
-  async submit(requestId: string, decision: InteractionDecision): Promise<boolean> {
+  async submit(requestId: string, decision: InteractionDecision, channelReply?: AsyncQuestionChannelReply): Promise<boolean> {
     const entry = this.pending.get(requestId);
     if (!entry || entry.abort.signal.aborted || decision.kind !== 'ask_user_question') return false;
     if (decision.inProgress) return true;
     if (decision.dismissed) return !entry.submission;
-    const text = formatAsyncQuestionSupplement([entry.question], decision.answers);
-    if (entry.submissionText !== undefined && entry.submissionText !== text) return false;
-    if (!text || entry.delivered) return true;
+    const attachments = decision.attachments?.length
+      ? decision.attachments.map((item) => ({ ...item }))
+      : undefined;
+    const hasAttachments = Boolean(attachments?.length);
+    const text = formatAsyncQuestionSupplement([entry.question], decision.answers, { hasAttachments });
+    const submissionKey = hasAttachments ? `${text}\0${attachmentSubmissionIdentity(attachments)}` : text;
+    if (entry.submissionKey !== undefined && entry.submissionKey !== submissionKey) return false;
+    if ((!text && !hasAttachments) || entry.delivered) return true;
     if (!entry.submission) {
-      entry.submissionText = text;
+      entry.submissionKey = submissionKey;
       const answers = { ...decision.answers };
       entry.submission = this.sendTail.then(async () => {
         if (entry.abort.signal.aborted) throw new Error('Question was dismissed');
-        // Retry identity must survive a turn ending after an uncertain receipt.
-        if (entry.deliveryMessage?.answerText !== text) entry.deliveryMessage = {
-          answerText: text, text: formatAsyncQuestionSupplement([entry.question], answers,
-            { late: this.deps.isLateAnswer(entry.generation) }),
-          displayText: formatAsyncQuestionReplyDisplay([entry.question], answers),
-        };
-        await this.deps.deliver(entry.deliveryMessage.text, entry.abort.signal, requestId, entry.deliveryMessage.displayText, entry.origin);
+        if (entry.deliveryMessage?.submissionKey !== submissionKey) {
+          const autoReviewText = formatAsyncQuestionReplyDisplay([entry.question], answers);
+          entry.deliveryMessage = {
+            submissionKey,
+            text: formatAsyncQuestionSupplement([entry.question], answers,
+              { late: this.deps.isLateAnswer(entry.generation), hasAttachments }),
+            displayText: autoReviewText || formatAsyncQuestionReplyDisplay([entry.question], answers, { hasAttachments }),
+            autoReviewText,
+            ...(attachments ? { attachments } : {}),
+          };
+        }
+        await this.deps.deliver(
+          entry.deliveryMessage.text,
+          entry.abort.signal,
+          requestId,
+          entry.deliveryMessage.displayText,
+          entry.origin,
+          entry.deliveryMessage.autoReviewText,
+          entry.deliveryMessage.attachments,
+          channelReply,
+        );
         entry.delivered = true;
       });
       this.sendTail = entry.submission.catch(() => undefined);
     }
     try { await entry.submission; return true; }
-    catch (error) { entry.submission = undefined; entry.submissionText = undefined; throw error; }
+    catch (error) { entry.submission = undefined; entry.submissionKey = undefined; throw error; }
   }
 
   snapshot(): Set<string> { return new Set(this.pending.keys()); }
@@ -88,7 +151,6 @@ export class AsyncUserQuestions {
     return [...new Set(requestIds)].map((requestId) => {
       const entry = this.pending.get(requestId);
       if (!entry) return { request_id: requestId, status: 'not_pending' as const };
-      // An explicit answer already being admitted wins over model cleanup.
       if (entry.submission || entry.answered || entry.delivered) {
         return { request_id: requestId, status: 'answer_in_flight' as const };
       }
@@ -121,7 +183,7 @@ export class AsyncUserQuestions {
       ]);
       if (!answer || answer.kind !== 'ask_user_question' || answer.dismissed || entry.abort.signal.aborted) return;
       entry.answered = true;
-      await this.submit(requestId, answer);
+      await this.submit(requestId, answer, (answer as RoutedDecision)[channelReplyKey]);
     } catch (error) {
       if (!entry.abort.signal.aborted) this.deps.reportError(error);
     } finally {

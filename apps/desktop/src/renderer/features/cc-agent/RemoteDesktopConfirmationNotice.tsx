@@ -1,7 +1,6 @@
 import { MonitorSmartphone } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-/** Read-only projection for confirmations that can only be resolved on the Host Desktop. */
 export function RemoteDesktopConfirmationNotice() {
   const { t } = useTranslation();
 

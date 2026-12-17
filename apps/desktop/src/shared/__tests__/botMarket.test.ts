@@ -24,7 +24,6 @@ describe('botOpeningGreeting', () => {
 });
 
 describe('localizedBotMarketEntry', () => {
-  // Unit: authored French was previously unreachable; old packages still fall back to English.
   it('uses optional new translations without requiring old packages to be republished', () => {
     expect(localizedBotMarketEntry(entry, 'fr-CA').name).toBe('en');
     expect(localizedBotMarketEntry({ ...entry, locales: { ...entry.locales, fr: copy('Français') } }, 'fr-CA').name).toBe('Français');

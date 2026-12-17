@@ -1,11 +1,3 @@
-/**
- * MakerScheduleRunner ephemeral 会话收尾回归测试。
- *
- * 背景(2026-07-07 凌晨 OOM 事故):runner 对每次 fire 新建的会话从不 closeSession,
- * in-memory 句柄(agent 子进程 + MCP 注册 + 事件 wiring)在 main 进程单调积累,一夜
- * 186 个未关闭会话耗尽 V8 堆。修复:fire 的收尾包装在 run 终态后关闭 ephemeral 会话
- * (非 heartbeat、非持续会话),数据已落库不丢,UI 打开走 lazy resume。
- */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import type {
@@ -62,6 +54,10 @@ vi.mock('../runners/_shared', () => ({
   backfillSessionMeta: mocks.backfillSessionMeta,
 }));
 
+import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
+import { prepareQueuedPromptSnapshot } from '../../maker-ipc/schedulerQueueBridge.js';
+import { deliverSessionEvent } from '../../maker-ipc/sessionEventDelivery.js';
+import { currentOperationBudget, operationCheckpoint } from '../../utils/operationBudget.js';
 import { MakerScheduleRunner } from '../runner.desktop';
 import type { MakerScheduleRunnerDeps } from '../runner';
 import { Session as RuntimeSession } from '../../../../../../packages/maker-core/src/session.js';
@@ -85,7 +81,7 @@ interface FakeSessionHarness {
 }
 
 function createSessionHarness(opts?: { sendImpl?: SendImpl }): FakeSessionHarness {
-  const listeners: Array<(event: AgentEvent) => void> = [];
+  const listeners = new Set<(event: AgentEvent) => void>();
   const headlessDuringSend: boolean[] = [];
   const headlessAfterAccepted: boolean[] = [];
   const sendImpl: SendImpl =
@@ -111,13 +107,17 @@ function createSessionHarness(opts?: { sendImpl?: SendImpl }): FakeSessionHarnes
       return sendImpl(message, wrappedOpts);
     }),
     onEvent(listener: (event: AgentEvent) => void) {
-      listeners.push(listener);
+      listeners.add(listener);
       return vi.fn(() => {
-        listeners.splice(0, listeners.length);
+        listeners.delete(listener);
       });
     },
     abort: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
+    getStatus: () => 'active',
+    isTurnRunning: () => false,
+    hasStartedClosing: () => false,
+    manageAsyncUserQuestions: () => ({ questions: [] }),
   } as unknown as Session;
 
   return {
@@ -143,7 +143,6 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     recurring: true,
     manual: false,
     agentKind: 'codex',
-    // 留空模型要靠默认解析(本 harness 未接),这里显式给模型。
     model: 'gpt-6-astra',
     workspaceKind: 'dialogue',
     useWorktree: false,
@@ -170,6 +169,7 @@ function createRunnerHarness(session: Session, extraDeps: Partial<MakerScheduleR
   const closeSession = vi.fn(async () => undefined);
   const maker = {
     createSession: vi.fn(async () => session),
+    getSession: vi.fn(() => session),
     getSessionMeta: vi.fn(async () => null),
     isSessionAlive: vi.fn(() => false),
     closeSession,
@@ -197,10 +197,11 @@ async function fireToCompletion(
   schedule: Schedule,
   h: FakeSessionHarness,
 ): Promise<void> {
+  const persisted = Promise.withResolvers<void>();
+  mocks.createMessage.mockImplementationOnce(async () => persisted.resolve());
   const firePromise = runner.fire(schedule, createFireContext());
-  await vi.waitFor(() => {
-    expect(mocks.createMessage).toHaveBeenCalled();
-  });
+  await Promise.race([persisted.promise, firePromise]);
+  expect(mocks.createMessage).toHaveBeenCalled();
   h.emit({ type: 'done', data: {} });
   await firePromise;
 }
@@ -233,6 +234,177 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
     await expect(runner.fire(baseSchedule(), context)).rejects.toThrow('owner changed');
     expect(bootstrapSession).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    'changed', 'unchanged', 'failed', 'deadline', 'pending', 'pending-deadline', 'late-input',
+    'background', 'running', 'new-turn', 'early-running', 'early-new-turn', 'runtime-busy', 'next-snapshot',
+    'replaced', 'owner', 'closed', 'abort',
+  ] as const)(
+    'releases an ephemeral queued turn around its bounded Git snapshot: %s', async outcome => {
+      vi.useFakeTimers();
+      const h = createSessionHarness();
+      const deadline = outcome === 'deadline' || outcome === 'pending-deadline';
+      let gate = Promise.withResolvers<void>();
+      let entered = Promise.withResolvers<AbortSignal>();
+      const writes: string[] = [];
+      const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+      const git = new GitSnapshotCoordinator({
+        readAutoSnapshotEnabled: () => true,
+        getSessionContext: async () => ({ agentKind: 'codex', workingDir: process.cwd() }),
+        detectRepoRoot: async dir => dir,
+        createShadowSavepoint: async (_, input) => {
+          const after = input.meta?.kind === 'after-edit';
+          if (after) {
+            const budget = currentOperationBudget()!;
+            entered.resolve(budget.signal);
+            if (deadline) budget.track(gate.promise);
+            await gate.promise;
+            operationCheckpoint();
+            if (outcome === 'failed') throw new Error('capture failure');
+          }
+          const commit = after ? outcome === 'unchanged' ? null : 'after' : 'baseline';
+          if (commit) writes.push(commit);
+          return { commit, tree: 'tree', includedFiles: [], skippedFiles: [], skippedFingerprints: [] };
+        },
+        createShadowMarker: async () => 'marker',
+        logger: log,
+      });
+      let generation = 1;
+      let running = false;
+      let owner = true;
+      let pending = outcome === 'pending' || outcome === 'pending-deadline';
+      let live: Session | undefined = h.session;
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', permissionMode: 'bypassPermissions', planModeEnabled: false });
+      Object.assign(h.session, {
+        stablePermissionModeState: { mode: 'bypassPermissions' }, stablePlanModeState: { enabled: false },
+        model: 'gpt-6-astra', getTurnGeneration: () => generation, isTurnRunning: () => running,
+        listBackgroundTasks: () => outcome === 'background' ? [{}] : [],
+        countPendingWakeContinuations: () => 0, hasLiveBackgroundWork: async () => false,
+      });
+      const close = vi.fn(async () => {
+        live = undefined;
+        git.onSessionClosed(h.session.id);
+      });
+      const retire = vi.fn(async () => { await close(); return 'closed' as const; });
+      const context = createFireContext();
+      context.assertFireContext = () => { if (!owner) throw new Error('owner changed'); };
+      const { runner } = createRunnerHarness(h.session, {
+        maker: {
+          createSession: async () => h.session, getSession: () => live,
+          getSessionMeta: async () => null, isSessionAlive: () => false,
+          closeSession: close, closeSessionIfCurrent: retire,
+        } as unknown as Maker,
+        schedulerQueue: {
+          isSessionBusy: () => false, hasPendingInput: () => pending,
+          hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: () => {},
+          enqueuePrompt: async req => {
+            await req.onPreparing?.();
+            await prepareQueuedPromptSnapshot(git, new Map(), h.session.id, { clientId: 'scheduled' } as AgentInputQueuedMessage);
+            await req.onAccepted({ permissionMode: 'bypassPermissions', planMode: false });
+            h.session.onEvent(event => {
+              deliverSessionEvent({
+                gitSnapshotCoordinator: git, broadcastToAllWindows: vi.fn(),
+                handleAgentIslandEventAfterBroadcast: vi.fn(), attemptBotCompactRuntimeRefresh: vi.fn(),
+              } as unknown as Parameters<typeof deliverSessionEvent>[0], h.session, {
+                event, attributedEvent: event, broadcastEvent: event, isContinuationBoundary: false,
+              } as Parameters<typeof deliverSessionEvent>[2], {} as Parameters<typeof deliverSessionEvent>[3]);
+            });
+            h.emit({ type: 'done', data: {}, turnOrigin: req.origin, sessionTurnGeneration: generation });
+            if (outcome === 'early-running') running = true;
+            if (outcome === 'early-new-turn') generation++;
+            await entered.promise;
+            return { clientId: 'scheduled' };
+          },
+        },
+      });
+      try {
+        await runner.fire(baseSchedule(), context);
+        const signal = await entered.promise;
+        if (pending) {
+          pending = false;
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        expect(signal.aborted).toBe(false);
+        expect(close).not.toHaveBeenCalled();
+        if (outcome === 'late-input') pending = true;
+        if (outcome === 'running' || outcome === 'next-snapshot') running = true;
+        if (outcome === 'new-turn' || outcome === 'next-snapshot') generation++;
+        if (outcome === 'runtime-busy') mocks.isSessionInTurn.mockReturnValue(true);
+        if (outcome === 'replaced') live = { ...h.session } as Session;
+        if (outcome === 'owner') {
+          owner = false;
+          git.onSessionClosed(h.session.id);
+        }
+        if (outcome === 'closed') await close();
+        if (outcome === 'abort') git.onTurnAbort(h.session.id);
+        if (deadline) {
+          await vi.advanceTimersByTimeAsync(outcome === 'pending-deadline' ? 6_999 : 7_999);
+          expect(close).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+          expect(close).toHaveBeenCalledOnce();
+          expect(signal.reason.name).toBe('SnapshotOperationDeadlineError');
+        }
+        gate.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        if (deadline || ['closed', 'abort', 'owner'].includes(outcome)) {
+          expect(signal.aborted).toBe(true);
+          expect(writes).toEqual(['baseline']);
+        } else {
+          expect(signal.aborted).toBe(false);
+          expect(writes).toEqual(['unchanged', 'failed'].includes(outcome) ? ['baseline'] : ['baseline', 'after']);
+        }
+        if (outcome === 'failed') expect(log.warn).toHaveBeenCalledWith(
+          '[git-snapshot] after-edit savepoint failed', expect.objectContaining({ error: 'capture failure' }));
+        if (outcome === 'late-input') {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(close).not.toHaveBeenCalled();
+          pending = false;
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        if (['running', 'new-turn', 'early-running', 'early-new-turn', 'runtime-busy', 'next-snapshot'].includes(outcome)) {
+          expect(close).not.toHaveBeenCalled();
+          if (running || outcome === 'runtime-busy') {
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(close).not.toHaveBeenCalled();
+            expect(retire).not.toHaveBeenCalled();
+          }
+          running = false;
+          mocks.isSessionInTurn.mockReturnValue(false);
+          if (outcome === 'next-snapshot') {
+            gate = Promise.withResolvers<void>();
+            entered = Promise.withResolvers<AbortSignal>();
+            await prepareQueuedPromptSnapshot(git, new Map(), h.session.id, { clientId: 'next' } as AgentInputQueuedMessage);
+            h.emit({ type: 'done', data: {}, sessionTurnGeneration: generation });
+            const nextSignal = await entered.promise;
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(nextSignal.aborted).toBe(false);
+            expect(close).not.toHaveBeenCalled();
+            expect(retire).not.toHaveBeenCalled();
+            gate.resolve();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(writes).toEqual(['baseline', 'after', 'baseline', 'after']);
+          }
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(retire).toHaveBeenCalledExactlyOnceWith(h.session, 'requested', { onlyIfIdle: true });
+          expect(close).toHaveBeenCalledOnce();
+        } else if (['replaced', 'owner', 'closed'].includes(outcome)) {
+          expect(retire).not.toHaveBeenCalled();
+          expect(close).toHaveBeenCalledTimes(outcome === 'closed' ? 1 : 0);
+        } else if (['pending', 'pending-deadline', 'late-input'].includes(outcome)) {
+          expect(retire).toHaveBeenCalledExactlyOnceWith(h.session, 'requested', { onlyIfIdle: true });
+        } else {
+          expect(close).toHaveBeenCalledExactlyOnceWith(h.session.id);
+          expect(retire).not.toHaveBeenCalled();
+        }
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        gate.resolve();
+        git.onSessionClosed(h.session.id);
+        await vi.advanceTimersByTimeAsync(0);
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('ephemeral dialogue 任务:run 成功后关闭会话', async () => {
     const h = createSessionHarness();
@@ -306,9 +478,6 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
     expect(closeSession).not.toHaveBeenCalled();
   });
 
-  // #10742: existing close tests only model an already-running takeover. Exercise
-  // the accepted queue -> preparing boundary with real Session/Coordinator/Ghost
-  // runners. Provider and DB ports are in-memory; no model, mail or native I/O.
   it.each(['plugin', 'user'] as const)(
     'hands the runtime to accepted %s input before its next turn starts', async source => {
       const deferred = () => {
@@ -339,6 +508,7 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
       const discarded = vi.fn();
       const terminalErrors = vi.fn();
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: async (_id, message, _opts, sendOpts) => {
           const text = typeof message === 'string' ? message : message.content;
           if (typeof text !== 'string') throw new Error('This fixture only sends text');
@@ -429,7 +599,6 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
         await preparing.promise;
         vi.useFakeTimers();
         await fire;
-        // The original turn is settled but the next input is still preparing.
         expect(session.isTurnRunning()).toBe(false);
         expect(closeSession).not.toHaveBeenCalled();
         allowDispatch.resolve();
@@ -438,7 +607,6 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
         expect(coordinator.getProjection(session.id).error).toBeNull();
         expect(discarded).not.toHaveBeenCalled();
         expect(terminalErrors).not.toHaveBeenCalled();
-        // Async questions intentionally outlive done; cleanup must keep them answerable.
         let answerQuestion!: (answer: InteractionDecision) => void;
         session.setInteractionListener(() => new Promise(resolve => { answerQuestion = resolve; }));
         const question = session.askUserQuestionAsync([{ question: 'Which follow-up scope?' }]);
@@ -448,7 +616,6 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
         expect(session.getStatus()).toBe('active');
         expect(session.manageAsyncUserQuestions({ action: 'list' }).questions).toHaveLength(1);
         if (source === 'plugin') {
-          // A late answer must actually reach the provider in a third turn.
           const answer: InteractionDecision = {
             kind: 'ask_user_question', answers: { 'Which follow-up scope?': 'Keep the original scope' },
           };
@@ -616,5 +783,58 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
       '[runner] ephemeral session close failed (non-fatal)',
       expect.objectContaining({ sessionId: 'scheduler-session' }),
     );
+  });
+
+  it('keeps a pending async question after an ephemeral run with no queued input, then releases at the cap', async () => {
+    vi.useFakeTimers();
+    const h = createSessionHarness();
+    let questionStatus: 'pending' | 'answer_in_flight' = 'pending';
+    const manageAsyncUserQuestions = vi.fn(() => ({
+      questions: [{ request_id: 'q-sched', question: 'Confirm?', status: questionStatus }],
+    }));
+    Object.assign(h.session, {
+      getStatus: () => 'active',
+      getTurnGeneration: () => 0,
+      listBackgroundTasks: () => [],
+      countPendingWakeContinuations: () => 0,
+      manageAsyncUserQuestions,
+      hasLiveBackgroundWork: async () => false,
+    });
+    const retire = vi.fn(async () => 'closed' as const);
+    const { runner, closeSession } = createRunnerHarness(h.session, {
+      maker: {
+        createSession: async () => h.session,
+        getSession: () => h.session,
+        getSessionMeta: async () => null,
+        isSessionAlive: () => false,
+        closeSession: vi.fn(),
+        closeSessionIfCurrent: retire,
+        recyclePiRuntimeIfResourcesDrifted: async () => false,
+      } as unknown as Maker,
+    });
+    try {
+      await fireToCompletion(runner, baseSchedule(), h);
+      expect(closeSession).not.toHaveBeenCalled();
+      expect(retire).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      const callsAfterGrace = manageAsyncUserQuestions.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(manageAsyncUserQuestions.mock.calls.length - callsAfterGrace).toBeLessThanOrEqual(4);
+      expect(retire).not.toHaveBeenCalled();
+
+      questionStatus = 'answer_in_flight';
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(retire).not.toHaveBeenCalled();
+
+      questionStatus = 'pending';
+      await vi.advanceTimersByTimeAsync(119 * 60_000);
+      expect(retire).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(retire).toHaveBeenCalledExactlyOnceWith(h.session, 'requested', { onlyIfIdle: true });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

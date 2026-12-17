@@ -4,7 +4,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within }
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { PiModelApi, ProviderPreset } from '@cindy/model-providers';
+import type { AgentKind, CustomProviderConfig, PiModelApi, ProviderPreset } from '@cindy/model-providers';
 
 const i18nState = vi.hoisted(() => ({ language: 'zh-TW' }));
 
@@ -59,7 +59,7 @@ vi.mock('@/lib/customProviders', () => ({
 import {
   ProviderConnectionDialog,
 } from '@/components/settings/ProviderConnectionDialog';
-import { createCustomProvider } from '@/lib/customProviders';
+import { createCustomProvider, readCustomProviderKey, updateCustomProvider } from '@/lib/customProviders';
 
 const localizedPreset: ProviderPreset = {
   id: 'localized-provider',
@@ -132,8 +132,6 @@ async function findReadyPresetTrigger() {
   const trigger = await screen.findByRole('button', {
     name: 'settings.providers.custom.presets.label',
   });
-  // The dialog moves focus in rAF after mounting. Opening the Radix Popover before
-  // that focus settles can immediately dismiss it and leave tests using a stale node.
   await waitFor(() => {
     expect(document.activeElement).toBe(
       screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'),
@@ -142,8 +140,6 @@ async function findReadyPresetTrigger() {
   return trigger;
 }
 
-// jsdom exposes keyCode as read-only. Testing Library's keyDown helper can recreate
-// the event and lose 229 on Windows, so dispatch the exact native event we configure.
 function dispatchEscape(
   target: Document | Element,
   init: { isComposing?: boolean; keyCode?: number } = {},
@@ -428,9 +424,6 @@ describe('ProviderConnectionDialog preset locale ownership', () => {
       }),
     ).not.toBeNull();
 
-    // Radix Popover 的退场 DismissableLayer 会短暂保留 document-capture
-    // listener。显式模拟它消费 Escape，确保 window-capture 的当前层 owner
-    // 先结算 picker，而不是被一个已关闭的菜单吞掉。
     const staleLayerListener = vi.fn((event: KeyboardEvent) => event.preventDefault());
     document.addEventListener('keydown', staleLayerListener, true);
     try {
@@ -484,8 +477,6 @@ describe('ProviderConnectionDialog preset locale ownership', () => {
 
 
 describe('ProviderConnectionDialog name search', () => {
-  // PR #8065: unit regression through the real form; existing cases did not hold
-  // createCustomProvider pending while a supplier option could suspend the form.
   it('keeps the form mounted until an in-flight save completes instead of navigating to a supplier', async () => {
     let completeSave!: () => void;
     vi.mocked(createCustomProvider).mockImplementationOnce(() => new Promise<Awaited<ReturnType<typeof createCustomProvider>>>(resolve => { completeSave = () => resolve({ ok: true }); }));
@@ -536,5 +527,229 @@ describe('ProviderConnectionDialog name search', () => {
     expect(onClose).not.toHaveBeenCalled();
     rerender(<ProviderConnectionDialog {...props} />);
     expect((screen.getByRole('combobox') as HTMLInputElement).value).toBe('my private gateway');
+  });
+});
+
+describe('ProviderConnectionDialog key replacement scope', () => {
+  const initial: CustomProviderConfig = {
+    id: 'key-scope-fixture', name: 'Key scope fixture', auth: { method: 'apiKey' },
+    runtimes: {
+      'claude-code': { baseUrl: 'https://fixture.example/anthropic', models: [{ id: 'model-a', name: 'Model A' }] },
+      codex: { baseUrl: 'https://fixture.example/responses', wireProtocol: 'openai-chat',
+        headers: { 'X-Route': 'codex' }, models: [{ id: 'model-b', name: 'Model B' }] },
+      pi: { baseUrl: 'https://fixture.example/chat', wireProtocol: 'openai-chat',
+        models: [{ id: 'model-c', name: 'Model C', piApi: 'openai-completions' }] },
+    },
+  };
+  const scopeLabel = 'settings.providers.custom.keySync.title';
+  const keyInput = () => screen.getByLabelText('settings.providers.custom.fields.apiKey');
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+  async function open(focusAgent: AgentKind = 'claude-code', config = initial) {
+    vi.mocked(readCustomProviderKey).mockImplementation(async (_id, agent) =>
+      agent === 'pi' ? 'fake-independent-key' : 'fake-shared-key');
+    const onClose = vi.fn();
+    render(<ProviderConnectionDialog initial={config} focusAgent={focusAgent} onSaved={vi.fn()} onClose={onClose} />);
+    await waitFor(() => expect((keyInput() as HTMLInputElement).value).toBe(
+      focusAgent === 'pi' ? 'fake-independent-key' : 'fake-shared-key'));
+    return onClose;
+  }
+  async function saved() {
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
+    return vi.mocked(updateCustomProvider).mock.calls[0];
+  }
+
+  it.each(['claude-code', 'codex', 'pi'] as const)('updates selected keys from %s without changing runtime configuration', async (source) => {
+    await open(source);
+    expect(screen.queryByRole('group', { name: scopeLabel })).toBeNull();
+    fireEvent.change(keyInput(), { target: { value: 'fake-replacement-key' } });
+    const scope = screen.getByRole('group', { name: scopeLabel });
+    const targets = within(scope).getAllByRole('checkbox') as HTMLInputElement[];
+    expect(targets.map(input => input.checked)).toEqual(source === 'pi' ? [false, false] : [true, false]);
+    for (const input of targets) if (!input.checked) fireEvent.click(input);
+    save();
+    const [config, keys] = await saved();
+    expect(keys).toEqual({ 'claude-code': 'fake-replacement-key', codex: 'fake-replacement-key', pi: 'fake-replacement-key' });
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      expect(config.runtimes[agent]).toMatchObject(initial.runtimes[agent]!);
+    }
+  });
+
+  it('keeps a different key and honors deselecting an originally shared key', async () => {
+    await open();
+    fireEvent.change(keyInput(), { target: { value: 'fake-replacement-key' } });
+    fireEvent.click(within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')[0]);
+    save();
+    expect((await saved())[1]).toEqual({ 'claude-code': 'fake-replacement-key' });
+  });
+
+  it('preserves a key independently edited before replacing another engine key', async () => {
+    await open('codex');
+    fireEvent.change(keyInput(), { target: { value: 'fake-codex-draft' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.claude' }));
+    fireEvent.change(keyInput(), { target: { value: 'fake-replacement-key' } });
+    const scope = screen.getByRole('group', { name: scopeLabel });
+    expect(within(scope).queryByRole('checkbox', { name: /settings.providers.custom.protocol.codex/ })).toBeNull();
+    save();
+    expect((await saved())[1]).toEqual({ 'claude-code': 'fake-replacement-key', codex: 'fake-codex-draft' });
+  });
+
+  it.each([true, false])('retains an earlier sync selection (%s) while independently editing Pi', async (selected) => {
+    await open();
+    fireEvent.change(keyInput(), { target: { value: 'fake-cc-new-key' } });
+    const codex = within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')[0];
+    if (!selected) fireEvent.click(codex);
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.pi' }));
+    fireEvent.change(keyInput(), { target: { value: 'fake-pi-new-key' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.claude' }));
+    expect((within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')[0] as HTMLInputElement).checked).toBe(selected);
+    save();
+    expect((await saved())[1]).toEqual({ 'claude-code': 'fake-cc-new-key', pi: 'fake-pi-new-key',
+      ...(selected ? { codex: 'fake-cc-new-key' } : {}) });
+  });
+
+  it('lets an explicit later selection reassign a target without overwriting either source key', async () => {
+    await open();
+    fireEvent.change(keyInput(), { target: { value: 'fake-cc-new-key' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.pi' }));
+    fireEvent.change(keyInput(), { target: { value: 'fake-pi-new-key' } });
+    const codex = within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')[0];
+    expect((codex as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(codex);
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.claude' }));
+    expect((within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')[0] as HTMLInputElement).checked).toBe(false);
+    save();
+    expect((await saved())[1]).toEqual({ 'claude-code': 'fake-cc-new-key', codex: 'fake-pi-new-key', pi: 'fake-pi-new-key' });
+  });
+
+  it('does not synchronize a draft key from a source runtime removed before saving', async () => {
+    await open();
+    fireEvent.change(keyInput(), { target: { value: 'fake-cc-new-key' } });
+    fireEvent.change(screen.getByLabelText('settings.providers.custom.fields.baseUrl'), {
+      target: { value: '' },
+    });
+    expect(screen.queryByRole('group', { name: scopeLabel })).toBeNull();
+    save();
+    const [config, keys] = await saved();
+    expect(config.runtimes['claude-code']).toBeUndefined();
+    expect(keys).toEqual({});
+  });
+
+  it.each(['before', 'after'] as const)('saves only the source key when its URL changes %s the key edit', async (order) => {
+    await open();
+    const changeSourceUrl = () => fireEvent.change(screen.getByLabelText('settings.providers.custom.fields.baseUrl'), {
+      target: { value: 'https://other.fixture.example/anthropic' },
+    });
+    if (order === 'before') changeSourceUrl();
+    fireEvent.change(keyInput(), { target: { value: 'fake-other-endpoint-key' } });
+    if (order === 'after') {
+      expect(within(screen.getByRole('group', { name: scopeLabel })).getByRole('checkbox', {
+        name: /settings.providers.custom.protocol.codex/,
+      })).toHaveProperty('checked', true);
+      changeSourceUrl();
+    }
+    const scope = screen.queryByRole('group', { name: scopeLabel });
+    save();
+    const [config, keys] = await saved();
+    expect(keys).toEqual({ 'claude-code': 'fake-other-endpoint-key' });
+    expect(scope).toBeNull();
+    expect(config.runtimes['claude-code']?.baseUrl).toBe('https://other.fixture.example/anthropic');
+    expect(config.runtimes.codex).toMatchObject(initial.runtimes.codex!);
+  });
+
+  it('releases a stale source claim when another source takes the target after a revert', async () => {
+    vi.mocked(readCustomProviderKey).mockResolvedValue('fake-shared-key');
+    render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitFor(() => expect((keyInput() as HTMLInputElement).value).toBe('fake-shared-key'));
+    fireEvent.change(keyInput(), { target: { value: 'fake-cc-new-key' } });
+    fireEvent.change(keyInput(), { target: { value: 'fake-shared-key' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.pi' }));
+    fireEvent.change(keyInput(), { target: { value: 'fake-pi-new-key' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.claude' }));
+    fireEvent.change(keyInput(), { target: { value: 'fake-cc-new-key' } });
+    expect((within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')[0] as HTMLInputElement).checked).toBe(false);
+    save();
+    expect((await saved())[1]).toEqual({ 'claude-code': 'fake-cc-new-key', codex: 'fake-pi-new-key', pi: 'fake-pi-new-key' });
+  });
+
+  it('cancels only the independently edited target while preserving other synchronization choices', async () => {
+    await open();
+    fireEvent.change(keyInput(), { target: { value: 'fake-cc-new-key' } });
+    fireEvent.click(within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')[1]);
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.codex' }));
+    fireEvent.change(keyInput(), { target: { value: 'fake-codex-new-key' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.claude' }));
+    expect((within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')[0] as HTMLInputElement).checked).toBe(true);
+    save();
+    expect((await saved())[1]).toEqual({ 'claude-code': 'fake-cc-new-key', codex: 'fake-codex-new-key', pi: 'fake-cc-new-key' });
+  });
+
+  it('hides synchronization when reverting or clearing the key and cancels without a write', async () => {
+    const onClose = await open();
+    fireEvent.change(keyInput(), { target: { value: 'fake-replacement-key' } });
+    expect(screen.getByRole('group', { name: scopeLabel })).not.toBeNull();
+    fireEvent.change(keyInput(), { target: { value: 'fake-shared-key' } });
+    expect(screen.queryByRole('group', { name: scopeLabel })).toBeNull();
+    fireEvent.change(keyInput(), { target: { value: '' } });
+    expect(screen.queryByRole('group', { name: scopeLabel })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.cancel' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'unreadable', 'changed-endpoint'] as const)('excludes a %s target from synchronization', async (kind) => {
+    const config = structuredClone(initial);
+    if (kind === 'missing') delete config.runtimes.pi;
+    await open('claude-code', config);
+    if (kind === 'unreadable') {
+      cleanup();
+      vi.mocked(readCustomProviderKey).mockImplementation(async (_id, agent) => {
+        if (agent === 'pi') throw new Error('Fixture key unavailable');
+        return 'fake-shared-key';
+      });
+      render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+      await waitFor(() => expect((keyInput() as HTMLInputElement).value).toBe('fake-shared-key'));
+    }
+    if (kind === 'changed-endpoint') {
+      fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.pi' }));
+      fireEvent.change(screen.getByLabelText('settings.providers.custom.fields.baseUrl'), {
+        target: { value: 'https://other.example/chat' },
+      });
+      fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.claude' }));
+    }
+    fireEvent.change(keyInput(), { target: { value: 'fake-replacement-key' } });
+    expect(within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')).toHaveLength(1);
+    save();
+    expect((await saved())[1]).toEqual({ 'claude-code': 'fake-replacement-key', codex: 'fake-replacement-key' });
+  });
+
+  it('waits for credential hydration without overwriting a key already typed', async () => {
+    let resolvePi!: (key: string) => void;
+    const pendingPi = new Promise<string>(resolve => { resolvePi = resolve; });
+    vi.mocked(readCustomProviderKey).mockImplementation(async (_id, agent) =>
+      agent === 'pi' ? pendingPi : 'fake-shared-key');
+    render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.change(keyInput(), { target: { value: 'fake-replacement-key' } });
+    expect(screen.queryByRole('group', { name: scopeLabel })).toBeNull();
+    await act(async () => resolvePi('fake-shared-key'));
+    expect((keyInput() as HTMLInputElement).value).toBe('fake-replacement-key');
+    expect(within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')
+      .every(input => (input as HTMLInputElement).checked)).toBe(true);
+    save();
+    expect((await saved())[1]).toEqual({ 'claude-code': 'fake-replacement-key', codex: 'fake-replacement-key', pi: 'fake-replacement-key' });
+  });
+
+  it('keeps the first source claim when multiple keys are typed before hydration completes', async () => {
+    let resolvePi!: (key: string) => void;
+    const pendingPi = new Promise<string>(resolve => { resolvePi = resolve; });
+    vi.mocked(readCustomProviderKey).mockImplementation(async (_id, agent) =>
+      agent === 'pi' ? pendingPi : 'fake-shared-key');
+    render(<ProviderConnectionDialog initial={initial} focusAgent="pi" onSaved={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.change(keyInput(), { target: { value: 'fake-pi-new-key' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.claude' }));
+    fireEvent.change(keyInput(), { target: { value: 'fake-cc-new-key' } });
+    await act(async () => resolvePi('fake-shared-key'));
+    expect((within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')[0] as HTMLInputElement).checked).toBe(false);
+    save();
+    expect((await saved())[1]).toEqual({ 'claude-code': 'fake-cc-new-key', codex: 'fake-pi-new-key', pi: 'fake-pi-new-key' });
   });
 });

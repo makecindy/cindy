@@ -1,4 +1,3 @@
-/** Renderer view of companion homes: the registry plus device-link names and presence. */
 import type { CompanionArrivalNoticeKind, CompanionCloudSnapshot } from '../../shared/companionCloud.js';
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
 
@@ -8,7 +7,6 @@ export async function companionCloudView(
   arrivalNotices: (botId: string) => CompanionArrivalNoticeKind[] = () => [],
 ): Promise<CompanionCloudSnapshot> {
   if (!snapshot.enabled) return snapshot;
-  // Presence is advisory; without the list the homes still show, just not their names.
   const devices = await listDevices().catch(() => [] as DeviceLinkDeviceView[]);
   return {
     ...snapshot,

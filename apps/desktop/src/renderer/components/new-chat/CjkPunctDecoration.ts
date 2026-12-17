@@ -1,40 +1,3 @@
-/**
- * Tiptap 扩展 —— 给 chat input 里的 CJK 标点(《》「」『』【】())包一层
- * 带显式 CJK 字体栈的 inline span。
- *
- * 解决的问题
- * -----------
- * Chromium 在 contentEditable 里对 Unicode "Common script"字符 (《》「」 等
- * CJK 标点的 script 属性是 Common,不是 Han) 会按相邻字符的 script 来 itemize:
- *   - 序列开头 / 紧挨空格 / 紧挨 Latin 字符的 《 → 当作 Latin script,跳过
- *     字体栈里所有 CJK 字体,命中第一个含 《 字形的 Latin 字体 (Windows 上是
- *     Segoe UI),渲染成 Latin 比例的窄字形 (~7.5px)
- *   - 紧挨汉字的 》 → 当作 CJK script,走 PingFang/YaHei 全角 (~15px)
- *
- * 同一行里就出现了"《 半角、》 全角"的视觉错乱。lang="zh-CN" 在 contentEditable
- * 里被 Chromium 忽略,font-family 栈把 CJK 字体提到最前也无效 —— Chromium 的
- * 这个 itemizer 在 contentEditable 里不老实读 font-family 顺序。
- *
- * 唯一能稳定打断这个 itemization 的办法: 把每个 CJK 标点用一个 <span> 包起来,
- * span 边界强制把 itemization 切开,Chromium 在 span 内部重新 resolve font,
- * 此时显式 font-family 才生效。
- *
- * 边界处理
- * --------
- * - IME 组合期 (用户打 pinyin 还没选字): 保留组合开始前已有的 decoration,
- *   只随 transaction 映射其位置,compositionend 后再按当前 doc 补算。这样既不
- *   重建输入法维护的 DOM,也不会让已有标点在每次组字时切回另一套字形。
- * - 性能: chat input 文本量很小,正常 doc 变化、slash roster 或 voice replacement
- *   range 变化时采用全量重扫;只有组合期为保持已有 DOM 稳定才映射旧 decoration。
- * - 不污染源数据: decoration 只是渲染层,doc JSON 里没有 span,copy/paste/save
- *   拿到的都是纯文本
- *
- * 已知 trade-off
- * --------------
- * - 光标移到 CJK 标点旁边时 (...|<span>《</span>...) 是 span 边界,Chromium 在
- *   边界处的光标定位有 quirk,可能要按两下方向键才"穿过"标点。这是 Chromium 限
- *   制,无解,大多数用户感知不到
- */
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
@@ -124,11 +87,6 @@ function listLineRanges(
       line,
       match: matchListPrefix(line.text),
     }));
-    // ComposerListIndentDecoration switches the entire paragraph to its
-    // prefix-only fallback when any list row contains an atom, a recognized
-    // slash pill, voice replacement, or CJK punctuation. Its unindented sibling
-    // wrapper must remain one inline-block, so those rows opt out of nested
-    // punctuation spans and use a Unicode-scoped composite font class instead.
     const hasFallbackLine = lineMatches.some(({ line, match }) => {
       if (!match) return false;
       const overlapsSlashCommandPill = slashCommandMatches.some(
@@ -156,11 +114,6 @@ function listLineRanges(
       const prefixFrom = contentBase + line.start;
       const prefixTo = prefixFrom + match.prefixLength;
       const body = line.text.slice(match.prefixLength);
-      // Prefix-only fallback slots and long-run marker boxes cannot overlap a
-      // per-character font span: ProseMirror would split the fixed-width box
-      // into duplicate fragments. Their tiny marker range opts into the CJK
-      // stack as one box; fallback bodies and node-wrapped single-line bodies
-      // retain character-scoped font spans and the normal UI/user font stack.
       if (
         hasFallbackLine ||
         (lines.length === 1 &&
@@ -175,33 +128,12 @@ function listLineRanges(
   return ranges;
 }
 
-/**
- * 显式 CJK 字体栈。
- *
- * !! 注意 HarmonyOS Sans SC 的位置 !!
- * 项目通过 npm 包 harmonyos-sans-sc-webfont-splitted 加载了 HarmonyOS Sans SC
- * 作为 webfont(全平台都有,不止 Mac/Windows 系统装的)。但实测 HarmonyOS 的
- * 《 字形被设计成 0.5em 半角宽,跟相邻汉字 1em 全角混排会出现"《 半角、汉字
- * 全角"的视觉错乱(codemirrorGithubTheme.ts:153 的注释也说过"字符变细变窄")。
- * 所以这里 HarmonyOS 必须排到 YaHei UI / PingFang 后面,优先让"传统全角风格"
- * 的 CJK 字体接管 CJK 标点渲染:
- *   - Mac: PingFang SC 命中,《》 全角一致
- *   - Windows: PingFang / Hiragino 没装跳过,YaHei UI 命中,《》 全角一致
- *   - 其他平台: 兜底到 Noto Sans CJK SC / Source Han / HarmonyOS / sans-serif
- *
- * 不要把 HarmonyOS 提前 —— 提前会让所有 CJK 标点又走它的半角字形,问题复发。
- */
 const CJK_FONT_STACK =
   "'PingFang SC','Hiragino Sans GB'," +
   "'Microsoft YaHei UI','Microsoft YaHei'," +
   "'Noto Sans CJK SC','Source Han Sans SC'," +
   "'HarmonyOS Sans SC',sans-serif";
 
-/**
- * 扫描整个 doc, 给所有 CJK 标点位置生成 inline decoration。
- * 用 descendants 遍历所有 text node, 对每个 text node 内的字符做上下文匹配。
- * 注意 from/to 是 doc-level position, 不是 text-node-local offset。
- */
 function buildDecorations(
   doc: PMNode,
   slashCommandMatches: ReadonlyArray<Pick<SlashCommandMatch, 'from' | 'to'>> = [],
@@ -209,8 +141,6 @@ function buildDecorations(
   suspendedListScope: ListCompositionScope | null = null,
 ): DecorationSet {
   const decorations: Decoration[] = [];
-  // 组字期间被暂停的列表包裹盒子不在 DOM 里,其范围内的标点改由本扩展接管;
-  // 范围外的列表行保留着包裹盒子,仍然不能叠加逐字 span。
   const listRanges = listLineRanges(doc, slashCommandMatches, voiceReplacementRange).filter(
     (range) =>
       !suspendedListScope ||
@@ -226,16 +156,10 @@ function buildDecorations(
       const from = pos + index;
       const to = from + 1;
       if (listRanges.some((range) => from >= range.from && to <= range.to)) {
-        // ComposerListIndentDecoration owns the wrapping container for these
-        // ranges. An overlapping inline font decoration would split fixed-width
-        // boxes at punctuation boundaries; marker boxes use
-        // `.composer-list-cjk-font`, while unindented fallback rows use the
-        // Unicode-scoped `.composer-list-cjk-punctuation-font`.
         continue;
       }
       decorations.push(
         Decoration.inline(from, to, {
-          // inline style 的优先级比 .ProseMirror 的 css 规则高, 强制覆盖
           style: `font-family:${CJK_FONT_STACK}`,
         }),
       );
@@ -265,13 +189,6 @@ export const CjkPunctDecoration = Extension.create({
           apply(tr: Transaction, old: CjkDecorationPluginState, oldState: EditorState) {
             const compositionMeta = tr.getMeta(PLUGIN_KEY) as CompositionMeta | undefined;
             if (compositionMeta === 'suspend') {
-              // ComposerListIndentDecoration removes the wrappers that could
-              // contain the composition so ProseMirror does not let native
-              // composition DOM get split by stale layout decorations. Rebuild
-              // CJK spans without the list-owned exclusions inside that same
-              // scope; this keeps marker dots and fallback sibling ASCII
-              // punctuation in the explicit CJK font stack while those
-              // wrappers are absent, and leaves untouched rows unchanged.
               const roster = getSlashCommandRoster(oldState);
               return {
                 decorations: buildDecorations(
@@ -294,8 +211,6 @@ export const CjkPunctDecoration = Extension.create({
                 suspendedForComposition: true,
               };
             }
-            // doc、命令 roster 和 voice replacement 都没变 → decoration 位置不变,
-            // 直接复用;任一输入变化都需要重新扫描。
             if (
               compositionMeta !== 'resume' &&
               !tr.docChanged &&
@@ -304,10 +219,6 @@ export const CjkPunctDecoration = Extension.create({
             ) {
               return old;
             }
-            // doc、命令 roster 或 voice replacement 变化 → 全量重算。
-            // 之前考虑过用 old.map(tr.mapping, tr.doc) 做增量, 但 chat input
-            // 文本量很小 (< 1KB 常见), 全量重扫成本可忽略, 而增量映射要额外
-            // 处理"变化范围内新增/删除的 CJK 标点", 代码复杂度上升不划算。
             const roster = rosterUpdate ?? getSlashCommandRoster(oldState);
             return {
               decorations: buildDecorations(

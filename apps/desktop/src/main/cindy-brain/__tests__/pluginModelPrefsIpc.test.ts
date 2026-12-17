@@ -1,9 +1,3 @@
-/**
- * pluginModelPrefsIpc.test.ts — 插件详情「模型与任务」的读通道:沿用 ghosts:errand-prefs,
- * 额外带出系统辅助模型显示名;旧的逐能力 ghosts:cindy-prefs 通道已移除。
- * 回调取自生产 index.ts 源码(同 ghostLocalFileIpc 的抽取方式)。
- */
-
 import fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -36,7 +30,6 @@ describe('ghosts:errand-prefs (plugin model & tasks)', () => {
       auxiliaryModelLabel: 'Grok 4.6',
     });
     expect(readPluginTaskConfig).toHaveBeenCalledWith('writer');
-    // 系统辅助模型改了:不缓存,下次打开详情页即跟随。
     refs = ['cat:openai:codex:gpt-5.5'];
     expect(read(deps, 'writer')).toMatchObject({ auxiliaryModelLabel: 'GPT-5.5' });
   });
@@ -50,9 +43,6 @@ describe('ghosts:errand-prefs (plugin model & tasks)', () => {
     expect(readPluginTaskConfig).not.toHaveBeenCalled();
   });
 
-  // Unit regression for PR #11146: the real preference callback and resolver
-  // must not advertise a remote pin that plugin execution skips. Old tests only
-  // covered local chain heads. Mixed and remote-only chains have different results.
   it('labels the first local candidate and clears the label for a remote-only chain', () => {
     const remote = encodeCatalogModelPin({ providerId: 'openai', agentKind: 'codex', model: 'remote-model', agentDeviceId: 'offline-device' });
     let models = [remote, 'cat:xd:codex:local-model'];
@@ -70,8 +60,6 @@ describe('ghosts:errand-prefs (plugin model & tasks)', () => {
   });
 });
 
-// unit: invoke the real Host defaults reader; hidden values must never be read,
-// and opting back in must expose the original saved values without migration.
 const createDefaults = createGhostProductionCallbacks<{ getPluginTaskDefaults(id: string): Record<string, unknown> | undefined }>({
   functions: ['getPluginTaskDefaults'],
 });
@@ -115,8 +103,6 @@ describe('getPluginOneshotModelSelection (plugin oneshot model pin)', () => {
     return { result: getPluginOneshotModelSelection('writer'), resolve };
   }
 
-  // unit: a hidden settings card must not pin oneshot billing/model routing.
-  // Existing cases cover provider matching but not a plugin opting out of defaults.
   it('ignores a stored model when the plugin opts out of host task preferences', () => {
     const { result, resolve } = select({ agentKind: 'cc', providerId: 'old', model: 'old' }, null, false);
     expect(result).toBeNull();
@@ -124,7 +110,6 @@ describe('getPluginOneshotModelSelection (plugin oneshot model pin)', () => {
   });
 
   it('keeps the user-chosen provider when the Pi route only resolves on another provider', () => {
-    // 用户选的供应商没有快问快答通道,目录只在另一家解析到同名模型:不换供应商。
     const { result, resolve } = select(
       { agentKind: 'pi', providerId: 'my-relay', model: 'gpt-5.5' },
       { providerId: 'openai', agentKind: 'codex', model: 'gpt-5.5' },

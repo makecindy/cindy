@@ -4,8 +4,6 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 
-// Execute the actual consumer callbacks: a controller-only test cannot prove
-// that a timer-driven budget failure refills the raw mirror on both platforms.
 function callback(source: string, start: string, end: string, names: string[], values: unknown[]) {
   source = source.replace(/\r\n/g, '\n');
   const from = source.indexOf(start);
@@ -37,7 +35,7 @@ describe.each(['\n', '\r\n'])('automatic scan budget fallback owners (%j)', (new
   it.each([true, false])('Mobile refills only an active unavailable view (active=%s)', (active) => {
     for (const error of [null, new Error('[CHANNEL_NOT_ALLOWED] Old Host'), new Error('[INTERNAL] transient'), new Error('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded')]) {
       const requestSync = vi.fn();
-      callback(mobileSource, '  // Refill the raw mirror through the same coordinator used by initial/recovery reads.\n  useEffect(() => {', '\n  }, [historyView.snapshot.error, historyView.view, requestSync]);',
+      callback(mobileSource, '    remoteSyncContextKey,\n  );\n  useEffect(() => {', '\n  }, [historyView.snapshot.error, historyView.view, requestSync]);',
         ['historyView', 'isHistoryViewUnavailable', 'requestSync'],
         [{ view: { isActive: () => active }, snapshot: { error } }, isHistoryViewUnavailable, requestSync]);
       expect(requestSync).toHaveBeenCalledTimes(active && /UNSUPPORTED_CAPABILITY/.test(String(error)) ? 1 : 0);

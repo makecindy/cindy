@@ -1,17 +1,10 @@
 import { dottedToolName, namespacedToolName } from "../types";
 import { collectResponsesToolGroups } from "./tool-groups";
-import { collectAmbiguousDottedAliases, dottedAliasIsUnambiguous } from "./tool-name-aliases";
+import { collectAmbiguousDottedAliases, dottedAliasIsUnambiguous, wireToolInnerName } from "./tool-name-aliases";
 
 export interface RoutedNamespaceToolIdentity {
   namespace: string;
   name: string;
-  /**
-   * The kind the tool was DECLARED as. Restoration and `tool_choice` matching both
-   * need it: a wire name identifies which tool, not which kind of call may carry it,
-   * so without this a tool declared `function` could be selected by a `custom`
-   * selector and come back as a `custom_tool_call` — the same name/kind mismatch
-   * that motivated narrowing the alias map in the first place.
-   */
   kind: "function" | "custom";
 }
 
@@ -27,16 +20,10 @@ function namespaceIdentity(namespace: string, name: string): string {
   return `${namespace}\u0000${name}`;
 }
 
-/**
- * A name that can become a wire tool name. Control characters are rejected because the identity
- * key below joins namespace and name with NUL: a name carrying one could otherwise forge another
- * tool's identity and silently take over its wire name.
- */
 function isRepresentableName(name: unknown): name is string {
   if (typeof name !== "string" || name.length === 0) return false;
   for (let index = 0; index < name.length; index += 1) {
     const code = name.charCodeAt(index);
-    // C0 controls and DEL, written as code points so this source never carries one itself.
     if (code <= 0x1f || code === 0x7f) return false;
   }
   return true;
@@ -44,19 +31,9 @@ function isRepresentableName(name: unknown): name is string {
 
 type NamespaceGroup = {
   namespace: string;
-  /** Children that can be lowered to a flat declaration; unrepresentable ones are omitted. */
   children: Record<string, unknown>[];
 };
 
-/**
- * Read a private namespace group, or return undefined when the value is not one.
- *
- * Children that cannot be expressed as a flat declaration — a nested group, a missing name, a
- * control character in the name — are dropped, and a group left with no children is dropped whole
- * by the rewrite. Preserving the private `namespace` shape instead would lose every tool in the
- * request rather than one: the strict gateways this layer exists for reject that tool type before
- * inference, which is the failure the layer was written to prevent.
- */
 function parseNamespaceGroup(tool: unknown): NamespaceGroup | undefined {
   if (
     !isPlainObject(tool)
@@ -72,11 +49,6 @@ function parseNamespaceGroup(tool: unknown): NamespaceGroup | undefined {
   return { namespace: tool.name, children };
 }
 
-/**
- * Wire identity of a lowered tool. A `functions` child and an identical top-level declaration share
- * one identity because they denote the same logical tool: `buildTools` flattens the reserved group
- * without a namespace, so the parser already treats them as one and tolerates the duplicate.
- */
 function loweredIdentity(namespace: string, name: string): string {
   return namespace === BUILTIN_FUNCTIONS_NAMESPACE
     ? namespaceIdentity(BUILTIN_FUNCTIONS_NAMESPACE, name)
@@ -104,25 +76,44 @@ type NamespaceRewritePlan = {
   selectors: Map<string, string | null>;
 };
 
-/** Two distinct logical tools would occupy one wire name; the caller maps this to a 400. */
 export class NamespaceToolCollisionError extends Error {}
 
-function buildRewritePlan(groups: readonly unknown[][]): NamespaceRewritePlan {
+function buildRewritePlan(groups: readonly unknown[][], disambiguate: boolean): NamespaceRewritePlan {
   const aliases = new Map<string, RoutedNamespaceToolIdentity>();
   const bareWireNames = new Set<string>();
+  const canonicalWireNames = new Set<string>();
   const identities = new Map<string, string>();
   const selectors = new Map<string, string | null>();
   const wireOwners = new Map<string, string>();
+  const reserved = new Set<string>();
+
+  for (const group of groups) for (const tool of group) {
+    const name = wireToolInnerName(tool);
+    if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(name)) reserved.add(name);
+    const parsed = parseNamespaceGroup(tool);
+    if (parsed) for (const child of parsed.children) {
+      reserved.add(child.name as string);
+      reserved.add(loweredWireName(parsed.namespace, child.name as string));
+    }
+  }
 
   for (const group of groups) {
     for (const tool of group) {
-      if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(tool.name)) {
-        // A bare declaration is the reserved group's flattened form, so it claims that identity:
-        // declaring the same tool both ways is the duplicate the parser already tolerates, not a
-        // collision, and `promoteClientLoadedTools` produces exactly that shape.
-        wireOwners.set(tool.name, loweredIdentity(BUILTIN_FUNCTIONS_NAMESPACE, tool.name));
-        bareWireNames.add(tool.name);
-        addSelector(selectors, tool.name, tool.name);
+      const name = wireToolInnerName(tool);
+      if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(name)) {
+        wireOwners.set(name, loweredIdentity(BUILTIN_FUNCTIONS_NAMESPACE, name));
+        bareWireNames.add(name);
+        canonicalWireNames.add(name);
+        addSelector(selectors, name, name);
+      }
+      const parsed = disambiguate ? parseNamespaceGroup(tool) : undefined;
+      if (parsed?.namespace === BUILTIN_FUNCTIONS_NAMESPACE) {
+        for (const child of parsed.children) {
+          const name = child.name as string;
+          wireOwners.set(name, loweredIdentity(BUILTIN_FUNCTIONS_NAMESPACE, name));
+          canonicalWireNames.add(name);
+          addSelector(selectors, name, name);
+        }
       }
     }
   }
@@ -134,21 +125,28 @@ function buildRewritePlan(groups: readonly unknown[][]): NamespaceRewritePlan {
       for (const child of parsed.children) {
         const childName = child.name as string;
         const identity = loweredIdentity(parsed.namespace, childName);
-        const wireName = loweredWireName(parsed.namespace, childName);
+        let wireName = identities.get(identity) ?? loweredWireName(parsed.namespace, childName);
         const owner = wireOwners.get(wireName);
         if (owner !== undefined && owner !== identity) {
-          throw new NamespaceToolCollisionError(
-            `namespace tool wire-name collision for "${wireName}"; rename one of the colliding tools`,
-          );
+          if (!disambiguate) {
+            throw new NamespaceToolCollisionError(
+              `namespace tool wire-name collision for "${wireName}"; rename one of the colliding tools`,
+            );
+          }
+          const prefix = wireName;
+          let suffix = 2;
+          do {
+            const tail = `_${suffix++}`;
+            wireName = `${prefix.slice(0, 64 - tail.length)}${tail}`;
+          } while (reserved.has(wireName));
+          reserved.add(wireName);
         }
         wireOwners.set(wireName, identity);
         identities.set(identity, wireName);
         addSelector(selectors, wireName, wireName);
         addSelector(selectors, `${parsed.namespace}.${childName}`, wireName);
-        addSelector(selectors, childName, wireName);
+        if (!disambiguate || !canonicalWireNames.has(childName)) addSelector(selectors, childName, wireName);
         if (parsed.namespace !== BUILTIN_FUNCTIONS_NAMESPACE) {
-          // A child declared `custom` stays custom; everything else lowers to a
-          // function, which is how `buildTools` flattens it upstream.
           const kind = child.type === "custom" ? "custom" : "function";
           aliases.set(wireName, { namespace: parsed.namespace, name: childName, kind });
         }
@@ -159,13 +157,6 @@ function buildRewritePlan(groups: readonly unknown[][]): NamespaceRewritePlan {
   return { aliases, bareWireNames, identities, selectors };
 }
 
-/**
- * Lower every namespace group in one tool container. `emitted` is shared across the whole body so
- * a tool declared both bare and under `functions` is written once rather than twice.
- *
- * No `type: "namespace"` value survives this pass, including a group this layer cannot read:
- * relaying the private shape is what the strict gateway rejects.
- */
 function rewriteToolList(
   tools: unknown[],
   plan: NamespaceRewritePlan,
@@ -180,8 +171,6 @@ function rewriteToolList(
       if (!parsed) continue;
       for (const child of parsed.children) {
         const wireName = plan.identities.get(loweredIdentity(parsed.namespace, child.name as string));
-        // A bare declaration is the canonical representation of a `functions` child. Decide that
-        // from the complete catalog rather than whichever container happens to be rewritten first.
         if (
           wireName === undefined
           || (parsed.namespace === BUILTIN_FUNCTIONS_NAMESPACE && plan.bareWireNames.has(wireName))
@@ -192,39 +181,19 @@ function rewriteToolList(
       }
       continue;
     }
-    if (isPlainObject(tool) && isRepresentableName(tool.name)) {
-      if (emitted.has(tool.name)) {
+    const name = wireToolInnerName(tool);
+    if (isRepresentableName(name)) {
+      if (emitted.has(name)) {
         changed = true;
         continue;
       }
-      emitted.add(tool.name);
+      emitted.add(name);
     }
     rewritten.push(tool);
   }
   return changed ? rewritten : tools;
 }
 
-/**
- * Resolve one `{namespace?, name}` reference to its wire name and drop the private `namespace` key.
- *
- * `bareFallback` is for tool_choice, where a bare name is a selector the caller expects resolved
- * against the catalog. Replayed call items pass `false`: a history item records which tool actually
- * ran, so resolving a bare name through a same-named namespace child would rewrite history on a
- * coincidence rather than translate it.
- *
- * An explicit namespace is always lowered, even when this turn's catalog no longer declares that
- * group — a compaction turn drops the whole catalog, and a catalog can change mid-session. Leaving
- * the key in place ships a Codex-private field to a gateway that rejects unknown fields, which is
- * the failure this layer exists to prevent, and this layer's own response restoration is what put
- * the key on the item.
- */
-/**
- * A selector's `namespace` is either absent — meaning "unqualified, resolve the bare
- * name" — or a string naming the group. A present-but-non-string value is neither, and
- * a malformed selector must not authorize anything: not through the unqualified
- * fallback, and not by happening to carry an already-flattened wire name, which would
- * otherwise match the alias map exactly and arm it anyway.
- */
 function hasMalformedNamespace(value: Record<string, unknown>): boolean {
   return "namespace" in value && typeof value.namespace !== "string";
 }
@@ -235,9 +204,6 @@ function rewriteNamedSelector(
   bareFallback: boolean,
 ): unknown {
   if (!isPlainObject(value) || typeof value.name !== "string") return value;
-  // Malformed: hand it back untouched so no rewrite occurs. Authorization rejects it
-  // separately — returning it unchanged is not by itself enough, because the name it
-  // carries may already BE a wire name.
   if (hasMalformedNamespace(value)) return value;
   const namespace = value.namespace;
   if (typeof namespace !== "string") {
@@ -267,11 +233,6 @@ function rewriteToolChoice(value: unknown, plan: NamespaceRewritePlan): unknown 
   return changed ? { ...value, tools } : value;
 }
 
-/**
- * Keep response restoration inside the caller's per-turn tool authorization boundary. The
- * upstream sees every flattened declaration even when `tool_choice` narrows the tools it may call,
- * so its output cannot be trusted merely because a wire name appeared in that catalog.
- */
 function authorizedAliases(
   aliases: Map<string, RoutedNamespaceToolIdentity>,
   toolChoice: unknown,
@@ -279,27 +240,16 @@ function authorizedAliases(
   if (toolChoice === undefined || toolChoice === "auto" || toolChoice === "required") return aliases;
   if (toolChoice === "none" || !isPlainObject(toolChoice)) return new Map();
 
-  // name -> the kind the selector claimed. A selector authorizes a tool only when it
-  // names it AND agrees about what kind of tool it is.
   let authorized: Map<string, "function" | "custom">;
   if (
     (toolChoice.type === "function" || toolChoice.type === "custom")
     && typeof toolChoice.name === "string"
   ) {
-    // A malformed namespace makes the whole selector untrustworthy, even when its
-    // name is already a flattened wire name that would match the alias map exactly.
     if (hasMalformedNamespace(toolChoice)) return new Map();
     authorized = new Map([[toolChoice.name, toolChoice.type]]);
   } else if (toolChoice.type === "allowed_tools" && Array.isArray(toolChoice.tools)) {
     authorized = new Map();
     for (const tool of toolChoice.tools) {
-      // Match the top-level branch above: only a function/custom selector can
-      // authorize a client namespace call. `allowed_tools` entries are typed
-      // `{type: string}` by the schema, so the accepted set is open-ended and
-      // an allowlist is the only closure that also covers kinds added later.
-      // Without this, `{type: "file_search", name: "<wire-name>"}` keeps the
-      // alias, and an upstream `function_call` carrying that name is restored
-      // into a namespace call the caller never permitted.
       if (!isPlainObject(tool)) continue;
       if (tool.type !== "function" && tool.type !== "custom") continue;
       if (typeof tool.name !== "string") continue;
@@ -307,14 +257,9 @@ function authorizedAliases(
       authorized.set(tool.name, tool.type);
     }
   } else {
-    // An explicit selector for another tool kind does not authorize a client namespace call.
     return new Map();
   }
 
-  // The kind must agree too. A wire name says WHICH tool, not what kind of call may
-  // carry it, so a `custom` selector naming a tool declared `function` is the same
-  // name/kind mismatch as a `file_search` selector naming it — narrower, but the
-  // same class, and `allowed_tools[].type` accepts any string so both are reachable.
   return new Map(
     [...aliases].filter(([wireName, identity]) => authorized.get(wireName) === identity.kind),
   );
@@ -333,27 +278,20 @@ function rewriteInputItem(item: unknown, plan: NamespaceRewritePlan, emitted: Se
   return item;
 }
 
-/**
- * Lower Codex's private Responses namespace declarations for public/third-party gateways.
- *
- * Codex 0.147 groups ordinary tools under the reserved `functions` namespace; those children
- * become bare top-level declarations. Other namespaces use the same collision-checked
- * `<namespace>__<name>` wire identity as the chat adapters. The returned request-local aliases
- * are the only names response restoration is allowed to expand.
- */
 export function rewriteRoutedNamespaceToolsForUpstream(
   body: unknown,
   convertedCustomToolNames?: ReadonlySet<string>,
+  disambiguate = false,
 ): {
   body: unknown;
   aliases: Map<string, RoutedNamespaceToolIdentity>;
+  declarations: Map<string, RoutedNamespaceToolIdentity>;
 } {
-  if (!isPlainObject(body)) return { body, aliases: new Map() };
+  if (!isPlainObject(body)) return { body, aliases: new Map(), declarations: new Map() };
   const groups = collectResponsesToolGroups(body);
-  const plan = buildRewritePlan(groups);
+  const plan = buildRewritePlan(groups, disambiguate);
+  const declarations = new Map(plan.aliases);
 
-  // Deliberately not gated on the plan being non-empty: a turn whose catalog is absent can still
-  // replay call items carrying a private `namespace`.
   const emitted = new Set<string>();
   const tools = Array.isArray(body.tools) ? rewriteToolList(body.tools, plan, emitted) : body.tools;
 
@@ -371,16 +309,12 @@ export function rewriteRoutedNamespaceToolsForUpstream(
   const toolChoice = rewriteToolChoice(body.tool_choice, plan);
   const aliases = authorizedAliases(plan.aliases, toolChoice);
   const ambiguousDotted = collectAmbiguousDottedAliases(groups);
-  // Authorize canonical identities first, then add only unambiguous spellings.
-  // Selection cannot hide a collision elsewhere in the original declaration set.
   for (const identity of [...aliases.values()]) {
     const dotted = dottedToolName(identity.namespace, identity.name);
     if (dottedAliasIsUnambiguous(identity.namespace, identity.name)
       && !ambiguousDotted.has(dotted) && !plan.bareWireNames.has(dotted)
       && !aliases.has(dotted)) aliases.set(dotted, identity);
   }
-  // The adapter lowers custom tools before namespaces. Preserve their declared
-  // kind only in already-authorized response aliases; wire selectors remain lowered.
   for (const identity of aliases.values()) {
     if (convertedCustomToolNames?.has(namespacedToolName(identity.namespace, identity.name))) identity.kind = "custom";
   }
@@ -392,17 +326,20 @@ export function rewriteRoutedNamespaceToolsForUpstream(
       ...(toolChoice !== body.tool_choice ? { tool_choice: toolChoice } : {}),
     },
     aliases,
+    declarations,
   };
 }
 
 export function restoreRoutedNamespaceCalls(
   value: unknown,
   aliases: RoutedNamespaceToolAliases,
+  originalCoordinates: ReadonlySet<string> = new Set([...aliases.values()].map(identity =>
+    namespaceIdentity(identity.namespace, identity.name))),
 ): { value: unknown; changed: boolean } {
   if (Array.isArray(value)) {
     let changed = false;
     const restored = value.map(entry => {
-      const result = restoreRoutedNamespaceCalls(entry, aliases);
+      const result = restoreRoutedNamespaceCalls(entry, aliases, originalCoordinates);
       changed ||= result.changed;
       return result.value;
     });
@@ -413,7 +350,7 @@ export function restoreRoutedNamespaceCalls(
   let changed = false;
   const restored: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
-    const result = restoreRoutedNamespaceCalls(entry, aliases);
+    const result = restoreRoutedNamespaceCalls(entry, aliases, originalCoordinates);
     restored[key] = result.value;
     changed ||= result.changed;
   }
@@ -421,11 +358,11 @@ export function restoreRoutedNamespaceCalls(
   if (
     (value.type === "function_call" || value.type === "custom_tool_call")
     && typeof value.name === "string"
+    && !(typeof value.namespace === "string"
+      && originalCoordinates.has(namespaceIdentity(value.namespace, value.name)))
   ) {
     const identity = aliases.get(value.name);
     if (identity
-      // Custom declarations may be lowered to function calls upstream, but an
-      // ordinary function declaration never authorizes a custom call payload.
       && (value.type !== "custom_tool_call" || identity.kind === "custom")
       && (!Object.hasOwn(value, "namespace") || value.namespace === identity.namespace)) {
       restored.name = identity.name;

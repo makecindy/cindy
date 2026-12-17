@@ -29,7 +29,6 @@ describe('makerChatStore.prewarmSession', () => {
     makerChatStore.prewarmSession(sid, 'model-a', 'high', 'auto', '/repo');
     expect(mocks.prewarmSessionFor).toHaveBeenCalledTimes(1);
 
-    // Switching model may have closed the warm runtime on the task's computer.
     makerChatStore.prewarmSession(sid, 'model-b', 'high', 'auto', '/repo');
     expect(mocks.prewarmSessionFor).toHaveBeenCalledTimes(2);
     expect(mocks.prewarmSessionFor.mock.calls[1]?.[1]).toMatchObject({ model: 'model-b' });

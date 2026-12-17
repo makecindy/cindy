@@ -159,7 +159,6 @@ describe('ModelPriceOverrideDialog', () => {
     );
 
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledOnce());
-    // The currency field is the shared Select (a pill Button trigger).
     const controls = [screen.getByRole('combobox', { name: 'settings.providers.models.priceOverride.currency' }),
       ...Array.from(document.querySelectorAll('input[type="number"]'))];
     expect(controls).toHaveLength(5);
@@ -272,7 +271,6 @@ describe('ModelPriceOverrideDialog', () => {
     fireEvent.click(save);
     await waitFor(() => expect(setModelPriceOverride).toHaveBeenCalledOnce());
 
-    // 生产路径:UnifiedModelList 换行时条件渲染会卸载 A、另挂全新实例 B。
     first.unmount();
     getModelPriceOverride.mockResolvedValueOnce(priceView('model-b'));
     const second = render(
@@ -285,7 +283,6 @@ describe('ModelPriceOverrideDialog', () => {
     );
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledTimes(2));
 
-    // A 的迟到响应落地:不得触发旧实例的 onOpenChange(false),B 的表单不受影响。
     finishSave?.(priceView('model-a', 'codex', true));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onOpenChangeA).not.toHaveBeenCalled();
@@ -319,7 +316,6 @@ describe('ModelPriceOverrideDialog', () => {
     fireEvent.click(save);
     await waitFor(() => expect(setModelPriceOverride).toHaveBeenCalledOnce());
 
-    // 保存尚未返回时关闭弹窗,随即打开模型 B。
     rerender(
       <ModelPriceOverrideDialog
         provider={provider}
@@ -339,7 +335,6 @@ describe('ModelPriceOverrideDialog', () => {
     );
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledTimes(2));
 
-    // A 的迟到响应(带 override 2/8)落地:不得关闭 B 的弹窗,也不得覆写 B 的表单。
     finishSave?.(priceView('model-a', 'codex', true));
     const saveB = getByRole('button', {
       name: 'settings.providers.models.priceOverride.save',
@@ -350,9 +345,6 @@ describe('ModelPriceOverrideDialog', () => {
     ).toBe('1');
     expect(onOpenChange).not.toHaveBeenCalled();
   });
-  // Production behavior (unit): inline editing reuses the dialog's original API/payload.
-  // Existing coverage exercises only explicit Save; these cases protect the new trigger,
-  // reset precedence, invalid-input restoration, and existing late-response isolation.
   const priceInput = (result: ReturnType<typeof render>, label = 'input') =>
     result.getByLabelText('settings.providers.models.priceOverride.' + label) as HTMLInputElement;
   const renderInline = async (view = priceView('model-a'), onPendingChange = vi.fn()) => {
@@ -381,8 +373,6 @@ describe('ModelPriceOverrideDialog', () => {
     await waitFor(() => expect(onOpenChange.mock.calls.length).toBe(presentation === 'inline' ? 0 : 1));
   });
 
-  // PR #9457 review: the shared currency Select opens in a portal; focus moving into it must not save
-  // the amount with the old currency, and the chosen currency must be the one saved on exit.
   it('keeps editing while the currency list is open and saves the chosen currency on exit', async () => {
     Element.prototype.scrollIntoView ??= () => {};
     const view = { ...priceView('model-a'), allowedCurrencies: ['USD', 'CNY'] as ModelPriceOverrideView['allowedCurrencies'] };
@@ -505,6 +495,56 @@ describe('ModelPriceOverrideDialog', () => {
     expect(pending).toHaveBeenLastCalledWith(false);
   });
 
+  it.each(['success', 'failure'])('keeps the inline quote visible and read-only during a harness switch (%s)', async outcome => {
+    const original = {
+      ...priceView('model-a'),
+      allowedCurrencies: ['USD', 'CNY'],
+      registryUpdatedAt: '2026-12-12',
+    } satisfies ModelPriceOverrideView;
+    const next = priceView('model-a', 'claude-code');
+    next.effective = { ...next.effective!, inputPerMtok: 7 };
+    let finish!: () => void;
+    getModelPriceOverride.mockResolvedValueOnce(original)
+      .mockImplementationOnce(() => new Promise<ModelPriceOverrideView>((resolve, reject) => {
+        finish = () => outcome === 'success' ? resolve(next) : reject(new Error('quote unavailable'));
+      }));
+    const modelRow = row('model-a');
+    const result = render(<ModelPriceOverrideDialog provider={provider}
+      row={{ ...modelRow, avail: ['codex', 'claude-code'], byAgent: { codex: modelRow.byAgent.codex, 'claude-code': modelRow.byAgent.codex } }}
+      subscriptionPricing={agent => agent === 'claude-code'}
+      referenceDetails={<span>API reference</span>}
+      open onOpenChange={vi.fn()} presentation="inline" />);
+    const input = priceInput(result);
+    const codex = result.getByRole('radio', { name: 'Codex' });
+    const claude = result.getByRole('radio', { name: 'Claude Code' });
+    const currency = 'settings.providers.models.priceOverride.currency';
+    const registryDate = 'settings.providers.models.priceOverride.registryDate';
+    const subscriptionHint = 'settings.providers.models.priceOverride.subscriptionEstimateHint';
+    await waitFor(() => expect(input.value).toBe('1'));
+
+    fireEvent.click(claude);
+
+    expect(getModelPriceOverride).toHaveBeenLastCalledWith(next.target);
+    expect(input.value).toBe('1');
+    expect(input.disabled).toBe(true);
+    expect((result.getByRole('combobox', { name: currency }) as HTMLButtonElement).disabled).toBe(true);
+    expect(result.getByText(registryDate)).toBeTruthy();
+    expect(result.getByText('API reference')).toBeTruthy();
+    expect(result.queryByText(subscriptionHint)).toBeNull();
+    expect(codex.getAttribute('aria-checked')).toBe('true');
+    expect(setModelPriceOverride).not.toHaveBeenCalled();
+
+    await act(async () => finish());
+
+    expect(claude.getAttribute('aria-checked')).toBe('true');
+    expect(input.value).toBe(outcome === 'success' ? '7' : '');
+    expect(input.disabled).toBe(outcome === 'failure');
+    expect(result.queryByRole('combobox', { name: currency })).toBeNull();
+    expect(result.queryByText(registryDate)).toBeNull();
+    expect(result.queryByText('API reference')).toBeNull();
+    expect(result.queryByText(subscriptionHint) !== null).toBe(outcome === 'success');
+  });
+
   it('saves the previous engine draft before switching to the next engine', async () => {
     const a = priceView('model-a', 'claude-code');
     getModelPriceOverride.mockResolvedValueOnce(a).mockResolvedValueOnce(priceView('model-a'));
@@ -518,6 +558,16 @@ describe('ModelPriceOverrideDialog', () => {
     fireEvent.click(result.getByRole('radio', { name: 'Codex' }));
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenLastCalledWith({ providerId: 'openrouter', agent: 'codex', modelId: 'model-a' }));
     expect(setModelPriceOverride.mock.calls[0][0].agent).toBe('claude-code');
+  });
+
+  it('tolerates a partial remote price view without allowedCurrencies', async () => {
+    getModelPriceOverride.mockResolvedValue({} as unknown as ModelPriceOverrideView);
+    const result = render(
+      <ModelPriceOverrideDialog provider={provider} row={row('model-a')} open onOpenChange={vi.fn()} presentation="inline" />,
+    );
+    await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledOnce());
+    expect(priceInput(result).value).toBe('');
+    expect(priceInput(result).disabled).toBe(true);
   });
 
 });

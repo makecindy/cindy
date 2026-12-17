@@ -25,9 +25,13 @@ const intent: PluginScheduleCreateIntent = {
 
 describe('readPluginScheduleCreateIntent', () => {
   it('retains the account binding when a saved draft crosses the route and the editor', () => {
-    const bound = { ...intent, primaryHostKey: 'public/cindy-contacts' };
+    const bound = { ...intent, primaryHostKey: 'public/cindy-contacts',
+      preRunPlugin: { pluginId: 'cindy-contacts', onFailure: 'allow' as const } };
     const restored = readPluginScheduleCreateIntent(pluginScheduleNavigationState(bound))!;
-    expect(buildPluginScheduleFormOverrides(restored).primaryHostKey).toBe(bound.primaryHostKey);
+    expect(buildPluginScheduleFormOverrides(restored)).toMatchObject({
+      primaryHostKey: bound.primaryHostKey, preRunHookEnabled: true,
+      preRunPluginId: 'cindy-contacts', preRunPluginOnFailure: 'allow',
+    });
   });
 
   it('往返:navigationState → read 得回原 intent', () => {
@@ -62,10 +66,17 @@ describe('readPluginScheduleCreateIntent', () => {
 });
 
 describe('buildPluginScheduleFormOverrides', () => {
+  it('prefills the approved check without replacing the model or execution mode', () => {
+    const checked = { ...intent, preRunPlugin: { pluginId: 'test-plugin', onFailure: 'allow' as const } };
+    expect(readPluginScheduleCreateIntent(pluginScheduleNavigationState(checked))).toEqual(checked);
+    expect(buildPluginScheduleFormOverrides(checked)).toMatchObject({
+      executionMode: 'agent', model: '', preRunHookEnabled: true, preRunSource: 'plugin',
+      preRunPluginId: 'test-plugin', preRunPluginOnFailure: 'allow',
+    });
+  });
   it('落成普通 agent 自动化 —— 不带任何插件专属执行配置', () => {
     const overrides = buildPluginScheduleFormOverrides(intent);
     expect(overrides.executionMode).toBe('agent');
-    // 插件不是执行者,所以不该出现 script/plugin 那类执行配置字段。
     expect(overrides).not.toHaveProperty('scriptCommand');
     expect(overrides).not.toHaveProperty('pluginConfig');
   });
@@ -101,7 +112,6 @@ describe('buildPluginScheduleFormOverrides', () => {
   });
 
   it('不落库发起插件 id(避免为一个展示字段欠下不可回退的 schema 债)', () => {
-    // ghostId 只用于面板上的来源标注,不进表单提交内容。
     expect(buildPluginScheduleFormOverrides(intent)).not.toHaveProperty('originGhostId');
   });
 });

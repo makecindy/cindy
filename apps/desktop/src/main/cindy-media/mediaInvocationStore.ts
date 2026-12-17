@@ -24,6 +24,7 @@ export interface StoredMediaInvocation {
 }
 
 export interface MediaInvocationReceipt {
+  settlementRef?: string;
   submission?: unknown;
   poll?: unknown;
   result?: unknown;
@@ -31,15 +32,18 @@ export interface MediaInvocationReceipt {
 
 const SUBMISSION_RECEIPT_PREFIX = '{"__cindyMediaReceipt":"submission"';
 
-/** Keep paid submission and poll facts in the existing response column. Old
- * snapshots contain a plain result; completed managed results stay unchanged. */
 export function readMediaInvocationReceipt(json?: string): MediaInvocationReceipt {
   if (!json) return {};
   const value: unknown = JSON.parse(json);
   if (value && typeof value === 'object' && !Array.isArray(value) && '__cindyMediaReceipt' in value &&
       (value.__cindyMediaReceipt === 'submission' || value.__cindyMediaReceipt === 'result')) {
     const receipt = value as MediaInvocationReceipt;
-    return { submission: receipt.submission, poll: receipt.poll, result: receipt.result };
+    return {
+      ...(typeof receipt.settlementRef === 'string' && receipt.settlementRef ? { settlementRef: receipt.settlementRef } : {}),
+      submission: receipt.submission,
+      poll: receipt.poll,
+      result: receipt.result,
+    };
   }
   return { result: value };
 }

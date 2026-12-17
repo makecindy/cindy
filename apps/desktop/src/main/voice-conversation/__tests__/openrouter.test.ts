@@ -13,8 +13,6 @@ import { SpeechSynthesisSession, type SpeechConnection } from '../speech.js';
 import { speechRequest } from '../speechProtocols.js';
 import { loadSpeechVoices } from '../voices.js';
 
-// Unit tier: exercise the actual discovery -> saved runtime -> picker -> transport path.
-// The ordinary OpenRouter catalog omits speech; its dedicated list has no Cindy mode.
 const catalogUrl = 'https://openrouter.ai/api/v1/models';
 const speechUrl = `${catalogUrl}?output_modalities=speech`;
 const speechId = 'elevenlabs/eleven-v3';
@@ -23,7 +21,7 @@ const speechEntry = {
   name: 'Eleven v3',
   architecture: { input_modalities: ['text'], output_modalities: ['speech'] },
   supported_voices: ['george', 'sarah'],
-  pricing: { prompt: '0.00018' }, // per character, not per token
+  pricing: { prompt: '0.00018' },
 };
 const chatEntry = {
   id: 'openai/audio-chat',
@@ -39,8 +37,6 @@ const connection: SpeechConnection = {
 const current = () => {};
 
 describe('OpenRouter speech integration', () => {
-  // PR #6900: API-key-only fixtures missed discovered OAuth models being removed
-  // from the picker. Unit: real catalog projection and transport for both logins.
   it.each((['claude-code', 'codex', 'pi'] as const).flatMap(agent =>
     (['apiKey', 'oauth'] as const).map(auth => ({ agent, auth }))))(
     'discovers speech alongside chat and executes the owning $agent/$auth connection',
@@ -140,8 +136,6 @@ describe('OpenRouter speech integration', () => {
     },
   );
 
-  // Unit boundary: a name/model family or saved API key must not admit another
-  // OAuth contract, a non-official route, or a logged-out OpenRouter connection.
   it.each(['unknown-oauth', 'subscription', 'native', 'proxy', 'wrong-path', 'wrong-auth', 'logged-out'] as const)(
     'keeps OAuth speech unavailable for %s', (kind) => {
       const oauth = kind === 'subscription' ? providerPresetOAuth('minimax')!

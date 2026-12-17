@@ -4,8 +4,6 @@ use sysinfo::{Pid, System};
 
 use crate::logger;
 
-/// Poll until `pid` is no longer alive or `timeout` elapses.
-/// Returns `true` if the process exited cleanly within the timeout.
 pub fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
     let start = Instant::now();
     let mut sys = System::new();

@@ -1,13 +1,16 @@
-/**
- * 私聊话题与群聊复用 ThreadPanel 和根消息行；原文放在话题 Session 的消息滚动区内
- * （回复、工具进度、确认、停止都在里面），所以这里不另做一套消息列表。
- */
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
+import { parseOrcaCommunicationContent } from '@/components/chat/userMessageDisplayText';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-import { makerChatStore } from '@/lib/makerChatStore';
+import { useOptionalAuthUser } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
+import { ApiError } from '@/lib/httpClient';
+import { aroundClientId } from '@/lib/messageService';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
@@ -17,49 +20,79 @@ import { BotGroupTimelineItem } from './BotGroupTimelineItem';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { botDmThreadReadKey, markBotRead } from './botReadState';
 
-/** The root message as the main chat has it loaded; null while it is not among the loaded rows. */
-function useRootMessage(rootSessionId: string, rootClientId: string) {
+function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, rootSessionId, rootClientId]);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ key: string; status: 'missing' | 'failed' | 'pending' } | { key: string; status: 'ready'; message: ChatMessage }>();
   const snapshot = useSyncExternalStore(
     (listener) => makerChatStore.subscribe(rootSessionId, listener),
     () => makerChatStore.getSnapshot(rootSessionId),
     () => makerChatStore.getSnapshot(rootSessionId),
   );
-  const message = snapshot?.messages?.find((row) => row.clientId === rootClientId);
-  return message && (message.role === 'user' || message.role === 'assistant') ? message : null;
+  const loaded = snapshot?.messages?.find(row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'));
+  const current = result?.key === key ? result : undefined;
+  const root = loaded ?? (current?.status === 'ready' ? current.message : null);
+  const needsFetch = !root && visible && Boolean(rootSessionId && rootClientId);
+  useEffect(() => {
+    if (!needsFetch || !isDataOwnerGenerationCurrent(owner)) return;
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout>;
+    const isCurrent = () => !cancelled && isDataOwnerGenerationCurrent(owner);
+    const read = async (retry: boolean) => {
+      try {
+        const rows = await aroundClientId(rootSessionId, rootClientId, { radius: 0 });
+        if (!isCurrent()) return;
+        const message = mapServerMessages(rows).find(row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'));
+        setResult(message ? { key, status: 'ready', message } : { key, status: 'missing' });
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (error instanceof ApiError && error.code === 'NOT_FOUND') {
+          setResult({ key, status: 'missing' });
+        } else if (retry) {
+          retryTimer = setTimeout(() => { if (isCurrent()) void read(false); }, 250);
+        } else {
+          setResult({ key, status: 'failed' });
+        }
+      }
+    };
+    setResult({ key, status: 'pending' });
+    void read(true);
+    return () => { cancelled = true; clearTimeout(retryTimer); };
+  }, [attempt, key, needsFetch, owner, rootClientId, rootSessionId]);
+  return { root, status: current?.status ?? 'pending', retry: () => setAttempt(count => count + 1) };
 }
 
 export type BotDmThreadPanelState =
   | { kind: 'opening' }
+  | { kind: 'unavailable' }
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-/**
- * The topic beside the private chat: its root message on top, then the topic's own task view.
- * Read while open — the newest companion reply in it counts as seen.
- */
-export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize }: {
+export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
   bot: BotChatIdentity;
   rootSessionId: string;
+  sidebarSessionId?: string;
   rootClientId: string;
   state: BotDmThreadPanelState;
   mentions: readonly ComposerBotMention[];
-  /** The topic's latest companion reply, from the timeline's topic list. */
   lastAssistantAt: number | null;
   replyCount?: number;
   onRetry: () => void;
   onClose: () => void;
-  /** Drag and arrow-key sizing supplied by the host, shared with group topics. */
   resize?: ThreadPanelResize;
+  embedded?: boolean;
+  visible?: boolean;
 }) {
   const { t, i18n } = useTranslation();
+  const viewerAccountId = useOptionalAuthUser()?.id ?? null;
   const pluginUi = usePluginUiMessageCandidates();
-  const root = useRootMessage(rootSessionId, rootClientId);
+  const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible);
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
 
-  // Seen only while the window shows it: a reply that arrived while hidden is read on return.
   useEffect(() => {
-    if (!threadSessionId) return;
+    if (!threadSessionId || !visible) return;
     const markRead = () => {
       if (document.visibilityState !== 'visible') return;
       markBotRead(botDmThreadReadKey(threadSessionId), Math.max(Date.now(), lastAssistantAt ?? 0));
@@ -71,13 +104,12 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
       document.removeEventListener('visibilitychange', markRead);
       window.removeEventListener('focus', markRead);
     };
-  }, [lastAssistantAt, threadSessionId]);
+  }, [lastAssistantAt, threadSessionId, visible]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (!panelRef.current?.contains(document.activeElement)) return;
-      // The task view's own overlays (menus, approvals) close first.
       if (document.activeElement?.closest('[role="dialog"],[role="menu"]')) return;
       onClose();
     };
@@ -86,6 +118,22 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
   }, [onClose]);
 
   const isBot = root?.role === 'assistant';
+  const rootOwnBubble = Boolean(
+    root?.role === 'user'
+    && !parseOrcaCommunicationContent(root.content)
+    && isDesktopOwnUserBubble(
+      {
+        sharedAuthorName: root.sharedAuthorName,
+        sharedAuthorAccountId: root.sharedAuthorAccountId,
+        sourcePlugin: root.sourcePlugin,
+        automationOrigin: root.automationOrigin,
+        hookSource: root.hookSource,
+        isSyntheticTrigger: root.isSyntheticTrigger,
+        isLocalPending: Boolean(root.isPendingPersist),
+      },
+      { accountId: viewerAccountId },
+    ),
+  );
   const threadRoot = <ThreadPanelRoot replyCount={replyCount}>
       {root ? (
         <section data-dm-thread-root="">
@@ -106,10 +154,15 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
             locale={i18n.language}
             shareScope={`bot-dm-root:${rootSessionId}:${rootClientId}`}
             sharing={false}
+            ownBubble={rootOwnBubble}
             showActions={false}
             onChanged={() => undefined}
           />
         </section>
+      ) : rootStatus === 'pending' ? (
+        <Spinner size={18} role="status" aria-label={t('ccAgent.common.loading')} />
+      ) : rootStatus === 'failed' ? (
+        <Button variant="secondary" size="sm" onClick={retryRoot}>{t('bots.retry')}</Button>
       ) : (
         <p className="py-3 text-12 text-[var(--text-tertiary)]">
           {t('bots.dmThread.rootNotLoaded')}
@@ -117,7 +170,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
       )}
   </ThreadPanelRoot>;
   return (
-    <ThreadPanel panelRef={panelRef} rootClientId={rootClientId} onClose={onClose} resize={resize}>
+    <ThreadPanel embedded={embedded} panelRef={panelRef} rootClientId={rootClientId} onClose={onClose} resize={resize}>
       <div className="flex min-h-0 flex-1 flex-col">
         {state.kind === 'ready' ? (
           <CCAgentSessionView
@@ -126,10 +179,11 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
             messageStreamHeader={threadRoot}
             compact
             compactToolbar
-            focusComposerOnOpen
-            viewVisible
+            hideRuntimeControls={isSidebarWindow()}
+            focusComposerOnOpen={visible}
+            viewVisible={visible}
             navigationMode="sidebar-embedded"
-            sidebarTargetSessionId={rootSessionId}
+            sidebarTargetSessionId={sidebarSessionId}
             botIdentity={{ ...bot, sessionId: state.sessionId }}
             botMentions={mentions}
           />
@@ -142,8 +196,10 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
               </div>
             ) : (
               <div role="alert" className="flex shrink-0 flex-col items-center gap-3 px-5 py-6 text-center">
-                <p className="text-13 leading-5 text-[var(--text-secondary)]">{state.message}</p>
-                <Button variant="secondary" size="sm" onClick={onRetry}>{t('bots.retry')}</Button>
+                <p className="text-13 leading-5 text-[var(--text-secondary)]">{state.kind === 'unavailable' ? t('bots.dmThread.clientUnavailable') : state.message}</p>
+                {state.kind === 'failed' && (
+                  <Button variant="secondary" size="sm" onClick={onRetry}>{t('bots.retry')}</Button>
+                )}
               </div>
             )}
           </>

@@ -1,24 +1,115 @@
-/**
- * Codex 本地 app-server 的 PID → 职责注册表。
- *
- * 职责来自 maker-core 创建 host 时已经确定的 hostPurpose，不从命令行、proxy
- * endpoint 或凭据模式反推。注册表只驻留 main 内存；renderer 只收到共享契约里的
- * 枚举，不会看到内部 host key、URL 或启动参数。
- */
-
-import { ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { ChildProcess, execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { readFileSync, readlinkSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 
 import type { AgentProcessRole } from '../../shared/processMonitor.js';
+import { readWin32ProcessIdentityNative } from '../utils/win32NativeProbe.js';
 import type { MonitoredAgentKind } from './agent-scan.js';
+
+export interface RegisteredProcessIdentity {
+  start: string;
+  executable: string;
+  commandHash: string;
+}
+
+export function normalizeProcessExecutable(
+  executable: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform !== 'win32') return executable;
+  let normalized = executable;
+  if (normalized.toLowerCase().startsWith('\\\\?\\unc\\')) {
+    normalized = `\\${normalized.slice(7)}`;
+  } else if (normalized.startsWith('\\\\?\\')) {
+    normalized = normalized.slice(4);
+  }
+  return path.win32.normalize(normalized).toLowerCase();
+}
+
+function digestCommand(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function windowsIdentityPowerShellCommand(pid: number): { program: string; args: string[] } {
+  const program = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    '$p=Get-Process -Id ' + pid,
+    'try { $null=$p.Handle',
+    "$r=Get-CimInstance Win32_Process -Filter 'ProcessId = " + pid + "'",
+    'if ($p.HasExited) { exit 1 }',
+    '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)',
+    '@{ start=$p.StartTime.ToUniversalTime().Ticks.ToString(); executable=$r.ExecutablePath; command=$r.CommandLine } | ConvertTo-Json -Compress',
+    '} finally { $p.Dispose() }',
+  ].join('\n');
+  return { program, args: ['-NoProfile', '-NonInteractive', '-Command', script] };
+}
+
+function parseWindowsPowerShellIdentity(stdout: string): RegisteredProcessIdentity | null {
+  try {
+    const info = JSON.parse(stdout);
+    if (!/^\d+$/.test(info.start) || !info.executable || !info.command) return null;
+    return {
+      start: info.start,
+      executable: normalizeProcessExecutable(info.executable, 'win32'),
+      commandHash: digestCommand(info.command),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function readRegisteredProcessIdentity(
+  pid: number,
+  options: { allowSlowWindowsFallback?: boolean } = {},
+): RegisteredProcessIdentity | null {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    if (process.platform === 'win32') {
+      const native = readWin32ProcessIdentityNative(pid);
+      if (native.status === 'ok') {
+        return {
+          start: native.creationTimeTicks,
+          executable: normalizeProcessExecutable(native.executablePath, 'win32'),
+          commandHash: digestCommand(native.commandLine),
+        };
+      }
+      if (native.status === 'missing' || options.allowSlowWindowsFallback === false) return null;
+      const { program, args } = windowsIdentityPowerShellCommand(pid);
+      return parseWindowsPowerShellIdentity(
+        execFileSync(program, args, { encoding: 'utf8', timeout: 5000, windowsHide: true }),
+      );
+    }
+    if (process.platform === 'linux') {
+      const dir = '/proc/' + pid;
+      const birth = () => {
+        const fields = readFileSync(dir + '/stat', 'utf8');
+        return fields.slice(fields.lastIndexOf(')') + 2).split(' ')[19];
+      };
+      const start = birth();
+      const executable = readlinkSync(dir + '/exe');
+      const commandHash = createHash('sha256').update(readFileSync(dir + '/cmdline')).digest('hex');
+      return start && start === birth() ? { start, executable, commandHash } : null;
+    }
+    const query = (column: string) => execFileSync('/bin/ps', ['-ww', '-p', String(pid), '-o', column],
+      { encoding: 'utf8', timeout: 2000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' } }).trim();
+    const command = query('lstart=,command=');
+    const start = /^(\w{3}\s+\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+/.exec(command)?.[1];
+    const executable = query('comm=');
+    if (!start || !executable || query('lstart=,command=') !== command) return null;
+    return { start, executable, commandHash: digestCommand(command) };
+  } catch { return null; }
+}
 
 interface Registration {
   kind: MonitoredAgentKind;
   role: AgentProcessRole;
-  /** 承载的宿主 session id；Codex 共享服务与未知归属为 null。 */
   sessionId: string | null;
+  label: string | null;
   instanceId: string;
   identity: symbol;
+  osIdentity: RegisteredProcessIdentity | null;
   codexChild?: ChildProcess;
 }
 
@@ -28,7 +119,36 @@ export interface AgentProcessRegistration {
   kind: MonitoredAgentKind;
   role: AgentProcessRole;
   sessionId: string | null;
+  label?: string | null;
+  osIdentity?: RegisteredProcessIdentity | null;
   instanceId: string;
+}
+
+function normalizeProcessLabel(label: string | null | undefined): string | null {
+  if (typeof label !== 'string') return null;
+  const trimmed = label.trim();
+  return trimmed ? trimmed.slice(0, 80) : null;
+}
+
+export function readInitialTaskHostIdentity(
+  pid: number,
+  options: {
+    platform?: NodeJS.Platform;
+    readWindowsNative?: typeof readWin32ProcessIdentityNative;
+  } = {},
+): RegisteredProcessIdentity | null {
+  const platform = options.platform ?? process.platform;
+  if (platform === 'win32') {
+    const readNative = options.readWindowsNative ?? readWin32ProcessIdentityNative;
+    const native = readNative(pid);
+    if (native.status !== 'ok') return null;
+    return {
+      start: native.creationTimeTicks,
+      executable: normalizeProcessExecutable(native.executablePath, 'win32'),
+      commandHash: digestCommand(native.commandLine),
+    };
+  }
+  return readRegisteredProcessIdentity(pid);
 }
 
 export function registerAgentProcess(
@@ -37,21 +157,24 @@ export function registerAgentProcess(
   role: AgentProcessRole,
   sessionId?: string | null,
   codexChild?: ChildProcess,
+  label?: string | null,
 ): () => void {
   const identity = Symbol(`${kind}-process-${pid}`);
+  const osIdentity = role === 'task-host' ? readInitialTaskHostIdentity(pid) : null;
   registrations.set(pid, {
     kind,
     role,
     sessionId: sessionId ?? null,
+    label: normalizeProcessLabel(label),
     instanceId: randomUUID(),
     identity,
+    osIdentity,
     codexChild,
   });
   let disposed = false;
   return () => {
     if (disposed) return;
     disposed = true;
-    // PID 可能已被复用并重新登记；旧 disposer 不能删掉新进程的职责。
     if (registrations.get(pid)?.identity === identity) registrations.delete(pid);
   };
 }
@@ -67,11 +190,12 @@ export function resolveAgentProcessRegistration(pid: number): AgentProcessRegist
     kind: registration.kind,
     role: registration.role,
     sessionId: registration.sessionId,
+    ...(registration.label ? { label: registration.label } : {}),
     instanceId: registration.instanceId,
+    ...(registration.osIdentity ? { osIdentity: { ...registration.osIdentity } } : {}),
   };
 }
 
-/** 当前仍登记的本地 Codex app-server PID。登记本身不提供发信号的权限。 */
 export function listCodexProcessPids(): number[] {
   const pids: number[] = [];
   for (const [pid, registration] of registrations) {
@@ -80,7 +204,6 @@ export function listCodexProcessPids(): number[] {
   return pids;
 }
 
-/** Only the original registered spawn can authorize a quit-time tree walk. */
 export function listCodexProcessReapTargets(): Array<{ pid: number; isCurrent: () => boolean }> {
   return listCodexProcessPids().map(pid => {
     const registration = registrations.get(pid)!;
@@ -99,7 +222,6 @@ export function resolveCodexProcessRole(pid: number): AgentProcessRole | null {
   return registration?.kind === 'codex' ? registration.role : null;
 }
 
-/** 仅测试用。 */
 export function _resetCodexProcessRegistryForTests(): void {
   registrations.clear();
 }

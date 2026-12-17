@@ -1,9 +1,3 @@
-/**
- * #3643:Cindy 每次 startSession 覆写隔离 agentHome 的 settings.json。pi 官方文档
- * 的用户自配置键(shellPath / shellCommandPrefix / npmCommand)是 Windows bash
- * spawn 故障的第一顺位自救手段,覆写时必须按白名单保留;Cindy 自有键始终以新
- * 生成内容为准。
- */
 import { describe, expect, it } from 'vitest';
 
 import { buildPiSettingsJsonContent, mergePiUserSettingsPassthrough } from '../index.js';
@@ -20,7 +14,6 @@ describe('mergePiUserSettingsPassthrough (#3643)', () => {
     const merged = JSON.parse(mergePiUserSettingsPassthrough(built, existing));
     expect(merged.shellPath).toBe('C:/Program Files/Git/bin/bash.exe');
     expect(merged.shellCommandPrefix).toBe('shopt -s expand_aliases');
-    // Cindy 自有键不被旧文件覆盖:transport 恒为新生成的 sse。
     expect(merged.transport).toBe('sse');
     expect(merged.retry).toEqual(JSON.parse(built).retry);
   });
@@ -48,9 +41,7 @@ describe('mergePiUserSettingsPassthrough (#3643)', () => {
     });
     const merged = JSON.parse(mergePiUserSettingsPassthrough(built, existing));
     expect(merged.shellPath).toBeUndefined();
-    // 白名单之外的键(defaultTools 会与 bridge 工具面冲突)不透传。
     expect(merged.defaultTools).toBeUndefined();
-    // Cindy 自有 compaction 以新生成内容为准。
     expect(merged.compaction).toEqual(JSON.parse(built).compaction);
   });
 
@@ -59,7 +50,6 @@ describe('mergePiUserSettingsPassthrough (#3643)', () => {
     const stable = JSON.stringify({ shellPath: 'C:/cygwin64/bin/bash.exe' });
     const merged = JSON.parse(mergePiUserSettingsPassthrough(built, session, stable));
     expect(merged.shellPath).toBe('C:/cygwin64/bin/bash.exe');
-    // 稳定根没写的键仍从会话文件保留。
     expect(merged.npmCommand).toEqual(['npm']);
   });
 

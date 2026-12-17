@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   AppServerClient,
+  AppServerResponseError,
+  codexThreadStartupRejection,
   classifyStderrLine,
   detectAuthInvalidationReason,
   type OversizedNotification,
@@ -10,6 +12,31 @@ import type { Logger } from '../../../interfaces/logger.js';
 import type { Transport, LineHandler, StderrHandler, CloseHandler } from './transport.js';
 import { Method } from './protocol.js';
 import { readAccountRateLimitsWithRefresh } from './account-rate-limits.js';
+
+it.each([
+  ['thread/resume', 'unexpected status 404: {"error":{"code":"not_found"}}', 'http-not-found'],
+  ['thread/start', 'HTTP 404 Not Found: route unavailable', 'http-not-found'],
+  ['thread/start', 'HTTP 404\t Not Found.', 'http-not-found'],
+  ['thread/resume', '404 \t:\tNot Found.', 'http-not-found'],
+  ['thread/resume', '404. ', 'http-not-found'],
+  ['thread/start', 'HTTP 404 invalid route', undefined],
+  ['thread/resume', 'unexpected status 404: {"error":{"code":"model_not_found"}}', 'model-not-found'],
+  ['thread/resume', '{"error":{"code":"not_found"}}', undefined],
+  ['thread/start', 'upstream reported HTTP 404: not found', undefined],
+  ['thread/start', 'unexpected status 404 Not Found: {"error":{"code":"model_not_found"}}, url: https://fixture.invalid', 'model-not-found'],
+  ['thread/resume', 'unexpected status 404 Not Found: {"message":"escaped, url: inside","error":{"code":"model_not_found"}}, request id: abc', 'model-not-found'],
+  ['thread/start', 'unexpected status 404: {"error":{"code":"not_found"}}, url: https://fixture.invalid/model_not_found', 'http-not-found'],
+  ['thread/resume', 'unexpected status 404: {"request":{"error":{"code":"model_not_found"}}}, auth error code: model_not_found', 'http-not-found'],
+  ['thread/start', 'unexpected status 404: {"error":{"code":"model_not_found"}, cf-ray: abc', 'http-not-found'],
+  ['thread/start', 'unexpected status 400 Bad Request: {"error":{"code":"model_not_found","type":"invalid_request_error"}}', 'model-not-found'],
+  ['thread/resume', 'HTTP 400: {"code":"model_not_found"}, request id: fixture', 'model-not-found'],
+  ['thread/start', 'HTTP 400 Bad Request: {"error":{"code":"invalid_request_error"}}, url: https://fixture.invalid/model_not_found', undefined],
+  ['thread/resume', 'unexpected status 400: {"error":{"code":"model_not_found"}, request id: fixture', undefined],
+  ['turn/start', 'unexpected status 404: {"error":{"code":"not_found"}}', undefined],
+] as const)('classifies %s rejection %s', (method, message, expected) => {
+  const cause = new AppServerResponseError(method, { code: -32000, message });
+  expect(codexThreadStartupRejection(new Error('startup failed', { cause }))).toBe(expected);
+});
 
 class FakeTransport implements Transport {
   readonly lines: string[] = [];
@@ -113,8 +140,6 @@ describe('detectAuthInvalidationReason', () => {
   });
 
   it('maps structured cloudConfigBundle auth errors from config load failures', () => {
-    // codex-rs app-server config_errors.rs: thread/resume 等在配置加载阶段撞
-    // 鉴权失败时返回 -32600 + reason=cloudConfigBundle (detail 带 refresh 失败句)。
     expect(
       detectAuthInvalidationReason({
         code: -32600,
@@ -164,14 +189,12 @@ describe('detectAuthInvalidationReason', () => {
   });
 
   it('rejects config-load errors and bare refresh sentences that lack the paired signal', () => {
-    // 非鉴权的配置加载失败: 不能清凭证。
     expect(
       detectAuthInvalidationReason({
         code: -32600,
         message: 'failed to load configuration: invalid TOML in config.toml',
       }),
     ).toBeNull();
-    // 孤立句子没有 config-load 包装也没有结构化 provenance: 保持窄门。
     expect(
       detectAuthInvalidationReason({
         code: -32000,
@@ -219,9 +242,35 @@ describe('detectAuthInvalidationReason', () => {
   });
 });
 
-// Log redaction: the timing trace line carries thread and response ids. It exists only for
-// the speed display and must never reach Cindy's logs, while other stderr stays logged as
-// before. Unit tier through the client's stderr entry point.
+describe('AppServerClient incoming envelopes', () => {
+  it('skips non-object JSON and keeps pending requests and notifications working', async () => {
+    const transport = new FakeTransport();
+    const warn = vi.fn();
+    const recording: Logger = { ...logger, warn, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    const onNotification = vi.fn();
+    client.onNotification('thread/started', onNotification);
+    client.start();
+    try {
+      const response = client.request('model/list');
+      void response.catch(() => {});
+      const request = JSON.parse(transport.lines[0]!);
+      for (const line of ['42', 'null', 'true', '"private banner"', '[]', '[{"id":1,"result":{}}]']) {
+        expect(() => transport.emitLine(line)).not.toThrow();
+      }
+      expect(warn.mock.calls).toEqual(Array.from({ length: 6 }, () => ['invalid incoming message envelope']));
+      expect(onNotification).not.toHaveBeenCalled();
+
+      transport.emitLine({ id: request.id, result: { data: [] } });
+      transport.emitLine({ method: 'thread/started', params: { threadId: 'thread-1' } });
+      await expect(response).resolves.toEqual({ data: [] });
+      expect(onNotification).toHaveBeenCalledWith({ threadId: 'thread-1' });
+    } finally {
+      await client.close();
+    }
+  });
+});
+
 describe('AppServerClient response timing', () => {
   it('hands the timing line to the speed and keeps it out of the log', () => {
     const transport = new FakeTransport();
@@ -240,15 +289,29 @@ describe('AppServerClient response timing', () => {
       response_id: 'resp_1', num_sampled_tokens_total: 51, critical_path: { sampling_and_stream_total_ms: 894 },
     } });
     transport.emitStderr(`TRACE codex_api::responses_websocket_timing: responses websocket timing thread_id="t" turn_id="u" warmup=false payload=${JSON.stringify(payload)}`);
-    // Unreadable timing lines are dropped too: they carry the same ids.
+    transport.emitStderr(`2026-12-02T00:00:00Z TRACE request{thread_id="outer"}:generate: codex_api::responses_websocket_timing: responses websocket timing thread_id="t" turn_id="u" warmup=false payload=${JSON.stringify(payload)}`);
+    const jsonTiming = (fields: Record<string, unknown>) => JSON.stringify({
+      level: 'TRACE',
+      fields,
+      target: 'codex_api::responses_websocket_timing',
+      span: { name: 'request', thread_id: 'outer' },
+    });
+    const validFields = { message: 'responses websocket timing', thread_id: 't', turn_id: 'u', warmup: false, payload };
+    transport.emitStderr(jsonTiming(validFields));
     transport.emitStderr('TRACE codex_api::responses_websocket_timing: responses websocket timing thread_id="t" payload="{"');
+    transport.emitStderr('TRACE request{thread_id="outer"}: codex_api::responses_websocket_timing: thread_id="t" payload="{"');
+    transport.emitStderr(jsonTiming({ ...validFields, turn_id: undefined }));
+    transport.emitStderr(jsonTiming({ ...validFields, warmup: true }));
+    transport.emitStderr(jsonTiming({ ...validFields, payload: 123 }));
+    transport.emitStderr('{"level":"TRACE","target":"codex_api::responses_websocket_timing","fields":{"thread_id":"t","payload":');
+    transport.emitStderr(jsonTiming({ ...validFields, payload: ' '.repeat(128 * 1024) + payload }));
     transport.emitStderr('WARN codex_core: something else');
 
-    expect(onResponseTiming).toHaveBeenCalledTimes(1);
-    expect(onResponseTiming).toHaveBeenCalledWith({
+    expect.soft(lines).toEqual(['WARN codex_core: something else']);
+    const sample = {
       threadId: 't', turnId: 'u', responseId: 'resp_1', sampledTokensTotal: 51, samplingMs: 894,
-    });
-    expect(lines).toEqual(['WARN codex_core: something else']);
+    };
+    expect(onResponseTiming.mock.calls).toEqual([[sample], [sample]]);
   });
 });
 
@@ -418,8 +481,6 @@ describe('AppServerClient close completion', () => {
 });
 
 describe('AppServerClient request timeout', () => {
-  // PR #9916: a renderer deadline cannot release a native request. Drive the
-  // quota reader through the real client with a transport that never replies.
   it.each([false, true])('settles stalled quota RPCs and permits a fresh read (renewed=%s)', async renewed => {
     vi.useFakeTimers();
     const transport = new FakeTransport();
@@ -443,7 +504,6 @@ describe('AppServerClient request timeout', () => {
       await vi.advanceTimersByTimeAsync(15_000);
       expect(outcome).toBeInstanceOf(Error);
       expect((outcome as Error).message).toContain('timed out');
-      // A late old reply cannot fulfill the next caller's request.
       const retry = readAccountRateLimitsWithRefresh((method, params, options) => client.request(method, params, options));
       const fresh = JSON.parse(transport.lines.at(-1)!);
       transport.emitLine({ id: stalled.id, result: { rateLimits: { planType: 'old' } } });
@@ -528,7 +588,6 @@ describe('AppServerClient request timeout', () => {
         const rejection = expect(request).rejects.toThrow(
           'codex app-server thread/start timed out after 100ms (execution environment answered 3/4 requests)',
         );
-        // 往来持续到 70ms 后停止：50ms 时顺延，最后一次往来后 30ms(100ms)结束。
         for (let elapsed = 0; elapsed < 70; elapsed += 10) {
           lastProgressAt = Date.now() + 10;
           await vi.advanceTimersByTimeAsync(10);
@@ -600,7 +659,6 @@ describe('AppServerClient server requests', () => {
 
 describe('AppServerClient oversized lines', () => {
   const LIMIT = 256;
-  // 大字段要比信封读取窗口 (行首 / 行尾各 4 KiB) 更长, 才是真实超限行的形态。
   const bulk = 'x'.repeat(8 * 1024);
 
   function setup(onOversizedNotification?: (notification: OversizedNotification) => boolean) {
@@ -699,7 +757,6 @@ describe('AppServerClient oversized lines', () => {
         item: {
           type: 'fileChange',
           id: 'patch-1',
-          // 大字段之后、item 内部的同名字段不能被当成路由。
           changes: [{ path: 'data.json', diff: bulk, meta: { kind: 'add', threadId: 'nested-thread' } }],
           status: 'completed',
         },
@@ -720,32 +777,87 @@ describe('AppServerClient oversized lines', () => {
     });
   });
 
-  it('leaves routing empty when the trailing members are not at the params level', () => {
+  it.each([
+    { routingFirst: false, emittedAtMs: undefined },
+    { routingFirst: false, emittedAtMs: 60 },
+    { routingFirst: true, emittedAtMs: undefined },
+    { routingFirst: true, emittedAtMs: 60 },
+  ])('routes item/started with routingFirst=$routingFirst and emittedAtMs=$emittedAtMs', ({ routingFirst, emittedAtMs }) => {
+    const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
+    const { transport, client } = setup(onOversizedNotification);
+    client.onNotification('item/started', vi.fn());
+    client.start();
+
+    const route = { threadId: 'thread-1', turnId: 'turn-1' };
+    const item = {
+      id: 'patch-1',
+      type: 'fileChange',
+      changes: [{ path: 'data.json', diff: bulk + '},"threadId":"fake","turnId":"fake"},"emittedAtMs":1}' }],
+      status: 'inProgress',
+    };
+    const line = JSON.stringify({
+      method: 'item/started',
+      params: routingFirst ? { ...route, item, startedAtMs: 50 } : { item, ...route, startedAtMs: 50 },
+      emittedAtMs,
+    });
+    transport.emitLine(line);
+
+    expect(onOversizedNotification).toHaveBeenCalledExactlyOnceWith({
+      method: 'item/started', ...route, itemId: item.id, itemType: item.type, length: line.length,
+    });
+  });
+
+  it('does not recover routing from nested item members or escaped text before emittedAtMs', () => {
+    const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
+    const { transport, client } = setup(onOversizedNotification);
+    client.onNotification('item/started', vi.fn());
+    client.start();
+
+    transport.emitLine({
+      method: 'item/started',
+      params: {
+        item: {
+          type: 'fileChange',
+          changes: [{ diff: bulk + '},"threadId":"fake","turnId":"fake"},"emittedAtMs":1}' }],
+          threadId: 'nested-thread',
+          turnId: 'nested-turn',
+        },
+      },
+      emittedAtMs: 60,
+    });
+
+    expect(onOversizedNotification).toHaveBeenCalledExactlyOnceWith({
+      method: 'item/started', itemType: 'fileChange', length: expect.any(Number),
+    });
+  });
+
+  it.each([
+    { extra: 1 },
+    { emittedAtMs: '60' },
+    { emittedAtMs: 60, extra: 1 },
+  ])('leaves routing empty for unsupported trailing metadata %j', (metadata) => {
     const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
     const { transport, client } = setup(onOversizedNotification);
     client.onNotification('item/completed', vi.fn());
     client.start();
 
-    // params 后面还有顶层成员: 行尾的层级对不上, 宁可读不到也不猜。
     transport.emitLine({
       method: 'item/completed',
       params: { item: { type: 'fileChange', content: bulk }, threadId: 'thread-1', turnId: 'turn-1' },
-      extra: 1,
+      ...metadata,
     });
 
-    expect(onOversizedNotification).toHaveBeenCalledWith(
-      expect.not.objectContaining({ threadId: expect.anything() }),
-    );
-    expect(onOversizedNotification.mock.calls[0]?.[0]).toMatchObject({ method: 'item/completed' });
+    expect(onOversizedNotification).toHaveBeenCalledExactlyOnceWith({
+      method: 'item/completed', itemType: 'fileChange', length: expect.any(Number),
+    });
   });
 
-  it('recovers a terminal turn from both ends, including a nested error after the items', () => {
+  it.each([undefined, 60])('recovers a terminal turn and its nested error with emittedAtMs=%s', (emittedAtMs) => {
     const onOversizedNotification = vi.fn<(notification: OversizedNotification) => boolean>(() => true);
     const { transport, client } = setup(onOversizedNotification);
     client.onNotification('turn/completed', vi.fn());
     client.start();
 
-    // 与 Codex 0.159.2 的 Turn 字段顺序一致: id, items, itemsView, status, error, ...
     const line = JSON.stringify({
       method: 'turn/completed',
       params: {
@@ -761,6 +873,7 @@ describe('AppServerClient oversized lines', () => {
           durationMs: 1000,
         },
       },
+      emittedAtMs,
     });
     transport.emitLine(line);
 
@@ -796,9 +909,6 @@ describe('AppServerClient oversized lines', () => {
   });
 });
 
-// 测试价值：依据 Codex stderr 告警噪音审计（核实 orphan output 与 rmcp close 哪些是真错误）；此前 classifyStderrLine
-// 按 warn/error 关键字一刀切提升，导致 normalize 清理孤立输出与 MCP 会话收尾竞态刷满 WARN/ERROR；失效后果是正常会话噪音掩盖真实 MCP 故障、
-// 或反过来把握手/流异常吞进 debug；生产入口 classifyStderrLine / AppServerClient stderr 处理；最小失败输入为两类真实 Rust 日志行；tier: unit。
 describe('AppServerClient stderr classification', () => {
   it.each([
     '2026-11-25T02:00:00Z  WARN codex_core::context_manager::normalize: Orphan function call output for call id: call_abc123',
@@ -874,5 +984,152 @@ describe('AppServerClient stderr classification', () => {
     transport.emitStderr('ERROR rmcp::transport::worker: worker quit with fatal: I/O error: connection reset by peer');
     expect(spyLogger.warn).toHaveBeenCalledTimes(2);
     expect(spyLogger.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('filters only confirmed cleanup noise in both tracing formats', async () => {
+    const transport = new FakeTransport();
+    const debug = vi.fn();
+    const warn = vi.fn();
+    const error = vi.fn();
+    const recording = { ...logger, debug, warn, error, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    client.start();
+
+    const stream = 'rmcp::transport::streamable_http_client';
+    const service = 'rmcp::service';
+    const json = (target: string, message: string, reason: object = {}, level = 'ERROR') =>
+      JSON.stringify({ level, fields: { message, ...reason }, target });
+    const deleteMessage = 'fail to delete session: unexpected server response: DELETE returned HTTP 404';
+    const delete404 = json(stream, deleteMessage, { session_id: 'fixture' });
+    const textDelete404 = 'ERROR ' + stream + ': ' + deleteMessage + ' session_id="fixture"';
+    const activeClose = json(service, 'fail to close sink', { e: 'broken pipe' }, 'WARN');
+    const tool404 = json(stream, 'tools/call failed: HTTP 404 Unknown session');
+    const orphan = json('codex_core::context_manager::normalize', 'Orphan function call output for call id: call_fixture', {}, 'WARN');
+    for (const line of [delete404, textDelete404, activeClose, tool404, orphan]) transport.emitStderr(line);
+
+    await client.close();
+    const expectedClose = json(service, 'Failed to close session', { error: 'channel closed' });
+    const textClose = 'ERROR rmcp::service: fail to close sink e=broken pipe';
+    const textJoinError = textClose + ' error=tokio join error: task panicked';
+    const joinError = json(service, 'Failed to close session', { e: 'tokio join error: task panicked' });
+    const ioError = json(service, 'fail to close sink', { e: 'broken pipe', error: 'I/O permission denied' });
+    const deleteForbidden = json(stream, 'fail to delete session', { error: 'DELETE returned HTTP 403' });
+    const mismatchedStatus = json(stream, 'fail to delete session: HTTP 404', { error: 'DELETE returned HTTP 400' });
+    const unknownClose = json(service, 'fail to close sink', { error: { kind: 'unexpected' } });
+    for (const line of [expectedClose, textClose, joinError, textJoinError, ioError, deleteForbidden, mismatchedStatus, unknownClose]) {
+      transport.emitStderr(line);
+    }
+
+    const stderrLines = (log: typeof debug) =>
+      log.mock.calls.filter(([message]) => message === 'stderr').map(([, data]) => data.line);
+    expect.soft(stderrLines(debug)).toEqual([delete404, textDelete404, orphan, expectedClose, textClose]);
+    expect.soft(stderrLines(warn)).toEqual([activeClose]);
+    expect(stderrLines(error)).toEqual([tool404, joinError, textJoinError, ioError, deleteForbidden, mismatchedStatus, unknownClose]);
+  });
+
+  it('classifies HTTP 410 delete-session responses as debug while keeping 502/500/401 and non-delete 410 loud', () => {
+    const stream = 'rmcp::transport::streamable_http_client';
+    const json = (target: string, message: string, reason: object = {}, level = 'ERROR') =>
+      JSON.stringify({ level, fields: { message, ...reason }, target });
+
+    const benign410Lines = [
+      `ERROR ${stream}: fail to delete session: unexpected server response: DELETE returned HTTP 410 session_id="11111111-2222-3333-4444-555555555555"`,
+      `WARN ${stream}: fail to delete session: HTTP 410 Gone`,
+      `ERROR ${stream}: fail to delete session: HTTP 410: Session retired session_id="fixture"`,
+      json(stream, 'fail to delete session: unexpected server response: DELETE returned HTTP 410', { session_id: 'fixture' }),
+      json(stream, 'fail to delete session', { error: 'DELETE returned HTTP 410 Gone' }),
+    ];
+    for (const line of benign410Lines) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe('debug');
+      expect(classifyStderrLine(line, { closing: true }), line).toBe('debug');
+    }
+
+    const loudCases: ReadonlyArray<readonly [string, 'warn' | 'error']> = [
+      [`ERROR ${stream}: fail to delete session: unexpected server response: DELETE returned HTTP 502 session_id="11111111-2222-3333-4444-555555555555"`, 'error'],
+      [`WARN ${stream}: fail to delete session: HTTP 502 Bad Gateway`, 'warn'],
+      [`WARN ${stream}: fail to delete session: HTTP 500 Internal Server Error`, 'warn'],
+      [`WARN ${stream}: fail to delete session: HTTP 401 Unauthorized`, 'warn'],
+      [`ERROR ${stream}: tools/call failed: HTTP 410 Gone`, 'error'],
+      ['ERROR codex_rmcp_client: fail to delete session: HTTP 410 Gone', 'error'],
+      [json(stream, 'fail to delete session: HTTP 410', { error: 'DELETE returned HTTP 502' }), 'error'],
+      [`ERROR ${stream}: fail to delete session: HTTP 4100`, 'error'],
+      [`ERROR ${stream}: fail to delete session: HTTP 410 unexpected payload`, 'error'],
+    ];
+    for (const [line, expected] of loudCases) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe(expected);
+      expect(classifyStderrLine(line, { closing: true }), line).toBe(expected);
+    }
+  });
+
+  it('downgrades codex_core::util orphan tool output errors across text, span, and json formats while keeping missing outputs and attached errors loud', () => {
+    const utilTarget = 'codex_core::util';
+    const json = (target: string, message: string, fields: Record<string, unknown> = {}, level = 'ERROR') =>
+      JSON.stringify({ level, fields: { message, ...fields }, target });
+
+    const benignOrphanLines = [
+      `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan function call output for call id: call_fn_1`,
+      `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan custom tool call output for call id: call_custom_1`,
+      `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan tool search output for call id: call_search_1`,
+      `2026-12-13T12:34:56.789Z ERROR session_loop{thread_id="thr_1"}:normalize: ${utilTarget}: Orphan custom tool call output for call id: call_span_1`,
+      `2026-12-13T12:34:56.789Z  WARN session_loop{thread_id="thr_1"}: codex_core::context_manager::normalize: Orphan function call output for call id: call_span_2`,
+      json(utilTarget, 'Orphan function call output for call id: call_json_fn'),
+      json(utilTarget, 'Orphan custom tool call output for call id: call_json_custom'),
+      json(utilTarget, 'Orphan tool search output for call id: call_json_search'),
+      JSON.stringify({
+        timestamp: '2026-12-13T12:34:56.789Z',
+        level: 'ERROR',
+        target: utilTarget,
+        fields: { message: 'Orphan custom tool call output for call id: call_json_span' },
+        span: { name: 'session_loop', thread_id: 'thr_1' },
+      }),
+    ];
+    for (const line of benignOrphanLines) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe('debug');
+      expect(classifyStderrLine(line, { closing: true }), line).toBe('debug');
+    }
+
+    const loudErrorLines = [
+      `ERROR ${utilTarget}: Custom tool call output is missing for call id: call_1`,
+      `ERROR ${utilTarget}: Function call output is missing for call id: call_2`,
+      `ERROR ${utilTarget}: Local shell call output is missing for call id: call_shell_1`,
+      `ERROR ${utilTarget}: Tool search output is missing for call id: call_search_missing`,
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_3 e="boom"`,
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_3 error="boom"`,
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_3 thread_id="t" unexpected trailing failure`,
+      json(utilTarget, 'Orphan custom tool call output for call id: call_3', { e: 'boom' }),
+      json(utilTarget, 'Orphan custom tool call output for call id: call_3', { error: 'boom' }),
+      json(utilTarget, 'Orphan custom tool call output for call id: call_3', { cause: 'unexpected' }),
+      'ERROR Orphan custom tool call output for call id: call_4',
+      `ERROR ${utilTarget}: Orphan custom tool call output for call id: call_5 unexpected trailing failure`,
+      'ERROR codex_core::session: Orphan custom tool call output for call id: call_6',
+      json(utilTarget, 'Custom tool call output is missing for call id: call_7'),
+    ];
+    for (const line of loudErrorLines) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe('error');
+      expect(classifyStderrLine(line, { closing: true }), line).toBe('error');
+    }
+
+    const transport = new FakeTransport();
+    const debug = vi.fn();
+    const warn = vi.fn();
+    const error = vi.fn();
+    const recording = { ...logger, debug, warn, error, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    client.start();
+
+    const benignViaClient = `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Orphan custom tool call output for call id: call_e2e_1`;
+    const benignJsonViaClient = json(utilTarget, 'Orphan tool search output for call id: call_e2e_2');
+    const missingViaClient = `2026-12-13T12:34:56.789Z ERROR ${utilTarget}: Custom tool call output is missing for call id: call_e2e_3`;
+    const attachedErrViaClient = json(utilTarget, 'Orphan custom tool call output for call id: call_e2e_4', { e: 'boom' });
+
+    for (const line of [benignViaClient, benignJsonViaClient, missingViaClient, attachedErrViaClient]) {
+      transport.emitStderr(line);
+    }
+
+    const stderrLines = (log: typeof debug) =>
+      log.mock.calls.filter(([message]) => message === 'stderr').map(([, data]) => data.line);
+    expect(stderrLines(debug)).toEqual([benignViaClient, benignJsonViaClient]);
+    expect(stderrLines(warn)).toEqual([]);
+    expect(stderrLines(error)).toEqual([missingViaClient, attachedErrViaClient]);
   });
 });

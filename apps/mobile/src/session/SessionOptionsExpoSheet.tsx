@@ -1,8 +1,8 @@
 import { sessionAllowsProjectMove, useSessionProjectMoveSheet } from './SessionProjectMoveSheet';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Platform, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { Button, HStack, Image, Rectangle, Text, ZStack } from '@expo/ui/swift-ui';
+import { Button, HStack, Image, Rectangle, RNHostView, Text, ZStack } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits,
   accessibilityLabel,
@@ -21,6 +21,9 @@ import { TaskTagsPanel, type TaskTagsCompactState } from './TaskTags';
 import { NativeTagSwatch, NativeTaskTagsExpanded } from './TaskTagsNative';
 import { TAG_SWATCH, taskTagsPageTitle, useTaskTagsNativePage } from './taskTagsNativePage';
 import { SessionActionSheet } from './SessionActionSheet';
+import { SessionContextHeader } from './SessionContextHeader';
+import { copyMessageText } from './messageActions';
+import { sessionMenuCopyLink } from './sessionMenu';
 import type { RemoteSession } from './types';
 import { buildSessionActionMenu, type SessionSwipeAction } from './swipeRowRegistry';
 import { useTheme, iconSize } from '@/theme';
@@ -28,8 +31,13 @@ import { useTheme, iconSize } from '@/theme';
 type SessionOptionsProps = {
   session?: RemoteSession | null;
   inboxMode?: boolean;
+  allowAiRename?: boolean;
+  allowFork?: boolean;
+  allowMarkUnread?: boolean;
   onAction(action: SessionSwipeAction): void;
   onMove?(): void;
+  onOpenSharing?(): void;
+  sharingOnly?: boolean;
   onClose(): void;
   onClosed?(): void;
   pinnedAt: string | null | undefined;
@@ -37,16 +45,42 @@ type SessionOptionsProps = {
   visible: boolean;
 };
 
+type SessionOptionsSheetProps = SessionOptionsProps & {
+  copyLink?: { label: string; onPress(): void };
+};
+
 export function SessionOptionsPresenter(props: SessionOptionsProps) {
+  const { session, sharingOnly, visible } = props;
+  const { t } = useTranslation();
+  const [copyFeedback, setCopyFeedback] = useState<{ session: RemoteSession; copied: boolean } | null>(null);
+  useEffect(() => {
+    if (!copyFeedback) return;
+    if (!visible || copyFeedback.session !== session) {
+      setCopyFeedback(null);
+      return;
+    }
+    const timer = setTimeout(() => setCopyFeedback(null), 1500);
+    return () => clearTimeout(timer);
+  }, [copyFeedback, session, visible]);
+
+  const copyLink = session && !sharingOnly ? {
+    label: copyFeedback?.session === session
+      ? t(copyFeedback.copied ? 'session.menu.linkCopied' : 'session.menu.copyFailed')
+      : t('session.menu.copyLinkAction'),
+    onPress: async () => {
+      const result = await copyMessageText(sessionMenuCopyLink(session));
+      setCopyFeedback({ session, copied: result === 'copied' });
+    },
+  } : undefined;
   const move = useSessionProjectMoveSheet();
-  const onMove = sessionAllowsProjectMove(props.session)
+  const onMove = !props.sharingOnly && sessionAllowsProjectMove(props.session)
     ? () => move.open(props.session!, props.onClose) : undefined;
   const onClosed = () => { props.onClosed?.(); move.parentClosed(); };
   return <>
     {Platform.OS === 'ios' ? (
-      <SessionOptionsExpoSheet {...props} onMove={onMove} onClosed={onClosed} />
+      <SessionOptionsExpoSheet {...props} copyLink={copyLink} onMove={onMove} onClosed={onClosed} />
     ) : (
-      <SessionActionSheet {...props} onMove={onMove} onClosed={onClosed} />
+      <SessionActionSheet {...props} copyLink={copyLink} onMove={onMove} onClosed={onClosed} />
     )}
     {move.sheet}
   </>;
@@ -58,7 +92,6 @@ export function NativeTagShortcuts({ state }: { state: TaskTagsCompactState }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const { width } = useWindowDimensions();
-  // Even cells across the inset row; every cell keeps at least a 44pt target.
   const cells = Math.max(2, Math.min(8, Math.floor((width - 56) / SWATCH_CELL)));
   const count = Math.max(1, Math.min(7, cells - (state.canManage ? 1 : 0)));
   const shown = state.tags.slice(0, count);
@@ -110,7 +143,6 @@ export function NativeTagShortcuts({ state }: { state: TaskTagsCompactState }) {
               </ZStack>
             </Button>
           ) : null}
-          {/* Keep cell widths stable when there are fewer tags than cells. */}
           {Array.from({ length: filler }, (_, index) => (
             <Rectangle
               key={`filler-${index}`}
@@ -136,14 +168,20 @@ export function NativeTagShortcuts({ state }: { state: TaskTagsCompactState }) {
 function SessionOptionsExpoSheet({
   session,
   inboxMode = false,
+  allowAiRename,
+  allowFork,
+  allowMarkUnread,
+  copyLink,
   onAction,
   onMove,
+  onOpenSharing,
+  sharingOnly = false,
   onClose,
   onClosed,
   pinnedAt,
   status,
   visible,
-}: SessionOptionsProps) {
+}: SessionOptionsSheetProps) {
   const { colors } = useTheme();
   const { t } = useTranslation();
   const [tagsExpanded, setTagsExpanded] = useState(false);
@@ -151,7 +189,7 @@ function SessionOptionsExpoSheet({
   useEffect(() => {
     if (!visible) setTagsExpanded(false);
   }, [visible]);
-  const menu = buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined);
+  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename, allowFork, allowMarkUnread);
   const regular = menu.filter(
     (item) => !item.destructive && item.action !== 'archive' && item.action !== 'restore',
   );
@@ -163,7 +201,6 @@ function SessionOptionsExpoSheet({
   return (
     <ComposerSheet
       visible={visible}
-      // The row the user swiped already names the task; only tag pages need a title.
       title={page ? taskTagsPageTitle(page, t) : ''}
       onBack={page ? tagPage.back : undefined}
       backDisabled={page ? tagPage.backDisabled : false}
@@ -174,21 +211,35 @@ function SessionOptionsExpoSheet({
       nativeEditMode={page === 'list' && tagPage.sorting}
       testID="home.sessionActions"
     >
+      {!tagsExpanded && session ? (
+        <Section>
+          <RNHostView matchContents={{ vertical: true }}>
+            <SessionContextHeader session={session} compact />
+          </RNHostView>
+        </Section>
+      ) : null}
       {!tagsExpanded ? (
         <Section>
           {regular.map((item) => (
-            <ComposerNativeRow
-              key={item.action}
-              title={item.label}
-              onPress={() => onAction(item.action)}
-              testID={`home.sessionActions.${item.action}`}
-            />
+            <Fragment key={item.action}>
+              {copyLink && (item.action === 'pin' || item.action === 'unpin') ? (
+                <ComposerNativeRow title={copyLink.label}
+                  onPress={copyLink.onPress} testID="home.sessionActions.copyLink" />
+              ) : null}
+              <ComposerNativeRow
+                title={item.label}
+                onPress={() => onAction(item.action)}
+                testID={`home.sessionActions.${item.action}`}
+              />
+            </Fragment>
           ))}
           {onMove ? <ComposerNativeRow title={t('session.menu.moveToProject')}
             onPress={onMove} testID="home.sessionActions.move" /> : null}
+          {onOpenSharing ? <ComposerNativeRow title={t('sharedTask.title')}
+            onPress={onOpenSharing} testID="session.sharingButton" /> : null}
         </Section>
       ) : null}
-      {visible && session ? (
+      {visible && session && !sharingOnly ? (
         <TaskTagsPanel
           key={`${session.canonicalDeviceId ?? session.deviceLinkDeviceId}:${session.id}`}
           session={session}
@@ -201,7 +252,7 @@ function SessionOptionsExpoSheet({
           onPageChange={tagPage.onPageChange}
         />
       ) : null}
-      {!tagsExpanded ? (
+      {!tagsExpanded && destructive.length > 0 ? (
         <Section>
           {destructive.map((item) => (
             <Button

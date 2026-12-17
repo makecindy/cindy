@@ -1,7 +1,3 @@
-/**
- * Creates a coalesced requestAnimationFrame scheduler. Scheduling again before
- * the frame runs cancels the stale callback; teardown cancels pending work.
- */
 export function createComposerFrameScheduler(
   run: () => void,
   options: {

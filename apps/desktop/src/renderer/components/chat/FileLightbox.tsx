@@ -1,20 +1,32 @@
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { ActivePreviewCollection } from './AttachmentCollectionContext';
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import { useTranslation } from 'react-i18next';
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
+import { FileTypeTile } from '@/components/ui/file-type-tile';
+import {
+  canOpenSystemPreview,
+  openSystemPreview,
+  OpenInSystemActions,
+  revealFileInFolder,
+} from '@/features/cc-agent/workdir-browse/OpenInSystemActions';
+import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
-import { useFileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
+import { useFileContent, type FileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
 import { isImagePath } from '@/features/cc-agent/workdir-browse/lib/imageExt';
 import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
+import { isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { fetchChatFileToCache } from '@/lib/remoteFileOpen';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
+import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
+import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 import {
   isSafetyDowngradedAttachment,
   saveChatAttachmentWithToasts,
@@ -32,17 +44,24 @@ import { ImageLightbox } from './ImageLightbox';
 import { VideoLightbox } from './VideoLightbox';
 import { ModelLightbox } from './ModelLightbox';
 
-/** Binary files use the same origin resolver as text, then existing read-only renderers. */
 export function FileLightbox({
   filePath,
   fileName,
   triggerRef,
   onClose,
+  changedBadge,
+  refreshToken = 0,
+  onRefreshed,
+  trackPresence,
 }: {
+  trackPresence?: boolean;
   filePath: string;
   fileName?: string;
   triggerRef?: React.RefObject<HTMLElement | null>;
   onClose(): void;
+  changedBadge?: ReactNode;
+  refreshToken?: number;
+  onRefreshed?: (fresh: boolean) => void;
 }) {
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
@@ -51,11 +70,22 @@ export function FileLightbox({
   const remote = isRemoteFileOrigin(ctx.origin) ? ctx.origin : null;
   const [local, setLocal] = useState<string | null>(remote ? null : filePath);
   const [failed, setFailed] = useState(false);
+  const [copyStale, setCopyStale] = useState(false);
   const [retry, setRetry] = useState(0);
   const overlay = useRef<HTMLDivElement>(null);
+  useLightboxLayerPresence(trackPresence);
   const name = fileName ?? filePath.split(/[\\/]/).pop() ?? filePath;
   const kind = attachmentPreviewKind(filePath);
+  const isCindyPackage = isCindyPackageFilePath(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
+  const rereadLocal = useRef<(() => void) | null>(null);
+  const onRefreshedRef = useRef(onRefreshed);
+  onRefreshedRef.current = onRefreshed;
+  const pendingRefresh = useRef<FileContent | null>(null);
+  const contentRef = useRef<FileContent | null>(null);
+  const reportRefresh = useCallback((fresh: boolean) => {
+    if (refreshToken > 0) onRefreshedRef.current?.(fresh);
+  }, [refreshToken]);
   useEffect(() => {
     if (!remote) {
       setLocal(filePath);
@@ -63,21 +93,33 @@ export function FileLightbox({
     }
     let cancelled = false;
     setFailed(false);
-    setLocal(null);
+    if (refreshToken === 0) setLocal(null);
     void fetchChatFileToCache(remote, ctx.workingDir, filePath)
       .then((result) => {
-        if (!cancelled) {
-          if (result.ok) setLocal(result.cachePath);
-          else setFailed(true);
+        if (cancelled) return;
+        if (!result.ok) {
+          setFailed(true);
+          setCopyStale(true);
+          reportRefresh(false);
+          return;
+        }
+        setCopyStale(result.stale);
+        setLocal(result.cachePath);
+        if (refreshToken > 0) {
+          pendingRefresh.current = contentRef.current;
+          rereadLocal.current?.();
         }
       })
       .catch(() => {
-        if (!cancelled) setFailed(true);
+        if (cancelled) return;
+        setFailed(true);
+        setCopyStale(true);
+        reportRefresh(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [remote, ctx.workingDir, filePath, retry]);
+  }, [remote, ctx.workingDir, filePath, retry, refreshToken, reportRefresh]);
   const close = useCallback(() => {
     onClose();
     triggerRef?.current?.focus({ preventScroll: true });
@@ -87,27 +129,46 @@ export function FileLightbox({
       if (
         event.key === 'Escape' &&
         !event.defaultPrevented &&
+        !event.repeat &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
         !document.fullscreenElement &&
+        !(overlay.current && isLightboxCovered(overlay.current)) &&
         !document.querySelector('[data-radix-popper-content-wrapper]')
       ) {
         event.preventDefault();
+        event.stopPropagation();
         close();
       }
     };
-    // Media viewers own their own keyboard scope.
     if (local && ['image', 'video', 'audio', 'model'].includes(kind)) return;
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
   }, [close, kind, local]);
-  // 媒体走各自查看器,不读内容;其余文件在这里读一次,同时决定预览窗大小。
   const fileLocation =
     local && !['image', 'video', 'audio', 'model'].includes(kind) ? splitLocalPath(local) : null;
-  const { content } = useFileContent(fileLocation?.workdir ?? '', fileLocation?.relPath ?? '');
-  // 打不开的文件(压缩包、可执行文件等)只有文件信息和打开方式,用小窗,不占大半个窗口。
+  const { content, refresh } = useFileContent(fileLocation?.workdir ?? '', fileLocation?.relPath ?? '');
+  contentRef.current = content;
+  useEffect(() => {
+    rereadLocal.current = refresh;
+  }, [refresh]);
+  useEffect(() => {
+    if (refreshToken === 0 || remote) return;
+    pendingRefresh.current = contentRef.current;
+    refresh();
+  }, [refreshToken, refresh, remote]);
+  useEffect(() => {
+    const before = pendingRefresh.current;
+    if (!before || content === before) return;
+    if (content.kind === 'loading') return;
+    pendingRefresh.current = null;
+    reportRefresh(content.kind !== 'error' && !copyStale);
+  }, [content, copyStale, reportRefresh]);
   const unrenderable =
     content.kind === 'binary' &&
     !isImagePath(content.stat.relPath) &&
-    !isPdfPath(content.stat.relPath);
+    !isPdfPath(content.stat.relPath) &&
+    !isXlsxPath(content.stat.relPath);
   if (local && kind === 'image')
     return (
       <ImageLightbox
@@ -115,6 +176,7 @@ export function FileLightbox({
         filename={name}
         onClose={close}
         sessionId={ctx.sessionId}
+        trackPresence={false}
       />
     );
   if (local && (kind === 'video' || kind === 'audio'))
@@ -127,12 +189,13 @@ export function FileLightbox({
         }
         filename={name}
         kind={kind}
+        trackPresence={false}
         onClose={close}
       />
     );
   if (local && kind === 'model')
     return (
-      <ModelLightbox filename={name} source={{ kind: 'local', absPath: local }} onClose={close} />
+      <ModelLightbox filename={name} source={{ kind: 'local', absPath: local }} onClose={close} trackPresence={false} />
     );
   return createPortal(
     <>
@@ -149,6 +212,7 @@ export function FileLightbox({
     >
       <div
         ref={overlay}
+        data-lightbox-layer
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
@@ -157,7 +221,22 @@ export function FileLightbox({
         style={unrenderable ? previewCompactPanelStyle(collection ? 64 : 0) : PREVIEW_PANEL_STYLE}
       >
         <div className={`absolute inset-0 pt-16 ${collection && kind !== 'pdf' ? 'pb-16' : ''}`}>
-          {fileLocation ? (
+          {unrenderable ? (
+            <div className="flex h-full flex-col items-center justify-center gap-5 overflow-y-auto px-6 py-4 text-center">
+              <div className="flex flex-col items-center gap-3">
+                <FileTypeTile name={name} />
+                <div className="flex flex-col gap-1">
+                  <p className="text-13 text-[var(--text-secondary)]">
+                    {t(isCindyPackage ? 'cindyFiles.packageReadyHint' : 'ccAgent.workdirBrowse.unrenderable.notSupported')}
+                  </p>
+                  <p className="text-12 text-[var(--text-tertiary)]">{formatBytes(content.stat.size)}</p>
+                </div>
+              </div>
+              {local && !downloadOnly && (
+                <OpenInSystemActions key={filePath} absPath={local} fileName={filePath} primaryOnly onOpened={close} />
+              )}
+            </div>
+          ) : fileLocation ? (
             <FileBodyView
               workdir={fileLocation.workdir}
               relPath={fileLocation.relPath}
@@ -184,6 +263,8 @@ export function FileLightbox({
         <PreviewHeader
           name={name}
           onClose={close}
+          actions={changedBadge}
+          detail={copyStale && local ? t('chat.remoteFile.staleBadge') : null}
           onSave={
             local
               ? () => {
@@ -199,18 +280,31 @@ export function FileLightbox({
           }
           menu={
             <>
+              {!unrenderable && (
+                <DropdownMenuItem
+                  disabled={!local || downloadOnly}
+                  onClick={() => {
+                    if (!local) return;
+                    if (isCindyPackage) {
+                      close();
+                      void openCindyPackageFile(local, undefined, { t });
+                      return;
+                    }
+                    void window.electronAPI.openPath(local);
+                  }}
+                >
+                  {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'attachmentPreview.open')}
+                </DropdownMenuItem>
+              )}
+              {unrenderable && local && !downloadOnly && !isCindyPackage && canOpenSystemPreview() && (
+                <DropdownMenuItem onClick={() => void openSystemPreview(local, t('ccAgent.common.openFailed'))}>
+                  {t('ccAgent.workdirBrowse.systemPreview')}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 disabled={!local || downloadOnly}
                 onClick={() => {
-                  if (local) void window.electronAPI.openPath(local);
-                }}
-              >
-                {t('attachmentPreview.open')}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={!local || downloadOnly}
-                onClick={() => {
-                  if (local) void window.electronAPI.showItemInFolder({ filePath: local });
+                  if (local) void revealFileInFolder(local, t);
                 }}
               >
                 {t('chat.lightbox.openInExplorer')}

@@ -3,34 +3,37 @@ import { resolve } from 'node:path';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { isIpcErrorCode } from '../../../shared/ipc-errors.js';
+import { redactCredentialText } from '../../maker-host/piCredentialRedaction.js';
+import { extractSafeTransportErrorCode } from '../../utils/errorChain.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { prepareRemoteAgentInstall } from '../codex-install-lifecycle.js';
+import { redactHostLocalPaths } from '../remoteSshSnapshotCore.js';
 
-// Execute the real orchestration without loading Electron or opening an SSH connection.
 const source = readFileSync(resolve(__dirname, '..', 'index.ts'), 'utf8');
 const start = source.indexOf('export async function ensureRemoteAgentInstalledOrInstall(');
-const end = source.indexOf('\nfunction remoteConnectionFieldsChanged', start);
+const end = source.indexOf('\nconst pinnedDeviceHostKeys', start);
 const js = transpileModule(source.slice(start, end).replace('export async', 'async'), {
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;
 
 function harness(install: (...args: any[]) => Promise<unknown>) {
   const status = vi.fn();
+  const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const cache = new Map();
   const inFlight = new Map();
   const ensure = new Function('remoteAgentInstalledCache', 'isAgentCacheHit',
     'ensureRemoteAgentInstalled', 'inFlightKey', 'inFlightInstall', 'getPool',
     'log', 'installRemoteAgent', 'broadcastSilentInstallStatus', 'broadcastInstallProgress',
-    'redactCredentialText', 'throwIpcError', 'isIpcErrorCode',
+    'redactCredentialText', 'redactHostLocalPaths', 'throwIpcError', 'isIpcErrorCode', 'extractSafeTransportErrorCode',
     js + '; return ensureRemoteAgentInstalledOrInstall;')(
     cache, (cached: Map<string, unknown> | undefined, kind: string) => cached?.has(kind),
     async () => throwIpcError('SSH_AGENT_NOT_INSTALLED', 'needs upgrade'),
     (hostId: string, kind: string) => hostId + ':' + kind, inFlight,
-    () => new Map([['builder', { getStatus: () => 'ready' }]]),
-    { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, install, status, vi.fn(),
-    (line: string) => line, throwIpcError, isIpcErrorCode,
+    () => new Map([['builder', { getStatus: () => 'ready', config: { identityFile: '/fixture/private/key' } }]]),
+    log, install, status, vi.fn(),
+    redactCredentialText, redactHostLocalPaths, throwIpcError, isIpcErrorCode, extractSafeTransportErrorCode,
   );
-  return { run: () => ensure('builder', 'codex'), status, cache, inFlight };
+  return { run: () => ensure('builder', 'codex'), status, cache, inFlight, log };
 }
 
 describe('silent installation terminal status', () => {
@@ -81,13 +84,33 @@ describe('silent installation terminal status', () => {
     expect(h.inFlight.size).toBe(0);
   });
 
-  it.each([undefined, 'STREAM_CLOSED'])('ends unexpected errors (%s) while preserving INTERNAL mapping', async (code) => {
-    const h = harness(async () => { throw Object.assign(new Error('transport closed'), { code }); });
-    await expect(h.run()).rejects.toMatchObject({ code: 'INTERNAL', message: '[INTERNAL] transport closed' });
+  it.each([
+    [undefined, 'UNKNOWN'],
+    ['STREAM_CLOSED', 'UNKNOWN'],
+    ['ECONNRESET', 'ECONNRESET'],
+    ['PROVIDER_PRIVATE_FAILURE', 'UNKNOWN'],
+  ])('records only a safe diagnostic for unexpected error %s', async (code, diagnostic) => {
+    const h = harness(async () => {
+      throw Object.assign(new Error('transport closed', { cause: new Error('PRIVATE_FIXTURE_TOKEN') }), { code });
+    });
+    const error = await h.run().catch((err: unknown) => err);
+    expect(error).toMatchObject({ code: 'INTERNAL', message: '[INTERNAL] transport closed' });
+    expect(error).not.toHaveProperty('cause');
+    expect(h.log.error.mock.calls).toEqual([['silent-install: unexpected error', { agentKind: 'codex', code: diagnostic }]]);
     expect(h.status.mock.calls.map(([event]) => event.phase)).toEqual(['started', 'failed']);
     expect(h.status).toHaveBeenLastCalledWith({
       hostId: 'builder', agentKind: 'codex', phase: 'failed', message: 'transport closed',
     });
     expect(h.inFlight.size).toBe(0);
+  });
+
+  it('scrubs credentials and identity paths from the unexpected IPC error and status event', async () => {
+    const h = harness(async () => { throw new Error('transport closed token=FIXTURE_SECRET /fixture/private/key'); });
+    const error = await h.run().catch((err: unknown) => err);
+    expect(error).toMatchObject({ code: 'INTERNAL', message: '[INTERNAL] transport closed [REDACTED]=[REDACTED] <identity-file>' });
+    expect(h.status).toHaveBeenLastCalledWith({
+      hostId: 'builder', agentKind: 'codex', phase: 'failed', message: 'transport closed [REDACTED]=[REDACTED] <identity-file>',
+    });
+    expect(h.log.error.mock.calls).toEqual([['silent-install: unexpected error', { agentKind: 'codex', code: 'UNKNOWN' }]]);
   });
 });

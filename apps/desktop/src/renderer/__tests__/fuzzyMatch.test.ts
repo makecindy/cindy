@@ -1,10 +1,3 @@
-/**
- * fuzzyMatch — vitest unit tests
- *
- * 覆盖:基础匹配 / 不匹配 / 空 query / 评分维度 / 排序稳定性 / 高亮 indices 正确性 /
- * 多语言脚本词边界 / 边界 case。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { fuzzyMatch, fuzzyFilterAndRank } from '@/features/cc-agent/lib/fuzzyMatch';
@@ -29,7 +22,6 @@ describe('fuzzyMatch — base behavior', () => {
   it('matches subsequence case-insensitively and reports indices in title', () => {
     const r = fuzzyMatch('AaaBbbCcc', 'abc');
     expect(r).not.toBeNull();
-    // 贪心首次命中:A(0), B(3), C(6)
     expect(r!.indices).toEqual([0, 3, 6]);
   });
 
@@ -167,9 +159,6 @@ describe('fuzzyMatch — edge cases', () => {
 });
 
 describe('fuzzyMatch — multi-script word boundary', () => {
-  // 词边界判定基于 Unicode `\p{L}\p{N}` 反集,所有脚本的字母都被识别为
-  // "词内字符",不会被错判为分隔符。这些断言锁住该不变量,防止有人改回
-  // 显式字符段的 ASCII / CJK 白名单(那种实现会 regress 这些脚本)。
 
   it('Hangul interior char is NOT a word boundary', () => {
     const interior = fuzzyMatch('프로', '로')!;

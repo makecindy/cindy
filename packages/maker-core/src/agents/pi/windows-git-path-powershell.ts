@@ -1,3 +1,4 @@
+import { WINDOWS_PROCESS_JOB_SOURCE } from '../shared/windows-process-job.js';
 import type { Logger } from '../../interfaces/logger.js';
 
 export type WindowsGitPathLogger = Pick<Logger, 'warn'>;
@@ -35,64 +36,6 @@ export function buildWindowsNetworkDriveProbeScript(): string {
     '}',
   ].join('\n');
 }
-
-// Put the coordinator itself in a private, non-inheritable kill-on-close job
-// BEFORE it creates a child. Children inherit membership, not the job handle:
-// even TerminateProcess / execFileSync's outer timeout closes the last handle
-// and Windows reaps the whole probe tree. No second PowerShell/CIM cleanup
-// process (which can itself time out before killing anything) is required.
-// Nested jobs are supported by the Windows versions supported by Electron.
-const WINDOWS_PROBE_JOB_SOURCE = `
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-public static class CindyWindowsPathProbeJob {
-  [StructLayout(LayoutKind.Sequential)]
-  struct BasicLimits {
-    public long ProcessTime, JobTime;
-    public uint Flags;
-    public UIntPtr MinWorkingSet, MaxWorkingSet;
-    public uint ActiveProcesses;
-    public UIntPtr Affinity;
-    public uint Priority, Scheduling;
-  }
-  [StructLayout(LayoutKind.Sequential)]
-  struct IoCounters {
-    public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;
-  }
-  [StructLayout(LayoutKind.Sequential)]
-  struct ExtendedLimits {
-    public BasicLimits Basic;
-    public IoCounters Io;
-    public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
-  }
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  static extern IntPtr CreateJobObject(IntPtr attributes, string name);
-  [DllImport("kernel32.dll", SetLastError = true)]
-  static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref ExtendedLimits limits, uint length);
-  [DllImport("kernel32.dll", SetLastError = true)]
-  static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-  [DllImport("kernel32.dll")]
-  static extern IntPtr GetCurrentProcess();
-  [DllImport("kernel32.dll")]
-  static extern bool CloseHandle(IntPtr handle);
-  // Intentionally kept open until OS process teardown, never inherited by a child.
-  static IntPtr ownedJob;
-  public static void Attach() {
-    if (ownedJob != IntPtr.Zero) return;
-    IntPtr job = CreateJobObject(IntPtr.Zero, null);
-    if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
-    ExtendedLimits limits = new ExtendedLimits();
-    limits.Basic.Flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits)))
-        || !AssignProcessToJobObject(job, GetCurrentProcess())) {
-      int error = Marshal.GetLastWin32Error();
-      CloseHandle(job);
-      throw new Win32Exception(error);
-    }
-    ownedJob = job;
-  }
-}`;
 
 function windowsPathKindProbeLines(outputLine: string): string[] {
   return [
@@ -153,9 +96,9 @@ export function buildWindowsPathKindProbeScript(
     ...inputPrelude,
     'try {',
     "  Add-Type -TypeDefinition @'",
-    WINDOWS_PROBE_JOB_SOURCE,
+    WINDOWS_PROCESS_JOB_SOURCE,
     "'@ -ErrorAction Stop",
-    '  [CindyWindowsPathProbeJob]::Attach()',
+    '  [CindyWindowsProcessJob]::Attach()',
     '} catch {',
     `  [Console]::Out.WriteLine("${DIAGNOSTIC_PREFIX}\`tpath-process-job")`,
     '  exit 1',

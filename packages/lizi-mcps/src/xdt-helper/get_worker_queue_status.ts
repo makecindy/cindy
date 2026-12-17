@@ -1,29 +1,16 @@
-/**
- * xdt-helper/get_worker_queue_status.ts —— 读取指定 worker(或 Lead 自己)的工作态与完整输入队列。
- *
- * Lead 派发的消息在 worker 忙时会排队(send_to_worker 的 wake_kind=queued);
- * 本工具让 lead 在消息被消费前看到队列全貌。口径「看得全、只能动自己的」:
- * 三种来源(lead / 用户手打 / scheduler)的条目都回传正文,供 lead 基于完整
- * 队列内容做编排;但修改 / 撤回只对 lead 自己的条目开放。
- *
- * 省略 worker_id 时读取调用方自己的输入队列:调用方忙时收到的协同消息(Lead 收到的
- * Worker 回报,或 Worker 收到的 Lead 消息)排在这里(source=worker),可转插话或调整顺序。
- */
-
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/** 单条排队消息的 lead 可见投影(与 host WorkerQueuedMessageSnapshot 同构)。 */
 export interface WorkerQueuedMessageEntry {
   queuedMessageId: string;
   position: number;
-  /** worker = 调用方自身队列中的协同消息(仅省略 worker_id 读取自身队列时出现)。 */
   source: 'lead' | 'user' | 'scheduler' | 'worker';
   content: string;
   consuming: boolean;
+  held: boolean;
 }
 
 export interface GetWorkerQueueStatusDeps {
@@ -32,22 +19,20 @@ export interface GetWorkerQueueStatusDeps {
   };
   listWorkerQueuedMessages: (params: {
     callerLeadSessionId: string;
-    /** 省略即读取调用方自己的输入队列。 */
     workerRef?: string;
   }) => Promise<
     ControlResult<
       {
-        /** 读取调用方自身队列时为 null。 */
         workerId: string | null;
-        /** 被读取队列所属 session(自身队列时为调用方的 session id)。 */
         workerSessionId: string;
         status: string;
         isWorking: boolean;
         willQueue: boolean;
         queuePaused: boolean;
+        queueHeld?: boolean;
         messages: WorkerQueuedMessageEntry[];
       },
-      'WORKER_NOT_FOUND'
+      'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY'
     >
   >;
 }
@@ -60,7 +45,9 @@ const DESCRIPTION =
   'source=lead / worker 的条目可用 steer_queued_message / move_queued_message 转插话或调整顺序。' +
   'source=user / scheduler 的条目正文可见(供理解排队顺序与内容),但不可修改/撤回。' +
   'consuming=true 表示该条正在投递中,已不可修改/撤回。' +
-  '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND。';
+  'held=true 是用户设置的队列停点:该条及其之后的条目都不会自动执行,也不能转插话,' +
+  '需要用户先恢复;此时 queue_held=true。' +
+  '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND / UNSUPPORTED_CAPABILITY（Lead 无法查看远端 Worker 队列）。';
 
 export function registerGetWorkerQueueStatusTool(
   registry: XdtHelperToolRegistry,
@@ -97,12 +84,14 @@ export function registerGetWorkerQueueStatusTool(
         will_queue: result.willQueue,
         queued_count: result.messages.length,
         queue_paused: result.queuePaused,
+        queue_held: result.queueHeld === true,
         queue: result.messages.map((entry) => ({
           queued_message_id: entry.queuedMessageId,
           position: entry.position,
           source: entry.source,
           content: entry.content,
           consuming: entry.consuming,
+          held: entry.held,
         })),
       });
     },

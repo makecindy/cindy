@@ -1,7 +1,3 @@
-/**
- * 服务器频道 / thread 的传输层契约：白名单 + @ 召唤 + 主人 / 成员准入、lane 路由、
- * 出站寻址、卡片点击身份、配置换代。真实 Discord 端到端不在这里（需要验收 bot）。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,7 +65,6 @@ function makeTextChannel(id: string, guildId = GUILD) {
       sent.push({ payload, message });
       return message;
     }),
-    // 机器人没有「读取消息历史」权限：按 id 取消息必失败。
     messages: { fetch: vi.fn(async () => { throw new Error('Missing Access'); }) },
   };
 }
@@ -84,7 +79,11 @@ function makeSentMessage(id: string) {
   };
 }
 
-async function harness(initial: DiscordChannelAccessConfig = { channels: [{ guildId: GUILD, channelId: CHANNEL }] }, host = makeHost()): Promise<Harness> {
+async function harness(
+  initial: DiscordChannelAccessConfig = { channels: [{ guildId: GUILD, channelId: CHANNEL }] },
+  host = makeHost(),
+  admitMember?: (lane: { guildId: string; channelId: string }) => boolean,
+): Promise<Harness> {
   const access = { config: initial };
   const channels = new Map<string, ReturnType<typeof makeTextChannel>>([
     [CHANNEL, makeTextChannel(CHANNEL)],
@@ -107,6 +106,7 @@ async function harness(initial: DiscordChannelAccessConfig = { channels: [{ guil
   const im = new DiscordIM(host, {
     channelAccess: { read: () => access.config, write: (c) => (access.config = c) },
     gatewayFactory: (ev) => { handlers = ev; return gateway; },
+    ...(admitMember ? { admitMember } : {}),
   });
   await im.init();
   const events: IMMessageEvent[] = [];
@@ -196,9 +196,7 @@ describe('server-level access (all channels / selected channels / closed)', () =
     const config = normalizeDiscordChannelAccess({ channels: [], guilds: [{ guildId: GUILD, enabled: true, mode: 'all' }] });
     expect(isDiscordLaneAdmitted(config, lane(NEW_CHANNEL), true)).toBe(true);
     expect(isDiscordLaneAdmitted(config, lane(NEW_CHANNEL, THREAD), true)).toBe(true);
-    // 别的服务器不受影响。
     expect(isDiscordLaneAdmitted(config, { guildId: '200000000000000002', channelId: CHANNEL, threadId: '' }, true)).toBe(false);
-    // 成员默认不放行；服务器级开关打开后才放行。
     expect(isDiscordLaneAdmitted(config, lane(NEW_CHANNEL), false)).toBe(false);
     const withMembers = normalizeDiscordChannelAccess({ guilds: [{ guildId: GUILD, enabled: true, mode: 'all', allowMembers: true }] });
     expect(isDiscordLaneAdmitted(withMembers, lane(NEW_CHANNEL), false)).toBe(true);
@@ -215,7 +213,6 @@ describe('server-level access (all channels / selected channels / closed)', () =
     });
     expect(isDiscordLaneAdmitted(closed, lane(CHANNEL), true)).toBe(false);
     expect(isDiscordLaneEnabled(closed, lane(CHANNEL))).toBe(false);
-    // 全部频道模式同样把显式选择收起来，`channels` 里只剩生效的。
     const all = normalizeDiscordChannelAccess({
       channels: [{ guildId: GUILD, channelId: CHANNEL }],
       guilds: [{ guildId: GUILD, enabled: true, mode: 'all' }],
@@ -236,7 +233,6 @@ describe('server-level access (all channels / selected channels / closed)', () =
     expect(config).toEqual({
       channels: [],
       guilds: [
-        // 缺 enabled → 关闭；显式的「关闭 + 仅指定 + 零选择」是用户设置过的状态，保留。
         { guildId: GUILD, enabled: false, mode: 'selected' },
         { guildId: '200000000000000002', enabled: false, mode: 'selected' },
         { guildId: '200000000000000003', enabled: true, mode: 'selected' },
@@ -339,6 +335,14 @@ describe('DiscordIM guild channel inbound', () => {
     expect(h.events[0].senderId).toBe(LANE);
   });
 
+  it('admits members where the host allows them, still only inside the whitelist', async () => {
+    const admit = vi.fn((lane: { channelId: string }) => lane.channelId === CHANNEL || lane.channelId === OTHER_CHANNEL);
+    const h = await harness(undefined, makeHost(), admit);
+    await h.emitGuild(guildMessage({ id: 'm1', authorId: MEMBER }));
+    await h.emitGuild(guildMessage({ id: 'm2', authorId: MEMBER, channelId: OTHER_CHANNEL }));
+    expect(h.events.map((e) => [e.messageId, e.speaker?.isOwner])).toEqual([[`${CHANNEL}|m1`, false]]);
+  });
+
   it('keeps threads independent of the channel but gated by the parent whitelist', async () => {
     const h = await harness();
     await h.emitGuild(guildMessage({ id: 'c1' }));
@@ -432,11 +436,9 @@ describe('DiscordIM guild channel outbound', () => {
     const placeholder = channel.sent[0].message;
 
     await handle.finalize('final answer');
-    // 手里有发出的 Message 对象：不需要 fetch（fetch 在本测试里必失败）。
     expect(placeholder.edit).toHaveBeenCalledWith('final answer');
     expect(channel.messages.fetch).not.toHaveBeenCalled();
 
-    // 编辑失败（例如重连后对象失效）→ 终稿改发新消息而不是丢失。
     const second = await h.im.startStreamingText(LANE, 'again');
     channel.sent[1].message.edit.mockRejectedValueOnce(new Error('Unknown Message'));
     await second.finalize('second answer');
@@ -571,7 +573,6 @@ describe('DiscordIM guild channel outbound after the allowlist or bot identity c
     await expect(h.im.updateInteractiveCard(messageId, { title: 'Done', body: 'ok', buttons: [] })).rejects.toThrow('not enabled');
     expect(card.edit).not.toHaveBeenCalled();
 
-    // 缓存没命中（例如重启 / 换连接后）：按 id 取到频道后同样按白名单判定。
     const uncached = makeSentMessage('old');
     channel.messages.fetch.mockResolvedValueOnce(uncached as never);
     await expect(h.im.updateInteractiveCard(`${CHANNEL}|old`, { title: 'Done', body: 'ok', buttons: [] })).rejects.toThrow('not enabled');
@@ -583,8 +584,6 @@ describe('DiscordIM guild channel outbound after the allowlist or bot identity c
     expect(channel.send).toHaveBeenCalledTimes(1);
   });
 
-  // Public card edits must recheck after the cached lookup yields. Earlier tests
-  // revoked before the call or during a network fetch, missing this microtask. Tier: unit.
   it.each(([
     ['channel revoked', (h: Harness) => { h.access.config = { channels: [] }; }, 'not enabled'],
     ['bot replaced', (h: Harness) => h.setAppId('app-2'), 'connection changed'],

@@ -2,6 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
+import { setRemoteBotsSnapshot } from '../remoteBotsSnapshot';
+import type { RemoteBot } from '../remoteBotRoster';
 
 const mocks = vi.hoisted(() => ({
   profiles: [] as unknown[], groups: [] as unknown[], navigate: vi.fn(), refresh: vi.fn(),
@@ -31,6 +34,8 @@ const openExisting = () => fireEvent.keyDown(screen.getByRole('menuitem', { name
 beforeEach(() => {
   vi.clearAllMocks();
   setDataOwnerGeneration('owner-a');
+  resetCompanionCloudStoreForTests();
+  setRemoteBotsSnapshot([], 'owner-a');
   mocks.profiles = [teammate()];
   mocks.groups = [
     group('room-a', '产品组'),
@@ -59,6 +64,19 @@ it('offers no entry for a teammate that is not on this computer', () => {
   expect(screen.queryByRole('button', { name: /triggerFor/ })).toBeNull();
 });
 
+it('keeps the menu selection signal on its tooltip trigger until closed', async () => {
+  render(<BotAddToGroupMenu botId="bot-1" />);
+  const button = screen.getByRole('button', { name: trigger });
+  expect(button.getAttribute('data-state')).toBe('closed');
+  openMenu();
+  const menu = await screen.findByRole('menu');
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  expect(button.getAttribute('data-state')).toBe('open');
+  fireEvent.keyDown(menu, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  expect(button.getAttribute('data-state')).toBe('closed');
+});
+
 it('starts a new group with this teammate fixed and opens it', () => {
   render(<BotAddToGroupMenu botId="bot-1" />);
   openMenu();
@@ -76,7 +94,6 @@ it('lists only shared groups the teammate can still join and adds it through the
   const items = (await screen.findAllByRole('menuitem')).map(item => item.textContent);
   expect(items).toContain('产品组');
   for (const hidden of ['已在群', '已归档', '旧本地群']) expect(items).not.toContain(hidden);
-  // Before anything runs, the submenu names who is being added; each row names where.
   expect(screen.getByText(`${k('addTo')}:${JSON.stringify({ name: '小可' })}`)).toBeTruthy();
   await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: '产品组' })); });
   expect(mocks.manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'room-a', action: { type: 'member', actorId: 'actor-1', action: 'invite' } });
@@ -153,4 +170,80 @@ it('drops the result of an addition that finished after the account changed', as
   await act(async () => finish({ ok: true }));
   expect(mocks.success).not.toHaveBeenCalled();
   expect(mocks.error).not.toHaveBeenCalled();
+});
+
+const remoteTeammate = (overrides: Partial<RemoteBot> = {}): RemoteBot => ({
+  id: 'remote-bot',
+  deviceId: 'desk-b',
+  deviceName: 'Desk B',
+  name: '远端小可',
+  avatar: '',
+  avatarColor: 'blue',
+  description: '',
+  preview: '',
+  activityAt: 1,
+  sessionId: 'sess-remote',
+  status: 'active',
+  online: true,
+  ...overrides,
+});
+
+it('supports creating a group and inviting an online remote teammate backed by cloud actors', async () => {
+  resetCompanionCloudStoreForTests({
+    enabled: true,
+    selfDeviceId: 'desk-a',
+    humanActorId: 'human-1',
+    actors: [{ id: 'actor-remote', externalId: 'remote-bot', name: '远端小可', avatar: null, homeDeviceId: 'desk-b' }],
+    demotedBotIds: [],
+  });
+  setRemoteBotsSnapshot([remoteTeammate()], 'owner-a');
+  mocks.ownedBots.mockResolvedValue({ ok: true, bots: [{ actorId: 'actor-remote', botId: 'remote-bot', name: '远端小可', homeDeviceId: 'desk-b' }] });
+
+  render(<BotAddToGroupMenu botId="remote-bot" deviceId="desk-b" name="远端小可" />);
+  const remoteTrigger = `${k('triggerFor')}:${JSON.stringify({ name: '远端小可' })}`;
+  fireEvent.keyDown(screen.getByRole('button', { name: remoteTrigger }), { key: 'Enter' });
+  fireEvent.click(screen.getByRole('menuitem', { name: k('newGroup') }));
+  expect(mocks.createDialog).toHaveBeenCalledWith('remote-bot');
+
+  fireEvent.keyDown(screen.getByRole('button', { name: remoteTrigger }), { key: 'Enter' });
+  openExisting();
+  await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: '产品组' })); });
+  expect(mocks.manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'room-a', action: { type: 'member', actorId: 'actor-remote', action: 'invite' } });
+});
+
+it('supports adding an offline cloud companion to a shared group from cloud view', async () => {
+  resetCompanionCloudStoreForTests({
+    enabled: true,
+    selfDeviceId: 'desk-a',
+    humanActorId: 'human-1',
+    actors: [{ id: 'actor-cloud', externalId: 'cloud-bot', name: '云端小可', avatar: null, homeDeviceId: 'desk-off' }],
+    demotedBotIds: [],
+  });
+  mocks.ownedBots.mockResolvedValue({ ok: true, bots: [{ actorId: 'actor-cloud', botId: 'cloud-bot', name: '云端小可', homeDeviceId: 'desk-off' }] });
+
+  render(<BotAddToGroupMenu botId="cloud-bot" deviceId="desk-off" name="云端小可" />);
+  const cloudTrigger = `${k('triggerFor')}:${JSON.stringify({ name: '云端小可' })}`;
+  fireEvent.keyDown(screen.getByRole('button', { name: cloudTrigger }), { key: 'Enter' });
+  openExisting();
+  await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: '产品组' })); });
+  expect(mocks.manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'room-a', action: { type: 'member', actorId: 'actor-cloud', action: 'invite' } });
+});
+
+it.each(['paused', 'archived', 'deleting'] as const)('hides add-to-group for a %s remote teammate', (status) => {
+  resetCompanionCloudStoreForTests({
+    enabled: true,
+    selfDeviceId: 'desk-a',
+    humanActorId: 'human-1',
+    actors: [{ id: 'actor-remote', externalId: 'remote-bot', name: '远端小可', avatar: null, homeDeviceId: 'desk-b' }],
+    demotedBotIds: [],
+  });
+  setRemoteBotsSnapshot([remoteTeammate({ status })], 'owner-a');
+  render(<BotAddToGroupMenu botId="remote-bot" deviceId="desk-b" name="远端小可" />);
+  expect(screen.queryByRole('button', { name: /triggerFor/ })).toBeNull();
+});
+
+it('hides add-to-group for a remote teammate without an active cloud actor', () => {
+  setRemoteBotsSnapshot([remoteTeammate()], 'owner-a');
+  render(<BotAddToGroupMenu botId="remote-bot" deviceId="desk-b" name="远端小可" />);
+  expect(screen.queryByRole('button', { name: /triggerFor/ })).toBeNull();
 });

@@ -1,38 +1,36 @@
-import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
-import { BotGroupProgressStrip, BotGroupSpeakerInteraction, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
+import { activeBotGroupSlowmodeSeconds, canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
+import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
+import { canResumeGroupMentionReading, claimGroupMentionPaneReading, invalidateGroupMentionReadingIntent, useGroupMentionPaneFocus, useGroupMentionReadingPreviewGuard } from './useGroupMentionPaneFocus';
+import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
+import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
-/**
- * 话题（Thread）面板：与主时间线同一套消息行（BotGroupTimelineItem）与密度规则——根消息、
- * 「N 条回复」分隔、回复按作者五分钟合并；有新回复且读者在底部时跟到底。
- *
- * 读取：进入读一次，之后本群每条推送重读；同一时刻只有一个读取在飞，期间的推送合并成一次
- * 补读。回复用群聊同一个输入框的话题模式（BotGroupComposer `mode="thread"`），发出即乐观插入，
- * 服务器的回复到了原地替换；失败撤掉、文字放回，原因写在输入框上方。
- */
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Bell, BellRing, CornerDownRight, MessageSquareShare } from 'lucide-react';
+import { ArrowLeft, Bell, BellRing, CornerDownRight, Lock, MessageSquareShare, Trash2, Unlock } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { flashThreadTarget } from './BotGroupThreadViews';
-import { useReadLocatedMention } from './groupMaskPresentation';
+import { useGroupMask, useGroupMentionHistory } from './groupMaskPresentation';
 import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { Tip } from '@/components/ui/tooltip';
 import { useAttachments } from '@/hooks/useAttachments';
 import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
-import type { BotGroupDetail, BotGroupExecutionFailureView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
-import { resolveBotGroupQuote } from '../../../shared/botGroupChat';
+import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
+import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
+import { botGroupQuoteFromMessage, isBotGroupMessageQuotable, isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
+import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
 import { botGroupAttachmentPreview, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
-import { refreshBotGroups } from './botGroupStore';
-import { mergeBotGroupMessages, projectBotGroupExecutionFailures } from './botGroupPresentation';
-import { BotGroupComposer, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
+import { applyOptimisticBotGroupThreadRead, refreshBotGroups } from './botGroupStore';
+import { canMentionAllInBotGroup, groupOwnBotGroupMessageFailures, mergeBotGroupMessages } from './botGroupPresentation';
+import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
+import { BotGroupMemberContextMenu, type BotGroupMemberContextMenuState } from './BotGroupMemberContextMenu';
 import { focusBotGroupComposer } from './botGroupTextInput';
-import { BotGroupTimelineItem } from './BotGroupTimelineItem';
+import { BotGroupTimelineItem, BotGroupUnreadDivider, hasBotGroupReadMark } from './BotGroupTimelineItem';
 import { BOT_GROUP_BOT_BROADCAST_LABELS } from './BotGroupMentionCard';
 import {
   botGroupMemberDisplayName,
@@ -45,14 +43,16 @@ import {
   type BotGroupPendingSend,
   type BotGroupTimelineMessage,
 } from './BotGroupTimelineModel';
-import { chatErrorKey, messageReactionRevision } from './ChatServerControls';
+import { ChatReactionReads } from './useChatReactions';
+import { chatErrorKey } from './chatError';
+import { messageReactionRevision } from './ChatServerControls';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import { ThreadMessageWindow } from './ThreadMessageWindow';
+import { locateGroupMessage } from './groupMessageLocate';
 import { Checkbox } from '@/components/ui/checkbox';
 const key = (name: string) => `bots.groupChat.server.${name}`;
 const api = () => window.electronAPI.maker.chatServer;
-/** Unconfirmed rich replies keep their operation id across panel remounts, isolated by account. */
 const richReplyAttempts = { owner: getDataOwnerGeneration().dataOwnerId, ids: new Map<string, string>() };
 function richReplyClientId(key: string): string {
   const owner = getDataOwnerGeneration().dataOwnerId;
@@ -64,16 +64,14 @@ function richReplyClientId(key: string): string {
   return clientId;
 }
 const STICK_TO_BOTTOM_PX = 48;
-/** Earlier pages read while looking for a reply opened from the main chat. */
 const FOCUS_PAGE_LIMIT = 5;
 const threadAccessLost = (code: string) => ['NOT_FOUND', 'PERMISSION_DENIED', 'FORBIDDEN', 'NOT_MEMBER', 'NOT_A_MEMBER',
   'CONVERSATION_NOT_FOUND', 'MESSAGE_NOT_FOUND', 'ACTOR_NOT_FOUND', 'ACCOUNT_UNAVAILABLE'].includes(code);
 
 interface ThreadWindow {
   revision: string; root: BotGroupMessageView; replies: BotGroupMessageView[];
-  executionFailures: BotGroupExecutionFailureView[]; hasMore: boolean;
+  executionFailures: BotGroupExecutionFailureView[]; hasMore: boolean; pageBefore?: number;
 }
-// Disposable warm views only. Durable messages and coverage remain in main's room projection.
 const threadWindows = new Map<string, ThreadWindow>();
 let windowsOwner = getDataOwnerGeneration();
 function windows() {
@@ -81,19 +79,11 @@ function windows() {
   return threadWindows;
 }
 
-/** Shares of this thread's replies that the main chat has loaded. */
 export type BotGroupSharedReplies = ReadonlyMap<string, { messageId: string; bySelf: boolean }>;
 
-/**
- * Replies that reached a thread while their main-chat copy did not, per group and thread.
- * Kept outside the panel, and the only copy: a copy may fail after its panel closed, or
- * while the same thread is open again, and either way that panel shows the retry.
- * Server groups keep their IDs across accounts, so the queue belongs to one data owner.
- */
 const unpostedStore = { owner: getDataOwnerGeneration().dataOwnerId, replies: new Map<string, ReadonlySet<string>>(), listeners: new Set<() => void>() };
 const NONE_UNPOSTED: ReadonlySet<string> = new Set();
 function unpostedReplies() {
-  // Same-account runtime repairs advance generation without changing this queue's owner.
   const owner = getDataOwnerGeneration().dataOwnerId;
   if (unpostedStore.owner !== owner) { unpostedStore.owner = owner; unpostedStore.replies.clear(); }
   return unpostedStore.replies;
@@ -110,21 +100,12 @@ function useUnposted(key: string): ReadonlySet<string> {
     () => unpostedReplies().get(key) ?? NONE_UNPOSTED);
 }
 
-/**
- * Follow saves per group and Thread (bot-group-chat.md §10「关注开关」), kept outside the panel:
- * a save keeps running after its panel closes, and a reopened panel joins it rather than starting a
- * second one, so the server keeps the reader's last click. One data owner's saves never reach another.
- */
 interface FollowSave {
   saving: boolean;
-  /** The newest click not yet sent, and the newest click at all (shown by a panel that reopens mid-save). */
   wanted: boolean | null;
   intent?: boolean;
-  /** What the server confirmed; undefined until read. */
   saved: boolean | undefined;
-  /** Bumped when a save starts and ends: a read begun before it ended may carry the old choice. */
   writes: number;
-  /** The open panel; a closed one shows nothing. */
   panel?: { show: (following: boolean | undefined) => void; fail: (message: string) => void; reread: () => void };
 }
 const followSaveStore = { owner: getDataOwnerGeneration().dataOwnerId, saves: new Map<string, FollowSave>() };
@@ -135,16 +116,12 @@ function followSave(key: string): FollowSave {
   if (!save) { save = { saving: false, wanted: null, saved: undefined, writes: 0 }; followSaveStore.saves.set(key, save); }
   return save;
 }
-/** Sends the newest click, one save at a time; only an account change stops it. */
 async function runFollowSave(key: string, groupId: string, rootId: string, save: FollowSave, failureText: (code?: string) => string) {
   if (save.saving) return;
   save.saving = true;
   save.writes += 1;
-  // Only a change of account stops the queue: a same-account generation repair keeps it.
   const ownerId = getDataOwnerGeneration().dataOwnerId;
   const ownerCurrent = () => getDataOwnerGeneration().dataOwnerId === ownerId;
-  // A failed write may still have been saved (a timeout or a dropped connection): until a later
-  // write succeeds, the server's value is unknown and the newest click is always sent.
   let uncertain = false;
   try {
     while (save.wanted !== null && (uncertain || save.wanted !== save.saved)) {
@@ -158,7 +135,6 @@ async function runFollowSave(key: string, groupId: string, rootId: string, save:
       } catch { failure = failureText(); }
       if (failure) uncertain = true;
       if (!ownerCurrent()) return;
-      // A newer click is saved next; only the last outcome is shown.
       if (save.wanted !== null) continue;
       save.panel?.show(save.saved);
       if (failure) save.panel?.fail(failure);
@@ -167,13 +143,11 @@ async function runFollowSave(key: string, groupId: string, rootId: string, save:
     save.saving = false;
     save.wanted = null;
     save.writes += 1;
-    // Read what the server kept after a failure: the switch then shows the real choice.
     if (uncertain && ownerCurrent()) save.panel?.reread();
     if (!save.panel && followSaveStore.saves.get(key) === save) followSaveStore.saves.delete(key);
   }
 }
 
-// Keep the flex slot at its final width: sliding must not rewrap both timelines on every frame.
 export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'close'): Animation | null {
   const style = getComputedStyle(panel);
   const token = style.getPropertyValue('--motion-base').trim();
@@ -186,38 +160,111 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
   });
 }
 
-/**
- * `quoteSources` are the main timeline's verified messages (older pages included), so a
- * 话题 root's quote reads the same as it does in the timeline; without them, the latest page.
- */
-export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onClose, resize }: {
+const THREAD_SKELETON_DELAY_MS = 150;
+const THREAD_REVEAL_MS = 180;
+const THREAD_SKELETON_ROWS = [
+  ['w-[78%]', 'w-[52%]'],
+  ['w-[64%]'],
+  ['w-[84%]', 'w-[42%]'],
+] as const;
+
+function ThreadMessageSkeletonRow({ lines, firstRow = false }: { lines: readonly string[]; firstRow?: boolean }) {
+  return (
+    <div aria-hidden className={cn('flex min-w-0 items-start gap-2.5 py-0.5', !firstRow && 'mt-4')}>
+      <div className="mt-0.5 h-7 w-7 shrink-0 rounded-full bg-[var(--surface-chip)] motion-safe:animate-pulse" />
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-2 pt-0.5">
+        <div className="flex items-center gap-2">
+          <div className="h-3.5 w-20 rounded-lg bg-[var(--surface-chip)] motion-safe:animate-pulse" />
+          <div className="h-3 w-10 rounded-lg bg-[var(--surface-chip)] opacity-70 motion-safe:animate-pulse" />
+        </div>
+        <div className="flex w-full flex-col gap-1.5">
+          {lines.map((width, index) => (
+            <div key={index} className={cn('h-3.5 rounded-lg bg-[var(--surface-chip)] motion-safe:animate-pulse', width)} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ThreadRepliesSkeleton({ count, label }: { count: number; label: string }) {
+  return (
+    <div role="status" aria-busy="true" aria-label={label} data-testid="bot-group-thread-skeleton" className="flex min-w-0 flex-col">
+      {Array.from({ length: count }, (_, index) => (
+        <ThreadMessageSkeletonRow key={index} lines={THREAD_SKELETON_ROWS[index % THREAD_SKELETON_ROWS.length]!} />
+      ))}
+    </div>
+  );
+}
+
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
   group: BotGroupDetail; rootId: string; quoteSources?: readonly BotGroupMessageView[];
-  /** A reply to bring into view; a new nonce repeats the jump. */
-  focus?: { messageId: string; nonce: number } | null;
+  timelineDay?: number;
+  focus?: { messageId: string; nonce: number; personalMention?: boolean; readingIntent?: number } | null;
   sharedReplies?: BotGroupSharedReplies;
   onPostPending?: (source: BotGroupMessageView) => (messageId: string | null) => void;
-  /** Scroll the main chat to a share; false when it is not loaded there. */
   onRevealShare?: (messageId: string) => boolean;
+  onDeleteMessage?: (messageId: string) => Promise<void> | void;
+  onToggleLockTopic?: (message: BotGroupMessageView) => Promise<void> | void;
+  onViewSession?: (sessionId: string, deviceId?: string) => void;
+  onOpenBotChat?: (member: BotGroupMemberView) => void;
+  canOpenBotChat?: (member: BotGroupMemberView | null | undefined) => boolean;
+  onBack?: () => void;
   onClose: () => void;
   resize?: ThreadPanelResize;
+  embedded?: boolean;
+  visible?: boolean;
+  onRootResolved?: (root: BotGroupMessageView) => void;
 }) {
   const { t, i18n } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates();
   const locale = i18n.language;
   const shareScope = `bot-group:${group.id}:thread:${rootId}`;
-  const readLocatedMention = useReadLocatedMention(group.id);
+  const mask = useGroupMask(group.id);
+  const mentionHistory = useGroupMentionHistory(group.id);
+  const [quoteFocus, setQuoteFocus] = useState<{ messageId: string; nonce: number; externalNonce?: number }>();
+  const focus: typeof externalFocus = quoteFocus && quoteFocus.externalNonce === externalFocus?.nonce ? quoteFocus : externalFocus;
+  const locatedFocus = useMemo(() => focus && (focus.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === focus.messageId && entry.threadRootId === rootId))
+    ? { ...focus, personalMention: true } : focus, [focus, mentionHistory?.unreadMentions, rootId]);
+  const paneFocused = useSplitPaneFocus();
   const sharing = useShareSelectionActive(shareScope);
+  const topicMode = group.chatMode === 'topic';
   const readOnly = Boolean(group.archived || group.dissolvedAt);
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const mentionPositionLocked = useRef(false);
+  useEffect(() => { mentionPositionLocked.current = false; }, [rootId]);
   const processScroll = useProcessDisclosureScroll(scrollRef, contentRef, stickToBottomRef, STICK_TO_BOTTOM_PX);
-  const { resumeFollow } = processScroll;
+  const resumeFollow = useCallback(() => {
+    mentionPositionLocked.current = false;
+    processScroll.resumeFollow();
+  }, [processScroll.resumeFollow]);
   const panelRef = useRef<HTMLElement>(null);
-  useEffect(() => focusBotGroupComposer(panelRef.current), []);
+  const threadMentionPaneFocused = useGroupMentionPaneFocus(panelRef, 'aside', visible ? rootId : null);
+  const composerRef = useRef<BotGroupComposerHandle>(null);
+  const [mentionReading, setMentionReading] = useState(false);
+  const pauseMentionReading = useCallback(() => {
+    invalidateGroupMentionReadingIntent();
+    setMentionReading(false);
+  }, []);
+  useGroupMentionReadingPreviewGuard();
+
+  const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
+  const closeMemberContextMenu = useCallback(() => setMemberContextMenu(null), []);
+  const onMentionMember = useCallback((memberId: string) => {
+    composerRef.current?.mentionMember(memberId);
+  }, []);
+  const onMemberContextMenu = useCallback((member: BotGroupMemberView, x: number, y: number, origin: HTMLElement) => {
+    setMemberContextMenu({ member, x, y, origin });
+  }, []);
+  const [focusComposerOnMount] = useState(() => !locatedFocus?.personalMention);
+  useEffect(() => {
+    if (focusComposerOnMount) focusBotGroupComposer(panelRef.current);
+  }, [focusComposerOnMount]);
   useEffect(() => {
     shareSelectionStore.exitIfNotSession(shareScope);
     return () => { if (shareSelectionStore.isActive(shareScope)) shareSelectionStore.exit(); };
@@ -234,35 +281,63 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   const historyEpochRef = useRef(0);
   const latestReadRef = useRef(0);
   const [hasRead, setHasRead] = useState(false);
-  const [root, setRoot] = useState<BotGroupMessageView | null>(initial?.root ?? null);
+  const hasReadRef = useRef(false);
+  const [cacheHydrated, setCacheHydrated] = useState(false);
+  const cacheHydratedRef = useRef(false);
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  const [followFloating, setFollowFloating] = useState(false);
+  const startedEmptyRef = useRef((initial?.replies.length ?? 0) === 0);
+  const revealTimerRef = useRef<number | undefined>(undefined);
+  const inlineFollow = embedded && !onBack;
+  const syncFollowFloating = useCallback(() => {
+    if (!inlineFollow) { setFollowFloating(false); return; }
+    const scroller = scrollRef.current;
+    if (!scroller || scroller.scrollTop <= 0) { setFollowFloating(false); return; }
+    const divider = scroller.querySelector<HTMLElement>('[data-thread-replies]');
+    const hidden = divider
+      ? divider.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top + 4
+      : true;
+    setFollowFloating(previous => (previous === hidden ? previous : hidden));
+  }, [inlineFollow]);
+  const [root, setRoot] = useState<BotGroupMessageView | null>(
+    () => initial?.root ?? quoteSources.find(message => message.id === rootId) ?? group.messages.find(message => message.id === rootId) ?? null,
+  );
   const [executionFailures, setExecutionFailures] = useState<BotGroupExecutionFailureView[]>(initial?.executionFailures ?? []);
   const [replies, setReplies] = useState<BotGroupMessageView[]>(initial?.replies ?? []);
-  const [hasMore, setHasMore] = useState(initial?.hasMore ?? false);
+  const [{ hasMore, pageBefore }, setPaging] = useState({ hasMore: initial?.hasMore ?? false, pageBefore: initial?.pageBefore });
   const [error, setError] = useState('');
-  // Off by default: a reply stays in the thread unless the user asks for both.
   const [alsoSend, setAlsoSend] = useState(false);
   const unpostedKey = `${group.id}:${rootId}`;
   const unposted = useUnposted(unpostedKey);
   const setUnposted = (update: (previous: ReadonlySet<string>) => ReadonlySet<string>) => updateUnposted(unpostedKey, update);
   const [posting, setPosting] = useState<ReadonlySet<string>>(new Set());
   const postingRef = useRef(new Set<string>());
-  /** Shares confirmed in this panel (reply → main-chat message, null when unknown). */
   const [posted, setPosted] = useState<ReadonlyMap<string, string | null>>(new Map());
   const [pendingSends, setPendingSends] = useState<BotGroupPendingSend[]>([]);
   const repliesRef = useRef(replies);
   repliesRef.current = replies;
   const aliveRef = useRef(true);
+  const subscribedRef = useRef(false);
+  const [reactionReads] = useState(() => new ChatReactionReads());
   const inFlightRef = useRef(false);
   const queuedRef = useRef(false);
   const queuedSourcesRef = useRef(new Set<string>());
   const changedRepliesRef = useRef(new Set<string>());
+  const attachmentSeqRef = useRef(0);
+  const bufferedAttachmentsRef = useRef(new Map<string, { attachment: BotGroupAttachment; seq: number }>());
+  const applyBufferedAttachments = useCallback((messages: BotGroupMessageView[], sinceSeq: number): BotGroupMessageView[] => {
+    if (bufferedAttachmentsRef.current.size === 0 || messages.length === 0) return messages;
+    const recent = new Map<string, BotGroupAttachment>();
+    for (const [id, entry] of bufferedAttachmentsRef.current) {
+      if (entry.seq > sinceSeq) recent.set(id, entry.attachment);
+    }
+    return recent.size > 0 ? patchBotGroupMessageAttachments(messages, recent) : messages;
+  }, []);
 
-  /** Lowest sequence of the last latest-page read; replies below it live only on opened older pages. */
   const latestFloorRef = useRef(Number.POSITIVE_INFINITY);
-  /** Where the reader had read up to when the panel opened; fixed for the panel's life. */
+  const latestCeilingRef = useRef(Number.NEGATIVE_INFINITY);
   const [readBefore, setReadBefore] = useState<number | null>(null);
   const readBeforeRef = useRef<number | null>(null);
-  /** Whether the reader follows this Thread; undefined until known, or when the server keeps no read state. */
   const [following, setFollowing] = useState<boolean | undefined>(undefined);
   const followKey = `${group.id}:${rootId}`;
   useEffect(() => {
@@ -271,50 +346,52 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
     const cache = windows();
     cache.delete(windowKey);
     cache.set(windowKey, { revision: revisionRef.current, root, replies: replies.slice(-500), executionFailures,
-      hasMore: hasMore || replies.length > 500 });
+      hasMore: hasMore || replies.length > 500, pageBefore: replies.length > 500 ? replies.at(-500)?.sequence : pageBefore });
     if (cache.size > 20) cache.delete(cache.keys().next().value!);
-  }, [windowKey, root, replies, executionFailures, hasMore]);
+  }, [windowKey, root, replies, executionFailures, hasMore, pageBefore]);
 
   const clearHistory = useCallback((wholeRoom = true) => {
     historyEpochRef.current++;
+    hasReadRef.current = false;
     setHasRead(false);
+    cacheHydratedRef.current = false;
+    setCacheHydrated(false);
     queuedSourcesRef.current.clear();
     changedRepliesRef.current.clear();
+    bufferedAttachmentsRef.current.clear();
     for (const key of windows().keys())
       if (key === windowKey || (wholeRoom && key.startsWith(`${group.id}:`))) windows().delete(key);
     repliesRef.current = [];
-    setReplies([]); setRoot(null); setExecutionFailures([]); setHasMore(false);
+    setReplies([]); setRoot(null); setExecutionFailures([]); setPaging({ hasMore: false, pageBefore: undefined });
     readBeforeRef.current = null; setReadBefore(null); setFollowing(undefined);
     latestFloorRef.current = Number.POSITIVE_INFINITY;
+    latestCeilingRef.current = Number.NEGATIVE_INFINITY;
   }, [group.id, windowKey]);
 
-  /**
-   * Reads the latest page, or the page before `before`. `rereadOnly` re-reads an opened page for a
-   * changed copy: it is not the oldest page, so its `hasMore` says nothing about what is loaded.
-   */
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const groupRef = useRef(group);
+  groupRef.current = group;
   const read = useCallback(async (before?: number, rereadOnly = false, onAccepted?: () => void) => {
+    if (!visibleRef.current || !aliveRef.current) return;
     const owner = getDataOwnerGeneration();
     const epoch = historyEpochRef.current;
     const latestRead = latestReadRef.current;
     const current = () => aliveRef.current && isDataOwnerGenerationCurrent(owner) && epoch === historyEpochRef.current;
     const shown = repliesRef.current;
-    // A page can land before React commits its rows. Keep those sources explicit
-    // so the coalesced refresh also validates their execution state.
     const extraSources = before ? [] : [...queuedSourcesRef.current];
     if (!before) queuedSourcesRef.current.clear();
     const changedReplies = before ? [] : [...changedRepliesRef.current];
     if (!before) changedRepliesRef.current.clear();
-    // An older page belongs below the reply it was read from; a latest page that started over
-    // meanwhile dropped that reply, and the page would sit under the new one with the gap still in it.
     const anchorId = before ? shown[0]?.id : undefined;
     const anchored = (replies: BotGroupMessageView[]) => !anchorId || replies.some(reply => reply.id === anchorId);
     try {
-      // Background updates (including a companion's replies) never consume human unread.
-      // Match the main timeline: only a focused, visible reader at the newest reply acknowledges it.
-      const markRead = !before && stickToBottomRef.current
+      const markRead = !before && visibleRef.current && stickToBottomRef.current
         && document.visibilityState === 'visible' && document.hasFocus();
       const save = followSave(followKey);
       const followWrites = save.writes;
+      const readAttachmentSeq = attachmentSeqRef.current;
+      const settlePage = reactionReads.beginRead();
       const result = await api().thread({ groupId: group.id, rootId, before,
         sourceMessageIds: [...new Set([...shown.map(message => message.id), ...extraSources])], markRead });
       if (!current()) return;
@@ -322,16 +399,27 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
         if (threadAccessLost(result.errorCode)) clearHistory(result.errorCode !== 'MESSAGE_NOT_FOUND');
         setError(t(chatErrorKey(result.errorCode))); return;
       }
+      if (markRead && result.readBefore !== undefined) {
+        const newest = result.replies.reduce((sequence, reply) => Math.max(sequence, reply.sequence), 0);
+        const currentGroup = groupRef.current;
+        const latestUnread = currentGroup.threads?.find(thread => thread.rootId === rootId)?.unread.latest;
+        if (newest > result.readBefore && (latestUnread ?? 0) <= newest) {
+          applyOptimisticBotGroupThreadRead?.(group.id, rootId);
+        }
+      }
+      const nextRoot = applyBufferedAttachments([result.root], readAttachmentSeq)[0]!;
+      const nextReplies = applyBufferedAttachments(result.replies, readAttachmentSeq);
+      const nextMessageUpdates = result.messageUpdates
+        ? applyBufferedAttachments(result.messageUpdates, readAttachmentSeq)
+        : undefined;
       const reset = !!result.historyRevision && !!revisionRef.current && result.historyRevision !== revisionRef.current;
       if (reset) {
         clearHistory();
         revisionRef.current = result.historyRevision;
         if (before) { refreshRef.current(); return; }
       } else if (result.historyRevision) revisionRef.current = result.historyRevision;
-      // A later latest-page refresh owns updates to already visible rows and metadata.
       const stalePage = !!before && latestRead !== latestReadRef.current;
       if (!before) latestReadRef.current++;
-      // A read that overlaps a follow save may carry the old choice; the save's own answer wins.
       if (!before && followWrites === save.writes && !save.saving) {
         save.saved = result.following;
         setFollowing(result.following);
@@ -340,51 +428,78 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
         readBeforeRef.current = result.readBefore;
         setReadBefore(result.readBefore);
       }
-      if (!stalePage) setRoot(previous => (previous && JSON.stringify(previous) === JSON.stringify(result.root) ? previous : result.root));
+      if (!stalePage) {
+        settlePage([nextRoot]);
+        setRoot(previous => (previous && JSON.stringify(previous) === JSON.stringify(nextRoot) ? previous : nextRoot));
+      }
       setError('');
+      hasReadRef.current = true;
       setHasRead(true);
-      const floor = result.replies.reduce((min, reply) => Math.min(min, reply.sequence), Number.POSITIVE_INFINITY);
-      // A latest page that neither overlaps nor directly adjoins the shown replies may leave a gap:
-      // start over from it, as on first load, so 「查看更早」 reads on from right below it.
-      const gap = !before && result.hasMore && result.replies.length > 0 && shown.length > 0
-        && floor > shown.reduce((max, reply) => Math.max(max, reply.sequence), Number.NEGATIVE_INFINITY) + 1;
+      const floor = result.pageOldestSequence ?? nextReplies.reduce((min, reply) => Math.min(min, reply.sequence), Infinity);
+      const previousCeiling = shown.reduce((max, reply) => Math.max(max, reply.sequence), latestCeilingRef.current);
+      const gap = !before && result.hasMore && Number.isFinite(floor)
+        && Number.isFinite(previousCeiling) && floor > previousCeiling + 1;
       if (!reset && !anchored(repliesRef.current)) return;
+      if (!stalePage) {
+        settlePage(nextReplies);
+        if (nextMessageUpdates) settlePage(nextMessageUpdates);
+      }
       const addedSources = new Set(stalePage
-        ? result.replies.filter(reply => !repliesRef.current.some(shown => shown.id === reply.id)).map(reply => reply.id) : []);
+        ? nextReplies.filter(reply => !repliesRef.current.some(shown => shown.id === reply.id)).map(reply => reply.id) : []);
       if (!stalePage) setExecutionFailures(result.executionFailures ?? []);
       else if (addedSources.size) setExecutionFailures(previous => [
         ...previous.filter(failure => !addedSources.has(failure.sourceMessageId)),
         ...(result.executionFailures ?? []).filter(failure => addedSources.has(failure.sourceMessageId)),
       ]);
       onAccepted?.();
+      const replaceCache = cacheHydratedRef.current && !before && latestRead === 0 && !initial;
+      if (replaceCache) cacheHydratedRef.current = false;
       setReplies(previous => {
-        if (reset || gap) return result.replies;
+        if (reset || gap) return nextReplies;
         if (!anchored(previous)) return previous;
-        const incoming = stalePage ? result.replies.filter(reply => !previous.some(old => old.id === reply.id))
-          : mergeBotGroupMessages(result.replies, result.messageUpdates ?? []);
+        if (replaceCache) {
+          const earlier = Number.isFinite(floor) ? previous.filter(message => message.sequence < floor) : [];
+          return stabilizeById(previous, mergeBotGroupMessages(earlier, nextReplies));
+        }
+        const incoming = stalePage ? nextReplies.filter(reply => !previous.some(old => old.id === reply.id))
+          : mergeBotGroupMessages(nextReplies, nextMessageUpdates ?? []);
         return stabilizeById(previous, mergeBotGroupMessages(previous, incoming));
       });
-      if (!before) latestFloorRef.current = floor;
-      if (!rereadOnly && (before || shown.length === 0 || gap || reset)) setHasMore(result.hasMore);
+      if (!rereadOnly) {
+        const previousLatestFloor = latestFloorRef.current;
+        setPaging(previous => {
+          if (before && previous.pageBefore !== undefined && previous.pageBefore < before) return previous;
+          if (!before && !gap && !reset) {
+            if (floor > (previous.pageBefore ?? previousLatestFloor)) return previous;
+          }
+          const nextBefore = Number.isFinite(floor) ? floor : undefined;
+          const hasMore = result.hasMore && (!before || (nextBefore !== undefined && nextBefore < before));
+          return { hasMore, pageBefore: nextBefore };
+        });
+      }
+      if (!before) {
+        latestFloorRef.current = floor;
+        latestCeilingRef.current = result.pageNewestSequence
+          ?? nextReplies.reduce((max, reply) => Math.max(max, reply.sequence), -Infinity);
+      }
       if (addedSources.size) {
         for (const id of addedSources) queuedSourcesRef.current.add(id);
         refreshRef.current();
       }
-      // Recheck local reactions after the latest page settles, inside the same
-      // coalesced refresh. Otherwise that refresh can invalidate this recheck.
-      // A durable projection already returns the changed reply in messageUpdates.
       if (!before && !gap && !reset) {
-        const refreshedIds = new Set([...result.replies, ...(result.messageUpdates ?? [])].map(reply => reply.id));
+        const refreshedIds = new Set([...nextReplies, ...(nextMessageUpdates ?? [])].map(reply => reply.id));
         for (const reply of shown) {
           if (!changedReplies.includes(reply.id) || refreshedIds.has(reply.id)) continue;
           if (!current()) return;
           await readRef.current(reply.sequence + 1, true);
         }
       }
-      // A refresh reads only the latest page: replies on opened older pages keep the attachments they
-      // arrived with, so re-read the pages whose attachments were not here yet.
-      if (!before && !gap && !reset && result.replies.length > 0) {
+      if (!before && !gap && !reset && nextReplies.length > 0) {
+        const settleAttachments = reactionReads.beginRead();
+        const received = new Set<BotGroupMessageView>();
         const refreshed = await refreshPendingBotGroupAttachments(shown, floor, async page => {
+          if (!visibleRef.current || !current()) return null;
+          const earlierSeq = attachmentSeqRef.current;
           const earlier = await api().thread({ groupId: group.id, rootId, before: page });
           if (!current()) return null;
           if (!earlier.ok) {
@@ -396,19 +511,22 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
           if (earlier.historyRevision && earlier.historyRevision !== revisionRef.current) {
             clearHistory(); revisionRef.current = earlier.historyRevision; refreshRef.current(); return null;
           }
-          return earlier.replies;
+          const patched = applyBufferedAttachments(earlier.replies, earlierSeq);
+          for (const message of patched) received.add(message);
+          return patched;
         });
         if (refreshed && current()) {
+          settleAttachments(refreshed.filter(message => message.sequence < floor && received.has(message)));
           const fresh = new Map(refreshed.map(message => [message.sequence, message]));
           setReplies(previous => previous.map(message => message.sequence < floor ? fresh.get(message.sequence) ?? message : message));
         }
       }
     } catch { if (current()) setError(t(key('requestFailed'))); }
-  }, [group.id, rootId, t, clearHistory]);
+  }, [group.id, rootId, t, clearHistory, reactionReads, applyBufferedAttachments]);
   const readRef = useRef(read);
   readRef.current = read;
-  /** One refresh in flight; pushes meanwhile collapse into one follow-up read. */
   const refresh = useCallback(() => {
+    if (!subscribedRef.current || !visibleRef.current) return;
     if (inFlightRef.current) { queuedRef.current = true; return; }
     inFlightRef.current = true;
     void read().finally(() => {
@@ -429,7 +547,6 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
       clearHistory(); revisionRef.current = group.historyRevision; refreshRef.current();
     }
   }, [group.historyRevision, clearHistory]);
-  /** Following is the reader's own switch, off by default: replying or being named never turns it on. */
   const toggleFollowing = useCallback(() => {
     if (following === undefined) return;
     const save = followSave(followKey);
@@ -442,7 +559,6 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
     const save = followSave(followKey);
     const panel = { show: setFollowing, fail: (message: string) => toast.error(message), reread: () => refreshRef.current() };
     save.panel = panel;
-    // Reopened while an earlier panel's save still runs: show the reader's last click.
     if (save.saving && save.intent !== undefined) setFollowing(save.intent);
     return () => {
       if (save.panel !== panel) return;
@@ -452,32 +568,115 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   }, [followKey]);
   useEffect(() => {
     aliveRef.current = true;
-    refreshRef.current();
+    return () => {
+      aliveRef.current = false;
+      bufferedAttachmentsRef.current.clear();
+    };
+  }, [group.id, rootId]);
+  useEffect(() => {
+    if (!visible) return;
+    subscribedRef.current = true;
     const acknowledgeVisible = () => {
-      if (document.visibilityState === 'visible' && document.hasFocus() && stickToBottomRef.current)
+      if (visibleRef.current && document.visibilityState === 'visible' && document.hasFocus() && stickToBottomRef.current)
         refreshRef.current();
     };
     window.addEventListener('focus', acknowledgeVisible);
     document.addEventListener('visibilitychange', acknowledgeVisible);
     const stop = window.electronAPI.maker.onBotGroupChanged((event, stamp) => {
-      if (isDataOwnerPushCurrent(stamp) && event.groupId === group.id) refreshRef.current();
+      if (!visibleRef.current || !isDataOwnerPushCurrent(stamp) || event.groupId !== group.id) return;
+      if (event.change === 'attachments') {
+        if (event.attachments?.length) {
+          const updates = new Map<string, BotGroupAttachment>();
+          for (const item of event.attachments) {
+            updates.set(item.id, item);
+            bufferedAttachmentsRef.current.delete(item.id);
+            bufferedAttachmentsRef.current.set(item.id, { attachment: item, seq: ++attachmentSeqRef.current });
+            if (bufferedAttachmentsRef.current.size > 256) {
+              bufferedAttachmentsRef.current.delete(bufferedAttachmentsRef.current.keys().next().value!);
+            }
+          }
+          setRoot((previous) => (previous ? patchBotGroupMessageAttachments([previous], updates)[0]! : previous));
+          setReplies((previous) => patchBotGroupMessageAttachments(previous, updates));
+        }
+        return;
+      }
+      refreshRef.current();
     });
+    const readCached = api().cachedThread;
+    if (readCached && !initial && !hasReadRef.current && repliesRef.current.length === 0 && groupRef.current.historyRevision) {
+      const owner = getDataOwnerGeneration();
+      const epoch = historyEpochRef.current;
+      const save = followSave(followKey);
+      const followWrites = save.writes;
+      const readAttachmentSeq = attachmentSeqRef.current;
+      void readCached({ groupId: group.id, rootId, sourceMessageIds: [] }).then(result => {
+        if (!result.ok || !aliveRef.current || !isDataOwnerGenerationCurrent(owner)
+          || epoch !== historyEpochRef.current || latestReadRef.current > 0) return;
+        const nextRoot = applyBufferedAttachments([result.root], readAttachmentSeq)[0]!;
+        const nextReplies = applyBufferedAttachments(result.replies, readAttachmentSeq);
+        if (result.historyRevision && !revisionRef.current) revisionRef.current = result.historyRevision;
+        if (followWrites === save.writes && !save.saving && result.following !== undefined) {
+          save.saved = result.following;
+          setFollowing(result.following);
+        }
+        setRoot(previous => (previous && JSON.stringify(previous) === JSON.stringify(nextRoot) ? previous : nextRoot));
+        setExecutionFailures(result.executionFailures ?? []);
+        setReplies(previous => stabilizeById(previous, nextReplies));
+        const floor = result.pageOldestSequence ?? nextReplies.reduce((min, reply) => Math.min(min, reply.sequence), Infinity);
+        const nextBefore = Number.isFinite(floor) ? floor : undefined;
+        setPaging({ hasMore: result.hasMore, pageBefore: nextBefore });
+        latestFloorRef.current = floor;
+        latestCeilingRef.current = result.pageNewestSequence
+          ?? nextReplies.reduce((max, reply) => Math.max(max, reply.sequence), -Infinity);
+        cacheHydratedRef.current = true;
+        setCacheHydrated(true);
+      }).catch(() => undefined);
+    }
+    refreshRef.current();
     return () => {
-      aliveRef.current = false; stop();
+      subscribedRef.current = false;
+      queuedRef.current = false;
+      stop();
       window.removeEventListener('focus', acknowledgeVisible);
       document.removeEventListener('visibilitychange', acknowledgeVisible);
     };
-  }, [group.id, rootId]);
+  }, [group.id, rootId, visible, followKey, initial, applyBufferedAttachments]);
 
   const members = group.members;
   const mentionLabels = useMemo(
-    () => [t('bots.groupChat.mention.all'), t('bots.groupChat.mention.allBots'), ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name])],
+    () => [t('bots.groupChat.mention.all'), t('bots.groupChat.mention.allBots'), ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)])],
     [members, t],
   );
   const memberById = useMemo(() => new Map(members.map((member) => [member.botId, member])), [members]);
   const separator = t('bots.groupChat.memberSeparator');
 
-  const realReplies = useMemo(() => projectBotGroupExecutionFailures(replies, executionFailures), [replies, executionFailures]);
+  const realReplies = replies;
+  const selfActorId = useMemo(
+    () => members.find(member => member.isSelf === true)?.actorId ?? members.find(member => member.isSelf === true)?.botId,
+    [members],
+  );
+  const failuresBySource = useMemo(
+    () => groupOwnBotGroupMessageFailures(root ? [root, ...realReplies] : realReplies, executionFailures, members, selfActorId),
+    [root, realReplies, executionFailures, members, selfActorId],
+  );
+  const acknowledgeTaskResults = useCallback(() => {
+    const element = scrollRef.current;
+    if (!visible || !hasRead || sharing || !element || !stickToBottomRef.current
+      || !isDataOwnerGenerationCurrent(windowOwner.current)
+      || document.visibilityState !== 'visible' || !document.hasFocus()
+      || element.scrollHeight - element.scrollTop - element.clientHeight >= STICK_TO_BOTTOM_PX) return;
+    acknowledgeVisibleGroupTaskResults(group, root ? [root, ...realReplies] : realReplies, element);
+  }, [group, root, realReplies, visible, hasRead, sharing]);
+  useEffect(() => {
+    const frame = requestAnimationFrame(acknowledgeTaskResults);
+    window.addEventListener('focus', acknowledgeTaskResults);
+    document.addEventListener('visibilitychange', acknowledgeTaskResults);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('focus', acknowledgeTaskResults);
+      document.removeEventListener('visibilitychange', acknowledgeTaskResults);
+    };
+  }, [acknowledgeTaskResults]);
   const adoptedKeysRef = useRef(new Map<string, string>());
   const pendingMatches = useMemo(() => matchBotGroupPendingSends(pendingSends, realReplies, adoptedKeysRef.current), [pendingSends, realReplies]);
   for (const [clientId, messageId] of pendingMatches) adoptedKeysRef.current.set(messageId, pendingBotGroupMessageId(clientId));
@@ -489,13 +688,14 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
     () => [...realReplies, ...pendingSends.filter((send) => !pendingMatches.has(send.clientId)).map(pendingBotGroupMessage)],
     [realReplies, pendingSends, pendingMatches],
   );
-  const rootRows = useMemo(() => projectBotGroupExecutionFailures(root ? [root] : [], executionFailures), [root, executionFailures]);
-  const layout = useMemo(() => layoutBotGroupTimeline(replyRows), [replyRows]);
+  const rootRows = useMemo(() => (root ? [root] : []), [root]);
+  const layout = useMemo(
+    () => layoutBotGroupTimeline(replyRows, { allowDateDividers: false, initialDayTimestamp: root?.createdAt ?? null, now: timelineDay }),
+    [replyRows, root?.createdAt, timelineDay],
+  );
   const lastRealSequenceRef = useRef(0);
   lastRealSequenceRef.current = realReplies[realReplies.length - 1]?.sequence ?? 0;
 
-  // The root and the latest page come with every refresh; a reply opened through 「加载更早」 sits
-  // below that page, so the page holding it is re-read for its new reaction state.
   const onChanged = useCallback((messageId: string) => {
     const reply = repliesRef.current.find(candidate => candidate.id === messageId);
     if (reply && reply.sequence < latestFloorRef.current) changedRepliesRef.current.add(messageId);
@@ -513,34 +713,42 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
       ? previous.map((send) => (send.clientId === clientId ? { ...send, messageId: outcome.messageId } : send))
       : previous.filter((send) => send.clientId !== clientId));
   }, []);
-  // A share or sidebar preview opened this thread: find its reply, reading back a few pages if needed.
-  const focusSearch = useRef<{ nonce: number; pages: number } | null>(null);
+  const focusSearch = useRef<{ nonce: number; epoch: number; pages: number } | null>(null);
   useEffect(() => {
-    if (!focus || !root) return;
-    if (focusSearch.current?.nonce !== focus.nonce) focusSearch.current = { nonce: focus.nonce, pages: 0 };
+    if (!visible || !focus || !root) return;
+    const epoch = historyEpochRef.current;
+    if (focusSearch.current?.nonce !== focus.nonce || focusSearch.current.epoch !== epoch) {
+      focusSearch.current = { nonce: focus.nonce, epoch, pages: 0 };
+    }
     const search = focusSearch.current;
     if (search.pages < 0) return;
-    // Loaded targets are revealed by the DOM window, even when they are currently unmounted.
     if (root.id === focus.messageId || replies.some(reply => reply.id === focus.messageId)) return;
-    // Cached replies can be located while refresh waits or fails. Only a successful
-    // read can justify paging further or reporting that the reply is unavailable.
     if (error || !hasRead) return;
-    if (!hasMore || search.pages >= FOCUS_PAGE_LIMIT) {
+    const before = pageBefore ?? replies[0]?.sequence;
+    if (!hasMore || (!focus.personalMention && search.pages >= FOCUS_PAGE_LIMIT)
+      || before === undefined || !Number.isFinite(before) || before <= 0) {
       search.pages = -1;
       toast.info(t(key('thread.replyNotFound')));
       return;
     }
-    // A push refresh may overtake this page; then its replies trigger the next attempt, and
-    // only a page that was merged counts against the limit.
-    void readRef.current(replies[0]?.sequence, false, () => { search.pages += 1; });
-  }, [focus, replies, hasMore, root, error, hasRead, t]);
+    void readRef.current(before, false, () => { search.pages += 1; });
+  }, [visible, focus, replies, hasMore, pageBefore, root, error, hasRead, t]);
   const onLocated = useCallback((messageId: string, target: HTMLElement) => {
     stickToBottomRef.current = false;
-    flashThreadTarget(target);
-    if (!repliesRef.current.find(reply => reply.id === messageId)?.deleted) readLocatedMention(messageId, target);
-  }, [readLocatedMention]);
+    const personalMention = focus?.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === messageId && entry.threadRootId === rootId);
+    mentionPositionLocked.current = Boolean(personalMention);
+    if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target, { align: personalMention ? 'nearest' : 'center' })) {
+      mentionPositionLocked.current = false;
+      return false;
+    }
+    if (personalMention) {
+      if (!canResumeGroupMentionReading(focus?.readingIntent)) return true;
+      claimGroupMentionPaneReading(target);
+    }
+    setMentionReading(true);
+    return true;
+  }, [focus?.personalMention, focus?.readingIntent, mentionHistory, rootId]);
 
-  /** One server operation per reply and person, so a retry never posts twice. */
   async function postToMain(messageId: string, fromComposer: boolean, acceptedSource?: BotGroupMessageView) {
     if (readOnly || postingRef.current.has(messageId)) return false;
     postingRef.current.add(messageId); setPosting(new Set(postingRef.current));
@@ -570,33 +778,30 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
     finally { settlePending?.(receipt); postingRef.current.delete(messageId); setPosting(new Set(postingRef.current)); }
   }
   async function retryUnposted() {
-    // The queue belongs to the account that started the retry; stop once it is switched.
     const owner = getDataOwnerGeneration();
     for (const messageId of unposted) {
       if (!isDataOwnerGenerationCurrent(owner)) return;
       await postToMain(messageId, true);
     }
   }
-  /** The reader's own share wins over another member's, even when only this panel knows it. */
   const sharedState = (messageId: string) => {
     const known = sharedReplies?.get(messageId);
     if (known?.bySelf) return { bySelf: true, shareId: known.messageId };
     if (posted.has(messageId)) return { bySelf: true, shareId: posted.get(messageId) ?? null };
     return known ? { bySelf: false, shareId: known.messageId } : null;
   };
-  /** The share may sit on an older page the main chat has not loaded. */
   const revealShare = (shareId: string) => {
     if (!onRevealShare?.(shareId)) toast.info(t(key('thread.shareNotLoaded')));
   };
   const attachmentScope = botGroupThreadDraftKey(group.id, rootId);
   const attachmentState = useAttachments(attachmentScope);
+  const { quoteDraft, setQuoteDraft, acceptQuote } = useBotGroupQuoteDraft(attachmentScope);
   const sendReply = async (input: Omit<Parameters<ChatServerApi['reply']>[0], 'groupId' | 'rootId'>) => {
     const owner = getDataOwnerGeneration();
-    const toMain = alsoSend;
+    const toMain = !topicMode && alsoSend;
     const result = await api().reply({ groupId: group.id, rootId, ...input });
     if (result.ok && isDataOwnerGenerationCurrent(owner)) {
       setAlsoSend(false);
-      // The topic receipt settles its own send; the optional main-chat copy has its own retry.
       if (toMain) void postToMain(result.messageId, true, { ...pendingBotGroupMessage({
         clientId: input.clientId, text: input.text, mentions: input.mentions,
         attachments: (input.attachments ?? []).map(file => botGroupAttachmentPreview({ ...file, ext: file.ext ?? '', size: file.size ?? 0 })), quote: null,
@@ -605,7 +810,29 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
     return result;
   };
   const onSent = useCallback(() => { refreshRef.current(); refreshBotGroups(); }, []);
-  // A component reply belongs to this thread; the composer's “also send” choice and draft stay intact.
+  const threadMessages = useMemo(
+    () => (root ? [root, ...realReplies] : realReplies),
+    [root, realReplies],
+  );
+  const {
+    editingMessageId,
+    startEdit: startEditThreadMessage,
+    editSession,
+  } = useBotGroupMessageEdit({
+    groupId: group.id,
+    scopeKey: `${group.id}:${rootId}`,
+    messages: threadMessages,
+    enabled: true,
+    readOnly,
+    sharing,
+    speakers: group.round?.speakers,
+    assistantDeviceWaits: group.assistantDeviceWaits,
+    hasOpenPlan: Boolean(
+      (group.openPlan && ['proposed', 'running', 'waiting'].includes(group.openPlan.status))
+      || group.plans?.some(plan => ['proposed', 'running', 'waiting'].includes(plan.status)),
+    ),
+    onSaved: onSent,
+  });
   const sendRichAnswer = async (text: string, sourceMessageId: string) => {
     if (readOnly || sharing) return false;
     const owner = getDataOwnerGeneration();
@@ -624,41 +851,65 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
     }
   };
 
-  // Follow new replies while the reader is at the bottom, including content that grows later.
+  const { pinToBottom } = processScroll;
   const lastKey = replyRows[replyRows.length - 1]?.id ?? '';
   useLayoutEffect(() => {
     const element = scrollRef.current;
-    if (element && stickToBottomRef.current) element.scrollTop = element.scrollHeight;
-  }, [lastKey, replyRows.length, root]);
+    if (element && stickToBottomRef.current) pinToBottom(element);
+    syncFollowFloating();
+  }, [lastKey, replyRows.length, root, pinToBottom, syncFollowFloating]);
   useEffect(() => {
     const scroller = scrollRef.current;
     const content = contentRef.current;
     if (!scroller || !content || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (stickToBottomRef.current) scroller.scrollTop = scroller.scrollHeight;
+      if (stickToBottomRef.current) pinToBottom(scroller);
+      syncFollowFloating();
     });
     observer.observe(content);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, []);
+  }, [pinToBottom, syncFollowFloating]);
 
-  const renderRow = (message: BotGroupTimelineMessage, continued: boolean) => {
-    const member = message.authorBotId ? memberById.get(message.authorBotId) : undefined;
-    const authorName = (member && !member.assistant && message.authorKind !== 'system' ? botGroupMemberDisplayName(member) : '') || message.authorName || member?.name || '';
+  const renderRow = (
+    message: BotGroupTimelineMessage,
+    continued: boolean,
+    inlineDate = false,
+    isRoot = false,
+    readReceipt?: { messageId: string; read: boolean },
+  ) => {
+    const isSelf = message.authorKind === 'user' && message.isSelf !== false;
+    const member = (message.authorBotId ? memberById.get(message.authorBotId) : undefined)
+      ?? (isSelf ? members.find(candidate => candidate.isSelf === true) : undefined);
+    const authorName = (member && !member.assistant && message.authorKind !== 'system' ? botGroupMemberDisplayName(member) : '')
+      || message.authorName
+      || member?.name
+      || (isSelf ? t('bots.dmThread.you') : '');
     const isOtherHuman = message.authorKind === 'user' && message.isSelf === false;
     const owned = isOtherHuman ? botGroupOwnedBotNames(member, members).join(separator) : '';
     const shared = message.id !== root?.id && !message.pending ? sharedState(message.id) : null;
     const onReveal = shared?.shareId ? () => revealShare(shared.shareId!) : undefined;
-    const postAction = readOnly || message.pending || message.id === root?.id || message.deleted || message.kind !== 'message' ? undefined
+    const postAction = topicMode || readOnly || message.pending || message.id === root?.id || message.deleted || message.kind !== 'message' ? undefined
       : shared?.bySelf ? onReveal && { key: 'reveal-in-main', label: t(key('thread.viewInMain')), icon: <CornerDownRight size={14} strokeWidth={2} className="shrink-0" />, onSelect: onReveal }
       : { key: 'post-to-main', label: t(key('thread.postToMain')), disabled: posting.has(message.id), icon: <MessageSquareShare size={14} strokeWidth={2} className="shrink-0" />, onSelect: () => void postToMain(message.id, false) };
+    const editable = !readOnly && isBotGroupMessageEditable(message);
+    const deleteAction = !readOnly && !message.pending && !message.deleted && message.canDelete && onDeleteMessage
+      ? { key: 'delete-message', label: t('bots.groupChat.timeline.deleteMessage'), icon: <Trash2 size={14} strokeWidth={2} className="shrink-0 text-[var(--error-fg)]" />, onSelect: () => void onDeleteMessage(message.id) }
+      : undefined;
+    const rowMenuActions = [postAction, deleteAction].filter((item): item is NonNullable<typeof item> => Boolean(item));
     return (
       <BotGroupTimelineItem
+        mentionReadGroupId={mentionReading && !editingMessageId && paneFocused && visible && threadMentionPaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
+        mentionReadThreadRootId={isRoot ? undefined : rootId}
+        firstRow={isRoot}
+        presentation="thread"
         pluginUi={pluginUi}
         message={message}
         continued={continued}
+        inlineDate={inlineDate}
+        timelineDay={inlineDate ? timelineDay : undefined}
         authorName={authorName}
-        avatar={{ name: authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }}
+        avatar={member ? { name: authorName, avatar: member.avatar ?? null, avatarUrl: member.avatarUrl, avatarColor: member.avatarColor ?? null } : undefined}
         ownerOf={owned || undefined}
         department={isOtherHuman ? member?.department ?? undefined : undefined}
         departmentPath={isOtherHuman ? member?.departmentPath ?? undefined : undefined}
@@ -669,14 +920,30 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
         shareScope={shareScope}
         sharing={sharing}
         readOnly={readOnly}
+        onEdit={editable ? () => startEditThreadMessage(message) : undefined}
+        edit={editingMessageId === message.id ? editSession ?? undefined : undefined}
         onRichSend={text => sendRichAnswer(text, message.id)}
         reactionGroupId={group.id}
         readersEnabled={group.supportsMessageReaders === true}
+        readReceiptMessageId={readReceipt?.messageId}
+        readReceiptRead={readReceipt?.read}
+        reactionReads={reactionReads}
         reactionRevision={messageReactionRevision(group, message.id)}
-        // A 话题 root may itself be a 引用回复; its original lives in the main timeline.
-        quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, quoteSources) : undefined}
+        onQuote={!sharing && !readOnly && !root?.deleted && !message.pending && isBotGroupMessageQuotable(message, rootId) ? () => {
+          setQuoteDraft(botGroupQuoteFromMessage(message));
+          composerRef.current?.mentionReplyAuthor(message.authorBotId);
+        } : undefined}
+        quoteDisplay={message.quote ? isRoot ? resolveBotGroupQuote(message.quote, quoteSources)
+          : resolveBotGroupQuote(message.quote, threadMessages, rootId) : undefined}
+        onLocateQuote={!isRoot ? quote => setQuoteFocus(previous => ({
+          messageId: quote.messageId, nonce: (previous?.nonce ?? 0) - 1, externalNonce: externalFocus?.nonce,
+        })) : undefined}
         onChanged={onChanged}
-        menuActions={postAction ? [postAction] : undefined}
+        assistantEnabled={group.assistantEnabled}
+        onMentionMember={!sharing ? onMentionMember : undefined}
+        onMemberContextMenu={!sharing ? onMemberContextMenu : undefined}
+        menuActions={rowMenuActions.length ? rowMenuActions : undefined}
+        runtimeFailures={failuresBySource.get(message.id)}
         footer={shared ? <button type="button" onClick={onReveal} disabled={!onReveal}
           className="-ml-1.5 inline-flex min-h-6 select-none items-center gap-1 self-start rounded-full px-1.5 text-12 text-[var(--text-tertiary)] outline-none transition-colors duration-[var(--motion-fast)] enabled:hover:bg-[var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
           <CornerDownRight size={12} aria-hidden />{t(key(shared.bySelf ? 'thread.postedBySelf' : 'thread.postedToMain'))}
@@ -685,64 +952,216 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
     );
   };
   const replyCount = Math.max(root?.replyCount ?? 0, realReplies.filter(reply => reply.kind === 'message').length);
-  // The first reply from someone else after where the reader had read; only worth a divider
-  // when older replies sit above it.
   const firstNewIndex = readBefore === null ? -1 : replyRows.findIndex(message => message.sequence > readBefore && !message.isSelf && !message.deleted && message.authorKind !== 'system');
   const firstNewId = firstNewIndex > 0 ? replyRows[firstNewIndex]!.id : null;
   const navigateTimeline = (navigate: () => void) => {
     const wasFollowing = stickToBottomRef.current;
     navigate();
-    // Wheel/End can resume before a scroll event, or without any displacement.
-    // Use the existing coalesced reader once for every return to visible replies.
     if (!wasFollowing && stickToBottomRef.current) refreshRef.current();
+    acknowledgeTaskResults();
   };
 
+  const onRootResolvedRef = useRef(onRootResolved);
+  onRootResolvedRef.current = onRootResolved;
+  useEffect(() => {
+    if (root) onRootResolvedRef.current?.(root);
+  }, [root]);
+
   const liveEntries = interleaveBotGroupWork(replyRows, sharing ? [] : speakers);
+  const awaitingReplies = visible && !hasRead && !cacheHydrated && !error && liveEntries.length === 0
+    && (root === null || (root.replyCount ?? 1) > 0);
+  useEffect(() => {
+    if (!awaitingReplies) {
+      setShowSkeleton(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowSkeleton(true), THREAD_SKELETON_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [awaitingReplies]);
+  useLayoutEffect(() => {
+    if (!startedEmptyRef.current || liveEntries.length === 0) return;
+    startedEmptyRef.current = false;
+    const node = contentRef.current;
+    if (!node) return;
+    node.dataset.repliesRevealing = 'true';
+    window.clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = window.setTimeout(() => {
+      delete node.dataset.repliesRevealing;
+    }, THREAD_REVEAL_MS);
+  }, [liveEntries.length]);
+  useEffect(() => () => {
+    window.clearTimeout(revealTimerRef.current);
+  }, []);
+  const isEntryContinued = (index: number): boolean => {
+    const entry = liveEntries[index];
+    if (!entry || entry.kind !== 'message') return false;
+    const hasMask = Boolean(entry.value.maskAttribution || mask?.attributions[entry.value.id]);
+    return !hasMask
+      && liveEntries[index - 1]?.kind !== 'work'
+      && firstNewId !== entry.value.id
+      && (layout.get(entry.value.id)?.continued ?? false);
+  };
+  const mergedReadReceipts = new Map<string, { messageId: string; read: boolean }>();
+  for (let i = 0; i < liveEntries.length; i++) {
+    const entry = liveEntries[i]!;
+    if (entry.kind !== 'message' || isEntryContinued(i)) continue;
+    let latest: BotGroupTimelineMessage | null = hasBotGroupReadMark(entry.value) ? entry.value : null;
+    for (let j = i + 1; j < liveEntries.length && isEntryContinued(j); j++) {
+      const next = liveEntries[j]!;
+      if (next.kind === 'message' && hasBotGroupReadMark(next.value)) latest = next.value;
+    }
+    if (latest) mergedReadReceipts.set(entry.value.id, { messageId: latest.id, read: latest.readByOthers! });
+  }
   const executionSpeakers = liveEntries.flatMap(entry => entry.kind === 'work' && entry.value.activity !== 'planning' ? [entry.value] : []);
   const canStopMine = executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) && group.round.canStop !== false;
+  const autoOpenSpeaker = botGroupAutoOpenSpeaker(executionSpeakers);
   const stopSpeaker = [...executionSpeakers].reverse().find(speaker => group && canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }));
-  return <ThreadPanel inlineActions={false} panelRef={panelRef} resize={resize} onClose={onClose} actions={<>
-            {following !== undefined ? (
-              <Tip text={t(key(following ? 'thread.unfollowTip' : 'thread.followTip'))}>
-                <Button variant="secondary" tone="quiet" size="sm" aria-pressed={following} data-thread-follow=""
-                  className={cn('gap-1.5 px-2.5', following ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}
-                  onClick={() => void toggleFollowing()}>
-                  {following ? <BellRing size={14} aria-hidden /> : <Bell size={14} aria-hidden />}
-                  {t(key(following ? 'thread.following' : 'thread.follow'))}
-                </Button>
-              </Tip>
-            ) : null}
-        </>}>
-        <div ref={scrollRef} onCopy={copyChatSelection} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-3"
-          onClickCapture={processScroll.onClickCapture}
-          onWheel={event => navigateTimeline(() => processScroll.onWheel(event))}
-          onKeyDown={event => navigateTimeline(() => processScroll.onKeyDown(event))}
-          onPointerDown={processScroll.onPointerDown}
-          onPointerUp={processScroll.onPointerUp}
-          onPointerCancel={processScroll.onPointerUp}
-          onScroll={event => navigateTimeline(() => {
-            stickToBottomRef.current = processScroll.onScroll(event);
-          })}>
+  const selfMember = members.find(member => member.isSelf === true);
+  const replySlowmodeSeconds = activeBotGroupSlowmodeSeconds({
+    supportsSlowmode: group.supportsSlowmode,
+    chatMode: group.chatMode,
+    threadRootId: rootId,
+    slowmodeSeconds: group.slowmodeSeconds,
+    topicPostSlowmodeSeconds: group.topicPostSlowmodeSeconds,
+    viewerRole: selfMember?.role ?? null,
+    viewerActorKind: selfMember?.actorKind ?? null,
+  });
+  const replySelfLastSentAt = useMemo(() => {
+    let latest = 0;
+    for (const reply of realReplies) {
+      if (!reply.deleted && reply.isSelf && reply.kind === 'message' && reply.createdAt > latest) {
+        latest = reply.createdAt;
+      }
+    }
+    return latest || null;
+  }, [realReplies]);
+  const canToggleLock = Boolean(root && !root.deleted && root.canLock && onToggleLockTopic && !readOnly);
+  const renderLockControl = (compact: boolean) => {
+    if (!canToggleLock || !root) return undefined;
+    return (
+      <Tip text={t(root.locked ? 'bots.groupChat.timeline.unlockTopic' : 'bots.groupChat.timeline.lockTopic')}>
+        <Button
+          variant="secondary"
+          tone="quiet"
+          size={compact ? 'xs' : 'sm'}
+          data-testid="bot-group-thread-lock-toggle"
+          className={cn(
+            compact ? 'gap-1 px-1.5 text-12 font-normal' : 'gap-1.5 px-2.5',
+            'text-[var(--text-secondary)]',
+          )}
+          onClick={() => void onToggleLockTopic!(root)}
+        >
+          {root.locked ? <Unlock size={compact ? 13 : 14} aria-hidden /> : <Lock size={compact ? 13 : 14} aria-hidden />}
+          {t(root.locked ? 'bots.groupChat.timeline.unlockTopic' : 'bots.groupChat.timeline.lockTopic')}
+        </Button>
+      </Tip>
+    );
+  };
+  const renderFollowControl = (placement: 'header' | 'inline' | 'floating') => {
+    if (following === undefined) return undefined;
+    const compact = placement !== 'header';
+    return (
+      <Tip text={t(key(following ? 'thread.unfollowTip' : 'thread.followTip'))}>
+        <Button
+          variant="secondary"
+          tone={placement === 'floating' ? 'default' : 'quiet'}
+          size={compact ? 'xs' : 'sm'}
+          aria-pressed={following}
+          data-thread-follow=""
+          data-thread-follow-floating={placement === 'floating' ? '' : undefined}
+          className={cn(
+            placement === 'inline'
+              ? '-mr-1.5 gap-1 px-1.5 text-12 font-normal'
+              : placement === 'floating'
+                ? 'pointer-events-auto gap-1.5 rounded-full px-2.5 text-12 font-normal'
+                : 'gap-1.5 px-2.5',
+            following ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]',
+          )}
+          onClick={() => void toggleFollowing()}
+        >
+          {following ? <BellRing size={compact ? 13 : 14} aria-hidden /> : <Bell size={compact ? 13 : 14} aria-hidden />}
+          {t(key(following ? 'thread.following' : 'thread.follow'))}
+        </Button>
+      </Tip>
+    );
+  };
+  const renderThreadActions = (placement: 'header' | 'inline') => {
+    const lockControl = renderLockControl(placement === 'inline');
+    const followControl = renderFollowControl(placement);
+    if (!lockControl && !followControl) return undefined;
+    if (lockControl && followControl) {
+      return <div className="flex items-center gap-1">{lockControl}{followControl}</div>;
+    }
+    return lockControl ?? followControl;
+  };
+  return <ThreadPanel inlineActions={false} embedded={embedded} onFocusCapture={event => {
+    if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable="true"]')) pauseMentionReading();
+  }} panelRef={panelRef} resize={resize} onClose={onClose}
+    leading={onBack ? (
+      <Tip text={t(key('thread.backToList'))}>
+        <Button variant="secondary" tone="quiet" size="md"
+          className="-ml-2 w-8 rounded-none px-0 [&::before]:rounded-full"
+          aria-label={t(key('thread.backToList'))} onClick={onBack}>
+          <ArrowLeft size={16} aria-hidden />
+        </Button>
+      </Tip>
+    ) : undefined}
+    actions={inlineFollow ? undefined : renderThreadActions('header')}>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {inlineFollow && followFloating && following !== undefined ? (
+            <div className="pointer-events-none absolute right-4 top-2.5 z-raised flex justify-end">
+              {renderFollowControl('floating')}
+            </div>
+          ) : null}
+          <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
+            onPointerDownCapture={event => {
+              if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true);
+            }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-3"
+            onClickCapture={processScroll.onClickCapture}
+            onWheel={event => { mentionPositionLocked.current = false; if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onWheel(event)); }}
+            onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) { mentionPositionLocked.current = false; setMentionReading(true); } navigateTimeline(() => processScroll.onKeyDown(event)); }}
+            onPointerDown={event => { mentionPositionLocked.current = false; processScroll.onPointerDown(event); }}
+            onPointerUp={processScroll.onPointerUp}
+            onPointerCancel={processScroll.onPointerUp}
+            onScroll={event => {
+              navigateTimeline(() => {
+                const following = processScroll.onScroll(event);
+                stickToBottomRef.current = !mentionPositionLocked.current && following;
+              });
+              syncFollowFloating();
+            }}>
           <div ref={contentRef} className="flex min-w-0 flex-col">
             <ThreadMessageWindow items={[
-              { key: 'root', messageId: root?.id },
+              { key: 'root', messageId: root?.id, keepMounted: Boolean(root?.id && editingMessageId === root.id) },
               ...(hasMore ? [{ key: 'earlier' }] : []),
               ...liveEntries.map(entry => entry.kind === 'work'
                 ? { key: `work:${entry.value.executionId ?? entry.value.member.botId}`, keepMounted: true }
-                : { key: adoptedKeysRef.current.get(entry.value.id) ?? entry.value.id, messageId: entry.value.id }),
-            ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} focus={focus} onLocated={onLocated}
+                : {
+                    key: adoptedKeysRef.current.get(entry.value.id) ?? entry.value.id,
+                    messageId: entry.value.id,
+                    keepMounted: editingMessageId === entry.value.id,
+                  }),
+            ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} viewportVisible={visible} focus={locatedFocus} onLocated={onLocated}
               renderItem={itemIndex => {
-                if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies">
-                  {rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false)}</Fragment>)}
+                if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies" action={inlineFollow ? renderThreadActions('inline') : undefined}>
+                  {rootRows.length > 0
+                    ? rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false, true, true)}</Fragment>)
+                    : showSkeleton && awaitingReplies ? <ThreadMessageSkeletonRow lines={THREAD_SKELETON_ROWS[0]} firstRow /> : null}
                 </ThreadPanelRoot>;
-                if (hasMore && itemIndex === 1) return <div className="mt-2"><Button variant="secondary" size="sm" onClick={() => void read(replies[0]?.sequence)}>{t('bots.groupChat.timeline.loadEarlier')}</Button></div>;
+                if (hasMore && itemIndex === 1) return <div className="mt-2"><Button variant="secondary" size="sm" onClick={() => void read(pageBefore ?? replies[0]?.sequence)}>{t('bots.groupChat.timeline.loadEarlier')}</Button></div>;
                 const index = itemIndex - 1 - Number(hasMore);
                 const entry = liveEntries[index]!;
               if (entry.kind === 'work') {
                 const speaker = entry.value;
                 return <Fragment key={`work:${speaker.executionId ?? speaker.member.botId}`}>
                   <BotGroupProgressStrip step={null} speakers={[speaker]} onStop={onStop} stopping={stopping}
+                    onViewSession={onViewSession}
+                    autoExpand={speaker === autoOpenSpeaker}
                     canStop={canStopMine} showStop={speaker === stopSpeaker}
+                    assistantEnabled={group.assistantEnabled}
+                    readOnly={readOnly}
+                    onMentionMember={!sharing ? onMentionMember : undefined}
+                    onMemberContextMenu={!sharing ? onMemberContextMenu : undefined}
                     stopPending={stopping || executionSpeakers.filter(item => canStopBotGroupSpeaker(group, { ...item, botId: item.member.botId })).every(item => item.stopping || item.executionStatus === 'stopping')} />
                   <BotGroupSpeakerInteraction speaker={speaker} />
                 </Fragment>;
@@ -750,29 +1169,85 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
               const message = entry.value;
               return <Fragment key={adoptedKeysRef.current.get(message.id) ?? message.id}>
                 {message.id === firstNewId ? (
-                  <div data-testid="bot-group-thread-new-replies" className="mt-3 flex select-none items-center gap-3 text-12 font-medium text-[var(--text-primary)]">
-                    <span className="flex shrink-0 items-center gap-1.5"><span aria-hidden className="size-1.5 rounded-full bg-[var(--bot-unread-bg)]" />{t(key('thread.newSeparator'))}</span>
-                    <span aria-hidden className="h-px flex-1 bg-[var(--border-default)]" />
-                  </div>
+                  <BotGroupUnreadDivider thread />
                 ) : null}
-                {renderRow(message, liveEntries[index - 1]?.kind !== 'work' && firstNewId !== message.id && (layout.get(message.id)?.continued ?? false))}
+                {renderRow(
+                  message,
+                  isEntryContinued(index),
+                  layout.get(message.id)?.inlineDate ?? false,
+                  false,
+                  mergedReadReceipts.get(message.id),
+                )}
               </Fragment>;
               }} />
+            {showSkeleton && awaitingReplies ? (
+              <ThreadRepliesSkeleton count={Math.min(Math.max(root?.replyCount ?? 2, 1), 3)} label={t('ccAgent.common.loading')} />
+            ) : null}
+            </div>
           </div>
         </div>
-        {sharing ? <ShareSelectionBar sessionId={shareScope} barWidth="100%"
-          getContentWidth={() => contentRef.current?.querySelector('article')?.getBoundingClientRect().width ?? 400} /> : <>
-          {error && <div role="alert" className="flex items-center gap-2 px-4 pt-3 text-13 text-[var(--error-fg)]">
-            <span className="min-w-0 flex-1">{error}</span>
-            <Button variant="secondary" size="sm" compact onClick={() => refreshRef.current()}>{t('commonUi.retry')}</Button>
-          </div>}
-          {/* Kept apart from read errors: a thread refresh must not hide the retry. */}
-          {unposted.size > 0 && <div role="alert" className="mb-2 px-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-13 text-[var(--error-fg)]">
-            <span className="min-w-0">{t(key('thread.alsoSendFailed'), { count: unposted.size })}</span>
-            <Button variant="secondary" size="sm" compact disabled={readOnly} loading={[...unposted].some(id => posting.has(id))} onClick={() => void retryUnposted()}>
-              {t(key('thread.retryPost'))}</Button>
-          </div>}
-            <BotGroupComposer allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+        {sharing ? (
+          <div className="shrink-0 pb-5">
+            <ShareSelectionBar sessionId={shareScope} barWidth="100%"
+              getContentWidth={() => {
+                const article = contentRef.current?.querySelector('article');
+                return article?.parentElement?.getBoundingClientRect().width ?? article?.getBoundingClientRect().width ?? 400;
+              }} />
+          </div>
+        ) : <>
+          {error && (
+            <ErrorNotice
+              role="alert"
+              className="mx-4 mt-3"
+              message={error}
+              actions={
+                <Button variant="secondary" size="sm" compact onClick={() => refreshRef.current()}>
+                  {t('commonUi.retry')}
+                </Button>
+              }
+            />
+          )}
+          {unposted.size > 0 && (
+            <ErrorNotice
+              role="alert"
+              className="mx-4 mt-3 mb-2"
+              message={t(key('thread.alsoSendFailed'), { count: unposted.size })}
+              actions={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  compact
+                  disabled={readOnly}
+                  loading={[...unposted].some(id => posting.has(id))}
+                  onClick={() => void retryUnposted()}
+                >
+                  {t(key('thread.retryPost'))}
+                </Button>
+              }
+            />
+          )}
+          {root?.deleted ? (
+            <p role="status" className="border-t border-[var(--border-default)] px-4 py-3 text-center text-13 text-[var(--text-tertiary)]">
+              {t('bots.groupChat.errors.topicRootDeleted')}
+            </p>
+          ) : root?.locked ? (
+            <div
+              role="status"
+              data-testid="bot-group-thread-locked-notice"
+              className="flex items-center justify-center gap-3 border-t border-[var(--border-default)] px-4 py-3 text-13 text-[var(--text-secondary)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Lock size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+                <span>{t('bots.groupChat.errors.topicLocked')}</span>
+              </span>
+              {canToggleLock && root ? (
+                <Button variant="secondary" size="sm" compact type="button" onClick={() => void onToggleLockTopic!(root)}>
+                  {t('bots.groupChat.timeline.unlockTopic')}
+                </Button>
+              ) : null}
+            </div>
+          ) : (
+            <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
               mode="thread"
               groupId={group.id}
               draftKey={attachmentScope}
@@ -781,19 +1256,41 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
               members={members}
               running={false}
               disabled={readOnly}
-              footerStart={sending => (
-                // Applied with the next reply: shared Checkbox in a label row (DESIGN.md §4, B-10).
+              slowmodeSeconds={replySlowmodeSeconds}
+              slowmodeScope="message"
+              slowmodeSelfLastSentAt={replySelfLastSentAt}
+              footerStart={topicMode ? undefined : sending => (
                 <label className={cn('inline-flex min-h-7 min-w-0 select-none items-center gap-2 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)]',
                   sending || readOnly ? 'opacity-50' : 'cursor-pointer hover:text-[var(--text-primary)]')}>
-                  <Checkbox checked={alsoSend} disabled={sending || readOnly} onChange={event => setAlsoSend(event.currentTarget.checked)} />
+                  <Checkbox checked={alsoSend} disabled={sending || readOnly} onChange={event => {
+                    pauseMentionReading();
+                    setAlsoSend(event.currentTarget.checked);
+                  }} />
                   <span className="min-w-0 truncate" title={t(key('thread.alsoSend'))}>{t(key('thread.alsoSend'))}</span>
                 </label>
               )}
+              quote={quoteDraft ? { view: quoteDraft, display: resolveBotGroupQuote(quoteDraft, threadMessages, rootId) } : null}
+              onQuoteChange={setQuoteDraft}
+              onQuoteAccepted={acceptQuote}
               sendReply={sendReply}
               onSendStart={onSendStart}
               onSendSettled={onSendSettled}
               onSent={onSent}
+              onDraftEditing={pauseMentionReading}
             />
+          )}
         </>}
+        <BotGroupMemberContextMenu
+          state={memberContextMenu}
+          canMention={canMentionBotGroupMember(memberContextMenu?.member, {
+            assistantEnabled: group.assistantEnabled,
+            readOnly,
+          })}
+          canOpenDirectChat={Boolean(onOpenBotChat && canOpenBotChat?.(memberContextMenu?.member))}
+          onClose={closeMemberContextMenu}
+          onMention={member => onMentionMember(member.botId)}
+          onFocusComposer={() => composerRef.current?.focus()}
+          onOpenDirectChat={onOpenBotChat}
+        />
   </ThreadPanel>;
 }

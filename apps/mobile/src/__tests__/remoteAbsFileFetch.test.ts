@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import {
   adaptTextFilePreviewResult,
+  fetchRemoteAbsFileToMedia,
   fetchRemoteAbsFileToUrl,
   fetchRemoteAbsFileOnce,
   readRemoteTextFilePreview,
@@ -18,8 +19,6 @@ vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
   },
 }));
 
-// Unit: exercise the actual RPC → file fallback, rather than only adapting the
-// RPC shape. A legal large reply used to fail before reaching the text reader.
 describe('large text preview', () => {
   const setup = () => {
     const { deps, fetchRemoteMedia, presignGet } = makeDeps();
@@ -75,7 +74,6 @@ describe('large text preview', () => {
   });
 });
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -128,8 +126,6 @@ describe('fetchRemoteAbsFileToUrl', () => {
     } finally { clearPeerMedia(); }
   });
 
-  // Unit regression: cancelling HTML preparation while opening a link must not
-  // enqueue the file read once that link eventually opens.
   it('does not start a preview file read after cancellation during link setup', async () => {
     const { deps, openLink, fetchRemoteMedia } = makeDeps();
     const controller = new AbortController();
@@ -195,7 +191,6 @@ describe('fetchRemoteAbsFileToUrl', () => {
     vi.useFakeTimers({ now: Date.now() });
     try {
       const { deps, fetchRemoteMedia } = makeDeps({
-        // presign 给足 2 小时,确保重取是 TTL 驱动而不是 presign 过期驱动。
         expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
       });
       await fetchRemoteAbsFileToUrl(deps, '/tmp/shot.png');
@@ -213,7 +208,6 @@ describe('fetchRemoteAbsFileToUrl', () => {
       await fetchRemoteAbsFileToUrl(deps, `/tmp/file-${i}.png`);
     }
     expect(fetchRemoteMedia).toHaveBeenCalledTimes(65);
-    // 第 0 个已被逐出 → 再次请求触发重新取件;第 64 个仍在缓存。
     await fetchRemoteAbsFileToUrl(deps, '/tmp/file-0.png');
     expect(fetchRemoteMedia).toHaveBeenCalledTimes(66);
     await fetchRemoteAbsFileToUrl(deps, '/tmp/file-64.png');
@@ -222,7 +216,6 @@ describe('fetchRemoteAbsFileToUrl', () => {
 
   it('presign 已临期(安全窗内)时重新取件', async () => {
     const { deps, fetchRemoteMedia } = makeDeps({
-      // 30s 后过期,落在 isResolvedRemoteMediaFresh 的 60s 安全窗内 → 视为不新鲜。
       expiresAt: new Date(Date.now() + 30 * 1000).toISOString(),
     });
     await fetchRemoteAbsFileToUrl(deps, '/tmp/shot.png');
@@ -237,6 +230,45 @@ describe('fetchRemoteAbsFileToUrl', () => {
       `xdt-file://open?path=${encodeURIComponent('C:\\tmp\\shot.png')}`,
       expect.objectContaining({ beforeFetch: expect.any(Function) }),
     );
+  });
+
+  it('forwards mediaKind video, videoCompat mp4, reusable true, and reuses ossKey across transient presign failures', async () => {
+    const fetchRemoteMedia = vi.fn<RemoteAbsFileFetchDeps['maker']['fetchRemoteMedia']>(async () => ({
+      ossKey: 'oss/webm-compat',
+      mimeType: 'video/mp4',
+      size: 4096,
+    }));
+    const presignGet = vi.fn()
+      .mockRejectedValueOnce(new Error('presign timeout'))
+      .mockResolvedValueOnce({
+        getUrl: 'https://oss.example/get/webm-compat.mp4',
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      });
+    const deps: RemoteAbsFileFetchDeps = {
+      maker: { fetchRemoteMedia },
+      deviceId: `dev-video-${Math.random().toString(36).slice(2)}`,
+      openLink: vi.fn(async () => undefined),
+      presignGet,
+      mediaKind: 'video',
+      videoCompat: 'mp4',
+    };
+
+    await expect(fetchRemoteAbsFileToMedia(deps, '/tmp/drizzle-cross.webm')).rejects.toThrow('presign timeout');
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(1);
+    expect(fetchRemoteMedia).toHaveBeenCalledWith(
+      `xdt-file://open?path=${encodeURIComponent('/tmp/drizzle-cross.webm')}`,
+      expect.objectContaining({
+        playback: true,
+        reusable: true,
+        videoCompat: 'mp4',
+      }),
+    );
+
+    const media = await fetchRemoteAbsFileToMedia(deps, '/tmp/drizzle-cross.webm');
+    expect(media.url).toBe('https://oss.example/get/webm-compat.mp4');
+    expect(media.mimeType).toBe('video/mp4');
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(1);
+    expect(presignGet).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -282,5 +314,135 @@ describe('adaptTextFilePreviewResult', () => {
       code: 'READ_FAILED',
       message: 'EACCES: permission denied',
     });
+  });
+});
+
+describe('readRemoteTextFilePreview (SSH outside-workdir)', () => {
+  const ssh = { sessionId: 'sess-ssh', remoteHostId: 'host-1', workdir: '/home/u/proj' };
+
+  it('skips local readPreview and decodes inline SSH text bytes via media:fetch', async () => {
+    const text = '# remote outside note\nhello';
+    const raw = Buffer.from(text, 'utf8');
+    const readPreview = vi.fn();
+    const fetchRemoteMedia = vi.fn().mockResolvedValue({
+      ossKey: '',
+      mimeType: 'text/markdown',
+      size: raw.byteLength,
+      inlineBase64: raw.toString('base64'),
+    });
+    const res = await readRemoteTextFilePreview(
+      {
+        deviceId: 'host-desktop',
+        maker: { fetchRemoteMedia },
+        openLink: vi.fn().mockResolvedValue(undefined),
+        presignGet: vi.fn(),
+        readPreview,
+        isCurrent: () => true,
+      },
+      '/tmp/outside.md',
+      new AbortController().signal,
+      ssh,
+    );
+    expect(readPreview).not.toHaveBeenCalled();
+    expect(fetchRemoteMedia).toHaveBeenCalledWith(
+      expect.stringContaining('sessionId=sess-ssh&remoteHostId=host-1'),
+      expect.objectContaining({ stream: false, revalidate: true }),
+    );
+    expect(res).toEqual({ success: true, data: text, size: raw.byteLength, limitMb: 10 });
+  });
+
+  it('maps [MEDIA_SOURCE_MISSING] to not_found and [PERMISSION_DENIED] to forbidden on SSH', async () => {
+    const makeBase = (err: Error) => ({
+      deviceId: 'host-desktop',
+      maker: { fetchRemoteMedia: vi.fn().mockRejectedValue(err) },
+      openLink: vi.fn().mockResolvedValue(undefined),
+      presignGet: vi.fn(),
+      readPreview: vi.fn(),
+      isCurrent: () => true,
+    });
+    expect(
+      await readRemoteTextFilePreview(
+        makeBase(new Error('[MEDIA_SOURCE_MISSING] not found')),
+        '/tmp/missing.md',
+        new AbortController().signal,
+        ssh,
+      ),
+    ).toMatchObject({ success: false, reason: 'not_found' });
+
+    expect(
+      await readRemoteTextFilePreview(
+        makeBase(new Error('[PERMISSION_DENIED] blocked')),
+        '/etc/passwd',
+        new AbortController().signal,
+        ssh,
+      ),
+    ).toMatchObject({ success: false, reason: 'forbidden' });
+
+    expect(
+      await readRemoteTextFilePreview(
+        makeBase(new Error('[PERMISSION_DENIED] SSH 媒体取回失败（403）：资源超出取件大小上限')),
+        '/tmp/large.md',
+        new AbortController().signal,
+        ssh,
+      ),
+    ).toMatchObject({ success: false, reason: 'oversize' });
+  });
+});
+
+describe('fetchRemoteAbsFileToMedia expired URL refresh vs skipCache', () => {
+  it('re-checks desktop reusable cache without skipCache when a signed URL expires, and passes skipCache when forced', async () => {
+    const fetchRemoteMedia = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ossKey: 'oss/abs-reusable',
+        mimeType: 'video/mp4',
+        size: 64_000,
+      })
+      .mockResolvedValueOnce({
+        ossKey: 'oss/abs-reusable',
+        mimeType: 'video/mp4',
+        size: 64_000,
+      })
+      .mockResolvedValueOnce({
+        ossKey: 'oss/abs-forced',
+        mimeType: 'video/mp4',
+        size: 64_000,
+      });
+    const presignGet = vi
+      .fn()
+      .mockResolvedValueOnce({
+        getUrl: 'https://cdn.example/abs-v1.mp4',
+        expiresAt: new Date(Date.now() - 10_000).toISOString(),
+      })
+      .mockResolvedValueOnce({
+        getUrl: 'https://cdn.example/abs-v2.mp4',
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      })
+      .mockResolvedValueOnce({
+        getUrl: 'https://cdn.example/abs-v3.mp4',
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      });
+    const baseDeps = {
+      maker: { fetchRemoteMedia },
+      deviceId: 'abs-refresh-dev',
+      mediaKind: 'video' as const,
+      videoCompat: 'mp4' as const,
+      openLink: vi.fn().mockResolvedValue(undefined),
+      presignGet,
+    };
+
+    const first = await fetchRemoteAbsFileToMedia(baseDeps, '/tmp/abs-refresh.webm');
+    expect(first.url).toBe('https://cdn.example/abs-v1.mp4');
+
+    const refreshed = await fetchRemoteAbsFileToMedia(baseDeps, '/tmp/abs-refresh.webm');
+    expect(refreshed.url).toBe('https://cdn.example/abs-v2.mp4');
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(2);
+    expect(fetchRemoteMedia.mock.calls[1]?.[1]).toMatchObject({ reusable: true });
+    expect(fetchRemoteMedia.mock.calls[1]?.[1]?.skipCache).toBeUndefined();
+
+    const forced = await fetchRemoteAbsFileToMedia({ ...baseDeps, skipCache: true }, '/tmp/abs-refresh.webm');
+    expect(forced.url).toBe('https://cdn.example/abs-v3.mp4');
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(3);
+    expect(fetchRemoteMedia.mock.calls[2]?.[1]).toMatchObject({ skipCache: true });
   });
 });

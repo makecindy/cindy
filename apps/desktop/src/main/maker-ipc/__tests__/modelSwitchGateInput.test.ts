@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   describeModelWindowGateFailure,
+  resolveFinalPiSwitchWindow,
   resolveModelSwitchContextTokens,
   resolveModelSwitchWindows,
 } from '../modelSwitchGateInput';
 
-// The window gate's input the desktop's model change and the Node Host's share. A shrink is judged
-// only on verified windows (Pi's current window only from its runtime), and the running runtime's
-// usage counts only when it is authoritative; otherwise the task row's reading stands.
 describe('model switch gate input', () => {
   const windows: Record<string, number> = { 'big/model': 200_000, 'small/model': 32_000 };
   const resolveRouteWindow = (_kind: string, modelId: string, pid: string | null) =>
@@ -31,6 +29,18 @@ describe('model switch gate input', () => {
       .toEqual({ verifiedTargetWindow: 64_000, verifiedCurrentWindow: undefined });
   });
 
+  it('uses the final native Pi window when owner-local metadata is missing, including a smaller window', () => {
+    expect(resolveFinalPiSwitchWindow(32_000, null, false)).toBe(32_000);
+    expect(resolveFinalPiSwitchWindow(128_000, 32_000, false)).toBe(32_000);
+    expect(resolveFinalPiSwitchWindow(32_000, 128_000, false)).toBe(32_000);
+    expect(resolveFinalPiSwitchWindow(32_000, null, true)).toBeUndefined();
+  });
+
+  it.each([undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY])('rejects an invalid final native Pi window: %s', reported => {
+    expect(resolveFinalPiSwitchWindow(reported, null, false)).toBeUndefined();
+    expect(resolveFinalPiSwitchWindow(reported, 128_000, false)).toBeUndefined();
+  });
+
   it('resolves the current window on the task\'s own source provider', () => {
     expect(resolveModelSwitchWindows({ ...base, runtimeAgentKind: 'codex' }).verifiedCurrentWindow).toBe(200_000);
     expect(resolveModelSwitchWindows({ ...base, runtimeAgentKind: 'codex', currentProviderId: 'other' }).verifiedCurrentWindow)
@@ -51,12 +61,7 @@ describe('model switch gate input', () => {
     expect(resolveModelSwitchContextTokens({ contextTokens: null }, undefined)).toEqual({ contextTokensKnown: false, contextTokens: 0 });
   });
 
-  // A remote owner selection that would rebuild native context is refused unless every window is
-  // verified. The refusal names the first failing check so the user can tell an unset model window
-  // from a Pi that merely cannot hot-switch.
   describe('model window gate refusal', () => {
-    // Regression: a remote owner's Claude switch after quota exhaustion must not
-    // be rejected merely because the old provider lacks window metadata (unit).
     it.each([
       { verifiedCurrentWindow: undefined },
       { targetContextWindow: undefined },
@@ -78,6 +83,29 @@ describe('model switch gate input', () => {
       expect(describeModelWindowGateFailure({ ...base, piPreview: { action: 'hot' } })).toBeNull();
       expect(describeModelWindowGateFailure(base)).toBeNull();
       expect(describeModelWindowGateFailure({ ...base, runtimeAgentKind: 'claude-code', piPreview: undefined })).toBeNull();
+    });
+
+    it.each(['hot', 'refresh'])('allows an owner-local Pi %s to read the target window from the final runtime', action => {
+      const unknownTarget = {
+        ...base, model: 'chatgpt/gpt-6.2-sol', targetRouteProviderId: 'openai',
+        targetContextWindow: undefined, piPreview: { action },
+      };
+      expect(describeModelWindowGateFailure({ ...unknownTarget, allowRuntimeTargetWindow: true })).toBeNull();
+      expect(describeModelWindowGateFailure(unknownTarget)?.category).toBe('target-window-unverified');
+      expect(describeModelWindowGateFailure({ ...unknownTarget, allowRuntimeTargetWindow: true,
+        contextTokensKnown: false })?.category).toBe('context-usage-unknown');
+      expect(describeModelWindowGateFailure({ ...unknownTarget, allowRuntimeTargetWindow: true,
+        verifiedCurrentWindow: undefined })?.category).toBe('current-window-unverified');
+    });
+
+    it.each(['rebuild', 'unavailable', undefined])('does not bypass missing target metadata for Pi preview %s', action => {
+      expect(describeModelWindowGateFailure({ ...base, targetContextWindow: undefined,
+        allowRuntimeTargetWindow: true, piPreview: { action } })?.category).toBe('target-window-unverified');
+    });
+
+    it('does not bypass unknown target metadata for an Orca worker rebuild', () => {
+      expect(describeModelWindowGateFailure({ ...base, targetContextWindow: undefined,
+        allowRuntimeTargetWindow: true, rebuildLiveOrcaWorker: true })?.category).toBe('target-window-unverified');
     });
 
     it('names an unverified target model by route, in the gate\'s check order', () => {

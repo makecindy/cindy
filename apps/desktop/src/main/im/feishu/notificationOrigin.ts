@@ -1,9 +1,11 @@
-/** Links private bot notification receipts to their original Cindy session, independently of /ctr. */
-import { and, eq } from 'drizzle-orm';
+import { readChannelReplyInput } from '../shared/replyInput';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { FeishuIM, IMMessageEvent } from '@cindy/im';
 import { getDbClient } from '../../localDb/client/current';
-import { imNotificationOrigins, sessions } from '../../localDb/schema';
+import { botProfiles, botSessionLinks, imNotificationOrigins, sessions } from '../../localDb/schema';
+import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { createLogger } from '../../logger';
+import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
 import {
   captureImAccountGeneration,
   isImAccountGenerationCurrent,
@@ -13,6 +15,70 @@ import {
 
 const log = createLogger('im:feishu:notification');
 const sending = new Map<string, Set<Promise<unknown>>>();
+
+export async function hasFeishuOutputAssociation(
+  sessionId: string, { includeNotifications = false }: { includeNotifications?: boolean } = {},
+): Promise<boolean> {
+  const generation = captureImAccountGeneration();
+  if (generation === null) throw new ImAccountScopeClosedError();
+  const db = getDbClient();
+  const [row] = await db.drizzle.select({ source: sessions.source }).from(sessions)
+    .where(eq(sessions.id, sessionId)).limit(1);
+  const [notification] = includeNotifications ? await db.drizzle.select({ sessionId: imNotificationOrigins.sessionId }).from(imNotificationOrigins)
+    .where(and(eq(imNotificationOrigins.channel, 'feishu'), eq(imNotificationOrigins.sessionId, sessionId))).limit(1) : [];
+  const links = await db.drizzle.select({ routeKey: botSessionLinks.routeKey }).from(botSessionLinks)
+    .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.role, 'channel'), isNull(botSessionLinks.archivedAt))).limit(8);
+  if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
+  return row?.source === 'feishu' || !!notification || links.some(link => link.routeKey?.startsWith('im:feishu:'));
+}
+
+export async function readFeishuReplyInput(sessionId: string, clientId: string): Promise<ImMessageSource | null> {
+  const input = await readChannelReplyInput(sessionId, clientId);
+  return input?.im === 'feishu' || input?.im === 'lark' ? input : null;
+}
+
+export async function resolveFeishuReplyInput(
+  im: FeishuIM, sessionId: string, input: ImMessageSource, companionBotId?: string,
+): Promise<{ userId: string; scopeKey: string } | null> {
+  const source = input.feishuReply;
+  if (!source || typeof source.scopeKey !== 'string' || source.ownerId !== im.getOwnerOpenId() ||
+      im.getStatus().kind !== 'connected' || source.botContextId !== im.getBotAppId()) return null;
+  const scope = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(source.scopeKey);
+  if (!scope) return null;
+  const generation = captureImAccountGeneration();
+  if (generation === null) throw new ImAccountScopeClosedError();
+  const [row] = await getDbClient().drizzle.select({
+    workingDir: sessions.workingDir, status: sessions.status, orcaRole: sessions.orcaRole,
+    source: sessions.source, feishuBotAppId: sessions.feishuBotAppId,
+    feishuOpenId: sessions.feishuOpenId, imUserId: sessions.imUserId,
+  }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
+  if (!row?.workingDir || row.status !== 'active' || row.orcaRole === 'worker') return null;
+  let ordinaryTopic = false;
+  if (companionBotId) {
+    const [link] = await getDbClient().drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey }).from(botSessionLinks)
+      .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+      .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.botId, companionBotId),
+        isNull(botSessionLinks.archivedAt), eq(botProfiles.status, 'active'))).limit(1);
+    if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
+    if (!link || link.botId !== companionBotId) return null;
+    ordinaryTopic = link.role === 'channel' && !!link.routeKey &&
+      feishuLaneFromRoute(source.botContextId, link.routeKey, source.ownerId) === source.scopeKey;
+  } else {
+    ordinaryTopic = row.source === 'feishu' && row.feishuBotAppId === source.botContextId &&
+      row.feishuOpenId === source.scopeKey && row.imUserId === source.ownerId;
+  }
+  if (!isImAccountGenerationCurrent(generation) || im.getStatus().kind !== 'connected' ||
+      im.getBotAppId() !== source.botContextId || im.getOwnerOpenId() !== source.ownerId) {
+    throw new ImAccountScopeClosedError();
+  }
+  if (ordinaryTopic) return { userId: source.ownerId, scopeKey: source.scopeKey };
+  const target = await resolveFeishuNotificationReply(im, {
+    senderId: source.ownerId, contextId: source.botContextId, chatId: scope[3]!,
+    replyThread: { rootMessageId: scope[1]!, threadId: scope[2]! },
+  } as IMMessageEvent);
+  return target === sessionId ? { userId: source.ownerId, scopeKey: source.scopeKey } : null;
+}
 
 function sendingKey(generation: number, appId: string, userId: string): string {
   return JSON.stringify([generation, appId, userId]);
@@ -35,7 +101,6 @@ export function sendFeishuSessionNotification(
       throw new ImAccountScopeClosedError();
     }
     const receipt = await im.sendNotification(userId, text);
-    // A receipt proves delivery: subsequent failures must never become SEND_FAIL.
     try {
       if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
       if (!receipt.chatId) throw new Error('Notification receipt has no chat id');
@@ -86,8 +151,6 @@ export async function resolveFeishuNotificationReply(im: FeishuIM, event: IMMess
     if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
     return origin;
   };
-  // Existing links must not wait for unrelated notifications. For a fast reply,
-  // recheck after each pending send settles, rather than waiting for every send.
   const pending = new Set(sending.get(sendingKey(generation, status.appId, event.senderId)));
   let origin = await readOrigin();
   if (!origin && pending.size) {
@@ -102,8 +165,6 @@ export async function resolveFeishuNotificationReply(im: FeishuIM, event: IMMess
       while (!origin && remaining.size) {
         const settled = await Promise.race([...remaining.values(), timeout]);
         origin = await readOrigin();
-        // A pending send cannot prove this root belongs to a notification.
-        // After the bounded wait, preserve the unlinked topic's normal route.
         if (settled === null) break;
         remaining.delete(settled.operation);
       }

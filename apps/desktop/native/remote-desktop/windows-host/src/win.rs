@@ -1,7 +1,3 @@
-//! Win32 helpers shared by this crate's two targets: the setup/service
-//! executable and the Main-only Node-API library. Each target uses a different
-//! subset — the setup steps below belong to the executable — so items unused by
-//! one of them are expected here rather than dead.
 #![allow(dead_code)]
 use std::{
     io,
@@ -20,8 +16,6 @@ pub fn denied<T>() -> Result<T> {
     Err(io::Error::from(io::ErrorKind::PermissionDenied))
 }
 
-/// Resolves a Windows system binary without consulting the user's PATH.
-/// Elevation must never launch a name that an ordinary process can shadow.
 pub fn system_file(name: &str) -> Result<PathBuf> {
     let mut buffer = vec![0u16; 32_768];
     let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
@@ -31,9 +25,6 @@ pub fn system_file(name: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer[..length as usize])).join(name))
 }
 
-/// Keeps a bundled helper and its input companion from being replaced while
-/// the protected PowerShell bootstrap copies them. The handle is held by the
-/// unelevated helper until the elevated child has finished.
 pub fn read_lock(path: &Path) -> Result<Handle> {
     let handle = Handle::new(unsafe {
         CreateFileW(
@@ -58,29 +49,16 @@ pub fn read_lock(path: &Path) -> Result<Handle> {
     Ok(handle)
 }
 
-/// The elevated child is hidden, so its step and raw Win32 error have to cross
-/// the UAC process boundary in the one value Windows gives us: the exit code.
-/// The low byte is the step (plus one); the remaining 24 bits carry the usual
-/// Win32 error range. A zero exit code remains success.
 const EXIT_STEP_MASK: u32 = 0xff;
 
-/// Declares every step that can fail during lock-screen setup, keeping the
-/// textual code and the numeric form in one list so the two cannot drift apart.
 macro_rules! steps {
     ($($variant:ident => $code:literal,)*) => {
-        /// A named setup step. The code reaches the Desktop log and the settings
-        /// page, so a failed setup says which step failed instead of only
-        /// "failed". The numeric form travels back from the elevated child as
-        /// its process exit code, because the child's console output is hidden
-        /// from the parent. Codes carry no path, account or machine content.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Step { $($variant,)* }
         impl Step {
             pub fn code(self) -> &'static str {
                 match self { $(Step::$variant => $code,)* }
             }
-            /// Maps the low byte of an elevated child's exit code back to its
-            /// failed step.
             pub fn from_exit(value: u32) -> Option<Step> {
                 const ALL: &[Step] = &[$(Step::$variant,)*];
                 (value & EXIT_STEP_MASK)
@@ -122,12 +100,9 @@ steps! {
     ElevateBootstrap => "elevate-bootstrap",
 }
 
-/// A failed step plus the raw OS error number — the part that distinguishes
-/// "access denied" from "not found" on an otherwise identical step.
 pub struct Failure {
     pub step: Step,
     pub os: i32,
-    /// Set when the failure actually happened inside the elevated child.
     pub child: Option<Step>,
 }
 pub type Staged<T> = std::result::Result<T, Failure>;
@@ -140,23 +115,16 @@ impl Failure {
             child: None,
         }
     }
-    /// The step, the elevated child's own step when it came from there, and the
-    /// OS error number. Appended to a status word, or printed after `error`.
     pub fn detail(&self) -> String {
         match self.child {
             Some(child) => format!("{}/{} {}", self.step.code(), child.code(), self.os),
             None => format!("{} {}", self.step.code(), self.os),
         }
     }
-    /// The single line the process prints before exiting on failure.
     pub fn line(&self) -> String {
         format!("error {}", self.detail())
     }
 
-    /// Encodes the failed step and raw OS error for a hidden elevated child.
-    /// Win32 errors used by setup fit in the upper 24 bits; keeping the step in
-    /// the low byte makes the value independently decodable by the unelevated
-    /// parent without exposing paths or account names.
     pub fn exit_code(&self) -> u32 {
         (((self.os.max(0) as u32) & 0x00ff_ffff) << 8) | (self.step as u32 + 1)
     }
@@ -173,7 +141,6 @@ impl std::fmt::Debug for Failure {
     }
 }
 
-/// Attaches a step name to an ordinary OS failure.
 pub trait Stage<T> {
     fn stage(self, step: Step) -> Staged<T>;
 }
@@ -182,7 +149,6 @@ impl<T> Stage<T> for Result<T> {
         self.map_err(|e| Failure::new(step, e.raw_os_error().unwrap_or(0)))
     }
 }
-/// Rejects a step that failed a validation rule rather than an OS call.
 pub fn refuse<T>(step: Step) -> Staged<T> {
     Err(Failure::new(step, 0))
 }

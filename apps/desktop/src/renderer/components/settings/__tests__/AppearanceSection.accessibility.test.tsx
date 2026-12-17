@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -110,15 +110,34 @@ vi.mock('@/components/ui/slider', () => ({
 vi.mock('../FontFamilyPicker', () => ({ FontFamilyPicker: () => null, FontFamilyResetButton: () => null }));
 vi.mock('../LayoutResetControl', () => ({ LayoutResetControl: () => null }));
 
+async function chooseEffect(trigger: HTMLElement, optionName: string): Promise<void> {
+  Element.prototype.scrollIntoView = vi.fn();
+  fireEvent.click(trigger);
+  const option = await screen.findByRole('option', { name: optionName });
+  await act(async () => {
+    fireEvent.click(option);
+  });
+}
+
 describe('AppearanceSection accessibility', () => {
-  // Unit: the appearance action must take the user to an editable task draft;
-  // existing mode/font coverage never exercised a creation entry.
   it('opens the theme creation draft from the named theme action', async () => {
     themeCreation.navigate.mockClear();
     themeCreation.prepareDraft.mockResolvedValue('prepared');
     render(<AppearanceSection />);
     fireEvent.click(screen.getByRole('button', { name: 'settings.appearance.createTheme.label' }));
-    await waitFor(() => expect(themeCreation.navigate).toHaveBeenCalledWith('/cc-agent/new'));
+    await waitFor(() =>
+      expect(themeCreation.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+        state: expect.objectContaining({
+          workspacePrompt: 'dialogue',
+          workspaceTargetRequest: expect.objectContaining({
+            deviceId: null,
+            deviceName: null,
+            workingDir: null,
+            explicitNoProject: true,
+          }),
+        }),
+      }),
+    );
   });
 
   it('keeps the user in appearance settings when the creation Skill is unavailable', async () => {
@@ -214,5 +233,44 @@ describe('AppearanceSection accessibility', () => {
       'true',
     ]);
     expect(screen.queryByText(/settings\.appearance\.singleVariant\..*Notice/)).toBeNull();
+  });
+
+  it('chooses the seasonal interface effect from a dropdown', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 9, 12));
+    try {
+      localStorage.removeItem('appearance.limitedAppearancePreference');
+      render(<AppearanceSection />);
+
+      const trigger = screen.getByRole('combobox', { name: 'settings.appearance.limitedAppearance.label' });
+      expect(trigger.textContent).toContain('settings.appearance.limitedAppearance.options.christmas');
+      const mascot = screen.getByRole('checkbox', { name: 'settings.appearance.limitedAppearance.mascot' });
+      expect((mascot as HTMLInputElement).checked).toBe(true);
+      fireEvent.click(mascot);
+      expect(localStorage.getItem('appearance.limitedAppearanceMascot')).toBe('off');
+      fireEvent.click(mascot);
+      expect(localStorage.getItem('appearance.limitedAppearanceMascot')).toBeNull();
+
+      await chooseEffect(trigger, 'settings.appearance.limitedAppearance.options.off');
+      await waitFor(() => expect(localStorage.getItem('appearance.limitedAppearancePreference')).toBe('off'));
+      expect(trigger.textContent).toContain('settings.appearance.limitedAppearance.options.off');
+      expect(screen.queryByRole('checkbox', { name: 'settings.appearance.limitedAppearance.mascot' })).toBeNull();
+
+      await chooseEffect(trigger, 'settings.appearance.limitedAppearance.options.christmas');
+      await waitFor(() => expect(localStorage.getItem('appearance.limitedAppearancePreference')).toBeNull());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hides the interface effect row when no effect is in season', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 6, 1, 12));
+    try {
+      render(<AppearanceSection />);
+      expect(screen.queryByRole('combobox', { name: 'settings.appearance.limitedAppearance.label' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

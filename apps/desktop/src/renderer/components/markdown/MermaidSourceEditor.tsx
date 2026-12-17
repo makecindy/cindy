@@ -1,26 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * MermaidSourceEditor
- *
- * Modal source editor for a single mermaid fence in workdir-browse. Mounted
- * via `MermaidSourceEditorHost` (alongside the lightbox host) inside
- * FileBodyView.
- *
- * Why a modal rather than reveal-the-source-inline:
- *   - The first version of the live-preview field tried cursor-aware reveal
- *     (skip the block decoration when the cursor sits inside the fence) and
- *     it broke CodeMirror's height-map measurement (see comment block in
- *     `markdownMermaidLivePreview.ts`). Any selection-driven decoration
- *     rebuild risks the same regression.
- *   - A modal is purely user-initiated: the only state change in CM is the
- *     final `view.dispatch` on Save, which is a single docChanged transaction.
- *     The block widget rebuilds normally on the next pass.
- *
- * The widget passes its `applyEdit(newSource)` closure through the
- * CustomEvent detail. That closure has already captured the live `EditorView`
- * + the body's char range, so the modal doesn't need to know which file is
- * open or how to reach the editor — it just calls the callback on Save.
- */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -63,10 +41,6 @@ export function MermaidSourceEditorHost() {
       onSave={(next) => {
         const result = state.applyEdit(next);
         if (result === 'target-missing') {
-          // Block was deleted / fence broken between the modal opening and
-          // Save being clicked. Without this toast the modal just closes
-          // looking like a successful save — the user has no idea their
-          // edits silently went nowhere.
           toast.error(t('ccAgent.workdirBrowse.mermaidEditor.targetMissing'));
         }
         setState(null);
@@ -92,14 +66,6 @@ function MermaidSourceEditor({
   const dialog = useDialogExit();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Tell window-capture shortcut handlers (e.g. FileBodyView's Cmd+F /
-  // Cmd+S) to bail while this modal is open. Capture-phase listeners on
-  // window fire in registration order; FileBodyView mounted first so any
-  // listener WE register won't preempt its `stopImmediatePropagation` calls.
-  // A dataset flag on `<body>` is the cheapest cross-component "modal owns
-  // the keyboard" signal. Without this, Cmd+F would steal focus to a
-  // DocSearchBar hidden behind the modal, leaving the user typing into an
-  // invisible input.
   useEffect(() => {
     document.body.dataset.mermaidEditorOpen = '1';
     return () => {
@@ -117,37 +83,17 @@ function MermaidSourceEditor({
   const dirty = draft !== initialSource;
 
   const onKeyDown = (ev: React.KeyboardEvent) => {
-      // Cmd/Ctrl+Enter saves — quick exit for users who edited and want out.
-      // Gate on `dirty` so a stale shortcut press on an unchanged diagram
-      // doesn't fire a no-op `view.dispatch`. The dispatch would still
-      // produce a docChanged event → markdown autosave → potential noisy
-      // file-mtime bump and (if the block was deleted between open and
-      // press) a spurious "target-missing" toast.
       if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
         ev.preventDefault();
         if (dirty) close(true);
         else close(false);
       }
-      // Cmd/Ctrl+S is intentionally NOT handled here. FileBodyView already
-      // owns the global Cmd+S → save-current-file shortcut (registered as a
-      // capture-phase window listener with `stopImmediatePropagation`), and
-      // this modal mounts AFTER FileBodyView so any capture-phase listener
-      // we'd add here can't preempt it by registration order. Trying to win
-      // the race with cross-component flags would couple FileBodyView to
-      // this component for negligible benefit:
-      //   - The shortcut hint advertises Cmd+Enter to save, not Cmd+S.
-      //   - When FileBodyView's Cmd+S writes the underlying CM doc while the
-      //     modal is open, it writes the SAME bytes already on disk (the
-      //     modal draft hasn't been dispatched), so there's no real data
-      //     loss — only a no-op write.
   };
 
   return (
     <Dialog.Root open={dialog.open} onOpenChange={(open) => { if (!open) close(false); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" style={WINDOW_DRAG_STYLE} />
-      {/* The scrim does not dismiss: a stray click outside must not discard the
-          draft. Cancel and Escape remain the ways out (DESIGN §4 Dialog). */}
       <Dialog.Content
         aria-describedby={undefined}
         onPointerDownOutside={(event) => event.preventDefault()}

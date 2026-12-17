@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { sessionAccountDisplay, useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
 import {
   useOptionalAuthDeviceId,
@@ -13,10 +14,12 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import type {
   SubscriptionAccountUsage,
+  SubscriptionAccountView,
   SubscriptionProvider,
   SubscriptionPoolView,
 } from '../../../shared/subscriptionAccounts';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import {
   selectableSubscriptionAccount,
   subscriptionQuotaAccounts,
@@ -24,26 +27,60 @@ import {
 
 export interface ModelPickerAccountInfo {
   identity?: string;
+  accountKey?: string;
   plan?: string | null;
   planTier?: string;
   planDisplayName?: string;
   planType?: string;
   usage: SubscriptionAccountUsage | null;
+  capacity?: SubscriptionAccountView['capacity'];
 }
 interface ModelPickerAccount extends ModelPickerAccountInfo {
-  /** Account pool kind (OpenAI or Anthropic), also for providers Cindy created for accounts. */
   kind?: SubscriptionProvider;
-  /** Available quota snapshots, without claiming any account was allocated. */
   members?: ModelPickerAccountInfo[];
 }
 
-// Unknown/ambiguous selection must not fall back to the CLI default account.
 const UNASSIGNED: ModelPickerAccount = { usage: null };
-// Keyed by provider id: built-in subscriptions and, since 2026-11-13, providers Cindy created for
-// subscription accounts (each shows its own accounts).
+
+function pickerAccountInfo(account: SubscriptionAccountView): ModelPickerAccountInfo {
+  return {
+    identity: account.identity?.trim() || undefined,
+    accountKey: account.accountKey,
+    plan: account.plan,
+    planTier: account.planTier,
+    planDisplayName: account.planDisplayName,
+    planType: account.planType,
+    usage: account.usage ?? null,
+    ...(account.capacity?.length ? { capacity: account.capacity } : {}),
+  };
+}
+
 type Accounts = Partial<Record<string, ModelPickerAccount | null>>;
-// A remote favorite and its rail can mount together. Share only the in-flight
-// read, scoped by owner/device/task; completed reads are never cached here.
+const accountCache = createOwnerScopedLruCache<string, ModelPickerAccount | null>(256);
+const accountCacheKey = (deviceId: string | null, providerId: string, taskId?: string): string =>
+  JSON.stringify([deviceId, providerId, taskId ?? null]);
+
+function cachedAccountsFor(
+  owner: DataOwnerGeneration,
+  deviceId: string | null,
+  providerIds: readonly string[],
+  taskId: string | undefined,
+): Accounts | null {
+  if (!isDataOwnerGenerationCurrent(owner)) return null;
+  let found = false;
+  const accounts: Accounts = {};
+  for (const providerId of providerIds) {
+    const entry = accountCache.getEntry(accountCacheKey(deviceId, providerId, taskId), owner);
+    if (entry !== undefined) {
+      accounts[providerId] = entry.value;
+      found = true;
+    } else {
+      accounts[providerId] = UNASSIGNED;
+    }
+  }
+  return found ? accounts : null;
+}
+
 const accountFlights = new Map<
   string,
   Promise<readonly [string, ModelPickerAccount | null]>
@@ -54,7 +91,6 @@ const Context = createContext<{ deviceId: string | null; accounts: Accounts; ena
   enabled: false,
 });
 
-/** Shared account presentation for every picker entry; never changes execution bindings. */
 export function ModelPickerAccountProvider({
   enabled,
   deviceId,
@@ -91,16 +127,24 @@ function ScopedModelPickerAccount({
   const providersKey = JSON.stringify([deviceId, providerIds, taskId]);
   const user = useOptionalAuthUser();
   const ownerGeneration = useOptionalDataOwnerGeneration();
+  const currentOwner = getDataOwnerGeneration();
   const [result, setResult] = useState<{
     owner: DataOwnerGeneration;
     key: string;
     preview: Accounts;
-  } | null>(null);
+  } | null>(() => {
+    const cached = !isSharedTaskPeer(deviceId)
+      ? cachedAccountsFor(currentOwner, deviceId, providerIds, taskId)
+      : null;
+    return cached ? { owner: currentOwner, key: providersKey, preview: cached } : null;
+  });
   useEffect(() => {
-    // Clear only when the owner/directory/task scope changes. Background refreshes
-    // keep the last complete view until the next snapshot is ready; the render
-    // guard below prevents a previous scope from being displayed in the meantime.
-    setResult(null);
+    const mountOwner = getDataOwnerGeneration();
+    const cached = !isSharedTaskPeer(deviceId)
+      ? cachedAccountsFor(mountOwner, deviceId, providerIds, taskId)
+      : null;
+    setResult(cached ? { owner: mountOwner, key: providersKey, preview: cached } : null);
+    if (isSharedTaskPeer(deviceId)) return;
     let epoch = 0;
     let pending = false;
     let queued = false;
@@ -136,7 +180,6 @@ function ScopedModelPickerAccount({
                           },
                         ])
                         .then((value) => value as SubscriptionPoolView);
-                // A created provider has no CLI default login to preview: read its own accounts.
                 if (builtin) {
                   const preview = await command('preview');
                   if (preview.providerId !== providerId) return [providerId, UNASSIGNED] as const;
@@ -153,26 +196,11 @@ function ScopedModelPickerAccount({
                   account === undefined
                     ? null
                     : account && (pool.boundAccountId || members.length <= 1)
-                      ? {
-                          kind,
-                          identity: account.identity?.trim() || undefined,
-                          plan: account.plan,
-                          planTier: account.planTier,
-                          planDisplayName: account.planDisplayName,
-                          planType: account.planType,
-                          usage: account.usage ?? null,
-                        }
+                      ? { kind, ...pickerAccountInfo(account) }
                       : {
                           ...UNASSIGNED,
                           kind,
-                          members: members.map((member) => ({
-                            identity: member.identity?.trim() || undefined,
-                            plan: member.plan,
-                            planTier: member.planTier,
-                            planDisplayName: member.planDisplayName,
-                            planType: member.planType,
-                            usage: member.usage ?? null,
-                          })),
+                          members: members.map(pickerAccountInfo),
                         },
                 ] as const;
               } catch (error) {
@@ -190,6 +218,11 @@ function ScopedModelPickerAccount({
           }),
         );
         if (current !== epoch || !isDataOwnerGenerationCurrent(owner)) return;
+        for (const [providerId, account] of entries) {
+          if (account !== UNASSIGNED) {
+            accountCache.set(accountCacheKey(deviceId, providerId, taskId), account, owner);
+          }
+        }
         setResult({ owner, key: providersKey, preview: Object.fromEntries(entries) });
       } finally {
         pending = false;
@@ -202,17 +235,26 @@ function ScopedModelPickerAccount({
     const unsubscribe =
       deviceId === null
         ? window.electronAPI?.subscriptionAccounts?.onChanged?.((event) => {
-            // Change events name the account pool kind, shared by created providers of that kind.
-            if (providerIds.includes(event.providerId) || providerIds.some((id) => !isBuiltinSubscription(id)))
+            if (providerIds.includes(event.providerId) || providerIds.some((id) => !isBuiltinSubscription(id))) {
+              accountCache.deleteWhere((key) => {
+                const parsed = JSON.parse(key) as [string | null, string, string | null];
+                return parsed[0] === null && (parsed[1] === event.providerId || !isBuiltinSubscription(parsed[1]));
+              });
               void refresh();
+            }
           })
         : window.electronAPI?.deviceLink?.onRemotePush?.((push, stamp) => {
             if (
               push.deviceId === deviceId &&
               isDeviceLinkRemotePushCurrent(push, stamp) &&
               push.channel === 'subscription-accounts:changed'
-            )
+            ) {
+              accountCache.deleteWhere((key) => {
+                const parsed = JSON.parse(key) as [string | null, string, string | null];
+                return parsed[0] === deviceId;
+              });
               void refresh();
+            }
           });
     const focus = () => {
       void refresh();
@@ -229,7 +271,9 @@ function ScopedModelPickerAccount({
   const preview =
     result && result.key === providersKey && isDataOwnerGenerationCurrent(result.owner)
       ? result.preview
-      : Object.fromEntries(providerIds.map((id) => [id, UNASSIGNED]));
+      : (!isSharedTaskPeer(deviceId)
+          ? cachedAccountsFor(currentOwner, deviceId, providerIds, taskId)
+          : null) ?? Object.fromEntries(providerIds.map((id) => [id, UNASSIGNED]));
   return (
     <Context.Provider value={{ deviceId, accounts: preview, enabled: true }}>
       {children}
@@ -242,14 +286,10 @@ export function useModelPickerAccount(providerId: string, deviceId?: string | nu
   const selfDeviceId = useOptionalAuthDeviceId();
   const { t } = useTranslation();
   const target = deviceId === selfDeviceId ? null : deviceId;
-  // The task's executing computer knows its native-session binding. Its answer
-  // takes precedence over picker previews, including a group's next pool pick.
   const session = useSessionSubscriptionAccount(
     providerId,
     target === undefined ? preview.deviceId : target,
   );
-  // A task that has not run yet gets its account when the next message is sent, not here:
-  // show the same pool preview as a new task instead of an "unassigned" status.
   const display =
     preview.enabled && session?.state !== 'unassigned' ? sessionAccountDisplay(session, t) : null;
   if (display) {
@@ -261,6 +301,9 @@ export function useModelPickerAccount(providerId: string, deviceId?: string | nu
       planDisplayName: display.planDisplayName,
       planType: display.planType,
       usage: session?.state === 'bound' ? session.account.usage ?? null : display.usage,
+      ...(preview.accounts[providerId]?.capacity?.length
+        ? { capacity: preview.accounts[providerId]?.capacity }
+        : {}),
     };
   }
   return providerId in preview.accounts &&
@@ -269,7 +312,6 @@ export function useModelPickerAccount(providerId: string, deviceId?: string | nu
     : null;
 }
 
-/** A rail can show several computers while the main list shows only one directory. */
 export function ModelPickerAccountBoundary({
   providerId,
   subscriptionPool = false,
@@ -277,7 +319,6 @@ export function ModelPickerAccountBoundary({
   children,
 }: {
   providerId: string;
-  /** A provider Cindy created for subscription accounts (2026-11-13). */
   subscriptionPool?: boolean;
   deviceId: string | null;
   children: ReactNode;

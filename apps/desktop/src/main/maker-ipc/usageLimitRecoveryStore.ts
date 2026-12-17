@@ -2,11 +2,25 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { readSavedChildTaskFailureKind, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
+
+export { USAGE_LIMIT_WAITS_FILENAME } from './recoveryWaitFiles.js';
 
 export interface UsageLimitRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
   error: string;
+  childTaskFailureKind?: ChildTaskTerminalFailureKind | null;
+  batch?: { source: string; followers: AgentInputQueuedMessage[] };
+}
+
+function readRecoveryBatch(value: unknown): UsageLimitRecoverySnapshot['batch'] {
+  const batch = value as { source?: unknown; followers?: unknown } | null | undefined;
+  if (!batch || typeof batch.source !== 'string' || !batch.source || !Array.isArray(batch.followers)
+    || batch.followers.length === 0 || batch.followers.length > 16
+    || !batch.followers.every(member => isRestorableQueuedMessage(member) && !member.sharedTaskAuthor)) return undefined;
+  return { source: batch.source,
+    followers: (batch.followers as AgentInputQueuedMessage[]).map(member => sanitizeQueuedMessageForPersistence(member)) };
 }
 
 export interface SavedUsageLimitWait extends UsageLimitRecoverySnapshot {
@@ -19,7 +33,6 @@ export interface SavedUsageLimitWait extends UsageLimitRecoverySnapshot {
   route: string;
 }
 
-/** Reuse the owner-scoped atomic file store, including its cross-process lock. */
 export function createUsageLimitRecoveryStore(options: {
   filePath(): string;
   scopeKey(): string;
@@ -50,8 +63,12 @@ export function createUsageLimitRecoveryStore(options: {
             typeof v.route !== 'string' || !Number.isFinite(v.resumeAt) || v.resumeAt <= 0 ||
             !Number.isFinite(v.savedAt) || !Number.isInteger(v.attempts) || v.attempts < 0 ||
             !isRestorableQueuedMessage(v.item) || v.item.sharedTaskAuthor) continue;
+          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, ...wait } = v;
+          const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
+          const childTaskFailureKind = readSavedChildTaskFailureKind(rawFailureKind);
           Object.defineProperty(waits, sid, { enumerable: true, configurable: true, writable: true,
-            value: { ...v, item: sanitizeQueuedMessageForPersistence(v.item) } });
+            value: { ...wait, item: sanitizeQueuedMessageForPersistence(v.item), ...(batch ? { batch } : {}),
+              ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}) } });
         }
       }
       return { waits };
@@ -61,25 +78,32 @@ export function createUsageLimitRecoveryStore(options: {
     async flush() { await Promise.all([...writes]); },
     readAll() { file.invalidateIfChanged(); return Object.values(file.read().waits); },
     readAllStrict() { return Object.values(file.readStrict().waits); },
+    blocksStartupQueueResume(sessionId: string): boolean {
+      file.invalidateIfChanged();
+      return file.isUnreadable() || Object.hasOwn(file.read().waits, sessionId);
+    },
     async save(value: SavedUsageLimitWait, isCurrent = () => true): Promise<boolean> {
       let saved = false;
       await track(file.updateAtomic(current => {
         if (!isCurrent()) return { waits: current.value.waits };
         saved = true;
         return { waits: { ...current.value.waits,
-          [value.sessionId]: { ...value, item: sanitizeQueuedMessageForPersistence(value.item) },
+          [value.sessionId]: { ...value, item: sanitizeQueuedMessageForPersistence(value.item),
+            ...(value.batch ? { batch: { source: value.batch.source,
+              followers: value.batch.followers.map(member => sanitizeQueuedMessageForPersistence(member)) } } : {}) },
         } };
       }));
       return saved;
     },
-    /** Delete before dispatch: a second instance or restart cannot replay a claimed turn. */
-    async take(sessionId: string, id: string): Promise<boolean> {
+    async take(sessionId: string, id: string, assertWritable?: () => void): Promise<boolean> {
       let taken = false;
       await track(file.updateAtomic(current => {
         const waits = { ...current.value.waits };
-        if (waits[sessionId]?.id === id) { delete waits[sessionId]; taken = true; }
+        if (waits[sessionId]?.id !== id) return null;
+        delete waits[sessionId];
+        taken = true;
         return { waits };
-      }));
+      }, { assertWritable }));
       return taken;
     },
   };

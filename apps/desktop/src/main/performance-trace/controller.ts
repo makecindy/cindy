@@ -138,7 +138,6 @@ export class PerformanceTraceController {
     if (this.state.phase === 'recording' && this.report && this.report.samples.length < 65)
       this.report.samples.push(sample);
   }
-  /** Owner invalidation discards potentially mixed-account evidence. Window loss still saves. */
   stop(): Promise<PerformanceTraceState> {
     if (this.stopping) return this.stopping;
     if (this.state.phase === 'ready') return Promise.resolve(this.snapshot());
@@ -173,7 +172,6 @@ export class PerformanceTraceController {
           this.emit(idle());
           return this.snapshot();
         }
-        // Preserve the in-memory result so reveal/upload can retry saving it.
         report.partial = true;
         this.emit({ phase: 'ready', partial: true, durationMs: report.durationMs });
         throw error;
@@ -230,7 +228,6 @@ export class PerformanceTraceController {
     this.cancellation.abort();
     return this.close();
   }
-  /** Retention must not delete an active capture/upload or resurrect an expired in-memory report. */
   releaseExpiredReport(id: string): boolean {
     if (this.state.reportId !== id) return true;
     if (this.revealing || this.state.phase !== 'ready') return false;

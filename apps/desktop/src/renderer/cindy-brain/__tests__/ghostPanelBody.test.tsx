@@ -1,27 +1,21 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:GhostWebviewBody(右侧栏插件页签 / 插件页面板共用的 webview 内核)
- *   的挂载与卸载;可观察的是真实 renderer logger 转给 main 的日志行(logToMain)——每次
- *   webview 创建、销毁各一条,销毁行带原因类别 unmount / reload / crash。
- * - Bug / 规则依据:makecindy/cindy#8080 SC5——全局页签被重建时 main.log 里要能看出为什么;
- *   日志只含插件实例 id、存活毫秒和原因,不含 URL 查询串(任务页带 session=<id>)与页面内容。
- * - 现有覆盖缺口:面板 webview 的创建 / 销毁此前不写任何日志。
- * - 最小失败输入:挂载带 query 的面板,再换入口 html、触发 render-process-gone、最后卸载。
- * - tier:unit(jsdom,webview 是普通未知元素,只在 electronAPI.logToMain 边界断言)。
- */
 
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: vi.fn() },
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+import { GhostPanelGuestRegistry } from '../../../main/cindy-brain/ghostPanelGuestRegistry';
 import type { GhostManifest, InstalledGhost } from '../../../shared/ghost';
-import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
+import {
+  GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM,
+  installedGhostStoragePart,
+  stripGhostPanelSlotTokenFromUrl,
+} from '../../../shared/pluginIdentity';
 import { GhostWebviewBody } from '../ghostPanelBody';
 
 const ghost = {
@@ -62,14 +56,11 @@ describe('GhostWebviewBody 创建 / 销毁日志', () => {
     expect(webviewLogs().map((entry) => entry.text)).toEqual(['webview created']);
     expect(webviewLogs()[0]?.fields).toEqual({ instanceId });
 
-    // 入口页面变了 → effect 依赖变化,旧 webview 销毁后新建:reload。
     view.rerender(body('other-view.html'));
-    // guest 进程崩溃 → 进入错误接管态,webview 销毁:crash。
     act(() => {
       const webview = view.container.querySelector('webview');
       webview?.dispatchEvent(new Event('render-process-gone'));
     });
-    // 错误接管态里没有 webview,卸载不再写销毁行。
     view.unmount();
 
     const second = render(body('main-view.html'));
@@ -93,10 +84,175 @@ describe('GhostWebviewBody 创建 / 销毁日志', () => {
         expect(Number.isInteger(entry.fields.aliveMs) && (entry.fields.aliveMs as number) >= 0).toBe(true);
       }
     }
-    // 查询串(任务页带的 session=<id>)与页面入口路径都不进日志。
     const raw = lines.map((line) => line.message).join('\n');
     expect(raw).not.toContain('secret-session-id');
     expect(raw).not.toContain('session=');
     expect(raw).not.toContain('.html');
+  });
+});
+
+describe('GhostWebviewBody 单活许可序列化', () => {
+  it('waits for acquirePanelSlot before creating webview and removes webview before releasing on unmount', async () => {
+    let resolveAcquire!: (value: { acquired: boolean; token: string | null }) => void;
+    const acquirePanelSlot = vi.fn<
+      (key: string, requestId?: string, scope?: string) => Promise<{ acquired: boolean; token: string | null }>
+    >(
+      () =>
+        new Promise<{ acquired: boolean; token: string | null }>((resolve) => {
+          resolveAcquire = resolve;
+        }),
+    );
+    let webviewConnectedAtRelease: boolean | null = null;
+    let mountedWebview: Element | null = null;
+    const releasePanelSlot = vi.fn<
+      (key: string, token: string, scope?: string) => Promise<{ released: boolean }>
+    >(async () => {
+      webviewConnectedAtRelease = mountedWebview ? mountedWebview.isConnected : null;
+      return { released: true };
+    });
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      logToMain: (level: string, scope: string, message: string) => lines.push({ level, scope, message }),
+      ghosts: { acquirePanelSlot, releasePanelSlot },
+    };
+
+    const view = render(body('main-view.html'));
+    expect(acquirePanelSlot).toHaveBeenCalledOnce();
+    expect(acquirePanelSlot.mock.calls[0]?.[0]).toBe(instanceId);
+    expect(acquirePanelSlot.mock.calls[0]?.[2]).toBe('task:secret-session-id');
+    expect(view.container.querySelector('webview')).toBeNull();
+
+    await act(async () => {
+      resolveAcquire({ acquired: true, token: 'gp-1' });
+    });
+    mountedWebview = view.container.querySelector('webview');
+    expect(mountedWebview).not.toBeNull();
+    expect(mountedWebview?.isConnected).toBe(true);
+
+    view.unmount();
+    expect(releasePanelSlot).toHaveBeenCalledExactlyOnceWith(
+      instanceId,
+      'gp-1',
+      'task:secret-session-id',
+    );
+    expect(webviewConnectedAtRelease).toBe(false);
+  });
+
+  it('serializes same-scope mounts via GhostPanelGuestRegistry while allowing distinct views and allowMultiple', async () => {
+    const registry = new GhostPanelGuestRegistry();
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      logToMain: (level: string, scope: string, message: string) => lines.push({ level, scope, message }),
+      ghosts: {
+        acquirePanelSlot: (key: string, requestId?: string, scope?: string) =>
+          registry.acquire(key, { requestId, ownerId: 1, scope }),
+        releasePanelSlot: (key: string, token: string, scope?: string) =>
+          Promise.resolve({ released: registry.release(key, token, 1, scope) }),
+      },
+    };
+
+    const first = render(createElement(GhostWebviewBody, { ghost, html: 'panel.html' }));
+    await waitFor(() => expect(first.container.querySelector('webview')).not.toBeNull());
+    const firstSrc = first.container.querySelector('webview')?.getAttribute('src') ?? '';
+    expect(stripGhostPanelSlotTokenFromUrl(firstSrc)).toEqual({
+      cleanUrl: 'cindy-ghost://canvas/panel.html',
+      token: registry.activeToken(instanceId, 'view:panel.html'),
+    });
+
+    const distinctMain = render(createElement(GhostWebviewBody, { ghost, html: 'main-view.html' }));
+    await waitFor(() => expect(distinctMain.container.querySelector('webview')).not.toBeNull());
+
+    const multi = render(
+      createElement(GhostWebviewBody, { ghost, html: 'panel.html', allowMultiple: true }),
+    );
+    const multiWebview = multi.container.querySelector('webview');
+    expect(multiWebview).not.toBeNull();
+    expect(multiWebview?.getAttribute('src')).toBe('cindy-ghost://canvas/panel.html');
+    expect(multiWebview?.getAttribute('src')).not.toContain(GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM);
+
+    const second = render(createElement(GhostWebviewBody, { ghost, html: 'panel.html' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(second.container.querySelector('webview')).toBeNull();
+
+    first.unmount();
+    await waitFor(() => expect(second.container.querySelector('webview')).not.toBeNull());
+
+    second.unmount();
+    distinctMain.unmount();
+    multi.unmount();
+    expect(registry.activeToken(instanceId, 'view:panel.html')).toBeNull();
+    expect(registry.activeToken(instanceId, 'view:main-view.html')).toBeNull();
+    registry.dispose();
+  });
+
+  it('cancels a pending acquire on unmount without creating a webview or leaking the permit', async () => {
+    let resolveAcquire!: (value: { acquired: boolean; token: string | null }) => void;
+    const acquirePanelSlot = vi.fn<
+      (key: string, requestId?: string, scope?: string) => Promise<{ acquired: boolean; token: string | null }>
+    >(
+      () =>
+        new Promise<{ acquired: boolean; token: string | null }>((resolve) => {
+          resolveAcquire = resolve;
+        }),
+    );
+    const releasePanelSlot = vi.fn<
+      (key: string, token: string, scope?: string) => Promise<{ released: boolean }>
+    >(async () => ({ released: true }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      logToMain: (level: string, scope: string, message: string) => lines.push({ level, scope, message }),
+      ghosts: { acquirePanelSlot, releasePanelSlot },
+    };
+
+    const view = render(body('main-view.html'));
+    const requestId = acquirePanelSlot.mock.calls[0]?.[1] as string;
+    expect(typeof requestId).toBe('string');
+    expect(view.container.querySelector('webview')).toBeNull();
+
+    view.unmount();
+    expect(releasePanelSlot).toHaveBeenCalledWith(instanceId, requestId, 'task:secret-session-id');
+    expect(webviewLogs()).toEqual([]);
+
+    await act(async () => {
+      resolveAcquire({ acquired: true, token: 'gp-race' });
+    });
+    expect(document.querySelectorAll('webview')).toHaveLength(0);
+    expect(releasePanelSlot).toHaveBeenCalledWith(instanceId, 'gp-race', 'task:secret-session-id');
+    expect(webviewLogs()).toEqual([]);
+  });
+
+  it('falls back to recoverable error state if acquirePanelSlot fails while mounted', async () => {
+    const acquirePanelSlot = vi
+      .fn<() => Promise<{ acquired: boolean; token: string | null }>>()
+      .mockRejectedValueOnce(new Error('ipc unavailable'))
+      .mockResolvedValueOnce({ acquired: true, token: 'gp-retry' });
+    const releasePanelSlot = vi.fn(async () => ({ released: true }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      logToMain: (level: string, scope: string, message: string) => lines.push({ level, scope, message }),
+      ghosts: { acquirePanelSlot, releasePanelSlot },
+    };
+
+    const view = render(createElement(GhostWebviewBody, { ghost, html: 'panel.html' }));
+    const reloadBtn = await waitFor(() =>
+      view.getByRole('button', { name: 'settings.ghosts.panelError.reload' }),
+    );
+    expect(view.container.querySelector('webview')).toBeNull();
+
+    act(() => {
+      reloadBtn.click();
+    });
+    await waitFor(() => expect(view.container.querySelector('webview')).not.toBeNull());
+    view.unmount();
+    expect(releasePanelSlot).toHaveBeenCalledWith(instanceId, 'gp-retry', 'view:panel.html');
+    expect(webviewLogs()).toEqual([
+      {
+        text: 'acquire panel slot failed',
+        fields: { instanceId, error: 'ipc unavailable' },
+      },
+      { text: 'webview created', fields: { instanceId } },
+      {
+        text: 'webview destroyed',
+        fields: { instanceId, aliveMs: expect.any(Number), reason: 'unmount' },
+      },
+    ]);
   });
 });

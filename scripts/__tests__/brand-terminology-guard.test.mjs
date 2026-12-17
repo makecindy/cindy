@@ -5,9 +5,6 @@ import { fileURLToPath } from 'node:url';
 
 const guard = fileURLToPath(new URL('../brand-terminology-guard.mjs', import.meta.url));
 
-// Real CLI and pipe, synthetic Git output and virtual files: no dependency on
-// checkout size or thousands of filesystem fixtures (#8132). The existing brand
-// identity tests only cover static mirrors, so this needs its own CLI fixture.
 function runGuard(mode) {
   const producer = "process.stdout.write(('virtual-' + 'a'.repeat(200) + '\\0').repeat(6000) + 'tail.txt\\0')";
   const preload = [
@@ -51,4 +48,112 @@ test('brand CLI preserves Git failure diagnostics', () => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /exit 128/);
   assert.match(result.stderr, /not a git repository/);
+});
+
+function runGuardWithFiles(virtualFiles) {
+  const names = Object.keys(virtualFiles);
+  const producer = `process.stdout.write(${JSON.stringify(names.join('\0') + '\0')})`;
+  const preload = [
+    "import cp from 'node:child_process';",
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const originalSpawn = cp.spawnSync;',
+    'const originalRead = fs.readFileSync;',
+    'const files = ' + JSON.stringify(virtualFiles) + ';',
+    'cp.spawnSync = (_command, _args, options) => originalSpawn(process.execPath, ["-e", ' + JSON.stringify(producer) + '], options);',
+    'fs.readFileSync = (file, ...args) => Object.prototype.hasOwnProperty.call(files, String(file)) ? Buffer.from(files[String(file)]) : originalRead(file, ...args);',
+    'syncBuiltinESMExports();',
+  ].join('\n');
+  return spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload), guard], {
+    encoding: 'utf8',
+  });
+}
+
+test('brand CLI blocks master-servant relationship terms in source, locales, and runtime prompts', () => {
+  const zhViolation = runGuardWithFiles({
+    'docs/example.md': '这里是' + '主' + '人说明',
+  });
+  assert.equal(zhViolation.status, 1);
+  assert.match(zhViolation.stderr, /docs\/example\.md:1/);
+
+  const koLocaleViolation = runGuardWithFiles({
+    'apps/desktop/src/renderer/i18n/locales/ko/common.json': JSON.stringify({ msg: '주' + '인 전용' }),
+  });
+  assert.equal(koLocaleViolation.status, 1);
+  assert.match(koLocaleViolation.stderr, /key "msg"/);
+
+  const lzhLocaleViolation = runGuardWithFiles({
+    'apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json': JSON.stringify({ ownerOf: '{{name}} ' + '之' + '主' }),
+  });
+  assert.equal(lzhLocaleViolation.status, 1);
+  assert.match(lzhLocaleViolation.stderr, /key "ownerOf"/);
+
+  const promptOwnerViolation = runGuardWithFiles({
+    'packages/maker-core/src/examplePrompt.ts': 'const p = "Reply to " + "your " + "owner";\nconst q = "your ' + 'owner";',
+  });
+  assert.equal(promptOwnerViolation.status, 1);
+  assert.match(promptOwnerViolation.stderr, /examplePrompt\.ts:2/);
+
+  const allowedTechnical = runGuardWithFiles({
+    'apps/desktop/src/main/db.ts': "const sql = 'SELECT name FROM sqlite_master';",
+    'apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json': JSON.stringify({ topic: '群之主题', host: '此机之主机' }),
+  });
+  assert.equal(allowedTechnical.status, 0, allowedTechnical.stderr);
+  assert.match(allowedTechnical.stdout, /PASS/);
+});
+
+test('brand CLI checks shipped Skill instructions and packaged partner prompts', () => {
+  const skill = 'apps/desktop/resources/system-skills/test-skill/SKILL.md';
+  const reference = 'apps/desktop/resources/system-skills/test-skill/references/workflow.md';
+  const partner = 'apps/desktop/resources/bot-packages/test-partner/1.0.0/manifest.json';
+  const cloudSkill = 'deploy/linux-desktop/runtime-skills/test-skill/SKILL.md';
+  const locale = 'apps/mobile/src/i18n/locales/en/common.json';
+  const result = runGuardWithFiles({
+    [skill]: 'Address your owner by title.',
+    [reference]: '* Ask my master before continuing.',
+    [partner]: JSON.stringify({ profile: { identitySource: 'Start here.\nYour master expects updates.' } }),
+    [locale]: JSON.stringify({ sample: 'Contact your owner.' }),
+    [cloudSkill]: 'Wait for your owner to answer.',
+  });
+
+  assert.equal(result.status, 1, result.stdout);
+  for (const path of [skill, reference, cloudSkill]) {
+    assert.ok(result.stderr.includes(path + ':1'), result.stderr);
+  }
+  assert.ok(result.stderr.includes(partner + ':key "profile.identitySource"'), result.stderr);
+  assert.ok(result.stderr.includes(locale + ':key "sample"'), result.stderr);
+});
+
+test('brand CLI permits technical key and branch phrases without masking later violations', () => {
+  const source = 'packages/maker-core/src/examplePrompt.ts';
+  const skill = 'apps/desktop/resources/system-skills/test-skill/SKILL.md';
+  const clean = runGuardWithFiles({
+    [source]: 'const example = "Rotate your master key and push to my master branch.";',
+    [skill]: '* Rotate my master keys and compare your master branches.',
+  });
+  assert.equal(clean.status, 0, clean.stderr);
+
+  const violation = runGuardWithFiles({
+    [source]: 'const example = "Rotate your master key, then ask my master.";',
+    [skill]: '* Compare your master branches, then notify your owner.',
+  });
+  assert.equal(violation.status, 1, violation.stdout);
+  assert.ok(violation.stderr.includes(source + ':1 uses "my master"'), violation.stderr);
+  assert.ok(violation.stderr.includes(skill + ':1 uses "your owner"'), violation.stderr);
+});
+
+test('brand CLI only permits the exact immutable historical bundle entry', () => {
+  const folder = 'apps/desktop/resources/system-skills/_versions/';
+  const old = folder + '2026-11-16-provider-sharing-shared-task-authority.md';
+  const wording = '明确共享任务中的 Agent 沿任务原权限管理主' + '人的供应商分享成员，不新增访客工具权限门。';
+  const clean = runGuardWithFiles({ [old]: wording });
+  assert.equal(clean.status, 0, clean.stderr);
+
+  const violation = runGuardWithFiles({
+    [old]: wording + '\n新增：主' + '人',
+    [folder + '2026-12-06-sample.md']: wording,
+  });
+  assert.equal(violation.status, 1, violation.stdout);
+  assert.ok(violation.stderr.includes(old + ':2'), violation.stderr);
+  assert.ok(violation.stderr.includes(folder + '2026-12-06-sample.md:1'), violation.stderr);
 });

@@ -1,7 +1,8 @@
+import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
-import { existsSync, globSync } from 'node:fs';
+import { existsSync, globSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import { createHash } from 'node:crypto';
 import esbuild from 'esbuild';
 import postcss from 'postcss';
@@ -9,13 +10,11 @@ import tailwind from 'tailwindcss';
 import loadConfig from 'tailwindcss/loadConfig.js';
 import picomatch from 'picomatch';
 
-export const desktop = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+export const desktop = realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
 export const root = path.resolve(desktop, '../..');
 const renderer = path.join(desktop, 'src/renderer');
 const harness = fileURLToPath(new URL('./harness/', import.meta.url));
-// Never written: esbuild needs an output directory to name assets; files are served from memory.
 const outdir = path.join(root, 'artifacts/ui-check/.bundle');
-// Assets stay separate files (like Vite) so unicode-range font subsets load on demand.
 const assetLoaders = Object.fromEntries(
   ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'woff', 'woff2', 'ttf', 'otf'].map((ext) => [
     `.${ext}`,
@@ -23,7 +22,6 @@ const assetLoaders = Object.fromEntries(
   ]),
 );
 const SOURCE = /\.[cm]?[jt]sx?$/;
-// Inputs `--compare` can take from another revision: source, styles, translations and assets.
 const ASSET = new RegExp(`(?:${Object.keys(assetLoaders).join('|').replaceAll('.', '\\.')})$`);
 const OVERLAY = /\.(?:[cm]?[jt]sx?|css|json|png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf)$/;
 const loaderFor = (file) =>
@@ -64,11 +62,6 @@ function sourceFile(base) {
   return file;
 }
 
-/**
- * Stub keys are paths relative to apps/desktop (`src/renderer/x/y`), matched after resolution.
- * Values: `'code'` replaces the module, `'./file.ts'` replaces it with a file next to the page,
- * `{ partial: 'code' }` keeps every real export and overrides only the names declared in code.
- */
 function stubTable(definition) {
   return new Map(
     Object.entries(definition.stubs ?? {}).map(([key, value]) => {
@@ -101,6 +94,7 @@ function boundaries(stubs, replaced, overlay) {
     setup(build) {
       build.onResolve({ filter: /.*/ }, (args) => {
         if (args.namespace === 'ui-stub') return undefined;
+        if (args.kind === 'entry-point' && overlay?.has(args.path)) return { path: args.path };
         let candidate;
         if (args.path.startsWith('@/')) candidate = path.join(renderer, args.path.slice(2));
         else if (/^\.\.?\//.test(args.path) && args.resolveDir)
@@ -108,7 +102,6 @@ function boundaries(stubs, replaced, overlay) {
         if (!candidate) return undefined;
         const stub = stubs.get(withoutExtension(candidate));
         if (!stub) {
-          // --compare: resolve as the old revision would (moved, deleted or re-extensioned files).
           const old = overlay?.resolve(candidate);
           return old ? { path: old } : undefined;
         }
@@ -142,10 +135,7 @@ function boundaries(stubs, replaced, overlay) {
 const sourcePath = (file) =>
   path.resolve(root, file.replace(/^ui-(?:url|inline):/, '').replace(/ with \{[^}]*\}$/, ''));
 
-// Vite ?url imports emit the original bytes as an asset, even for JavaScript
-// (PDF workers / AudioWorklets). Resolve through esbuild for package exports,
-// aliases and compare overlays, then use its file loader instead of parsing JS.
-function urlAssets(overlay) {
+export function urlAssets(overlay) {
   return {
     name: 'ui-page-url-assets',
     setup(build) {
@@ -160,7 +150,6 @@ function urlAssets(overlay) {
           ? resolved
           : { path: resolved.path, namespace: inline ? 'ui-inline' : 'ui-url', warnings: resolved.warnings };
       });
-      // Vite's CSS ?inline returns a string for the card's sandbox document.
       build.onLoad({ filter: /.*/, namespace: 'ui-inline' }, async (args) => ({
         contents: overlay?.get(args.path) ?? await readFile(args.path),
         loader: 'text',
@@ -175,14 +164,12 @@ function urlAssets(overlay) {
   };
 }
 
-// Bundle Vite's ?worker imports as real module workers, including --compare
-// sources. Keep their inputs in the page fingerprint and affected-page scan.
 function workerModules(definition, overlay, inputs, outputs) {
   return {
     name: 'ui-page-workers',
     setup(build) {
-      build.onResolve({ filter: /\?worker$/ }, args => ({
-        path: path.resolve(args.resolveDir, args.path.slice(0, -7)), namespace: 'ui-worker',
+      build.onResolve({ filter: /\?worker(?:&inline)?$/ }, args => ({
+        path: path.resolve(args.resolveDir, args.path.replace(/\?worker(?:&inline)?$/, '')), namespace: 'ui-worker',
       }));
       build.onLoad({ filter: /.*/, namespace: 'ui-worker' }, async args => {
         const result = await esbuild.build({
@@ -208,24 +195,64 @@ function entryContents(definition) {
   };
 }
 
-// Match the eager, default-export Vite globs used by the settings catalog and
-// asset folders. Keep real modules/assets as imports, so coverage, fingerprints
-// and --compare see them; `?url` assets rely on esbuild's file loader returning
-// the public URL, the same value Vite's default export would provide.
-function eagerGlobModules(overlay) {
+async function rewriteWorkerUrls(file, contents, imports, overlay) {
+  const { default: ts } = await import('typescript');
+  const source = ts.createSourceFile(file, contents, ts.ScriptTarget.Latest);
+  const compilerOptions = { allowJs: true, noResolve: true, noLib: true, types: [] };
+  const checker = ts.createProgram([file], compilerOptions, {
+    ...ts.createCompilerHost(compilerOptions),
+    getSourceFile: name => path.resolve(name) === file ? source : undefined,
+  }).getTypeChecker();
+  const dir = path.dirname(file);
+  const base = [renderer, realpathSync(renderer)].find(root => file.startsWith(root + path.sep)) ?? dir;
+  const edits = [];
+  function visit(node) {
+    if (!ts.isNewExpression(node) || node.expression.getText(source) !== 'Worker') {
+      ts.forEachChild(node, visit);
+      return;
+    }
+    const [url, options] = node.arguments ?? [];
+    if (node.arguments?.length !== 2 || !ts.isNewExpression(url) || url.expression.getText(source) !== 'URL'
+      || url.arguments?.length !== 2 || url.arguments[1].getText(source) !== 'import.meta.url'
+      || !ts.isObjectLiteralExpression(options) || options.properties.length !== 1) return;
+    const [type] = options.properties;
+    const [specifier] = url.arguments;
+    if (!ts.isPropertyAssignment(type) || type.name.text !== 'type' || !ts.isStringLiteral(type.initializer)
+      || type.initializer.text !== 'module' || !ts.isStringLiteral(specifier)
+      || !/^(?:\.{1,2}\/)+(?:[\w-]+\/)*[\w.-]+\.worker\.[jt]s$/.test(specifier.text)) return;
+    if (checker.getSymbolAtLocation(node.expression) || checker.getSymbolAtLocation(url.expression)) return;
+    const target = path.resolve(dir, specifier.text);
+    if (!target.startsWith(base + path.sep)) return;
+    if (!overlay?.has(target) && (!statSync(target, { throwIfNoEntry: false })?.isFile()
+      || !realpathSync(target).startsWith(realpathSync(base) + path.sep))) return;
+    let binding = `__ui_worker_${imports.length}`;
+    while (contents.includes(binding)) binding += '_';
+    imports.push(`import ${binding} from ${JSON.stringify(specifier.text + '?worker')};`);
+    edits.push({ start: node.expression.getStart(source), end: options.getStart(source), binding });
+  }
+  visit(source);
+  for (const { start, end, binding } of edits.reverse())
+    contents = contents.slice(0, start) + binding + '(' + contents.slice(end);
+  return contents;
+}
+
+function viteSourceModules(overlay) {
   return {
-    name: 'ui-page-eager-glob',
+    name: 'ui-page-vite-source',
     setup(build) {
       build.onLoad({ filter: /\.[jt]sx?$/, namespace: 'file' }, async ({ path: file }) => {
         if (file.includes(`${path.sep}node_modules${path.sep}`)) return;
         let contents = overlay?.get(file) ?? await readFile(file, 'utf8');
-        if (!contents.includes('import.meta.glob')) return;
-        const dir = path.dirname(file);
+        if (!contents.includes('import.meta.glob') && !contents.includes('.worker.')) return;
         const imports = [];
+        if (contents.includes('.worker.') && contents.includes('import.meta.url'))
+          contents = await rewriteWorkerUrls(file, contents, imports, overlay);
+        if (!imports.length && !contents.includes('import.meta.glob')) return;
+        const dir = path.dirname(file);
         const watchDirs = [];
         contents = contents.replace(
           /import\.meta\.glob(?:<\w+>)?\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*,\s*\{\s*eager:\s*true\s*,\s*(?:query:\s*(['"])\?url\3\s*,\s*)?import:\s*(['"])default\4\s*,?\s*\}\s*\)/g,
-          (_, _quote, pattern, _queryQuote, _importQuote) => {
+          (_, _quote, pattern) => {
             const matches = picomatch(pattern.startsWith('./') ? pattern.slice(2) : pattern);
             const files = overlay?.atRef
               ? [...overlay.atRef].filter(candidate => matches(path.relative(dir, candidate).split(path.sep).join('/')))
@@ -235,8 +262,6 @@ function eagerGlobModules(overlay) {
               const relative = path.relative(dir, candidate).split(path.sep).join('/');
               const key = pattern.startsWith('./') ? './' + relative : relative;
               const binding = `__ui_eager_glob_${imports.length}`;
-              // Relative imports pass through the revision overlay's resolver,
-              // including modules that no longer exist in the current worktree.
               imports.push(`import ${binding} from ${JSON.stringify(key)};`);
               return `${JSON.stringify(key)}: ${binding}`;
             }).join(',')}}`;
@@ -259,7 +284,6 @@ const common = (definition, plugins, overlay) => ({
   platform: 'browser',
   jsx: 'automatic',
   tsconfig: path.join(desktop, 'tsconfig.json'),
-  // Lets entries outside the repository (agent scratch files) resolve desktop dependencies.
   nodePaths: [path.join(desktop, 'node_modules'), path.join(root, 'node_modules')],
   loader: assetLoaders,
   assetNames: 'assets/[name]-[hash]',
@@ -269,6 +293,10 @@ const common = (definition, plugins, overlay) => ({
     'import.meta.env.DEV': 'false',
     'import.meta.env.MODE': '"production"',
     'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(definition.authRegion ?? 'global'),
+    'import.meta.env.VITE_ENDPOINT_MANIFEST_BASE_URL': 'undefined',
+    'import.meta.env.VITE_ENDPOINT_MANIFEST_PEER_BASE_URL': 'undefined',
+    'import.meta.env.VITE_CINDY_ORCA_TEAM_MODE': definition.orcaTeamMode === undefined
+      ? 'undefined' : JSON.stringify(definition.orcaTeamMode ? '1' : '0'),
     'process.env.NODE_ENV': '"production"',
   },
   logLevel: 'silent',
@@ -278,7 +306,6 @@ const common = (definition, plugins, overlay) => ({
 const globalsPath = path.join(renderer, 'styles/globals.css');
 const configPath = path.join(desktop, 'tailwind.config.ts');
 
-/** Stylesheets every page is built with (globals.css and its imports) and the Tailwind config. */
 let sharedStyles;
 async function sharedStyleInputs() {
   sharedStyles ??= esbuild
@@ -306,13 +333,12 @@ async function sharedStyleInputs() {
   return sharedStyles;
 }
 
-/** Everything a page is built from; used to decide which pages a changed file affects. */
 export async function scanPage(definition) {
   const replaced = {};
   const workerInputs = new Set();
   const { contents } = entryContents(definition);
   const result = await esbuild.build({
-    ...common(definition, [workerModules(definition, undefined, workerInputs, []), eagerGlobModules(), boundaries(stubTable(definition), replaced)]),
+    ...common(definition, [workerModules(definition, undefined, workerInputs, []), viteSourceModules(), boundaries(stubTable(definition), replaced)]),
     stdin: { contents, resolveDir: root, sourcefile: 'ui-page-entry.ts', loader: 'ts' },
     entryNames: 'page',
   });
@@ -328,25 +354,20 @@ export async function scanPage(definition) {
   };
 }
 
-/**
- * Builds the selected page from current source every time (no cached bundle).
- * `overlay` (--compare) supplies another revision's contents: `has(file)`, `get(file)` and
- * `resolve(path)` for files that revision imports but the worktree no longer has.
- */
-export async function buildPage(definition, overlay) {
+export async function buildPage(definition, overlay, engine = 'electron') {
   const replaced = {};
   const workerInputs = new Set();
   const workerOutputs = [];
   const { contents, entry } = entryContents(definition);
   const result = await esbuild.build({
-    ...common(definition, [workerModules(definition, overlay, workerInputs, workerOutputs), eagerGlobModules(overlay), boundaries(stubTable(definition), replaced, overlay)], overlay),
+    ...common(definition, [workerModules(definition, overlay, workerInputs, workerOutputs), viteSourceModules(overlay), boundaries(stubTable(definition), replaced, overlay)], overlay),
     stdin: { contents, resolveDir: root, sourcefile: 'ui-page-entry.ts', loader: 'ts' },
     entryNames: 'page',
+    minifyWhitespace: engine === 'chromium',
   });
   const inputs = [...new Set([...Object.keys(result.metafile.inputs)
     .filter((file) => !file.startsWith('ui-stub:') && !file.startsWith('ui-worker:') && file !== 'ui-page-entry.ts')
     .map(sourcePath), ...workerInputs])];
-  // Tailwind scans exactly the imported source (and overlay text in compare mode).
   const config = loadConfig(configPath);
   const scanned = inputs.filter(
     (file) => !file.includes(`${path.sep}node_modules${path.sep}`) && SOURCE.test(file),

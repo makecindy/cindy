@@ -11,17 +11,39 @@ const log = createLogger('exec-file-diagnostic');
 
 export type ExecFileDiagnosticSource =
   | 'worktree.git'
-  | 'worktree.git.process-table';
+  | 'worktree.git.process-table'
+  | 'worktree.restore.mkdir';
 
-type DiagnosticFailureLevel = 'info' | 'warn';
+export type DiagnosticFailureLevel = 'info' | 'warn' | 'silent';
 
 export interface ExecFileDiagnosticSpan {
   readonly callId: number;
   succeed(): void;
-  fail(error: unknown): void;
+  fail(error: unknown, options?: { failureLevel?: DiagnosticFailureLevel }): void;
+}
+
+const gitCommands = new Set([
+  '--version', 'add', 'branch', 'cat-file', 'check-ref-format', 'checkout', 'commit-tree',
+  'config', 'diff', 'diff-index', 'fetch', 'for-each-ref', 'log', 'ls-files', 'ls-tree',
+  'merge-base', 'merge-tree', 'multi-pack-index', 'multibox', 'read-tree', 'rebase', 'remote',
+  'reset', 'rev-list', 'rev-parse', 'show', 'show-ref', 'sparse-checkout', 'stash', 'status',
+  'switch', 'symbolic-ref', 'update-index', 'update-ref', 'worktree', 'write-tree',
+]);
+
+function gitCommand(args: readonly string[]): string {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i++];
+    if (arg === '-c' || arg === '-C') i++;
+    else if (arg === '--no-optional-locks' || arg === '--literal-pathspecs' || arg === '--no-pager') continue;
+    else return gitCommands.has(arg) ? arg : 'other';
+  }
+  return 'other';
 }
 
 interface ExecFileDiagnosticSpanOptions {
+  gitArgs?: readonly string[];
+  lowPriority?: boolean;
   failureLevel?: DiagnosticFailureLevel;
   now?: () => number;
 }
@@ -63,16 +85,21 @@ export function beginExecFileDiagnostic(
       if (settled) return;
       settled = true;
     },
-    fail(error: unknown) {
+    fail(error: unknown, failOptions?: { failureLevel?: DiagnosticFailureLevel }) {
       if (settled) return;
       settled = true;
+      const level = failOptions?.failureLevel ?? options.failureLevel ?? 'warn';
+      if (level === 'silent') return;
       const metadata = {
         callId,
         source,
         durationMs: elapsedMs(startedAt, now()),
+        ...(source === 'worktree.git' && options.gitArgs
+          ? { gitCommand: gitCommand(options.gitArgs), lowPriority: !!options.lowPriority }
+          : {}),
         ...safeErrorMetadata(error),
       };
-      if (options.failureLevel === 'info') {
+      if (level === 'info') {
         log.info('execFile call failed', metadata);
       } else {
         log.warn('execFile call failed', metadata);
@@ -96,7 +123,6 @@ export function execFileWithDiagnostics(
         try {
           child?.kill();
         } catch {
-          // A child whose pipe failed may already be gone.
         }
         reject(normalizeError(error));
         return;
@@ -125,6 +151,9 @@ export function execFileWithDiagnostics(
 function safeErrorMetadata(error: unknown): Record<string, string | number | boolean> {
   if (!error || typeof error !== 'object') return { errorType: typeof error };
   const errno = error as NodeJS.ErrnoException & {
+    timedOut?: unknown;
+    aborted?: unknown;
+    cleanupUnconfirmed?: unknown;
     killed?: unknown;
     signal?: unknown;
   };
@@ -134,6 +163,9 @@ function safeErrorMetadata(error: unknown): Record<string, string | number | boo
       : {}),
     ...(safeSyscall(errno.syscall) ? { syscall: safeSyscall(errno.syscall)! } : {}),
     ...(typeof errno.signal === 'string' ? { signal: errno.signal } : {}),
+    ...(errno.timedOut === true ? { timedOut: true } : {}),
+    ...(errno.aborted === true ? { aborted: true } : {}),
+    ...(errno.cleanupUnconfirmed === true ? { cleanupUnconfirmed: true } : {}),
     ...(typeof errno.killed === 'boolean' ? { killed: errno.killed } : {}),
   };
 }

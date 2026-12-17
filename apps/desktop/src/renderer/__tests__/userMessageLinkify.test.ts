@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-// GitLab MR URL fixture(边界/截断逻辑对 gitlab.com 适用)
 const GITLAB_MR_URL = `https://gitlab.com/acme/app/-/merge_requests/42`;
 
 import { findLinkifyMatches } from '../components/chat/userMessageLinkify';
@@ -12,6 +11,48 @@ function urls(text: string): string[] {
 }
 
 describe('userMessageLinkify', () => {
+  it('keeps non-image filenames as text when the image suffix is only a prefix', () => {
+    expect(findLinkifyMatches('请看 /tmp/图标.svg.tsx 和 C:\\Art\\draft.PNG.bak')).toEqual([]);
+    expect(findLinkifyMatches('/tmp/logo.svgz /tmp/favicon.icon /tmp/photo.jpg2')).toEqual([]);
+  });
+
+  it('links the complete image path without consuming adjacent punctuation or paths', () => {
+    const first = '/tmp/图标.png.v2.JPEG';
+    const second = 'C:\\Art\\shot.webp';
+    const text = `请看 /tmp/a.svg.tsx，${first}、${second}.`;
+    expect(findLinkifyMatches(text)).toEqual([
+      { kind: 'img', index: text.indexOf(first), length: first.length, text: first },
+      { kind: 'img', index: text.indexOf(second), length: second.length, text: second },
+    ]);
+  });
+
+  it('leaves matching emphasis markers outside the image link', () => {
+    const first = '/tmp/图_1.png';
+    const second = 'C:\\Art\\a_b.png.v2.JPEG';
+    const text = `看 _${first}_ 和 __${second}__。`;
+    expect(findLinkifyMatches(text)).toEqual([
+      { kind: 'img', index: text.indexOf(first), length: first.length, text: first },
+      { kind: 'img', index: text.indexOf(second), length: second.length, text: second },
+    ]);
+  });
+
+  it('keeps real underscores and non-image suffixes out of image links', () => {
+    expect(findLinkifyMatches('/tmp/a.png_ /tmp/b.png_backup tag_/tmp/c.png_')).toEqual([]);
+    expect(findLinkifyMatches('_/tmp/d.svg.tsx_ __/tmp/e.png_backup__')).toEqual([]);
+    expect(findLinkifyMatches('__/tmp/f.png_ _/tmp/g.png__')).toEqual([]);
+  });
+
+  it('preserves the two image targets around an unspaced arrow', () => {
+    const first = '/tmp/old.png';
+    const second = '/tmp/new.png';
+    expect(findLinkifyMatches(`${first}->${second}`).map(match => match.text)).toEqual([first, second]);
+  });
+
+  it('keeps a web image URL intact when its path contains multiple extensions', () => {
+    const url = 'https://example.com/assets/logo.svg.tsx';
+    expect(findLinkifyMatches(url)).toEqual([{ kind: 'url', index: 0, length: url.length, text: url }]);
+  });
+
   it('strips prose punctuation from plain-text URL matches', () => {
     expect(urls('看 https://example.com/path, 然后')).toEqual(['https://example.com/path']);
     expect(urls('看 https://example.com/path. 然后')).toEqual(['https://example.com/path']);
@@ -386,7 +427,6 @@ describe('userMessageLinkify', () => {
         label: '修复 ] 白屏',
       },
     ]);
-    // 锚点 `]` 自身被转义 → 整段不按 markdown 链接识别,内部 href 裸链接降级。
     const escapedClose = `[标题\\](${sessionUrl})`;
     expect(findLinkifyMatches(escapedClose)).toEqual([
       {
@@ -403,8 +443,6 @@ describe('userMessageLinkify', () => {
     const sessionUrl = 'xdt-maker://session/abc-123';
     expect(findLinkifyMatches(`[](${sessionUrl})`)[0]).not.toHaveProperty('label');
     expect(findLinkifyMatches(`[${sessionUrl}](${sessionUrl})`)[0]).not.toHaveProperty('label');
-    // 无论 label 形态,整段 markdown 只产出一个 session 匹配(内部裸链接被
-    // 重叠过滤丢弃,不重复渲染 chip)。
     expect(findLinkifyMatches(`[${sessionUrl}](${sessionUrl})`)).toHaveLength(1);
   });
 
@@ -454,8 +492,6 @@ describe('userMessageLinkify', () => {
   });
 
   it('rejects legacy project links with raw delimiters instead of prefix-matching (review P2)', () => {
-    // 旧编码放行 `'()`,历史链接可能含裸字符;白名单截断出的前缀会让 chip
-    // 聚焦到错误项目——整段降级纯文本。
     expect(findLinkifyMatches('xdt-maker://project/%2Ftmp%2Ffoo(copy)')).toEqual([]);
     expect(findLinkifyMatches("xdt-maker://project/%2FJohn's%20Repo")).toEqual([]);
   });
@@ -468,8 +504,6 @@ describe('userMessageLinkify', () => {
     });
   });
 
-  // 双 scheme 收敛:主 scheme cindy:// 与历史 xdt-maker://(上方全部用例)
-  // 同一口径匹配;长度切片按实际命中的前缀(两 scheme 长度不同)。
   it('matches primary-scheme cindy:// session links (bare + markdown form)', () => {
     const sessionUrl = 'cindy://session/03e0c22d-19db-4ac5-814f-1ea04040b471';
     expect(findLinkifyMatches(`看这个 ${sessionUrl} 的会话`)).toEqual([

@@ -10,6 +10,7 @@ import {
   createSessionBindingLifecycle,
   createSessionCloseTeardown,
   finalizeSessionClose,
+  persistedLocalAcpSessionId,
   runSessionCloseCleanup,
   type SessionBindingLifecycleDeps,
   type SessionCloseCleanupActions,
@@ -27,6 +28,21 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({ touchUserSendInDb: vi.fn(async
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
+
+it('publishes only a valid local ACP session ID after binding', () => {
+  const local = { id: 'task', agentKind: 'acp', sdkSessionId: 'native-id', remoteHostId: null, agentDeviceId: null } as const;
+  expect(persistedLocalAcpSessionId(local)).toEqual({
+    sessionId: 'task', event: { type: 'session_id', data: 'native-id' }, sdkSessionIdPersisted: true,
+  });
+  for (const agentKind of ['claude-code', 'codex', 'pi'] as const) {
+    expect(persistedLocalAcpSessionId({ ...local, agentKind })).toBeNull();
+  }
+  expect(persistedLocalAcpSessionId({ ...local, agentDeviceId: 'other' })).toBeNull();
+  expect(persistedLocalAcpSessionId({ ...local, remoteHostId: 'host' })).toBeNull();
+  for (const sdkSessionId of ['', '<pending>', '<failed>', 'bad\nid', 'bad\rid', 'bad\0id', 'x'.repeat(4097)]) {
+    expect(persistedLocalAcpSessionId({ ...local, sdkSessionId })).toBeNull();
+  }
+});
 
 function deferred() {
   let resolve!: () => void;
@@ -63,7 +79,6 @@ const item = (id: string): AgentInputQueuedMessage => ({
   },
 });
 
-/** Retains captured callbacks so tests can deliver a stale transport notification explicitly. */
 class TestSession {
   readonly statuses = new Set<SessionStatusListener>();
   readonly events = new Set<(value: string) => void>();
@@ -121,6 +136,7 @@ function harness<S extends Pick<Session, 'id' | 'onStatusChange' | 'setInteracti
       order.push('cancel-goal');
     }),
   };
+  const clearDeferredProductTurnFailure = vi.fn(() => { order.push('unregister'); });
   const deps = {
     log: { warn: vi.fn() },
     restoreInteractionListener: vi.fn<(session: S) => void>(() => {
@@ -154,7 +170,7 @@ function harness<S extends Pick<Session, 'id' | 'onStatusChange' | 'setInteracti
       isRehydrateCloseSuppressed: () => false,
       getProviderGroupSwitchHoldId: () => null,
       hasPendingProviderGroupContinuation: () => false,
-      clearDeferredProductTurnFailure: () => { order.push('unregister'); },
+      clearDeferredProductTurnFailure,
     })),
     finalizeClosedSession: vi.fn((_session: S, captured: typeof context) => {
       finalizeSessionClose(captured.settlesDirectAbort, finalActions);
@@ -174,7 +190,7 @@ function harness<S extends Pick<Session, 'id' | 'onStatusChange' | 'setInteracti
     }
     return registration;
   }
-  return { lifecycle, deps, bind, actions, finalActions, context, order };
+  return { lifecycle, deps, bind, actions, finalActions, clearDeferredProductTurnFailure, context, order };
 }
 
 describe('Desktop Session binding lifecycle', () => {
@@ -288,8 +304,6 @@ describe('Desktop Session binding lifecycle', () => {
         expect.any(String),
         expect.objectContaining({ error: failure }),
       );
-      // Preserve the existing product-cleanup failure boundary; it is not a
-      // per-action retry engine. Only the mandatory teardown is guaranteed.
       if (failure === 'cleanup') expect(h.actions.cleanupRuntimeState).not.toHaveBeenCalled();
     },
   );
@@ -344,6 +358,7 @@ describe('close/rebuild input policy', () => {
       const h = harness<TestSession>();
       const session = new TestSession();
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: vi.fn(),
         steerToAgent: vi.fn(),
         abortSession: vi.fn(),
@@ -373,6 +388,9 @@ describe('close/rebuild input policy', () => {
       });
       expect(h.actions.resetAutoResume).toHaveBeenCalledTimes(preserveRetry ? 0 : 1);
       expect(h.actions.preserveAutoResume).toHaveBeenCalledTimes(preserveRetry ? 1 : 0);
+      expect(h.clearDeferredProductTurnFailure).toHaveBeenCalledExactlyOnceWith(
+        session.id, session, { preserveRecovery: preserveRetry },
+      );
       expect(h.actions.cleanupRuntimeState).toHaveBeenCalledOnce();
       expect(h.lifecycle.getSession(session.id)).toBe(replacement);
     },
@@ -460,6 +478,7 @@ describe('binding with the real maker-core Session', () => {
         },
       );
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent,
         steerToAgent: vi.fn(),
         abortSession: vi.fn(),
@@ -491,9 +510,6 @@ describe('binding with the real maker-core Session', () => {
       await queued;
       expect(old.handle.send).not.toHaveBeenCalled();
       expect(next.handle.send).toHaveBeenCalledTimes(preserve ? 1 : 0);
-      // Unit regression: a suppressed preparation close belongs to the old runtime.
-      // The replacement's first input must remain active until its own terminal event;
-      // the old fixture incorrectly relied on close synthesizing done for that input.
       for (let i = 0; i < 20; i++) await Promise.resolve();
       expect(coordinator.getActiveInputClientId('task')).toBe(preserve ? 'first' : null);
       await coordinator.enqueue('task', item('second'));
@@ -533,9 +549,6 @@ describe('binding with the real maker-core Session', () => {
     expect(h.finalActions.clearTurnState).toHaveBeenCalledOnce();
   });
 
-  // #6718: a failed detach is not process-exit proof, but abandoning the old
-  // Maker must release Desktop's dispatch gate. Existing close tests only cover
-  // successful retry. Unit tier: real Session/tracker with an injected transport failure.
   it('releases failed-detach dispatch state only when its owner is discarded', async () => {
     const h = harness<Session>();
     const old = realSession(), next = realSession();
@@ -549,6 +562,7 @@ describe('binding with the real maker-core Session', () => {
       return { kind: 'session-dispatch', source: 'owner-boundary-test', dispatched: true };
     });
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent, steerToAgent: vi.fn(), abortSession: () => abort.promise,
       isTurnRunning: () => tracker.isSessionTurnDispatchBoundaryBusy('task'),
       hasPendingInteraction: () => false, getAgentKind: () => 'codex',
@@ -573,7 +587,7 @@ describe('binding with the real maker-core Session', () => {
     expect(coordinator.getProjection('task').queueAbortPending).toBe(false);
     expect(tracker.isSessionTurnDispatchBoundaryBusy('task')).toBe(false);
     expect(h.lifecycle.getSession('task')).toBeUndefined();
-    expect(old.session.getStatus()).toBe('error'); // No fabricated process exit.
+    expect(old.session.getStatus()).toBe('error');
     expect(h.actions.closeInputCoordinator).toHaveBeenCalledOnce();
     h.lifecycle.releaseForOwnerBoundary();
     expect(h.finalActions.clearTurnState).toHaveBeenCalledOnce();
@@ -583,7 +597,7 @@ describe('binding with the real maker-core Session', () => {
     await vi.waitFor(() => expect(next.handle.send).toHaveBeenCalledOnce());
     expect(sendToAgent).toHaveBeenCalledOnce();
     old.closeFinished.resolve();
-    await old.session.detach(); // A late old-owner success cannot erase its replacement.
+    await old.session.detach();
     expect(h.lifecycle.getSession('task')).toBe(next.session);
     next.closeFinished.resolve();
     await next.session.close();

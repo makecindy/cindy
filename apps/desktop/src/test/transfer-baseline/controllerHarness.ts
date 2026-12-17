@@ -1,11 +1,3 @@
-/**
- * Controller side of the transfer baseline: the production `DeviceLinkClient`
- * (reliable transport, invoke transfer cache / gzip / message-body reuse, session tag
- * catalog) plus the shared `HistoryViewController` that both Mobile and Desktop drive
- * their task history with. App shells (React / React Native, disk caches, UI state)
- * are replaced by the scripted request sequences in `scenarios.ts`, each of which
- * cites the controller code it mirrors.
- */
 import WebSocket from 'ws';
 import {
   DeviceLinkClient,
@@ -25,6 +17,7 @@ import {
 import { desktopTransferCodec } from '../../main/device-link/transferCodec';
 import type { ControllerProfile } from './profiles';
 import { QUIET_TIMING } from './hostHarness';
+import type { LinkShaper } from './linkShaper';
 import { pmdOption, readHarnessSwitches, stripTransferFields } from './switches';
 import type { WireMeter } from './wireMeter';
 
@@ -36,13 +29,7 @@ export interface BaselineController {
   invoke<T = unknown>(channel: string, args?: unknown[]): Promise<T>;
   openLink(): Promise<void>;
   subscribe(topics: string[]): Promise<void>;
-  /** Shared history controller wired with this profile's `messages:view` transport. */
   createHistoryView(sessionId: string): HistoryViewController<HistoryMessageSource>;
-  /**
-   * Simulate the controller losing its network: kill only this controller's TCP socket
-   * and hold new connection attempts until `restoreNetwork()`. The client's own
-   * reconnect loop does the rest.
-   */
   dropNetwork(): void;
   restoreNetwork(): void;
   close(): void;
@@ -54,7 +41,8 @@ export function startBaselineController(options: {
   credential: string;
   hostDeviceId: string;
   meter: WireMeter;
-  /** Per-request transfer fields to strip before sending (switches.ts TRANSFER_BASELINE_DROP_TRANSFER). */
+  shaper?: LinkShaper;
+  timing?: Partial<DeviceLinkTiming>;
   dropTransfer?: readonly string[];
 }): BaselineController {
   const { profile, hostDeviceId } = options;
@@ -63,7 +51,7 @@ export function startBaselineController(options: {
   let networkUp: Promise<void> = Promise.resolve();
   let releaseNetwork: () => void = () => {};
   let networkDown = false;
-  const timing: Partial<DeviceLinkTiming> = { ...profile.timing, ...QUIET_TIMING };
+  const timing: Partial<DeviceLinkTiming> = { ...profile.timing, ...QUIET_TIMING, ...options.timing };
   const client = new DeviceLinkClient({
     getWsUrl: () => options.wsUrl,
     getToken: async () => options.credential,
@@ -76,8 +64,6 @@ export function startBaselineController(options: {
       remoteControlEnabled: profile.remoteControlEnabled,
       busy: false,
     }),
-    // Both controllers declare gunzip support, so the host may gzip results
-    // (Mobile: DeviceLinkContext.tsx `transferCodec`, Desktop: index.ts connectionOptions).
     transferCodec: desktopTransferCodec,
     peerFailurePolicy: profile.peerFailurePolicy,
     ...(profile.peerResetReadRetry ? { peerResetReadRetry: true } : {}),
@@ -86,8 +72,8 @@ export function startBaselineController(options: {
     createWebSocket: async (url, headers) => {
       await networkUp;
       const ws = options.meter.tap(new WebSocket(url, { headers, ...pmdOption(readHarnessSwitches().pmdController) }), 'controller');
+      if (options.shaper) options.shaper.wrap(ws);
       if (dropTransfer.length) {
-        // Rewrite before the meter's send hook, so the meter counts what actually leaves.
         const send = ws.send.bind(ws) as (data: unknown, ...rest: unknown[]) => void;
         (ws as unknown as { send: (...args: unknown[]) => void }).send = (data: unknown, ...rest: unknown[]) =>
           send(typeof data === 'string' ? stripTransferFields(data, dropTransfer) : data, ...rest);
@@ -128,7 +114,6 @@ export function startBaselineController(options: {
       });
     },
     dropNetwork() {
-      // A second drop keeps the existing gate so earlier waiters are released together.
       if (!networkDown) {
         networkDown = true;
         networkUp = new Promise<void>((resolve) => { releaseNetwork = resolve; });

@@ -1,4 +1,3 @@
-/** A delivered alert is retired by its exact identity, never by clearing a task's whole thread. */
 export interface TrackedNotification {
   id: string;
   sessionId: string;
@@ -12,7 +11,6 @@ export interface NotificationDismissalState {
   retired: string[];
 }
 
-/** Storage and transport are account-scoped by the caller. No message text belongs here. */
 export function createNotificationDismissalLedger(
   initial: NotificationDismissalState,
   save: (state: NotificationDismissalState) => void,
@@ -20,7 +18,6 @@ export function createNotificationDismissalLedger(
   const pending = new Map(initial.pending.filter(item => item.createdAt === undefined || item.createdAt > Date.now() - 30 * 86400_000).slice(-2000).map(item => [item.id, { ...item, requestIds: [...item.requestIds] }]));
   const retired = new Set(initial.retired);
   const persist = () => {
-    // Bounded offline outbox; retaining an old alert is safer than deleting by task.
     while (retired.size > 2000) retired.delete(retired.values().next().value!);
     save({ pending: [...pending.values()], retired: [...retired] });
   };

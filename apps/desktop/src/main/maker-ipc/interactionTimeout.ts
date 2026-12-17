@@ -1,7 +1,9 @@
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
+import { isUnattendedTurn } from '../mcp-integrations/unattendedTurn.js';
 import type { SharedPermission } from './sharedPermission.js';
 
 const PERMISSION_INTERACTION_TIMEOUT_MS = 10 * 60 * 1000;
+const UNATTENDED_PERMISSION_INTERACTION_TIMEOUT_MS = 2 * 60 * 1000;
 
 export interface PendingInteractionTimeoutEntry {
   sharedPermission?: SharedPermission;
@@ -13,11 +15,9 @@ export interface PendingInteractionTimeoutEntry {
   timeoutDeadlineAt?: number;
   timeoutRemainingMs?: number;
   questionTimerSnoozed?: boolean;
-  /** IM owns presentation/timeouts; Host retains the execution and cancellation boundary. */
   migrated?: boolean;
 }
 
-/** Permission safety time counts only while its owning task can accept input. */
 export function schedulePendingInteractionTimeout<Entry extends PendingInteractionTimeoutEntry>(
   requestId: string,
   entry: Entry,
@@ -37,14 +37,18 @@ export function schedulePendingInteractionTimeout<Entry extends PendingInteracti
     || entry.timeoutId !== undefined || deps.getPending(requestId) !== entry
     || deps.isExecutionPaused(entry.sessionId)) return;
 
-  const remaining = entry.timeoutRemainingMs ?? (entry.kind === 'ask_user_question' ? 120_000 : PERMISSION_INTERACTION_TIMEOUT_MS);
+  const defaultTimeoutMs = entry.kind === 'ask_user_question'
+    ? 120_000
+    : isUnattendedTurn(entry.sessionId)
+      ? UNATTENDED_PERMISSION_INTERACTION_TIMEOUT_MS
+      : PERMISSION_INTERACTION_TIMEOUT_MS;
+  const remaining = entry.timeoutRemainingMs ?? defaultTimeoutMs;
   entry.timeoutDeadlineAt = Date.now() + remaining;
   entry.timeoutId = setTimeout(() => {
     if (deps.getPending(requestId) !== entry) return;
     entry.timeoutId = undefined;
     entry.timeoutRemainingMs = 0;
     entry.timeoutDeadlineAt = undefined;
-    // Also guard an already-due callback at the pause boundary.
     if (deps.isExecutionPaused(entry.sessionId)) return;
     const pending = deps.clearPending(requestId);
     if (!pending) return;

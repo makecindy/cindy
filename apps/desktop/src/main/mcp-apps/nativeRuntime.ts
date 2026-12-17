@@ -5,7 +5,6 @@ import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { NativePluginUiState } from './nativeState.js';
 import { PLUGIN_UI_INTEREST_LIMIT, PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiInterest, type PluginUiTarget, type PluginUiControlState } from '../../shared/pluginUi.js';
 
-/** Existing pipe downlink does not start a sleeping plugin. Ping restores current demand. */
 export const nativePluginUi = new NativePluginUiState({
   owner: activeOwnerScopeKey,
   authority(interest) {

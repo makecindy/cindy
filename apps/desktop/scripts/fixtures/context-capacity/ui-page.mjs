@@ -10,11 +10,18 @@ export default {
     'src/renderer/lib/modelDefinitions': 'export const getModelsForVendor = () => [];',
   },
   cases: {
+    'remote-task-quota': { about: 'Remote task bound to the second account, original account paused', data: { usage: 'remote' } },
     'plugin-quotas': { about: 'ACP account quotas beside its reported context window', data: { usage: 'quotas' }, viewport: { width: 320, height: 420 } },
     'plugin-balance': { about: 'Zero available balance', data: { usage: 'balance' } },
     'plugin-missing': { about: 'Engine provides neither account nor context data', data: { usage: 'missing' } },
     default: { about: 'One ring opens usage, manual compaction and window choices' },
+    'claude-400k': { about: 'Claude 1M model defaults to 400K with 400K / 700K / 1M choices', data: { claude: true } },
     high: { about: 'Context nearly full', data: { high: true } },
+    breakdown: {
+      about: 'Context breakdown bar, category legend and clickable top items inside the ring popover',
+      data: { high: true, breakdown: true },
+      viewport: { width: 560, height: 760 },
+    },
     codex: { about: 'Native Codex details above window choices', data: { codex: true } },
     narrow: {
       about: 'Read-only task at 320px',
@@ -44,7 +51,17 @@ export default {
       const trigger = footer.getByRole('button');
       await trigger.waitFor();
       assert.match(await footer.innerText(), /12%/);
-      assert.match(await trigger.innerText(), ui.data.usage === 'balance' ? /CNY\s*0[.,]00/ : /Claude\/GPT[\s\S]*0%/);
+      if (ui.data.usage === 'remote') {
+        assert.match(await trigger.innerText(), /98%/);
+        await ui.capture('entry', { locator: footer });
+        await trigger.click();
+        const card = page.getByTestId('quota-hover-card');
+        await card.waitFor();
+        assert.match(await card.innerText(), /98%/);
+        await ui.capture('details', { locator: card });
+        return;
+      }
+      assert.match(await trigger.innerText(), ui.data.usage === 'balance' ? /CNY\s*0[.,]00/ : /(?:6天|6d)[\s\S]*0%/);
       await ui.capture('entry', { locator: footer });
       if (ui.data.usage === 'balance') {
         await page.keyboard.press('Tab');
@@ -64,14 +81,16 @@ export default {
       return;
     }
     const ring = page.locator('[data-context-window-budget-chip]');
-    assert.equal(await ring.textContent(), ui.data.high ? '92%' : '12%');
+    assert.equal(await ring.textContent(), ui.data.claude ? '40%' : ui.data.high ? '92%' : '12%');
     assert.equal(await page.getByRole('radiogroup').count(), 0);
     await ui.capture('entry', { locator: page.locator('[data-testid="context-footer"]') });
-    // Hover must allow moving into the same card to reach its options.
     await ring.hover();
     const card = page.getByRole('dialog');
     await card.waitFor();
     await card.hover();
+    if (ui.data.breakdown) {
+      await card.getByTestId('context-breakdown-section').waitFor();
+    }
     await ui.capture('details', { locator: card });
     if (ui.case === 'codex') {
       const technical = card.locator('details:not([data-context-window-options]) > summary');
@@ -88,11 +107,19 @@ export default {
       if (ui.case === 'narrow') assert.equal(await rows.first().isDisabled(), true);
     }
     await ui.capture('expanded', { locator: card });
+    if (ui.data.claude) {
+      const rows = page.getByRole('radio');
+      assert.match(await rows.nth(0).innerText(), /400K/);
+      assert.match(await rows.nth(1).innerText(), /700K/);
+      assert.match(await rows.nth(2).innerText(), /1M/);
+      await rows.nth(2).click();
+      await page.waitForFunction(() => document.querySelectorAll('[role="radio"]')[2]?.getAttribute('aria-checked') === 'true');
+      await ui.capture('selected-1m', { locator: card });
+    }
     const box = await card.boundingBox();
     const height = await page.evaluate(() => window.innerHeight);
     assert.ok(box && box.y >= -1 && box.y + box.height <= height + 1,
       `Expanded controls stay within the viewport: ${JSON.stringify(box)} / ${height}`);
-    // Keyboard entry and dismissal work without triggering compaction or a budget write.
     await page.keyboard.press('Escape');
     await card.waitFor({ state: 'hidden' });
     await ring.focus();

@@ -19,8 +19,6 @@ function fixture() {
   return { options, deps, row };
 }
 
-// #10187 / unit: only an explicit pre-SDK refusal can replace native history;
-// a lost open acknowledgement may already have started an Agent and must not replay.
 describe('shared session ownership resume recovery', () => {
   it('commits the history and conditional SDK reset before starting fresh exactly once', async () => {
     const { options, deps } = fixture();

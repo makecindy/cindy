@@ -1,11 +1,3 @@
-/**
- * Diffs setup-relevant plugin lifecycle state before waking coordinators.
- *
- * GhostManager and builtin reconciliation both publish full snapshots. This
- * tracker turns those broad broadcasts into one revision-only change event
- * per plugin whose manifest, approval, enabled state, or session availability changed.
- */
-
 import type { InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart, installedGhostMutationTargetToken } from '../../shared/pluginIdentity.js';
 import type { GhostSetupChangeBus } from './ghostSetupChangeBus.js';
@@ -29,9 +21,6 @@ export class GhostSetupManifestTracker {
       .filter((ghostId) => this.fingerprints.get(ghostId) !== next.get(ghostId))
       .sort();
 
-    // Commit the new baseline before notifying. A listener may synchronously
-    // re-read or trigger another roster broadcast; it must not re-emit the
-    // same lifecycle transition.
     this.fingerprints = next;
     for (const ghostId of changedIds) {
       this.changeBus.emit(ghostId, { source: 'manifest' });

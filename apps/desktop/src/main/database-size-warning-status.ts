@@ -9,7 +9,6 @@ export interface DatabaseSizeWarningStatusDeps {
   statSync?: (filePath: string) => { isFile(): boolean; size: number };
 }
 
-/** Sum the SQLite database and optional sidecar files for the active account. */
 export function collectDatabaseSizeWarningStatus(
   deps: DatabaseSizeWarningStatusDeps,
 ): DatabaseSizeWarningStatus {
@@ -33,7 +32,6 @@ export function collectDatabaseSizeWarningStatus(
         found = true;
       }
     } catch {
-      // SQLite sidecar files are optional and may disappear between checks.
     }
   }
   return { databaseBytes: found ? databaseBytes : null };

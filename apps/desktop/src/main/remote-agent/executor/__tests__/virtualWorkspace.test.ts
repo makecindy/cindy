@@ -21,10 +21,8 @@ let root: string;
 beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-virtual-workspace-'))); });
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-/** Agent 写进文件的路径还原到本机时沿用它的分隔符，源码字符串里不会冒出 `\f`、`\b` 这类转义。 */
 function written(local: string, virtual: string): string { return virtual.startsWith('C:') ? local : local.replace(/\\/g, '/'); }
 
-/** managed fixture 的结果投影；原始 wire 字段由下方断言核实，不是外部输入校验。 */
 interface MappedSandboxRequest {
   cwd?: string;
   sandbox: {
@@ -92,7 +90,6 @@ describe('virtual workspace', () => {
     expect(fs.readFileSync(path.join(project, 'made.txt'), 'utf8')).toBe('literal ' + project);
     expect(workspace.resolve(target)).toBe(path.join(project, 'made.txt'));
     const read = await executor.callTool('Read', { file_path: target });
-    // 文本文件内容也投影；写回时会还原，避免 Agent 通过中间文件读出本机路径。
     expect(read.content).toEqual([{ type: 'text', text: '1	literal ' + virtual }]);
     const edited = await executor.callTool('Edit', { file_path: target, old_string: project, new_string: 'updated' });
     expect(JSON.stringify(edited)).not.toContain(project.replace(/\\/g, '\\\\'));
@@ -130,7 +127,6 @@ describe('virtual workspace', () => {
   it('keeps closing quotes outside mapped command paths', async () => {
     const { workspace, project, executor } = setup('/Users/agent/workspace');
     const real = project.replace(/\\/g, '/');
-    // 2026-10 真实事故：单引号路径被映射成 '…mjs'\''，前置检查命令引号失配。
     expect(workspace.mapCommand("node '/Users/agent/workspace/x.mjs'")).toBe(`node '${real}/x.mjs'`);
     expect(workspace.mapCommand("node '/Users/agent/workspace/x.mjs' --flag")).toBe(`node '${real}/x.mjs' --flag`);
     expect(workspace.mapCommand('node "/Users/agent/workspace/x.mjs" https://x/pull/1'))
@@ -149,8 +145,6 @@ describe('virtual workspace', () => {
     await executor.close();
   });
 
-  // 2026-10 实际问题：Agent 在 Windows、任务在 Mac 时，Agent 按 bash 规矩把双引号里的反斜杠写成两个，
-  // 命令原样送到 Mac 执行而找不到目录。
   it('maps bash-escaped Windows virtual paths in commands and Agent text', async () => {
     const virtual = 'C:\\Agent\\workspace';
     const { workspace, project, executor } = setup(virtual);
@@ -160,10 +154,8 @@ describe('virtual workspace', () => {
       .toBe('ls "' + real + '/目录 空格/a.txt"');
     expect(workspace.mapCommand('cd ' + escaped + '\\\\src && ls')).toBe("cd '" + real + "'/src && ls");
     expect(workspace.mapCommand("cat '" + escaped + "\\\\src'")).toBe("cat '" + real + "/src'");
-    // 后面不是目录名的 `\\` 仍是转义，原样留给 shell。
     expect(workspace.mapCommand('printf "%s" "' + escaped + '\\\\dir\\\\"'))
       .toBe('printf "%s" "' + real + '/dir\\\\"');
-    // 回复正文同样还原；本机是 Windows 时保留 Agent 的转义写法。
     const local = process.platform === 'win32'
       ? project.replace(/\\/g, '\\\\') + '\\\\src\\\\a.txt'
       : project + '/src/a.txt';
@@ -173,9 +165,7 @@ describe('virtual workspace', () => {
 
   it('does not treat the leading backslashes of a network share path as an escaped separator', () => {
     const aliases = [{ from: '//server/share/project', to: 'C:\\Agent\\workspace' }];
-    // 本机 → Agent：不认转义写法的方向保持原行为。
     expect(projectPathText('cat \\\\server\\share\\project\\file', aliases)).toBe('cat C:\\Agent\\workspace\\file');
-    // Agent → 本机方向即使认转义，UNC 开头的 `\\server` 也不是转义。
     expect(projectPathText('cat \\\\server\\share\\project\\file', aliases, 'text', undefined, { escapedSeparators: true }))
       .toBe('cat C:\\Agent\\workspace\\file');
   });
@@ -192,11 +182,9 @@ describe('virtual workspace', () => {
       ],
     });
     workspace.setVirtualRoot(mirror);
-    // Mac 上的报错带着没能还原的 Windows 路径：`\Users`、`C:/Users` 不是本机的 /Users，不能再被投影一遍。
     const error = 'ls: C:\\Users\\XD\\AppData\\Roaming\\Cindy\\x: No such file or directory';
     expect(workspace.mapTextForAgent(error)).toBe(error);
     expect(workspace.mapTextForAgent('cat C:/Users/XD/notes.txt')).toBe('cat C:/Users/XD/notes.txt');
-    // 真正的本机路径照常投影成 Agent 那边的路径。
     expect(workspace.mapTextForAgent('ls /Users/xw/heartopia/src')).toBe('ls ' + shadow + '\\src');
   });
 
@@ -334,7 +322,6 @@ describe('virtual workspace', () => {
     const originalPath = source.join(from, '目录 空格', 'a.txt');
     const mappedPath = target.join(to, '目录 空格', 'a.txt');
     const aliases = [{ from, to }];
-    // 纯跨平台用例注入已确认的路径；下面的真实文件回归验证存在性判据。
     const isCompletePath = (mapped: string) => mapped === mappedPath;
     expect(projectPathText(JSON.stringify(originalPath), aliases, 'text', isCompletePath)).toBe(JSON.stringify(mappedPath));
     expect(projectPathText(JSON.stringify([originalPath, [originalPath]]), aliases, 'text', isCompletePath)).toBe(JSON.stringify([mappedPath, [mappedPath]]));
@@ -396,9 +383,6 @@ describe('virtual workspace', () => {
     expect(workspace.mapOutputForAgent(Buffer.from(pathExpected))).toEqual(Buffer.from(pathValue));
   });
 
-  // 测试价值：生产入口 mapExecServerParams 必须给原生 exec-server 传递未经过 Shell
-  // 引用的 argv[0]。#6743 在 Windows 上因含空格的程序别名被加引号而报 os error 123；
-  // 现有覆盖只验证参数和命令文本映射。unit tier 的最小失败输入是一个含空格的程序目录别名。
   it.each(['/home/agent/bin', 'C:\\Agent\\bin'])('maps executable aliases without shell quoting from %s', (virtual) => {
     const programs = path.join(root, "Program Files 100% O'Brien");
     const workspace = new ExecutorWorkspace({ workingDir: root, aliases: [{ from: virtual, to: programs }] });
@@ -437,8 +421,6 @@ describe('virtual workspace', () => {
     await executor.close();
   });
 
-  // 测试价值：2026-10-21 实测 exec-server 输出逐字段同步 realpath 拖住主进程；旧路径测试只检查文本。
-  // 生产入口 mapExecServerResult：最小多字段结果应异步解析、每条结果复用，下一条刷新；unit，无真实等待。
   it('shares asynchronous canonical paths across one reply and refreshes them for the next reply', async () => {
     vi.stubEnv('PATH', '');
     const project = path.join(root, 'project');
@@ -522,9 +504,7 @@ describe('virtual workspace', () => {
         { path: { type: 'path', path: 'file:///C:/Agent/codex-home/memories' }, access: 'write' },
         { path: { type: 'glob_pattern', pattern: 'C:\\Agent\\codex-home\\**' }, access: 'write' },
         { path: { type: 'path', path: 'file:///C:/Agent/secrets' }, access: 'deny' },
-        // Windows 网络路径：POSIX 本机的 exec-server 不认带主机名的 file URI，留下会让每条命令都被拒。
         { path: { type: 'path', path: 'file://server/share/secret' }, access: 'deny' },
-        // 没映射上的禁止 glob 原样保留：在本机匹配不到东西，也不会让请求被拒。
         { path: { type: 'glob_pattern', pattern: '\\\\server\\share\\**' }, access: 'deny' },
       ] } },
       cwd: 'file:///C:/Agent/mirror/workspace',
@@ -546,12 +526,10 @@ describe('virtual workspace', () => {
       ] } },
       cwd: local(project),
       policyContext: { cwd: local(project), workspaceRoots: [local(project)] },
-      // 对不上的用户目录换成本机的：Codex 缺了它会把 `~/…` 规则当解析失败、一律拒绝读取。
       userHomeDir: local(os.homedir()),
       temporaryDirectories: [local(temp)],
       windowsSandboxLevel: 'disabled',
     });
-    // fs/* 请求带同一个沙箱上下文。
     const read = mapExecServerParams({ path: 'file:///C:/Agent/mirror/workspace/a.txt', sandbox }, workspace, 'fs/readFile') as MappedSandboxRequest;
     expect(read.sandbox).toEqual(params.sandbox);
   });
@@ -565,13 +543,11 @@ describe('virtual workspace', () => {
     expect(workspace.localGlobFromAgent('C:\\Agent\\mirror\\workspace\\**\\*.env')).toBe(literal + '/**/*.env');
     expect(workspace.localGlobFromAgent('C:\\Agent\\mirror\\workspace')).toBe(literal);
     expect(workspace.localGlobFromAgent('C:\\Agent\\other\\**')).toBeNull();
-    // POSIX Agent 的模式里反斜杠是转义，不能当成分隔符。
     const posix = new ExecutorWorkspace({ workingDir: project, aliases: [{ from: '/home/agent/workspace', to: project }] });
     expect(posix.localGlobFromAgent('/home/agent/workspace/\\*.lock')).toBe(literal + '/\\*.lock');
   });
 
   it.skipIf(process.platform === 'win32')('escapes a backslash in a POSIX local directory name when mapping absolute sandbox globs', () => {
-    // POSIX 目录名可以含反斜杠；Codex 的 POSIX glob 把它当转义符，不转义的话禁止规则会对不上真实目录。
     const project = path.join(root, 'project\\name');
     fs.mkdirSync(project);
     const workspace = new ExecutorWorkspace({ workingDir: project, aliases: [{ from: 'C:\\Agent\\mirror\\workspace', to: project }] });
@@ -585,13 +561,10 @@ describe('virtual workspace', () => {
         { path: { type: 'path', path: 'file:///home/agent/workspace' }, access: 'write' },
         { path: { type: 'path', path: 'file:///home/agent/.codex/memories' }, access: 'write' },
         { path: { type: 'path', path: 'file:///home/agent/.ssh' }, access: 'deny' },
-        // POSIX Agent 的 `/C:/secret` 是根目录下的普通路径，不是 Windows 盘符。
         { path: { type: 'path', path: 'file:///C:/secret' }, access: 'deny' },
-        // 相对 glob 不能被误认成绝对路径丢掉：以转义开头(名字就叫 `*.pem` 的文件)、文件名里带冒号。
         { path: { type: 'glob_pattern', pattern: '\\*.pem' }, access: 'deny' },
         { path: { type: 'glob_pattern', pattern: 'a:*.pem' }, access: 'deny' },
         { path: { type: 'glob_pattern', pattern: 'a:*.cache' }, access: 'write' },
-        // Agent 主机自己的绝对路径：写入授权丢掉，禁止规则保留。
         { path: { type: 'glob_pattern', pattern: '/home/agent/.codex/**' }, access: 'write' },
         { path: { type: 'glob_pattern', pattern: '/home/agent/.aws/**' }, access: 'deny' },
       ] } },
@@ -602,7 +575,6 @@ describe('virtual workspace', () => {
     const params = mapExecServerParams({ path: 'file:///home/agent/workspace/a.txt', sandbox }, workspace, 'fs/readFile') as MappedSandboxRequest;
     expect(params.sandbox.permissions.file_system.entries).toEqual([
       { path: { type: 'path', path: pathToFileURL(project).href }, access: 'write' },
-      // 任务电脑是 Windows 时 POSIX 路径不是本机路径，禁止条目也无从对应。
       ...(process.platform === 'win32' ? [] : [
         { path: { type: 'path', path: 'file:///home/agent/.ssh' }, access: 'deny' },
         { path: { type: 'path', path: 'file:///C:/secret' }, access: 'deny' },
@@ -620,7 +592,6 @@ describe('virtual workspace', () => {
     const unrestricted = mapExecServerParams({ sandbox: { ...sandbox, permissions: { type: 'unrestricted' } } }, workspace) as { sandbox: { windowsSandboxLevel?: unknown } };
     expect(unrestricted).toMatchObject({ sandbox: { permissions: { type: 'unrestricted' } } });
     expect(unrestricted.sandbox.windowsSandboxLevel).toBe('disabled');
-    // 没有虚拟工作区(旧版对端)时沙箱原样转发，与之前一致。
     const plain = new ExecutorWorkspace({ workingDir: project });
     expect((mapExecServerParams({ sandbox }, plain) as MappedSandboxRequest).sandbox).toBe(sandbox);
     await executor.close();
@@ -659,14 +630,6 @@ describe('virtual workspace', () => {
     await executor.close();
   });
 
-  /**
-   * #9718: the old router preserves shadow paths in plugin/MCP bodies, then masks the bad
-   * write on readback. Existing file and scheduler tests do not cover this tool boundary.
-   * Minimal failure: ghost_call -> call_tool -> args.message containing the virtual root.
-   * Review regressions: serialized NUL/opaque payloads, URL parentheses and a file's
-   * encoding alongside commit_message were missing from the original boundary coverage.
-   * Tier: unit; real router, captured outgoing request and temporary stored bytes, no network.
-   */
   it.each([
     { virtual: '/home/agent/workspace', sse: false, serialized: false },
     { virtual: 'C:\\Agent\\workspace', sse: true, serialized: true },
@@ -678,7 +641,6 @@ describe('virtual workspace', () => {
     const localFile = written(file, virtual);
     const url = 'https://example.test/view?reference=(' + virtual.replace(/\\/g, '/') + '/report.txt)';
     const unchanged = '中文 /api/v1 relative/input.txt ' + url;
-    // Source text is deliberately not a whole path. Its slash/escape semantics must survive.
     const source = 'const file = ' + JSON.stringify(virtualFile) + '; const api = "/api/v1";';
     const localSource = 'const file = ' + JSON.stringify(localFile) + '; const api = "/api/v1";';
     const nested = (target: string) => '{ "content": ' + JSON.stringify(JSON.stringify({ text: 'See ' + target })) + ', "n": 1.00 }';
@@ -832,9 +794,6 @@ describe('virtual workspace', () => {
       fetch: async (_url, options) => {
         const request = JSON.parse(Buffer.from(options!.body as Uint8Array).toString());
         const rawArgs = request.params.arguments.args;
-        // The real MCP entry schema applies jsonObjectArg's stringified-JSON
-        // preprocessing before dispatching to the registry. Mirror that here
-        // so this router regression exercises the same downstream boundary.
         const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs;
         const result = await registry.call(request.params.arguments.name, args);
         const message = JSON.stringify({ jsonrpc: '2.0', id: request.id, result });
@@ -900,8 +859,6 @@ describe('virtual workspace', () => {
         workers: [{ working_dir: project }],
         out_file: path.join(project, 'result.json'), absPath: path.join(project, 'upload.txt'),
         workspace_root: project, anchorFile: path.join(project, 'index.ts'), file_paths: [path.join(project, 'input.txt')],
-        // #9718 replaces the old shadow-content expectation with the real tool payload;
-        // opaque values and media identifiers must retain the original preservation contract.
         content: JSON.stringify({ path: project }), text: written(project, virtual), opaque: content,
       });
     } finally {
@@ -946,7 +903,6 @@ describe('virtual workspace', () => {
         ...args, [key]: path.join(project, '输出 目录', 'capture'), session: 'local-task',
       }), expect.objectContaining({ sessionId: 'local-task' }));
       callTool.mockClear();
-      // 保留别名前缀中的 ..，确认先还原再由本机工具的真实权限边界拒绝。
       expect(await invoke(virtual + agentPath.sep + '..' + agentPath.sep + 'outside'))
         .toMatchObject({ ok: false, errorCode: 'PATH_NOT_ALLOWED' });
       expect(callTool).not.toHaveBeenCalled();
@@ -973,7 +929,6 @@ describe('virtual workspace', () => {
       },
     });
     try {
-      // 伙伴待办里的 project 只是原样回传的标签(2026-10-17 放弃「项目」后不再授权),不做路径还原。
       const calls: Array<[string, unknown]> = [
         ['list_dir', { path: virtual }],
         ['list_dir', JSON.stringify({ path: virtual })],
@@ -994,16 +949,6 @@ describe('virtual workspace', () => {
     }
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：createReverseHttpRouter 转发给本机 MCP 的工具参数；协同派活、回报与任务间
-   *   消息的正文里，远程 Agent 写下的虚拟路径是否落成接收方读得到的本机路径。
-   * - Bug 依据：2026-11-10 协同任务，Lead 的 Agent 在另一台电脑，给五个 Worker 的任务说明路径全是
-   *   Lead 自己虚拟工作区里的路径，五个 Worker 全部读不到、无法开工。
-   * - 现有覆盖缺口：此前只有 prompt 字段（#8728）做了还原，协同与任务间消息的正文原样转发。
-   * - 最小失败输入：cindy_orca create_workers 的 initial_task 含一个虚拟工作区路径。
-   * - tier：unit（临时目录 + 内存里的 MCP 转发）。
-   */
   it.each(['/home/agent/workspace', 'C:\\Agent\\workspace'])('hands task text to other tasks with local paths at %s', async (virtual) => {
     const { project, executor } = setup(virtual);
     const agentPath = virtual.startsWith('C:') ? path.win32 : path.posix;
@@ -1038,7 +983,6 @@ describe('virtual workspace', () => {
       const batch = await call('cindy_orca', 'create_workers', { workers: [{ label: 'a', role: 'dev', initial_task: text }] });
       const [created] = batch.workers!;
       expect(sameSeparators(created.initial_task)).toBe(sameSeparators(localText));
-      // 接收方按消息里的路径读文件：必须是本机真实存在的那个文件。
       expect(fs.readFileSync(/^任务说明在 (.+)，接口/.exec(created.initial_task)![1], 'utf8')).toBe('# brief');
       expect(created.label).toBe('a');
       for (const [server, name, args] of [
@@ -1049,7 +993,6 @@ describe('virtual workspace', () => {
         const sent = await call(server, name, args);
         expect(sameSeparators((sent.args ?? sent).message!)).toBe(sameSeparators(localText));
       }
-      // #9718：插件 message 按正文保真规则还原；initial_task 仍只属于指定的派活服务。
       expect(await call('some_plugin', 'post', { message: text, initial_task: text })).toEqual({
         message: '任务说明在 ' + written(brief, virtual) + '，接口 /api/v1 保持不变', initial_task: text,
       });
@@ -1059,10 +1002,6 @@ describe('virtual workspace', () => {
     }
   });
 
-  /**
-   * #8728：远程 Agent 建的定时任务由本机之后的任务执行，prompt 里的虚拟路径必须落成本机路径，
-   * 读回时再投影成单层虚拟路径。tier：unit(临时目录 + 内存里的调度存储)。
-   */
   it.each(['/home/agent/workspace', 'C:\\Agent\\workspace'])('stores scheduler prompts with local paths and reads them back as virtual paths at %s', async (virtual) => {
     const { project, executor } = setup(virtual);
     const agentPath = virtual.startsWith('C:') ? path.win32 : path.posix;
@@ -1093,12 +1032,10 @@ describe('virtual workspace', () => {
       return JSON.parse(JSON.parse(Buffer.from(reply.body!, 'base64').toString()).result.content[0].text);
     };
     const localPrompt = '按 ' + skill + ' 跟进 PR，检出目录 ' + path.join(project, 'checkout') + '，说明里的 /api/v1 保持不变';
-    // 正文里的分隔符保持 Agent 写法（Windows 上存成 C:/...），所以只比较路径本身，不比较分隔符写法。
     const sameSeparators = (text: string | undefined) => text?.replace(/\\/g, '/');
     try {
       expect(await call('schedule_create', { name: 'PR', prompt })).toEqual({ id: 's1', prompt });
       expect(sameSeparators(stored.get('s1'))).toBe(sameSeparators(localPrompt));
-      // 本机任务执行时按 prompt 里的路径读 Skill。
       expect(fs.readFileSync(/^按 (.+) 跟进/.exec(stored.get('s1')!)![1], 'utf8')).toBe('# pr');
       expect(await call('schedule_get', { id: 's1' })).toEqual({ id: 's1', prompt });
       await call('schedule_update', JSON.stringify({ id: 's1', prompt: prompt + '。' }));
@@ -1148,20 +1085,10 @@ describe('virtual workspace', () => {
   });
 });
 
-/**
- * #7710：远程会话里每个事件、每段输出都要做路径投影，别名多时按「别名数 × 字符串数」重复排序、重建
- * 正则、同步 realpath，把主窗口卡住。这里经生产入口(mapTextFromAgent / mapTextForAgent /
- * RemoteEventProjection.project)断言工作量只随文本增长，并保证投影结果与别名变化的语义不变。
- * 失败输入：338 条别名 + 1000 个不含路径的短字符串。tier：unit(内存与临时目录，无真实等待)。
- */
 describe('path projection cost with many aliases', () => {
   const VIRTUAL = '/Users/agent/Library/Application Support/Cindy/remote-agent/workspaces/0123456789abcdef/run/fs';
 
   let workspaces = 0;
-  /**
-   * 每条别名各自独立，但只指向几个真实目录；建立时同一路径只 realpath 一次。逐个创建、解析几百个
-   * 目录在 Windows CI 上要几十秒，会让 vitest worker 通信超时，而这部分不是被测的投影。
-   */
   function manyAliasWorkspace(count = 338) {
     const base = path.join(root, 'many-' + (workspaces += 1));
     const project = path.join(base, 'work');
@@ -1190,7 +1117,6 @@ describe('path projection cost with many aliases', () => {
     }
   }
 
-  /** 统计 run 期间的别名排序次数、RegExp 构造次数与同步 realpath 次数(含 native)。 */
   function measure<T>(run: () => T) {
     const counts = { sorts: 0, regexps: 0, realpaths: 0 };
     const sort = Array.prototype.sort;
@@ -1306,7 +1232,6 @@ describe('path projection cost with many aliases', () => {
 
     workspace.setAliases([{ from: VIRTUAL + '/workspace', to: project }, { from: VIRTUAL + '/extra', to: later }]);
     expect(virtualOf(later)).toBe(VIRTUAL + '/extra/f.txt');
-    // 正文沿用 Agent 的分隔符；Windows 上比较本机写法。
     const localOf = (virtual: string) => path.normalize(workspace.mapTextFromAgent(virtual));
     expect(localOf(VIRTUAL + '/extra/f.txt')).toBe(path.join(later, 'f.txt'));
 
@@ -1320,7 +1245,6 @@ describe('path projection cost with many aliases', () => {
     expect(workspace.agentPathPrefixes()).toContain(virtual);
   });
 
-  // 连回时已有映射默认保持原目标；重新同步过的托管 Skill 目录用 replaceFrom 换成新目标，不再指向被淘汰的旧快照。
   it('keeps existing aliases on reconnect except the ones asked to be replaced', () => {
     const project = path.join(root, 'work');
     const oldSkill = path.join(root, 'skill-v1');
@@ -1349,7 +1273,6 @@ describe('path projection cost with many aliases', () => {
     catch { return skip(); }
     const workspace = new ExecutorWorkspace({ workingDir: project, aliases: [{ from: VIRTUAL + '/workspace', to: project }, { from: VIRTUAL + '/link', to: link }] });
     workspace.setVirtualRoot(VIRTUAL);
-    // 按链接当前指向的真实路径(Windows 上为长文件名)写入，与 native realpath 的结果一致。
     const real = (dir: string) => path.join(fs.realpathSync.native(dir), 'f.txt');
     expect(workspace.mapTextForAgent(real(first))).toBe(VIRTUAL + '/link/f.txt');
     fs.unlinkSync(link);

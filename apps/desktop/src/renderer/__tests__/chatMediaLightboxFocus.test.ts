@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * chatMediaLightboxFocus.test.ts — 图片/模型预览的键盘焦点契约。
- *
- * 与 chatVideoView.test.ts 对位,覆盖 review 指出的"image/model 路径同样
- * 没有把焦点移进 lightbox"的一半:不 mock ImageLightbox / ModelLightbox,
- * 用真实组件断言键盘打开后焦点进入弹窗(FocusScope 挂载焦点)、Esc 延迟
- * 关闭后回到预览触发器。图片路径同时保留集合入口的键盘断言。
- */
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -20,8 +12,6 @@ vi.mock('@/hooks/useRemoteMediaUrl', () => ({
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 
-// ModelLightbox 首次打开时才动态加载 @google/model-viewer。替身只注册一个空的同名
-// 自定义元素;fail=true 时模拟分包加载失败。
 const modelViewerPackage = vi.hoisted(() => ({ fail: false }));
 vi.mock('@google/model-viewer', () => {
   if (modelViewerPackage.fail) throw new Error('model-viewer chunk failed to load');
@@ -46,8 +36,6 @@ function waitForModelViewer(): Promise<Element> {
 }
 
 describe('ChatImageView 键盘交互(真实 ImageLightbox / ModelLightbox)', () => {
-  // 查看器代码改为首次打开时加载;加载失败必须出现可重试的提示,不能一直转圈。
-  // 须在任何一次成功加载之前运行(成功后元素已注册,不再走加载路径)。
   it('shows the inline error when the 3D viewer code fails to load, and retry recovers', async () => {
     modelViewerPackage.fail = true;
     const url = 'cindy-media://blobs/' + 'f'.repeat(64) + '.glb';
@@ -70,10 +58,6 @@ describe('ChatImageView 键盘交互(真实 ImageLightbox / ModelLightbox)', () 
     expect(screen.queryByText('chat.media.modelLoadFailed')).toBeNull();
   });
 
-  // ModelLightbox's 2026-06 scheme regression: the custom element reports a
-  // parse/load error, but its poster must stay usable and the user gets an
-  // inline error with retry. Existing focus tests never dispatch that event. Reuse the real
-  // lightbox unit harness, with fake time to detect delayed unwanted closure.
   it('reports a model load error and keeps the preview open', async () => {
     const onClose = vi.fn();
     const url = 'cindy-media://blobs/' + 'f'.repeat(64) + '.glb';
@@ -105,18 +89,13 @@ describe('ChatImageView 键盘交互(真实 ImageLightbox / ModelLightbox)', () 
     trigger.focus();
 
     fireEvent.keyDown(trigger, { key: 'Enter' });
-    // 真实 ImageLightbox:portal 内出现 alt="" 的大图(触发器缩略图 alt 是
-    // 文件名,不会撞)。
     const lightboxImg = document.body.querySelector('img[alt=""]');
     expect(lightboxImg).not.toBeNull();
     expect(lightboxImg?.getAttribute('src')).toBe('xdt-image://control/focus.png');
 
-    // 焦点进入 lightbox(FocusScope 挂载焦点落在 overlay 根),不再留在被
-    // 遮罩挡住的预览触发器上。
     expect(document.activeElement?.contains(lightboxImg as Element)).toBe(true);
     expect(document.activeElement).not.toBe(trigger);
 
-    // Esc 延迟关闭:onClose 排在 200ms 渐隐后,此刻焦点仍在 lightbox 内。
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(document.activeElement).not.toBe(trigger);
 
@@ -143,14 +122,11 @@ describe('ChatImageView 键盘交互(真实 ImageLightbox / ModelLightbox)', () 
     trigger.focus();
 
     fireEvent.keyDown(trigger, { key: 'Enter' });
-    // 真实 ModelLightbox:查看器代码就绪后 portal 内出现 <model-viewer>。
     const modelViewer = await waitForModelViewer();
 
-    // 焦点进入 lightbox(FocusScope 挂载焦点落在 overlay 根)。
     expect(document.activeElement?.contains(modelViewer as Element)).toBe(true);
     expect(document.activeElement).not.toBe(trigger);
 
-    // Esc 延迟关闭后回到触发器。
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(document.activeElement).not.toBe(trigger);
 

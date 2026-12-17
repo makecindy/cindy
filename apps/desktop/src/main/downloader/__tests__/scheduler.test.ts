@@ -165,7 +165,6 @@ it('cancels the scheduler cache hash without entering transport or retry', async
   mocks.computeHash.mockImplementation(
     (_path, signal: AbortSignal) =>
       new Promise((_resolve, reject) => {
-        // The scheduler hashes under its own active-budget signal, linked to the caller's.
         expect(signal.aborted).toBe(false);
         signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
         entered();

@@ -53,7 +53,7 @@ describe("fingerprint.config.cjs sourceSkips", () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       SourceSkips = require("@expo/fingerprint").SourceSkips;
     } catch {
-      return; // @expo/fingerprint not installed in test env — skip gracefully
+      return;
     }
     expect(SourceSkips).toHaveProperty("ExpoConfigVersions");
   });
@@ -123,8 +123,6 @@ describe("remote credentials fingerprint boundary", () => {
           resolve(projectRoot, nativePath, "CindyRemoteCredentials.podspec"),
           join(native, "CindyRemoteCredentials.podspec"),
         );
-        // Exercise Expo's actual directory hashing and ignore rules, without
-        // spawning autolinking or modifying any working-tree/native source.
         const sources = config.extraSources.filter(
           (source: { filePath: string }) =>
             source.filePath.startsWith(nativePath),
@@ -232,4 +230,96 @@ it("changes the native fingerprint when incoming-share resources change", () => 
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }
+});
+
+describe("native package build-artifact fingerprint boundary", () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const config = require(CONFIG_PATH);
+
+  it.each(["ios", "android"])(
+    "%s ignores gitignored native build outputs while detecting real sources",
+    (platform) => {
+      const fixture = mkdtempSync(join(tmpdir(), "cindy-native-artifacts-fp-"));
+      try {
+        const mobile = join(fixture, "apps/mobile");
+        const agentNet = join(fixture, "packages/agent-net-native");
+        const remoteCreds = join(fixture, "packages/remote-credentials-native");
+        mkdirSync(mobile, { recursive: true });
+        mkdirSync(join(agentNet, "src"), { recursive: true });
+        mkdirSync(join(remoteCreds, "Sources/CindyRemoteCredentials"), {
+          recursive: true,
+        });
+        writeFileSync(join(agentNet, "Cargo.toml"), '[package]\nname = "agent-net"\n');
+        writeFileSync(join(agentNet, "CindyAgentNetNative.podspec"), "Pod::Spec.new {}\n");
+        writeFileSync(join(agentNet, "src/lib.rs"), "pub fn init() {}\n");
+        writeFileSync(
+          join(remoteCreds, "CindyRemoteCredentials.podspec"),
+          "Pod::Spec.new {}\n",
+        );
+        writeFileSync(
+          join(remoteCreds, "Sources/CindyRemoteCredentials/Client.swift"),
+          "public struct Client {}\n",
+        );
+        writeFileSync(
+          join(mobile, "fingerprint.config.cjs"),
+          `module.exports = ${JSON.stringify({ ignorePaths: config.ignorePaths })}`,
+        );
+        const sources = [
+          {
+            type: "dir",
+            filePath: "../../packages/agent-net-native",
+            reasons: ["expoAutolinkingIos"],
+          },
+          {
+            type: "dir",
+            filePath: "../../packages/remote-credentials-native",
+            reasons: ["expoAutolinkingIos"],
+          },
+        ];
+        const script = `
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { normalizeOptionsAsync } = require('@expo/fingerprint/build/Options');
+          const { createFingerprintFromSourcesAsync } = require('@expo/fingerprint/build/hash/Hash');
+          (async () => {
+            const root = process.argv[1];
+            const options = await normalizeOptionsAsync(root, { platforms: [process.argv[2]], silent: true });
+            const sources = ${JSON.stringify(sources)};
+            const hash = async () => (await createFingerprintFromSourcesAsync(sources, root, options)).hash;
+            const baseline = await hash();
+            const artifacts = [
+              '../../packages/agent-net-native/dist/CindyAgentNetNative.xcframework/Info.plist',
+              '../../packages/agent-net-native/dist/ios-source-sha256',
+              '../../packages/agent-net-native/target/aarch64-apple-ios-sim/release/lib.a',
+              '../../packages/remote-credentials-native/.build/arm64-apple-macosx/release/out',
+            ];
+            for (const rel of artifacts) {
+              const target = path.resolve(root, rel);
+              fs.mkdirSync(path.dirname(target), { recursive: true });
+              fs.writeFileSync(target, 'generated-worktree-specific-bytes\\n');
+            }
+            const afterArtifacts = await hash();
+            const sourceFile = path.resolve(root, '../../packages/agent-net-native/src/lib.rs');
+            fs.appendFileSync(sourceFile, '// source edit\\n');
+            const afterSourceEdit = await hash();
+            process.stdout.write(JSON.stringify({
+              artifactsIgnored: afterArtifacts === baseline,
+              sourceDetected: afterSourceEdit !== baseline,
+            }));
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+        `;
+        const result = JSON.parse(
+          execFileSync(process.execPath, ["-e", script, mobile, platform], {
+            cwd: dirname(CONFIG_PATH),
+            encoding: "utf8",
+            timeout: 15_000,
+          }),
+        ) as { artifactsIgnored: boolean; sourceDetected: boolean };
+        expect(result.artifactsIgnored).toBe(true);
+        expect(result.sourceDetected).toBe(true);
+      } finally {
+        rmSync(fixture, { recursive: true, force: true });
+      }
+    },
+  );
 });

@@ -38,6 +38,7 @@ function recoveryEvents() {
       emit: (payload: T) => listeners.forEach((cb) => cb(payload)),
     };
   }
+  const control = event<{ deviceId: string; enabled: boolean; disabledControlDeviceIds: string[] }>();
   const reset = event<{ deviceId: string }>();
   const status = event<{ status: string }>();
   const presence = event<{ deviceId: string; online: boolean; remoteControlEnabled: boolean }>();
@@ -45,6 +46,7 @@ function recoveryEvents() {
   const subscribe = vi.fn(async () => {});
   vi.stubGlobal('electronAPI', { deviceLink: {
     subscribe, unsubscribe: async () => {},
+    onControlTargetChanged: control.on,
     onPeerLinkReset: reset.on,
     onStatusChanged: status.on,
     onPresenceChanged: presence.on,
@@ -53,11 +55,59 @@ function recoveryEvents() {
   mocks.running = false;
   mocks.devices = ['host', 'neighbor'];
   mocks.reconcile.mockResolvedValue(true);
-  return { reset, status, presence, responsiveness, subscribe };
+  return { control, reset, status, presence, responsiveness, subscribe };
 }
 
-// PR #8182 / unit: primary relay status must not close an independent shared
-// recovery gate; real hook must still subscribe and reconcile after resync.
+it.each(['startup', 'denied', 'push'])('pauses mounted remote content on local disable (%s) until explicit enable', async (reason) => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  mocks.reconcile.mockClear();
+  if (reason === 'startup') Object.assign(window.electronAPI.deviceLink, {
+    getState: async () => ({ disabledControlDeviceIds: ['host'] }),
+  });
+  if (reason === 'denied') events.subscribe.mockRejectedValueOnce(new Error(
+    "Error invoking remote method 'device-link:subscribe': Error: [DEVICE_LINK_CONTROL_DISABLED] disabled",
+  ));
+  const view = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  if (reason === 'push') act(() => events.control.emit({ deviceId: 'host', enabled: false, disabledControlDeviceIds: ['host'] }));
+  mocks.reconcile.mockClear();
+  await act(async () => {
+    events.status.emit({ status: 'online' });
+    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    events.reset.emit({ deviceId: 'host' });
+    events.responsiveness.emit({ deviceId: 'host', unresponsive: false, recovered: true });
+    window.dispatchEvent(new Event('focus'));
+    view.result.current.resync();
+    await vi.advanceTimersByTimeAsync(120_000);
+  });
+  const initial = reason === 'startup' ? 0 : 1;
+  expect(events.subscribe).toHaveBeenCalledTimes(initial);
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  expect(view.result.current.contentState).toBe('syncing');
+  act(() => events.control.emit({ deviceId: 'host', enabled: true, disabledControlDeviceIds: [] }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(events.subscribe).toHaveBeenCalledTimes(initial + 1);
+  expect(mocks.reconcile).toHaveBeenCalledTimes(1);
+  expect(view.result.current.contentState).toBe('ready');
+});
+
+it('ignores an old denial after the same device has been enabled again', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  const old = Promise.withResolvers<void>();
+  events.subscribe.mockReturnValueOnce(old.promise);
+  const view = renderHook(() => useRemoteSessionSync('session', 'host'));
+  act(() => events.control.emit({ deviceId: 'host', enabled: false, disabledControlDeviceIds: ['host'] }));
+  act(() => events.control.emit({ deviceId: 'host', enabled: true, disabledControlDeviceIds: [] }));
+  await act(async () => {
+    old.reject(new Error('[DEVICE_LINK_CONTROL_DISABLED] stale'));
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  expect(events.subscribe).toHaveBeenCalledTimes(2);
+  expect(view.result.current.contentState).toBe('ready');
+});
+
 it('keeps shared content readable through primary outages while same-account content pauses', async () => {
   vi.useFakeTimers();
   const events = recoveryEvents();
@@ -302,8 +352,6 @@ it.each(['relay', 'peer', 'disabled', 'unresponsive'])('releases the local topic
   expect(unsubscribe).toHaveBeenCalledExactlyOnceWith('host', ['session:session']);
 });
 
-// Unit regression: a peer-only reset replays history without a terminal event.
-// Fresh inbound events keep the silence watchdog dormant; ask the pinned host.
 it('settles a completed remote turn after peer-reset history recovery', async () => {
   vi.useFakeTimers();
   const events = recoveryEvents();

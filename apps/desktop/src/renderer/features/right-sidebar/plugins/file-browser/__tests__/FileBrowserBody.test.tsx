@@ -4,6 +4,8 @@ import { EditorView } from '@codemirror/view';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
+import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
+import { dispatchForwardedAppShortcut } from '@/lib/desktopShortcutCommands';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { FileBrowserBody } from '../FileBrowserBody';
 import type { FileBrowserState } from '../index';
@@ -33,8 +35,6 @@ function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state
   return render(<Tab />);
 }
 
-// #11392, unit: a root watcher failure with a cached child made the visible
-// retry button a no-op. Hook tests cannot exercise which action that button runs.
 it('retries from the displayed subdirectory when the root read failed', async () => {
   const workdir = '/project';
   const onEvent = vi.fn((_listener: (event: { workdir: string; relPath: string }) => void) => () => {});
@@ -64,7 +64,6 @@ it('retries from the displayed subdirectory when the root read failed', async ()
   view.unmount();
 });
 
-// A task switch or detached-window handoff remounts this plugin with serialized tab state.
 it('reopens the saved directory even when its tree was collapsed before handoff', async () => {
   const workdir = '/handoff';
   const listDir = vi.fn(async ({ relPath }: { relPath: string }) => {
@@ -91,8 +90,41 @@ it('reopens the saved directory even when its tree was collapsed before handoff'
   reopened.unmount();
 });
 
-// #11392, unit: an evicted preview or a new window restores the user's HTML
-// view from serialized tab data. Older records can still open as source.
+it.each([
+  { form: 'NFD', filename: '资料 (cafe\u0301).TXT', query: 'CAFÉ' },
+  { form: 'NFC', filename: '资料 (café).TXT', query: 'CAFE\u0301' },
+])('filters the current directory across Unicode forms and opens the original $form path', async ({ form, filename, query }) => {
+  const plain = '资料 (cafe).TXT';
+  const entries = [plain, filename].map(name => ({ name, relPath: name, type: 'file', size: 4, mtimeMs: 1 }));
+  const readFile = vi.fn(async () => ({
+    ok: true, data: { relPath: filename, content: 'text', size: 4, mtimeMs: 1, truncated: false },
+  }));
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir: async () => entries, readFile, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
+  const save = vi.fn();
+  let view: ReturnType<typeof mountBrowser> | undefined;
+  try {
+    view = mountBrowser(`/unicode-${form}`, { selectedFilePath: null }, save);
+    await view.findByText(filename);
+    const input = view.getByPlaceholderText(i18n.t('ccAgent.workdirBrowse.filterDirectory'));
+    fireEvent.change(input, { target: { value: 'cafe' } });
+    expect(view.queryByText(filename)).toBeNull();
+    expect(view.getByText(plain)).toBeTruthy();
+    fireEvent.change(input, { target: { value: query } });
+    expect(view.queryByText(plain)).toBeNull();
+    fireEvent.click(view.getByText(filename));
+    await waitFor(() => expect(readFile).toHaveBeenCalledWith(expect.objectContaining({ relPath: filename })));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ selectedFilePath: filename }));
+  } finally {
+    view?.unmount();
+    height.mockRestore();
+  }
+});
+
 it('restores the selected HTML view after the preview must be recreated', async () => {
   vi.stubGlobal('electronAPI', {
     fileBrowser: {
@@ -105,20 +137,18 @@ it('restores the selected HTML view after the preview must be recreated', async 
   const save = vi.fn();
   const view = mountBrowser('/html-mode', { selectedFilePath: 'draft.html' }, save);
   fireEvent.click(await view.findByRole('button', { name: i18n.t('ccAgent.workdirBrowse.previewFile') }));
-  await waitFor(() => expect(view.container.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
+  await waitFor(() => expect(document.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
   view.unmount();
   const hydrate = getTabKind('file-browser')!.hydrateState!;
   const saved = hydrate(JSON.parse(JSON.stringify(save.mock.lastCall![0]))) as FileBrowserState;
   const reopened = mountBrowser('/html-mode', saved, save);
-  await waitFor(() => expect(reopened.container.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
+  await waitFor(() => expect(document.querySelector('webview')?.getAttribute('src')).toContain('draft.html'));
   fireEvent.click(reopened.getByRole('button', { name: i18n.t('chat.markdownRenderer.viewSourceFile') }));
-  expect(reopened.container.querySelector('webview')).toBeNull();
+  expect(document.querySelector('webview')).toBeNull();
   expect(hydrate(save.mock.lastCall![0])).not.toHaveProperty('previewHtmlPath');
   reopened.unmount();
 });
 
-// PR #11392, unit: a retained SSH preview must not keep the remote tree busy
-// on file events or window focus. Exercise the mounted plugin and its transport.
 it('pauses remote directory reads while the sidebar preview is hidden', async () => {
   const workdir = '/remote/notes';
   type Notice = { workdir: string; relPath: string; type: string };
@@ -139,7 +169,7 @@ it('pauses remote directory reads while the sidebar preview is hidden', async ()
   expect(listDir).not.toHaveBeenCalled();
   view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
   await waitFor(() => expect(listDir).toHaveBeenCalledTimes(1));
-  const guest = view.container.querySelector('webview');
+  const guest = document.querySelector('webview');
   expect(guest).not.toBeNull();
   view.rerender(<FileBrowserBody ctx={ctx} state={state} active shellVisible={false} />);
   listDir.mockClear();
@@ -151,12 +181,10 @@ it('pauses remote directory reads while the sidebar preview is hidden', async ()
   expect(listDir).not.toHaveBeenCalled();
   view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
   await waitFor(() => expect(listDir).toHaveBeenCalledTimes(1));
-  expect(view.container.querySelector('webview')).toBe(guest);
+  expect(document.querySelector('webview')).toBe(guest);
   view.unmount();
 });
 
-// #11392, unit: retained tabs hide without unmounting. Exercise the actual video
-// element, including a fetched copy, since HTML guest mute tests cannot cover it.
 it.each([null, 'ssh'])('pauses the video on hide and keeps its position on return (remote=%s)', async remoteHostId => {
   const relPath = 'recording.mp4';
   let mtimeMs = 1;
@@ -204,8 +232,6 @@ it.each([null, 'ssh'])('pauses the video on hide and keeps its position on retur
   const replacement = view.container.querySelector('video')!;
   expect(replacement).not.toBe(video);
   expect(replacement.currentTime).toBe(0);
-  // A visible player must also see a same-path replacement. Duplicate notices
-  // with unchanged metadata leave its buffered position and cached copy intact.
   const notify = () => {
     for (const [listener] of onEvent.mock.calls) listener({ workdir: ctx.workdir, relPath, type: 'change' });
   };
@@ -226,8 +252,6 @@ it.each([null, 'ssh'])('pauses the video on hide and keeps its position on retur
   view.unmount();
 });
 
-// #11392, unit: transport progress for a regenerated video must reach its
-// visible sidebar without replacing the player until the new copy is ready.
 it.each(['ssh', 'device'])('shows only the replacement transfer beside the playing %s video', async source => {
   const workdir = '/progress-' + source;
   const relPath = 'recording.mp4';
@@ -319,7 +343,6 @@ it.each(['ssh', 'device'])('shows only the replacement transfer beside the playi
     expect(view.queryByRole('progressbar')).toBeNull();
     expect(view.container.querySelector('video')).toBe(lastGood);
     expect(listeners.size).toBe(0);
-    // Hide the tab with another transfer in flight.
     fetchRemote.mockImplementationOnce(() => new Promise(() => {}));
     await act(async () => { notify(); });
     expect(listeners.size).toBe(1);
@@ -332,8 +355,6 @@ it.each(['ssh', 'device'])('shows only the replacement transfer beside the playi
   expect(listeners.size).toBe(0);
 });
 
-// #11392, unit: a focused, still-visible SSH editor can miss a remote write.
-// Drive the actual window event while its Markdown save and disk read overlap.
 it.each(['A', 'B'])('preserves the draft through a failed focus recheck and reconciles remote content %s', async diskAfterFocus => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const relPath = 'note.md';
@@ -377,5 +398,52 @@ it.each(['A', 'B'])('preserves the draft through a failed focus recheck and reco
   } finally {
     view.unmount();
     vi.useRealTimers();
+  }
+});
+
+it.each(['keyboard', 'forwarded'])('routes %s save to the visible file rather than a retained tab', async source => {
+  const writeFile = vi.fn().mockResolvedValue({ ok: true, size: 7, mtimeMs: 2 });
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: {
+      listDir: async () => [], startWatch: vi.fn(), stopWatch: vi.fn(), onEvent: () => () => {}, writeFile,
+      readFile: async ({ relPath }: { relPath: string }) => ({
+        ok: true, data: { relPath, content: 'A', size: 1, mtimeMs: 1, truncated: false },
+      }),
+    },
+    search: { onEvent: () => () => {} }, onSelectionContextMenuAddToChat: () => () => {},
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const tabs = (active: number, shellVisible = true) => ['first.txt', 'second.txt'].map((path, index) => (
+    <FileBrowserBody key={path} state={{ selectedFilePath: path }} active={active === index} shellVisible={shellVisible}
+      ctx={{ sessionId: 'shortcut', tabId: path, remoteHostId: null, deviceLinkDeviceId: null, workdir: '/keys-' + source,
+        patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }} />
+  ));
+  const view = render(<>{tabs(0)}</>);
+  const edit = (index: number) => {
+    const node = view.container.querySelectorAll<HTMLElement>('.cm-editor')[index];
+    const editor = EditorView.findFromDOM(node)!;
+    act(() => { editor.dispatch({ changes: { from: 1, insert: ' ' + index } }); });
+  };
+  const active = source === 'keyboard' ? 1 : 0;
+  const metaKey = getAppShortcutPlatform() === 'darwin';
+  const save = () => source === 'keyboard'
+    ? !fireEvent.keyDown(window, { key: 's', code: 'KeyS', metaKey, ctrlKey: !metaKey })
+    : dispatchForwardedAppShortcut('save-file');
+  try {
+    await act(async () => {});
+    edit(0);
+    await act(async () => { view.rerender(<>{tabs(1)}</>); });
+    edit(1);
+    await act(async () => { view.rerender(<>{tabs(active)}</>); });
+    await act(async () => { expect(save()).toBe(true); });
+    expect(writeFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      relPath: active ? 'second.txt' : 'first.txt', content: 'A ' + active,
+    }));
+    await act(async () => { view.rerender(<>{tabs(active, false)}</>); });
+    expect(save()).toBe(false);
+    expect(dispatchForwardedAppShortcut('search-in-project')).toBe(false);
+    expect(writeFile).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
   }
 });

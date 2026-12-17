@@ -6,7 +6,6 @@ export interface MobileLoopbackNative {
   status(id: string): Promise<string>;
   close(id: string): Promise<void>;
 }
-/** The receiver owns no provider credentials, browser cookies, verifier or token exchange. */
 export async function receivePluginOauthLoopback(input: {
   request: MobileLoopbackRequest; expiresAt: number; signal?: AbortSignal;
   native: MobileLoopbackNative | null; id: string; platform: string;
@@ -44,8 +43,6 @@ export async function receivePluginOauthLoopback(input: {
       if (input.platform === "android") wentAway = true;
     } else if (state === "active" && wentAway && input.platform === "android") {
       wentAway = false;
-      // The browser may foreground Cindy just before the JS callback promise drains.
-      // Inspect the native receiver after that drain, never treat `opened` as done.
       clearTimeout(returnTimer);
       returnTimer = setTimeout(() => {
         void native.status(input.id).then((status) => { if (status !== "received") fail(); }, fail);
@@ -57,7 +54,6 @@ export async function receivePluginOauthLoopback(input: {
   try {
     check();
     const starting = native.start({ id: input.id, callbackUrl: input.request.callbackUrl, state: input.request.state, expiresAt: input.expiresAt });
-    // If owner/cancellation changes before a late bind resolves, close that bind too.
     void starting.then(() => { if (closed) void native.close(input.id).catch(() => {}); }, () => {});
     await Promise.race([starting, cancelled]);
     check();

@@ -1,8 +1,3 @@
-/**
- * modelPickerRows 单测:行展示派生口径对齐桌面 ModelSelector(formatContextWindow /
- * 元信息行拼接 / effort 标签三级优先 / rowEffortOf 选中 live vs 记忆 / rowFastOn 门控 /
- * budgetRowDisabled 三态)。纯逻辑,node env。
- */
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers/registry';
 
@@ -24,7 +19,6 @@ import {
   rowFastOn,
 } from '@/session/modelPickerRows';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -376,7 +370,7 @@ describe('rowFastEditable / rowFastOn(严格 per-(供应商, 模型))', () => {
 
   it('fastEditable = agent gate × 该来源条目的 supportsFastMode(同 id 跨来源可分叉)', () => {
     const openai = providerWith('openai', 'gpt-5.5', true);
-    const xd = providerWith('xd', 'gpt-5.5', false); // 网关剥 fast → false
+    const xd = providerWith('xd', 'gpt-5.5', false);
     expect(rowFastEditable({ provider: openai, modelId: 'gpt-5.5', agentKind: 'codex', hasFastModeCap: true })).toBe(true);
     expect(rowFastEditable({ provider: xd, modelId: 'gpt-5.5', agentKind: 'codex', hasFastModeCap: true })).toBe(false);
     expect(rowFastEditable({ provider: openai, modelId: 'gpt-5.5', agentKind: 'codex', hasFastModeCap: false })).toBe(false);

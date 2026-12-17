@@ -49,6 +49,8 @@ describe('mobileNativeShellLayout', () => {
     expect(layout.composerMaxHeight).toBeGreaterThan(300);
     expect(layout.pendingSurfaceMaxHeight).toBe(layout.sheetMaxHeight + 34);
     expect(layout.pendingSurfaceExpandedHeight).toBe(layout.sheetMaxHeight + 34);
+    expect(layout.pendingAskHalfMaxHeight).toBeLessThan(932 * 0.48);
+    expect(layout.pendingAskHalfMaxHeight).toBeGreaterThanOrEqual(256 + 34);
     expect(layout.sheetMaxHeight).toBe(Math.round(932 * 0.88));
     expect(layout.wideViewport).toBe(false);
     expect(layout.contentMaxWidth).toBe(390);
@@ -66,7 +68,6 @@ describe('mobileNativeShellLayout', () => {
         safeAreaBottomInset: 34,
         screenHeight: 844,
       });
-      // 真实页面的绝对 bottom + 内层 safe area 是输入区距窗口底的总留白。
       expect(layout.keyboardBottomInset + 34).toBe(Math.max(keyboardHeight, 34));
     },
   );

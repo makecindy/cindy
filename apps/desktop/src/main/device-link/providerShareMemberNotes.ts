@@ -1,4 +1,3 @@
-/** 分享者的私人备注，按账号与成员隔离；不进入分享服务、日志或受邀者目录。 */
 import { realpath } from 'node:fs/promises';
 import { readBoundedFileFollowLinks } from '../utils/readBoundedFile.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
@@ -6,33 +5,7 @@ import { createLogger } from '../logger.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import {
-  normalizeProviderShareMemberNote,
-  PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH,
-} from '../../shared/providerShareMemberNote.js';
-
-interface MemberNotes {
-  notes: Record<string, string>;
-}
-
-const MAX_MEMBER_NOTES_BYTES = 1024 * 1024;
-
-function normalizeMemberNotes(raw: unknown): MemberNotes {
-  const notes = (raw as Partial<MemberNotes> | null)?.notes;
-  return {
-    notes: Object.fromEntries(
-      Object.entries(notes && typeof notes === 'object' && !Array.isArray(notes) ? notes : {})
-        .filter(
-          ([id, note]) =>
-            id.length > 0 &&
-            id.length <= 128 &&
-            typeof note === 'string' &&
-            note.length <= PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH,
-        )
-        .map(([id, note]) => [id, normalizeProviderShareMemberNote(note)]),
-    ),
-  };
-}
+import { MAX_MEMBER_NOTES_BYTES, normalizeMemberNotes, type MemberNotes } from '../savedSettingsProjections.js';
 
 export function createProviderShareMemberNotesStore(options: {
   filePath: () => string;
@@ -81,7 +54,7 @@ export function createProviderShareMemberNotesStore(options: {
       try {
         await store.updateAtomic(({ value }) => {
           assertCurrent();
-          const notes = { ...value.notes };
+          const notes: Record<string, string> = Object.assign(Object.create(null), value.notes);
           if (note) notes[memberId] = note;
           else delete notes[memberId];
           return { notes };
@@ -93,6 +66,11 @@ export function createProviderShareMemberNotesStore(options: {
     },
   };
 }
+
+export const providerShareReceivedNotes = createProviderShareMemberNotesStore({
+  filePath: () => ownerScopedUserDataPath('provider-share-received-notes.json'),
+  scopeKey: activeOwnerScopeKey,
+});
 
 export const providerShareMemberNotes = createProviderShareMemberNotesStore({
   filePath: () => ownerScopedUserDataPath('provider-share-member-notes.json'),

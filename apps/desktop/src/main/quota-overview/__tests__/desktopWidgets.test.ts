@@ -1,6 +1,3 @@
-// Mac desktop widgets: the app holds the quota overview only while a widget is on the desktop,
-// writes what the extension reads and spends WidgetKit's daily reload budget only on changes
-// (plus an occasional refresh so a current reading never looks stale).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -104,12 +101,10 @@ it('writes every build, reloads changes at most every few minutes and an unchang
   expect(h.store()?.states.local?.snapshot.sources[0]?.value).toBe('50');
   expect(h.reloads).toHaveLength(1);
 
-  // A newer build with the same reading (only times renewed) writes but does not reload.
   vi.advanceTimersByTime(60_000);
   h.build(snapshotWith('50'));
   expect(h.reloads).toHaveLength(1);
 
-  // Two changes inside the window: one trailing reload, which shows the last one.
   h.build(snapshotWith('48'));
   h.build(snapshotWith('47'));
   expect(h.reloads).toHaveLength(1);
@@ -121,16 +116,11 @@ it('writes every build, reloads changes at most every few minutes and an unchang
   h.build(snapshotWith('47'));
   expect(h.reloads).toHaveLength(3);
 
-  // Signed out: the widget is left with nothing to show rather than the previous account's quota.
   h.build(null);
   expect(h.store()?.states).toEqual({});
   h.controller.stop();
 });
 
-// Production entry: DesktopWidgets.start; persisted data must clear on session invalidation
-// even without placed widgets (#11178). Existing coverage only signed out while held.
-// Minimum input: publish, remove last widget, invalidate session. Tier: unit, in-memory.
-// Measured wall time for this file: 1.76 s.
 it('clears the old account after collection stops', () => {
   const h = harness();
   h.setWidgets(1);
@@ -144,8 +134,8 @@ it('clears the old account after collection stops', () => {
 });
 
 it.each([
-  ['22.1.0', false], // macOS 13.0.1 from the crash report
-  ['23.0.0', true],  // macOS 14.0, the addon's deployment target
+  ['22.1.0', false],
+  ['23.0.0', true],
 ] as const)('checks for the native addon on Darwin %s only when supported', (release, supported) => {
   vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
   vi.spyOn(os, 'release').mockReturnValue(release);
@@ -157,4 +147,41 @@ it.each([
   } finally {
     vi.restoreAllMocks();
   }
+});
+
+it('writes well-formed JSON when device or source names contain lone surrogates', () => {
+  const listeners: Array<(build: QuotaOverviewBuild) => void> = [];
+  let written = '';
+  const controller = new DesktopWidgets({
+    onSessionInvalidated: () => () => undefined,
+    overview: {
+      subscribe: (changed) => {
+        listeners.push(changed);
+        return () => {
+          const index = listeners.indexOf(changed);
+          if (index >= 0) listeners.splice(index, 1);
+        };
+      },
+      acquire: () => () => undefined,
+      latest: () => null,
+    },
+    native: {
+      apply: () => JSON.stringify({ ok: true, dataPath: 'Library/x', widgets: 1 }),
+    },
+    dataDir: '/home/Library/x',
+    snapshot: () => ({
+      ...snapshotWith('50'),
+      sources: [{ ...snapshotWith('50').sources[0]!, name: 'Provider \ud83d Name' }],
+    }),
+    deviceName: () => 'Studio \ude00',
+    write: (_file, contents) => { written = contents; },
+    now: Date.now,
+  });
+  controller.start();
+  for (const listener of listeners) listener({ stale: false } as QuotaOverviewBuild);
+  expect(written).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+  const parsed = JSON.parse(written) as DesktopWidgetStore;
+  expect(parsed.computers[0]?.name).toBe('Studio \ufffd');
+  expect(parsed.states.local?.snapshot.sources[0]?.name).toBe('Provider \ufffd Name');
+  controller.stop();
 });

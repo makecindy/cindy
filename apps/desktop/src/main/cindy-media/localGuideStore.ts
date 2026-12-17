@@ -15,14 +15,10 @@ export interface LocalMediaGuide {
 const MAX_BYTES = 2 * 1024 * 1024;
 const keyOf = (target: MediaGuideTarget) => JSON.stringify([target.providerId, target.agent, target.modelId]);
 
-/** Small owner-scoped override file; synchronous read/compare/atomic-write is one
- * Main transaction. No defaults, missing entries or public Guides are written. */
 export function createLocalGuideStore(filePath: () => string) {
   const readAll = (): Record<string, LocalMediaGuide> => {
     const file = filePath();
     try {
-      // Read the atomic writer's surviving backup without mutating on get.
-      // A later save must merge it rather than treating it as an empty store.
       const readable = fs.existsSync(file) ? file : `${file}.bak`;
       if (fs.statSync(readable).size > MAX_BYTES) throw new Error('GUIDE_STORE_TOO_LARGE');
       const raw: unknown = JSON.parse(fs.readFileSync(readable, 'utf8'));

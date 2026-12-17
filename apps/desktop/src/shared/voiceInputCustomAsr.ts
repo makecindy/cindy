@@ -24,11 +24,6 @@ const ALLOWED_CUSTOM_ASR_QUERY_KEYS = new Set([
   'vad_silence_threshold_secs',
 ]);
 
-/**
- * Credential scope for a custom ASR endpoint. Paths may change without
- * exposing the key to a different server, while scheme/host/port changes
- * require an explicit credential update.
- */
 export function voiceInputCustomAsrCredentialScope(websocketUrl: string): string | null {
   try {
     return new URL(websocketUrl).origin;
@@ -47,11 +42,6 @@ export function canReuseVoiceInputCustomAsrCredential(
     && currentScope === voiceInputCustomAsrCredentialScope(nextWebsocketUrl);
 }
 
-/**
- * Qwen's realtime protocol selects its model in the WebSocket query rather
- * than the session.update payload. The form's model field remains the source
- * of truth and overrides a stale model query already present in the URL.
- */
 export function resolveVoiceInputCustomAsrWebsocketUrl(
   config: VoiceInputCustomAsrConfig,
 ): string {

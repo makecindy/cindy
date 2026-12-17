@@ -1,12 +1,3 @@
-/**
- * Opt-in end-to-end proof against a REAL chat-server (cloud-companions.md): two "devices"
- * of one owner, each with its own state file and in-memory local host, drive the real
- * companion-cloud modules. Skipped unless CINDY_CHAT_HARNESS_URL points at a throwaway
- * server whose stub auth accepts `<owner>@<device>` bearer tokens.
- *
- *   CINDY_CHAT_HARNESS_URL=http://127.0.0.1:3018 npx vitest run --project standard \
- *     src/main/companion-cloud/__tests__/twoDevices.harness.test.ts
- */
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -27,7 +18,6 @@ const OWNER = `e2e${Date.now().toString(36)}${randomUUID().slice(0, 6)}`;
 const BOT = `bot_e2e_${randomUUID().slice(0, 8)}`;
 const tempDirs: string[] = [];
 
-/** Same error contract as chatServer.ts: code as message, `status` and `details` on the error. */
 function harnessApi(token: string, calls: Array<{ route: string; method: string }>): CompanionApi {
   return async <T>(route: string, method = 'GET', data?: unknown, actorId?: string): Promise<T> => {
     calls.push({ route, method });
@@ -49,7 +39,6 @@ function harnessApi(token: string, calls: Array<{ route: string; method: string 
 
 interface LocalBot { status: string; displayName: string; description: string; soul: string; user: string; systemPrompt: string }
 
-/** One computer: its own token/device claim, state file and in-memory local companion data. */
 async function createDevice(name: string, peers: () => DeviceLinkDeviceView[], options: { installationId?: string } = {}) {
   const calls: Array<{ route: string; method: string }> = [];
   const api = harnessApi(`${OWNER}@${name}`, calls);
@@ -81,7 +70,6 @@ async function createDevice(name: string, peers: () => DeviceLinkDeviceView[], o
   const host: CompanionCloudHost = {
     homes,
     openState: (_endpoint, _human, current) => createCompanionCloudState({ filePath: path.join(dir, 'state.json'), current }),
-    // Same value shapes as host.ts readCompanionValues.
     readValues: async (botId) => {
       const profile = profiles.get(botId);
       if (!profile) return [];
@@ -135,7 +123,6 @@ async function createDevice(name: string, peers: () => DeviceLinkDeviceView[], o
   let selfDeviceId = '';
   let humanActorId = '';
   let storeOffered = false;
-  /** Bucket transfers as chatServerMedia does them (the local server signs loopback URLs). */
   const transfer = {
     putBlob: async (url: string, type: string, bytes: Buffer) => {
       const response = await fetch(url, { method: 'PUT', headers: { 'Content-Type': type }, body: new Uint8Array(bytes) });
@@ -148,7 +135,6 @@ async function createDevice(name: string, peers: () => DeviceLinkDeviceView[], o
   const publish = () => {
     homes.update(companionSnapshot({ enabled: true, selfDeviceId, humanActorId, actors, demotedBotIds: runtime.shadowIds() }));
   };
-  /** The companion part of chatServer.register(), forced. */
   const refresh = async () => {
     const me = await api<{ actor: { id: string }; deviceId: string; capabilities?: { companionHome?: boolean } }>('/me');
     expect(me.capabilities?.companionHome).toBe(true);
@@ -182,9 +168,7 @@ async function createDevice(name: string, peers: () => DeviceLinkDeviceView[], o
     get runtime() { return runtime; },
     get humanActorId() { return humanActorId; },
     actor: (botId: string) => actors.find(actor => actor.kind === 'bot' && actor.externalId === botId),
-    /** Go offline: every loop stops and nothing reaches the server. */
     stop: () => { alive = false; runtime.dispose(); },
-    /** Come back with whatever (possibly stale) actor list it had. */
     restart: () => start(),
   };
 }
@@ -210,7 +194,6 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
     const prefsOf = async (actorId: string) => new Map((await macmini.api<Array<{ key: string; value: unknown; revision: number }>>(
       '/preferences', 'GET', undefined, actorId)).map(row => [row.key, row.value]));
 
-    // 1. macmini registers the companion and becomes its home; laptop sees that.
     macmini.profiles.set(BOT, { status: 'active', displayName: 'E2E Mia', description: 'tester', soul: 'I am Mia v1', user: 'Owner likes tea', systemPrompt: 'Be brief' });
     macmini.memories.set(BOT, new Map([['user_tea.md', '---\ntitle: Tea\n---\nlikes tea'], ['reference_old.md', '---\ntitle: Old\n---\nold fact']]));
     macmini.skills.set(BOT, new Map([['brew', '---\nname: "brew"\n---\n\nsteps v1\n']]));
@@ -223,7 +206,6 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
     expect(laptop.homes.homeOf(BOT)).toBe('macmini');
     expect(laptop.homes.isHomeHere(BOT)).toBe(false);
 
-    // 2. Profile, memories and a skill change; the uploader pushes them, a removed memory is tombstoned.
     await macmini.runtime.syncNow();
     macmini.profiles.get(BOT)!.soul = 'I am Mia v2';
     macmini.memories.get(BOT)!.delete('reference_old.md');
@@ -238,7 +220,6 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
     expect(prefs.get(`${COMPANION_MEMORY_PREFIX}reference_old.md`)).toBeNull();
     expect(prefs.get(`${COMPANION_SKILL_PREFIX}brew`)).toEqual({ slug: 'brew', content: '---\nname: "brew"\n---\n\nsteps v2\n' });
 
-    // 3. Only visible user/assistant rows reach the deterministic 1:1 room; a rerun imports nothing.
     macmini.addRow(macSession, 'user', { text: 'hello', images: [], files: [] });
     macmini.addRow(macSession, 'user', `${UI_ACTION_TRIGGER_PREFIX}hidden continuation`);
     macmini.addRow(macSession, 'tool_use', { name: 'Bash' });
@@ -254,7 +235,6 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
     expect(first.messages.map(m => [m.role, m.text])).toEqual([['user', 'hello'], ['assistant', 'hi there']]);
     expect(laptop.runtime.roomIdFor(BOT)).toBe(roomId);
 
-    // 4. A message written straight into the room is claimed only by the home and delivered to its main task.
     const posted = await laptop.api<{ id: string }>(`/conversations/${roomId}/messages`, 'POST',
       { operationId: `e2e-post-${randomUUID()}`, content: [{ type: 'text', text: 'from laptop' }], mentions: [] });
     const queued = await waitFor(async () => (await laptop.api<Array<{ id: string; source_message_id: string; status: string }>>(
@@ -279,14 +259,12 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
     expect(settled.status).toBe('succeeded');
     expect(settled.output_message_id).toBeNull();
     expect((await laptop.api<unknown[]>(`/conversations/${roomId}/messages?limit=100`)).length).toBe(roomBefore);
-    // The reply reaches the room through the mirror; the delivered input itself is not mirrored again.
     macmini.addRow(macSession, 'assistant', [{ type: 'text', text: 'reply to laptop' }]);
     await macmini.runtime.syncNow();
     const second = await laptop.runtime.transcript(BOT);
     expect(second.messages.map(m => [m.role, m.text])).toEqual([
       ['user', 'hello'], ['assistant', 'hi there'], ['user', 'from laptop'], ['assistant', 'reply to laptop']]);
 
-    // 5. macmini goes offline; laptop takes over and builds the companion from the cloud.
     macmini.stop();
     expect(await laptop.runtime.takeOver(BOT)).toEqual({ ok: true });
     expect(laptop.actor(BOT)!.homeDeviceId).toBe('laptop');
@@ -300,12 +278,10 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
       ['user', true], ['assistant', true], ['user', true], ['assistant', true]]);
     expect(laptop.rebuilds).toEqual([lapSession]);
     expect(laptop.runtime.state.bot(BOT)?.demoted).toBeUndefined();
-    // Taking over again is idempotent: nothing is inserted twice and no second rebuild.
     expect(await laptop.runtime.takeOver(BOT)).toEqual({ ok: true });
     expect(laptop.visible(lapSession)).toHaveLength(4);
     expect(laptop.rebuilds).toHaveLength(1);
 
-    // 6. macmini comes back with a stale actor list: its take-over loses the compare-and-set.
     macmini.restart();
     expect(macmini.actor(BOT)!.homeDeviceId).toBe('macmini');
     expect(await macmini.runtime.takeOver(BOT)).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'laptop' });
@@ -318,7 +294,6 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
     await macmini.runtime.syncNow();
     expect(macmini.calls.slice(macCallsBefore).filter(call => call.method !== 'GET')).toEqual([]);
 
-    // 7. laptop hands the companion back: flush first, then the move, then macmini picks it up.
     laptop.addRow(lapSession, 'user', { text: 'on laptop', images: [], files: [] });
     laptop.addRow(lapSession, 'assistant', [{ type: 'text', text: 'laptop reply' }]);
     const lapCallsBefore = laptop.calls.length;
@@ -334,14 +309,12 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
     await waitFor(() => macmini.rebuilds.length === 1, 'macmini rebuild');
     const macHistory = macmini.visible(macSession);
     const inserted = macHistory.filter(row => row.clientId.startsWith('cloud-history:'));
-    // Rows mirrored from here and the delivered room message are recognised; only laptop's are new.
     expect(inserted.map(row => [row.role, JSON.parse(row.content)])).toEqual([
       ['user', { text: 'on laptop', images: [], files: [] }], ['assistant', [{ type: 'text', text: 'laptop reply' }]]]);
     expect(macmini.homes.isHomeHere(BOT)).toBe(true);
     const third = await macmini.runtime.transcript(BOT);
     expect(third.messages.map(m => m.text)).toEqual(['hello', 'hi there', 'from laptop', 'reply to laptop', 'on laptop', 'laptop reply']);
 
-    // 8. Deleting on the current home retires the cloud companion; the other device drops it.
     macmini.profiles.delete(BOT);
     await macmini.runtime.retire(BOT);
     await laptop.refresh();
@@ -356,7 +329,6 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
     const bot = `bot_e2e_big_${randomUUID().slice(0, 8)}`;
     const macmini = await createDevice('macmini', () => [eligible('laptop')]);
     const laptop = await createDevice('laptop', () => [eligible('macmini')]);
-    // Over the preferences' 64 KiB, and over the store's inline limit (through the bucket).
     const large = `---\ntitle: Notes\n---\n${'meeting notes '.repeat(7_000)}`;
     const huge = `---\ntitle: Archive\n---\n${'archived conversation '.repeat(15_000)}`;
     macmini.profiles.set(bot, { status: 'active', displayName: 'E2E Big', description: '', soul: 'big', user: '', systemPrompt: '' });
@@ -371,7 +343,6 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
       expect(arrived.get('large.md')).toBe(large);
       expect(arrived.get('huge.md')).toBe(huge);
     } else {
-      // Store switched off: the old behaviour, large values stay on the computer they were written on.
       expect(arrived.has('large.md')).toBe(false);
       expect(arrived.has('huge.md')).toBe(false);
     }
@@ -394,7 +365,6 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
     await waitFor(installOf, 'release claims the companion');
     await release.refresh();
     expect(release.runtime.isShadowed(bot)).toBe(false);
-    // The second installation shares the device id, so the home matches, but the claim is not its own.
     await dev.refresh();
     await waitFor(() => dev.runtime.isShadowed(bot), 'dev install sees the other claim');
     await dev.refresh();
@@ -402,10 +372,8 @@ describe.skipIf(!BASE)('cloud companions against a real chat-server (two devices
     const devWritesBefore = dev.calls.filter(call => call.method !== 'GET').length;
     await dev.runtime.syncNow();
     expect(dev.calls.filter(call => call.method !== 'GET').length).toBe(devWritesBefore);
-    // Taking over needs the home's profile snapshot; without it the take-over waits.
     expect(await dev.runtime.takeOver(bot)).toEqual({ ok: false, code: 'FAILED' });
     await release.runtime.syncNow();
-    // Taking over from the dev installation overwrites the claim.
     expect(await dev.runtime.takeOver(bot)).toEqual({ ok: true });
     expect(dev.runtime.isShadowed(bot)).toBe(false);
     expect(await installOf()).toMatch(/^dev-/);

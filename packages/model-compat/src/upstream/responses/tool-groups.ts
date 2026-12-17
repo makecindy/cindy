@@ -2,7 +2,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-/** Collect top-level and Responses Lite tool containers without altering their order. */
 export function collectResponsesToolGroups(body: unknown): unknown[][] {
   if (!isPlainObject(body)) return [];
 

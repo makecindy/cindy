@@ -5,7 +5,6 @@ import {
 } from "./remoteClipboard.js";
 import type { RemoteDesktopRequest } from "./remoteDesktop.js";
 
-/** Explicit transfer only. Sequential bounded invokes keep screen traffic responsive. */
 export async function transferClipboardContent(
   action: "copy" | "paste",
   lease: string,
@@ -96,7 +95,6 @@ export async function transferClipboardContent(
       check();
     }
   } finally {
-    // Best-effort disposal only; never retry a paste after an uncertain response.
     if (id)
       void request({
         op: "clipboardContent",

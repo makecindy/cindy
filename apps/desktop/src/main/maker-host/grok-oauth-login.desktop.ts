@@ -4,7 +4,7 @@ import { genericOAuthSecretIo, getProviderSecretStore } from '../secrets/provide
 import { createGrokOAuthService } from './grok-oauth-login.js';
 export type CallbackListener = InstanceType<ReturnType<typeof createGrokOAuthService>['CallbackListener']>;
 export type * from './grok-oauth-login.js';
-export const { xaiCallbackCorsHeaders, XAI_CALLBACK_PORT_OCCUPIED_MESSAGE, CallbackListener, cancelGrokOAuthLogin, isGrokOAuthLoginInProgress, getGrokOAuthCredentialGeneration, resetGrokOAuthMemoryCache, hasGrokOAuthLogin, hasGrokOAuthLoginUnbound, logoutGrok, runGrokOAuthLogin, getGrokAccessToken, peekGrokAccessToken, recoverGrokAuthAfterRejection, grokAccountIdentity } = createGrokOAuthService({
+export const { xaiCallbackCorsHeaders, XAI_CALLBACK_PORT_OCCUPIED_MESSAGE, CallbackListener, cancelGrokOAuthLogin, isGrokOAuthLoginInProgress, getGrokOAuthCredentialGeneration, resetGrokOAuthMemoryCache, hasGrokOAuthLogin, hasGrokOAuthLoginUnbound, logoutGrok, runGrokOAuthLogin, getGrokAccessToken, peekGrokAccessToken, recoverGrokAuthAfterRejection, setGrokAuthInvalidatedHandler, grokAccountIdentity } = createGrokOAuthService({
   outboundFetch: (...args) => outboundFetch(...args),
   openExternal: url => shell.openExternal(url),
   genericOAuthSecretIo: {

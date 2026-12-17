@@ -38,7 +38,6 @@ const parse = (raw: string | null): Record<string, unknown> => {
   }
 };
 
-/** Account-bound adapter. Only the explicit portable projection leaves this module. */
 export function registerMakeRemoteResources(isRunning: (id: string) => boolean): void {
   if (!CINDY_MAKE_ENABLED) return;
   let restored:

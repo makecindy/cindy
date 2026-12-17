@@ -12,7 +12,6 @@ export function sessionEntryFailure(error: unknown): 'missing' | 'denied' | 'fai
   return 'failed';
 }
 
-/** Keep the original address on failure; returning to the list is an explicit action. */
 export function SessionEntryError({ reason, onRetry }: {
   reason: 'missing' | 'denied' | 'failed';
   onRetry?: () => void;

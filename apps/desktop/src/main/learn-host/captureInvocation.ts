@@ -12,18 +12,15 @@ import { parseDirectLearnInvocation, type CindyLearnInvocationGrant } from './in
 interface LearnInvocationSession {
   id: string;
   instanceId: string;
-  /** 'acp' = plugin engine: its Skill list is the one its `/<skill>` messages expand from. */
   agentKind: EngineKind;
   workDir: string;
   remoteHostId: string | null;
   getStatus?(): 'active' | 'aborting' | 'closed' | 'error';
 }
 
-/** A live session of any engine. */
 type AnyEngineLearnSession = LearnInvocationSession;
 
 interface LearnInvocationCaptureDeps {
-  // Compared by identity only.
   getSession(id: string): AnyEngineLearnSession | null | undefined;
   builtInSkillDescriptors(): readonly BuiltInSkillDescriptor[];
   isSkillEnabled(source: string): boolean;
@@ -31,15 +28,25 @@ interface LearnInvocationCaptureDeps {
   listSkills(session: LearnInvocationSession): Promise<ListAgentSkillsResult>;
 }
 
-/** Capture the trusted Skill file for this exact persisted and dispatched user turn. */
+function isBlockingSkillDiscoveryError(error: { path?: string }): boolean {
+  const rawPath = error.path?.trim();
+  if (!rawPath) return true;
+  const segments = rawPath.split(/[\\/]+/).filter(Boolean);
+  const fileName = segments.at(-1)?.toLowerCase();
+  if (fileName !== 'skill.md') return true;
+  const parentDir = segments.at(-2)?.toLowerCase();
+  return !parentDir
+    || parentDir === 'learn'
+    || parentDir === 'cindy:learn'
+    || parentDir === 'cindy-cindy%3alearn';
+}
+
 export function createCindyLearnInvocationCapture(deps: LearnInvocationCaptureDeps) {
   return async (
     session: AnyEngineLearnSession,
     persistedContent: unknown,
     dispatchedText: string,
   ): Promise<CindyLearnInvocationGrant | null> => {
-    // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-25) read the same Skill list their
-    // `/<skill>` messages are expanded from (AcpAgent.listAgentSkills), so the attested file is checked alike.
     const invocationText = visibleMessageTextForConversationSearch(
       'user',
       typeof persistedContent === 'string' ? persistedContent : JSON.stringify(persistedContent),
@@ -66,27 +73,31 @@ export function createCindyLearnInvocationCapture(deps: LearnInvocationCaptureDe
     if (!learnDescriptor || !deps.isSkillEnabled(learnDescriptor.absolutePath)) return null;
 
     const result = await deps.listSkills(session);
-    if (result.errors?.length || deps.getSession(session.id) !== session) return null;
-    // The explicit Cindy alias still selects the attested built-in file;
-    // Pi exposes that file under its native skill:learn runtime command.
+    if (result.errors?.some(isBlockingSkillDiscoveryError) || deps.getSession(session.id) !== session) return null;
     const namespacedRuntimeName = session.agentKind === 'pi' ? 'skill:learn' : 'cindy:learn';
-    // A plugin engine expands `/cindy:learn` by dropping the `cindy:` prefix and reading the attested
-    // built-in file; its Skill list carries no runtime command names, so the prefixed form selects the
-    // built-in entry itself (still checked below to be Cindy's own file).
     const prefixedSelectsBuiltIn = (skill: { builtIn?: boolean; runtimeCommandName?: string }) =>
       skill.builtIn === true && (session.agentKind === 'acp' || skill.runtimeCommandName === namespacedRuntimeName);
     const learnCandidates = activeCindyBuiltInAgentSkills(
       result.skills,
       descriptors,
       deps.isSkillEnabled,
-    ).filter((skill) => (skill.name.toLowerCase() === 'learn' || skill.runtimeCommandName === 'cindy:learn')
+    ).filter((skill) => skill.enabled !== false
+      && (skill.name.toLowerCase() === 'learn' || skill.runtimeCommandName === 'cindy:learn')
       && (!/^\/cindy:learn(?:\s|$)/i.test(dispatchedText.trim()) || prefixedSelectsBuiltIn(skill)));
     if (
-      learnCandidates.length !== 1
+      learnCandidates.length === 0
+      || (session.agentKind !== 'codex' && learnCandidates.length !== 1)
       || learnCandidates.some((skill) => skill.builtIn !== true || !skill.path)
     ) return null;
 
-    const resolvedSkillPath = await fs.realpath(learnCandidates[0]!.path!);
+    const resolvedPaths = await Promise.all(
+      learnCandidates.map((skill) => fs.realpath(skill.path!)),
+    );
+    const canonicalPaths = new Set(
+      resolvedPaths.map((resolved) => (process.platform === 'win32' ? resolved.toLowerCase() : resolved)),
+    );
+    if (canonicalPaths.size !== 1) return null;
+    const resolvedSkillPath = resolvedPaths[0]!;
     if (deps.getSession(session.id) !== session) return null;
     return {
       version: 1,

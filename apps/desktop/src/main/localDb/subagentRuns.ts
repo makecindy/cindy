@@ -1,5 +1,3 @@
-/** Host-owned durable projection of Subagent activity. */
-
 import { createId } from '@paralleldrive/cuid2';
 import {
   PI_DURABLE_SUBAGENT_CAPABILITIES,
@@ -10,10 +8,14 @@ import {
   type SubagentRun,
   type SubagentRunDetail,
   type SubagentRunStatus,
+  type SubagentTranscriptEntry,
 } from '@cindy/maker-shared/subagent-workspace';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { normalizeSubagentObservation } from '@cindy/maker-shared/subagent-observation';
 import {
+  isSubagentResultError,
   normalizeAgentTaskUpdate,
+  reportedSubagentActivity,
   subagentSpawnResultIndicatesRunning,
   type AgentTaskUpdate,
 } from '@cindy/maker-shared/agent-task';
@@ -21,6 +23,8 @@ import { and, desc, eq, gt, inArray, isNull, lt, ne, notInArray, or, sql, type S
 
 import { getDbClient } from './client/current.js';
 import { messages, sessions, subagentRunAliases, subagentRuns } from './schema.js';
+
+import { persistSubagentTranscript } from './subagentTranscriptStore.js';
 
 const MAX_ALIAS_COUNT = 128;
 const MAX_PROVIDER_RUN_IDS = 64;
@@ -84,7 +88,6 @@ function flagInt(value: number | null | undefined): number | null {
   return value === 1 ? 1 : value === 0 ? 0 : null;
 }
 
-/** A later terminal frame without full text must not erase the first return. */
 function returnedResultValues(
   data: unknown,
   terminalStatus: boolean,
@@ -176,7 +179,6 @@ function parseCapabilities(raw: string): SubagentCapabilities {
       value = parsed as Record<string, unknown>;
     }
   } catch {
-    // Fail closed below.
   }
   const parentContext =
     value.parentContext === 'none'
@@ -185,6 +187,7 @@ function parseCapabilities(raw: string): SubagentCapabilities {
       ? value.parentContext
       : 'unknown';
   return {
+    ...(reportedSubagentActivity(value.reportedActivity) ? { reportedActivity: reportedSubagentActivity(value.reportedActivity) } : {}),
     viewActivity: value.viewActivity === true,
     viewReturnedResult: value.viewReturnedResult === true,
     viewFullTranscript: value.viewFullTranscript === true,
@@ -201,25 +204,6 @@ function finiteTime(value: string | undefined, fallback: number): number {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
-/**
- * Union of `values` then `incoming`, deduped, capped to `max` by **rolling the
- * window** — the oldest entries are evicted, never the newest.
- *
- * Truncating the head instead (the previous `slice(0, max)`) silently dropped
- * every id seen after the cap was reached. For `providerRunIds` that broke two
- * things at once: the detail and transcript readers select durable generations
- * by membership — and the transcript reader walks this array in order, oldest
- * first (`ipc/subagentRuns.ts`) — so the panel pinned itself to an old
- * generation forever; and `persistSubagentTaskUpdate`
- * decides "this is a resume" by asking whether any incoming id is absent from
- * the persisted list, so a current id that could never land re-fired `resumed`
- * on every reconciliation tick, reopening the terminal row and discarding its
- * result each time.
- *
- * Newest therefore has to stay at the tail: eviction is from the front, and new
- * ids keep appending. Ids that age out remain resolvable through the
- * append-only `subagent_run_aliases` index, which is never pruned.
- */
 function mergeUnique(
   values: readonly string[],
   incoming: readonly (string | undefined)[],
@@ -243,70 +227,23 @@ function terminal(status: SubagentRunStatus): boolean {
   return TERMINAL_SUBAGENT_STATUSES.includes(status);
 }
 
-/**
- * Is this row a Cindy-owned detached runner that is still working?
- *
- * `stop` is the one capability only `PI_DURABLE_SUBAGENT_CAPABILITIES` carries,
- * so it reads exactly as "a process outside the parent's turn is running and
- * the user must be able to reach it". A synchronous PI child, a Claude `Agent`
- * or a Codex spawn dies with the turn that started it and never advertises it.
- */
 function isActiveDurableRow(row: Pick<SubagentRunRow, 'status' | 'capabilities'>): boolean {
   return !terminal(row.status) && parseCapabilities(row.capabilities).stop;
 }
 
-/** SQL half of {@link isActiveDurableRow}; the two must stay in step. */
 function activeDurableRun(): SQL {
   return and(
     notInArray(subagentRuns.status, [...TERMINAL_SUBAGENT_STATUSES]),
-    // `capabilities` is only ever written here via JSON.stringify and defaults
-    // to '{}', but json_extract *throws* on malformed JSON and that would take
-    // the whole Subagents list down with it — so read it the same fail-closed
-    // way `parseCapabilities` does.
     sql`(json_valid(${subagentRuns.capabilities}) = 1
       AND json_extract(${subagentRuns.capabilities}, '$.stop') IS 1)`,
   )!;
 }
 
-/**
- * ## Subagent row visibility: the whole boundary table
- *
- * Four boundaries can hide a run, and they do *not* all mean the same thing.
- * `/clear` and Rewind withdraw **conversation**; neither of them stops work.
- * Both leave a durable PI Subagent's detached runner deliberately running — it
- * keeps spending credentials, calling tools and writing the workspace — so
- * hiding its row takes away the Subagents tab and the only stop entry the user
- * has, over a process that PI Full Access runs with no OS sandbox underneath.
- *
- * | boundary                     | applies to        | live durable run | terminal run |
- * | ---------------------------- | ----------------- | ---------------- | ------------ |
- * | `/clear` (`sessions.clearedAt` vs `startedAt`) | row  | exempt | hidden |
- * | Rewind (`subagentRuns.rewindAt`)               | row  | exempt | hidden |
- * | parent `tool_use` rewound / absent             | parent msg | exempt | hidden |
- * | parent `tool_use` before `clearedAt`           | parent msg | exempt | hidden |
- * | deletion (`subagentRuns.deletedAt`)            | row  | **hidden** | hidden |
- *
- * The single rule behind the first four: *a run that is still doing work stays
- * reachable; once it reaches a terminal state it is archived behind whichever
- * boundary applies*, because at that point it is history and history is exactly
- * what the user withdrew. The durable transcript stays on disk either way.
- *
- * Deletion is deliberately not on the exemption list — that path is real
- * cleanup and owns stopping the child itself.
- */
 function clearBoundary(clearedAt: number | null): SQL[] {
   if (clearedAt === null) return [];
   return [or(gt(subagentRuns.startedAt, clearedAt), activeDurableRun())!];
 }
 
-/**
- * Rewind's half of the table above; symmetric with {@link clearBoundary}.
- *
- * The rewind transaction stamps `rewind_at` on the run (by parent tool call, or
- * by `started_at` for a parentless tail) in the same commit that stamps the
- * messages. PI's rewind only re-cuts the parent session tree, so the detached
- * runner survives it exactly as it survives `/clear`.
- */
 function rewindBoundary(): SQL[] {
   return [or(isNull(subagentRuns.rewindAt), activeDurableRun())!];
 }
@@ -317,18 +254,6 @@ function initialCapabilities(update: AgentTaskUpdate): Readonly<SubagentCapabili
     : SUBAGENT_PR1_CAPABILITIES;
 }
 
-/**
- * A PI durable run's own status record is the authority for that task.
- *
- * It is written by the runner and reconciled by generation, and it never walks
- * a terminal state backwards on its own — so when one of these arrives it
- * replaces whatever a *diagnostic* projection put on the row, rather than
- * merging with it. Without that, one transient unreadable status was permanent:
- * the diagnostic wrote `failed` plus the reduced PR1 capability set, and every
- * later healthy write was then absorbed by the failed state and inherited the
- * reduced capabilities, so the row never showed the finished result again and
- * lost its transcript and resume affordances.
- */
 function isPiDurableAuthority(update: AgentTaskUpdate): boolean {
   return update.provider === 'pi' && update.taskType === 'pi_subagent';
 }
@@ -336,17 +261,21 @@ function isPiDurableAuthority(update: AgentTaskUpdate): boolean {
 function capabilitiesForUpdate(
   update: AgentTaskUpdate,
   data: unknown,
+  children: string[],
   existing?: SubagentRunRow,
 ): SubagentCapabilities {
   if (update.provider === 'pi' && update.taskType === 'pi_subagent_diagnostic') {
     return { ...SUBAGENT_PR1_CAPABILITIES };
   }
-  // Rebuilt, not inherited: the row may be carrying the diagnostic's reduced
-  // set, and this update is the authority for what the run can actually do.
   const current = existing && !isPiDurableAuthority(update)
     ? parseCapabilities(existing.capabilities)
     : { ...initialCapabilities(update) };
   if (!data || typeof data !== 'object' || Array.isArray(data)) return current;
+  if (update.provider === 'acp' && update.reportedActivity) current.reportedActivity = update.reportedActivity;
+  const entries = (data as Record<string, unknown>).subagentTranscript;
+  if (update.provider === 'codex' && Array.isArray(entries) && entries.some(entry => children.includes(entry?.childId))) {
+    current.viewFullTranscript = true;
+  }
   const context = (data as Record<string, unknown>).subagentParentContext;
   return context === 'none' || context === 'snapshot' || context === 'live'
     ? { ...current, parentContext: context }
@@ -362,8 +291,6 @@ function mergeStatus(
 ): SubagentRunStatus {
   if (!previous || resume || authoritative) return next;
   if (previous === 'failed' || previous === 'stopped') return previous;
-  // Codex can discover a running descendant after the direct child appeared
-  // complete; that is aggregate expansion, not resurrection of a failed run.
   if (previous === 'completed' && next === 'running' && provider !== 'codex') return previous;
   return next;
 }
@@ -389,7 +316,8 @@ function appendActivity(
   created: boolean,
   resumed = false,
 ): SubagentActivityEntry[] {
-  const summary = boundedText(update.summary ?? update.description, TEXT_LIMITS.activitySummary);
+  const toolDetail = update.provider === 'codex' ? update.lastToolSummary : undefined;
+  const summary = boundedText(update.summary ?? toolDetail ?? update.description, TEXT_LIMITS.activitySummary);
   const lastToolName = boundedText(update.lastToolName, TEXT_LIMITS.lastToolName);
   const kind = activityKind(status, created, resumed);
   const previous = current.at(-1);
@@ -453,7 +381,7 @@ function rowToRun(row: SubagentRunRow, localArtifacts = true): SubagentRun {
       ? parseCapabilities(row.capabilities)
       : {
           ...parseCapabilities(row.capabilities),
-          viewFullTranscript: false,
+          viewFullTranscript: row.provider === 'codex' && parseCapabilities(row.capabilities).viewFullTranscript,
           resume: false,
           steer: false,
           stop: false,
@@ -469,6 +397,7 @@ async function matchingRow(
   provider: SubagentProvider,
   incomingAliases: string[],
   clearedAt: number | null,
+  parentToolUseId: string | undefined,
 ): Promise<SubagentRunRow | undefined> {
   if (incomingAliases.length === 0) return undefined;
   const db = getDbClient().drizzle;
@@ -476,7 +405,10 @@ async function matchingRow(
     eq(subagentRuns.sessionId, sessionId),
     eq(subagentRuns.provider, provider),
     ...rewindBoundary(),
-    isNull(subagentRuns.deletedAt),
+    provider === 'acp' || provider === 'codex'
+      ? or(isNull(subagentRuns.deletedAt), parentToolUseId
+          ? eq(subagentRuns.parentToolUseId, parentToolUseId) : isNull(subagentRuns.parentToolUseId))
+      : isNull(subagentRuns.deletedAt),
     ...clearBoundary(clearedAt),
   ];
   const [indexed] = await db
@@ -495,8 +427,6 @@ async function matchingRow(
     .limit(1);
   if (indexed) return indexed.run;
 
-  // Recovery fallback for a process crash between the run write and alias
-  // projection. Normal updates use the indexed join above.
   const [direct] = await db
     .select()
     .from(subagentRuns)
@@ -534,11 +464,6 @@ async function persistAliasProjection(
     .onConflictDoNothing();
 }
 
-/**
- * Persist one existing `agent_task_update` observation. This function does not
- * launch, stop or otherwise control a harness; callers place it on the shared
- * durable-write FIFO so message and Subagent projections retain event order.
- */
 export async function persistSubagentTaskUpdate(
   sessionId: string,
   data: unknown,
@@ -550,9 +475,6 @@ export async function persistSubagentTaskUpdate(
     data && typeof data === 'object' && !Array.isArray(data)
       ? normalizeSubagentObservation((data as Record<string, unknown>).subagentObservation)
       : null;
-  // Codex's completed spawn item carries the result summary but deliberately
-  // leaves lifecycle authority to descendant tracking. It may enrich an
-  // already-marked run, but can never create one or close it by itself.
   const codexSummaryEnrichment =
     !markedObservation &&
     source === 'codex' &&
@@ -585,8 +507,6 @@ export async function persistSubagentTaskUpdate(
     .from(sessions)
     .where(eq(sessions.id, sessionId))
     .limit(1);
-  // Remote/device-link sessions are not owned by this database. PR1 fails
-  // closed instead of accidentally attaching their events to the controller.
   if (!session || session.status === 'deleted') return null;
 
   const incomingIdentityAliases = mergeUnique(
@@ -606,28 +526,15 @@ export async function persistSubagentTaskUpdate(
     incomingProviderRunIds,
     MAX_INDEXED_ALIAS_COUNT,
   );
-  const existing = await matchingRow(sessionId, update.provider, lookupAliases, session.clearedAt);
-  // An observation older than the clear boundary belongs to history the user
-  // just dismissed: it must not rebuild a cleared row, and must not reopen one
-  // that already finished. Runs are the exception, not events — a durable
-  // runner that survived the clear is still emitting, and *every* frame it
-  // sends from here on is stamped with its original pre-clear `createdAt`. Left
-  // unqualified this guard froze exactly the row the user needs to watch: the
-  // reconciler could no longer advance its status, so it could never reach a
-  // terminal state on screen either. Scoped to an already-existing, still-active
-  // durable row, so it still refuses to *create* anything from stale history.
+  const existing = await matchingRow(sessionId, update.provider, lookupAliases, session.clearedAt, observation.parentToolUseId);
+  if (existing?.deletedAt != null) return null;
   if (
     session.clearedAt !== null
     && update.createdAt
     && finiteTime(update.createdAt, Number.MAX_SAFE_INTEGER) <= session.clearedAt
     && !(existing && isActiveDurableRow(existing))
   ) return null;
-  // A progress/terminal event is never authority to invent a child or attach a
-  // control call's receiver ids to an arbitrary existing run.
   if (!existing && observation.kind !== 'spawn') return null;
-  // Durable reconciliation repeats after the parent handle is unloaded. Once a
-  // launch message was rewound, never recreate a hidden PI row on every Fleet
-  // read; the still-running child remains stoppable through deletion cleanup.
   if (
     !existing
     && update.provider === 'pi'
@@ -661,12 +568,12 @@ export async function persistSubagentTaskUpdate(
         activity: JSON.stringify(activity),
         updatedAt: Math.max(existing.updatedAt, updatedAt),
       })
-      .where(eq(subagentRuns.id, existing.id));
+      .where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
     return { runId: existing.id, created: false, firstForSession: false };
   }
   const existingProviderRunIds = existing ? parseStringArray(existing.providerRunIds) : [];
   const isPiDurable = update.provider === 'pi' && update.taskType === 'pi_subagent';
-  const resumed = Boolean(
+  const resumed = Boolean(update.provider === 'acp' && observation.kind === 'spawn' && update.status === 'running' && existing && terminal(existing.status)) || Boolean(
     isPiDurable
     && existing
     && terminal(existing.status)
@@ -686,9 +593,13 @@ export async function persistSubagentTaskUpdate(
     incomingIdentityAliases,
     MAX_ALIAS_COUNT,
   );
+  const trackerChildren = source === 'codex' && existing?.parentToolUseId === observation.parentToolUseId &&
+    existing && update.provider === 'codex' ? (data as Record<string, unknown>).subagentTranscriptChildren : undefined;
   const providerRunIds = mergeUnique(
     existingProviderRunIds,
-    incomingProviderRunIds,
+    Array.isArray(trackerChildren)
+      ? [...incomingProviderRunIds, ...trackerChildren.filter((id): id is string => typeof id === 'string')]
+      : incomingProviderRunIds,
     MAX_PROVIDER_RUN_IDS,
   );
   let activity = appendActivity(
@@ -732,7 +643,7 @@ export async function persistSubagentTaskUpdate(
     costUsd: isPiDurable
       ? boundedCost(update.usage?.costUsd) ?? (resumed ? null : existing?.costUsd ?? null)
       : existing?.costUsd ?? null,
-    capabilities: JSON.stringify(capabilitiesForUpdate(update, data, existing)),
+    capabilities: JSON.stringify(capabilitiesForUpdate(update, data, providerRunIds, existing)),
     activity: JSON.stringify(activity),
     ...(isPiDurable
       ? returnedResultValues(data, terminal(status), existing, resumed)
@@ -743,14 +654,13 @@ export async function persistSubagentTaskUpdate(
   };
 
   if (existing) {
-    // Index first: if the following denormalized row update fails, the alias
-    // still points at a valid pre-existing run and a retry remains idempotent.
     await persistAliasProjection(
       existing,
       mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
       now,
     );
-    await db.update(subagentRuns).set(values).where(eq(subagentRuns.id, existing.id));
+    await db.update(subagentRuns).set(values).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
+    if (update.provider === 'acp' || update.provider === 'codex') await persistSubagentTranscript(existing.id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
     return { runId: existing.id, created: false, firstForSession: false };
   }
 
@@ -779,6 +689,7 @@ export async function persistSubagentTaskUpdate(
     mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
     now,
   );
+  if (update.provider === 'acp' || update.provider === 'codex') await persistSubagentTranscript(id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
   return { runId: id, created: true, firstForSession: !visibleBefore };
 }
 
@@ -830,21 +741,6 @@ export async function listVisibleSubagentObservationIdentities(
   }));
 }
 
-/**
- * Newest non-rewound `tool_use` row per candidate id.
- *
- * The `/clear` bound used to sit in this query next to the rewind bound. It is
- * lifted out so callers can apply the two halves separately: a rewound launch
- * message hides its run unconditionally, while the clear boundary is waived for
- * a still-running durable runner (see {@link clearBoundary}). Without that
- * split, exempting the run's `startedAt` achieved nothing — its launch tool call
- * is by definition older than the clear it survived, so this filter dropped the
- * row again one step later.
- *
- * Keeping only the newest occurrence is equivalent to the old set membership:
- * an id was visible iff *any* of its rows cleared the bound, which is exactly
- * the maximum clearing it.
- */
 async function parentToolUseCreatedAt(
   sessionId: string,
   candidates: string[],
@@ -870,7 +766,6 @@ async function parentToolUseCreatedAt(
   return newest;
 }
 
-/** Both halves applied — the visibility a row without a live runner gets. */
 async function visibleParentToolUseIds(
   sessionId: string,
   candidates: string[],
@@ -884,21 +779,14 @@ async function visibleParentToolUseIds(
   return visible;
 }
 
-/** Is this row's launch tool call still visible to the reader? */
 function parentVisible(
   row: SubagentRunRow,
   parentCreatedAt: ReadonlyMap<string, number>,
   clearedAt: number | null,
 ): boolean {
   if (!row.parentToolUseId) return true;
-  // A live durable runner clears both halves of this check at once — see the
-  // boundary table on `clearBoundary`. Its launch tool call is by definition
-  // inside the range a rewind withdraws or a clear archives, so leaving either
-  // half in force here would hide the row again one step after the row-level
-  // exemption let it through.
   if (isActiveDurableRow(row)) return true;
   const createdAt = parentCreatedAt.get(row.parentToolUseId);
-  // Rewound or absent: hidden regardless of which boundary got there first.
   if (createdAt === undefined) return false;
   return clearedAt === null || createdAt > clearedAt;
 }
@@ -939,7 +827,7 @@ function decodeCursor(raw: string | undefined): SubagentListCursor | null {
 
 export async function listSubagentRuns(
   sessionId: string,
-  options: { cursor?: string; limit?: number; provider?: SubagentProvider } = {},
+  options: { cursor?: string; limit?: number; providers?: SubagentProvider[] } = {},
 ): Promise<{ runs: SubagentRun[]; nextCursor?: string } | null> {
   const session = await readableSession(sessionId);
   if (!session) return null;
@@ -954,14 +842,12 @@ export async function listSubagentRuns(
     eq(subagentRuns.sessionId, sessionId),
     ...rewindBoundary(),
     isNull(subagentRuns.deletedAt),
-    ...(options.provider ? [eq(subagentRuns.provider, options.provider)] : []),
+    ...(options.providers ? [inArray(subagentRuns.provider, options.providers)] : []),
   ];
   baseConditions.push(...clearBoundary(session.clearedAt));
   const visibleRows: SubagentRunRow[] = [];
   let scanCursor = cursor;
   let exhausted = false;
-  // Parent visibility is defensive and can hide an entire raw batch. Keep
-  // scanning bounded DB pages so those rows never strand older visible runs.
   while (visibleRows.length <= pageSize && !exhausted) {
     const conditions = [...baseConditions];
     if (scanCursor) {
@@ -1120,9 +1006,6 @@ export async function getSubagentRunDetail(
       .orderBy(desc(messages.createdAt))
       .limit(1);
     const text = result ? parseMessageText(result.content) : undefined;
-    // Claude and PI background tool results are only launch receipts. Once the
-    // durable task reaches terminal state, expose the terminal observation
-    // summary instead of presenting the stale receipt as the returned result.
     const receiptToolName = row.provider === 'pi' ? 'subagent' : 'Agent';
     const returnedText = subagentSpawnResultIndicatesRunning(receiptToolName, text)
       ? row.summary ?? undefined
@@ -1140,4 +1023,58 @@ export async function getSubagentRunDetail(
     ...(returnedResult ? { returnedResult } : {}),
     ...(returnedResultTruncated ? { returnedResultTruncated: true } : {}),
   };
+}
+
+export async function getCodexSubagentParentThread(run: SubagentRunDetail): Promise<string | undefined> {
+  if (!run.parentToolUseId) return;
+  const [parent] = await getDbClient().drizzle.select({
+    sdkId: sessions.sdkSessionId, kind: sessions.agentKind, meta: messages.agentMeta,
+  }).from(messages).innerJoin(sessions, eq(messages.sessionId, sessions.id))
+    .where(and(eq(sessions.id, run.parentSessionId), isNull(sessions.remoteHostId), eq(messages.toolUseId, run.parentToolUseId),
+      eq(messages.role, 'tool_use'), isNull(messages.rewindAt)))
+    .orderBy(desc(messages.createdAt)).limit(1);
+  if (!parent) return;
+  let metadata;
+  try { metadata = JSON.parse(parent.meta ?? '{}'); } catch { }
+  const id = metadata?.sdkSessionId ?? metadata?.threadId ?? (parent.kind === 'codex' ? parent.sdkId : undefined);
+  return typeof id === 'string' ? id : undefined;
+}
+
+export async function readClaudeSubagentTranscript(run: SubagentRunDetail, cursor?: string, limit = 50) {
+  const session = await readableSession(run.parentSessionId);
+  if (!session || !run.parentToolUseId) return { supported: false, entries: [] };
+  const after = Number(cursor ?? 0);
+  if (!Number.isSafeInteger(after) || after < 0) throw new Error('Invalid transcript cursor');
+  const index = sql<number>`messages.rowid`;
+  const rows = await getDbClient().drizzle.select({
+    index, id: messages.id, role: messages.role, content: messages.content, toolId: messages.toolUseId, time: messages.createdAt,
+  }).from(messages).where(and(
+    eq(messages.sessionId, run.parentSessionId), isNull(messages.rewindAt),
+    ...(session.clearedAt !== null ? [gt(messages.createdAt, session.clearedAt)] : []),
+    or(isNull(messages.agentKind), eq(messages.agentKind, 'cc')),
+    inArray(messages.role, ['assistant', 'user', 'tool_use', 'tool_result']),
+    sql`(CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.parentUuid') END) = ${run.parentToolUseId}`,
+    gt(index, after),
+  )).orderBy(index).limit(limit + 1);
+  const page = rows.slice(0, limit);
+  const tailCursor = String(page.at(-1)?.index ?? after);
+  const entries: SubagentTranscriptEntry[] = page.flatMap((row): SubagentTranscriptEntry[] => {
+    let content;
+    try { content = JSON.parse(row.content); } catch { content = row.content; }
+    const base = { id: row.id, sequence: row.index, occurredAt: row.time };
+    if (row.role === 'tool_use') {
+      const tool = parseMessageToolUse({ role: row.role, content, toolUseId: row.toolId });
+      if (!tool) return [];
+      return [{ ...base, role: 'tool', toolName: tool.toolName, content: tool.toolName,
+        toolCallId: row.toolId ?? undefined, toolPhase: 'start', toolInputJson: truncateUtf8(JSON.stringify(tool.input ?? {}), 16384).value }];
+    }
+    const text = typeof content === 'string' ? content : Array.isArray(content)
+      ? content.filter(block => block?.type === 'text').map(block => block.text).join('\n')
+      : content?.text ?? content?.content ?? '';
+    if (typeof text !== 'string') return [];
+    if (row.role === 'tool_result') return [{ ...base, role: 'tool', toolCallId: row.toolId ?? undefined, toolPhase: 'end',
+      content: truncateUtf8(text, 16384).value, isError: content?.isError === true || isSubagentResultError(text) }];
+    return [{ ...base, role: row.role === 'user' ? 'parent' : 'subagent', content: text }];
+  });
+  return { supported: true, entries, tailCursor, ...(rows.length > limit ? { nextCursor: tailCursor } : {}) };
 }

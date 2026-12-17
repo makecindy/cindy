@@ -1,17 +1,3 @@
-/**
- * 入站消息去重不变量 —— 飞书事件「至少送达一次」，同一条消息可能被推两遍。
- *
- * 背景(2026-08-14 14:37 实测): 本机网络抖动 + relay 断线重连期间，飞书没等到
- * 我们的 ACK，把同一条群话题消息原样重推了一次。当时入站层没有任何去重，重推
- * 被当成新消息跑了完整一轮 turn —— 话题里只有一条用户提问，却出现两条 bot 回复，
- * 还多花了一次模型调用。
- *
- * 因此这里锁三条:
- *   1. 同一个 message_id 第二次到达 ⇒ 不 emit、不产生任何副作用(不开话题);
- *   2. 用户真的重复发一遍(不同 message_id、正文相同) ⇒ 照常处理，不能误杀;
- *   3. 去重账本跨 stop/start 保留 —— 重推恰恰发生在断连重连前后，那时清空账本
- *      等于闸门在最需要它的时刻失效。
- */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { feishuEvents } from '../events.js';
@@ -113,7 +99,6 @@ const credentials = {
 const OWNER = 'ou_owner';
 const BOT = 'ou_bot';
 
-/** 话题内消息 —— 走最短路径(不开话题), 便于单独观察去重行为。 */
 function topicMessage(text: string, messageId: string): unknown {
   return {
     sender: { sender_id: { open_id: OWNER } },
@@ -240,10 +225,6 @@ describe('feishu inbound message dedupe', () => {
     expect(events).toHaveLength(1);
   });
 
-  /**
-   * 关键回归: 重推的高发时刻就是断连重连前后(ACK 丢在断链里)。若账本随
-   * stop/start 清空, 闸门恰好在最需要它的时候失效。
-   */
   it('账本跨 stop/start 保留 —— 重连后的重推照样被挡', async () => {
     const events = collectMessages();
     await connect();

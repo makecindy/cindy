@@ -1,24 +1,79 @@
-import { HistoryViewController, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
-import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
+import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryViewCache, writeHistoryDisk } from './remoteHistoryDiskCache';
+import { estimateHistoryHeapBytes } from './historyDiskStore';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
 import { clearMessageReadingPositions } from './messageReadingPosition';
+import { sessionOpenFor } from '@/debug/sessionOpen';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
-// Data and resident message lists share the same five-task retention policy.
+const HISTORY_PERSIST_DEBOUNCE_MS = 1_200;
+export const HISTORY_PERSIST_MAX_WAIT_MS = 15_000;
+const HISTORY_PERSIST_STREAMING_MAX_WAIT_MS = 60_000;
+const MOBILE_MAX_COLLAPSED_DETAIL_CHARS = 512 * 1024;
+
+function snapshotHasStreamingWork(snapshot: HistoryViewSnapshot<RemoteMessage>): boolean {
+  for (const item of snapshot.items) {
+    if (item.type === 'messages') {
+      if (item.deferred?.isStreaming) return true;
+      for (const message of item.messages) {
+        if (message.agentMeta?.isStreaming === true || message.agentMeta?.streaming === true) return true;
+      }
+    } else if (item.summary.isStreaming || item.summary.hasRunningTools) {
+      return true;
+    }
+  }
+  return false;
+}
+
 type Reader = Pick<MobileMakerTransport, 'readHistoryView' | 'readWorkDetails' | 'setHistoryExpanded'>;
 type Entry = { deviceId: string; sessionId: string; reader: Reader;
   view: HistoryViewController<RemoteMessage>; consumers: number };
 const views = new Map<string, Entry>();
 const keyFor = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
 
-function pruneDetachedViews() {
-  const retained = new Set(getRecentTasks().map(task => recentTaskKey(task.params)));
+const DETACHED_HISTORY_BUDGET_BYTES = 32 * 1024 * 1024;
+const snapshotSizes = new WeakMap<HistoryViewSnapshot<RemoteMessage>, number>();
+
+const evictionListeners = new Set<(key: string) => void>();
+
+export function subscribeHistoryEvictions(listener: (key: string) => void) {
+  evictionListeners.add(listener);
+  return () => { evictionListeners.delete(listener); };
+}
+
+function evictView(key: string) {
+  if (views.delete(key)) evictionListeners.forEach(listener => listener(key));
+}
+
+export function releaseDetachedRemoteHistoryViews() {
+  pruneDetachedViews(0);
+}
+
+function pruneDetachedViews(available = DETACHED_HISTORY_BUDGET_BYTES) {
+  const retained = new Set<string>();
+  for (const task of [...getRecentTasks()].reverse()) {
+    if (!available) break;
+    const key = recentTaskKey(task.params);
+    const entry = views.get(key);
+    if (!entry || entry.consumers) continue;
+    const snapshot = entry.view.getSnapshot();
+    let bytes = snapshotSizes.get(snapshot);
+    if (bytes === undefined) {
+      bytes = estimateHistoryHeapBytes(snapshot, DETACHED_HISTORY_BUDGET_BYTES);
+      snapshotSizes.set(snapshot, bytes);
+    }
+    if (bytes > available) continue;
+    retained.add(key);
+    available -= bytes;
+  }
   for (const [key, entry] of views) {
-    // A live route still owns its controller. Release it when that route unmounts;
-    // never create a second controller for an existing consumer.
-    if (!entry.consumers && !retained.has(key)) views.delete(key);
+    if (!entry.consumers && !retained.has(key)) {
+      evictView(key);
+      const { deviceId, sessionId } = entry;
+      setTimeout(() => { void flushParkedHistoryDiskWrites(deviceId, sessionId); }, 0);
+    }
   }
 }
 subscribeRecentTasks(pruneDetachedViews);
@@ -27,22 +82,24 @@ export function findRemoteHistoryView(deviceId: string, sessionId: string) {
   return views.get(keyFor(deviceId, sessionId))?.view;
 }
 
-/** Read-ahead never races a mounted page: that page reads and persists its own view. */
 export function isRemoteHistoryViewMounted(deviceId: string, sessionId: string): boolean {
   return (views.get(keyFor(deviceId, sessionId))?.consumers ?? 0) > 0;
 }
 
-/** A retained, unmounted view's snapshot; it is newer than disk until it is dropped. */
-export function detachedRemoteHistorySnapshot(deviceId: string, sessionId: string) {
-  const entry = views.get(keyFor(deviceId, sessionId));
-  return entry && !entry.consumers && entry.view.getSnapshot().ready ? entry.view.getSnapshot() : null;
+export function hasActiveRemoteHistoryView(): boolean {
+  for (const entry of views.values()) {
+    if (entry.consumers > 0 && entry.view.isActive()) return true;
+  }
+  return false;
 }
 
-/**
- * After a read ahead reaches disk, update the retained detached controller in place so
- * reopening stays synchronously ready instead of dropping back to an empty view and
- * flashing a truncated raw fallback while waiting for disk IO.
- */
+export function detachedRemoteHistorySnapshot(deviceId: string, sessionId: string) {
+  const entry = views.get(keyFor(deviceId, sessionId));
+  return entry && !entry.consumers && entry.view.getSnapshot().ready && !entry.view.isBridgingGap()
+    ? entry.view.getSnapshot()
+    : null;
+}
+
 export function updateDetachedRemoteHistoryView(
   deviceId: string,
   sessionId: string,
@@ -52,10 +109,11 @@ export function updateDetachedRemoteHistoryView(
   const entry = views.get(key);
   if (!entry || entry.consumers) return;
   if (isHistoryViewUnavailable(entry.view.getSnapshot().error)) {
-    views.delete(key);
+    evictView(key);
     return;
   }
   entry.view.applyPrefetchedSnapshot(snapshot);
+  pruneDetachedViews();
 }
 
 export function getRemoteHistoryView(deviceId: string, sessionId: string, reader: Reader): Entry {
@@ -65,10 +123,36 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
   const entry: Entry = { deviceId, sessionId, reader, consumers: 0,
     view: new HistoryViewController<RemoteMessage>({
       refreshOnResume: false,
-      page: (before) => entry.reader.readHistoryView(sessionId, before),
+      maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+      maxCollapsedDetailChars: MOBILE_MAX_COLLAPSED_DETAIL_CHARS,
+      publishLatestBeforeGap: true,
+      fallbackOnGapError: true,
+      page: async (before) => {
+        if (before != null) return entry.reader.readHistoryView(sessionId, before);
+        const pending = new AbortController();
+        const unsubscribe = entry.view.subscribe(() => {
+          if (!entry.view.isActive()) pending.abort(new Error('History read left the foreground'));
+        });
+        try {
+          return await entry.reader.readHistoryView(sessionId, before, pending.signal);
+        } finally {
+          unsubscribe();
+        }
+      },
       details: (ref, after) => entry.reader.readWorkDetails(sessionId, ref, after),
       expanded: (refs) => entry.reader.setHistoryExpanded(sessionId, refs),
-      diagnostic: (event) => mobileDebugLog('debug', 'recovery', 'history view changed', {
+      diagnostic: (event) => {
+        const trace = sessionOpenFor(deviceId, sessionId);
+        if (event.source === 'cache') trace?.cached();
+        if (event.source === 'latest') trace?.published(entry.view.getSnapshot().readReceipt);
+        mobileDebugLog(
+          event.gap?.capped || event.gap?.fallbackOnError ? 'info' : 'debug',
+          'recovery',
+          'history view changed',
+          { hostRef: deviceId.slice(0, 8), sessionRef: sessionId.slice(0, 8), ...event },
+        );
+      },
+      expansionLoop: (event) => mobileDebugLog('warn', 'recovery', 'history expansion loop stopped', {
         hostRef: deviceId.slice(0, 8), sessionRef: sessionId.slice(0, 8), ...event,
       }),
     }) };
@@ -81,48 +165,92 @@ export function mountRemoteHistoryView(
   active: boolean,
   onCacheSettled?: () => void,
 ) {
-  // Register only after React commits. An abandoned render must not retain a
-  // controller or replace the transport used by the currently visible page.
   views.set(keyFor(entry.deviceId, entry.sessionId), entry);
   entry.reader = reader;
   entry.consumers++;
   const authority = historyDiskAuthority(entry.deviceId, entry.sessionId);
   let writeAuthority = authority;
   let pendingSnapshot = entry.view.getSnapshot();
+  if (pendingSnapshot.ready) sessionOpenFor(entry.deviceId, entry.sessionId)?.cached();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const persist = () => {
+  let maxWaitTimer: ReturnType<typeof setTimeout> | undefined;
+  let dirtySince: number | null = null;
+  const clearTimers = () => {
     if (timer) clearTimeout(timer);
     timer = undefined;
+    if (maxWaitTimer) clearTimeout(maxWaitTimer);
+    maxWaitTimer = undefined;
+    dirtySince = null;
+  };
+  const persist = () => {
+    clearTimers();
     void writeHistoryDisk(writeAuthority, pendingSnapshot);
+  };
+  const park = () => {
+    clearTimers();
+    parkHistoryDiskWrite(writeAuthority, pendingSnapshot);
   };
   const onSnapshot = () => {
     if (timer) clearTimeout(timer);
+    timer = undefined;
     const snapshot = entry.view.getSnapshot();
-    if (!snapshot.ready) pendingSnapshot = snapshot;
-    if (!authority.ownerCurrent()) return;
+    if (!snapshot.ready) {
+      clearTimers();
+      pendingSnapshot = snapshot;
+    }
+    if (!authority.ownerCurrent()) {
+      clearTimers();
+      return;
+    }
     if (isHistoryViewUnavailable(snapshot.error)) {
+      clearTimers();
       void clearHistoryDisk(entry.deviceId, entry.sessionId);
       return;
     }
-    if (!snapshot.ready || snapshot.loading || snapshot.error) return;
-    pendingSnapshot = snapshot;
-    // A new authoritative snapshot after rewind gets new write authority. Old timers/unmounts
-    // keep their old authority and cannot repopulate a cleared snapshot.
+    if (!snapshot.ready || snapshot.loading) return;
+    if (entry.view.isBridgingGap()) {
+      clearTimers();
+      return;
+    }
+    if (!entry.view.isActive() && snapshot.stale && dirtySince !== null
+      && pendingSnapshot.items === snapshot.items && pendingSnapshot.readReceipt === snapshot.readReceipt) {
+      park();
+      return;
+    }
+    pendingSnapshot = snapshot.error ? { ...snapshot, error: null } : snapshot;
     writeAuthority = historyDiskAuthority(entry.deviceId, entry.sessionId);
-    if (!entry.view.isActive()) { persist(); return; }
-    timer = setTimeout(persist, 1200);
+    if (isHistorySnapshotWritten(writeAuthority, snapshot)) {
+      clearTimers();
+      return;
+    }
+    if (!entry.view.isActive()) { park(); return; }
+    const now = Date.now();
+    if (dirtySince === null) dirtySince = now;
+    const elapsed = now - dirtySince;
+    const maxWaitMs = snapshotHasStreamingWork(snapshot)
+      ? HISTORY_PERSIST_STREAMING_MAX_WAIT_MS
+      : HISTORY_PERSIST_MAX_WAIT_MS;
+    if (elapsed >= maxWaitMs) {
+      persist();
+      return;
+    }
+    timer = setTimeout(persist, HISTORY_PERSIST_DEBOUNCE_MS);
+    if (!maxWaitTimer) {
+      maxWaitTimer = setTimeout(persist, maxWaitMs - elapsed);
+    }
   };
   const unsubscribe = entry.view.subscribe(onSnapshot);
-  // Retire an existing downgrade (clearing its disk projection), then retry the
-  // projection once per entry: a refresh never leaves raw fallback on its own,
-  // and the Host may since have become able to serve this history.
   onSnapshot();
   if (isHistoryViewUnavailable(entry.view.getSnapshot().error)) entry.view.reset();
   entry.view.setActive(active);
-  void entry.view.restoreCachedView(() => readHistoryDisk(authority)).finally(() => onCacheSettled?.());
+  void entry.view.restoreCachedView(() => readHistoryViewCache(authority)).finally(() => {
+    if (!entry.consumers && views.get(keyFor(entry.deviceId, entry.sessionId)) === entry) pruneDetachedViews();
+    onCacheSettled?.();
+  });
   return () => {
     unsubscribe();
-    persist();
+    if (timer || maxWaitTimer) park();
+    else clearTimers();
     if (--entry.consumers > 0) return;
     entry.view.setActive(false);
     const key = keyFor(entry.deviceId, entry.sessionId);
@@ -131,9 +259,8 @@ export function mountRemoteHistoryView(
   };
 }
 
-/** Hard boundaries also invalidate reads already held by mounted consumers. */
 export function resetRemoteHistoryViews(deviceId: string | undefined, sessionId: string): void {
-  clearMessageReadingPositions(deviceId, sessionId);
+  clearMessageReadingPositions(deviceId, sessionId, { keepObservers: true });
   for (const entry of views.values()) {
     if (entry.sessionId === sessionId && (deviceId === undefined || entry.deviceId === deviceId)) entry.view.reset();
   }
@@ -144,9 +271,7 @@ export function clearRemoteHistoryViews(deviceId?: string, sessionId?: string): 
   for (const [key, entry] of views) {
     if (deviceId !== undefined && entry.deviceId !== deviceId) continue;
     if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
-    // A blurred screen may remain mounted. Keep its registration so later focus
-    // and ingress address the same (now empty) controller.
-    if (!entry.consumers) views.delete(key);
+    if (!entry.consumers) evictView(key);
     entry.view.setActive(false);
     entry.view.reset();
   }
