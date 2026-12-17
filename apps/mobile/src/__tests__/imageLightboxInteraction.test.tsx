@@ -44,6 +44,8 @@ const runtime = vi.hoisted(() => ({
   values: [] as Value[],
   immediate: false,
   dimensions: { width: 400, height: 800 },
+  screen: { width: 400, height: 800 },
+  platform: "android" as "android" | "ios",
   insets: { top: 40, bottom: 20, left: 0, right: 0 },
   gesture: null as GestureNode | null,
   alerts: [] as Array<[string, string, Array<{ text: string; style?: string; onPress?: () => void }>]>,
@@ -118,7 +120,8 @@ vi.mock("react-native", async () => {
     StatusBar: () => null,
     Alert: { alert: (...args: any[]) => runtime.alerts.push(args as any) },
     Image: view("Image"),
-    Platform: { OS: "android" },
+    Platform: { get OS() { return runtime.platform; } },
+    Dimensions: { get: (kind: string) => kind === "screen" ? runtime.screen : runtime.dimensions },
     StyleSheet: {
       create: (s: unknown) => s,
       absoluteFill: {},
@@ -268,6 +271,8 @@ beforeEach(() => {
   runtime.values = [];
   runtime.immediate = false;
   runtime.dimensions = { width: 400, height: 800 };
+  runtime.screen = { ...runtime.dimensions };
+  runtime.platform = "android";
   runtime.insets = { top: 40, bottom: 20, left: 0, right: 0 };
   runtime.alerts = [];
   runtime.scrollToOffset.mockClear();
@@ -310,6 +315,99 @@ it('registers the full-screen image preview until it is removed', () => {
   expect(hasActiveNativeModal()).toBe(true);
   act(() => root.render(null));
   expect(hasActiveNativeModal()).toBe(false);
+});
+
+describe('Android tablet split preview', () => {
+  function previewInWindow(width: number, screenWidth = 1200, screenHeight = 800) {
+    runtime.screen = { width: screenWidth, height: screenHeight };
+    runtime.dimensions = { width, height: 760 };
+    const images = ['first', 'selected', 'third'].map((key) => {
+      const url = `https://example.invalid/${key}.png`;
+      return { key, title: key, url, payload: { kind: 'media' as const, title: key, body: '',
+        media: { kind: 'image' as const, url, previewable: true } } };
+    });
+    const onShareImage = vi.fn();
+    const { props, render } = mount({ images, initialImageKey: images[1].key, onShareImage });
+    const resize = (nextWidth: number) => {
+      runtime.dimensions = { width: nextWidth, height: 760 };
+      props.images = [...props.images];
+      render();
+    };
+    const nativePaging = (kind: 'onScrollBeginDrag' | 'onMomentumScrollEnd', width: number, x: number) => {
+      act(() => runtime.nodes.get('FlatList')[kind]?.({
+        nativeEvent: { contentOffset: { x, y: 0 }, layoutMeasurement: { width, height: 760 } },
+      }));
+    };
+    const shareTarget = async () => {
+      await act(async () => runtime.nodes.get('message.imageLightboxShareButton').onPress());
+      return onShareImage.mock.lastCall?.[0].url;
+    };
+    return { images, resize, nativePaging, shareTarget };
+  }
+
+  it.each([
+    [1120, 540],
+    [540, 1120],
+  ])('retains the selected file when an earlier native page end arrives (%i to %i)', async (before, after) => {
+    const { images, resize, nativePaging, shareTarget } = previewInWindow(before);
+    resize(after);
+    expect(runtime.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: after });
+    nativePaging('onMomentumScrollEnd', before, before);
+    expect(activePosition()).toBe('2 / 3');
+    expect(await shareTarget()).toBe(images[1].url);
+  });
+
+  it('rejects a pre-resize fling even if its end reports the new viewport and accepts the next swipe', async () => {
+    const { images, resize, nativePaging, shareTarget } = previewInWindow(1120);
+    nativePaging('onScrollBeginDrag', 1120, 1120);
+    resize(540);
+    runtime.scrollToOffset.mockClear();
+    nativePaging('onMomentumScrollEnd', 540, 1120);
+    expect(activePosition()).toBe('2 / 3');
+    expect(await shareTarget()).toBe(images[1].url);
+    expect(runtime.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 540 });
+
+    nativePaging('onScrollBeginDrag', 540, 540);
+    nativePaging('onMomentumScrollEnd', 539.75, 1080);
+    expect(activePosition()).toBe('3 / 3');
+    expect(await shareTarget()).toBe(images[2].url);
+  });
+
+  it('does not move a fresh swipe when an end with the old size is delivered during it', () => {
+    const { resize, nativePaging } = previewInWindow(1120);
+    resize(540);
+    nativePaging('onScrollBeginDrag', 540, 540);
+    runtime.scrollToOffset.mockClear();
+    nativePaging('onMomentumScrollEnd', 1120, 1120);
+    expect(activePosition()).toBe('2 / 3');
+    expect(runtime.scrollToOffset).not.toHaveBeenCalled();
+
+    nativePaging('onMomentumScrollEnd', 540, 0);
+    expect(activePosition()).toBe('1 / 3');
+  });
+
+  it('accepts native insets that make a stable Android tablet list narrower than its window', () => {
+    const { resize, nativePaging } = previewInWindow(1120);
+    nativePaging('onScrollBeginDrag', 1080, 1120);
+    nativePaging('onMomentumScrollEnd', 1080, 2240);
+    expect(activePosition()).toBe('3 / 3');
+
+    resize(540);
+    nativePaging('onScrollBeginDrag', 516, 1080);
+    nativePaging('onMomentumScrollEnd', 516, 540);
+    expect(activePosition()).toBe('2 / 3');
+  });
+
+  it.each([
+    { os: 'android', width: 440, height: 900, offset: 880 },
+    { os: 'ios', width: 1200, height: 800, offset: 1120 * 2 + 100 },
+  ] as const)('keeps ordinary $os preview paging unchanged', ({ os, width, height, offset }) => {
+    runtime.platform = os;
+    const { nativePaging } = previewInWindow(width, width, height);
+    expect(runtime.nodes.get('FlatList').onScrollBeginDrag).toBeUndefined();
+    nativePaging('onMomentumScrollEnd', width, offset);
+    expect(activePosition()).toBe('3 / 3');
+  });
 });
 
 describe('pending image gallery updates', () => {

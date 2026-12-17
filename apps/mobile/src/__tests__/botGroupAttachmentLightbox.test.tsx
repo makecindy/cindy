@@ -43,6 +43,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('react-native', async () => {
   const React = await import('react');
+  const dimensions = () => ({ width: 393, height: 851, scale: 2.75, fontScale: 1 });
   const view = ({ children, testID, accessibilityLabel, onPress }: any) => React.createElement('div', {
     'data-testid': testID, 'aria-label': accessibilityLabel,
     onClick: onPress ? (event: any) => onPress({ stopPropagation: () => event.stopPropagation() }) : undefined,
@@ -60,7 +61,8 @@ vi.mock('react-native', async () => {
     Easing: { linear: (n: number) => n, bezier: () => (n: number) => n },
     AccessibilityInfo: {}, Linking: {},
     Alert: { alert: (...args: unknown[]) => runtime.alerts.push(args) },
-    useWindowDimensions: () => ({ width: 393, height: 851, scale: 2.75, fontScale: 1 }),
+    Dimensions: { get: dimensions },
+    useWindowDimensions: dimensions,
   };
 });
 vi.mock('lucide-react-native', () => Object.fromEntries([
