@@ -7,6 +7,7 @@ import {
   claimPatchableOpener,
   advanceRoundAnchor,
   claimRoundAnchor,
+  removedQuestionFallback,
   recallMessage,
   getAccountEpoch,
   rearmAnchorToTrigger,
@@ -571,7 +572,14 @@ function personalDeps(
           if (!isCurrent()) throw err;
         }
       }
-      return (await sendCardRaw(openId, card, rebuildAt)).messageId;
+      try {
+        return (await sendCardRaw(openId, card, rebuildAt)).messageId;
+      } catch (err) {
+        if (!roundPin || !isCurrent()) throw err;
+        const fallback = removedQuestionFallback(openId, roundPin, err);
+        if (!fallback) throw err;
+        return (await sendCardRaw(openId, card, { ...stay, replyTo: fallback })).messageId;
+      }
     },
     async sendFinalPart(_index, card) {
       await sendCardRaw(openId, card, answerAt);

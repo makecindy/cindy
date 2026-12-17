@@ -6,7 +6,9 @@ const larkMocks = vi.hoisted(() => {
     routes.push(`chat:${payload.data.receive_id}`);
     return { data: { message_id: 'om_created' } };
   });
-  const reply = vi.fn(async (payload: { path: { message_id: string }; data: unknown }) => {
+  const reply = vi.fn(async (
+    payload: { path: { message_id: string }; data: unknown },
+  ): Promise<{ code?: number; data?: { message_id?: string } }> => {
     routes.push(payload.path.message_id);
     return { data: { message_id: 'om_replied' } };
   });
@@ -79,6 +81,7 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 import { FeishuIM } from '../index.js';
 import * as outbound from '../outbound.js';
 import * as wsClient from '../wsClient.js';
+import { messages } from '../messages.js';
 import { runInScope } from '../moduleScope.js';
 import type { RichChannelIM } from '../../channelIM.js';
 import type { IMHost } from '../../types.js';
@@ -117,6 +120,16 @@ async function answer(token: string | undefined, text: string): Promise<void> {
 
 function routes(): string[] {
   return [...larkMocks.routes];
+}
+
+async function startFailedUpdate() {
+  receive('om_a');
+  receive('om_b');
+  const a = begin('om_a');
+  const b = begin('om_b');
+  const handle = await turns.startStreamingText(lane, undefined, a !== undefined ? { turn: a } : undefined);
+  larkMocks.patch.mockRejectedValueOnce(new Error('patch failed'));
+  return { a, b, handle };
 }
 
 describe('feishu group round reply anchors', () => {
@@ -269,6 +282,63 @@ describe('feishu group round reply anchors', () => {
     end(b);
 
     expect(routes()).toEqual(['om_a', 'om_a', 'om_b']);
+  });
+
+  it.each([
+    { code: 230011, thrown: false, resend: true },
+    { code: 230011, thrown: true, resend: true },
+    { code: 230110, thrown: false, resend: true },
+    { code: 230110, thrown: true, resend: true },
+    { code: 230050, thrown: false, resend: false },
+    { code: 230050, thrown: true, resend: false },
+    { code: 230110, thrown: false, resend: false, receipt: 'om_uncertain' },
+    { code: 230110, thrown: true, resend: false, receipt: 'om_uncertain' },
+  ])('only rebuilds once in the original group for a missing question ($code, thrown=$thrown, resend=$resend)', async ({
+    code, thrown, resend, receipt,
+  }) => {
+    const { a, b, handle } = await startFailedUpdate();
+    const rejection = { code, data: { message_id: receipt } };
+    if (thrown) larkMocks.reply.mockRejectedValueOnce({ response: { data: rejection } });
+    else larkMocks.reply.mockResolvedValueOnce(rejection);
+    await handle.finalize('answer a');
+    end(a);
+    await answer(b, 'answer b');
+    end(b);
+
+    expect(larkMocks.reply.mock.calls.map(([payload]) => payload.path.message_id)).toEqual(['om_a', 'om_a', 'om_b']);
+    const sends = larkMocks.create.mock.calls.map(([payload]) => payload.data);
+    expect(sends.filter((data) => data.content.includes('answer a')).map((data) => data.receive_id))
+      .toEqual(resend ? ['oc_round'] : []);
+    if (resend) {
+      expect(sends).toHaveLength(1);
+      expect(sends[0]!.content).not.toContain(messages.streaming.deliveryFailed);
+    }
+  });
+
+  it('does not resend a group answer after an ambiguous timeout', async () => {
+    const { a, b, handle } = await startFailedUpdate();
+    larkMocks.reply.mockRejectedValueOnce(new Error('timeout'));
+    await handle.finalize('answer a');
+    end(a);
+    end(b);
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(larkMocks.create.mock.calls.some(([payload]) => payload.data.content.includes('answer a'))).toBe(false);
+  });
+
+  it('does not resend through a new account if the question disappears during a reply', async () => {
+    const { a, b, handle } = await startFailedUpdate();
+    larkMocks.reply.mockImplementationOnce(async () => {
+      inScope(() => {
+        outbound.unbindClient();
+        outbound.bindClient(otherCreds);
+      });
+      throw { response: { data: { code: 230110 } } };
+    });
+    await handle.finalize('answer a');
+    end(a);
+    end(b);
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(larkMocks.create).not.toHaveBeenCalled();
   });
 
   it('answers on its own question when the card starts after the round closed', async () => {

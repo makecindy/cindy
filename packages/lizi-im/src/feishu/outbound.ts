@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
-import { createFeishuRestHttp, createFeishuTenantRest, missingFeishuPermissions } from './restHttp.js';
+import { createFeishuRestHttp, createFeishuTenantRest, hasRedactedMessageReceipt, missingFeishuPermissions } from './restHttp.js';
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
 import { decodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
@@ -911,7 +911,18 @@ export async function sendNotification(userId: string, markdown: string): Promis
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
 
+const FEISHU_MESSAGE_RECALLED_CODE = 230011;
 const FEISHU_MESSAGE_DELETED_CODE = 230110;
+
+export function removedQuestionFallback(userId: string, pin: ReplyPin, error: unknown): ReplyPin | undefined {
+  if (!('messageId' in pin) || pin.replyInThread) return;
+  const status = (error as { response?: { status?: number } } | null)?.response?.status;
+  if ((status !== undefined && status !== 400) || hasRedactedMessageReceipt(error)) return;
+  const code = rejectedMessagePost(error)?.code;
+  if (code !== FEISHU_MESSAGE_RECALLED_CODE && code !== FEISHU_MESSAGE_DELETED_CODE) return;
+  const lane = decodeLaneUserId(userId);
+  if (lane && !lane.threadId) return { chatId: lane.chatId };
+}
 
 interface GroupTopicMessage {
   message_id?: string;

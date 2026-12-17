@@ -3,7 +3,7 @@ import { defaultHttpInstance } from '@larksuiteoapi/node-sdk';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createFeishuIM } from '../index.js';
 import { runInScope } from '../moduleScope.js';
-import { bindClient, openThread } from '../outbound.js';
+import { bindClient, openThread, pushReplyAnchor } from '../outbound.js';
 import { rememberTopicRoot } from '../storage.js';
 
 it('keeps the App Secret and bearer out of SDK logs and errors returned by the Host transport', async () => {
@@ -377,6 +377,50 @@ it.each(['sendText', 'replyText'] as const)('invalidates a rejected %s token wit
     await expect(im[method](target, 'second')).resolves.toMatchObject({ messageId: 'om_sent' });
     expect(exchanges).toBe(2);
     expect(writes).toEqual(['Bearer fixture-token-1:first', 'Bearer fixture-token-2:second']);
+  } finally {
+    await im.dispose();
+  }
+});
+
+it.each([
+  { status: 400, hasReceipt: false, expectedAnswers: 1 },
+  { status: 400, hasReceipt: true, expectedAnswers: 0 },
+  { status: 503, hasReceipt: false, expectedAnswers: 0 },
+])('rebuilds a group answer only after a definitive reply rejection (HTTP $status, receipt=$hasReceipt)', async ({
+  status, hasReceipt, expectedAnswers,
+}) => {
+  const log = vi.fn();
+  const im = createRestTestIM(true, log);
+  const lane = 'g/oc_group';
+  const marker = 'om_redacted_receipt';
+  const creates: string[] = [];
+  let replies = 0;
+  defaultHttpInstance.defaults.adapter = async config => {
+    const path = new URL(config.url!).pathname;
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (path.endsWith('/tenant_access_token/internal')) return ok({ code: 0, tenant_access_token: 'fixture', expire: 3600 });
+    if (config.method === 'patch') return ok({ code: 230110 });
+    if (path.endsWith('/om_question/reply')) {
+      if (++replies === 1) return ok({ code: 0, data: { message_id: 'om_progress' } });
+      const data = { code: 230011, data: hasReceipt ? { message_id: marker } : {} };
+      throw { response: { status, data } };
+    }
+    const { receive_id, content } = JSON.parse(config.data);
+    if (content.includes('group answer')) creates.push(receive_id);
+    return ok({ code: 0, data: { message_id: 'om_created' } });
+  };
+  try {
+    runInScope(im.scope, () => {
+      bindClient(credentials);
+      pushReplyAnchor(lane, 'om_question');
+    });
+    const turn = im.beginOutboundTurn(lane, 'om_question');
+    const handle = await im.startStreamingText(lane, undefined, { turn });
+    await handle.finalize('group answer');
+    im.endOutboundTurn(turn);
+    expect(replies).toBe(2);
+    expect(creates).toEqual(expectedAnswers ? ['oc_group'] : []);
+    expect(inspect(log.mock.calls, { depth: null })).not.toContain(marker);
   } finally {
     await im.dispose();
   }
