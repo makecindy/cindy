@@ -1,5 +1,6 @@
 import type { McpToolApprovalContext, McpToolApprovalPolicy } from '@cindy/maker-core';
 import { STARTUP_GHOST_TOOL_PREFIX } from '../../shared/ghost.js';
+import { isTeammateManagementWriteAction } from '@cindy/mcps';
 import {
   isProjectAccessAction,
   ORCA_TASK_ACTION_TOOLS,
@@ -277,6 +278,7 @@ export function getDesktopMcpToolApprovalPolicy(
     }
     const action = progressive ? innerName : toolName;
     if (isProjectAccessAction(action, args)) return 'prompt-each-time';
+    if (isTeammateManagementWriteAction(action, args)) return 'prompt-each-time';
     if (
       action === 'file_request' &&
       (!args || !['read', 'list', 'watch', 'changes', 'unwatch'].includes(String(args.op)))
