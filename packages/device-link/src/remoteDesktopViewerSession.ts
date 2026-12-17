@@ -176,7 +176,8 @@ export class RemoteDesktopViewerSession {
         options.control === true &&
         caps.platform === "win32" &&
         caps.canControl === true &&
-        caps.autoControl !== false &&
+        caps.autoControl === true &&
+        caps.privacyScreen === true &&
         caps.displays.length > 0 &&
         (!caps.permissions ||
           (desktopPermissionReady(caps.permissions.screenRecording) &&

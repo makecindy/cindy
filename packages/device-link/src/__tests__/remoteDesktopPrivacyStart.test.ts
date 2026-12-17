@@ -78,9 +78,13 @@ it.each([{}, { resume: true }, { takeover: true }])(
 
 it.each([
   [{ privacyScreen: false }, false],
+  [{ privacyScreen: false, privacyScreenOnStart: false }, false],
+  [{ privacyScreen: undefined, privacyScreenOnStart: false }, false],
   [{ privacyScreenOnStart: undefined }, true],
   [{ privacyScreenOnStart: false }, true],
   [{ autoControl: false }, false],
+  [{ autoControl: false, privacyScreenOnStart: false }, false],
+  [{ autoControl: undefined, privacyScreenOnStart: false }, false],
   [{ canControl: false }, false],
   [{ privacyScreenOnStart: false, canControl: false }, false],
   [{ privacyScreenOnStart: false, displays: [] }, false],
