@@ -338,6 +338,10 @@ export function WorkerTeamView({
         : display.warning;
     }
     const pendingRoleWarning = values.awaitingRolePreferences && deviceAvailable && companionAvailable && !favoriteIssues.length;
+    if (!display && !favoriteIssues.length) {
+      if (pendingRoleWarning) warning = undefined;
+      else if (!valid) warning = memberWarning?.(member.id) ?? warning;
+    }
     return {
       member,
       name: missingRole ? '' : progress?.memberDisplay?.get(member.id)?.name ?? names[index],
@@ -348,7 +352,7 @@ export function WorkerTeamView({
       companion,
       favoriteIssues,
       valid,
-      warning: favoriteIssues.length ? warning : memberWarning?.(member.id) ?? (pendingRoleWarning ? undefined : warning),
+      warning,
       error: missingRole ? t('orca.teamView.chooseRole') : memberError?.(member.id),
       notice: memberNotice?.(member.id),
     };

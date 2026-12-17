@@ -33,6 +33,13 @@ export function workerProjectName(context: WorkerProjectContext): string {
   return basename(context.selected.baseRepo ?? context.selected.directory);
 }
 
+export function requireWorkerProjectContext(context: WorkerProjectContext): WorkerProjectContext {
+  if (!context?.selected || typeof context.selected.directory !== 'string'
+    || !context.inherited || typeof context.inherited.directory !== 'string' || !Array.isArray(context.projects))
+    throw new Error('Invalid Worker project context');
+  return context;
+}
+
 export type ReadWorkerProjectBaseContext = (() => Promise<WorkerProjectContext>) & { reset: () => void };
 
 export function useWorkerProjectSelection(
@@ -102,10 +109,7 @@ export function useWorkerProjectSelection(
       const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : window.electronAPI.localDb.orcaWorkflows;
       let base = !draftLeadProject && baseSnapshot.current?.scope === baseScope ? baseSnapshot.current.context : undefined;
       if (!base) {
-        base = readBaseContext ? await readBaseContext() : await workflows.projectContext(leadSessionId!);
-        if (!base?.selected || typeof base.selected.directory !== 'string'
-          || !base.inherited || typeof base.inherited.directory !== 'string' || !Array.isArray(base.projects))
-          throw new Error('Invalid Worker project context');
+        base = readBaseContext ? await readBaseContext() : requireWorkerProjectContext(await workflows.projectContext(leadSessionId!));
         if (!cancelled && isDataOwnerGenerationCurrent(capturedOwner)) baseSnapshot.current = { scope: baseScope, context: base };
       }
       if (directory === undefined || cancelled || !isDataOwnerGenerationCurrent(capturedOwner)) return base;

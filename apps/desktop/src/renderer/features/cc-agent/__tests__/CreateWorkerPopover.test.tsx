@@ -9200,7 +9200,18 @@ describe('controlled Lead Worker project selection', () => {
     await editor.findByText('orca.workerProject.fallbackDefault');
     expect(projectContext.mock.calls).toEqual([['lead-1']]);
 
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    await editor.findByText('orca.workerProject.fallbackDefault');
+
+    const pending = Promise.withResolvers<WorkerProjectContext>();
+    projectContext.mockReturnValueOnce(pending.promise);
     fireEvent.click(editor.getByRole('button', { name: 'commonUi.retry' }));
+    await waitFor(() => expect(projectContext).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    fireEvent.click(await editor.findByRole('button', { name: 'commonUi.retry' }));
+    await act(async () => pending.resolve(context));
     await editor.findByRole('button', { name: 'orca.workerProject.label' });
     expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1']]);
   });
