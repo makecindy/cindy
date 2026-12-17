@@ -7342,6 +7342,7 @@ function CCAgentSessionContent({
                     backgroundBash.stopping ||
                     remoteBackground.stopping
                   }
+                  suppressDone={showLiveErrorBanner || showErrorTailBanner}
                   suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
                   viewVisible={viewVisible}
                   backgroundCommands={
@@ -8250,7 +8251,8 @@ export function RunningStatusBar({
   rightLeadingSlot = null,
   centeredSlot,
   composerHeaderRef,
-  suppressContent = false,
+  suppressContent: suppressStatus = false,
+  suppressDone = false,
   viewVisible: viewVisibleProp = true,
   sessionKey = null,
   clockDeviceId = null,
@@ -8285,6 +8287,7 @@ export function RunningStatusBar({
   centeredSlot?: ReactNode;
   composerHeaderRef?: Ref<HTMLDivElement>;
   suppressContent?: boolean;
+  suppressDone?: boolean;
   viewVisible?: boolean;
   sessionKey?: string | null;
   clockDeviceId?: string | null;
@@ -8323,6 +8326,8 @@ export function RunningStatusBar({
   const [rowEl, setRowEl] = useState<HTMLDivElement | null>(null);
   const inViewport = useInViewport(rowEl);
   const viewVisible = viewVisibleProp && inViewport;
+  const isDone = status === 'Done' && !reconnecting && !sideTaskRunning && !backgroundTasksRunning;
+  const suppressContent = suppressStatus || (suppressDone && isDone);
   const isHidden = suppressContent || (!showContent && !visible);
   const elapsed = useTurnElapsed({
     sessionId: sessionKey,
@@ -8335,7 +8340,6 @@ export function RunningStatusBar({
   });
   const workflowWaiting = workflowStatus !== undefined;
 
-  const isDone = status === 'Done' && !reconnecting && !sideTaskRunning && !backgroundTasksRunning;
   const displayStatus =
     reconnectStatus ??
     workflowStatus ??

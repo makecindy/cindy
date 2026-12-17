@@ -7160,7 +7160,13 @@ export class AgentInputCoordinator {
       }));
       active.liveQuotaSendPending = false;
       clearAttachedStartupRemainingMs();
-      if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) return;
+      if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) {
+        if (isSendDispatched(result) && active.persisted && !active.stopped &&
+            this.states.get(sessionId) === state && state.generation === active.generation) {
+          await this.supersedeRetriedUserTurns(sessionId, items);
+        }
+        return;
+      }
       active.persisting = false;
       if (!isSendDispatched(result)) {
         if (items.length > 1 && !appMessageGuardRejected) {

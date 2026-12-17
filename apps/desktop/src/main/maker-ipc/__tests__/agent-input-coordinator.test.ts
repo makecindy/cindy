@@ -7149,6 +7149,35 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent.mock.lastCall?.[3][HOST_WAKE_ROUTE]).toBe(state === 'host' ? route : undefined);
   });
 
+  it.each(['done', 'error', 'clear'] as const)('handles an early retry terminal before dispatch returns: %s', async terminal => {
+    const h = createHarness();
+    const sid = 'retry-early-terminal';
+    h.setHasAssistantProgressAfter(async () => false);
+    h.coordinator.enqueue(sid, makeItem('original', 'original task'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      if (terminal === 'clear') h.coordinator.clearSession(sessionId);
+      else h.coordinator.onTurnEvent(sessionId, terminal, terminal === 'error' ? 'retry failed' : undefined);
+      return sendSuccess();
+    });
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.supersedeRetriedUserTurn).toHaveBeenCalledTimes(terminal === 'clear' ? 0 : 1);
+    if (terminal !== 'clear') {
+      expect(h.supersedeRetriedUserTurn).toHaveBeenCalledWith(sid, {
+        supersededUserClientId: 'original',
+        retryUserClientId: h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.clientId,
+      });
+    }
+  });
+
   it('zero-progress retry supersedes the failed user row once the clone is dispatched', async () => {
     const h = createHarness();
     const sid = 'retry-supersede-basic';
