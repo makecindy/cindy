@@ -140,6 +140,7 @@ const writeScope = (h, botId, tasks) => {
 const responsibility = (responsible = true) => ({ responsible, created: true, updatedAt: '2026-01-02T00:00:00Z' });
 
 import { createHostProviderConfig, isProviderProjectionBoundaryError } from '../agent/provider-config.ts';
+import { flushPersistedUsageSnapshotsForTest } from '../../../desktop/src/main/usage/usageSnapshotPersistenceCore.ts';
 import { readHostProviderAccountUsage } from '../provider-account-usage.ts';
 import { buildUserProvider } from '@cindy/model-providers';
 import { hostOutbound } from '../outbound.mjs';
@@ -252,10 +253,12 @@ test('Host quota queries share an owner-scoped Kimi request and expose only quot
   const name = 'Private provider label';
   const resetsAtMs = Date.now() + 5 * 60 * 60_000;
   let held = true;
+  let generation = 0;
   const config = createHostProviderConfig({
     profileDir: h.profileDir, ownerId: OWNER, openExternal: async () => assert.fail(),
     credentials: { read: key => key.includes(id) ? secret : null },
     isProfileHeld: () => held,
+    profileHoldGeneration: () => generation,
   });
   try {
     await createCustomProvider({
@@ -272,10 +275,26 @@ test('Host quota queries share an owner-scoped Kimi request and expose only quot
       assert.equal(init.headers.Authorization, 'Bearer ' + secret);
       return Response.json({ usages: { limit_5h: { used_ratio: '0.23', reset_time: new Date(resetsAtMs).toISOString() } } });
     });
-    const read = providerId => readHostProviderAccountUsage(async () => selected, null, assert.fail, providerId);
+    const read = providerId => {
+      const started = generation;
+      return readHostProviderAccountUsage(async () => selected, null, assert.fail, providerId, () => started === generation);
+    };
     assert.equal((await read(id)).status, 'unavailable');
     assert.equal(send.mock.callCount(), 0);
     held = false;
+    const storedCount = async () => {
+      await flushPersistedUsageSnapshotsForTest();
+      return h.sqlite.prepare("SELECT count(*) AS n FROM account_usage_snapshots WHERE agent_kind LIKE 'provider-usage:%'").get().n;
+    };
+    send.mock.mockImplementationOnce(async () => {
+      held = true;
+      generation++;
+      held = false;
+      generation++;
+      return Response.json({ usages: { limit_5h: { used_ratio: '0.91', reset_time: new Date(resetsAtMs).toISOString() } } });
+    });
+    assert.deepEqual(await read(id), { status: 'unavailable', accounts: [] });
+    assert.equal(await storedCount(), 0);
     const [all, filtered] = await Promise.all([read(), read(id)]);
     assert.deepEqual(filtered, all);
     assert.equal(filtered.status, 'available');
@@ -284,10 +303,11 @@ test('Host quota queries share an owner-scoped Kimi request and expose only quot
     assert.equal(JSON.stringify(filtered).includes(secret), false);
     assert.equal(JSON.stringify(filtered).includes(name), false);
     assert.deepEqual(await read(id), filtered);
-    assert.equal(send.mock.callCount(), 1);
+    assert.equal(send.mock.callCount(), 2);
+    assert.equal(await storedCount(), 1);
     const changed = await readHostProviderAccountUsage(async () => { h.changeOwner(); return selected; }, null, assert.fail, id);
     assert.deepEqual(changed, { status: 'unavailable', accounts: [] });
-    assert.equal(send.mock.callCount(), 1);
+    assert.equal(send.mock.callCount(), 2);
   } finally {
     await config.close();
   }

@@ -374,7 +374,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     },
   };
   setCustomProviderKeyReader(readKey);
-  setAccountUsageOwnerStampReader(getActiveAppSession);
+  setAccountUsageOwnerStampReader(() => ({ ...getActiveAppSession(), profileHoldGeneration: holdGeneration() }));
   setAccountUsageProviderReader(id => isCurrent() && !profileHeld() ? getActiveCatalog().providers.find(provider => provider.id === id) : undefined);
   setAccountUsageKeyReader(readKey);
   setAccountUsageFetch((input, init) => {
