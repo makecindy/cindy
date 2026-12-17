@@ -112,6 +112,7 @@ export interface WorkerTeamViewProps {
   restoreMember: (seed: WorkerTeamMemberSeed) => WorkerDraftValues;
   changeRole: (draft: WorkerDraftValues, role: string) => WorkerDraftValues;
   validateMember: (draft: WorkerDraftValues, id: string) => boolean;
+  memberWarning?: (id: string) => string | undefined;
   memberError?: (id: string) => string | undefined;
   memberNotice?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
@@ -186,7 +187,7 @@ function AppendTeamSubtitle({ lead, existing, pending }: { lead: string; existin
 
 export function WorkerTeamView({
   open, onClose, lead, draft, existingMembers, occupiedLabels = [], existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
-  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, projectName, worktreeBranch, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
+  restoreMember, changeRole, validateMember, memberWarning, memberError, memberNotice, modelLabel, projectName, worktreeBranch, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, onCancelEmpty, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
@@ -325,7 +326,7 @@ export function WorkerTeamView({
       ? [...projectIssues, ...unavailableFavoriteMemberFields(values, computers, choices)]
       : [...projectIssues];
     const favoriteIssues = issuesFor(devices, companions);
-    if ((favorites.changed || favorites.matched) && !missingRole && !validDraft && !favoriteIssues.length) favoriteIssues.push('model');
+    if ((favorites.changed || favorites.matched) && !missingRole && !values.awaitingRolePreferences && !validDraft && !favoriteIssues.length) favoriteIssues.push('model');
     const valid = validDraft && deviceAvailable && companionAvailable && !favoriteIssues.length;
     const display = previousMember(member);
     let warning = valid ? undefined : memberIssue(favoriteIssues);
@@ -336,6 +337,7 @@ export function WorkerTeamView({
         ? memberIssue(issuesFor(displayedDevices, displayedCompanions))
         : display.warning;
     }
+    const pendingRoleWarning = values.awaitingRolePreferences && deviceAvailable && companionAvailable && !favoriteIssues.length;
     return {
       member,
       name: missingRole ? '' : progress?.memberDisplay?.get(member.id)?.name ?? names[index],
@@ -346,7 +348,7 @@ export function WorkerTeamView({
       companion,
       favoriteIssues,
       valid,
-      warning,
+      warning: favoriteIssues.length ? warning : memberWarning?.(member.id) ?? (pendingRoleWarning ? undefined : warning),
       error: missingRole ? t('orca.teamView.chooseRole') : memberError?.(member.id),
       notice: memberNotice?.(member.id),
     };
@@ -847,8 +849,8 @@ export function WorkerTeamView({
     const isSelected = !progress && selectedId === id;
     const canRemove = !progress && (draftMemoryScope || count > 1 || card.favoriteIssues.length > 0);
     const { permission } = card;
-    const showWarning = !progress && Boolean(card.warning || card.error);
-    const hasTitleDetails = Boolean(permission || status || showWarning);
+    const warning = !progress ? card.error ?? card.warning : undefined;
+    const hasTitleDetails = Boolean(permission || status || warning);
     const engineDescription = followsCompanion ? undefined : orcaTeamEngineName(kind, t('newChat.pluginEngines.genericName'), name);
 
     return (
@@ -884,7 +886,11 @@ export function WorkerTeamView({
               )}>
                 {permission && <MemberPermissionIcon {...permission} descriptionId={`${id}-permission`} engineDescription={engineDescription} />}
                 {status && <span id={`${id}-status`} className="min-w-0 truncate text-11 leading-[1.818]">{status}</span>}
-                {showWarning && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+                {warning && <Tip text={warning} side="top" align="end" contentClassName="max-w-64 whitespace-normal">
+                  <span className="inline-flex shrink-0" aria-hidden>
+                    <TriangleAlert size={13} className="text-[var(--warning-fg)]" />
+                  </span>
+                </Tip>}
               </span>}
               <span title={displayName} className="break-keep [overflow-wrap:anywhere]">{displayName}</span>
             </span>

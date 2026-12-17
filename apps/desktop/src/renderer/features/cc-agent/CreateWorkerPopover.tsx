@@ -1,6 +1,7 @@
 import { rememberWorkerSubmission, workerSubmittedTask } from './workerSubmissionMemory';
 import { readDraftWorkerProjectContext, type DraftWorkerLeadProject } from './draftWorkerProject';
 import {
+  type ReadWorkerProjectBaseContext,
   useWorkerProjectSelection,
   workerProjectName,
 } from './WorkerProjectField';
@@ -258,6 +259,7 @@ interface PreparedTeamMember {
 }
 
 interface TeamMemberPreparation {
+  warning?: string;
   projectName?: string;
   worktreeBranch?: string;
   permission: WorkerTeamMemberPermission;
@@ -291,7 +293,7 @@ interface TeamEditorContext {
   firstMemberId?: string;
   newTaskHostDialogueSupported?: boolean;
   recheckMembers?: ReadonlySet<string>;
-  readBaseContext: () => Promise<WorkerProjectContext>;
+  readBaseContext: ReadWorkerProjectBaseContext;
   draftLeadProject?: DraftWorkerLeadProject;
   report: (id: string, preparation: TeamMemberPreparation | null) => void;
 }
@@ -467,19 +469,17 @@ function CreateWorkerPopoverForm({
   const inactiveTeamMember = teamMember?.inactive === true;
   const readTeamBaseContext = useMemo(() => {
     let request: Promise<WorkerProjectContext> | undefined;
-    return () => {
+    const read = () => {
       request ??= Promise.resolve().then(() => {
         if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Orca team owner changed');
         if (draftLeadProject) return readDraftWorkerProjectContext(draftLeadProject);
         if (!leadSessionId) throw new Error('Orca team Lead session is unavailable');
         const workflows = leadDeviceId ? orcaWorkflowsForDevice(leadDeviceId) : window.electronAPI.localDb.orcaWorkflows;
         return workflows.projectContext(leadSessionId);
-      }).catch(error => {
-        request = undefined;
-        throw error;
       });
       return request;
     };
+    return Object.assign(read, { reset: () => { request = undefined; } });
   }, [draftLeadProject, leadDeviceId, leadSessionId, open, owner]);
   const reportPreparation = useCallback((id: string, next: TeamMemberPreparation | null) => {
     setMemberPreparations(current => {
@@ -487,6 +487,7 @@ function CreateWorkerPopoverForm({
       if (!next && !existing) return current;
       if (next && existing?.permission.mode === next.permission.mode
         && existing.permission.followingDefault === next.permission.followingDefault
+        && existing.warning === next.warning
         && existing.projectName === next.projectName
         && existing.worktreeBranch === next.worktreeBranch
         && existing.prepared?.values === next.prepared?.values
@@ -2149,7 +2150,13 @@ function CreateWorkerPopoverForm({
     ? effectivePermission : undefined;
   useLayoutEffect(() => {
     if (!preparedMemberId || !reportTeamMember) return;
+    const warning = projectCapabilityBlocked ? t('orca.workerProject.remoteUnsupported')
+      : projectEnabled && project.explicitSelection && project.failed ? t('orca.workerProject.loadFailed')
+        : projectEnabled && !project.dialogueSelected && project.context?.selected.exists === false ? t('orca.workerProject.missingDirectory')
+          : savedModelUnavailable ? t(followsRemoteDefault ? 'settings.collaboration.remoteWorkerModelUnavailable' : 'orca.createWorker.savedModelUnavailable')
+            : undefined;
     reportTeamMember(preparedMemberId, {
+      warning,
       projectName: projectEnabled && project.context && !project.dialogueSelected
         ? workerProjectName(project.context) : undefined,
       worktreeBranch: projectEnabled && project.fields.worktree ? project.sourceBranchLabel : undefined,
@@ -2759,6 +2766,7 @@ function CreateWorkerPopoverForm({
           projectName={(id) => memberPreparations.get(id)?.projectName}
           worktreeBranch={(id) => memberPreparations.get(id)?.worktreeBranch}
           memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
+          memberWarning={id => memberPreparations.get(id)?.warning}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
           engineName={(id) => memberPreparations.get(id)?.prepared?.pluginEngineName}
           memberPermission={(id) => memberPreparations.get(id)?.permission}
