@@ -29,6 +29,7 @@ import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.j
 import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
+import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostComposerDraftPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
@@ -37,6 +38,15 @@ import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrors
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
 import { handoffFolders, bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { getActiveGhostPanelGuestRegistry } from './cindy-brain/ghostPanelGuestRegistry.js';
+import { resolveGhostMediaHandoverTarget } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
+import { getGhostHandoffStore } from './cindy-brain/handoffStore.desktop.js';
+import {
+  createHostHandoffClient,
+  createHostPanelSlotClient,
+  invokeHostOpenRetirement,
+  invokeHostResolvePanelMedia,
+} from './cindy-brain/hostPluginPanelsClientCore.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -562,7 +572,10 @@ import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { REGIONAL_PUSH_CHANNELS } from './im/regionalPushDelivery.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
+import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsService.js';
+import { isConsentChannel } from './privacyConsentCore.js';
 import { createHostWindowRoles } from './hostWindowRoleCore.js';
+import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
@@ -1473,6 +1486,7 @@ import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
 import { isOrcaTeamModeEnabled } from '../shared/orcaTeamMode.js';
 import { registerOrcaSavedTeamsIpc } from './maker-ipc/orcaSavedTeamsIpc.desktop.js';
+import { registerOrcaWorkerLabelIpc } from './maker-ipc/orcaWorkerLabelIpc.desktop.js';
 import { openHostBillingPortal, registerBillingIpc } from './billing/index.js';
 import {
   initModelAccess,
@@ -1548,6 +1562,7 @@ import {
   openFileWithPluginFileOpener,
   peekLivePluginHarnessPids,
   resolveWindowGhostInstallConsent,
+  tryResolveLocalPluginWindowReply,
 } from './cindy-brain/index.js';
 import { readDesktopProviderInfo } from './cindy-brain/providerInfoDesktop.js';
 import { readModelPriceOverridesSnapshot } from './usage/modelPriceOverrideStore.js';
@@ -1897,37 +1912,47 @@ function installHostClientMode(): boolean {
     onDesktopQuit: stop => onQuit('host-terminal-events', stop),
     stopEvents: () => eventBridge(),
   });
-  const pluginConfirmations = new Map<string, { window: BrowserWindow; channel: string }>();
-  const confirmationWindows = new WeakSet<BrowserWindow>();
-  const dismissAllPluginConfirmations = () => {
-    for (const [requestId, pending] of pluginConfirmations) {
-      if (!pending.window.isDestroyed()) {
-        pending.window.webContents.send(
-          pending.channel === 'ghosts:confirm-request'
-            ? 'ghosts:confirm-dismissed'
-            : 'ghosts:install-consent:dismissed',
-          { requestId },
-        );
-      }
-    }
-    pluginConfirmations.clear();
-  };
+  let modelConnection: import('../shared/officialModelPaging.js').ModelPageConnection | undefined;
+  const hostPluginConfirmations = createHostPluginConfirmationsBridge<BrowserWindow, Electron.WebContents>({
+    readStream: () => modelConnection,
+    readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+      ? null
+      : projectWindowOwnerStamp()),
+    findDocumentWindow: (documentId) => BrowserWindow.getAllWindows().find(win => {
+      if (!isTrustedAppRendererWindow(win)) return false;
+      const doc = capturePickerDocument?.(win.webContents);
+      return Boolean(doc && !doc.signal.aborted && doc.id === documentId);
+    }),
+    getFallbackWindow: () => {
+      const focused = BrowserWindow.getFocusedWindow();
+      return isTrustedAppRendererWindow(focused) ? focused : mainWindowRef;
+    },
+    isTrustedWindow: (win): win is BrowserWindow => isTrustedAppRendererWindow(win ?? null),
+    isWindowDestroyed: (win) => win.isDestroyed(),
+    matchesSender: (win, sender) => win.webContents === sender,
+    currentDocumentIdForSender: (sender) => {
+      const doc = capturePickerDocument?.(sender);
+      return doc && !doc.signal.aborted ? doc.id : null;
+    },
+    sendToWindow: (win, channel, payload) => { win.webContents.send(channel, payload); },
+    watchWindow: (win, onCancel) => {
+      win.once('closed', onCancel);
+      onWebContentsEvent(win.webContents, 'did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
+        if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isInPlace)) onCancel();
+      });
+      onWebContentsEvent(win.webContents, 'render-process-gone', onCancel);
+    },
+    cancelHostPrompt: (path, body, headers) => {
+      void hostClient.request(path, body, undefined, headers).catch(() => {});
+    },
+  });
+  const dismissAllPluginConfirmations = () => hostPluginConfirmations.dismissAll();
   let ghostsSync: HostDelegatedSyncHandle | null = null;
   let ghostMirrors: HostGhostMirrorsHandle | null = null;
   let modelVisibilitySync: HostDelegatedSyncHandle | null = null;
   let lastHostAuthOwner: string | null = null;
   let applyHostAuthStateImpl: (auth: authManager.AuthState) => Promise<void> = async (auth) => {
     authManager.receiveHostAuthState(auth);
-  };
-  const cancelWindowConfirmations = (window: BrowserWindow) => {
-    for (const [requestId, pending] of pluginConfirmations) {
-      if (pending.window !== window) continue;
-      pluginConfirmations.delete(requestId);
-      if (isTrustedAppRendererWindow(window)) window.webContents.send(
-        pending.channel === 'ghosts:confirm-request' ? 'ghosts:confirm-dismissed' : 'ghosts:install-consent:dismissed', { requestId });
-      void hostClient.request(pending.channel === 'ghosts:confirm-request' ? '/api/ghosts/confirm/resolve' : '/api/ghosts/install-consent/resolve',
-        { requestId, confirmed: false }).catch(() => {});
-    }
   };
   const relaunchActivityPolicy = {
     isLocalBusy: () =>
@@ -1957,15 +1982,17 @@ function installHostClientMode(): boolean {
     authorizePluginApproval: (event, channel, args) => {
       if (!isTrustedAppRendererEvent(event)) return false;
       if (channel === 'ghosts:request-task-approval') return true;
-      const requestId = (args[0] as { requestId?: unknown } | null)?.requestId;
-      const pending = typeof requestId === 'string' ? pluginConfirmations.get(requestId) : undefined;
-      return !!pending && !pending.window.isDestroyed() && pending.window.webContents === event.sender
-        && pending.channel === (channel === 'ghosts:confirm:resolve' ? 'ghosts:confirm-request' : 'ghosts:install-consent:request');
+      if (channel !== 'ghosts:confirm:resolve' && channel !== 'ghosts:install-consent:resolve') return false;
+      return hostPluginConfirmations.authorizeResolve(event.sender, channel, args).authorized;
+    },
+    pluginApprovalHeaders: (event, channel, args) => {
+      if (channel !== 'ghosts:confirm:resolve' && channel !== 'ghosts:install-consent:resolve') return undefined;
+      const decision = hostPluginConfirmations.authorizeResolve(event.sender, channel, args);
+      return decision.authorized ? decision.headers : undefined;
     },
   };
   const installed = registerHostDelegatedIpc(delegatedIpcDeps);
   const hostIpcLog = createLogger('host-ipc');
-  let modelConnection: import('../shared/officialModelPaging.js').ModelPageConnection | undefined;
   const ipcProxy = createHostIpcProxy({
     windows: hostWindowRoles,
     readClientVersion: () => app.getVersion(), modelConnection: () => modelConnection, reconnectModelStream: () => eventBridge.reconnect(),
@@ -2024,6 +2051,24 @@ function installHostClientMode(): boolean {
       if (isTrustedAppRendererWindow(win)) win.webContents.send('host-client:orca-members-changed', leads, owner);
     }
   });
+  const readPluginPanelOwner = () =>
+    isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp();
+  const hostPanelSlots = createHostPanelSlotClient({
+    registry: getActiveGhostPanelGuestRegistry,
+    readOwner: readPluginPanelOwner,
+  });
+  const hostHandoffs = createHostHandoffClient({
+    readOwner: readPluginPanelOwner,
+    store: getGhostHandoffStore,
+    openPath: dir => shell.openPath(dir),
+  });
+  const selectMainShellWindow = () => {
+    const windows = BrowserWindow.getAllWindows().filter(
+      win => !win.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
+    );
+    return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
+  };
+  attachConsentWriter();
   const routed = registerHostIpcProxies({
     ipcMain,
     observeEvent: (channel, event, [sessionId]) => {
@@ -2045,6 +2090,17 @@ function installHostClientMode(): boolean {
       if (isNativeOAuthAction(entry.channel)) {
         if (!nativeOAuthWindow) throwIpcError('PRECONDITION_FAILED', 'Native authorization not ready');
         return nativeOAuthWindow(ipcProxy, document, captureWindowAction(event), entry.channel, args);
+      }
+      if (isConsentChannel(entry.channel)) {
+        const accept = hostWindowRoles.consent(event, document, entry.channel, {
+          instance: delegation.instanceId,
+          profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
+          owner() {
+            const auth = authManager.getAuthState();
+            return isAppSessionBoundaryPending() || auth.ownerBoundaryPending ? null : auth;
+          },
+        });
+        return invokeHostConsent(entry.channel, accept, body => ipcProxy.invoke(entry, [body], document));
       }
       if (/^(?:(?:wecomBot|wechatBot|dingtalkBot):|botImConnection:wecom-registration-)/.test(entry.channel)
         && regionalClientGate.phase() === 'remote') {
@@ -2083,10 +2139,40 @@ function installHostClientMode(): boolean {
           ? pick.root : undefined;
         return deliverOrcaMemberRead(readMemberOwner, document.signal, () => ipcProxy.invoke(entry, args, { ...document, pickedProject }));
       }
+      if (entry.channel === 'ghosts:handoff-list') {
+        return hostHandoffs.list(document, args, wireArgs => ipcProxy.invoke(entry, wireArgs, document));
+      }
       if (entry.channel === 'ghosts:handoff-folder') {
-        if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
-        return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
-          (key, identity) => ipcProxy.invoke(entry, [args[0], key, identity], document));
+        return hostHandoffs.folder(
+          document,
+          args,
+          (id, key, identity) => ipcProxy.invoke(entry, [id, key, identity], document),
+          () => {
+            if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
+            return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
+              (key, identity) => ipcProxy.invoke(entry, [args[0], key, identity], document));
+          },
+        );
+      }
+      if (entry.channel === 'ghosts:acquire-panel-slot') {
+        return hostPanelSlots.acquire(event.sender, document, args, wireArgs => ipcProxy.invoke(entry, wireArgs, document));
+      }
+      if (entry.channel === 'ghosts:release-panel-slot') {
+        return hostPanelSlots.release(event.sender, document, args, wireArgs => ipcProxy.invoke(entry, wireArgs, document));
+      }
+      if (entry.channel === 'ghosts:resolve-panel-media') {
+        return invokeHostResolvePanelMedia(document, args, {
+          readOwner: readPluginPanelOwner,
+          resolveHandoverTarget: resolveGhostMediaHandoverTarget,
+          invoke: wireArgs => ipcProxy.invoke(entry, wireArgs, document),
+        });
+      }
+      if (entry.channel === 'ghosts:open-retirement') {
+        return invokeHostOpenRetirement(document, args, {
+          readOwner: readPluginPanelOwner,
+          selectMainWindow: selectMainShellWindow,
+          invoke: id => ipcProxy.invoke(entry, [id], document),
+        });
       }
       if (entry.channel === SET_PINNED_CARD_SUMMARIES_CHANNEL) {
         pinnedCardMode.remember(args[0]);
@@ -2122,6 +2208,11 @@ function installHostClientMode(): boolean {
           admit: () => admitBillingMainWindowFrame(() => mainWindowRef)(event),
           signal: document.signal, openExternal: url => shell.openExternal(url),
         });
+      }
+      if (entry.channel === 'ghosts:model-picker:resolve' || entry.channel === 'ghosts:form:resolve') {
+        const localReply = tryResolveLocalPluginWindowReply(entry.channel, event, args[0]);
+        if (localReply) return localReply;
+        return ipcProxy.invoke(entry, args, document);
       }
       if (entry.channel === 'ghosts:ui-prompts') {
         const owner = projectWindowOwnerStamp();
@@ -2550,6 +2641,10 @@ function installHostClientMode(): boolean {
         deliverHostPreferencePush(channel, payload, ownerStamp, BrowserWindow.getAllWindows(), isTrustedAppRendererWindow, currentOwner);
         return;
       }
+      if (isHostComposerDraftPush(channel)) {
+        deliverHostComposerDraftPush(payload, ownerStamp, BrowserWindow.getAllWindows(), isTrustedAppRendererWindow, currentOwner);
+        return;
+      }
       if (channel === COMPANION_WALLPAPERS_CHANGED_CHANNEL) {
         deliverCompanionWallpaperHostPush({
           payload,
@@ -2667,12 +2762,13 @@ function installHostClientMode(): boolean {
         }
         return;
       }
-      if ((isHostGhostMirrorPush(channel) || (channel.startsWith('ghosts:') && ownerStamp !== undefined))
+      if ((isHostGhostMirrorPush(channel) || ((channel.startsWith('ghosts:') || channel === 'plugin-publisher:progress') && ownerStamp !== undefined))
         && !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
       if (channel === 'ghosts:changed') {
         void ghostsSync?.refresh().catch(() => undefined);
       }
       if (isHostGhostMirrorPush(channel) || ['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
+        'ghosts:ui-prompts-changed', 'plugin-publisher:progress',
         'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused',
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.MCP_CHANGED, MAKER_PUSH.PI_PACKAGES_CHANGED,
@@ -2696,45 +2792,7 @@ function installHostClientMode(): boolean {
         deliverPluginPush(channel, payload, ownerStamp, ghostMirrors?.applyPush);
         return;
       }
-      const requestId = (payload as { requestId?: unknown } | null)?.requestId;
-      if (typeof requestId !== 'string') return;
-      let original: BrowserWindow | undefined;
-      if (payload && typeof payload === 'object' && 'document' in payload) {
-        const frame = payload as { document: unknown; ownerStamp?: unknown; streamId?: unknown };
-        const stream = modelConnection;
-        const owner = currentOwner();
-        if (!owner?.dataOwnerId || !stream || stream.signal.aborted || stream.id !== frame.streamId
-          || !matchesHostIpcOwnerStamp(stream.owner, owner) || !matchesHostIpcOwnerStamp(frame.ownerStamp, owner)) return;
-        original = BrowserWindow.getAllWindows().find(win => {
-          if (!isTrustedAppRendererWindow(win)) return false;
-          const doc = capturePickerDocument?.(win.webContents);
-          return doc && !doc.signal.aborted && doc.id === frame.document;
-        });
-        if (!original) return;
-      }
-      if (channel === 'ghosts:confirm-dismissed' || channel === 'ghosts:install-consent:dismissed') {
-        const pending = pluginConfirmations.get(requestId);
-        if (original && pending?.window !== original) return;
-        pluginConfirmations.delete(requestId);
-        if (pending && isTrustedAppRendererWindow(pending.window)) pending.window.webContents.send(channel, payload);
-      } else if (channel === 'ghosts:confirm-request' || channel === 'ghosts:install-consent:request') {
-        if (pluginConfirmations.has(requestId)) return;
-        const focused = original ?? BrowserWindow.getFocusedWindow();
-        const target = original ?? (isTrustedAppRendererWindow(focused) ? focused : mainWindowRef);
-        if (target && isTrustedAppRendererWindow(target)) {
-          if (!confirmationWindows.has(target)) {
-            confirmationWindows.add(target);
-            target.once('closed', () => cancelWindowConfirmations(target));
-            onWebContentsEvent(target.webContents, 'did-start-navigation', () => cancelWindowConfirmations(target));
-            onWebContentsEvent(target.webContents, 'render-process-gone', () => cancelWindowConfirmations(target));
-          }
-          const pending = { window: target, channel }; pluginConfirmations.set(requestId, pending);
-          target.webContents.send(channel, payload);
-        } else if (!original) {
-          void hostClient.request(channel === 'ghosts:confirm-request' ? '/api/ghosts/confirm/resolve' : '/api/ghosts/install-consent/resolve',
-            { requestId, confirmed: false }).catch(() => {});
-        }
-      }
+      hostPluginConfirmations.handleHostPrompt(channel, payload);
     },
     onTerminalData: (payload, ownerStamp) => {
       if (!isAppSessionBoundaryPending()) hostTerminalClient.forward('terminal:data', payload, ownerStamp);
@@ -4545,6 +4603,7 @@ ipcMain.on('app-locale:get-preferred-system-locale-sync', (event) => {
   event.returnValue = getPreferredApplicationLocale();
 });
 registerWorkerPrefsOwnerScopeIpc(ipcMain, isTrustedAppRendererEvent);
+registerOrcaWorkerLabelIpc(ipcMain, () => !hostClientMode);
 
 ipcMain.handle('deep-link:take-pending', takePendingDeepLinkFromRenderer);
 
@@ -4961,7 +5020,7 @@ function ensureWindowsTray(): boolean {
     tray.setToolTip(BRAND_NAME);
     const quotaTray = tray;
     tray.on('mouse-enter', (_event, position) => windowsQuotaPanel?.hover(quotaTray.getBounds(), position));
-    tray.on('mouse-leave', () => windowsQuotaPanel?.cancelPendingHover());
+    tray.on('mouse-leave', () => windowsQuotaPanel?.leaveTray());
     windowsQuotaPanel = new WindowsQuotaPanel(() => mainWindowRef, () => {
       const win = mainWindowRef;
       if (win && !win.isDestroyed()) dispatchApplicationMenuCommand(win, resolveNewMakerMenuCommand(false));
@@ -5871,7 +5930,7 @@ const createWindow = () => {
       resourceUsageWindowController.setLocale(
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
       );
-      windowsQuotaPanel?.prewarm();
+      windowsQuotaPanel?.start();
       if (hostDelegation()?.instanceId) prewarmSshPassphraseWindow(mainWindow);
       linuxQuotaPanelLifecycle.markMainWindowPrewarmReady();
       remoteDesktopViewerWindows.setLocale(

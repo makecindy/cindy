@@ -8,6 +8,8 @@ import type { ModelPageConnection } from '../shared/officialModelPaging.js';
 import type { HostIpcOwnerView } from './host-ipc-proxy.js';
 import { isRegionalRequest, regionalConnectionId, regionalDesktopId, regionalSigningBytes, type RegionalCommand } from './im/regionalControlProtocolCore.js';
 
+import { captureConsent, type ConsentChannel } from './privacyConsentCore.js';
+
 const identity = generateKeyPairSync('ed25519');
 export const nativeWindowPublicKey = identity.publicKey;
 
@@ -150,6 +152,17 @@ export function createHostWindowRoles(source: WindowSource) {
     };
   }
   return {
+    consent({ sender, senderFrame }: SenderEvent, doc: Parameters<typeof captureConsent>[1],
+      channel: ConsentChannel, sourcePorts: Omit<Parameters<typeof captureConsent>[0], 'assertCurrent'>) {
+      const target = identify(source, sender, senderFrame) ?? expired();
+      return captureConsent({
+        ...sourcePorts,
+        assertCurrent() {
+          const now = identify(source, sender, senderFrame);
+          if (now?.window !== target.window || now.role !== target.role) expired();
+        },
+      }, doc, target.role, channel, identity.privateKey);
+    },
     capture, open, replaceMain() { main?.revoke(); },
     ready(stream: HostWallpaperStream) {
       if (stream.signal.aborted || ready === stream) return;

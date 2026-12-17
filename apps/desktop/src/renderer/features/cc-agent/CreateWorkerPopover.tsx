@@ -1,6 +1,8 @@
 import { rememberWorkerSubmission, workerSubmittedTask } from './workerSubmissionMemory';
 import { readDraftWorkerProjectContext, type DraftWorkerLeadProject } from './draftWorkerProject';
 import {
+  type ReadWorkerProjectBaseContext,
+  requireWorkerProjectContext,
   useWorkerProjectSelection,
   workerProjectName,
 } from './WorkerProjectField';
@@ -144,7 +146,7 @@ import {
   type WorkerTeamMemberSeed,
 } from './workerTeamDraft';
 import { deferWorkerModelMemory, workerModelMemoryFor, type WorkerModelMemoryEdit } from './workerModelMemory';
-import { rememberTeamRoleEdit, teamRoleDraftDefaults, workerModelSnapshot, type TeamRoleEdit } from './workerTeamRoleSettings';
+import { clearTeamRoleSources, reconcileTeamRoleSources, rememberTeamRoleEdit, teamRoleDraftDefaults, workerModelSnapshot } from './workerTeamRoleSettings';
 import { clearWorkerTeamDraftMemory, newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamAppendDraftScope, workerTeamDraftScope } from './workerTeamDraftMemory';
 import { parkWorkerTeamDraft, workerTeamDraftSignature } from './workerTeamFavoriteDraft';
 import {
@@ -159,6 +161,7 @@ import {
   workerUsesCompanionDefaults,
   type CreateWorkerForm,
   type ExecutionDeviceOption,
+  type TeamRoleEdit,
   type WorkerDraftSeed,
   type WorkerDraftValues,
   type WorkerProjectDraft,
@@ -257,6 +260,7 @@ interface PreparedTeamMember {
 }
 
 interface TeamMemberPreparation {
+  warning?: string;
   projectName?: string;
   worktreeBranch?: string;
   permission: WorkerTeamMemberPermission;
@@ -272,7 +276,7 @@ interface RemoteWorkerRoles {
 type WorkerModelSnapshots = Map<string | null, {
   role: string | null;
   customRole: string;
-  devices: Map<string | null, ReturnType<typeof workerModelSnapshot>>;
+  devices: Map<string | null, ReturnType<typeof workerModelSnapshot> & Pick<WorkerDraftValues, 'teamRoleSources'>>;
 }>;
 
 interface TeamEditorContext {
@@ -290,7 +294,7 @@ interface TeamEditorContext {
   firstMemberId?: string;
   newTaskHostDialogueSupported?: boolean;
   recheckMembers?: ReadonlySet<string>;
-  readBaseContext: () => Promise<WorkerProjectContext>;
+  readBaseContext: ReadWorkerProjectBaseContext;
   draftLeadProject?: DraftWorkerLeadProject;
   report: (id: string, preparation: TeamMemberPreparation | null) => void;
 }
@@ -377,8 +381,9 @@ function CreateWorkerPopoverForm({
   teamMemberRef.current = teamMember;
   const draft = teamMember?.member.values ?? singleDraft;
   const setDraft = useCallback((update: SetStateAction<WorkerDraftValues>) => {
-    if (teamMemberRef.current) teamMemberRef.current.onChange(update);
-    else setSingleDraft(update);
+    if (teamMemberRef.current) {
+      teamMemberRef.current.onChange(current => reconcileTeamRoleSources(current, typeof update === 'function' ? update(current) : update));
+    } else setSingleDraft(update);
   }, []);
   const pickerModelMemory = useCallback((deviceId: string | null) => teamMemberRef.current
     ? deferWorkerModelMemory(
@@ -465,19 +470,27 @@ function CreateWorkerPopoverForm({
   const inactiveTeamMember = teamMember?.inactive === true;
   const readTeamBaseContext = useMemo(() => {
     let request: Promise<WorkerProjectContext> | undefined;
-    return () => {
+    let failed = false;
+    const read = () => {
       request ??= Promise.resolve().then(() => {
         if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Orca team owner changed');
         if (draftLeadProject) return readDraftWorkerProjectContext(draftLeadProject);
         if (!leadSessionId) throw new Error('Orca team Lead session is unavailable');
         const workflows = leadDeviceId ? orcaWorkflowsForDevice(leadDeviceId) : window.electronAPI.localDb.orcaWorkflows;
         return workflows.projectContext(leadSessionId);
-      }).catch(error => {
-        request = undefined;
+      }).then(requireWorkerProjectContext).catch((error: unknown) => {
+        failed = true;
         throw error;
       });
       return request;
     };
+    return Object.assign(read, {
+      reset: () => {
+        if (!failed) return;
+        request = undefined;
+        failed = false;
+      },
+    });
   }, [draftLeadProject, leadDeviceId, leadSessionId, open, owner]);
   const reportPreparation = useCallback((id: string, next: TeamMemberPreparation | null) => {
     setMemberPreparations(current => {
@@ -485,6 +498,7 @@ function CreateWorkerPopoverForm({
       if (!next && !existing) return current;
       if (next && existing?.permission.mode === next.permission.mode
         && existing.permission.followingDefault === next.permission.followingDefault
+        && existing.warning === next.warning
         && existing.projectName === next.projectName
         && existing.worktreeBranch === next.worktreeBranch
         && existing.prepared?.values === next.prepared?.values
@@ -880,6 +894,12 @@ function CreateWorkerPopoverForm({
     },
     [pluginEnginesAllowed, visiblePluginEngines, pluginEngine, pluginEngineOrigin, providers],
   );
+  const pluginEffortFellBack = !modelGroup && Boolean(pluginEngine?.effort && activePluginEngine
+    && activePluginEngine.effort !== pluginEngine.effort);
+  useEffect(() => {
+    if (editingTeamMember && pluginEffortFellBack) setDraft(current => clearTeamRoleSources(current, 'effort'));
+  }, [editingTeamMember, pluginEffortFellBack, setDraft]);
+
   const pluginEnginePicker = useMemo(
     () => pluginEnginesAllowed && (visiblePluginEngines.length > 0 || (agentLocationSelectable && pickerPluginEngines.hasSources) || !!activePluginEngine)
       ? {
@@ -1292,7 +1312,11 @@ function CreateWorkerPopoverForm({
         snapshots = { role: selectedRole, customRole: draft.customRole, devices: new Map() };
         modelSnapshots.set(modelSnapshotFormId, snapshots);
       }
-      if (!selectedBotKey) snapshots.devices.set(executionDeviceId, workerModelSnapshot(draft));
+      const editingTeam = Boolean(teamMemberRef.current);
+      if (!selectedBotKey) snapshots.devices.set(executionDeviceId, {
+        ...workerModelSnapshot(draft),
+        ...(editingTeam && draft.teamRoleSources ? { teamRoleSources: draft.teamRoleSources.filter(field => field !== 'permission') } : {}),
+      });
       const previousModel = useCompanionDefaults ? undefined : snapshots.devices.get(next);
       setExecutionProjectSnapshot(undefined);
       const expectedPrefix = next ? `${next}:` : 'local:';
@@ -1302,6 +1326,8 @@ function CreateWorkerPopoverForm({
         modelSelectionChosen: restored.values.modelSelectionChosen,
         restoredModelSelection: true,
       } : null);
+      const sources = [...(previousModel?.teamRoleSources ?? [])];
+      if (draft.teamRoleSources?.includes('permission')) sources.push('permission');
       setModelSelectionStatus(modelPatch?.modelSelectionChosen ?? false, modelPatch?.restoredModelSelection ?? false);
       patchDraft({
         ...(modelPatch ?? {
@@ -1310,6 +1336,7 @@ function CreateWorkerPopoverForm({
           providerSource: next || (leadDeviceId && !hostPrefs) ? null : prefs[agent].providerId,
         }),
         modelSettingsEdited: previousModel?.modelSettingsEdited,
+        ...(editingTeam ? { teamRoleSources: sources.length ? sources : undefined } : {}),
         executionDeviceId: next,
         selectedBotKey: selectedBotKey?.startsWith(expectedPrefix) ? selectedBotKey : null,
         remoteDirMode: 'dialogue',
@@ -1839,7 +1866,7 @@ function CreateWorkerPopoverForm({
     setTeamDraft((current) => {
       const members = current.members.map((member) => {
         const values = clearRemovedWorkerRole(member.values, role, builtinRoleName);
-        return values === member.values ? member : { ...member, values };
+        return values === member.values ? member : { ...member, values: reconcileTeamRoleSources(member.values, values) };
       });
       const customRoles = current.customRoles.filter((item) => item !== role);
       return customRoles.length === current.customRoles.length && members.every((member, index) => member === current.members[index])
@@ -2134,7 +2161,14 @@ function CreateWorkerPopoverForm({
     ? effectivePermission : undefined;
   useLayoutEffect(() => {
     if (!preparedMemberId || !reportTeamMember) return;
+    const warning = canCreate ? undefined
+      : projectCapabilityBlocked ? t('orca.workerProject.remoteUnsupported')
+      : projectEnabled && project.explicitSelection && project.failed ? t('orca.workerProject.loadFailed')
+        : projectEnabled && !project.dialogueSelected && project.context?.selected.exists === false ? t('orca.workerProject.missingDirectory')
+          : savedModelUnavailable ? t(followsRemoteDefault ? 'settings.collaboration.remoteWorkerModelUnavailable' : 'orca.createWorker.savedModelUnavailable')
+            : undefined;
     reportTeamMember(preparedMemberId, {
+      warning,
       projectName: projectEnabled && project.context && !project.dialogueSelected
         ? workerProjectName(project.context) : undefined,
       worktreeBranch: projectEnabled && project.fields.worktree ? project.sourceBranchLabel : undefined,
@@ -2346,6 +2380,9 @@ function CreateWorkerPopoverForm({
           effort: selection.effort ?? '',
           fast: selection.fast,
         });
+        if (selection.resetToRecommended && teamMemberRef.current) {
+          setDraft(current => clearTeamRoleSources(current, 'effort', 'fast'));
+        }
         rememberRoleEdit('model');
       },
       modelId: model,
@@ -2584,6 +2621,11 @@ function CreateWorkerPopoverForm({
         model={modelField}
         moreSettings={moreSettingsField}
         feedback={workerFeedback}
+        teamRoleSources={draft.teamRoleSources?.filter(field => field === 'permission'
+          ? permissionField?.supportsWorkerPermissionModeSelection && !followingPermission
+          : modelField.selector && !savedModelUnavailable
+            && (field !== 'fast' || currentModelSupportsFast)
+            && (field !== 'effort' || !pluginEffortFellBack))}
         companionLaunchContext={companionLaunchContext}
         taskPlaceholder={editingAppendMember && !draft.selectedBotKey && BUILTIN_WORKER_ROLES.includes(activeRole)
           ? t(`orca.createWorker.templates.${activeRole}.example`) : undefined}
@@ -2736,6 +2778,7 @@ function CreateWorkerPopoverForm({
           projectName={(id) => memberPreparations.get(id)?.projectName}
           worktreeBranch={(id) => memberPreparations.get(id)?.worktreeBranch}
           memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
+          memberWarning={id => memberPreparations.get(id)?.warning}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
           engineName={(id) => memberPreparations.get(id)?.prepared?.pluginEngineName}
           memberPermission={(id) => memberPreparations.get(id)?.permission}

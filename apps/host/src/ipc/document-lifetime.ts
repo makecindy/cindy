@@ -25,6 +25,7 @@ type Scope = { stream?: Stream; document: string; instance: string; owner: HostI
 const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
 const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown, instance: string, stamp: HostIpcOwnerStamp) => string>();
 const contexts = new WeakMap<object, {
+  binding?: WindowBinding;
   signal: AbortSignal;
   check(): void;
   capture(sessionId: string, retained: readonly ProjectRootIdentity[]): {
@@ -32,6 +33,12 @@ const contexts = new WeakMap<object, {
     assertDirectories(dirs: readonly string[]): void;
   };
 }>();
+
+export function requireHostWindowBinding(context: object) {
+  const life = contexts.get(context) ?? deny();
+  life.check();
+  return life.binding ?? deny();
+}
 
 export function getHostDocumentLifetime(context: object) {
   const life = contexts.get(context) ?? deny();
@@ -336,7 +343,7 @@ export function createHostDocumentRegistry(now = Date.now) {
         }
       }
       let captured = false;
-      contexts.set(context, { signal: life.abort.signal, check, capture(sessionId, retained) {
+      contexts.set(context, { binding: life.windowBinding, signal: life.abort.signal, check, capture(sessionId, retained) {
         check();
         if (captured || !writable || session !== sessionId || !Array.isArray(dirs)) return deny();
         const time = now();
