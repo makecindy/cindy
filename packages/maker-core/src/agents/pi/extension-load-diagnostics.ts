@@ -8,7 +8,7 @@ export function jitiCacheDir(): string {
 
 export function isExtensionLoadWriteFailure(startupStderr: string): boolean {
   if (!/Failed to load extension/i.test(startupStderr)) return false;
-  return /EDQUOT|ENOSPC|quota exceeded|No space left/i.test(startupStderr);
+  return /EDQUOT|ENOSPC|quota exceeded|No space left|\bUnknown system error -122, write\b/i.test(startupStderr);
 }
 
 export interface ExtensionWriteProbe {

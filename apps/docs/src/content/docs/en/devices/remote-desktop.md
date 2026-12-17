@@ -19,13 +19,17 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/remote-desktop/controller.ts"
+  - "apps/desktop/src/main/remote-desktop/index.ts"
   - "apps/desktop/src/renderer/components/settings/AwayFromComputerSection.tsx"
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
   - "apps/desktop/src/main/remote-desktop/externalRemoteDetector.ts"
   - "apps/desktop/src/main/remote-desktop/externalRemoteAssertions.ts"
+  - "apps/remote-daemon/src/platform/defaultAdapter.ts"
+  - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-16
-verifiedRevision: c1cda52271abd25dae55d2e4bf4d1916c6edb6c4
+verified: 2026-12-17
+verifiedRevision: 4c1ff46a6dc2fd004ef8e022730f2ce812310825
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -42,6 +46,15 @@ If tasks open but the screen does not appear, check the remote desktop switch an
 When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. To connect again, first close the window that says **Disconnected**. Then select the computer in the devices list and open **Remote Desktop**.
 
 On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
+
+## When a Windows PC cannot confirm the privacy screen
+
+If **Privacy screen while connected** is selected, Cindy first checks whether the PC can cover all displays before connecting. If the PC lacks this feature, the connection stops. If you see **Turning on the privacy screen**, wait for the PC to confirm coverage. Only then will the viewer show video and accept input. The connection stops if confirmation takes too long. Cindy checks again on reconnect.
+
+Windows hosts in this release do not yet support this protection at connection time. If you need privacy, stay disconnected. Proceed only if people at the PC may see the screen.
+
+- From a computer, select **Turn off the privacy screen and connect**.
+- From a phone, select **Turn off the privacy screen option**, then **Connect**.
 
 ## Find a window on a Mac with multiple displays
 

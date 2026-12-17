@@ -19,13 +19,17 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/remote-desktop/controller.ts"
+  - "apps/desktop/src/main/remote-desktop/index.ts"
   - "apps/desktop/src/renderer/components/settings/AwayFromComputerSection.tsx"
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
   - "apps/desktop/src/main/remote-desktop/externalRemoteDetector.ts"
   - "apps/desktop/src/main/remote-desktop/externalRemoteAssertions.ts"
+  - "apps/remote-daemon/src/platform/defaultAdapter.ts"
+  - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-16
-verifiedRevision: c1cda52271abd25dae55d2e4bf4d1916c6edb6c4
+verified: 2026-12-17
+verifiedRevision: 4c1ff46a6dc2fd004ef8e022730f2ce812310825
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -42,6 +46,15 @@ verifiedRevision: c1cda52271abd25dae55d2e4bf4d1916c6edb6c4
 从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。要再次连接，先关闭显示 **已断开** 的窗口，再从设备列表选择那台电脑，打开 **远程桌面**。
 
 Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了它的计划任务，Cindy 会为当前账号保留停止状态。要恢复服务，请在 **设置 → 远程连接** 中关闭 **允许远程桌面**，再重新开启。
+
+## 连接 Windows 时提示隐私屏未开启
+
+勾选 **连接时打开隐私屏** 后，Cindy 会先检查被控电脑能否在连接前遮住所有显示器。如果不支持，连接会停止。如果看到 **正在开启隐私屏**，请等被控电脑确认遮挡完成。确认后才会显示远程画面并接受输入。等待超时会停止连接，重连时也会重新检查。
+
+当前版本的 Windows 被控端尚未开放这项连接保护。如果需要保护，请保持断开。只有在允许现场的人看到屏幕内容时，才选择以下操作。
+
+- 从电脑连接时，点 **关闭隐私屏并连接**。
+- 从手机连接时，先点 **关闭隐私屏选项**，再点 **连接**。
 
 ## 在多屏 Mac 上找不到刚打开的窗口
 

@@ -35,7 +35,7 @@ import { getAccessToken, refresh } from '../authManager.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
 import { parseChatInvitationShareId, parseGroupPublicAddress } from '@cindy/device-link';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
-import { existsSync, readFileSync, promises as fsp } from 'node:fs';
+import { promises as fsp } from 'node:fs';
 import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
 import { isTransientGetTransportReset, performChatHttpRequest } from './chatServerTransport.js';
 import { migrateLocalGroups, type ChatContentBlock } from './chatServerMigration.js';
@@ -61,6 +61,7 @@ import {
 import { createChatGroupQuote } from './chatGroupQuote.js';
 import { projectChatServerPlan } from './chatGroupPlanView.js';
 import { createChatGroupSend } from './chatGroupSend.js';
+import { getDesktopChatServerEndpoint } from './chatServerEndpoint.desktop.js';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { notificationPreview } from '../notificationPreview.js';
@@ -214,24 +215,16 @@ onQuit('chat-display-history', () => {
 });
 
 export function withChatServer(local: BotGroupChatService, deps: BotGroupChatServiceDeps): BotGroupChatService {
-  const endpoint = () => {
-    const file = path.join(app.getPath('userData'), 'chat-server-dev.json');
-    if (!app.isPackaged && process.env.XDT_ISOLATED === '1' && existsSync(file)) {
-      return z.object({ baseUrl: z.literal('http://127.0.0.1:3018'), auth: z.literal('cindy') }).strict()
-        .parse(JSON.parse(readFileSync(file, 'utf8'))).baseUrl;
-    }
-    return getClientEndpoint('chatApiBaseUrl');
-  };
   const create = (url: string) => roomOperation.exit(() => createChatServer(local, deps, {
-    baseUrl: url, isEndpointCurrent: () => endpoint() === url,
+    baseUrl: url, isEndpointCurrent: () => getDesktopChatServerEndpoint() === url,
   }));
-  let baseUrl = endpoint();
+  let baseUrl = getDesktopChatServerEndpoint();
   let activeScope = deps.captureOwnerScope?.();
   let active = create(baseUrl);
   let disposed = false;
   const service = () => {
     if (disposed) return active;
-    const nextUrl = endpoint();
+    const nextUrl = getDesktopChatServerEndpoint();
     if (baseUrl !== nextUrl || (activeScope && deps.isOwnerScopeCurrent && !deps.isOwnerScopeCurrent(activeScope))) {
       active.dispose();
       baseUrl = nextUrl;

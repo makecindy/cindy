@@ -151,9 +151,118 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     image = find("image"),
     video = find("video"),
     cursor = find("cursor");
+  const fastVideo =
+    config.lowLatencyVideo &&
+    typeof globalThis.MediaStreamTrackProcessor === "function"
+      ? document.createElement("canvas")
+      : null;
+  const fastVideoContext =
+    fastVideo?.getContext("2d", { desynchronized: true, alpha: false }) ??
+    null;
+  if (fastVideo && fastVideoContext) {
+    fastVideo.id = "video-fast";
+    fastVideo.setAttribute("aria-hidden", "true");
+    Object.assign(fastVideo.style, {
+      position: "absolute",
+      pointerEvents: "none",
+      display: "none",
+      zIndex: "2",
+    });
+    video.after(fastVideo);
+    listen(fastVideo, "contextlost", stopFastVideo);
+  }
+  let fastVideoFeed = null;
+  function stopFastVideo() {
+    if (fastVideoFeed) fastVideoFeed.stop();
+    fastVideoFeed = null;
+    if (fastVideo) fastVideo.style.display = "none";
+  }
+  function startFastVideo(track) {
+    stopFastVideo();
+    if (!fastVideoContext || !fastVideo.isConnected || fastVideoContext.isContextLost?.()) return;
+    const afterIdle = config.lowLatencyVideo === "after-idle";
+    if (afterIdle && typeof video.requestVideoFrameCallback !== "function") return;
+    let copy, reader;
+    try {
+      copy = track.clone();
+      reader = new globalThis.MediaStreamTrackProcessor({
+        track: copy,
+      }).readable.getReader();
+    } catch {
+      copy?.stop();
+      return;
+    }
+    let stopped = false;
+    const previousVisibility = video.style.visibility;
+    const idleGapMs = 250, motionGapMs = 90, motionFrames = 5;
+    let lastDecodedAt = null, continuous = 0, paintedRtp = null, handoff = null;
+    function returnToVideo(_, metadata) {
+      handoff = null;
+      if (stopped) return;
+      if (!Number.isInteger(metadata?.rtpTimestamp)) {
+        stopFastVideo();
+        return;
+      }
+      if (continuous >= motionFrames && metadata.rtpTimestamp === paintedRtp) {
+        video.style.visibility = previousVisibility;
+        fastVideo.style.display = "none";
+      }
+    }
+    const feed = {
+      stop() {
+        stopped = true;
+        if (handoff !== null) video.cancelVideoFrameCallback?.(handoff);
+        video.style.visibility = previousVisibility;
+        reader.cancel().catch(() => {});
+        copy.stop();
+      },
+    };
+    fastVideoFeed = feed;
+    const pump = async () => {
+      try {
+        while (!stopped) {
+          const { value: frame, done } = await reader.read();
+          if (done) break;
+          try {
+            if (stopped) break;
+            if (afterIdle) {
+              const now = performance.now();
+              const gap = lastDecodedAt === null ? 0 : now - lastDecodedAt;
+              lastDecodedAt = now;
+              if (!videoPresented || (fastVideo.style.display !== "block" && gap <= idleGapMs))
+                continue;
+              paintedRtp = frame.metadata?.()?.rtpTimestamp;
+              if (!Number.isInteger(paintedRtp)) break;
+              continuous = gap <= motionGapMs ? continuous + 1 : 0;
+            }
+            const width = frame.displayWidth,
+              height = frame.displayHeight;
+            if (fastVideo.width !== width || fastVideo.height !== height) {
+              fastVideo.width = width;
+              fastVideo.height = height;
+            }
+            fastVideoContext.drawImage(frame, 0, 0, width, height);
+            if (videoPresented && fastVideo.style.display !== "block") {
+              fastVideo.style.display = "block";
+              video.style.visibility = "hidden";
+            }
+            if (afterIdle && continuous >= motionFrames && handoff === null)
+              handoff = video.requestVideoFrameCallback(returnToVideo);
+          } finally {
+            frame.close();
+          }
+        }
+      } catch {}
+      if (fastVideoFeed === feed) stopFastVideo();
+    };
+    pump();
+  }
   const bg = find("bg") || null,
     bgCanvas = find("bg-canvas") || null,
     bgContext = bgCanvas ? bgCanvas.getContext("2d") : null;
+  const reducedBackdrop =
+    config.desktop ||
+    (!config.nativeMedia && /\bAndroid\b/i.test(window.navigator?.userAgent || ""));
   let dw = 1920,
     dh = 1080,
     viewerSized = false,
@@ -172,6 +281,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     pc = null,
     dc = null,
     seq = 0,
+    moveSeq = 0,
     generation = 0,
     epoch = null,
     gestureFrame = null;
@@ -447,6 +557,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       stopBackgroundLoop();
       return;
     }
+    if (
+      reducedBackdrop &&
+      bgLoopFrame !== null &&
+      bgAxis === seg.axis &&
+      bgLayout?.vw === vw && bgLayout.vh === vh &&
+      bgLayout.w === seg.w && bgLayout.h === seg.h
+    ) return;
+    bgLayout = { vw, vh, w: seg.w, h: seg.h };
     bg.style.display = "block";
     bgAxis = seg.axis;
     const originX = 0;
@@ -492,7 +610,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               h: seg.sideH,
             },
           ];
-    bgDpr = config.desktop ? 0.25 : Math.min(2, window.devicePixelRatio || 1);
+    bgDpr = reducedBackdrop ? 0.25 : Math.min(2, window.devicePixelRatio || 1);
     const bw = Math.round(vw * bgDpr),
       bh = Math.round(vh * bgDpr);
     if (bgCanvas.width !== bw || bgCanvas.height !== bh) {
@@ -503,13 +621,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     startBackgroundLoop();
   }
   let bgRects = null,
+    bgLayout = null,
     bgAxis = "x",
     bgDpr = 1,
     bgDrawFrame = null,
     bgLoopFrame = null,
     bgDrawnAt = -Infinity,
     bgTrailing = null;
-  const bgDesktopIntervalMs = 100;
+  const bgIntervalMs = reducedBackdrop ? 100 : 0;
   function drawBackground() {
     if (!bgContext || !bgRects) return;
     const useVideo =
@@ -566,9 +685,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     bgLoopFrame = frame;
   }
   function drawStreamingBackground() {
-    const wait = config.desktop
-      ? bgDesktopIntervalMs - (performance.now() - bgDrawnAt)
-      : 0;
+    const wait = bgIntervalMs - (performance.now() - bgDrawnAt);
     if (wait <= 0) {
       clearTimeout(bgTrailing);
       bgTrailing = null;
@@ -779,14 +896,26 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     };
     panAnimation = requestAnimationFrame(tick);
   }
-  function render() {
+  let portraitWidth = 0;
+  function setPortraitCrop(width) {
+    if (!Number.isInteger(width) || width < 0 || width > 16384 || width === portraitWidth)
+      return;
+    portraitWidth = width;
+    render();
+  }
+  function render(resendViewport = false) {
     const r = layout();
+    const previous = shown;
     shown = {
       ...r,
       stageWidth: stage.clientWidth,
       cursorBounds: cursorViewport(0),
     };
-    if (config.nativeMedia && epoch)
+    if (
+      config.nativeMedia && epoch &&
+      (resendViewport || !previous || previous.x !== r.x || previous.y !== r.y ||
+        previous.width !== r.width || previous.height !== r.height)
+    )
       post({
         type: "nativeViewport",
         fillHeight: false,
@@ -815,8 +944,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       directTouch && !touchFeedback && !reducedMotion.matches
         ? "opacity 120ms ease-out"
         : "none";
-    for (const el of [image, video]) {
-      el.style.width = r.width + "px";
+    for (const el of fastVideo ? [image, video, fastVideo] : [image, video]) {
+      const crop = el !== image && portraitWidth >= 64 ? Math.ceil(portraitWidth / 4) * 4 - portraitWidth : 0;
+      el.style.width = r.width * (crop ? 1 + crop / portraitWidth : 1) + "px";
+      if (el !== image)
+        el.style.clipPath = crop ? "inset(0 " + r.width * crop / portraitWidth + "px 0 0)" : "";
       el.style.height = r.height + "px";
       el.style.left = r.x + "px";
       el.style.top = r.y + "px";
@@ -947,7 +1079,58 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clearCursor();
     render();
   }
-  function queue(event) {
+  let dcFlushTimer = null;
+  let lastDcFlush = -Infinity;
+  const DIRECT_INPUT_COALESCE_MS = 4;
+  let nativeFlushScheduled = false;
+  function isUnorderedMoveBatch(events) {
+    return (
+      events.length > 0 &&
+      events.every(
+        (event) =>
+          event.kind === "move" || (event.kind === "touch" && onlyMoves(event)),
+      )
+    );
+  }
+  function directChannelReady() {
+    return (
+      !pasteOnHost &&
+      pc?.connectionState === "connected" &&
+      dc &&
+      dc.readyState === "open" &&
+      dc.bufferedAmount < 16384
+    );
+  }
+  function scheduleDirectFlush(immediate) {
+    if (sending || hostPaste || inputGateUntil) return;
+    if (nativeVideoActive) {
+      if (nativeFlushScheduled) return;
+      nativeFlushScheduled = true;
+      Promise.resolve().then(() => {
+        nativeFlushScheduled = false;
+        if (nativeVideoActive && epoch && control) flush();
+      });
+      return;
+    }
+    if (!directChannelReady()) return;
+    const now = performance.now();
+    const wait = immediate
+      ? 0
+      : Math.max(0, DIRECT_INPUT_COALESCE_MS - (now - lastDcFlush));
+    if (wait === 0) {
+      clearTimeout(dcFlushTimer);
+      dcFlushTimer = null;
+      flush();
+      return;
+    }
+    if (dcFlushTimer === null) {
+      dcFlushTimer = setTimeout(() => {
+        dcFlushTimer = null;
+        flush();
+      }, wait);
+    }
+  }
+  function queue(event, deferFlush = false) {
     if (!control) return;
     if (!pending.length) pendingSince = performance.now();
     if (event.kind === "move" && (mode === "pointer" || nativeTouchpad)) localCursorAwake = true;
@@ -976,6 +1159,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       pending = [{ kind: "release" }];
       control = false;
       post({ type: "inputOverflow" });
+      return;
+    }
+    if (!deferFlush) {
+      const coalesced =
+        event.kind === "move" ||
+        event.kind === "scroll" ||
+        (event.kind === "touch" && onlyMoves(event));
+      scheduleDirectFlush(!coalesced);
     }
   }
   let tapRelease = null;
@@ -1002,20 +1193,29 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     if (!pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
-    const events = pending.splice(0, pasteAt < 0 ? 64 : Math.min(64, pasteAt)),
-      sequence = ++seq;
+    const events = pending.splice(0, pasteAt < 0 ? 64 : Math.min(64, pasteAt));
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
     if (fieldTap) tapRelease = null;
-    if (
-      !pasteOnHost &&
-      pc?.connectionState === "connected" &&
-      dc &&
-      dc.readyState === "open" &&
-      dc.bufferedAmount < 16384
-    ) {
+    if (directChannelReady()) {
+      clearTimeout(dcFlushTimer);
+      dcFlushTimer = null;
+      lastDcFlush = performance.now();
+      const useMoveChannel =
+        !fieldTap &&
+        isUnorderedMoveBatch(events) &&
+        moveDc &&
+        moveDc.readyState === "open" &&
+        moveDc.bufferedAmount < 16384;
       try {
-        dc.send(JSON.stringify({ sequence, events }));
-        if (fieldTap) post({ type: "fieldTap", sequence });
+        if (useMoveChannel) {
+          const sequence = ++moveSeq;
+          moveDc.send(JSON.stringify({ sequence, after: lastChannelSequence, events }));
+        } else {
+          const sequence = ++seq;
+          dc.send(JSON.stringify({ sequence, events }));
+          lastChannelSequence = sequence;
+          if (fieldTap) post({ type: "fieldTap", sequence });
+        }
       } catch {
         pending = [];
         control = false;
@@ -1023,6 +1223,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         post({ type: "inputOverflow" });
       }
     } else {
+      const sequence = ++seq;
       sending = true;
       post({ type: "input", sequence, events, ...(fieldTap ? { fieldTap: true } : {}) });
     }
@@ -1035,7 +1236,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     flush();
   }, 33);
-  cleanups.push(() => clearInterval(inputTimer));
+  cleanups.push(() => {
+    clearInterval(inputTimer);
+    clearTimeout(dcFlushTimer);
+    dcFlushTimer = null;
+  });
   function release() {
     deviceContacts.clear();
     nativeTouchpad = null;
@@ -1328,7 +1533,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         render();
       }, 450);
     }
-    queue({ kind: "button", button, down: true, x: cx, y: cy });
+    queue({ kind: "button", button, down: true, x: cx, y: cy }, true);
     const up = { kind: "button", button, down: false, x: cx, y: cy };
     if (!config.desktop && control && button === 0) tapRelease = up;
     queue(up);
@@ -1433,19 +1638,19 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       const dx = next.x - multi.lastX,
         dy = next.y - multi.lastY;
       if (control && mode !== "pan") {
-        if (!multi.aimed && insideDesktop(next)) {
-          const p = point(next);
-          cx = p.x;
-          cy = p.y;
-          queue({ kind: "move", x: cx, y: cy });
-          multi.aimed = true;
-        }
         const sx = multi.restX - dx,
           sy = multi.restY - dy,
           wx = Math.trunc(sx),
           wy = Math.trunc(sy);
         multi.restX = sx - wx;
         multi.restY = sy - wy;
+        if (!multi.aimed && (wx || wy) && insideDesktop(next)) {
+          const p = point(next);
+          cx = p.x;
+          cy = p.y;
+          queue({ kind: "move", x: cx, y: cy }, true);
+          multi.aimed = true;
+        }
         if (multi.aimed && (wx || wy))
           queue({
             kind: "scroll",
@@ -1458,6 +1663,29 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       multi.lastX = next.x;
       multi.lastY = next.y;
     }
+    render();
+  }
+  const SECOND_FINGER_GRACE_MS = 50;
+  function beginMobileDrag() {
+    if (!start || drag || !control || mode === "pan" || pointers.size !== 1 || heldMouse.size)
+      return false;
+    if (mode === "touch") {
+      if (!insideDesktop(start)) return false;
+      const p = point(start);
+      cx = p.x;
+      cy = p.y;
+    }
+    queue({ kind: "button", button: 0, down: true, x: cx, y: cy });
+    drag = true;
+    return true;
+  }
+  function beginPendingDrag() {
+    if (!start?.pendingDrag || !touchAtFit() || !beginMobileDrag()) return;
+    start.pendingDrag = false;
+    const p = point(last);
+    cx = p.x;
+    cy = p.y;
+    queue({ kind: "move", x: cx, y: cy });
     render();
   }
   listen(stage, "pointerdown", (e) => {
@@ -1489,26 +1717,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
       cursorNeedsEntry = true;
-      start = { x: e.clientX, y: e.clientY };
+      start = { x: e.clientX, y: e.clientY, time: performance.now() };
       last = start;
       moved = false;
       hold = setTimeout(() => {
-        if (
-          control &&
-          mode !== "pan" &&
-          !moved &&
-          pointers.size === 1 &&
-          !heldMouse.size &&
-          (mode !== "touch" || insideDesktop(start))
-        ) {
-          if (mode === "touch") {
-            const p = point(start);
-            cx = p.x;
-            cy = p.y;
-          }
-          queue({ kind: "button", button: 0, down: true, x: cx, y: cy });
-          drag = true;
-        }
+        if (!moved) beginMobileDrag();
       }, 400);
     } else {
       clearTimeout(hold);
@@ -1526,6 +1739,23 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       };
     }
   });
+  let rawMovePointer = null;
+  function desktopMove(e) {
+    const local = desktopPoint(e);
+    const picture = shown ?? layout();
+    trackEdgePointer(local, picture);
+    if (!control) return;
+    if (!heldMouse.size && !insideDesktop(local, picture)) return;
+    const p = point(local, true, picture);
+    cx = p.x;
+    cy = p.y;
+    queue({ kind: "move", x: cx, y: cy });
+  }
+  listen(stage, "pointerrawupdate", (e) => {
+    if (deviceTouch || !config.desktop || desktopPan?.id === e.pointerId) return;
+    rawMovePointer = e.pointerId;
+    desktopMove(e);
+  });
   listen(stage, "pointermove", (e) => {
     if (deviceTouch) return deviceTouchInput(e);
     if (config.desktop) {
@@ -1539,15 +1769,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pan(dx, dy);
         return;
       }
-      const local = desktopPoint(e);
-      const picture = shown ?? layout();
-      trackEdgePointer(local, picture);
-      if (!control) return;
-      if (!heldMouse.size && !insideDesktop(local, picture)) return;
-      const p = point(local, true, picture);
-      cx = p.x;
-      cy = p.y;
-      queue({ kind: "move", x: cx, y: cy });
+      if (rawMovePointer === e.pointerId) return;
+      desktopMove(e);
       return;
     }
     if (!pointers.has(e.pointerId)) return;
@@ -1562,9 +1785,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       dx = now.x - last.x,
       dy = now.y - last.y;
     last = now;
-    if (Math.hypot(now.x - start.x, now.y - start.y) > 6) {
+    if (!moved && Math.hypot(now.x - start.x, now.y - start.y) > 6) {
       moved = true;
       clearTimeout(hold);
+      if (control && touchAtFit() && !drag && !heldMouse.size && insideDesktop(start)) {
+        const wait = SECOND_FINGER_GRACE_MS - (performance.now() - start.time);
+        if (wait > 0) {
+          start.pendingDrag = true;
+          hold = setTimeout(beginPendingDrag, wait);
+        } else beginMobileDrag();
+      }
     }
     if (
       !control ||
@@ -1609,8 +1839,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (gestureFrame !== null) cancelAnimationFrame(gestureFrame);
       gestureFrame = null;
     }
+    if (start?.pendingDrag) {
+      last = { x: e.clientX, y: e.clientY };
+      beginPendingDrag();
+    }
     pointers.delete(e.pointerId);
     if (drag) {
+      if (mode === "touch") {
+        const p = point({ x: e.clientX, y: e.clientY });
+        cx = p.x;
+        cy = p.y;
+      }
       queue({ kind: "button", button: 0, down: false, x: cx, y: cy });
       drag = false;
     } else if (
@@ -1642,9 +1881,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     release();
     settlePan();
   });
-  listen(stage, "lostpointercapture", () => {
+  listen(stage, "lostpointercapture", (e) => {
     desktopPan = null;
-    if (config.desktop && heldMouse.size) release();
+    if (config.desktop ? heldMouse.size : pointers.has(e.pointerId)) release();
   });
   let wheelRestX = 0,
     wheelRestY = 0;
@@ -1701,7 +1940,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (code === "MetaLeft") {
       for (const held of commandKeys)
         if (hardwareKeys.delete(held) && send)
-          queue({ kind: "key", code: held, down: false });
+          queue({ kind: "key", code: held, down: false }, true);
       commandKeys.clear();
     }
     if (send) queue({ kind: "key", code, down: false });
@@ -1859,7 +2098,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
       const context = canvas.getContext("2d");
       if (context) {
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const picture = fastVideo?.style.display === "block" ? fastVideo : video;
+        context.drawImage(picture, 0, 0, canvas.width, canvas.height);
         image.onload = null;
         image.src = canvas.toDataURL("image/jpeg", 0.7);
       }
@@ -1871,6 +2111,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   /* BEGIN RTC */
 
+  var moveDc = null, lastChannelSequence = 0;
   let statsTimer = null,
     statsSample = null,
     statsRevision = 0,
@@ -1941,6 +2182,30 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     remoteSeen = new Set(),
     exchangeUntil = 0,
     remoteComplete = false;
+  let hostFirst = null;
+  function deferIceCandidate(side, candidate) {
+    if (!hostFirst || !/ typ (srflx|relay)(?: |$)/i.test(candidate.candidate))
+      return false;
+    hostFirst[side].push(candidate);
+    return true;
+  }
+  function finishHostCheck(rtc, g) {
+    if (g !== generation || pc !== rtc || !hostFirst) return;
+    clearTimeout(hostFirst.timer);
+    const { local, remote } = hostFirst;
+    hostFirst = null;
+    localCandidates.push(...local);
+    for (const candidate of remote) {
+      rtc.addIceCandidate(candidate).catch(() => {
+        if (g === generation && rtc.connectionState !== "connected")
+          failRtc("candidates");
+      });
+    }
+    if (local.length && !icePending) {
+      clearTimeout(iceTimer);
+      pollIce();
+    }
+  }
   function clearRtcTimers() {
     for (const timer of [
       retryTimer,
@@ -1970,6 +2235,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clearRtcTimers();
     cancelVideoHandoff();
     videoPresented = false;
+    clearTimeout(hostFirst?.timer);
+    hostFirst = null;
     localCandidates = [];
     localAck = remoteAfter = 0;
     icePending = null;
@@ -1978,12 +2245,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clearInterval(statsTimer);
     statsTimer = null;
     resetStats();
+    if (moveDc) moveDc.close();
     if (dc) dc.close();
     if (pc) pc.close();
     pc = null;
     dc = null;
+    moveDc = null;
+    lastChannelSequence = 0;
+    if (typeof stopFastVideo === "function") stopFastVideo();
     video.onplaying = null;
     video.srcObject = null;
+    if (typeof setPortraitCrop === "function") setPortraitCrop(0);
     video.style.display = "none";
     video.style.zIndex = "0";
     image.style.display = "block";
@@ -2073,16 +2345,21 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         const key = JSON.stringify(candidate);
         if (remoteSeen.has(key)) continue;
         if (remoteSeen.size >= net.maxCandidates) throw new Error();
-        await rtc.addIceCandidate(candidate);
+        if (!deferIceCandidate("remote", candidate))
+          await rtc.addIceCandidate(candidate);
         if (g !== generation) return;
         remoteSeen.add(key);
+        if (hostFirst && / typ host(?: |$)/i.test(candidate.candidate))
+          hostFirst.remoteHost = true;
       }
       if (g !== generation) return;
       localAck += batch.sent;
       remoteAfter = message.next;
       remoteComplete = message.complete === true;
       icePending = null;
-      if (!(
+      if (hostFirst && remoteComplete && !hostFirst.remoteHost)
+        finishHostCheck(rtc, g);
+      if (!icePending && !(
         remoteComplete &&
         rtc.iceGatheringState === "complete" &&
         localAck === localCandidates.length
@@ -2092,18 +2369,68 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (g === generation) failRtc("candidates");
     }
   }
+  const androidPlayback = new WeakMap();
+  function androidPlayoutAnswer(sdp) {
+    if (
+      config.desktop || config.nativeMedia || typeof MediaStream !== "function" ||
+      !/\bAndroid\b/i.test(window.navigator?.userAgent || "") || typeof sdp !== "string"
+    ) return sdp;
+    const sections = sdp.split(/(?=^m=)/m);
+    const audio = sections.filter((part) => part.startsWith("m=audio "));
+    const picture = sections.filter((part) => part.startsWith("m=video "));
+    if (audio.length !== 1 || picture.length !== 1) return sdp;
+    const streamId = (section) => {
+      const ids = section.match(/^a=msid:.*$/gm);
+      return ids?.length === 1 && !/^m=\w+ 0 |^a=(inactive|recvonly)$/m.test(section)
+        ? /^a=msid:([a-z0-9-]{1,56}) \S+$/i.exec(ids[0])?.[1]
+        : null;
+    };
+    const id = streamId(audio[0]);
+    if (!id || id === "-" || id !== streamId(picture[0])) return sdp;
+    const separate = "cindy-a-" + id;
+    const audioSection = audio[0].replace(
+      /^(a=(?:ssrc:\d+ )?msid:)(\S+)(?= )/gm,
+      (line, prefix, stream) => stream === id ? prefix + separate : line,
+    );
+    sections[sections.indexOf(audio[0])] = audioSection;
+    sections[0] = sections[0].replace(
+      /^a=msid-semantic:[ \t]*WMS[ \t]+(\S+)$/gm,
+      (line, stream) => stream === id ? line + " " + separate : line,
+    );
+    return sections.join("");
+  }
   async function receiveAnswer(message) {
     if (!pc || message.attemptId !== attemptId) return;
     const rtc = pc,
       g = generation;
     try {
-      await rtc.setRemoteDescription({ type: "answer", sdp: message.sdp });
+      const sdp = androidPlayoutAnswer(message.sdp);
+      const split = sdp !== message.sdp;
+      try {
+        if (split) androidPlayback.set(rtc, new MediaStream());
+        await rtc.setRemoteDescription({ type: "answer", sdp });
+      } catch (error) {
+        if (!split || g !== generation || pc !== rtc) throw error;
+        androidPlayback.delete(rtc);
+        await rtc.setRemoteDescription({ type: "answer", sdp: message.sdp });
+      }
       if (g !== generation) return;
       clearTimeout(deadlineTimer);
       deadlineTimer = setTimeout(() => {
         if (g === generation && rtc.connectionState !== "connected")
           failRtc("connect-timeout");
       }, net.connectMs);
+      if (hostFirst) {
+        if (localCandidates.some((c) => / typ host(?: |$)/i.test(c.candidate))) {
+          hostFirst.remoteHost = /^a=candidate:.* typ host(?: |$)/im.test(message.sdp);
+          hostFirst.timer = setTimeout(() => {
+            if (rtc.connectionState !== "connected") finishHostCheck(rtc, g);
+          }, 650);
+        } else {
+          localCandidates.push(...hostFirst.local);
+          hostFirst = null;
+        }
+      }
       exchangeUntil = Date.now() + net.exchangeMs;
       pollIce();
     } catch {
@@ -2177,13 +2504,25 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         bundlePolicy: "max-bundle",
       });
       pc = rtc;
-      dc = rtc.createDataChannel("input-v1");
+      if (
+        typeof config !== "undefined" && config.desktop && trickleIce &&
+        transportPolicy !== "relay" &&
+        servers?.some((server) =>
+          [server.urls].flat().some((url) => /^turns?:/i.test(url)),
+        )
+      ) hostFirst = { local: [], remote: [], timer: null };
+      dc = rtc.createDataChannel("input-v1", { protocol: "portrait-crop-v1" });
       if (typeof config !== "undefined" && config.desktop) {
         dc.onclose = () => {
           if (g === generation && pc === rtc)
             post({ type: "channelClosed", attemptId });
         };
       }
+      const fastChannel = rtc.createDataChannel("input-move-v1", {
+        ordered: false,
+        maxRetransmits: 0,
+      });
+      moveDc = fastChannel && fastChannel !== dc ? fastChannel : null;
       rtc.addTransceiver("video", { direction: "recvonly" });
       rtc.addTransceiver("audio", { direction: "recvonly" });
       rtc.onicecandidate = ({ candidate }) => {
@@ -2192,23 +2531,26 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           !candidate?.candidate ||
           !trickleIce ||
           isLinkLocalHostCandidate(candidate.candidate) ||
-          localCandidates.length >= net.maxCandidates
+          localCandidates.length + (hostFirst?.local.length ?? 0) >= net.maxCandidates
         )
           return;
-        localCandidates.push({
+        const entry = {
           candidate: candidate.candidate,
           sdpMid: candidate.sdpMid,
           sdpMLineIndex: candidate.sdpMLineIndex,
           ...(candidate.usernameFragment
             ? { usernameFragment: candidate.usernameFragment }
             : {}),
-        });
+        };
+        if (!deferIceCandidate("local", entry)) localCandidates.push(entry);
       };
       dc.onmessage = (e) => {
         try {
           if (g !== generation || pc !== rtc) return;
           if (typeof e.data !== "string" || e.data.length > 80000) return;
           const message = JSON.parse(e.data);
+          if (message.type === "portraitCrop" && typeof setPortraitCrop === "function")
+            setPortraitCrop(message.width);
           if (message.type === "cursor") receiveCursor(message.cursor);
           if (message.type === "windowDisplay")
             post({ type: "windowDisplay", id: message.id, serial: message.serial });
@@ -2268,11 +2610,35 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }, 1000);
       rtc.ontrack = (e) => {
         if (g !== generation) return;
-        if (e.track.kind === "video") resetStats();
-        video.srcObject = e.streams[0] || new MediaStream([e.track]);
+        const receiver = e.receiver;
+        if (receiver) {
+          try {
+            const targetMs = e.track.kind === "video" ? 0 : 20;
+            if ("jitterBufferTarget" in receiver)
+              receiver.jitterBufferTarget = targetMs;
+            if ("playoutDelayHint" in receiver)
+              receiver.playoutDelayHint = targetMs / 1000;
+          } catch {}
+        }
+        if (e.track.kind === "video") {
+          resetStats();
+          if (typeof startFastVideo === "function") startFastVideo(e.track);
+        }
+        const playback = androidPlayback.get(rtc);
+        if (playback) {
+          playback.addTrack(e.track);
+          if (video.srcObject !== playback) video.srcObject = playback;
+        } else {
+          video.srcObject = e.streams[0] || new MediaStream([e.track]);
+        }
+        if (
+          e.track.kind === "video" &&
+          typeof video.requestVideoFrameCallback === "function"
+        )
+          watchFirstFrame();
         video.play().catch(() => {});
       };
-      video.onplaying = () => {
+      const watchFirstFrame = () => {
         if (
           g !== generation ||
           videoPresented ||
@@ -2292,6 +2658,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           });
         } else waitForVideoFrame(g);
       };
+      video.onplaying = watchFirstFrame;
       rtc.onconnectionstatechange = () => {
         if (g !== generation) return;
         if (["failed", "closed"].includes(rtc.connectionState)) {
@@ -2299,6 +2666,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           return;
         }
         if (rtc.connectionState === "disconnected") {
+          if (hostFirst) {
+            exchangeUntil = Date.now() + net.disconnectedMs;
+            finishHostCheck(rtc, g);
+          }
           resetStats();
           clearTimeout(stableTimer);
           stableTimer = null;
@@ -2463,6 +2834,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       case "resume":
         resetStats();
+        if (config.nativeMedia && epoch) render(true);
         if (video.srcObject) video.play().catch(() => {});
         break;
       case "releaseInput":
@@ -2726,15 +3098,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         video.muted = !message.audio;
         trickleIce = message.trickleIce === true;
         retries = 0;
-        render();
+        render(true);
         if (!config.nativeMedia) connect();
         break;
       case "nativeVideo":
         if (!config.nativeMedia || message.epoch !== epoch) break;
         nativeVideoActive = message.active === true;
         image.style.visibility = nativeVideoActive ? "hidden" : "";
-        clipNetworkStatus();
-        paintBackground();
+        render(true);
         break;
       case "nativeCursor":
         if (config.nativeMedia && message.epoch === epoch)
@@ -2899,8 +3270,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         flush();
         break;
       case "ack":
-        if (message.epoch === epoch && message.sequence === seq)
+        if (sending && message.epoch === epoch && message.sequence === seq) {
           sending = false;
+          if (nativeVideoActive && control) flush();
+        }
         break;
       case "stop":
         image.onload = null;

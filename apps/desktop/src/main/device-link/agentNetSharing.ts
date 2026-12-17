@@ -7,7 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { safeStorage } from 'electron';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { classifyAgentNetSharingError, createAgentNetSharingDiagnostics } from './agentNetSharingDiagnostics.js';
-import { DeviceLinkClient, parseSharedTaskPeer, parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi } from '@cindy/device-link';
+import { DeviceLinkClient, parseSharedTaskPeer, parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, sharedTaskHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport, buildAgentNetSharingInvitation,
   parseAgentNetSharingInvitation,
   syncAgentNetSharingOrigins,
@@ -1906,6 +1906,7 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
   const items = new Map<string, unknown>(), unavailable = new Set(agentNetAllowsLegacy() ? [] : oldIds);
   const privateRows = new Map<string, { route: AgentNetSharingRoute; subject: unknown; device: unknown; owned: boolean }>();
   const retainedRows = new Map<string, unknown>();
+  const pendingGuestPeers = new Set<string>();
   let incomplete = values.some(value => value.status === 'rejected');
   for (let i = 0; i < values.length; i++) {
     const value = values[i], source = sources[i];
@@ -1964,6 +1965,7 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
           unavailable.add(route.resourceId);
           const retained = route.memberId ? state.listedGuestTasks.get(route.resourceId) : undefined;
           if (retained !== undefined) retainedRows.set(route.resourceId, retained);
+          else if (route.memberId) pendingGuestPeers.add(sharedTaskHostPeer(route.resourceId, route.hostDeviceId));
           continue;
         }
         if (!route.memberId) continue;
@@ -1981,6 +1983,7 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
   }
   for (const [id, row] of retainedRows) if (!items.has(id)) items.set(id, row);
   return { sharedTasks: [...items.values()], unavailableSharedTaskIds: [...unavailable],
+    ...(pendingGuestPeers.size ? { pendingGuestPeers } : {}),
     ...(incomplete ? { authorityIncomplete: true } : {}) };
 }
 function installRoute(state: Session, route: AgentNetSharingRoute): void {
