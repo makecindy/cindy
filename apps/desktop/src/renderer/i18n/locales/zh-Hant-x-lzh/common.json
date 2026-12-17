@@ -7923,6 +7923,8 @@
           "unlink": "解綁企業微信",
           "unlinkConfirmTitle": "解綁企業微信（組織）乎？",
           "unlinkConfirmDescription": "解綁之後，企業微信不能再向此臺裝置派訊；本地之案與他渠道不受影響。",
+          "pluginLabel": "吾之文書、日程 · 企業微信法器",
+          "pluginOpen": "啟",
           "status": {
             "checking": "方察伺服器支援…",
             "unavailable": "此伺服器尚未開放",

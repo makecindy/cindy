@@ -7923,6 +7923,8 @@
           "unlink": "WeCom 연결 해제",
           "unlinkConfirmTitle": "WeCom (조직) 연결을 해제할까요?",
           "unlinkConfirmDescription": "WeCom에서 이 기기로 더 이상 메시지를 보낼 수 없습니다. 로컬 프로젝트와 다른 채널에는 영향을 주지 않습니다.",
+          "pluginLabel": "내 문서·일정 · WeCom 플러그인",
+          "pluginOpen": "열기",
           "status": {
             "checking": "서버 지원 확인 중…",
             "unavailable": "이 서버에서는 사용할 수 없음",

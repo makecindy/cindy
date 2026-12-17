@@ -7985,6 +7985,8 @@
           "unlink": "WeCom-Verknüpfung aufheben",
           "unlinkConfirmTitle": "WeCom-Verknüpfung (Organisation) aufheben?",
           "unlinkConfirmDescription": "WeCom leitet keine Nachrichten mehr an dieses Gerät weiter. Deine lokalen Projekte und andere Kanäle sind nicht betroffen.",
+          "pluginLabel": "Meine Dokumente und Termine · WeCom-Plugin",
+          "pluginOpen": "Öffnen",
           "status": {
             "checking": "Serverunterstützung wird geprüft…",
             "unavailable": "Auf diesem Server nicht verfügbar",

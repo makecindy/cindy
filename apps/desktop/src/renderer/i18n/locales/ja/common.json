@@ -7923,6 +7923,8 @@
           "unlink": "WeCom の連携を解除",
           "unlinkConfirmTitle": "WeCom（組織）の連携を解除しますか？",
           "unlinkConfirmDescription": "WeCom からこのデバイスへメッセージを送れなくなります。ローカルプロジェクトとほかのチャネルには影響しません。",
+          "pluginLabel": "自分のドキュメント・カレンダー · WeCom プラグイン",
+          "pluginOpen": "開く",
           "status": {
             "checking": "サーバーの対応状況を確認中…",
             "unavailable": "このサーバーでは利用できません",
