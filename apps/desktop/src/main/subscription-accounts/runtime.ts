@@ -75,7 +75,6 @@ import {
   accountDirectory,
   accountOwnerPrefix,
   defaultPool,
-  deleteAccountBindings,
   readPool,
   readLegacyCodexAccountId,
   readLegacyCodexProviderId,
@@ -1967,7 +1966,7 @@ export function readCachedSubscriptionPoolUsage(
   return accountUsage(cached.usage).usage ?? null;
 }
 
-export { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from './taskAccount.js';
+export { bindSessionSubscriptionAccount, clearSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from './taskAccount.js';
 
 export function validateRoutedSubscriptionAccount(providerId: string, accountId: string): boolean {
   const ref = resolveSubscriptionPoolProvider(providerId);
@@ -2014,17 +2013,6 @@ export async function resetRoutedTaskSubscriptionAccount(
     await restoreTask().catch(() => log.warn('subscription task binding rollback failed', { sessionId }));
     throw error;
   }
-}
-
-export async function clearSessionSubscriptionAccount(
-  sessionId: string,
-  providerId: string,
-): Promise<boolean> {
-  const ref = resolveSubscriptionPoolProvider(providerId);
-  if (!ref) return false;
-  if (!readAccountBinding(`task:${sessionId}`, ref.kind)) return false;
-  await deleteAccountBindings([`task:${sessionId}`], ref.kind);
-  return true;
 }
 
 export function subscriptionProviderAccountKeys(providerId: string): string[] | undefined {
