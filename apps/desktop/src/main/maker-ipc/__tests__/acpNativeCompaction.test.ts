@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ManualCompactResult } from '@cindy/maker-core';
+import { capToolResultTextForPersist } from '../../../shared/toolResultPersistCap';
 import {
+  buildManualAcpCompactionHandoff,
   compactAcpSessionNatively, NativeSessionUnrecoverableError,
   type AcpCompactableSession,
   type AcpCompactionRow,
@@ -123,5 +125,39 @@ describe('plugin engine manual compaction in its own session', () => {
     const failed = harness({ live: false, compact: async () => { throw new Error('The agent process ended unexpectedly.'); } });
     await expect(failed.run()).rejects.toThrow('ended unexpectedly');
     expect(failed.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits short and over-8KB truncated ACP audio base64 during manual compaction fallback handoff', () => {
+    const shortData = 'UklGRgAAAABXQVZF';
+    const longPrefix = 'UklGRkxPTkdBVURJTw';
+    const shortFullText = JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 42' },
+        { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: shortData },
+      ],
+    }, null, 2);
+    const longFullText = capToolResultTextForPersist(JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 99' },
+        { type: 'audio', mimeType: 'audio/wav', transcript: 'long spoken receipt', data: longPrefix + 'WXYZ'.repeat(3500) },
+      ],
+    }, null, 2));
+    const built = buildManualAcpCompactionHandoff([
+      { role: 'user', content: 'Check receipts', createdAt: 1 },
+      { role: 'tool_result', content: { fullText: shortFullText }, createdAt: 2 },
+      { role: 'tool_result', content: { fullText: longFullText }, createdAt: 3 },
+    ], {
+      sessionId: 'acp-compact-1',
+      targetContextWindow: 200_000,
+      instructions: 'keep receipt ids',
+    });
+    expect(built.handoff).not.toContain(shortData);
+    expect(built.handoff).not.toContain(longPrefix);
+    expect(built.handoff).toContain('[audio omitted]');
+    expect(built.handoff).toContain('spoken receipt');
+    expect(built.handoff).toContain('long spoken receipt');
+    expect(built.handoff).toContain('receipt 42');
+    expect(built.handoff).toContain('receipt 99');
+    expect(built.handoff).toContain('[Compaction Focus]\nkeep receipt ids');
   });
 });

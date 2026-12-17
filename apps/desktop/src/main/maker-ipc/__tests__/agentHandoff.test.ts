@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createLocalImSource } from '../../../shared/imMessageSource';
+import { capToolResultTextForPersist, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../../shared/toolResultPersistCap';
 
 import {
   ACP_HANDOFF_MAX_UTF8_BYTES,
@@ -1134,6 +1135,72 @@ describe('buildHandoffText', () => {
     expect(JSON.stringify(messages)).toBe(original);
     expect(buildHandoffText(messages, { ...recovery, reason: 'agent-switch' })).toContain(audio.data);
     expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'codex' })).toContain(audio.data);
+  });
+
+  it('omits truncated over-8KB ACP audio base64 from native recovery while keeping receipt, transcript, and suffix', () => {
+    const audioPrefix = 'UklGRgAAAABXQVZF';
+    const longAudioData = audioPrefix + 'ABCD'.repeat(3500);
+    const rawJson = JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 42' },
+        { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: longAudioData },
+      ],
+    }, null, 2);
+    const capped = capToolResultTextForPersist(rawJson);
+    expect(capped).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.trim());
+    expect(() => JSON.parse(capped)).toThrow();
+
+    const messages = [msg('user', 'Continue'), msg('tool_result', { fullText: capped })];
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const text = buildHandoffText(messages, recovery);
+    expect(text).not.toContain(audioPrefix);
+    expect(text).toContain('[audio omitted]');
+    expect(text).toContain('spoken receipt');
+    expect(text).toContain('receipt 42');
+    expect(text).toContain('[tool result truncated: stored first 8KB]');
+    expect(buildHandoffText(messages, { ...recovery, reason: 'agent-switch' })).toContain(audioPrefix);
+    expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'codex' })).toContain(audioPrefix);
+  });
+
+  it('handles truncated ACP audio blocks with data-before-mimeType, nested objects, catalog entries, and audio data URLs', () => {
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const dataPrefix = 'UklGRgAAAABXQVZF';
+    const dataFirstCapped = capToolResultTextForPersist(JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 7' },
+        { type: 'audio', data: dataPrefix + 'EFGH'.repeat(3000), mimeType: 'audio/wav' },
+      ],
+    }, null, 2));
+    const dataFirstText = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: dataFirstCapped })], recovery);
+    expect(dataFirstText).not.toContain(dataPrefix);
+    expect(dataFirstText).toContain('[audio omitted]');
+    expect(dataFirstText).toContain('receipt 7');
+    expect(dataFirstText).toContain('[tool result truncated: stored first 8KB]');
+
+    const mixedCapped = capToolResultTextForPersist(JSON.stringify({
+      content: [
+        {
+          data: 'UklGRk1JWCVE',
+          annotations: { type: 'meta', data: 'keep-nested-data' },
+          transcript: 'first spoken note',
+          mimeType: 'audio/mpeg',
+          type: 'audio',
+        },
+        { type: 'audio', data: 'catalog entry' },
+        { type: 'text', text: 'inline data:audio/wav;base64,UklGRkRBVEFVUkw= and tail ' + 'x'.repeat(9000) },
+      ],
+    }, null, 2));
+    const mixedText = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: mixedCapped })], recovery);
+    expect(mixedText).not.toContain('UklGRk1JWCVE');
+    expect(mixedText).not.toContain('UklGRkRBVEFVUkw');
+    expect(mixedText).toContain('[audio omitted]');
+    expect(mixedText).toContain('keep-nested-data');
+    expect(mixedText).toContain('first spoken note');
+    expect(mixedText).toContain('catalog entry');
+    expect(buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: mixedCapped })], {
+      ...recovery,
+      fromAgentKind: 'codex',
+    })).toContain('UklGRk1JWCVE');
   });
 
   it.each([

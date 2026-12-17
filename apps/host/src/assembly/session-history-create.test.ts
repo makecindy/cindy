@@ -150,11 +150,29 @@ test('original Host admission follows the compact command through the façade to
   await commands.compact('source', undefined, request);
   assert.equal(handoffs, 1);
   const marker = fixture.raw.prepare("SELECT MAX(created_at) FROM messages").pluck().get() as number;
+  const audioData = 'UklGRgAAAABXQVZF';
   fixture.raw.prepare("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES (?,?,?,?,?,?)")
-    .run('later', 'later', 'source', 'user', JSON.stringify('next question'), marker + 1);
+    .run('audio-tr', 'audio-tr', 'source', 'tool_result', JSON.stringify({
+      fullText: JSON.stringify({
+        content: [
+          { type: 'text', text: 'receipt 42' },
+          { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: audioData },
+        ],
+      }, null, 2),
+    }), marker + 1);
+  fixture.raw.prepare("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES (?,?,?,?,?,?)")
+    .run('later', 'later', 'source', 'user', JSON.stringify('next question'), marker + 2);
   await commands.compact('source', undefined, request);
   assert.equal(handoffs, 2);
   assert.equal(projections, 1);
+  const latestRebuild = fixture.raw.prepare(
+    "SELECT content FROM messages WHERE session_id='source' AND role='context_rebuild' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+  ).pluck().get() as string;
+  const rebuildPayload = JSON.parse(latestRebuild) as { handoff: string };
+  assert.equal(rebuildPayload.handoff.includes(audioData), false);
+  assert.equal(rebuildPayload.handoff.includes('[audio omitted]'), true);
+  assert.equal(rebuildPayload.handoff.includes('spoken receipt'), true);
+  assert.equal(rebuildPayload.handoff.includes('receipt 42'), true);
 });
 
 test('concurrent fork budget inheritance and rollback preserve other children', async t => {

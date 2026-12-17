@@ -1643,7 +1643,7 @@ import {
 import { readCodexThreadStorageReadOnly } from '../maker-host/codex-thread-storage.js';
 import { hydrateQueuedAgentReferences } from './agentInputReferences.js';
 import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
-import { compactAcpSessionNatively } from './acpNativeCompaction.js';
+import { buildManualAcpCompactionHandoff, compactAcpSessionNatively } from './acpNativeCompaction.js';
 import {
   rememberSessionLastLiveUsage,
 } from './sessionLastLiveUsage.js';
@@ -11873,6 +11873,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const { handoff, handoffCoverage } = buildHandoff(history, {
           fromLabel: label,
           toLabel: label,
+          fromAgentKind: session.agentKind,
           sessionId,
           targetContextWindow: await resolveDesktopHandoffWindow(sessionId, {
             ...row, agentKind: session.agentKind,
@@ -28561,15 +28562,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const targetContextWindow = (liveUsage?.contextWindow && liveUsage.contextWindow > 0
       ? liveUsage.contextWindow
       : row.contextWindow && row.contextWindow > 0 ? row.contextWindow : null);
-    const { handoff: baseHandoff, handoffCoverage } = buildHandoff(source, {
-      fromLabel: 'the plugin engine',
-      toLabel: 'the plugin engine',
+    const { handoff, handoffCoverage } = buildManualAcpCompactionHandoff(source, {
       sessionId,
       targetContextWindow,
-      reason: 'native-session-recovery',
+      instructions,
     });
-    const focus = instructions?.trim();
-    const handoff = focus ? `${baseHandoff}\n\n[Compaction Focus]\n${focus}` : baseHandoff;
     if (live) {
       await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId, 'runtime-refresh'));
     }

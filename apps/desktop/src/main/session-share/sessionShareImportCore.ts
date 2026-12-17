@@ -498,6 +498,7 @@ function appendAcpHandoffMarker(
   const { handoff, handoffCoverage } = buildHandoff(handoffMessages, {
     fromLabel: 'plugin',
     toLabel: 'plugin',
+    fromAgentKind: 'acp',
     sessionId: opts.sessionId,
     reason: 'native-session-recovery',
     targetContextWindow: null,

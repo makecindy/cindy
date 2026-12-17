@@ -21,6 +21,7 @@ import { createRemoteAgentHost } from '../remote-agent/host/runHost';
 import { RemoteAgentPoller, RemoteAgentRunClient } from '../remote-agent/controller/runClient';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { projectSessionContextWindow } from '../../shared/sessionContextWindow';
+import { capToolResultTextForPersist } from '../../shared/toolResultPersistCap';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
 import { findPendingAgentHandoff } from '../localDb/agentHandoffPendingQueries.js';
 import { commitContextRebuildWithPorts } from '../localDb/contextRebuildPersistence.js';
@@ -2795,6 +2796,53 @@ describe('forkSessionAtMessage', () => {
       sourceModel: 'deepseek-v4-pro',
       sourceProviderId: PLUGIN_PROVIDER,
     });
+  });
+
+  it('omits short and over-8KB truncated ACP tool audio base64 from fork recovery handoff', async () => {
+    const shortData = 'UklGRgAAAABXQVZF';
+    const longPrefix = 'UklGRkZPUktMT05H';
+    const shortToolResult = JSON.stringify({
+      fullText: JSON.stringify({
+        content: [
+          { type: 'text', text: 'receipt 42' },
+          { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: shortData },
+        ],
+      }, null, 2),
+    });
+    const longToolResult = JSON.stringify({
+      fullText: capToolResultTextForPersist(JSON.stringify({
+        content: [
+          { type: 'text', text: 'receipt 84' },
+          { type: 'audio', mimeType: 'audio/wav', transcript: 'long fork transcript', data: longPrefix + 'QRST'.repeat(3500) },
+        ],
+      }, null, 2)),
+    });
+    const priorUser = makeMessageRow({ id: 'u1', clientId: 'u1-client', role: 'user', createdAt: 2000, rowid: 10, agentKind: 'acp' });
+    const shortResultRow = makeMessageRow({ id: 'tr1', clientId: 'tr1-client', role: 'tool_result', content: shortToolResult, createdAt: 2100, rowid: 11, agentKind: 'acp' });
+    const longResultRow = makeMessageRow({ id: 'tr2', clientId: 'tr2-client', role: 'tool_result', content: longToolResult, createdAt: 2200, rowid: 12, agentKind: 'acp' });
+    const target = makeMessageRow({
+      id: 'a1', clientId: 'a1-client', role: 'assistant', content: '"done"', createdAt: 2500, rowid: 20, agentKind: 'acp',
+    });
+    selectQueue.push(
+      [makeSourceRow({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', sdkSessionId: 'acp-native' })],
+      [target],
+      [],
+      [priorUser, shortResultRow, longResultRow, target],
+      [makeSourceRow({ id: 'forked-id', agentKind: 'acp', sdkSessionId: null, parentSessionId: 'src-session' })],
+    );
+    queryOneMock.mockResolvedValueOnce(null);
+
+    await forkSessionAtMessage('src-session', 'a1-client');
+
+    const recovery = forkRecoveryContentFromTx() as { handoff?: string; reason?: string; sourceAgentKind?: string };
+    expect(recovery).toMatchObject({ reason: 'native-session-recovery', sourceAgentKind: 'acp' });
+    expect(recovery.handoff).not.toContain(shortData);
+    expect(recovery.handoff).not.toContain(longPrefix);
+    expect(recovery.handoff).toContain('[audio omitted]');
+    expect(recovery.handoff).toContain('spoken receipt');
+    expect(recovery.handoff).toContain('long fork transcript');
+    expect(recovery.handoff).toContain('receipt 42');
+    expect(recovery.handoff).toContain('receipt 84');
   });
 
   it('forks a plugin engine task before its first message without queuing a handoff', async () => {

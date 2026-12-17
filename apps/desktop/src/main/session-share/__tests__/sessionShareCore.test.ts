@@ -152,7 +152,7 @@ function fixture() {
       sessionId: 'source', targetPath, migration: true, externalTranscripts: { dir: external, minBytes: 1 },
     }, assertStillValid);
   }
-  return { state, change, scope, write, prepare, persisted, project, output, stage, external };
+  return { db, state, change, scope, write, prepare, persisted, project, output, stage, external };
 }
 
 it('round trips a disk share through the SQLite worker transaction and indexes the new session once', async () => {
@@ -338,4 +338,30 @@ it('restores the original transcript if authority expires just after publication
   })).rejects.toThrow('retired');
   expect(fs.readFileSync(file, 'utf8')).toBe('previous');
   expect(fs.readdirSync(dir)).toEqual(['existing.jsonl']);
+});
+
+it('omits ACP tool audio base64 from the imported native recovery handoff', async () => {
+  const f = fixture();
+  const audioData = 'UklGRgAAAABXQVZF';
+  f.db.prepare("UPDATE sessions SET agent_kind = 'acp', provider_id = 'acp-plugin:fixture:engine' WHERE id = 'source'").run();
+  f.db.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', 'tool_result', ?, 3)")
+    .run('audio-result', 'audio-result', JSON.stringify({
+      fullText: JSON.stringify({
+        content: [
+          { type: 'text', text: 'receipt 42' },
+          { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: audioData },
+        ],
+      }, null, 2),
+    }));
+  const commit = await f.prepare();
+  const receipt = await commit();
+  const rebuildRow = f.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'context_rebuild'")
+    .get(receipt.sessionId) as { content: string } | undefined;
+  expect(rebuildRow).toBeDefined();
+  const parsed = JSON.parse(rebuildRow!.content) as { handoff: string; sourceAgentKind: string; reason: string };
+  expect(parsed).toMatchObject({ sourceAgentKind: 'acp', reason: 'native-session-recovery' });
+  expect(parsed.handoff).not.toContain(audioData);
+  expect(parsed.handoff).toContain('[audio omitted]');
+  expect(parsed.handoff).toContain('spoken receipt');
+  expect(parsed.handoff).toContain('receipt 42');
 });

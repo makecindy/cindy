@@ -644,10 +644,14 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
 
 function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recovery'): string {
   const serializeInput = mode === 'input';
+  const sanitizeInlineText = (text: string) =>
+    mode === 'acp-recovery' ? withoutAudioDataUrls(withoutImageData(text)) : withoutImageData(text);
   let value = content;
   if (typeof content === 'string' && !serializeInput) {
-    if (!/^[{\[]/.test(content.trimStart())) return withoutImageData(content);
-    try { value = JSON.parse(content); } catch { return withoutImageData(content); }
+    if (!/^[{\[]/.test(content.trimStart())) return sanitizeInlineText(content);
+    try { value = JSON.parse(content); } catch {
+      return sanitizeInlineText(mode === 'acp-recovery' ? omitTruncatedAcpAudioData(content) : content);
+    }
   }
   let omittedMedia = false;
   try {
@@ -664,7 +668,7 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
         return '[image omitted]';
       }
       if (typeof item === 'string') {
-        const text = withoutImageData(item);
+        const text = sanitizeInlineText(item);
         if (text !== item) omittedMedia = true;
         return text;
       }
@@ -680,6 +684,199 @@ function withoutImageData(text: string): string {
     { headerPattern: /^image\/[\w.+-]+$/, payloadMode: 'loose' },
     () => '[image omitted]',
   );
+}
+
+function withoutAudioDataUrls(text: string): string {
+  return replaceInlineBase64DataUrls(
+    text,
+    { headerPattern: /^audio\/[\w.+-]+$/, payloadMode: 'loose' },
+    () => '[audio omitted]',
+  );
+}
+
+interface TruncatedAudioObjectFrame {
+  kind: 'object';
+  expect: 'key-or-end' | 'colon' | 'value' | 'comma-or-end';
+  currentKey: string | null;
+  hasAudioType: boolean;
+  hasAudioMime: boolean;
+  dataRanges: Array<{ start: number; end: number; closed: boolean }>;
+}
+
+type TruncatedJsonFrame = TruncatedAudioObjectFrame | { kind: 'array' };
+
+function isTruncatedBase64AudioPayload(raw: string): boolean {
+  return /^data:audio\/[\w.+-]+;base64,/i.test(raw) || /^[A-Za-z0-9+/=_-]{64,}$/.test(raw);
+}
+
+function parseJsonStringToken(token: string): string | null {
+  try {
+    const parsed = JSON.parse(token);
+    return typeof parsed === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function collectTruncatedAudioDataRanges(
+  frame: TruncatedAudioObjectFrame,
+  text: string,
+  out: Array<{ start: number; end: number }>,
+): void {
+  if (!frame.hasAudioType || frame.dataRanges.length === 0) return;
+  for (const range of frame.dataRanges) {
+    if (frame.hasAudioMime) {
+      out.push({ start: range.start, end: range.end });
+      continue;
+    }
+    if (!range.closed && isTruncatedBase64AudioPayload(text.slice(range.start + 1, range.end))) {
+      out.push({ start: range.start, end: range.end });
+    }
+  }
+}
+
+function omitTruncatedAcpAudioData(text: string): string {
+  const stack: TruncatedJsonFrame[] = [];
+  const replacements: Array<{ start: number; end: number }> = [];
+  const finishContainerValue = () => {
+    const parent = stack[stack.length - 1];
+    if (parent?.kind === 'object' && parent.expect === 'value') {
+      parent.expect = 'comma-or-end';
+      parent.currentKey = null;
+    }
+  };
+  const len = text.length;
+  let i = 0;
+  while (i < len) {
+    const ch = text[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i += 1;
+      continue;
+    }
+    const top = stack[stack.length - 1];
+    if (ch === '{') {
+      stack.push({
+        kind: 'object',
+        expect: 'key-or-end',
+        currentKey: null,
+        hasAudioType: false,
+        hasAudioMime: false,
+        dataRanges: [],
+      });
+      i += 1;
+      continue;
+    }
+    if (ch === '}') {
+      if (top?.kind !== 'object') break;
+      stack.pop();
+      collectTruncatedAudioDataRanges(top, text, replacements);
+      finishContainerValue();
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      stack.push({ kind: 'array' });
+      i += 1;
+      continue;
+    }
+    if (ch === ']') {
+      if (top?.kind !== 'array') break;
+      stack.pop();
+      finishContainerValue();
+      i += 1;
+      continue;
+    }
+    if (ch === ':') {
+      if (top?.kind !== 'object' || top.expect !== 'colon') break;
+      top.expect = 'value';
+      i += 1;
+      continue;
+    }
+    if (ch === ',') {
+      if (top?.kind === 'object') {
+        if (top.expect !== 'comma-or-end') break;
+        top.expect = 'key-or-end';
+        top.currentKey = null;
+      } else if (top?.kind !== 'array') {
+        break;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      let closed = false;
+      let end = len;
+      while (i < len) {
+        const cur = text[i]!;
+        if (cur === '\\') {
+          if (i + 1 < len && text[i + 1] !== '\n' && text[i + 1] !== '\r') {
+            i += 2;
+            continue;
+          }
+          end = i + 1;
+          i = end;
+          break;
+        }
+        if (cur === '"') {
+          closed = true;
+          end = i + 1;
+          i = end;
+          break;
+        }
+        if (cur === '\n' || cur === '\r') {
+          end = i;
+          break;
+        }
+        i += 1;
+      }
+      if (top?.kind === 'object' && top.expect === 'key-or-end') {
+        if (!closed) break;
+        const key = parseJsonStringToken(text.slice(start, end));
+        if (key === null) break;
+        top.currentKey = key;
+        top.expect = 'colon';
+        continue;
+      }
+      if (top?.kind === 'object' && top.expect === 'value') {
+        if (top.currentKey === 'type' && closed) {
+          if (parseJsonStringToken(text.slice(start, end)) === 'audio') top.hasAudioType = true;
+        } else if (top.currentKey === 'mimeType' && closed) {
+          const mime = parseJsonStringToken(text.slice(start, end));
+          if (mime?.startsWith('audio/')) top.hasAudioMime = true;
+        } else if (top.currentKey === 'data') {
+          top.dataRanges.push({ start, end, closed });
+        }
+        top.expect = 'comma-or-end';
+        top.currentKey = null;
+        if (!closed) break;
+        continue;
+      }
+      if (!closed) break;
+      continue;
+    }
+    if (/[A-Za-z0-9.+-]/.test(ch)) {
+      while (i < len && /[A-Za-z0-9.+-]/.test(text[i]!)) i += 1;
+      finishContainerValue();
+      continue;
+    }
+    break;
+  }
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (frame.kind === 'object') collectTruncatedAudioDataRanges(frame, text, replacements);
+  }
+  if (replacements.length === 0) return text;
+  replacements.sort((a, b) => a.start - b.start);
+  let out = '';
+  let cursor = 0;
+  for (const range of replacements) {
+    if (range.start < cursor) continue;
+    out += text.slice(cursor, range.start) + '"[audio omitted]"';
+    cursor = range.end;
+  }
+  return out + text.slice(cursor);
 }
 
 function imContextForHandoff(message: HandoffSourceMessage): string[] {

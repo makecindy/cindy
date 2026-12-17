@@ -1,6 +1,30 @@
 import type { ManualCompactResult, Session } from '@cindy/maker-core';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { buildHandoff, type HandoffCoverage, type HandoffSourceMessage } from './agentHandoff.js';
+
+export function buildManualAcpCompactionHandoff(
+  source: HandoffSourceMessage[],
+  opts: {
+    sessionId: string;
+    targetContextWindow?: number | null;
+    instructions?: string;
+  },
+): { handoff: string; handoffCoverage: HandoffCoverage } {
+  const { handoff: baseHandoff, handoffCoverage } = buildHandoff(source, {
+    fromLabel: 'the plugin engine',
+    toLabel: 'the plugin engine',
+    fromAgentKind: 'acp',
+    sessionId: opts.sessionId,
+    targetContextWindow: opts.targetContextWindow,
+    reason: 'native-session-recovery',
+  });
+  const focus = opts.instructions?.trim();
+  return {
+    handoff: focus ? `${baseHandoff}\n\n[Compaction Focus]\n${focus}` : baseHandoff,
+    handoffCoverage,
+  };
+}
 
 export class NativeSessionUnrecoverableError extends Error {
   constructor(readonly sdkSessionId: string, options?: ErrorOptions) {
