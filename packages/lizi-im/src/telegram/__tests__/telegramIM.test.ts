@@ -499,7 +499,7 @@ describe('TelegramIM', () => {
     await vi.waitFor(() => expect(api.calls.some(call => call.method === 'getUpdates' && Number(call.params.offset) === 82)).toBe(true));
   });
 
-  it('does not let an unfinished durable admission block a later Telegram poll page', async () => {
+  it('keeps the server poll offset pinned across a full 100-update page until durable admission finishes, then fetches the next page', async () => {
     api = createFakeApi({ retainUntilOffset: true });
     im = new TelegramIM(ctx.host, { apiFactory: () => api });
     im.registerIpc();
@@ -521,9 +521,17 @@ describe('TelegramIM', () => {
     }
     api.pushUpdates(page);
     await vi.waitFor(() => expect(ownerStarted).toBe(true));
+    await vi.waitFor(() => expect(admitted).toContain('filler 179'), { timeout: 4000 });
     api.pushUpdates([groupMessage({ text: 'later page message', fromId: 111, messageId: 180, mentionBot: true })]);
-    await vi.waitFor(() => expect(admitted).toContain('later page message'), { timeout: 4000 });
+    await vi.waitFor(() => {
+      const polls = api.calls.filter(call => call.method === 'getUpdates');
+      expect(polls.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(api.calls.filter(call => call.method === 'getUpdates').every(call => Number(call.params.offset) <= 80)).toBe(true);
+    expect(admitted).not.toContain('later page message');
     finishOwner(true);
+    await vi.waitFor(() => expect(admitted).toContain('later page message'), { timeout: 4000 });
+    await vi.waitFor(() => expect(api.calls.some(call => call.method === 'getUpdates' && Number(call.params.offset) === 181)).toBe(true));
   });
 
   it('admits a single forwarded text with its normalized origin', async () => {

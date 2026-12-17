@@ -343,9 +343,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private readonly mergedSiblingIdsByTrigger = new Map<string, Set<number>>();
   private lastSeenOffset = 0;
   private readonly chatQueues = new Map<string, Promise<void>>();
-  private readonly inflightUpdates = new Map<symbol, number>();
+  private readonly inflightUpdates = new Map<symbol, { updateId: number; generation: number }>();
   private pollRequestAbort: AbortController | null = null;
-  private advancePastPinnedFloor = false;
   private readonly pendingReplyTargets = new Map<string, Array<{ id: string; at: number }>>();
   private readonly turnReplyTargets = new Map<string, string>();
   private readonly activeStreamRounds = new Map<string, number>();
@@ -1647,40 +1646,28 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const backoff = new ConnectionBackoff({ jitterMinRatio: 1 });
     while (!abort.signal.aborted && this.configVersion === generation) {
       try {
-        const capped = this.cappedOffset();
-        const requestedOffset = this.advancePastPinnedFloor && capped < this.lastSeenOffset
-          ? this.lastSeenOffset
-          : capped;
-        this.advancePastPinnedFloor = false;
-        const reqAbort = new AbortController();
-        this.pollRequestAbort = reqAbort;
-        const onMainAbort = () => reqAbort.abort();
-        abort.signal.addEventListener('abort', onMainAbort, { once: true });
-        let batch: TgUpdate[];
-        try {
-          batch = await api.call<TgUpdate[]>(
+        const requestedOffset = this.cappedOffset(generation);
+        const batch = await this.withPollRequestAbort(abort.signal, (signal) =>
+          api.call<TgUpdate[]>(
             'getUpdates',
             {
               offset: requestedOffset,
               timeout: POLL_TIMEOUT_SEC,
               allowed_updates: ['message', 'callback_query', 'my_chat_member'],
             },
-            reqAbort.signal,
-          );
-        } finally {
-          abort.signal.removeEventListener('abort', onMainAbort);
-          if (this.pollRequestAbort === reqAbort) this.pollRequestAbort = null;
-        }
+            signal,
+          ),
+        );
         backoff.reset();
         if (this.status.kind !== 'connected') {
           this.setStatus({ kind: 'connected', appId: String(this.botId) });
         }
         const unseen = requestedOffset < offset ? batch.filter(update => update.update_id >= offset) : batch;
         if (batch.length && !unseen.length) {
-          if (batch.length >= 100 && this.cappedOffset() < this.lastSeenOffset) {
-            this.advancePastPinnedFloor = true;
-          } else {
-            await sleep(100, abort.signal);
+          if (this.cappedOffset(generation) <= requestedOffset) {
+            await this.withPollRequestAbort(abort.signal, (signal) =>
+              sleep(batch.length >= 100 ? 1_000 : 100, signal),
+            );
           }
           continue;
         }
@@ -1775,6 +1762,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async stopPolling(): Promise<void> {
     this.connectionRetry.reset();
     this.clearPendingAlbums();
+    this.chatQueues.clear();
     this.pollRequestAbort?.abort();
     this.pollRequestAbort = null;
     this.pollAbort?.abort();
@@ -1802,7 +1790,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       'global';
     const key = String(chatId);
     const inflightKey = Symbol();
-    this.inflightUpdates.set(inflightKey, update.update_id);
+    this.inflightUpdates.set(inflightKey, { updateId: update.update_id, generation });
     const prev = this.chatQueues.get(key) ?? Promise.resolve();
     const next = prev
       .then(async () => {
@@ -1835,10 +1823,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       .finally(() => {
         this.inflightUpdates.delete(inflightKey);
         if (this.chatQueues.get(key) === next) this.chatQueues.delete(key);
-        if (!this.disposing && this.configVersion === generation) {
-          this.persistOffsetCapped();
-          this.pollRequestAbort?.abort();
-        }
+        this.onOffsetFloorReleased(generation);
       });
     this.chatQueues.set(key, next);
     return next;
@@ -2084,7 +2069,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       const finish = () => {
         this.forwardBurstsInFlight.delete(burst);
         burst.resolveDone();
-        if (!this.disposing && this.configVersion === generation) this.persistOffsetCapped();
+        this.onOffsetFloorReleased(generation);
       };
       if (this.disposing || this.configVersion !== generation) {
         finish();
@@ -2162,7 +2147,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       const finish = () => {
         this.albumsInFlight.delete(album);
         album.resolveDone();
-        if (!this.disposing && this.configVersion === generation) this.persistOffsetCapped();
+        this.onOffsetFloorReleased(generation);
       };
       if (this.disposing || this.configVersion !== generation) {
         finish();
@@ -3171,7 +3156,24 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private cappedOffset(): number {
+  private async withPollRequestAbort<T>(
+    mainSignal: AbortSignal,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const reqAbort = new AbortController();
+    this.pollRequestAbort = reqAbort;
+    const onMainAbort = () => reqAbort.abort();
+    if (mainSignal.aborted) reqAbort.abort();
+    else mainSignal.addEventListener('abort', onMainAbort, { once: true });
+    try {
+      return await run(reqAbort.signal);
+    } finally {
+      mainSignal.removeEventListener('abort', onMainAbort);
+      if (this.pollRequestAbort === reqAbort) this.pollRequestAbort = null;
+    }
+  }
+
+  private cappedOffset(generation = this.configVersion): number {
     let floor = Number.POSITIVE_INFINITY;
     for (const album of this.albumsInFlight) {
       floor = Math.min(floor, album.firstUpdateId);
@@ -3179,14 +3181,20 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     for (const burst of this.forwardBurstsInFlight) {
       floor = Math.min(floor, burst.firstUpdateId);
     }
-    for (const updateId of this.inflightUpdates.values()) {
-      floor = Math.min(floor, updateId);
+    for (const entry of this.inflightUpdates.values()) {
+      if (entry.generation === generation) floor = Math.min(floor, entry.updateId);
     }
     return Math.min(this.lastSeenOffset, floor);
   }
 
   private persistOffsetCapped(): void {
     this.persistOffset(this.cappedOffset());
+  }
+
+  private onOffsetFloorReleased(generation: number): void {
+    if (this.disposing || this.configVersion !== generation) return;
+    this.persistOffsetCapped();
+    this.pollRequestAbort?.abort();
   }
 
   private maybeSendStrangerNotice(

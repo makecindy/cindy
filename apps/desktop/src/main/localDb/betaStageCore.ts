@@ -17,7 +17,7 @@ function pauseRestoredWork(db: Database.Database) {
     WHERE status IN ('active', 'usageLimited')`).run(now);
   const pauseQueue = db.prepare(`UPDATE agent_input_queue_snapshots
     SET payload = json_insert(payload, '$[#]', json_object('type', @marker, 'version', 1))
-    WHERE json_array_length(payload) > 0 AND NOT EXISTS (
+    WHERE session_id IS NOT NULL AND json_array_length(payload) > 0 AND NOT EXISTS (
       SELECT 1 FROM json_each(payload) AS item
       WHERE CASE WHEN item.type = 'object' THEN
         json_extract(item.value, '$.type') = @marker AND json_extract(item.value, '$.version') = 1
@@ -30,6 +30,10 @@ function pauseRestoredWork(db: Database.Database) {
     UPDATE sessions SET active_turn_started_at = NULL, active_turn_pid = NULL
       WHERE active_turn_started_at IS NOT NULL OR active_turn_pid IS NOT NULL;
     UPDATE orca_workers SET pending_remote_report = NULL WHERE pending_remote_report IS NOT NULL;
+    UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+      WHERE source IS NOT NULL AND phase IN ('pending', 'claimed');
+    UPDATE task_inbox_waits SET state = 'cancelled', matched_event_id = NULL
+      WHERE state <> 'cancelled';
     UPDATE wechat_inbox SET status = 'cancelled', lease_until = NULL
       WHERE status IN ('pending','dispatching','accepted_running','waiting_desktop','delivery_pending');
     UPDATE wechat_outbox SET status = 'failed_terminal' WHERE status IN ('pending','sending');
