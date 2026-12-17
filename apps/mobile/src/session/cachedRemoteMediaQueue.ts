@@ -2,6 +2,8 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import type { AuthContextValue } from '@/auth/AuthContext';
 import { PEER_FILE_DISK_RESERVE_BYTES } from '@/device-link/peerFileRegistry';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
+import { canShareLightboxImage } from './imageLightboxModel';
+import type { NormalizedToolMedia } from './messageNormalize';
 import {
   REMOTE_MEDIA_NEVER_EXPIRES,
   cacheInlineRemoteMedia,
@@ -28,7 +30,6 @@ async function localImageRevision(identity: string): Promise<string> {
   return digestStringAsync(CryptoDigestAlgorithm.SHA256, identity);
 }
 
-
 let sharedDiskCache: Promise<RemoteMediaDiskCache> | null = null;
 
 export function sharedRemoteMediaDiskCache(): Promise<RemoteMediaDiskCache> {
@@ -50,6 +51,30 @@ export interface CachedRemoteMediaDeps {
   fetchRemoteMedia: MobileRemoteMediaResolverDeps['fetchRemoteMedia'];
   apiFetch: AuthContextValue['apiFetch'];
   diskSource(url: string): string;
+}
+
+export async function resolveImageShareUri(
+  media: NormalizedToolMedia,
+  displayUri: string,
+  mimeType: string,
+  diskSource: CachedRemoteMediaDeps['diskSource'],
+  sizeBytes?: number,
+): Promise<string | null> {
+  if (displayUri.startsWith('file://')) return displayUri;
+  if (!canShareLightboxImage(displayUri)) return null;
+  if (!isMutableImage(media)) {
+    const source = diskSource(media.url);
+    const disk = await sharedRemoteMediaDiskCache().catch(() => null);
+    if (!disk) return null;
+    const cached = await disk.lookup(source).catch(() => null);
+    if (cached) return cached.uri;
+    if (!media.previewable && await disk.store(source, displayUri, mimeType, sizeBytes)) {
+      const copy = await disk.lookup(source).catch(() => null);
+      if (copy) return copy.uri;
+    }
+  }
+  const { downloadRemoteMediaShareTemp } = await import('./remoteMediaDiskCacheExpo');
+  return downloadRemoteMediaShareTemp(displayUri, mimeType);
 }
 
 export interface CachedRemoteMediaQueue {

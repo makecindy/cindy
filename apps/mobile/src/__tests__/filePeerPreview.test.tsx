@@ -44,6 +44,7 @@ const h = vi.hoisted(() => {
   return {
     fsFiles,
     makeDiskIo,
+    availableDiskSpace: 10 * 1024 ** 3,
     resetMediaDisk() {
       indexes.clear();
     },
@@ -182,7 +183,7 @@ vi.mock('expo-file-system', () => {
     }
   }
   return {
-    Paths: { cache: 'file:///cache', availableDiskSpace: 10 * 1024 ** 3 },
+    Paths: { cache: 'file:///cache', get availableDiskSpace() { return h.availableDiskSpace; } },
     Directory: class {
       uri: string;
       constructor(...parts: Array<string | { uri: string }>) {
@@ -207,9 +208,9 @@ vi.mock('expo-crypto', () => ({
     createHash('sha256').update(text).digest('hex'),
   randomUUID: () => `00000000-0000-0000-0000-${String(++h.seq).padStart(12, '0')}`,
 }));
-vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
+vi.mock('@/session/remoteMediaDiskCacheExpo', async (original) => ({
+  ...(await original<typeof import('@/session/remoteMediaDiskCacheExpo')>()),
   createExpoRemoteMediaDiskCacheIO: (namespace?: string) => h.makeDiskIo(namespace),
-  downloadRemoteMediaShareTemp: vi.fn(),
   withDownloadedRemoteMediaFile: vi.fn(),
 }));
 vi.mock('@/session/sentAttachmentThumbStore', () => ({
@@ -248,7 +249,12 @@ import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mob
 import { createPeerFileCache } from '@/device-link/peerFileCache';
 import { clearPeerMedia, peerMediaUri, recordPeerMedia, releasePeerMedia } from '@/device-link/peerFileRegistry';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
-import { createCachedRemoteMediaQueue, remoteMediaDiskSource } from '@/session/cachedRemoteMediaQueue';
+import {
+  createCachedRemoteMediaQueue,
+  remoteMediaDiskSource,
+  resolveImageShareUri,
+  sharedRemoteMediaDiskCache,
+} from '@/session/cachedRemoteMediaQueue';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -512,6 +518,49 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     } finally {
       chat.releaseAll();
     }
+  });
+
+  it('shares the displayed workspace image when the new signed download cannot replace a cached revision', async () => {
+    const media = { kind: 'image' as const, url: 'xdt-file://open?path=%2Fworkspace%2Fshare.png', previewable: false };
+    const diskSource = (url: string) => remoteMediaDiskSource(h.userId, 'desktop-1', url);
+    const source = diskSource(media.url);
+    const disk = await sharedRemoteMediaDiskCache();
+    const mimeType = 'image/png';
+    await disk.storeBytes(source, Buffer.from(PNG_BYTES).toString('base64'), mimeType, SOURCE_VERSION);
+    const next = PNG_BYTES.map((byte, index) => index === 4 ? byte + 1 : byte);
+    const signedUrl = 'https://oss.example/share-v2.png';
+    h.fsFiles.set(signedUrl, next);
+    const chat = createCachedRemoteMediaQueue(() => ({
+      fetchRemoteMedia: async () => ({ mimeType, size: next.length, version: DOC_VERSION, ossKey: 'share-v2' }),
+      apiFetch: (async () => ({ getUrl: signedUrl, expiresAt: '2099-01-01T00:00:00Z' })) as AuthContextValue['apiFetch'],
+      diskSource,
+    }));
+    const space = h.availableDiskSpace;
+    h.availableDiskSpace = 0;
+    try {
+      const displayed = await chat.queue.request(media);
+      expect(displayed).toMatchObject({ url: signedUrl, sourceVersion: DOC_VERSION });
+      const share = () => resolveImageShareUri(media, displayed.url, displayed.mimeType, diskSource, displayed.size);
+      const copy = await share();
+      expect(copy && h.fsFiles.get(copy)).toEqual(next);
+      h.fsFiles.delete(signedUrl);
+      expect(await share()).toBeNull();
+      expect(await disk.lookup(source)).toMatchObject({ version: SOURCE_VERSION });
+    } finally {
+      h.availableDiskSpace = space;
+      chat.releaseAll();
+    }
+  });
+
+  it('shares local display files directly and still reuses cached ordinary attachments', async () => {
+    const media = { kind: 'image' as const, url: 'xdt-image://group/share.png', previewable: false };
+    const diskSource = (url: string) => remoteMediaDiskSource(h.userId, 'desktop-1', url);
+    const disk = await sharedRemoteMediaDiskCache();
+    await disk.storeBytes(diskSource(media.url), Buffer.from(PNG_BYTES).toString('base64'), 'image/png');
+    const local = 'file:///cache/displayed.png';
+    expect(await resolveImageShareUri({ ...media, url: 'xdt-file://open?path=local.png' }, local, 'image/png', diskSource)).toBe(local);
+    const cached = await resolveImageShareUri(media, 'https://oss.example/expired.png', 'image/png', diskSource);
+    expect(cached && h.fsFiles.get(cached)).toEqual(PNG_BYTES);
   });
 
   it.each(['modern', 'legacy'] as const)('keeps live workspace image files on repeated reads from a %s desktop', async (mode) => {
