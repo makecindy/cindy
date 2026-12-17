@@ -245,18 +245,27 @@ function unavailableLaneOutcome(errorCode: string, message: string): Extract<Tur
   return { kind: 'failed', notice: 'member-unavailable', ...(failureCode !== 'RUNTIME_ERROR' ? { failureCode } : {}) };
 }
 
+type LaneWaiterState = 'active' | 'settling' | 'settled' | 'cancelled';
+
 interface LaneWaiter {
   groupId: string;
+  roundId?: string;
+  scope?: DataOwnerBroadcastScope;
+  sessionId: string;
   clientId: string;
   accepted: boolean;
+  state: LaneWaiterState;
+  settledOutcome?: TurnOutcome;
   readyToAbort: Promise<boolean>;
   settle: (outcome: TurnOutcome) => void;
+  clearTimer?: () => void;
   refreshPendingInteraction?: () => void;
 }
 
 interface ActiveRound {
   id: string;
   cancelled: boolean;
+  scope?: DataOwnerBroadcastScope;
   speakers: Map<string, string | null>;
   dropped: Set<string>;
 }
@@ -487,6 +496,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
   const stepTimeoutMs = deps.stepTurnTimeoutMs ?? STEP_TURN_TIMEOUT_MS;
   const runtimes = new Map<string, GroupRuntime>();
   const waiters = new Map<string, LaneWaiter>();
+  const settlingWaiters = new Set<LaneWaiter>();
   const interruptedLanes = new Set<string>();
   const pending = new Set<Promise<unknown>>();
   const track = (task: Promise<unknown>) => {
@@ -800,13 +810,79 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     emit(groupId, 'messages', scope, appended.view ? [appended.view] : undefined);
   };
 
-  const cancelWaiter = (sessionId: string | null) => {
+  const completeWaiter = (waiter: LaneWaiter, outcome: TurnOutcome, nextState: 'settled' | 'cancelled'): boolean => {
+    if (waiter.state === 'settled' || waiter.state === 'cancelled') return false;
+    if (waiters.get(waiter.sessionId) === waiter) waiters.delete(waiter.sessionId);
+    settlingWaiters.delete(waiter);
+    waiter.state = nextState;
+    waiter.settledOutcome = outcome;
+    waiter.clearTimer?.();
+    waiter.settle(outcome);
+    return true;
+  };
+
+  const cancelWaiterInstance = (waiter: LaneWaiter, markInterrupted = true): boolean => {
+    if (!completeWaiter(waiter, { kind: 'cancelled' }, 'cancelled')) return false;
+    if (markInterrupted && !waiters.has(waiter.sessionId)) interruptedLanes.add(waiter.sessionId);
+    return true;
+  };
+
+  const cancelWaiter = (sessionId: string | null, expected?: LaneWaiter, markInterrupted = true) => {
     if (!sessionId) return;
-    const waiter = waiters.get(sessionId);
-    if (!waiter) return;
-    waiters.delete(sessionId);
-    interruptedLanes.add(sessionId);
-    waiter.settle({ kind: 'cancelled' });
+    if (expected) {
+      if (expected.sessionId !== sessionId) return;
+      cancelWaiterInstance(expected, markInterrupted);
+      return;
+    }
+    const active = waiters.get(sessionId);
+    if (active) cancelWaiterInstance(active, markInterrupted);
+    for (const waiter of [...settlingWaiters]) {
+      if (waiter.sessionId === sessionId) cancelWaiterInstance(waiter, markInterrupted);
+    }
+  };
+
+  const retireStaleRound = (groupId: string): string[] => {
+    const runtime = runtimes.get(groupId);
+    const round = runtime?.round;
+    if (!runtime || !round || scopeIsCurrent(round.scope)) return [];
+    round.cancelled = true;
+    runtime.round = null;
+    const retired = new Set<string>();
+    for (const sessionId of round.speakers.values()) {
+      if (sessionId) retired.add(sessionId);
+    }
+    for (const [sessionId, waiter] of [...waiters.entries()]) {
+      if (waiter.groupId !== groupId || waiter.roundId !== round.id) continue;
+      retired.add(sessionId);
+      cancelWaiterInstance(waiter, false);
+    }
+    for (const waiter of [...settlingWaiters]) {
+      if (waiter.groupId !== groupId || waiter.roundId !== round.id) continue;
+      retired.add(waiter.sessionId);
+      cancelWaiterInstance(waiter, false);
+    }
+    return [...retired];
+  };
+
+  const retireStaleLane = (sessionId: string, clientId: string | null): string[] => {
+    const active = waiters.get(sessionId);
+    const matches: LaneWaiter[] = [];
+    if (active && (clientId === null || active.clientId === clientId)) matches.push(active);
+    for (const waiter of settlingWaiters) {
+      if (waiter.sessionId === sessionId && (clientId === null || waiter.clientId === clientId)) matches.push(waiter);
+    }
+    if (matches.length === 0) return [];
+    const retired = new Set<string>();
+    for (const waiter of matches) {
+      if (waiter.roundId && runtimes.get(waiter.groupId)?.round?.id === waiter.roundId) {
+        for (const id of retireStaleRound(waiter.groupId)) retired.add(id);
+        continue;
+      }
+      if (scopeIsCurrent(waiter.scope)) continue;
+      cancelWaiterInstance(waiter, false);
+      retired.add(waiter.sessionId);
+    }
+    return [...retired];
   };
 
   const cancelRound = async (groupId: string, scope?: DataOwnerBroadcastScope): Promise<boolean> => {
@@ -815,7 +891,12 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     round.cancelled = true;
     const speakingSessionIds = [...round.speakers.values()].filter((id): id is string => id !== null);
     runtimeFor(groupId).round = null;
-    for (const sessionId of speakingSessionIds) cancelWaiter(sessionId);
+    for (const [, waiter] of [...waiters.entries()]) {
+      if (waiter.groupId === groupId && waiter.roundId === round.id) cancelWaiterInstance(waiter);
+    }
+    for (const waiter of [...settlingWaiters]) {
+      if (waiter.groupId === groupId && waiter.roundId === round.id) cancelWaiterInstance(waiter);
+    }
     await Promise.all(speakingSessionIds.map((sessionId) =>
       deps.abortLane(sessionId).catch((error) =>
         deps.log?.warn('Bot group lane abort failed', { groupId, error: String(error) }))));
@@ -828,56 +909,96 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     waiter: LaneWaiter,
     promise: Promise<TurnOutcome>,
     timeoutMs: number,
-  ): Promise<TurnOutcome> =>
-    new Promise<TurnOutcome>((resolve) => {
+  ): Promise<TurnOutcome> => {
+    if (waiter.state === 'settled' && waiter.settledOutcome) {
+      return Promise.resolve(waiter.settledOutcome);
+    }
+    if (waiter.state === 'cancelled') {
+      return Promise.resolve({ kind: 'cancelled' });
+    }
+    return new Promise<TurnOutcome>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | null = null;
       let remainingMs = timeoutMs;
       let runningSince: number | null = null;
       let finished = false;
-      const finish = (outcome: TurnOutcome) => {
-        finished = true;
+      const clearTimer = () => {
         if (timer !== null) clearTimeout(timer);
         timer = null;
+        runningSince = null;
+      };
+      const finish = (outcome: TurnOutcome) => {
+        if (finished) return;
+        finished = true;
+        clearTimer();
+        waiter.clearTimer = undefined;
         waiter.refreshPendingInteraction = undefined;
         resolve(outcome);
+      };
+      const isLive = () => {
+        if (waiter.state === 'active') return waiters.get(sessionId) === waiter;
+        if (waiter.state === 'settling') return settlingWaiters.has(waiter);
+        return false;
+      };
+      const cancelIfStale = () => {
+        if (waiter.state === 'settled' && waiter.settledOutcome) {
+          finish(waiter.settledOutcome);
+          return true;
+        }
+        if (isLive() && scopeIsCurrent(waiter.scope)) return false;
+        cancelWaiterInstance(waiter, false);
+        finish({ kind: 'cancelled' });
+        return true;
       };
       const arm = () => {
         runningSince = performance.now();
         timer = setTimeout(() => {
           timer = null;
-          if (deps.hasPendingInteraction?.(sessionId)) {
+          runningSince = null;
+          if (cancelIfStale()) return;
+          if (waiter.state === 'active' && deps.hasPendingInteraction?.(sessionId)) {
             refresh();
             return;
           }
-          if (waiters.get(sessionId) === waiter) waiters.delete(sessionId);
-          interruptedLanes.add(sessionId);
-          void deps.abortLane(sessionId).catch(() => undefined);
-          finish({ kind: 'failed', notice: 'member-timeout', failureCode: 'RUNTIME_TIMEOUT' });
+          const ownsLane = waiters.get(sessionId) === waiter || !waiters.has(sessionId);
+          const timedOut: TurnOutcome = { kind: 'failed', notice: 'member-timeout', failureCode: 'RUNTIME_TIMEOUT' };
+          completeWaiter(waiter, timedOut, 'settled');
+          if (ownsLane) {
+            interruptedLanes.add(sessionId);
+            void deps.abortLane(sessionId).catch(() => undefined);
+          }
+          finish(timedOut);
         }, remainingMs);
       };
       const refresh = () => {
-        if (finished) return;
-        if (deps.hasPendingInteraction?.(sessionId)) {
+        if (finished || cancelIfStale()) return;
+        if (waiter.state === 'active' && deps.hasPendingInteraction?.(sessionId)) {
           if (runningSince === null) return;
           remainingMs = Math.max(0, remainingMs - (performance.now() - runningSince));
-          runningSince = null;
-          if (timer !== null) clearTimeout(timer);
-          timer = null;
+          clearTimer();
         } else if (runningSince === null) {
           arm();
         }
       };
+      waiter.clearTimer = clearTimer;
       waiter.refreshPendingInteraction = refresh;
       refresh();
       void promise.then(finish);
     });
+  };
 
   const refreshPendingInteraction = (sessionId: string) => {
     const waiter = waiters.get(sessionId);
-    if (!waiter) return;
-    queueMicrotask(() => {
-      if (waiters.get(sessionId) === waiter) waiter.refreshPendingInteraction?.();
-    });
+    if (waiter) {
+      queueMicrotask(() => {
+        if (waiters.get(sessionId) === waiter) waiter.refreshPendingInteraction?.();
+      });
+    }
+    for (const settling of settlingWaiters) {
+      if (settling.sessionId !== sessionId) continue;
+      queueMicrotask(() => {
+        if (settlingWaiters.has(settling)) settling.refreshPendingInteraction?.();
+      });
+    }
   };
 
   const runMemberTurn = async (
@@ -896,8 +1017,9 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       await deps.syncLanePermission?.(lane.sessionId, member.botId);
     } catch (error) {
       deps.log?.warn('Bot group lane permission sync failed', { groupId: group.id, error: String(error) });
-      return round.cancelled ? { kind: 'cancelled' } : { kind: 'failed', notice: 'member-failed' };
+      return round.cancelled || !scopeIsCurrent(scope) ? { kind: 'cancelled' } : { kind: 'failed', notice: 'member-failed' };
     }
+    if (round.cancelled || !scopeIsCurrent(scope)) return { kind: 'cancelled' };
 
     const db = getDbClient().drizzle;
     const [seen] = await db
@@ -960,12 +1082,14 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
 
     return dispatchAndWait({
       groupId: group.id,
+      roundId: round.id,
+      scope,
       sessionId: lane.sessionId,
       prompt,
       attachments,
       clientId: BOT_GROUP_CLIENT_ID.memberTurn(group.id, createId(), member.botId),
       timeoutMs: turnTimeoutMs,
-      isCancelled: () => round.cancelled,
+      isCancelled: () => round.cancelled || !scopeIsCurrent(scope),
       afterDispatch: async () => {
         if (!scopeIsCurrent(scope)) return;
         await db
@@ -982,6 +1106,8 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
 
   const dispatchAndWait = async (turn: {
     groupId: string;
+    roundId?: string;
+    scope?: DataOwnerBroadcastScope;
     sessionId: string;
     prompt: string;
     attachments?: BotGroupAttachment[];
@@ -990,11 +1116,21 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     isCancelled: () => boolean;
     afterDispatch?: () => Promise<void>;
   }): Promise<TurnOutcome> => {
-    if (disposed) return { kind: 'cancelled' };
+    if (disposed || turn.isCancelled()) return { kind: 'cancelled' };
     let settle!: (outcome: TurnOutcome) => void;
     const settled = new Promise<TurnOutcome>((resolve) => { settle = resolve; });
     const readyToAbort = Promise.withResolvers<boolean>();
-    const waiter: LaneWaiter = { groupId: turn.groupId, clientId: turn.clientId, accepted: false, readyToAbort: readyToAbort.promise, settle };
+    const waiter: LaneWaiter = {
+      groupId: turn.groupId,
+      roundId: turn.roundId,
+      scope: turn.scope,
+      sessionId: turn.sessionId,
+      clientId: turn.clientId,
+      accepted: false,
+      state: 'active',
+      readyToAbort: readyToAbort.promise,
+      settle,
+    };
     cancelWaiter(turn.sessionId);
     waiters.set(turn.sessionId, waiter);
     let dispatched: DispatchResult;
@@ -1016,14 +1152,20 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     readyToAbort.resolve(dispatched.ok);
     if (!dispatched.ok) {
       if (waiters.get(turn.sessionId) === waiter) waiters.delete(turn.sessionId);
-      deps.log?.warn('Bot group turn was not accepted', { groupId: turn.groupId, errorCode: dispatched.errorCode });
+      settlingWaiters.delete(waiter);
+      if (waiter.state === 'active' || waiter.state === 'settling') waiter.state = 'cancelled';
       if (turn.isCancelled()) return { kind: 'cancelled' };
+      deps.log?.warn('Bot group turn was not accepted', { groupId: turn.groupId, errorCode: dispatched.errorCode });
       return { kind: 'failed', notice: dispatched.errorCode === 'BOT_GROUP_WORKDIR_UNAVAILABLE' ? 'workdir-unavailable' : 'member-failed',
         ...(dispatched.errorCode !== 'BOT_GROUP_WORKDIR_UNAVAILABLE' ? { failureCode: botGroupRuntimeFailureCode({ code: dispatched.errorCode, message: dispatched.message }) } : {}) };
     }
+    if (turn.isCancelled()) {
+      cancelWaiter(turn.sessionId, waiter, false);
+      return { kind: 'cancelled' };
+    }
     await turn.afterDispatch?.().catch(() => undefined);
     if (turn.isCancelled()) {
-      if (waiters.get(turn.sessionId) === waiter) cancelWaiter(turn.sessionId);
+      cancelWaiter(turn.sessionId, waiter, false);
       return { kind: 'cancelled' };
     }
     return waitForTurn(turn.sessionId, waiter, settled, turn.timeoutMs);
@@ -1038,7 +1180,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     subject?: string;
   }): Promise<void> => {
     const runtime = runtimeFor(input.groupId);
-    const round: ActiveRound = { id: createId(), cancelled: false, speakers: new Map(), dropped: new Set() };
+    const round: ActiveRound = { id: createId(), cancelled: false, scope: input.scope, speakers: new Map(), dropped: new Set() };
     runtime.round = round;
     emit(input.groupId, 'round', input.scope);
     let posted = 0;
@@ -1474,6 +1616,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
         withRequestAttachments = false;
         const outcome = await dispatchAndWait({
           groupId,
+          scope,
           sessionId: lane.sessionId,
           prompt: brief,
           attachments,
@@ -1652,25 +1795,36 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
 
   const settleLaneTurn = async (terminal: BotGroupLaneTerminal): Promise<boolean> => {
     const waiter = waiters.get(terminal.sessionId);
-    if (!waiter) return false;
+    if (!waiter || waiter.state !== 'active') return false;
     if (terminal.activeInputClientId !== null) {
       if (terminal.activeInputClientId !== waiter.clientId) return false;
     } else if (!waiter.accepted) {
       return false;
     }
+    if (!scopeIsCurrent(waiter.scope)) {
+      retireStaleLane(terminal.sessionId, waiter.clientId);
+      return false;
+    }
     waiters.delete(terminal.sessionId);
+    waiter.state = 'settling';
+    settlingWaiters.add(waiter);
+    const deliver = (outcome: TurnOutcome): boolean => {
+      if (waiter.state !== 'settling' || disposed || !scopeIsCurrent(waiter.scope)) {
+        if (waiter.state === 'settling') cancelWaiterInstance(waiter, false);
+        return false;
+      }
+      return completeWaiter(waiter, outcome, 'settled');
+    };
     if (terminal.outcome === 'error') {
       if (terminal.undispatched) await deps.abortLane(terminal.sessionId).catch(() => undefined);
-      waiter.settle({ kind: 'failed', notice: 'member-failed', failureCode: terminal.failureCode ?? 'RUNTIME_ERROR' });
-      return true;
+      return deliver({ kind: 'failed', notice: 'member-failed', failureCode: terminal.failureCode ?? 'RUNTIME_ERROR' });
     }
     let text = terminal.resultText;
     if (!text.trim() && terminal.resultMessageClientId) {
       const read = deps.readReplyText ?? readPersistedReplyText;
       text = (await read(terminal.sessionId, terminal.resultMessageClientId).catch(() => null)) ?? '';
     }
-    waiter.settle(isBotGroupNoReplyText(text) ? { kind: 'silent' } : { kind: 'reply', text: text.trim() });
-    return true;
+    return deliver(isBotGroupNoReplyText(text) ? { kind: 'silent' } : { kind: 'reply', text: text.trim() });
   };
 
   const listGroups = async (): Promise<BotGroupListResult> => {
@@ -1727,10 +1881,14 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
   };
 
   const runtimeOf = (groupId: string) => runtimes.get(groupId);
+  const activeRuntimeOf = (groupId: string) => {
+    retireStaleRound(groupId);
+    return runtimes.get(groupId);
+  };
   const forgetRuntime = (groupId: string) => { runtimes.delete(groupId); };
   const { createGroup, updateGroup, setMembers, deleteGroup, continueRound, stopRound } = createLocalGroupRoomCommands({
     db: getDbClient, now, createId, captureScope, emit, serialize, readGroup, readMembers, latestMessages,
-    runtime: runtimeOf, forgetRuntime,
+    runtime: activeRuntimeOf, forgetRuntime,
     cancelRound, cancelPlanning, haltStep, stopPlan, startRound,
     get validateProjectDir() { return deps.validateProjectDir; }, get closeLanes() { return deps.closeLanes; },
     trashGroupFolder: id => deps.workDir?.trashGroupFolder(id) ?? Promise.resolve(), log: deps.log,
@@ -1906,6 +2064,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       runtimes.delete(groupId);
     }
     for (const sessionId of [...waiters.keys()]) cancelWaiter(sessionId);
+    for (const waiter of [...settlingWaiters]) cancelWaiterInstance(waiter);
   };
 
   const abortTurn = async (sessionId: string, waiter: LaneWaiter) => {
@@ -1925,7 +2084,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
   };
 
   const localRooms = Object.freeze({ serialize, createGroup, updateGroup, setMembers, deleteGroup, continueRound, stopRound, cancelRound, drain,
-    runtime: runtimeOf, forgetRuntime, cancelPlanning, haltStep, stopPlan, startRound });
+    runtime: runtimeOf, retireStaleRound, retireStaleLane, forgetRuntime, cancelPlanning, haltStep, stopPlan, startRound });
   return { localRooms, service: {
     listGroups,
     getGroup,

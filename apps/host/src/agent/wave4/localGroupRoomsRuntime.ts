@@ -37,7 +37,14 @@ export function createLocalGroupRoomsRuntime(sources: LocalGroupRoomsSources) {
   let settleLaneTurn: ((terminal: BotGroupLaneTerminal) => Promise<boolean>) | undefined;
   let bindings: HostGroupExecutionBindings | undefined;
   const scopes = new WeakMap<DataOwnerBroadcastScope, number>();
-  const lanes = new Map<string, number>();
+  const lanes = new Map<string, { readonly clientId: string; readonly generation: number }>();
+  const clearStaleLanes = (sessionIds: Iterable<string>) => {
+    const currentGeneration = sources.holdGeneration();
+    for (const sessionId of sessionIds) {
+      const active = lanes.get(sessionId);
+      if (active && active.generation !== currentGeneration) lanes.delete(sessionId);
+    }
+  };
   const owned = (scope: DataOwnerBroadcastScope) =>
     !retired && isDataOwnerBroadcastScopeCurrent(ownerScope) && isDataOwnerBroadcastScopeCurrent(scope);
   const deliverable = () => owned(ownerScope) && sources.canDeliver();
@@ -62,9 +69,21 @@ export function createLocalGroupRoomsRuntime(sources: LocalGroupRoomsSources) {
     const { runtime, projects } = bound;
     const created = createBotGroupChatRuntime({
       ...runtime,
-      dispatch(params) {
-        lanes.set(params.targetSessionId, sources.holdGeneration());
-        return runtime.dispatch(params);
+      async dispatch(params) {
+        const generation = sources.holdGeneration();
+        if (!writable()) return { ok: false as const, errorCode: 'OWNER_CHANGED', message: 'Local group rooms retired' };
+        const entry = { clientId: params.clientId, generation };
+        lanes.set(params.targetSessionId, entry);
+        try {
+          const result = await runtime.dispatch(params);
+          if (!result.ok || generation !== sources.holdGeneration() || !writable()) {
+            if (lanes.get(params.targetSessionId) === entry) lanes.delete(params.targetSessionId);
+          }
+          return result;
+        } catch (error) {
+          if (lanes.get(params.targetSessionId) === entry) lanes.delete(params.targetSessionId);
+          throw error;
+        }
       },
       decidePlan: bound.decidePlan, prepareAttachments: bound.prepareAttachments,
       executorProject: projects.executorProject, validateProjectDir: validateGroupProjectDir,
@@ -102,8 +121,23 @@ export function createLocalGroupRoomsRuntime(sources: LocalGroupRoomsSources) {
       captureScope: guarded(capture),
       emit: (groupId, change, scope) => notify({ groupId, change }, scope),
       serialize: (room, run) => { check(); assertWritable(); return port.serialize(room, run); },
-      runtime: port.runtime, forgetRuntime: guarded(port.forgetRuntime),
-      cancelRound: guarded(port.cancelRound), cancelPlanning: guarded(port.cancelPlanning),
+      runtime: (room) => {
+        check();
+        assertWritable();
+        clearStaleLanes(port.retireStaleRound(room));
+        return port.runtime(room);
+      },
+      forgetRuntime: guarded(port.forgetRuntime),
+      cancelRound: guarded(async (room, scope) => {
+        const snapshot = [...(port.runtime(room)?.round?.speakers.values() ?? [])]
+          .filter((id): id is string => typeof id === 'string')
+          .map(id => [id, lanes.get(id)] as const);
+        const cancelled = await port.cancelRound(room, scope);
+        for (const [id, entry] of snapshot) {
+          if (entry && lanes.get(id) === entry) lanes.delete(id);
+        }
+        return cancelled;
+      }), cancelPlanning: guarded(port.cancelPlanning),
       haltStep: guarded(port.haltStep), stopPlan: guarded(port.stopPlan), startRound: guarded(port.startRound),
       validateProjectDir: guarded(validateGroupProjectDir),
       closeLanes: guarded(async (ids: string[]) => { await bound.runtime.closeLanes?.(ids); }),
@@ -130,10 +164,17 @@ export function createLocalGroupRoomsRuntime(sources: LocalGroupRoomsSources) {
   }
 
   async function settle(terminal: BotGroupLaneTerminal) {
-    const born = lanes.get(terminal.sessionId);
-    if (!settleLaneTurn || born !== sources.holdGeneration() || !writable()) return false;
+    const active = lanes.get(terminal.sessionId);
+    if (!settleLaneTurn || !active) return false;
+    if (terminal.activeInputClientId !== null && terminal.activeInputClientId !== active.clientId) return false;
+    if (active.generation !== sources.holdGeneration()) {
+      lanes.delete(terminal.sessionId);
+      clearStaleLanes(rooms?.retireStaleLane(terminal.sessionId, active.clientId) ?? []);
+      return false;
+    }
+    if (!writable()) return false;
     const accepted = await settleLaneTurn(terminal);
-    if (accepted) lanes.delete(terminal.sessionId);
+    if (accepted && lanes.get(terminal.sessionId) === active) lanes.delete(terminal.sessionId);
     return accepted;
   }
 

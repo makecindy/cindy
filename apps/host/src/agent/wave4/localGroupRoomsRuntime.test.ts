@@ -55,7 +55,7 @@ async function fixture(context: TestContext) {
   const profile = path.join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
   fs.mkdirSync(profile, { recursive: true });
   fs.mkdirSync(path.join(root, 'retired'));
-  const state = { held: false, generation: 0, connected: true, revision: 0, beforeTx: async (_name: string) => {}, afterTx() {} };
+  const state = { held: false, generation: 0, connected: true, revision: 0, pendingInteraction: false, beforeTx: async (_name: string) => {}, afterTx() {} };
   const gate = await admitHostProfile(profile, root, { target: profile, importSource: path.join(root, 'retired'),
     assertCurrent() {}, async verifyRetirement(profile) { return { profile, inventory: 'complete', writerPids: [],
       telegram: 'unused', discord: 'unused', feishu: 'unused' }; } }, () => state.held);
@@ -105,7 +105,12 @@ async function fixture(context: TestContext) {
   const dispatches: Dispatch[] = [];
   const stopped: string[] = [];
   const warnings: string[] = [];
-  const maker = { lane: async (_input: Lane) => {}, dispatch: async (_input: Dispatch) => {} };
+  const pendingQueries: string[] = [];
+  const maker = {
+    lane: async (_input: Lane) => {},
+    dispatch: async (_input: Dispatch) => {},
+    afterAccepted: async (_input: Dispatch) => {},
+  };
   const localGroupRooms: LocalGroupRoomsStartupInput = {
     translate: key => key === 'bots.groupChat.mask.catchup.main' ? '群聊' : key,
     log: { warn: message => warnings.push(message) }, drainTimeoutMs: 200,
@@ -119,13 +124,15 @@ async function fixture(context: TestContext) {
             check();
             dispatches.push(input);
             await input.onAccepted();
+            await maker.afterAccepted(input);
             return { ok: true, targetSessionId: input.targetSessionId, wakeKind: 'queued' };
           },
           isGroupInputLive: (id, clientId) => dispatches.some(item => item.targetSessionId === id && item.clientId === clientId),
           async stopGroupInput(id) { stopped.push(id); }, async closeRuntime(id) { stopped.push('close:' + id); },
         },
         authority: createHostGroupToolAuthority(key => key), maker: () => null, companionCanClaim: () => false,
-        readPrimaryRoute: unexpected, openDefaults: unexpected, readLocalActivity: unexpected, pendingInteraction: () => false,
+        readPrimaryRoute: unexpected, openDefaults: unexpected, readLocalActivity: unexpected,
+        pendingInteraction: sessionId => { pendingQueries.push(sessionId); return state.pendingInteraction; },
         worktree: createHostWorktreeLifecycle(profile), sessionCreated: unexpected, sessionPatched: unexpected,
         decidePlan: async () => null, translate: key => key, log: { warn: message => warnings.push(message) },
       });
@@ -194,8 +201,8 @@ async function fixture(context: TestContext) {
   }
   checkDelays();
   return { t, root, profile, client, owners, sources, handle, inputs, localGroupRooms, state, live, events, lanes, dispatches, stopped,
-    warnings, maker, gate, ownerId, registerWindow, run, create, endRound, reply, messages, changes, navigate,
-    hold() { state.generation++; state.held = true; } };
+    warnings, pendingQueries, maker, gate, ownerId, registerWindow, run, create, endRound, reply, messages, changes, navigate,
+    hold() { state.generation++; state.held = true; }, release() { state.held = false; } };
 }
 
 test('all six local operations run through the single owner registration with host naming and owner notifications', async t => {
@@ -543,4 +550,399 @@ test('startHostProductionOwnerWithLocalGroupRooms keeps O2 fallback and refuses 
   assert.equal(f.events.length, eventsAfterDispose);
   await assert.rejects(f.run('create', { name: '退役后建群', botIds: ['one', 'two'] }));
   assert.equal(f.client.drizzle.select().from(botGroups).all().length, 2);
+});
+
+const MEMBER_TURN_TIMEOUT_MS = 2 * 60 * 60_000;
+
+function observeMemberTimers(t: TestContext) {
+  const timers: Array<{ handle: ReturnType<typeof setTimeout>; cleared: boolean }> = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delayMs?: number, ...args: unknown[]) => {
+    const handle = origSetTimeout(fn, delayMs, ...args);
+    if (delayMs === MEMBER_TURN_TIMEOUT_MS) timers.push({ handle, cleared: false });
+    return handle;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((handle?: ReturnType<typeof setTimeout>) => {
+    const found = timers.find(item => item.handle === handle);
+    if (found) found.cleared = true;
+    return origClearTimeout(handle);
+  }) as typeof clearTimeout;
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+  return timers;
+}
+
+for (const terminalTiming of ['during-hold', 'after-release', 'never'] as const) {
+  test(`continue after hold and release retires stale round (${terminalTiming}) without auto-replay and keeps same-gen idempotency`, async t => {
+    const timers = observeMemberTimers(t);
+    const f = await fixture(t);
+    const groupId = await f.create(`恢复-${terminalTiming}`);
+    f.endRound(groupId, ['one']);
+    assert.deepEqual(await f.run('continue', groupId), { ok: true });
+    await until(() => f.dispatches.length === 1 && timers.length === 1);
+    const first = f.dispatches[0];
+    const firstTimer = timers[0];
+    assert.equal(firstTimer.cleared, false);
+    const eventsBeforeHold = f.events.length;
+
+    f.hold();
+    if (terminalTiming === 'during-hold') {
+      assert.equal(await f.reply(first, '持锁期迟到'), false);
+      await turns();
+      assert.equal(firstTimer.cleared, true);
+      assert.equal(f.events.length, eventsBeforeHold);
+      assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot'), []);
+    }
+
+    f.release();
+    await turns();
+    assert.equal(f.dispatches.length, 1);
+    assert.equal(f.events.length, eventsBeforeHold);
+    assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot'), []);
+
+    if (terminalTiming === 'after-release') {
+      assert.equal(await f.reply(first, '释放后迟到'), false);
+      await turns();
+      assert.equal(firstTimer.cleared, true);
+      assert.equal(f.events.length, eventsBeforeHold);
+      assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot'), []);
+    }
+
+    assert.deepEqual(await f.run('continue', groupId), { ok: true });
+    await until(() => f.dispatches.length === 2 && timers.length === 2);
+    assert.equal(firstTimer.cleared, true);
+    const second = f.dispatches[1];
+    const secondTimer = timers[1];
+    assert.equal(second.targetSessionId, first.targetSessionId);
+    assert.notEqual(second.clientId, first.clientId);
+    assert.equal(secondTimer.cleared, false);
+
+    assert.deepEqual(await f.run('continue', groupId), { ok: true });
+    await turns();
+    assert.equal(f.dispatches.length, 2);
+
+    const eventsBeforeStale = f.events.length;
+    assert.equal(await f.reply(first, '旧代再迟到'), false);
+    await turns();
+    assert.equal(f.events.length, eventsBeforeStale);
+    assert.equal(secondTimer.cleared, false);
+    assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot'), []);
+
+    assert.equal(await f.reply(second, `新代回复-${terminalTiming}`), true);
+    await until(() => f.messages(groupId).filter(row => row.kind === 'round-end').length === 2);
+    assert.equal(secondTimer.cleared, true);
+    const persisted = f.messages(groupId).filter(row => row.authorKind === 'bot');
+    assert.deepEqual(persisted.map(row => [row.authorBotId, row.content]), [['one', `新代回复-${terminalTiming}`]]);
+    assert.deepEqual(f.stopped, []);
+  });
+}
+
+test('startHostProductionOwnerWithLocalGroupRooms recovers after hold and release when no terminal ever arrives', async t => {
+  const timers = observeMemberTimers(t);
+  const f = await fixture(t);
+  await f.handle.dispose();
+  const started = startHostProductionOwnerWithLocalGroupRooms(
+    await f.owners.beginStartup(),
+    f.sources,
+    {
+      ownerId: f.ownerId, accountEpoch: f.live.owner.ownerGeneration, accountRealm: f.live.realm,
+      fallbackRegion: () => 'global', startupLease: f.live.originalLease, originalDatabase: f.live.database,
+      originalGraph: f.live.graph,
+      readCurrent: () => ({ graph: f.live.graph, lease: f.state.connected ? f.live.originalLease : null }),
+      queue: f.live.queue, worktrees: () => f.inputs.worktrees, assertWritable: f.inputs.assertWritable,
+      registerWave4OwnerPorts: f.owners.registerOwnerPorts, captureWave4: f.owners.capture,
+      onCompensationError: unexpected, iconPartition: { credentials: { read: unexpected, write: unexpected }, outbound: unexpected },
+      orca: { endTeam: unexpected }, drainHistories: unexpected, closeRuntime: unexpected,
+      disposeSession: unexpected, clearSessionIntent: unexpected, pinned: unexpected,
+      markManuallyRenamed: unexpected, acknowledgeSessionRead: unexpected,
+    },
+    {
+      translate: f.localGroupRooms.translate, log: f.localGroupRooms.log, drainTimeoutMs: 200,
+      deviceId: () => 'device', bindExecution: () => scope => f.localGroupRooms.bind(scope.current),
+    },
+  );
+  assert.ok(started);
+  t.after(started.dispose);
+  f.registerWindow();
+
+  const groupId = await f.create('主入口无终态恢复');
+  f.endRound(groupId, ['one']);
+  assert.deepEqual(await f.run('continue', groupId), { ok: true });
+  await until(() => f.dispatches.length === 1 && timers.length === 1);
+  const first = f.dispatches[0];
+  const firstTimer = timers[0];
+
+  f.hold();
+  f.release();
+  await turns();
+  assert.equal(f.dispatches.length, 1);
+
+  assert.deepEqual(await f.run('continue', groupId), { ok: true });
+  await until(() => f.dispatches.length === 2 && timers.length === 2);
+  assert.equal(firstTimer.cleared, true);
+  const second = f.dispatches[1];
+  assert.notEqual(second.clientId, first.clientId);
+
+  assert.equal(await started.settleLocalGroupTurn!({
+    sessionId: first.targetSessionId, activeInputClientId: first.clientId, outcome: 'done', resultText: '过期回复',
+  }), false);
+  await turns();
+  assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot'), []);
+
+  assert.equal(await started.settleLocalGroupTurn!({
+    sessionId: second.targetSessionId, activeInputClientId: second.clientId, outcome: 'done', resultText: '主入口新回复',
+  }), true);
+  await until(() => f.messages(groupId).filter(row => row.kind === 'round-end').length === 2);
+  assert.equal(timers[1].cleared, true);
+  assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot').map(row => row.content), ['主入口新回复']);
+});
+
+test('in-flight dispatch returning late across hold and second hold never clears or aborts newer same-lane waiter', async t => {
+  const timers = observeMemberTimers(t);
+  const f = await fixture(t);
+  const groupId = await f.create('在途派发与再次持锁');
+  f.endRound(groupId, ['one']);
+
+  const firstDispatchReturn = Promise.withResolvers<void>();
+  const firstDispatchEntered = Promise.withResolvers<void>();
+  let callIndex = 0;
+  f.maker.afterAccepted = async () => {
+    callIndex++;
+    if (callIndex === 1) {
+      firstDispatchEntered.resolve();
+      await firstDispatchReturn.promise;
+    }
+  };
+
+  try {
+    assert.deepEqual(await f.run('continue', groupId), { ok: true });
+    await firstDispatchEntered.promise;
+    assert.equal(f.dispatches.length, 1);
+    const first = f.dispatches[0];
+
+    f.hold();
+    f.release();
+    await turns();
+    assert.equal(f.dispatches.length, 1);
+
+    assert.deepEqual(await f.run('continue', groupId), { ok: true });
+    await until(() => f.dispatches.length === 2 && timers.length === 1);
+    const second = f.dispatches[1];
+    const secondTimer = timers[0];
+    assert.equal(second.targetSessionId, first.targetSessionId);
+    assert.notEqual(second.clientId, first.clientId);
+
+    const eventsBeforeLateReturn = f.events.length;
+    firstDispatchReturn.resolve();
+    await turns();
+    assert.equal(secondTimer.cleared, false);
+    assert.equal(f.events.length, eventsBeforeLateReturn);
+    assert.deepEqual(f.stopped, []);
+    assert.equal(await f.reply(first, '旧在途迟到'), false);
+    assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot'), []);
+
+    f.hold();
+    f.release();
+    await turns();
+    assert.equal(f.dispatches.length, 2);
+
+    assert.deepEqual(await f.run('continue', groupId), { ok: true });
+    await until(() => f.dispatches.length === 3 && timers.length === 2);
+    assert.equal(secondTimer.cleared, true);
+    const third = f.dispatches[2];
+    const thirdTimer = timers[1];
+    assert.equal(third.targetSessionId, first.targetSessionId);
+    assert.notEqual(third.clientId, first.clientId);
+    assert.notEqual(third.clientId, second.clientId);
+
+    assert.equal(await f.reply(first, '一代迟到'), false);
+    assert.equal(await f.reply(second, '二代迟到'), false);
+    await turns();
+    assert.equal(thirdTimer.cleared, false);
+    assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot'), []);
+
+    assert.equal(await f.reply(third, '三代合法回复'), true);
+    await until(() => f.messages(groupId).filter(row => row.kind === 'round-end').length === 2);
+    assert.equal(thirdTimer.cleared, true);
+    assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot').map(row => row.content), ['三代合法回复']);
+    assert.deepEqual(f.stopped, []);
+  } finally {
+    firstDispatchReturn.resolve();
+  }
+});
+
+test('pendingInteraction paused round retires cleanly after hold and release without blocking continue', async t => {
+  const timers = observeMemberTimers(t);
+  const f = await fixture(t);
+  const groupId = await f.create('等待交互后恢复');
+  f.endRound(groupId, ['one']);
+  f.state.pendingInteraction = true;
+
+  assert.deepEqual(await f.run('continue', groupId), { ok: true });
+  await until(() => f.dispatches.length === 1 && f.pendingQueries.includes(`lane-${groupId}-one`));
+  const first = f.dispatches[0];
+  assert.equal(timers.length, 0);
+
+  f.hold();
+  f.release();
+  await turns();
+  assert.equal(f.dispatches.length, 1);
+
+  f.state.pendingInteraction = false;
+  assert.deepEqual(await f.run('continue', groupId), { ok: true });
+  await until(() => f.dispatches.length === 2 && timers.length === 1);
+  const second = f.dispatches[1];
+  assert.notEqual(second.clientId, first.clientId);
+
+  assert.equal(await f.reply(first, '旧交互回复'), false);
+  assert.equal(await f.reply(second, '新交互恢复回复'), true);
+  await until(() => f.messages(groupId).filter(row => row.kind === 'round-end').length === 2);
+  assert.equal(timers[0].cleared, true);
+  assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot').map(row => row.content), ['新交互恢复回复']);
+});
+
+test('controls: normal two rounds, stop vs drain abort channels, owner switch, and unaffected sibling group remain isolated', async t => {
+  const timers = observeMemberTimers(t);
+  const f = await fixture(t);
+  const normalGroup = await f.create('正常两轮');
+  f.endRound(normalGroup, ['one']);
+  assert.deepEqual(await f.run('continue', normalGroup), { ok: true });
+  await until(() => f.dispatches.length === 1 && timers.length === 1);
+  const r1 = f.dispatches[0];
+  assert.equal(await f.reply(r1, '正常回合1'), true);
+  await until(() => f.messages(normalGroup).filter(row => row.kind === 'round-end').length === 2);
+  assert.equal(timers[0].cleared, true);
+
+  assert.deepEqual(await f.run('continue', normalGroup), { ok: true });
+  await until(() => f.dispatches.length === 2 && timers.length === 2);
+  const r2 = f.dispatches[1];
+  assert.notEqual(r2.clientId, r1.clientId);
+  assert.equal(await f.reply(r2, '正常回合2'), true);
+  await until(() => f.messages(normalGroup).filter(row => row.kind === 'round-end').length === 3);
+  assert.equal(timers[1].cleared, true);
+  assert.deepEqual(f.messages(normalGroup).filter(row => row.authorKind === 'bot').map(row => row.content), ['正常回合1', '正常回合2']);
+
+  const stopGroup = await f.create('显式停止通道');
+  f.endRound(stopGroup, ['one']);
+  assert.deepEqual(await f.run('continue', stopGroup), { ok: true });
+  await until(() => f.dispatches.length === 3 && timers.length === 3);
+  const stopFirst = f.dispatches[2];
+  f.hold();
+  f.release();
+  assert.deepEqual(await f.run('stop', stopGroup), { ok: true });
+  await turns();
+  assert.equal(timers[2].cleared, true);
+  assert.deepEqual(f.stopped, [`close:lane-${stopGroup}-one`]);
+  assert.deepEqual(await f.run('continue', stopGroup), { ok: true });
+  await until(() => f.dispatches.length === 4 && timers.length === 4);
+  assert.notEqual(f.dispatches[3].clientId, stopFirst.clientId);
+  assert.equal(await f.reply(f.dispatches[3], '停后恢复'), true);
+  await until(() => f.messages(stopGroup).filter(row => row.kind === 'round-end').length === 2);
+
+  const staleGroup = await f.create('失权群A');
+  const siblingGroup = await f.create('未失权群B');
+  f.endRound(staleGroup, ['one']);
+  f.endRound(siblingGroup, ['two']);
+  assert.deepEqual(await f.run('continue', staleGroup), { ok: true });
+  await until(() => f.dispatches.length === 5 && timers.length === 5);
+  const staleA = f.dispatches[4];
+  f.hold();
+  f.release();
+
+  assert.deepEqual(await f.run('continue', siblingGroup), { ok: true });
+  await until(() => f.dispatches.length === 6 && timers.length === 6);
+  const liveB = f.dispatches[5];
+  const liveBTimer = timers[5];
+
+  assert.equal(await f.reply(staleA, '群A旧代迟到'), false);
+  assert.deepEqual(await f.run('continue', staleGroup), { ok: true });
+  await until(() => f.dispatches.length === 7 && timers.length === 7);
+  const liveA = f.dispatches[6];
+  assert.notEqual(liveA.clientId, staleA.clientId);
+  assert.equal(liveBTimer.cleared, false);
+
+  assert.equal(await f.reply(liveB, '群B未受干扰'), true);
+  await until(() => f.messages(siblingGroup).filter(row => row.kind === 'round-end').length === 2);
+  assert.equal(liveBTimer.cleared, true);
+  assert.deepEqual(f.messages(siblingGroup).filter(row => row.authorKind === 'bot').map(row => row.content), ['群B未受干扰']);
+
+  assert.equal(await f.reply(liveA, '群A新代回复'), true);
+  await until(() => f.messages(staleGroup).filter(row => row.kind === 'round-end').length === 2);
+  assert.deepEqual(f.messages(staleGroup).filter(row => row.authorKind === 'bot').map(row => row.content), ['群A新代回复']);
+
+  const drainGroup = await f.create('切主排空');
+  f.endRound(drainGroup, ['one']);
+  assert.deepEqual(await f.run('continue', drainGroup), { ok: true });
+  await until(() => f.dispatches.length === 8 && timers.length === 8);
+  const beforeDrain = f.dispatches[7];
+  const drainStoppedBefore = f.stopped.length;
+  await f.handle.dispose();
+  assert.equal(timers[7].cleared, true);
+  assert.deepEqual(f.stopped.slice(drainStoppedBefore), [`lane-${drainGroup}-one`]);
+  assert.equal(await f.reply(beforeDrain, '退役后迟到'), false);
+  assert.deepEqual(f.messages(drainGroup).filter(row => row.authorKind === 'bot'), []);
+
+  const reopened = completeProductionOwnerWithLocalGroupRooms(await f.owners.beginStartup(), f.sources, f.inputs, f.localGroupRooms);
+  t.after(reopened.dispose);
+  f.registerWindow();
+  assert.deepEqual(await f.run('continue', drainGroup), { ok: true });
+  await until(() => f.dispatches.length === 9 && timers.length === 9);
+  const afterReopen = f.dispatches[8];
+  assert.notEqual(afterReopen.clientId, beforeDrain.clientId);
+  assert.equal(await reopened.settleLocalGroupTurn!({
+    sessionId: afterReopen.targetSessionId, activeInputClientId: afterReopen.clientId, outcome: 'done', resultText: '新主恢复',
+  }), true);
+  await until(() => f.messages(drainGroup).filter(row => row.kind === 'round-end').length === 2);
+  assert.deepEqual(f.messages(drainGroup).filter(row => row.authorKind === 'bot').map(row => row.content), ['新主恢复']);
+});
+
+test('early terminal arriving before dispatch returns settles once, rejects duplicate, and preserves hold revocation', async t => {
+  const f = await fixture(t);
+  const groupId = await f.create('早到终态与拒重');
+  f.endRound(groupId, ['one']);
+
+  const releaseDispatch = Promise.withResolvers<void>();
+  const earlySettled: boolean[] = [];
+  const duplicateSettled: boolean[] = [];
+  let mode: 'early' | 'hold' = 'early';
+  f.maker.afterAccepted = async input => {
+    if (mode === 'early') {
+      earlySettled.push(await f.reply(input, '本机早到回复'));
+      duplicateSettled.push(await f.reply(input, '本机重复回复'));
+      await releaseDispatch.promise;
+    } else {
+      f.hold();
+      earlySettled.push(await f.reply(input, '持锁早到回复'));
+    }
+  };
+
+  try {
+    assert.deepEqual(await f.run('continue', groupId), { ok: true });
+    await until(() => earlySettled.length === 1 && duplicateSettled.length === 1);
+    assert.deepEqual(earlySettled, [true]);
+    assert.deepEqual(duplicateSettled, [false]);
+    releaseDispatch.resolve();
+    await until(() => f.messages(groupId).filter(row => row.kind === 'round-end').length === 2);
+    assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot').map(row => row.content), ['本机早到回复']);
+
+    mode = 'hold';
+    assert.deepEqual(await f.run('continue', groupId), { ok: true });
+    await until(() => earlySettled.length === 2);
+    assert.equal(earlySettled[1], false);
+    f.release();
+    await turns();
+    assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot').map(row => row.content), ['本机早到回复']);
+
+    f.maker.afterAccepted = async () => {};
+    assert.deepEqual(await f.run('continue', groupId), { ok: true });
+    await until(() => f.dispatches.length === 3);
+    assert.equal(await f.reply(f.dispatches[2], '失权后恢复回复'), true);
+    await until(() => f.messages(groupId).filter(row => row.kind === 'round-end').length === 3);
+    assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot').map(row => row.content), ['本机早到回复', '失权后恢复回复']);
+  } finally {
+    releaseDispatch.resolve();
+  }
 });
