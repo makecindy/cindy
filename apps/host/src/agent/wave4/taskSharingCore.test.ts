@@ -87,6 +87,9 @@ async function setup(context: TestContext) {
     afterSettingsPublish: undefined as (() => void) | undefined,
     beforeServerRequest: undefined as ((route: string, method: string) => Promise<void> | void) | undefined,
     serverCalls: [] as Array<{ route: string; method: string }>,
+    statuses: new Set<(status: string) => void>(),
+    nextBind: Promise.withResolvers<void>(),
+    nextFailure: Promise.withResolvers<unknown>(),
     bindCount: 0,
     unbindCount: 0,
     closeCount: 0,
@@ -227,6 +230,10 @@ async function setup(context: TestContext) {
     },
   };
   const crossAccount = {
+    onStatusChange(listener: (status: string) => void) {
+      state.statuses.add(listener);
+      return () => state.statuses.delete(listener);
+    },
     getConnectionEpoch: () => state.linkEpoch,
     getStatus: () => (state.online ? 'online' : 'offline'),
     getSelfDeviceId: () => 'host-self',
@@ -253,6 +260,7 @@ async function setup(context: TestContext) {
     bindSharedTaskHandler: handler => {
       state.bindCount++;
       state.boundHandler = handler;
+      state.nextBind.resolve();
       return () => {
         if (state.failUnbind) throw new Error('unbind failed');
         state.unbindCount++;
@@ -431,7 +439,7 @@ async function setup(context: TestContext) {
         queue: () => undefined,
         interaction: () => undefined,
         changed: id => state.changed.push(id),
-        refreshFailed() {},
+        refreshFailed(error) { state.nextFailure.resolve(error); },
       },
       ...overrides,
     });
@@ -971,6 +979,162 @@ test('batchTwoSources enforces real encrypted-only, dedicated-relay, account/reg
   await assert.rejects(core.startSharing(), /SharedTask network unavailable/);
   assert.equal(f.state.serverCalls.length, callsAfterNormal);
   f.transportSource.encryptedMember = undefined;
+});
+
+test('background reconnect restores guest and paired access without a local command and never renews old grants', async t => {
+  const f = await setup(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const core = f.makeCore();
+  const win = f.openWindow('owner');
+  await core.startSharing();
+  await core.sharedTaskCommand(win.makeRequest(), win.grant, 'shared-task:account', {
+    action: 'settings', guestDelegation: true,
+  });
+  const opened = await core.sharedTaskCommand(win.makeRequest(), win.grant, 'maker:shared-task', {
+    action: 'open', sessionId: 'lead',
+  }) as { sharedTaskId: string };
+  const sharedTaskId = opened.sharedTaskId;
+  const snapshot = f.state.snapshots.find(item => item.sharedTaskId === sharedTaskId)!;
+  snapshot.revision += 1;
+  snapshot.guests = [{
+    memberId: 'member-guest-1',
+    accountId: 'guest-acct-1',
+    displayName: 'Guest 1',
+    status: 'joined',
+    version: 1,
+    joinedAt: 1000,
+    deviceIds: ['guest-dev-1'],
+  }];
+  await core.sharedTaskCommand(win.makeRequest(), win.grant, 'maker:shared-task', {
+    action: 'state', sessionId: 'lead',
+  });
+  const guestPeer = sharedTaskGuestPeer(sharedTaskId, 'member-guest-1', 'guest-dev-1');
+  const priorGrant = core.captureGuestDelegation(guestPeer);
+  priorGrant();
+  const pairedState = () => runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'phone-1', channel: 'maker:shared-task' },
+    () => f.state.boundHandler!('phone-1', { action: 'state', sessionId: 'lead' }, () => {}),
+  ) as Promise<{ available: boolean; detail: { sharedTaskId: string } | null }>;
+  assert.equal((await pairedState()).detail?.sharedTaskId, sharedTaskId);
+  win.retire();
+  f.state.nextBind = Promise.withResolvers<void>();
+  f.state.online = false;
+  f.state.linkEpoch++;
+  assert.throws(priorGrant);
+  f.state.online = true;
+  t.mock.timers.tick(5000);
+  const result = await Promise.race([
+    f.state.nextBind.promise.then(() => 'bound'),
+    f.state.nextFailure.promise.then(() => 'failed'),
+  ]);
+  assert.equal(result, 'bound');
+  assert.equal(core.hasActiveSharing(), true);
+  assert.equal(f.state.bindCount, 2);
+  assert.equal(f.state.unbindCount, 1);
+  assert.throws(priorGrant);
+  core.captureGuestDelegation(guestPeer)();
+  const paired = await pairedState();
+  assert.ok(paired.available);
+  assert.equal(paired.detail?.sharedTaskId, sharedTaskId);
+  f.state.paired = false;
+  await assert.rejects(pairedState(), /PERMISSION_DENIED/);
+  assert.throws(priorGrant);
+});
+
+test('background reconnect coalesces online events and retries failed retirement only under the original authority', async t => {
+  const f = await setup(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const core = f.makeCore();
+  await core.startSharing();
+  const original = [...f.state.statuses];
+  assert.equal(original.length, 1);
+  const online = () => original[0]('online');
+  const settled = () => new Promise<void>(resolve => setImmediate(resolve));
+  f.state.linkEpoch++;
+  f.state.online = false;
+  online();
+  f.state.online = true;
+  f.hold();
+  online();
+  f.hold(false);
+  f.state.hasCapability = false;
+  online();
+  f.state.hasCapability = true;
+  const device = f.transportSource.deviceId;
+  f.transportSource.deviceId = () => 'other-device';
+  online();
+  f.transportSource.deviceId = device;
+  await settled();
+  assert.equal(f.state.unbindCount, 0);
+  f.state.failClose = true;
+  f.state.nextBind = Promise.withResolvers<void>();
+  online();
+  online();
+  assert.match(String(await f.state.nextFailure.promise), /close failed/);
+  await settled();
+  assert.equal(f.state.bindCount, 1);
+  assert.equal(f.state.closeCount, 1);
+  const lock = createSqliteExclusiveFileLock(path.join(f.profile, `device-link-ownership-${f.ownerId}.lock.db`),
+    file => new Database(file, { timeout: 0 }));
+  assert.equal(lock.tryAcquire(), false);
+  f.state.failClose = false;
+  f.hold();
+  t.mock.timers.tick(5000);
+  await settled();
+  assert.equal(f.state.closeCount, 1);
+  f.hold(false);
+  t.mock.timers.tick(5000);
+  await f.state.nextBind.promise;
+  await settled();
+  assert.equal(f.state.bindCount, 2);
+  assert.equal(f.state.unbindCount, 1);
+  assert.equal(f.state.closeCount, 2);
+  assert.equal(f.state.statuses.size, 1);
+  assert.equal(lock.tryAcquire(), false);
+  f.state.linkEpoch++;
+  online();
+  await settled();
+  assert.equal(f.state.unbindCount, 1);
+  commitVolatileAppSession('cloud', 'other-owner', true);
+  for (const listener of f.state.statuses) listener('online');
+  t.mock.timers.tick(5000);
+  await settled();
+  assert.equal(f.state.bindCount, 2);
+  assert.equal(f.state.unbindCount, 1);
+  await core.close();
+  assert.equal(f.state.statuses.size, 0);
+  assert.ok(lock.tryAcquire());
+  lock.release();
+});
+
+test('background reconnect rechecks hold after draining and close cancels a pending retry', async t => {
+  const f = await setup(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const core = f.makeCore();
+  await core.startSharing();
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  f.transportSource.closeConnection = async () => {
+    entered.resolve();
+    await resume.promise;
+  };
+  f.state.linkEpoch++;
+  const [online] = f.state.statuses;
+  online('online');
+  await entered.promise;
+  f.hold();
+  f.hold(false);
+  resume.resolve();
+  assert.match(String(await f.state.nextFailure.promise), /PERMISSION_DENIED/);
+  assert.equal(f.state.bindCount, 1);
+  assert.equal(core.hasActiveSharing(), false);
+  await core.close();
+  t.mock.timers.tick(15000);
+  online('online');
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(f.state.statuses.size, 0);
+  assert.equal(f.state.bindCount, 1);
+  assert.equal(f.state.boundHandler, null);
 });
 
 test('reconnect drains, unbinds, releases old generation before single-flight takeover, preserves old-gen rejection, and retries failures safely', async t => {

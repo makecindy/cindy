@@ -247,6 +247,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
     key: string;
     promise: Promise<ActiveSharing>;
   } | undefined;
+  let recovery: { poll(): boolean; retry(): void; dispose(): void } | undefined;
   let delegationRevocationGeneration = 0;
   let localSettingsQueue: Promise<void> = Promise.resolve();
   let localSettingsInFlight = 0;
@@ -302,6 +303,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
     }
     if (retiring?.promise) return retiring.promise;
     entry.markRetiring();
+    if (active === entry) recovery?.retry();
     if (active === entry) active = undefined;
     const slot: { entry: ActiveSharing; promise?: Promise<void> } = retiring ?? { entry };
     retiring = slot;
@@ -363,15 +365,73 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
     }
   }
 
+  function watchConnection(entry: ActiveSharing, direct: SharedTasksDirectPorts, source: TaskSharingTransportSource, selection: string) {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let pending = false;
+    const { owner, ownerGeneration, db, lease, deviceId, realm } = entry;
+    function poll(): boolean {
+      if (recovery !== watch || closing || retired || pending) return true;
+      try {
+        assertOwnerRetained(owner, ownerGeneration, db, lease);
+        if (active === entry && entry.isConnectionCurrent()) return false;
+        if (opening || localSettingsInFlight) return true;
+        const hold = ports.profileHoldGeneration();
+        const target = direct.transport();
+        if (!target) return true;
+        const connection = target.links.crossAccountConnection();
+        const epoch = target.generation();
+        const check = () => {
+          assertOwnerLive(owner, ownerGeneration, db, lease);
+          const link = direct.transport();
+          if (recovery !== watch || ports.profileHoldGeneration() !== hold || ports.transfer?.() ||
+              direct.realm() !== realm || !link || !link.isOnline() || !link.hasCapability(SHARED_TASK_CAPABILITY) ||
+              link.links.crossAccountConnection() !== connection || link.generation() !== epoch ||
+              link.deviceId() !== deviceId || (direct.deviceId() ?? link.deviceId()) !== deviceId ||
+              sharedTaskSelectionStamp(direct.network.selection()) !== selection) denied();
+          link.assertCurrent();
+        };
+        check();
+        pending = true;
+        void openDirect(direct, check).catch(error => {
+          if (recovery === watch && !closing) direct.refreshFailed(error);
+        }).finally(() => { pending = false; });
+      } catch {
+        return true;
+      }
+      return true;
+    }
+    const watch = {
+      poll,
+      retry() {
+        if (timer || closing) return;
+        timer = setInterval(poll, 5000);
+        timer.unref();
+      },
+      dispose() {
+        clearInterval(timer);
+        off?.();
+      },
+    };
+    const off = source.links.crossAccountConnection().onStatusChange?.(status => {
+      if (status === 'online') poll();
+    });
+    recovery?.dispose();
+    recovery = watch;
+  }
+
   async function startSharing(): Promise<ActiveSharing> {
     if (closing || retired || lifetime.signal.aborted || stopping) unavailable();
     const transferInput = ports.transfer?.() ?? null;
     if (transferInput) return startFromTransfer(transferInput);
     const direct = ports.sharedTasks;
     if (!direct) unavailable('Shared task ports unavailable');
+    return openDirect(direct);
+  }
 
+  async function openDirect(direct: SharedTasksDirectPorts, checkReconnect?: Check): Promise<ActiveSharing> {
     for (let attempt = 0; attempt < 2; attempt++) {
       await waitForLocalSettingsDrain();
+      checkReconnect?.();
       if (closing || retired || lifetime.signal.aborted || stopping) unavailable();
       const stamp = ports.readOwnerStamp();
       const owner = stamp.dataOwnerId;
@@ -431,6 +491,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
           await retireEntry(retiring.entry);
         }
         if (retiring || active) unavailable('Previous shared task runtime still active');
+        checkReconnect?.();
         assertOwnerLive(owner, ownerGeneration, db, lease);
 
         const transportSource = direct.transport();
@@ -484,6 +545,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
           assertCurrent() {
             if (closing || retired || lifetime.signal.aborted || stopping) unavailable();
             if (entryRetiring) denied('Shared task authority changed');
+            checkReconnect?.();
             if (ports.heldReason()) unavailable('Profile held');
             lease.assertCurrent();
             ports.assertWritable();
@@ -536,7 +598,9 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
           const baseConnection = transportSource.links.crossAccountConnection();
           started = await startHostSharedTasks({
             ...resources,
+            recoverConnection: () => active?.runtime !== liveRuntime || !!recovery?.poll(),
             async connect(checkBeforeHello) {
+              checkReconnect?.();
               checkBeforeHello(owner, deviceId, realm);
               if (!transportSource.isOnline() || !transportSource.hasCapability(SHARED_TASK_CAPABILITY)) {
                 throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Shared task relay is offline');
@@ -561,6 +625,7 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
             },
           });
           liveRuntime = started;
+          checkReconnect?.();
           checkDelivery();
           if (connectedEpoch === undefined || !transportSource.isOnline() ||
               transportSource.generation() !== connectedEpoch ||
@@ -628,6 +693,9 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
             );
           }
           if (entryRetiring || closing || retired || stopping) denied('Shared task authority changed');
+          checkReconnect?.();
+          checkReconnect = undefined;
+          watchConnection(entry, direct, transportSource, initialSelectionStamp);
           active = entry;
           return entry;
         } catch (error) {
@@ -800,6 +868,8 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
           pairedSharedTaskCommand(peer, raw, assertAuthorized),
         );
       }
+      recovery?.dispose();
+      recovery = undefined;
       active = entry;
       return entry;
     })();
@@ -1490,6 +1560,8 @@ export function createTaskSharingCore(ports: TaskSharingPorts) {
 
   function close(): Promise<void> {
     closing = true;
+    recovery?.dispose();
+    recovery = undefined;
     lifetime.abort();
     return stopping ??= (async () => {
       try {
