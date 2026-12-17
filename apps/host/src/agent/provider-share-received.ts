@@ -16,7 +16,7 @@ import { PROVIDER_SHARE_ACTIONABLE_CODES, isTransientProviderListFailure, remain
 import { directoryRetryDeadline, directoryThrottleMembershipOf, recordDirectoryRetryDeadline }
   from '../../../desktop/src/main/device-link/directoryThrottle.js';
 import { classifyAgentNetSharingError } from '../../../desktop/src/main/device-link/agentNetSharingDiagnostics.js';
-import { createProviderShareGuestCore, type ProviderShareGuestCrossRegion } from '../../../desktop/src/main/device-link/providerShareGuestCore.js';
+import { createProviderShareGuestCore, type PeerCatalog, type ProviderShareGuestCrossRegion } from '../../../desktop/src/main/device-link/providerShareGuestCore.js';
 import type { createHostServerApi } from '../server-api.js';
 
 const RECEIVED_PATH = '/api/device-link/provider-shares/received';
@@ -42,6 +42,7 @@ export interface HostReceivedSharesDeps {
   authRealm(): Region;
   encryptedSharing(): boolean;
   sharingPolicyGeneration(): number;
+  capturePeerCatalog?(): PeerCatalog | null;
 }
 
 export type HostReceivedShareState = 'unavailable' | 'confirmed';
@@ -300,6 +301,16 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     hasGuestRoute: () => false,
   });
   return {
+    captureCatalog(invoke: Parameters<typeof guest.captureReceivedCatalog>[1]) {
+      if (unconfirmedByPolicy()) return null;
+      const view = guest.captureReceivedCatalog(deps.capturePeerCatalog?.() ?? null, invoke);
+      if (!view) return null;
+      const revision = authority.policyEpoch();
+      return { ...view, assertCurrent() {
+        if (unconfirmedByPolicy() || authority.policyEpoch() !== revision) throw new ProviderShareScopeChangedError();
+        view.assertCurrent();
+      } };
+    },
     start: () => guest.startProviderShareGuest({ changed: () => {}, settled: () => {} }),
     stop: guest.stopProviderShareGuest,
     refresh: guest.refreshReceivedShares,

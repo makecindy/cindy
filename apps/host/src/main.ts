@@ -47,6 +47,7 @@ import { resolveAccountUser as readHostAccountUser } from './auth/resolve-accoun
 import { resolveSessionDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostEdgeRetirement } from './agent/remote-daemon-revocation.js';
+import { attachReceivedCatalogTransport } from './assembly/wiring/provider-directory.js';
 import { createHostDeviceLink } from './device-link.js';
 import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../remote-daemon/src/protocol.js';
 import {
@@ -6205,6 +6206,7 @@ function startDeviceLink(): void {
     },
   });
   deviceLink = createHostDeviceLink({
+    ...attachReceivedCatalogTransport(hostWiringServices, () => deviceLink, realm, layout.version),
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
       invokeHostLearnFromDevice(ipcRoute, instanceId, getActiveDataOwnerPushStamp(), channel, args, assertAuthorized),
