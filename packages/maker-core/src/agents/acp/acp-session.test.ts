@@ -757,6 +757,28 @@ describe('openAcpSession handshake', () => {
   });
 
   it.each([
+    ['Session "old-id" not found', 'missing'],
+    ['Session "another-id" not found', 'failed'],
+    ['expected array, received undefined', 'failed'],
+    ['Session "old-id" not found: authentication required', 'failed'],
+  ])('classifies a rejected load without forwarding peer details: %s', async (message, why) => {
+    const warn = vi.fn();
+    const agent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      handlers: { 'session/load': () => {
+        throw Object.assign(new Error('Invalid params'), { code: -32602, data: { message } });
+      } },
+    });
+    const failure = await open(agent, { resumeSessionId: 'old-id', logger: { ...silentLogger, warn } })
+      .catch((error: unknown) => error);
+    expect(failure).toMatchObject({ why });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(message);
+    expect(String(failure)).not.toContain('old-id');
+    expect(agent.methods()).toEqual(['initialize', 'session/load']);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it.each([
     { method: 'session/resume', code: -32603, detail: 'Failed to read session or load', reason: 'session-read-failed' },
     { method: 'session/load', code: -32002, detail: 'unavailable', reason: 'resource-not-found' },
     { method: 'session/resume', code: -32601, detail: 'unsupported', reason: 'method-not-found' },

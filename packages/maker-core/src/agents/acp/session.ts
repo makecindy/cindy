@@ -445,8 +445,10 @@ function resumeRpcReason(error: AcpRpcError): string {
 }
 
 export class AcpResumeUnavailableError extends Error {
-  constructor(readonly sessionId: string, readonly why: 'unsupported' | 'failed', readonly cause?: unknown) {
-    super('[PLUGIN_ENGINE_RESUME_UNAVAILABLE] The plugin engine could not restore the previous conversation. Your messages are kept. Choose another engine or start a new task.');
+  constructor(readonly sessionId: string, readonly why: 'unsupported' | 'failed' | 'missing', readonly cause?: unknown) {
+    super(why === 'missing'
+      ? '[PLUGIN_ENGINE_RESUME_UNAVAILABLE] The plugin could not find the previous session. Your messages are kept.'
+      : '[PLUGIN_ENGINE_RESUME_UNAVAILABLE] The plugin engine could not restore the previous conversation. Your messages are kept. Choose another engine or start a new task.');
     this.name = 'AcpResumeUnavailableError';
   }
 }
@@ -680,10 +682,13 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           || mapped instanceof AcpNetworkError
           || error instanceof AcpConnectionClosedError || error instanceof AcpRequestTimeoutError) throw mapped;
         if (error instanceof AcpRpcError && error.peerMessage && isNetworkishErrorMessage(error.peerMessage)) throw error;
+        const missing = method === 'session/load' && error instanceof AcpRpcError
+          && error.code === JSONRPC_INVALID_PARAMS && error.peerMessage === 'Invalid params'
+          && asRecord(error.data).message === 'Session "' + opts.resumeSessionId + '" not found';
         opts.logger?.warn('acp: session restore unavailable', error instanceof AcpRpcError
-          ? { method, errorType: 'AcpRpcError', rpcCode: error.code, reason: resumeRpcReason(error) }
+          ? { method, errorType: 'AcpRpcError', rpcCode: error.code, reason: missing ? 'session-not-found' : resumeRpcReason(error) }
           : { method, errorType: error instanceof Error ? 'Error' : 'unknown', reason: 'request-failed' });
-        throw new AcpResumeUnavailableError(opts.resumeSessionId, 'failed', error);
+        throw new AcpResumeUnavailableError(opts.resumeSessionId, missing ? 'missing' : 'failed', error);
       }
       sessionId = opts.resumeSessionId;
       outcome = method === 'session/resume' ? 'resumed' : 'loaded';

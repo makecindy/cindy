@@ -4,6 +4,8 @@ description: "Search an error code, check the model or device and gather diagnos
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/maker-ipc/makerSendTransaction.ts"
+  - "packages/maker-core/src/agents/acp/session.ts"
   - "apps/desktop/src/main/maker-ipc/chatServerAgentTools.ts"
   - "packages/lizi-mcps/src/xdt-helper/groups.ts"
   - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
@@ -18,13 +20,14 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-16
-verifiedRevision: 14294af6463b80e5b581a0145b87f8cedef0bd8d
+verified: 2026-12-17
+verifiedRevision: 9a24d845f77e5a4f9bcb0ec0cf8fcde01564c8ce
 ---
 
 Copy the code from the message and search this site, or open the [error code reference](/docs/en/reference/errors/). The reference follows the desktop messages in the repository.
 
 - **Remote or shared models are missing on desktop.** Open the model picker next to the message box and select the original source. Cindy retries failed reads when the connection returns. A previous model name may still appear while Cindy checks access. Select **Reload models** to try again. If the other computer is offline, wait for it to reconnect. If the share was removed, choose another source or ask for a new invitation.
+- **The Cursor plugin cannot find the previous conversation.** Send your message as usual in the local desktop task. If the plugin confirms that the old session is missing, Cindy continues with a summary of the saved conversation. The summary may omit older details. The original messages remain in your task. If recovery fails, check the task history and connection before retrying to avoid sending a message twice.
 - **A plugin engine reports that the selected model is unavailable at startup.** If **Choose another model** appears on desktop, select an available model for this task, then click **Retry** to send the original queued message. Opening the picker leaves the message in the queue.
 - If Codex shows “This request exceeds the available budget.”, shorten the request or choose a model with a larger available budget before retrying.
 - **Model returned HTTP 400** — Note the model and provider used in the task. Check the endpoint, protocol and model ID in the connection settings. Try a short text-only message in a new task. The provider's response may identify an unsupported input or invalid parameter.
