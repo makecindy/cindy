@@ -12,7 +12,9 @@ type BatchTwoInput = Parameters<typeof batchTwoSources>[1];
 type BatchThreeInput = Parameters<typeof batchThreeSources>[1];
 type Store = Awaited<ReturnType<typeof createCredentialStore>>;
 type AccountAuth = Parameters<typeof batchAccount>[3];
-type CompanionDeviceLister = { listCompanionDevices: BatchTwoInput['listCompanionDevices'] };
+type CompanionDeviceLister = {
+  listCompanionDevices: BatchTwoInput['listCompanionDevices'];
+} & Partial<NonNullable<ReturnType<NonNullable<BatchOneInput['deviceLink']>>>>;
 
 export interface Wave4WiringDeps {
   currentDeviceId(): string | null | undefined;
@@ -41,7 +43,7 @@ export interface Wave4StartupInput {
   market: BatchThreeInput['market'];
   refresh: BatchThreeInput['refresh'];
   invalidate: BatchThreeInput['invalidate'];
-  groupEntry: BatchThreeInput['groupEntry'];
+  groupEntry: () => (NonNullable<ReturnType<BatchThreeInput['groupEntry']>> & { readProjectDir?(groupId: string): string | null }) | null;
   idleMaintenance: BatchThreeInput['idleMaintenance'];
   background: BatchThreeInput['background'];
   getScheduler: BatchThreeInput['getScheduler'];
@@ -80,6 +82,8 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         fallback: input.fallback,
         observeControl: input.observeControl,
         invalidateBot: input.invalidateBot,
+        deviceLink: input.deviceLink,
+        groupEntry: input.groupEntry,
       }),
       second: batchTwoSources(services, {
         current: input.current,
