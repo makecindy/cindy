@@ -4,17 +4,18 @@ description: "添加主机，核对身份，并排查密钥代理问题。"
 sidebar:
   order: 3
 sources:
+  - "apps/desktop/src/renderer/components/settings/RemoteSection.tsx"
   - "apps/desktop/src/renderer/components/new-chat/AddRemoteProjectDialog.tsx"
   - "apps/desktop/src/renderer/components/settings/SshKeySetupDialog.tsx"
   - "packages/maker-remote-ssh/src/sshAuthentication.ts"
   - "packages/maker-remote-ssh/src/bootstrap/installer.ts"
 verified: 2026-12-17
-verifiedRevision: 30e06038b302f0016e5cf8611d0c7396d0e8d687
+verifiedRevision: b7b01a200683a23375b365e39b75954c06caae31
 ---
 
 在电脑上准备好主机名、端口、用户名和服务器认可的 SSH 密钥。请向服务器管理员取得主机指纹，方便首次连接时核对。
 
-1. 在设置中找到 **远端机器**，点 **添加**，填入主机信息。
+1. 打开 **设置 → 远程连接**，展开 **SSH 远程主机**。点 **添加** 并填写主机信息。客户端模式下无法在这里添加、编辑或移除主机。点刷新图标可重新读取 SSH 配置，选择已有主机连接。
 2. 使用系统密钥代理时选择 **SSH agent（推荐）**。可以在 **管理密钥** 中查看密钥是否已加载，并按需解锁。
 3. 连接主机，通过可信渠道核对显示的指纹。连接成功后，在支持的任务中选择这台主机和远端目录。
 
