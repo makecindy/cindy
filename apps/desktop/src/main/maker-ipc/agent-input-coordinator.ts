@@ -4670,10 +4670,13 @@ export class AgentInputCoordinator {
     return { projection: this.getProjection(sessionId), updated: true };
   }
 
+  private rememberCodexAccountReadRetry(item: AgentInputQueuedMessage, identity: CodexAccountReadRetryIdentity | undefined): void {
+    if (identity && !this.codexAccountReadRetries.has(item)) this.codexAccountReadRetries.set(item, identity);
+  }
+
   private preserveCodexAccountReadRetry(current: AgentInputQueuedMessage | undefined, replacement: AgentInputQueuedMessage): void {
     if (current?.clientId !== replacement.clientId) return;
-    const identity = this.codexAccountReadRetries.get(current);
-    if (identity) this.codexAccountReadRetries.set(replacement, identity);
+    this.rememberCodexAccountReadRetry(replacement, this.codexAccountReadRetries.get(current));
   }
 
   private preserveRestoredQueueProvenance(current: AgentInputQueuedMessage, replacement: AgentInputQueuedMessage): AgentInputQueuedMessage {
@@ -7176,6 +7179,11 @@ export class AgentInputCoordinator {
       active.liveQuotaSendPending = false;
       clearAttachedStartupRemainingMs();
       if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) return;
+      const retryIdentity = codexAccountReadRetryIdentities.get(result);
+      if (retryIdentity && !appMessageGuardRejected && !active.persisted && !active.persisting
+        && !active.batchPersistedClientIds?.size && !queuedBatchDeliveryUncertain(batchAttempt, result)) {
+        for (const item of items) this.rememberCodexAccountReadRetry(item, retryIdentity);
+      }
       active.persisting = false;
       if (!isSendDispatched(result)) {
         if (items.length > 1 && !appMessageGuardRejected) {
@@ -7722,8 +7730,6 @@ export class AgentInputCoordinator {
       }
       if (result.kind === 'host-send' && result.accountReadRetryAt !== undefined && !latest.queueAbortPending
         && latest.pendingQueue[0] === item) {
-        const identity = codexAccountReadRetryIdentities.get(result);
-        if (identity && !this.codexAccountReadRetries.has(item)) this.codexAccountReadRetries.set(item, identity);
         if (latest.remoteStartupLease?.clientId === item.clientId) this.cancelRemoteStartupLease(latest, { clearProjection: true });
         const recovery = latest.recovery;
         this.queueHeadWaits.set(recovery, null);

@@ -10512,21 +10512,24 @@ describe('unreachable account service', () => {
     const steerToAgent = vi.fn<AgentInputCoordinatorDeps['steerToAgent']>(async () => {});
     const createUserMessage = vi.fn<AgentInputCoordinatorDeps['createUserMessage']>();
     const isTurnRunning = vi.fn(() => false);
+    const sendToAgent = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(
+      async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+    );
     const coordinator = new AgentInputCoordinator({
       ...queueStore,
       describeQueueBehindDispatch: (_id, item, pending) => buildOrcaQueueDispatchNote(item, pending),
       closeSessionForRebuild: async () => {},
-      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      sendToAgent,
       steerToAgent, abortSession: async () => {}, touchUserSend: async () => {},
       createUserMessage, isTurnRunning, hasPendingInteraction: () => false,
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
       getTurnGeneration: () => null, emitProjection() {},
     });
-    return { coordinator, nativeStart, persisted, sent, sessions, steerToAgent, createUserMessage, isTurnRunning, completeNativeTurn };
+    return { coordinator, nativeStart, persisted, sent, sessions, sendToAgent, steerToAgent, createUserMessage, isTurnRunning, completeNativeTurn };
   }
 
   function enqueueCodexRetryInput(
-    coordinator: AgentInputCoordinator, id: string, clientId: string, originKind?: 'session' | 'orca',
+    coordinator: AgentInputCoordinator, id: string, clientId: string, originKind?: 'session' | 'orca', expiresAtMs?: number,
   ) {
     const item: Parameters<AgentInputCoordinator['enqueue']>[1] = {
       clientId, text: clientId, persistedContent: clientId,
@@ -10534,10 +10537,90 @@ describe('unreachable account service', () => {
       createOpts: { agentKind: 'codex', providerId: 'openai', model: 'gpt-6', workingDir: '/work' },
       chatMessage: { role: 'user', clientId, content: clientId, isStreaming: false, createdAt: new Date().toISOString() },
       origin: originKind ? { kind: originKind, senderSessionId: 'common-sender', senderLabel: 'Common sender', displayText: clientId } : undefined,
+      expiresAtMs,
     };
     coordinator.enqueue(id, item);
     return item;
   }
+
+  it.each([true, false])('preserves the batch follower account after the deferred head expires (account changed=%s)', async changed => {
+    vi.useFakeTimers();
+    const id = 'expired-batch-head-codex';
+    const original = 'expiring-original-input';
+    const following = 'surviving-following-input';
+    const { coordinator, nativeStart, persisted, sent, sendToAgent, sessions } = createCodexAccountRetryHarness();
+    let identity = 'first@example.test';
+    let chatgptAccountId = 'first-account';
+    let offline = false;
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.read.mockImplementation(async () => {
+      if (offline) throw unreachable();
+      return { authenticated: true, identity };
+    });
+    h.tokens.mockImplementation(async () => ({ identity, chatgptAccountId, canDispatch: () => true }));
+    h.login.mockImplementation(async () => {
+      if (changed) {
+        identity = 'second@example.test';
+        chatgptAccountId = 'second-account';
+      }
+      offline = false;
+    });
+    try {
+      await refreshSubscriptionPool('openai', true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
+      offline = true;
+      coordinator.setInputWritePause(id, true);
+      const startedAt = Date.now();
+      enqueueCodexRetryInput(coordinator, id, original, 'session', startedAt + 1_000);
+      enqueueCodexRetryInput(coordinator, id, following, 'session', startedAt + 60_000);
+      coordinator.setInputWritePause(id, false);
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(sendToAgent).toHaveBeenCalledTimes(1);
+      const request = JSON.stringify(sendToAgent.mock.calls[0]?.[1]);
+      expect(request).toContain('[2 queued messages');
+      expect(request).toContain(original);
+      expect(request).toContain(following);
+      expect(coordinator.getProjection(id)).toMatchObject({
+        error: expect.stringContaining('CODEX_ACCOUNT_READ_RETRY'),
+        recovery: { kind: 'queue-head', clientId: original },
+      });
+      expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([original, following]);
+      expect(nativeStart).not.toHaveBeenCalled();
+      expect(persisted).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(500);
+      await runSubscriptionAccountCommand({ action: 'login', providerId: 'openai', accountId: 'second',
+        loginKey: 'expired-batch-head-codex' });
+      await vi.advanceTimersByTimeAsync(2_498);
+      expect(sendToAgent).toHaveBeenCalledTimes(1);
+      expect(coordinator.getProjection(id).recovery).toMatchObject({ kind: 'queue-head', clientId: original });
+      expect(persisted).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(sendToAgent).toHaveBeenCalledTimes(2);
+      const retry = JSON.stringify(sendToAgent.mock.calls[1]?.[1]);
+      expect(retry).toContain(following);
+      expect(retry).not.toContain(original);
+      if (changed) {
+        expect.soft(nativeStart).not.toHaveBeenCalled();
+        expect.soft(persisted).not.toHaveBeenCalled();
+        expect.soft(sent).toEqual([]);
+        expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([following]);
+        expect(coordinator.getProjection(id).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+      } else {
+        expect(nativeStart).toHaveBeenCalledTimes(1);
+        expect(persisted.mock.calls.map(([, row]) => [row.clientId, row.content])).toEqual([[following, following]]);
+        expect(sent).toEqual([[id, { type: 'user', content: expect.stringMatching(/\nsurviving-following-input$/) }]]);
+        expect(coordinator.getProjection(id).pendingQueue).toEqual([]);
+      }
+    } finally {
+      coordinator.clearSession(id);
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
 
   it.each([
     { moved: true, kind: 'session' },
