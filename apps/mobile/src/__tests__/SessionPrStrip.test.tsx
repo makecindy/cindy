@@ -1179,12 +1179,18 @@ describe('SessionPrStrip with a computer that does not offer PR reads', () => {
     await act(async () => { capsule.click(); });
     const card = node.querySelector<HTMLButtonElement>('[data-testid="session.prStrip.card.pr-136"]')!;
     await act(async () => { card.click(); });
-    expect(node.querySelector('[role="dialog"]')).not.toBeNull();
+    const dialogBefore = node.querySelector('[role="dialog"]');
+    expect(dialogBefore).not.toBeNull();
 
     await render(true);
     expect(node.querySelector('[data-testid="session.prStrip.dock"]')).toBeNull();
-    expect(node.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(node.querySelector('[role="dialog"]')).toBe(dialogBefore);
     expect(h.companionSheetVisible).toBe(true);
+
+    await render(false);
+    expect(node.querySelector('[role="dialog"]')).toBe(dialogBefore);
+    await render(true);
+    expect(node.querySelector('[role="dialog"]')).toBe(dialogBefore);
 
     await act(async () => { h.companionSheetOnClose?.(); });
     expect(h.companionSheetVisible).toBe(false);

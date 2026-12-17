@@ -736,7 +736,14 @@ export function SessionPrStripView({
     />
   ) : null;
 
-  if (!summary || hidden) return detailsSheet;
+  if (!summary || hidden) {
+    return (
+      <>
+        {null}
+        {detailsSheet}
+      </>
+    );
+  }
 
   const headlineParts = formatHeadlineParts(summary.headline, t);
   const peekParts = peek
