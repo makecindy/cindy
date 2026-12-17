@@ -152,6 +152,7 @@ export interface TipProps {
   children: React.ReactElement;
   mono?: boolean;
   side?: 'top' | 'right' | 'bottom' | 'left';
+  align?: 'start' | 'center' | 'end';
   delay?: number;
   disabled?: boolean;
   forceOpen?: boolean;
@@ -181,6 +182,7 @@ export const Tip = React.forwardRef<unknown, TipProps>(function Tip(props, forwa
     children,
     mono,
     side = 'top',
+    align,
     delay,
     disabled,
     forceOpen,
@@ -270,6 +272,7 @@ export const Tip = React.forwardRef<unknown, TipProps>(function Tip(props, forwa
       {shouldRenderContent ? (
         <TooltipContent
           side={side}
+          align={align}
           variant={mono ? 'mono' : 'sans'}
           className={contentClassName}
           onEscapeKeyDown={onEscapeKeyDown}

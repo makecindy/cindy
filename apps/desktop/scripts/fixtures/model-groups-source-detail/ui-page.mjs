@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 
 export default {
   name: 'model-groups-source-detail', entry: './fixture.tsx', viewport: { width: 820, height: 1080 },
-  real: 'Production SourceRouteDetail + ModelGroupRoutePreview: flat numbered local accounts, BYOK, and shared sources with individual switches, zero nested auto rows, and flat dry-run trace',
+  real: 'Production source and model route settings, task alignment and provider task lists',
   notCovered: 'Main-process automatic route deduplication (covered by sourceRoutes.test.ts) and live provider IPC',
   stubs: {
+    'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ mode: "local", dataOwnerId: null, user: null });' },
     'src/renderer/hooks/useProviders': { partial: 'export const useProviders = () => window.sourceDetailFixture.local;' },
     'src/renderer/hooks/useDevicesProviders': { partial: 'export const useDevicesProviders = () => window.sourceDetailFixture.remote;' },
     'src/renderer/hooks/useControllableDevices': { partial: 'export const useSelectableDevices = () => window.sourceDetailFixture.selectable;' },
@@ -24,12 +25,19 @@ export default {
     'source-task-model-filter': { about: 'The shared task dialog filters by the model used next and hides the filter for a single model', data: { mode: 'source-task-model-filter' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
     'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
+    'alignment-activity-window': { about: 'Activity range updates the plan and remembers the entry count when switching routes', data: { mode: 'alignment', alignmentState: 'activity-window' } },
     'alignment-preview': { about: 'Alignment entry and confirmation with move reasons', data: { mode: 'alignment' } },
     'alignment-retiring': { about: 'Tasks on a disabled source use the same entry and confirmation', data: { mode: 'alignment', alignmentState: 'retiring' } },
+    'alignment-activity-pool': { about: 'The 1, 3 and 7-day ratios exclude all disabled-source tasks', data: { mode: 'alignment', alignmentState: 'activity-pool' } },
+    'alignment-activity-pool-short': { about: 'The separate activity and disabled-source groups in a short window', viewport: { width: 760, height: 440 }, data: { mode: 'alignment', alignmentState: 'activity-pool' } },
+    'alignment-ui-polish': { about: 'Stable range switching and applied state with local, remote and two disabled sources', data: { mode: 'alignment', alignmentState: 'ui-polish' } },
     'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
     'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
-    'alignment-all-closed': { about: 'No move entry when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
-    'alignment-running': { about: 'No move entry when all tasks are running', data: { mode: 'alignment', alignmentState: 'running' } },
+    'alignment-all-closed': { about: 'The entry explains why tasks cannot move when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
+    'alignment-running': { about: 'Remote and shared destinations, including a running task', data: { mode: 'alignment', alignmentState: 'remote-running' } },
+    'alignment-model-route': { about: 'Model route alignment and task list share a label for a device whose name is duplicated', data: { mode: 'alignment-model-route' } },
+    'alignment-many-sources': { about: 'Six of ten sources change, with the unchanged sources collapsed', data: { mode: 'alignment', alignmentState: 'many-sources' } },
+    'alignment-short-window': { about: 'The same ten sources in a short window with tasks visible', viewport: { width: 760, height: 440 }, data: { mode: 'alignment', alignmentState: 'many-sources' } },
     'alignment-pending': { about: 'Apply and undo a pending alignment', data: { mode: 'alignment', alignmentState: 'pending' } },
     'mixed-tier': { about: 'Mixed billing defaults to primary and the user can select any of the three tiers', data: { mode: 'mixed-tier' } },
   },
@@ -41,43 +49,207 @@ export default {
       return;
     }
     if (ui.case.startsWith('alignment-')) {
+      const t = (name, values) => ui.t(`modelGroups.alignment.${name}`, values);
       const entry = page.locator('[data-model-group-alignment-entry]');
-      const count = ui.case === 'alignment-retiring' ? 2 : 3;
-      if (['alignment-blocked', 'alignment-all-closed', 'alignment-running'].includes(ui.case)) {
-        await page.waitForFunction(() => window.alignmentFixtureReady);
-        assert.equal(await entry.count(), 0);
+      const bar = page.locator('[data-alignment-entry-bar]');
+      const dialog = page.getByRole('dialog');
+      const inner = dialog.locator('.alignment-plan-body');
+      const ready = () => dialog.locator('.alignment-plan-body[aria-busy="false"]').waitFor();
+      const action = async name => dialog.locator('.alignment-plan-actions').getByRole('button', { name: await t(name), exact: true });
+      const chooseDays = async (scope, count) => scope.getByRole('radio', { name: await t('activityDays', { count }), exact: true }).click();
+      const tab = async name => dialog.getByRole('tab', { name: new RegExp(await t(name)) }).click();
+      const changes = dialog.locator('[data-alignment-source-changes]');
+      const proposed = inner.locator('[data-alignment-task-row="proposed"]');
+      const pending = inner.locator('[data-alignment-task-row="pending"]');
+      const expectEntry = (state, count) => t(state, { count }).then(text => entry.getByText(text, { exact: true }).waitFor());
+      const open = async () => { await entry.click(); await ready(); };
+      const capture = name => ui.capture(name, { locator: dialog });
+      if (ui.case === 'alignment-model-route') {
+        await page.locator('[data-model-group-route="fixture-model-alignment"]').click();
+        await open();
+        assert.deepEqual(await changes.locator('li [title]').allTextContents(), ['演示订阅 · 本机回环', 'OpenAI · 演示 MBP (9)']);
+        assert.match(await proposed.locator('[data-provider-task-planned-target]').textContent(), /演示 MBP/);
+        assert.equal(await dialog.getByRole('tablist').count(), 0);
+        await capture('model-route-alignment');
+        await (await action('apply')).click();
+        await dialog.locator('[data-alignment-applied]').waitFor();
+        await (await action('close')).click();
+        await dialog.waitFor({ state: 'hidden' });
+        await page.locator('[data-model-alignment-task-list] [data-provider-tasks-pill] button').click();
+        const target = 'GPT-6-Luna · OpenAI · 演示 MBP (9)';
+        assert.equal(await dialog.locator('[data-provider-task-next-turn]').textContent(), await ui.t('settings.providers.tasksInUse.nextTurnTarget', { target }));
         return;
       }
-      await entry.waitFor();
-      assert.equal(await entry.textContent(), await ui.t('modelGroups.alignment.entry', { count }));
-      if (ui.case === 'alignment-preview') await ui.capture('entry');
-      await entry.click();
-      const dialog = page.getByRole('dialog');
-      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { count }) }).waitFor();
-      await dialog.getByText(await ui.t('modelGroups.alignment.applyDescription'), { exact: true }).waitFor();
-      const planned = dialog.locator('[data-provider-task-planned-target]');
-      assert.equal(await planned.count(), count);
-      assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 0);
-      assert.equal(await planned.filter({ hasText: 'GPT-6.2-Sol' }).count(), count);
-      assert.equal(await dialog.getByText(/目标 2|目标 6/).count(), 0);
-      if (ui.case === 'alignment-pending') {
-        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).click();
-        const pending = page.locator('[data-model-group-alignment-entry="pending"]');
-        await pending.waitFor();
-        await ui.capture('pending-entry');
-        await pending.click();
-        await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.pendingTitle') }).waitFor();
-        assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 3);
-        assert.equal(await planned.count(), 0);
-        await ui.capture('pending');
-        await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.undo') }).click();
-        await page.locator('[data-model-group-alignment-entry="proposed"]').waitFor();
-      } else {
-        assert.equal(await dialog.getByText('检查跨端消息').count(), 0);
-        await dialog.locator('button[aria-expanded=false]').click();
-        await dialog.getByText('检查跨端消息').waitFor();
-        await dialog.locator('button[aria-expanded=true]').click();
-        await ui.capture('confirmation');
+      if (ui.data.alignmentState === 'ui-polish' || ui.data.alignmentState === 'activity-pool') {
+        const polish = ui.data.alignmentState === 'ui-polish';
+        const count = polish ? 41 : 43;
+        const ranges = polish ? [[1, 15, 22], [3, 21, 28], [7, 23, 30]] : [[1, 10, 21], [3, 11, 24], [7, 13, 26]];
+        await expectEntry('entry', count + ranges[0][1]);
+        if (polish) {
+          const measure = () => bar.getByRole('radiogroup').evaluate(element => element.getBoundingClientRect().left);
+          const left = await measure();
+          const previousEntry = await entry.elementHandle();
+          await chooseDays(bar, 7);
+          await bar.locator('[data-model-group-alignment-entry]:disabled').waitFor();
+          assert.equal(await entry.evaluate((button, previous) => button === previous, previousEntry), true);
+          const during = await measure();
+          assert.equal(during - left, 0);
+          console.log(`alignment window ${ui.theme}: left before=${left}px during=${during}px delta=${during - left}px`);
+          await expectEntry('entry', 64);
+          await ui.capture('entry-before', { locator: bar.locator('xpath=ancestor::section[1]') });
+          await chooseDays(bar, 1);
+        }
+        await open();
+        for (const [days, moves, target] of ranges) {
+          if (days !== 1) await chooseDays(dialog, days);
+          if (polish && days !== 1) {
+            await dialog.locator('.alignment-plan-body[aria-busy="true"]').waitFor();
+            assert.equal(await proposed.count(), 4);
+            assert.equal(await dialog.locator('.alignment-plan-actions button').last().isDisabled(), true);
+          }
+          await ready();
+          await expectEntry('entry', count + moves);
+          assert.equal(await proposed.count(), 4);
+          assert.equal(await changes.locator('[data-alignment-source-target]').first().textContent(), await t('taskCount', { count: target }));
+          await tab('retiringTab');
+          await ready();
+          assert.equal(await dialog.getByRole('radiogroup').count(), 0);
+          assert.equal(await proposed.count(), 4);
+          assert.equal(await changes.locator('li').count(), polish ? 2 : 1);
+          if (polish && days === 7) {
+            assert.match(await inner.locator('[data-alignment-retiring-summary]').textContent(), /41/);
+            await page.mouse.move(1, 1);
+            await capture('retiring-before');
+          }
+          await tab('ratioTab');
+        }
+        if (polish) {
+          await page.mouse.move(1, 1);
+          await capture('ratio-before');
+          await inner.getByRole('button', { name: await t('expandTasks', { count: 19 }), exact: true }).click();
+          assert.equal(await proposed.count(), 23);
+          await inner.getByRole('button', { name: await t('collapseTasks', { count: 19 }), exact: true }).click();
+          await inner.locator('summary').click();
+          assert.equal(await inner.locator('[data-alignment-task-row="unchanged"]:visible').count(), 37);
+          await inner.locator('summary').click();
+        }
+        const total = count + ranges[2][1];
+        await dialog.getByRole('button', { name: await t('applyAll', { count: total }), exact: true }).click();
+        await dialog.locator('[data-alignment-applied]').waitFor();
+        await ready();
+        await expectEntry('pendingEntry', total);
+        assert.equal(await dialog.getByRole('tab').count(), 2);
+        assert.equal(await pending.count(), 4);
+        const toast = page.getByText(await t('applySuccess', { count: total }), { exact: true });
+        if (polish) await toast.waitFor();
+        await (await action('close')).click();
+        await dialog.waitFor({ state: 'hidden' });
+        if (polish) {
+          await toast.waitFor({ state: 'hidden' });
+          await ui.capture('entry-after', { locator: bar.locator('xpath=ancestor::section[1]') });
+        }
+        await open();
+        assert.equal(await changes.locator('[data-alignment-source-queue]').count(), 2);
+        if (polish) {
+          await page.mouse.move(1, 1);
+          assert.equal(await toast.count(), 0);
+          await capture('ratio-reopened');
+        }
+        await tab('retiringTab');
+        await ready();
+        assert.equal(await changes.locator('[data-alignment-source-queue]').count(), polish ? 2 : 1);
+        if (polish) await capture('retiring-reopened');
+        await (await action('undo')).click();
+        await ready();
+        await expectEntry('entry', total);
+        assert.equal(await dialog.locator('[data-alignment-applied]').count(), 0);
+        if (polish) {
+          await tab('ratioTab');
+          await chooseDays(dialog, 1);
+          await ready();
+          await dialog.getByRole('button', { name: await t('applyAll', { count: 56 }), exact: true }).click();
+          await dialog.locator('[data-alignment-applied]').waitFor();
+          await chooseDays(dialog, 7);
+          await ready();
+          await inner.getByRole('heading', { name: await t('newMoves', { count: 8 }), exact: true }).waitFor();
+          await inner.getByRole('heading', { name: await t('pendingList', { count: 15 }), exact: true }).waitFor();
+          for (const name of ['undo', 'cancel']) await (await action(name)).waitFor();
+          await dialog.getByRole('button', { name: await t('applyAll', { count: 8 }), exact: true }).waitFor();
+          await page.mouse.move(1, 1);
+          await capture('mixed-ratio');
+          await tab('retiringTab');
+          assert.equal(await proposed.count(), 0);
+          assert.equal(await pending.count(), 4);
+          await capture('mixed-retiring');
+        }
+        return;
+      }
+      if (ui.case === 'alignment-activity-window') {
+        await page.waitForFunction(() => window.alignmentFixtureReady);
+        assert.equal(await entry.count(), 0);
+        for (const [days, count] of [[3, 4], [7, 5]]) {
+          await chooseDays(bar, days);
+          await expectEntry('entry', count);
+          await open();
+          assert.equal(await dialog.getByRole('radio').count(), 3);
+          assert.equal(await proposed.count(), 4);
+          await capture(`range-${days}`);
+          await (await action('cancel')).click();
+        }
+        await page.evaluate(() => { location.hash = 'alternate'; });
+        await bar.locator('[role=radio][aria-checked=true]').filter({ hasText: await t('activityDays', { count: 1 }) }).waitFor();
+        assert.equal(await entry.count(), 0);
+        await page.evaluate(() => { location.hash = ''; });
+        await expectEntry('entry', 5);
+        await bar.locator('[role=radio][aria-checked=true]').filter({ hasText: await t('activityDays', { count: 7 }) }).waitFor();
+        return;
+      }
+      await open();
+      if (['alignment-blocked', 'alignment-all-closed'].includes(ui.case)) {
+        assert.equal(await entry.getAttribute('data-model-group-alignment-entry'), 'blocked');
+        await dialog.locator('.provider-task-list-header').getByText(await t(`stay.${ui.case === 'alignment-all-closed' ? 'unavailable' : 'context'}`), { exact: true }).waitFor();
+        assert.equal(await (await action('apply')).count(), 0);
+        await capture('blocked-dialog');
+        return;
+      }
+      assert.equal(await dialog.getByRole('tablist').count(), 0);
+      const many = ui.data.alignmentState === 'many-sources';
+      assert.equal(await proposed.count(), many ? 4 : ui.case === 'alignment-retiring' ? 2 : 3);
+      if (ui.case === 'alignment-retiring') assert.equal(await dialog.getByRole('radiogroup').count(), 0);
+      if (ui.case === 'alignment-short-window') {
+        const scrolls = await inner.evaluate(element => [...element.querySelectorAll('*')].filter(node =>
+          /^(auto|scroll)$/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight).length);
+        assert.equal(scrolls, 0);
+      }
+      if (many) {
+        assert.equal(await changes.getByRole('listitem').count(), 10);
+        assert.equal(await changes.evaluate(element => getComputedStyle(element).borderTopStyle), 'dashed');
+      }
+      await capture('confirmation');
+      if (ui.case === 'alignment-preview') {
+        const id = await proposed.first().getAttribute('data-alignment-session');
+        await proposed.first().click();
+        await dialog.waitFor({ state: 'hidden' });
+        await page.locator(`[data-fixture-path="/cc-agent/${id}"]`).waitFor();
+      }
+      if (ui.case === 'alignment-pending' || ui.case === 'alignment-running' || ui.case === 'alignment-many-sources') {
+        await (await action('apply')).click();
+        await dialog.locator('[data-alignment-applied]').waitFor();
+        if (many) {
+          assert.equal(await changes.evaluate(element => getComputedStyle(element).borderTopStyle), 'solid');
+          assert.equal(await changes.locator('svg.lucide-clock').count(), 6);
+          assert.equal(await changes.locator('svg.lucide-circle-check').count(), 4);
+        }
+        if (ui.case === 'alignment-running') {
+          await (await action('close')).click();
+          await page.locator('[data-route-tasks-total] button').click();
+          assert.equal(await dialog.locator('[data-provider-task-next-turn]').count(), 3);
+        }
+        if (ui.case === 'alignment-pending') {
+          assert.equal(await pending.count(), 3);
+          await (await action('undo')).click();
+          await expectEntry('entry', 3);
+        }
       }
       return;
     }
@@ -269,6 +441,7 @@ export default {
         await pill(row).click();
         for (const title of titles) await dialog.getByText(title, { exact: true }).waitFor();
         assert.equal(await dialog.locator('.provider-task-row').count(), titles.length);
+        await page.locator('[role="tooltip"]').first().waitFor({ state: 'detached' });
         await page.keyboard.press('Escape');
         await dialog.waitFor({ state: 'hidden' });
       }

@@ -247,6 +247,7 @@ export function shouldUseFocusedElementAsViewportAnchor({
 }
 const CHIP_JUMP_SAFETY_MS = 3000;
 const CARD_EXPAND_PIN_SUPPRESS_MS = 300;
+const SCROLL_ACTIVITY_IDLE_MS = 120;
 export const RENDER_WINDOW_INITIAL_ITEMS = 80;
 export const RENDER_WINDOW_FIRST_PAINT_ITEMS = 15;
 const RENDER_WINDOW_GROWTH_ITEMS = 80;
@@ -357,18 +358,18 @@ import {
 } from './ImageGalleryContext';
 import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } from './replyGalleryImages';
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
+import { PrLinkAddScope } from './PrLinkAddScope';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
-import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
+import { originDeviceId, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
 import { ChatVideoView } from './ChatVideoView';
 import { ChatAudioCard } from './ChatAudioCard';
 import { ChatSoundEffectCard } from './ChatSoundEffectCard';
-import { PrevMessageJumpChip, firstNonEmptyLine } from './PrevMessageJumpChip';
+import { PrevMessageJumpChipHost } from './PrevMessageJumpChip';
 import { useTopRightChipSlot } from './TopRightChipStack';
-import { usePrevUserMessageInView } from './usePrevUserMessageInView';
 import { JumpToBottomChip } from './JumpToBottomChip';
 import { SCROLL_DIRECTION_DEAD_ZONE_PX, useJumpToBottomVisibility } from './useJumpToBottomVisibility';
 import { MessageNavRail } from './MessageNavRail';
@@ -444,6 +445,7 @@ interface MessageStreamProps {
   agentKind?: 'cc' | 'codex' | 'pi';
   remoteHostId?: string | null;
   ownerDeviceId?: string | null;
+  viewerAccountId?: string | null;
   catalogDeviceId?: string | null;
   errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   sessionSource?: string | null;
@@ -2540,11 +2542,13 @@ export function reuseGeneratedFilesRenderItems(
   cache: Map<string, GeneratedFilesRenderItemRef>,
 ): RenderItem[] {
   const seen = new Set<string>();
-  let swapped = false;
-  const next = items.map((item) => {
-    if (item.type !== 'generated_files') return item;
+  let next: RenderItem[] | undefined;
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    if (item.type !== 'generated_files') continue;
     seen.add(item.key);
     const previous = cache.get(item.key);
+    if (previous === item) continue;
     if (
       previous &&
       generatedFilesCheckKey(
@@ -2554,16 +2558,16 @@ export function reuseGeneratedFilesRenderItems(
         previous.turnSealed,
       ) === generatedFilesCheckKey(item.files, item.turnStartMs, item.turnEndMs, item.turnSealed)
     ) {
-      if (previous !== item) swapped = true;
-      return previous;
+      next ??= items.slice();
+      next[index] = previous;
+    } else {
+      cache.set(item.key, item);
     }
-    cache.set(item.key, item);
-    return item;
-  });
+  }
   for (const key of cache.keys()) {
     if (!seen.has(key)) cache.delete(key);
   }
-  return swapped ? next : items;
+  return next ?? items;
 }
 
 function collectWorkGroupClientIds(children: readonly RenderItem[]): string[] {
@@ -2818,6 +2822,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   context,
   compact,
   companionAvatar,
+  companionContinuation = false,
   startsUnread = false,
   groupTimestamp,
   focusClientId,
@@ -2829,6 +2834,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   context: WorkGroupRenderContext;
   compact: boolean;
   companionAvatar?: ReactNode;
+  companionContinuation?: boolean;
   startsUnread?: boolean;
   groupTimestamp?: number;
   focusClientId?: string | null;
@@ -2906,7 +2912,10 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
     <div
       key={item.key}
       data-render-item-key={item.key}
-      className="scroll-mt-20"
+      className={cn(
+        'scroll-mt-20',
+        companionContinuation && !startsUnread && groupTimestamp === undefined && '-mt-2.5',
+      )}
       data-work-row={!companionAvatar && !startsUnread && groupTimestamp === undefined && !item.teammateJournal ? '' : undefined}
       data-message-client-ids={collectWorkGroupClientIds(item.children).join(' ')}
     >
@@ -2993,6 +3002,7 @@ export function MessageStream({
   agentKind,
   remoteHostId,
   ownerDeviceId,
+  viewerAccountId,
   catalogDeviceId,
   errorProviderDirectory,
   sessionSource,
@@ -4634,12 +4644,17 @@ export function MessageStream({
       const visible = visibleRenderItemsRef.current;
       if (includeHeights && !savedIsNearBottom && items) {
         const byKey: Record<string, number> = {};
+        const elements = new Map<string, Element>();
+        for (const child of Array.from(items.children)) {
+          const key = child.getAttribute('data-render-item-key');
+          if (key && !elements.has(key)) elements.set(key, child);
+        }
         for (
           let index = Math.max(0, visible.length - RENDER_WINDOW_INITIAL_ITEMS);
           index < visible.length;
           index++
         ) {
-          const element = findRenderItemElement(items, visible[index].key);
+          const element = elements.get(visible[index].key);
           if (!element) continue;
           const style = getComputedStyle(element);
           byKey[visible[index].key] =
@@ -4696,6 +4711,25 @@ export function MessageStream({
       stopAllMedia();
     };
   }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let timer: number | null = null;
+    const mark = () => {
+      el.setAttribute('data-message-scrolling', '');
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        el.removeAttribute('data-message-scrolling');
+      }, SCROLL_ACTIVITY_IDLE_MS);
+    };
+    el.addEventListener('scroll', mark, { passive: true });
+    return () => {
+      el.removeEventListener('scroll', mark);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [scrollRef]);
 
   useLayoutEffect(() => {
     return () => {
@@ -6132,7 +6166,10 @@ export function MessageStream({
     const currentScrollTop = el.scrollTop;
     const content = contentRef.current;
     if (content?.style.minHeight && performance.now() >= suppressHeightCompensationUntilRef.current) {
-      content.style.minHeight = `${Math.min(parseFloat(content.style.minHeight), currentScrollTop + el.clientHeight)}px`;
+      const clamped = Math.min(parseFloat(content.style.minHeight), currentScrollTop + el.clientHeight);
+      if (clamped !== parseFloat(content.style.minHeight)) {
+        content.style.minHeight = `${clamped}px`;
+      }
     }
     const distanceFromBottom = el.scrollHeight - currentScrollTop - el.clientHeight;
     const threshold = 100;
@@ -6304,32 +6341,21 @@ export function MessageStream({
     [visibleMetadataItems],
   );
 
-  const { displayId: prevUserMsgId, suppressAfterClick } = usePrevUserMessageInView({
-    scrollRef,
-    userMessageIds,
-    resetKey: sessionId,
-  });
-
-  const handleJumpToPrevUserMsg = useCallback(() => {
+  const handlePrevUserMsgJump = useCallback((clientId: string) => {
     const root = scrollRef.current;
-    if (!root || !prevUserMsgId) return;
+    if (!root) return;
     const el = root.querySelector(
-      `[data-user-msg-id="${CSS.escape(prevUserMsgId)}"]`,
+      `[data-user-msg-id="${CSS.escape(clientId)}"]`,
     ) as HTMLElement | null;
     if (!el) return;
     cancelFocusJump({ consumeDeferredDelete: true });
-    suppressAfterClick();
     beginChipJump({
-      clientId: prevUserMsgId,
+      clientId,
       selector: 'user-message',
       topOffset: 0,
     });
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [prevUserMsgId, suppressAfterClick, beginChipJump, cancelFocusJump]);
-
-  const prevPreview = prevUserMsgId ? firstNonEmptyLine(previewById.get(prevUserMsgId) ?? '') : '';
-
-  const prevUserMsgVisible = prevUserMsgId !== null;
+  }, [beginChipJump, cancelFocusJump]);
 
   const navRailEntries = useMemo(
     () => navigationProjection(visibleMessages, navRailEnabled),
@@ -6624,6 +6650,7 @@ export function MessageStream({
 
   return (
     <ChatSessionFileProvider value={sessionFileValue}>
+      <PrLinkAddScope sessionId={sessionId}>
       <FilePreviewLightboxProvider key={sessionId}>
       <MemoryEntryInspectorProvider key={`memory-inspector:${sessionId ?? ''}`}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
@@ -6814,6 +6841,7 @@ export function MessageStream({
                           groupTimestamp={botTimeGroupsByRow.get(item.key)}
                           compact={false}
                           companionAvatar={simplifiedBotConversation ? botAvatarFor(item.key) : undefined}
+                          companionContinuation={simplifiedBotConversation && botContinuationKeys.has(item.key)}
                         />
                       );
                     }
@@ -6897,6 +6925,7 @@ export function MessageStream({
                         sessionTitle={sessionTitle}
                         agentKind={agentKind}
                         remoteHostId={remoteHostId}
+                        viewerAccountId={viewerAccountId}
                         catalogDeviceId={catalogDeviceId}
                         errorProviderDirectory={errorProviderDirectory}
                         sessionRunning={isSessionStreaming}
@@ -6929,6 +6958,7 @@ export function MessageStream({
                         canOpenPluginSettings={canOpenPluginSettings}
                         readOnly={readOnly}
                         onDiagnoseError={onDiagnoseError}
+                        ownerDeviceId={ownerDeviceId}
                         askUserFollowUpEntry={
                           msg.role === 'ask_user' && msg.askUserRequestId
                             ? askUserFollowUpIndex.get(msg.askUserRequestId) ?? null
@@ -6959,12 +6989,18 @@ export function MessageStream({
                           ? undefined
                           : botTimeGroupsByRow.get(item.key);
                       const startsUnread = botUnreadBoundaryKey === item.key;
+                      const continued = botContinuationKeys.has(item.key) && !startsUnread && groupTimestamp === undefined;
                       return (
                         <div
                           key={item.key}
                           data-render-item-key={item.key}
                           data-message-client-id={msg.clientId}
-                          className={cn('scroll-mt-20 rounded-xl', CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, highlightClass)}
+                          className={cn(
+                            'scroll-mt-20 rounded-xl',
+                            continued && '-mt-2.5',
+                            CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
+                            highlightClass,
+                          )}
                         >
                           {startsUnread || groupTimestamp !== undefined ? (
                             <BotMessageTimelineHeader startsUnread={startsUnread} groupTimestamp={groupTimestamp} />
@@ -7058,22 +7094,28 @@ export function MessageStream({
                 onJump={handleNavRailJump}
                 onNavCoverageChange={setNavRailCoversNav}
                 sessionId={sessionId}
+                viewerAccountId={viewerAccountId}
+                remoteDeviceId={originDeviceId(sessionFileValue.origin) ?? ownerDeviceId ?? undefined}
                 resetKey={sessionId}
               />
             )}
 
-            {chipSlot &&
-              prevUserMsgVisible &&
-              !navRailCoversNav &&
-              createPortal(
-                <PrevMessageJumpChip preview={prevPreview} onClick={handleJumpToPrevUserMsg} />,
-                chipSlot,
-              )}
+            <PrevMessageJumpChipHost
+              scrollRef={scrollRef}
+              portalTarget={chipSlot}
+              userMessageIds={userMessageIds}
+              previewById={previewById}
+              resetKey={sessionId}
+              enabled={Boolean(chipSlot) && !navRailCoversNav}
+              onJump={handlePrevUserMsgJump}
+            />
+
           </div>
         </>
       </GhostFulfillmentContext.Provider>
       </MemoryEntryInspectorProvider>
       </FilePreviewLightboxProvider>
+      </PrLinkAddScope>
     </ChatSessionFileProvider>
   );
 }
@@ -7089,7 +7131,7 @@ export function withAssistantAvatar(
       className="flex items-start gap-2.5"
       {...(renderItemKey ? { 'data-render-item-key': renderItemKey } : {})}
     >
-      <span className="mt-0.5 shrink-0">{avatar}</span>
+      <span className="mt-0.5 inline-flex shrink-0">{avatar}</span>
       <div className="min-w-0 flex-1">{bubble}</div>
     </div>
   );
@@ -7104,6 +7146,7 @@ const MessageItem = memo(function MessageItem({
   sessionTitle,
   agentKind,
   remoteHostId,
+  viewerAccountId,
   catalogDeviceId,
   errorProviderDirectory,
   sessionRunning,
@@ -7127,6 +7170,7 @@ const MessageItem = memo(function MessageItem({
   canOpenPluginSettings,
   readOnly = false,
   onDiagnoseError,
+  ownerDeviceId,
   askUserFollowUpEntry,
   askUserSourceTarget,
   reopenAskFollowUp = false,
@@ -7139,6 +7183,7 @@ const MessageItem = memo(function MessageItem({
   sessionId?: string;
   sessionTitle?: string | null;
   remoteHostId?: string | null;
+  viewerAccountId?: string | null;
   catalogDeviceId?: string | null;
   errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   agentKind?: 'cc' | 'codex' | 'pi';
@@ -7163,6 +7208,7 @@ const MessageItem = memo(function MessageItem({
   canOpenPluginSettings?: boolean;
   readOnly?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
+  ownerDeviceId?: string | null;
   askUserFollowUpEntry?: AskUserFollowUpEntry | null;
   askUserSourceTarget?: AskQuestionContextTarget | null;
   reopenAskFollowUp?: boolean;
@@ -7201,6 +7247,8 @@ const MessageItem = memo(function MessageItem({
             pluginUi={pluginUi}
             sharedAuthorName={message.sharedAuthorName}
             sharedAuthorMemberId={message.sharedAuthorMemberId}
+            sharedAuthorAccountId={message.sharedAuthorAccountId}
+            viewerAccountId={viewerAccountId}
             workingDir={workingDir}
             content={message.content}
             quotesEncoded={message.quotesEncoded}
@@ -7333,6 +7381,7 @@ const MessageItem = memo(function MessageItem({
     case 'ask_user':
       return (
         <AskUserQuestionBubble
+          ownerDeviceId={ownerDeviceId}
           message={message}
           sessionId={sessionId}
           readOnly={readOnly}
@@ -7360,10 +7409,12 @@ const MessageItem = memo(function MessageItem({
           message={message.content}
           reason={message.errorReason}
           providerId={message.errorProviderId}
+          usageResetAt={message.errorUsageResetAt}
           providers={errorProviderDirectory}
           reconnectHandoff={message.reconnectHandoff}
           toolLoop={message.toolLoop}
           outputLimit={message.outputLimit}
+          actionRequired={message.actionRequired}
           sessionSource={sessionSource}
           canConfigureAutoReview={canConfigureAutoReview}
           canOpenPluginSettings={canOpenPluginSettings}

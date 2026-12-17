@@ -256,6 +256,7 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
   const [listOpen, setListOpen] = useState(false);
   const listId = useId();
   const busyRef = useRef(false);
+  const readVersion = useRef(0);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -267,8 +268,9 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
     const read = () => {
       if (reading) { again = true; return; }
       reading = true;
+      const version = ++readVersion.current;
       void api.read()
-        .then((next) => { if (mounted.current) setState(next); })
+        .then((next) => { if (mounted.current && version === readVersion.current) setState(next); })
         .catch(() => undefined)
         .finally(() => {
           reading = false;
@@ -277,8 +279,15 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
     };
     read();
     const off = api.onChanged(read);
-    return () => { mounted.current = false; off(); };
+    return () => { mounted.current = false; readVersion.current++; off(); };
   }, []);
+
+  const readBack = useCallback(async () => {
+    if (!mounted.current || !window.electronAPI?.hostClientMode || !api) return;
+    const version = ++readVersion.current;
+    const latest = await api.read().catch(() => null);
+    if (latest && mounted.current && version === readVersion.current) setState(latest);
+  }, [api]);
 
   const run = useCallback(async <T,>(
     operation: () => Promise<T>,
@@ -296,10 +305,11 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
       toast.error(failure);
       return null;
     } finally {
+      await readBack();
       busyRef.current = false;
       if (mounted.current) setBusy(false);
     }
-  }, []);
+  }, [readBack]);
 
   if (!api || !state?.supported) return null;
   const title = t('settings.remoteControl.sshAccess.title');
@@ -329,6 +339,7 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
       }
       return t(`settings.remoteControl.sshAccess.addKeyErrors.${code && ADD_KEY_ERRORS.has(code) ? code : 'INTERNAL'}`);
     } finally {
+      await readBack();
       busyRef.current = false;
       if (mounted.current) setBusy(false);
     }

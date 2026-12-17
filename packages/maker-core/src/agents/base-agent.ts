@@ -630,6 +630,7 @@ export interface AgentDeps {
   resolvePiManagedPackageResources?: (options?: {
     snapshotRoot?: string;
     startupTraceId?: string;
+    palettePreview?: boolean;
   }) => Promise<{
     extensions: string[];
     skills: Array<{ path: string; name: string; description?: string }>;
@@ -864,6 +865,7 @@ export interface AgentDeps {
   ) => Promise<T>;
   registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean) => () => void;
   registerCodexMcpThreadContext?: (args: CodexMcpThreadContextArgs) => void;
+  registerCodexDescendantMcpProbe?: (args: { threadId: string; sessionInstanceId: string; workingDir: string; probe: () => Promise<boolean> }) => void;
   resolveDisabledBuiltinPluginIds?: (workingDir: string) => string[];
   prepareCodexMcpToolCancellation?: (
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'threadId'> & { sessionInstanceId: string },
@@ -1038,6 +1040,7 @@ export interface OneShotOptions {
   responseInstructions?: string;
   beforeDispatch?: (route?: { model?: string }) => boolean | Promise<boolean>;
   dispatchAdmitted?: () => boolean;
+  admitDefaultSubscription?: () => AbortSignal | undefined;
 }
 
 export type OneShotErrorReason = 'timeout' | 'auth' | 'network' | 'malformed';
@@ -1174,6 +1177,7 @@ export class TurnDispatchRejectedError extends Error {
   readonly diagnostic?:
     | 'pi-retry-history-frame-too-large'
     | 'pi-retry-history-unavailable'
+    | 'pi-retry-context-unavailable'
     | 'acp-image-prompt-too-large'
     | 'shared-turn-busy'
     | 'shared-turn-stopped';
@@ -1319,8 +1323,11 @@ export interface StartSessionOptions {
   ghostRosterSnapshot?: string;
   reviewMode?: true;
   readOnlyTools?: true;
+  restoreWorktreeTools?: true;
   imProjectQuery?: {
     requested: boolean;
+    allowGroupHistory?: boolean;
+    imLazyWorktree?: boolean;
     snapshot?: {
       commit: string;
       activated?: boolean;
@@ -1545,6 +1552,7 @@ export type AgentMcpSyncResult =
   | { status: 'unsupported' };
 
 export interface AgentSessionHandle {
+  setSubscriptionTurnGuard?(admit: () => AbortSignal | undefined): void;
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
   applyHostedRuntimeSelection?(
@@ -1627,6 +1635,10 @@ export interface AgentSessionHandle {
 
   getCloseDiagnostics?(): Record<string, string | number | boolean | null> | undefined;
 
+  readCurrentContext?(): {
+    routeGeneration: string;
+    sample?: { usedTokens: number; sampledAt: number; contextWindow?: number };
+  };
   getUsageSnapshot(): UsageSnapshot;
   getPendingTurnUsage?(): Record<string, unknown> | undefined;
   isCompactingDeliveredReply?(): boolean;
@@ -1823,7 +1835,7 @@ export abstract class BaseAgent {
   }
 
   async scanAtResources(opts: ScanAtResourcesOptions): Promise<ScanAtResourcesResult> {
-    return scanWorkspaceFileResources(opts.workingDir, opts.cap, { query: opts.query });
+    return scanWorkspaceFileResources(opts.workingDir, opts.cap, { query: opts.query, signal: opts.signal });
   }
 
   async listCustomizations(opts: ListCustomizationsOptions): Promise<ListCustomizationsResult> {

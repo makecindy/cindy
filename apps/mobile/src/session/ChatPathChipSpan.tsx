@@ -74,7 +74,7 @@ export function useChatPathInteraction({ candidate, streaming, explicitLink = fa
     const mine = remotePathVerdictKey(ctx, ctx.workdir, target.absPath);
     return subscribeRemotePathVerdictChange((key) => {
       if (key === mine) setCacheGen((n) => n + 1);
-    });
+    }, mine);
   }, [ctx, target]);
 
   useEffect(() => {

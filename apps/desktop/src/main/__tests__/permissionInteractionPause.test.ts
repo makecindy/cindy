@@ -9,8 +9,13 @@ import { selectMakerBroadcastTargets } from '../maker-ipc/broadcastTargets';
 import { flushLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast';
 import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermission } from '../maker-ipc/sharedPermission';
 import { schedulePendingInteractionTimeout } from '../maker-ipc/interactionTimeout';
+import { migratedDecisionResolver } from '../maker-ipc/sessionExecutionActions';
 import { beginInteractionRoute, installDesktopInteractionHandler, type InteractionHandler, type InteractionSession } from '../maker-ipc/interactionRouter';
-import { completeSharedProviderTrustDecision } from '../maker-ipc/interactionResolveOrigin';
+import {
+  assertPluginInstallAlwaysAllowDecisionOrigin,
+  attributeSubmittedCard,
+  completeSharedProviderTrustDecision,
+} from '../maker-ipc/interactionResolveOrigin';
 import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, setSharedTaskInteractionReader, type SharedTaskPeerCapture } from '../device-link/sharedTaskDispatch.js';
 
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
@@ -83,6 +88,7 @@ function harness() {
     setSharedTaskInteractionReader,
     isPluginSetupInteractionDecision: () => false,
     assertResolveInteractionOrigin: vi.fn(), isPendingDesktopOnlyConfirmation: () => false,
+    assertPluginInstallAlwaysAllowDecisionOrigin,
     completeSharedProviderTrustDecision,
     issueConfirmBridge: emptyBridge,
     mcpSetupBridge: emptyBridge, renameSessionsConfirmBridge: emptyBridge,
@@ -97,6 +103,7 @@ function harness() {
     broadcastSessionPatched: vi.fn(),
     agentInputCoordinatorHolder: coordinator, inputCoordinator: coordinator,
     schedulePendingInteractionTimeout,
+    migratedDecisionResolver,
     installDesktopInteractionHandler,
     shouldNotifyAgentIslandForSession: () => false,
     flushAssistantBlock: vi.fn(), onInteractionMessage: vi.fn(),
@@ -110,8 +117,7 @@ function harness() {
     invalidateWorkersByLeadSingleFlight: vi.fn(),
     dismissSessionInteractionNotifications: dismissInteractionNotifications,
     log: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
-    normalizeAndStampAskUserDecision: (decision: InteractionDecision) => decision,
-    isSessionSharedTaskActive: () => false,
+    attributeSubmittedCard, isTrustedAppRendererEvent: () => false,
     MAKER_PUSH: { INTERACTION_REQUEST: 'request', INTERACTION_DISMISSED: 'dismissed' },
     handleAgentIslandInteractionAfterBroadcast: vi.fn(), handleAgentIslandInteractionDismissed: vi.fn(),
     dismissRendererInteraction: dismiss, persistInteractionDecision: vi.fn(),

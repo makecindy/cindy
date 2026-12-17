@@ -233,7 +233,10 @@ function readPoolQuota(
         return evaluatePoolQuota(matchedPool.accounts.filter(account =>
           account.routingModelIds?.includes(source.model)), source, now, true);
       }
-      return evaluatePoolQuota(matchedPool.accounts, source, now, true);
+      const fact = evaluatePoolQuota(matchedPool.accounts, source, now, true);
+      const credits = matchedPool.accounts.length === 1 ? matchedPool.accounts[0]?.codexCredits : undefined;
+      return fact.windows?.length && (credits?.unlimited || (credits?.remaining ?? 0) > 0)
+        ? { ...fact, credits: true } : fact;
     }
     if (build && !build.routing) {
       const pooledInputs = (build.input.sources ?? []).filter(

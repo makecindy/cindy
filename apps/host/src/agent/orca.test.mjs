@@ -310,6 +310,8 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   const clients = new Set();
   let runtime;
   let handoffProviders = [provider];
+  const workerCatalogReads = [];
+  const workerRuntimeAdmissions = [];
   t.after(async () => {
     for (const item of clients) item.client.stop();
     await runtime?.stop();
@@ -471,14 +473,26 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       sessionHandoff: isSelfDeviceId => createHostSessionHandoff({ input, worktree, isSelfDeviceId,
         readProviders: async () => handoffProviders, agents: () => ['codex'], hasCindyAiApiKey: () => true,
         assertProviderExecutionSupported() {}, broadcastCreated() {} }),
-      remoteWorker: request => createHostRemoteWorker({ input, modelGroups: {
-        async prepare(id) {
-          if (id !== 'local-group' && id !== 'remote-group')
-            throw new Error('[NOT_FOUND] Model group not available in this fixture');
-          return { token: id, route: { agentKind: 'codex', model: replacementModel.id, providerId: provider.id,
-            agentDeviceId: id === 'local-group' ? null : 'ios' } };
+      remoteWorker: request => createHostRemoteWorker({
+        input,
+        modelGroups: {
+          async prepare(id) {
+            if (id !== 'local-group' && id !== 'remote-group')
+              throw new Error('[NOT_FOUND] Model group not available in this fixture');
+            return { token: id, route: { agentKind: 'codex', model: replacementModel.id, providerId: provider.id,
+              agentDeviceId: id === 'local-group' ? null : 'ios' } };
+          },
         },
-      }, assertProviderExecutionSupported() {}, admitLocalRoute: async () => {}, publish: hub.publish }, request),
+        assertProviderExecutionSupported() {},
+        async admitLocalRoute({ id, providerId }) { workerRuntimeAdmissions.push({ id, providerId }); },
+        publish: hub.publish,
+      }, {
+        ...request,
+        readModels(options) {
+          workerCatalogReads.push(options);
+          return request.readModels(options);
+        },
+      }),
       inputDelivery: input.inputDelivery,
       listAccountDeviceViews: async () => ({ devices: ['host', 'desktop', 'ios'].map(id => ({
         deviceId: id, name: id, platform: id === 'ios' ? 'ios' : 'darwin', appVersion: 'test',
@@ -891,11 +905,27 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         ['implicit-visible-worker', undefined, alternate.id],
         ['explicit-hidden-worker', provider.id, provider.id],
       ]) {
+        const readsBefore = workerCatalogReads.length;
+        const admissionsBefore = workerRuntimeAdmissions.length;
         await call(desktop, ORCA_REMOTE_WORKER_OPEN_CHANNEL, { ...request, sessionId: id, providerId: source });
+        assert.deepEqual(workerCatalogReads.slice(readsBefore), source === undefined
+          ? [{ agent: 'codex', snapshotOnly: true, omitLocations: true }] : []);
+        assert.deepEqual(workerRuntimeAdmissions.slice(admissionsBefore), [{ id, providerId: expected }]);
         assert.equal((await runtime.maker.getSessionMeta(id)).providerId, expected);
         assert.equal(runtime.maker.getSession(id).options.providerId, expected);
         await call(desktop, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, { sessionId: id });
       }
+      handoffProviders = handoffProviders.map(candidate => ({ ...candidate, hidden: true }));
+      const id = 'all-hidden-worker';
+      const readsBefore = workerCatalogReads.length;
+      const admissionsBefore = workerRuntimeAdmissions.length;
+      const rejected = await desktop.invoke(ORCA_REMOTE_WORKER_OPEN_CHANNEL, { ...request, sessionId: id, providerId: undefined });
+      assert.equal(rejected.ok, false);
+      assert.match(rejected.error.message, /PROVIDER_ROUTE_UNAVAILABLE/);
+      assert.deepEqual(workerCatalogReads.slice(readsBefore), [{ agent: 'codex', snapshotOnly: true, omitLocations: true }]);
+      assert.equal(workerRuntimeAdmissions.length, admissionsBefore);
+      assert.equal(await runtime.maker.getSessionMeta(id), null);
+      assert.equal(runtime.maker.getSession(id), null);
     } finally {
       handoffProviders = [provider];
     }

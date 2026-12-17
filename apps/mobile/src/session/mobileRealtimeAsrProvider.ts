@@ -13,7 +13,7 @@ import {
 import type { MobileCindyVoiceAsrConnection } from '@/session/mobileCindyVoiceSession';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { redactMobileVoiceCredentialText } from '@/session/mobileVoiceCredentialRedaction';
-import { isMobileVoiceRateLimited } from '@/session/mobileVoiceInput';
+import { isMobileVoiceAsrRateLimitOrConcurrencyError, isMobileVoiceRateLimited } from '@/session/mobileVoiceInput';
 import { classifyMobileVoiceFailure, logMobileVoice } from '@/session/mobileVoiceDiagnostics';
 import { gzip, ungzip } from 'pako';
 import { i18n } from '@/i18n';
@@ -182,7 +182,7 @@ class MobileFallbackAsrProvider implements AsrProvider {
         lastError = err;
         await provider.dispose?.().catch(() => undefined);
         if (this.stopped) throw err;
-        const rateLimited = isMobileVoiceRateLimited(err);
+        const rateLimited = isMobileVoiceAsrRateLimitOrConcurrencyError(err);
         logMobileVoice('warn', 'asr candidate failed', {
           provider: candidate.provider,
           attempt: this.candidates.indexOf(candidate) + 1,

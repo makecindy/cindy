@@ -456,6 +456,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     deferredCodexRestartHolder: null,
     refreshRemoteCodexMcpOnTurnSettledHolder: null,
     markTurnEndedAfterPersistDrain: effects.fn('turn-drain'),
+    recordTurnInboxPolicy: vi.fn(),
     noteTurnEndHeldForAutoResume: effects.fn('hold-turn-end'),
     clearHeldTurnEndForAutoResume: effects.fn('clear-turn-end-hold'),
     noteSessionListActivity: effects.fn('list-activity'),
@@ -856,12 +857,14 @@ describe('production Session event pipeline', () => {
     const onQuietSilentTurnArchive = vi.fn();
     const onPresetSilentTurnNotified = vi.fn();
     const onSilentTurnSettled = vi.fn();
+    const recordTurnInboxPolicy = vi.fn();
     const current = harness();
     Object.assign(current.deps, {
       turnNotificationRegistry,
       onQuietSilentTurnArchive,
       onPresetSilentTurnNotified,
       onSilentTurnSettled,
+      recordTurnInboxPolicy,
     });
     current.deps.redactEventForRenderer.mockImplementation(value => value);
     try {
@@ -895,7 +898,9 @@ describe('production Session event pipeline', () => {
         undefined,
       );
       expect(onPresetSilentTurnNotified).not.toHaveBeenCalled();
+      expect(recordTurnInboxPolicy).toHaveBeenCalledExactlyOnceWith('task', 'silent');
 
+      recordTurnInboxPolicy.mockClear();
       onQuietSilentTurnArchive.mockClear();
       current.deps.broadcastToAllWindows.mockClear();
       turnNotificationRegistry.beginTurn('task', {
@@ -912,7 +917,9 @@ describe('production Session event pipeline', () => {
       expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
       expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
       expect(onSilentTurnSettled).toHaveBeenCalledWith('task', 'silent-tok');
+      expect(recordTurnInboxPolicy).toHaveBeenCalledExactlyOnceWith('task', 'notify');
 
+      recordTurnInboxPolicy.mockClear();
       current.deps.noteSessionListActivity.mockClear();
       onPresetSilentTurnNotified.mockClear();
       turnNotificationRegistry.beginTurn('task', {
@@ -927,6 +934,7 @@ describe('production Session event pipeline', () => {
       expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 30_000);
       expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
       expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
+      expect(recordTurnInboxPolicy).toHaveBeenCalledExactlyOnceWith('task', null);
     } finally {
       await current.dispose();
     }
@@ -2837,6 +2845,7 @@ describe('usage through the production event pipeline', () => {
       h.emit({ ...done, sessionTurnGeneration: 3, data: { ...done.data, usage: {
         inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0,
       } } });
+      expect(effects.fn('recordSessionTurnTokens')).toHaveBeenCalledExactlyOnceWith('task', 11635);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(2);
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
         money: expect.objectContaining({ amount: 0, kind: 'value-estimate' }),
@@ -2909,6 +2918,10 @@ describe('usage through the production event pipeline', () => {
       }));
       h.emit({ ...done, sessionTurnGeneration: 10 });
       expect(writes).toHaveBeenCalledTimes(13);
+      expect(effects.fn('recordSessionTurnTokens').mock.calls).toEqual([
+        ['task', 11635], ['task', 11640], ['task', 11635], ['task', 11635], ['task', 11635],
+        ['task', 2], ['task', 3], ['task', 1500], ['task', 11635],
+      ]);
     } finally {
       await h.dispose();
     }
@@ -2975,6 +2988,7 @@ describe('usage through the production event pipeline', () => {
       }],
     }, { source: 'claude-code' }));
     await microtasks();
+    expect(effects.fn('recordSessionTurnTokens')).toHaveBeenCalledExactlyOnceWith('task', 150_000);
     expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
       money: expect.objectContaining({ currency: 'USD', kind: 'value-estimate', amount: expect.closeTo(0.5, 6) }),
     }));
@@ -6060,7 +6074,7 @@ describe('auto-resume turn-ended marker hold', () => {
       const id = session.id;
       const sqlite = new Database(':memory:');
       sqlite.exec(
-        'CREATE TABLE sessions (id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);' +
+        'CREATE TABLE sessions (id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, last_turn_inbox_policy TEXT);' +
         "INSERT INTO sessions (id) VALUES ('task');",
       );
       const readTiming = sqlite.prepare('SELECT active_turn_started_at AS started, last_turn_ended_at AS ended FROM sessions');

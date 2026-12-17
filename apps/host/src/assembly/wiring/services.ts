@@ -50,6 +50,7 @@ import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { createHostDeviceLink } from '../../device-link.js';
 import type { createHostPluginGateway } from '../../plugins/gateway.js';
+import { createDbMaintenanceSources, type DbMaintenanceSourceDeps } from '../../agent/wave4/maintenanceDbSourcesCore.js';
 import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
@@ -182,6 +183,7 @@ type KeyGrant = { key: string; authorize(key: string, operation: 'read' | 'write
 type Gateway = Pick<ReturnType<typeof createHostPluginGateway>, 'answerPluginCall'>;
 type DeviceLink = ReturnType<typeof createHostDeviceLink>;
 type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
+  captureLocalSshAccess?: DeviceLink['captureLocalSshAccess'];
   captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
 };
 type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
@@ -268,7 +270,16 @@ export function createLiveRuntimePorts(source: {
       },
     };
   }
+  const captureLocalSshAccess: DeviceLink['captureLocalSshAccess'] = (request, scope, authority) => {
+    const link = capture(source.device, scope.assertCurrent);
+    if (!link?.instance.captureLocalSshAccess) return null;
+    return link.instance.captureLocalSshAccess(request, {
+      ...scope, assertCurrent: link.deliver,
+      assertBeforeCommit() { link.check(); scope.assertBeforeCommit(); },
+    }, authority);
+  };
   return { retire, beginStartup, ports: {
+    captureLocalSshAccess,
     captureOwnerCredentials,
     captureAccountSnapshot(authorize: Check) {
       const c = capture(() => binding?.accountSnapshot ?? null, authorize);
@@ -495,6 +506,7 @@ export function batchOneSources(s: BatchSource, source: {
         return { userId, deviceId, realm: region, accessToken };
       },
     },
+    sshAccess: s.captureLocalSshAccess,
     ssh(request) {
       const { runtime } = ssh.sshManagement(request);
       const management = runtime.management ?? missing();
@@ -713,6 +725,8 @@ function sessionImportPin(profile: string, current: () => boolean, write: () => 
 export function batchThreeSources(s: BatchSource, source: {
   layout: ReturnType<typeof hostRuntimeLayout>;
   current(): boolean;
+  credentials?: DbMaintenanceSourceDeps['credentials'];
+  recycleMaintenance?: DbMaintenanceSourceDeps['recycleMaintenance'];
   plugins(): Awaited<ReturnType<typeof createHostPluginRuntime>> | null;
   market: ReturnType<ReturnType<BatchThreePorts['plugin']>['marketApi']>;
   refresh(): Promise<boolean>;
@@ -738,9 +752,29 @@ export function batchThreeSources(s: BatchSource, source: {
   });
   const maker = () => s.agentGraph?.maker ?? null;
   const listProviders = async () => (await s.listProviders({ gateway: s.currentGateway(), ownerId: s.runtime.owner })).providers;
+  const dbMaintenance = createDbMaintenanceSources({
+    current: source.current,
+    realm,
+    taskWriteAdmission: s.taskWriteAdmission,
+    agentGraph: () => s.agentGraph,
+    inputQueue: () => s.inputQueue,
+    background: source.background,
+    companionAssembly: () => s.companionAssembly,
+    credentials: source.credentials,
+    recycleMaintenance: source.recycleMaintenance,
+    publishWorktreeChanged: () => {
+      if (!source.current()) missing();
+      s.eventHub.publish({
+        type: 'plugin_push',
+        channel: 'worktree:changed',
+        payload: { sessionId: '' },
+        ownerStamp: getActiveDataOwnerPushStamp(),
+      });
+    },
+  });
   const untitledAttachment = () => 'Attachment';
   return {
-    captureMaintenance: s.captureMaintenance,
+    dbMaintenance, captureMaintenance: s.captureMaintenance,
     maintenance: {
       heldReason: s.hostWriteRefusal, queue: {
         profileHoldGeneration: s.inputQueue.profileHoldGeneration, isTurnRunning: s.inputQueue.isTurnRunning,
@@ -830,7 +864,13 @@ export function batchThreeSources(s: BatchSource, source: {
       },
       session: getActiveAppSession, ownerScopeKey: activeOwnerScopeKey, boundaryPending: isAppSessionBoundaryPending,
       passive: () => life.aborted || !source.current() || !!s.hostWriteRefusal(),
-      manager: () => (source.plugins() ?? missing()).manager, tokenProvider: () => (source.plugins() ?? missing()).authorization.connectionTokens,
+      manager() {
+        const { manager } = source.plugins() ?? missing();
+        return { list: () => manager.listReadOnly(), inspect: manager.inspect.bind(manager),
+          approvedInstallEvidence: manager.approvedInstallEvidence.bind(manager),
+          assertContributionReadAvailable: manager.assertContributionReadAvailable.bind(manager) };
+      },
+      tokenProvider: () => (source.plugins() ?? missing()).authorization.connectionTokens,
       marketApi: () => source.market, isReservedSlug: isReservedConnectionPluginSlug, log: s.hostLog,
       broadcast(channel, payload) {
         if (life.aborted || !source.current() || s.hostWriteRefusal()) return 0;

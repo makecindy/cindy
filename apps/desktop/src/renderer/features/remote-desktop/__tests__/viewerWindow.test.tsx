@@ -232,13 +232,34 @@ it('confirms toolbar and native exits, keeps cancellation connected, and discard
     credentialNotice: null,
     fittedDisplay: null,
   };
+  act(() => lifecycle.update?.({ ...connected, ready: false, status: 'privacyStarting' }));
+  expect(document.querySelector('.remote-viewer-connection')?.textContent).toBe(i18n.t('remoteDesktop.privacyStarting'));
+  for (const error of ['privacyStartFailed', 'privacyStartTimeout']) {
+    act(() => lifecycle.update?.({ ...connected, ready: false, status: 'stopped', error }));
+    expect(document.querySelector('.remote-viewer-connection')?.textContent).toContain(i18n.t('remoteDesktop.' + error));
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteDesktop.connectWithoutPrivacy') }));
+    expect(lifecycle.preference).toHaveBeenCalledWith({ privacyScreen: false });
+  }
   for (const status of ['connecting', 'reconnecting']) {
-    act(() => lifecycle.update?.({ ...connected, ready: false, status }));
+    act(() => lifecycle.update?.({ ...connected, ready: false, controlPending: true, status }));
+    if (status === 'reconnecting')
+      expect(document.querySelector('.remote-viewer-connection')?.textContent).toBe(i18n.t('remoteDesktop.reconnecting'));
     expect(screen.queryByRole('button', { name: i18n.t('remoteDesktop.disconnect') })).toBeNull();
     act(() => closeRequested(1));
     expect(close).toHaveBeenCalledOnce();
     expect(screen.queryByRole('alertdialog')).toBeNull();
     close.mockClear();
+  }
+  for (const error of ['disconnected', 'connectionTimeout']) {
+    act(() => lifecycle.update?.({ ...connected, status: 'stopped', ready: false, controlling: false, error }));
+    const panel = document.querySelector('.remote-viewer-connection')!;
+    expect(panel.textContent).toContain(i18n.t('remoteDesktop.disconnected'));
+    expect(panel.textContent).toContain(i18n.t(error === 'disconnected'
+      ? 'settings.devices.toast.remoteSessionEnded'
+      : 'remoteDesktop.connectionTimeout'));
+    expect(panel.querySelector('button')).toBeNull();
+    expect(document.querySelector('.remote-viewer-panels')).toBeNull();
+    expect(document.querySelector('.remote-viewer-status')?.textContent).toBe(i18n.t('remoteDesktop.disconnected'));
   }
   act(() => lifecycle.update?.(connected));
   expect(screen.queryByRole('button', { name: i18n.t('remoteDesktop.takeControl') })).toBeNull();

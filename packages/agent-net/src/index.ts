@@ -9,7 +9,7 @@ export {
   type DirectConnectBlocker, type NatMappingKind, type PeerRelayDiagnostics, type TransportDiagnostics,
   type PortMapController, type PortMappingEntry, type PortMapProtocol,
 } from './types.js';
-export type { TransportOptions, PeerChannel, RelayRoute, PathPreference, PeerPathMetrics, UdpRebindReason } from './types.js';
+export type { NetworkChangedOptions, TransportOptions, PeerChannel, RelayRoute, PathPreference, PeerPathMetrics, UdpRebindReason } from './types.js';
 export { SessionError, SessionPeer, newSessionRequestId, type SessionConfig, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionRequestOptions,
   type SessionResult } from './session/peer.js';
 export type { SessionLane } from './session/lanes.js';

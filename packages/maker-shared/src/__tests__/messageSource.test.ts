@@ -254,6 +254,14 @@ describe('describeMessageSourceSender', () => {
 });
 
 describe('buildMessageSourceNote', () => {
+  it('states the dispatch receipt status from the sending task', () => {
+    const meta = (dispatchReceipt: unknown) => ({ origin: { kind: 'session', senderSessionId: 's-1', senderSessionTitle: '执行任务', displayText: 'x', dispatchReceipt } });
+    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'done' })))).toContain('这是对方对本任务所派工作的回执，状态：完成。');
+    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'failed' })))).toContain('状态：失败。');
+    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'blocked' })))).toContain('状态：阻塞，需要本任务决定。');
+    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'unknown' })))).toContain('这是对方对本任务所派工作的回执。');
+    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta(undefined)))).not.toContain('回执');
+  });
   it('names the sending task with its id', () => {
     expect(buildMessageSourceNote({ kind: 'session', sessionId: 's-1', title: '发布检查' })).toBe(
       '[消息来源] 本条由任务「发布检查」(session_id: s-1) 发送，按当前任务的权限和约定处理。',
