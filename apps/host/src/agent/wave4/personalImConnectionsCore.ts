@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { pollFeishuAppRegistration, requestFeishuAppRegistration } from '@cindy/im';
@@ -116,6 +117,10 @@ interface LiveConnection {
   offStatus: () => void;
   guard: InstanceGuard;
   retired: boolean;
+  transportClosed: boolean;
+  unregistered: boolean;
+  sessionsDrained: boolean;
+  closing?: Promise<boolean>;
 }
 
 interface OwnerSession {
@@ -196,34 +201,69 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
   let delegatedOwner: { ownerKey: string; lease: LeaseWithDelivery; telegram: TelegramRuntime } | null = null;
   const drainingSessions = new Set<Promise<void>>();
   const unconfirmedCloses = new Set<LiveConnection>();
+  const closeScope = new AsyncLocalStorage<LiveConnection>();
   let subscribed = false;
   let offOwner: (() => void) | undefined;
   let offHold: (() => void) | undefined;
   let offOwnerStop: (() => void) | undefined;
 
   function runTransition<T>(run: () => Promise<T>): Promise<T> {
+    if (closeScope.getStore()) unavailable('IM_TRANSPORT_CLOSE_REENTRANT');
     const next = transitionGate.then(run);
     transitionGate = next.catch(() => undefined);
     return next;
   }
 
-  async function closeLiveConnection(session: OwnerSession, live: LiveConnection): Promise<boolean> {
+  function closeLiveConnection(session: OwnerSession, live: LiveConnection): Promise<boolean> {
     live.retired = true;
     live.offStatus();
-    let closed = false;
-    try {
-      await live.transport.im.dispose();
+    if (closeScope.getStore()) unavailable('IM_TRANSPORT_CLOSE_REENTRANT');
+    if (live.transportClosed && live.unregistered && live.sessionsDrained) {
       unconfirmedCloses.delete(live);
-      closed = true;
-    } catch (error) {
-      unconfirmedCloses.add(live);
-      ports.log.warn(`bot im connection ${live.record.id}: dispose failed: ${String(error)}`);
+      if (session.instances.get(live.record.id) === live) session.instances.delete(live.record.id);
+      return Promise.resolve(true);
     }
-    if (!closed) return false;
-    try { live.transport.orchestrator.unregister(); }
-    catch (error) { ports.log.warn(`bot im connection ${live.record.id}: unregister failed: ${String(error)}`); }
-    if (session.instances.get(live.record.id) === live) session.instances.delete(live.record.id);
-    return true;
+    if (live.closing) return live.closing;
+    const attempt = closeScope.run(live, async () => {
+      if (!live.transportClosed) {
+        try {
+          await (live.transport.im.dispose as (requireClosed?: boolean) => Promise<void>)(true);
+          live.transportClosed = true;
+        } catch (error) {
+          unconfirmedCloses.add(live);
+          ports.log.warn(`bot im connection ${live.record.id}: strict dispose failed: ${String(error)}`);
+          return false;
+        }
+      }
+      if (!live.unregistered) {
+        try {
+          live.transport.orchestrator.unregister();
+          live.unregistered = true;
+        } catch (error) {
+          unconfirmedCloses.add(live);
+          ports.log.warn(`bot im connection ${live.record.id}: unregister failed: ${String(error)}`);
+          return false;
+        }
+      }
+      if (!live.sessionsDrained) {
+        try {
+          await live.transport.orchestrator.disposeAllSessions();
+          if (live.transport.orchestrator.turnRunner?.hasActiveWork()) throw new Error('IM_SESSION_STILL_ACTIVE');
+          live.sessionsDrained = true;
+        } catch (error) {
+          unconfirmedCloses.add(live);
+          ports.log.warn(`bot im connection ${live.record.id}: drain sessions failed: ${String(error)}`);
+          return false;
+        }
+      }
+      unconfirmedCloses.delete(live);
+      if (session.instances.get(live.record.id) === live) session.instances.delete(live.record.id);
+      return true;
+    }).finally(() => {
+      if (live.closing === attempt) live.closing = undefined;
+    });
+    live.closing = attempt;
+    return attempt;
   }
 
   function drainSession(session: OwnerSession, closeOwner: boolean): Promise<void> {
@@ -232,7 +272,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
     session.transportLife.abort();
     cancelFeishuConnectionRegistration(undefined, { owner: session.ownerKey, lease: session.leaseToken });
     if (session.draining) return session.draining;
-    const draining = (async () => {
+    const draining = closeScope.exit(() => (async () => {
       await session.queue.catch(() => undefined);
       for (const live of [...session.instances.values()]) await closeLiveConnection(session, live);
       await session.queue.catch(() => undefined);
@@ -240,13 +280,14 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
         if (!unconfirmedCloses.has(live)) await closeLiveConnection(session, live);
       }
       if (activeSession === session) activeSession = null;
-    })().finally(() => { drainingSessions.delete(draining); });
+    })().finally(() => { drainingSessions.delete(draining); }));
     drainingSessions.add(draining);
     session.draining = draining;
     return draining;
   }
 
   async function confirmAllDrained(): Promise<void> {
+    if (closeScope.getStore()) unavailable('IM_TRANSPORT_CLOSE_REENTRANT');
     while (drainingSessions.size > 0) {
       await Promise.allSettled([...drainingSessions]);
     }
@@ -349,6 +390,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
   }
 
   function enqueue<T>(session: OwnerSession, run: () => Promise<T>): Promise<T> {
+    if (closeScope.getStore()) unavailable('IM_TRANSPORT_CLOSE_REENTRANT');
     const next = session.queue.then(() => serializeTeammateChange(run));
     session.queue = next.catch(() => undefined);
     return next;
@@ -494,7 +536,10 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
         if (current.retired || session.instances.get(record.id) !== current) unavailable('IM_RETIRED');
       });
     });
-    const live: LiveConnection = { session, record, transport, offStatus, guard, retired: false };
+    const live: LiveConnection = {
+      session, record, transport, offStatus, guard, retired: false,
+      transportClosed: false, unregistered: false, sessionsDrained: false,
+    };
     guard.bind(live);
     session.instances.set(record.id, live);
     return live;
@@ -680,10 +725,10 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
 
       const regionalOp = ports.delegateRegional?.(request, channel) ?? null;
       if (regionalOp) {
-        delegatedOwner = { ownerKey, lease, telegram };
         await runTransition(async () => {
           if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
           await confirmAllDrained();
+          delegatedOwner = { ownerKey, lease, telegram };
         });
         requestDelivery();
         return regionalOp(args.length <= 1 ? args[0] : args);
@@ -942,11 +987,13 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
     invoke,
     live: (id: string): BotImTransportInstance | undefined => activeSession?.instances.get(id)?.transport,
     async retire(): Promise<void> {
+      if (closeScope.getStore()) unavailable('IM_TRANSPORT_CLOSE_REENTRANT');
       delegatedOwner = null;
       if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
       await confirmAllDrained();
     },
     async dispose(): Promise<void> {
+      if (closeScope.getStore()) unavailable('IM_TRANSPORT_CLOSE_REENTRANT');
       runtimeClosed = true;
       delegatedOwner = null;
       offOwner?.(); offHold?.(); offOwnerStop?.();

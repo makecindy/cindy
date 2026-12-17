@@ -67,6 +67,10 @@ interface SimulatedTransportHandle {
   readonly check: () => void;
   readonly resources: ReturnType<Awaited<ReturnType<typeof createHostTelegramRuntime>>['captureRegionalResources']>;
   disposed: number;
+  strictDisposed: number;
+  readonly disposeArgs: Array<boolean | undefined>;
+  sessionsDisposed: number;
+  activeWork: boolean;
   unregistered: number;
   disconnected: number;
   cleared: number;
@@ -77,7 +81,11 @@ interface SimulatedTransportHandle {
 interface TransportDriver {
   failConfigure?: string;
   failIMessageUpdate?: boolean;
-  failDispose?: (handle: SimulatedTransportHandle) => boolean;
+  failDispose?: (handle: SimulatedTransportHandle, requireClosed?: boolean) => boolean;
+  onDispose?: (handle: SimulatedTransportHandle, requireClosed?: boolean) => Promise<void> | void;
+  failDisposeAllSessions?: (handle: SimulatedTransportHandle) => boolean;
+  onDisposeAllSessions?: (handle: SimulatedTransportHandle) => Promise<void> | void;
+  keepActiveWork?: (handle: SimulatedTransportHandle) => boolean;
   onInit?: (handle: SimulatedTransportHandle) => Promise<void> | void;
   onSaveCredentials?: () => Promise<void> | void;
   onSetConfig?: () => Promise<void> | void;
@@ -102,11 +110,17 @@ function makeSimulatedTransport(
     for (const listener of [...listeners]) listener(next);
   };
   const handle: SimulatedTransportHandle = {
-    record, check, resources, disposed: 0, unregistered: 0, disconnected: 0, cleared: 0, inited: 0, emitStatus: emit,
+    record, check, resources, disposed: 0, strictDisposed: 0, disposeArgs: [], sessionsDisposed: 0, activeWork: false,
+    unregistered: 0, disconnected: 0, cleared: 0, inited: 0, emitStatus: emit,
   };
   const orchestrator = {
-    turnRunner: { hasActiveWork: () => false, disposeOneSession: async () => undefined },
-    disposeAllSessions: async () => undefined,
+    turnRunner: { hasActiveWork: () => handle.activeWork, disposeOneSession: async () => undefined },
+    disposeAllSessions: async () => {
+      await driver.onDisposeAllSessions?.(handle);
+      if (driver.failDisposeAllSessions?.(handle)) throw new Error('simulated disposeAllSessions failure');
+      handle.sessionsDisposed += 1;
+      if (!driver.keepActiveWork?.(handle)) handle.activeWork = false;
+    },
     unregister: () => { handle.unregistered += 1; },
   };
   const baseIm = {
@@ -135,9 +149,12 @@ function makeSimulatedTransport(
         emit({ kind: 'connected', appId });
       }
     },
-    dispose: async () => {
-      if (driver.failDispose?.(handle)) throw new Error('simulated dispose failure');
+    dispose: async (requireClosed?: boolean) => {
+      handle.disposeArgs.push(requireClosed);
+      await driver.onDispose?.(handle, requireClosed);
+      if (driver.failDispose?.(handle, requireClosed)) throw new Error('simulated dispose failure');
       handle.disposed += 1;
+      if (requireClosed === true) handle.strictDisposed += 1;
       status = { kind: 'idle' };
     },
     getOwnerUserId: () => ownerUserId,
@@ -1087,4 +1104,127 @@ test('regional teammate delegation drains local transports and avoids parallel l
   assert.equal(localTg.disposed, 1);
   assert.throws(() => localTg.check(), /Personal IM owner changed|Personal IM writer retired|IM_RETIRED/);
   assert.equal(f.transports.length, 1);
+});
+
+test('strict dispose(true) and phased orchestrator session drain block takeover on failure, delay, and re-entrancy', async t => {
+  const driver: TransportDriver = {};
+  let regionalActive = false;
+  const delegated: string[] = [];
+  const f = await createFixture(t, {
+    driver,
+    delegateRegional: (_request, channel) => regionalActive
+      ? async () => { delegated.push(channel); return { connections: [] }; }
+      : null,
+  });
+  t.after(() => {
+    driver.failDispose = undefined;
+    driver.onDispose = undefined;
+    driver.failDisposeAllSessions = undefined;
+    driver.onDisposeAllSessions = undefined;
+    driver.keepActiveWork = undefined;
+  });
+  const win = await f.openWindow();
+
+  driver.failConfigure = 'connect-error';
+  await win.fail('botImConnection:add', [{
+    botId: BOT_ID, channel: 'feishu', appId: FEISHU_APP_ID, appSecret: FEISHU_SECRET, service: 'feishu',
+  }]);
+  const rolledBack = f.transports[0]!;
+  assert.deepEqual(rolledBack.disposeArgs, [true]);
+  assert.equal(rolledBack.strictDisposed, 1);
+  assert.equal(rolledBack.sessionsDisposed, 1);
+  assert.equal(rolledBack.unregistered, 1);
+  driver.failConfigure = undefined;
+
+  const added = await win.ok<{ connection: { id: string } }>('botImConnection:add', [{
+    botId: BOT_ID, channel: 'feishu', appId: FEISHU_APP_ID, appSecret: FEISHU_SECRET, service: 'feishu',
+  }]);
+  const first = f.transports[1]!;
+  first.activeWork = true;
+
+  const disposeEntered = Promise.withResolvers<void>(), disposeRelease = Promise.withResolvers<void>();
+  t.after(() => disposeRelease.resolve());
+  let reentrantError: unknown;
+  driver.onDispose = async (handle, requireClosed) => {
+    if (handle !== first) return;
+    assert.equal(requireClosed, true);
+    try { await f.customRuntime!.retire(); } catch (error) { reentrantError = error; }
+    disposeEntered.resolve();
+    await disposeRelease.promise;
+  };
+  driver.failDisposeAllSessions = handle => handle === first;
+
+  f.hold(true);
+  await disposeEntered.promise;
+  assert.match(String(reentrantError), /IM_TRANSPORT_CLOSE_REENTRANT/);
+
+  f.state.held = false;
+  f.state.generation += 1;
+  const recoveringWhileDelayed = win.fail('botImConnection:list');
+  await setImmediate();
+  assert.equal(f.transports.length, 2);
+
+  first.emitStatus({ kind: 'connected', appId: 'late-app-id' });
+  disposeRelease.resolve();
+  const failedSessionDrain = await recoveringWhileDelayed;
+  assert.match(failedSessionDrain.data.error.message, /IM_TRANSPORT_CLOSE_UNCONFIRMED/);
+  assert.equal(first.strictDisposed, 1);
+  assert.equal(first.unregistered, 1);
+  assert.equal(first.sessionsDisposed, 0);
+  assert.equal(f.transports.length, 2);
+
+  driver.onDispose = undefined;
+  driver.failDisposeAllSessions = undefined;
+  driver.keepActiveWork = handle => handle === first;
+  const stillActive = await win.fail('botImConnection:list');
+  assert.match(stillActive.data.error.message, /IM_TRANSPORT_CLOSE_UNCONFIRMED/);
+  assert.equal(first.strictDisposed, 1);
+  assert.equal(first.unregistered, 1);
+  assert.equal(f.transports.length, 2);
+
+  driver.keepActiveWork = undefined;
+  const recovered = await win.ok<{ connections: Array<{ id: string }> }>('botImConnection:list');
+  assert.equal(recovered.connections.length, 1);
+  assert.equal(recovered.connections[0]?.id, added.connection.id);
+  assert.equal(first.strictDisposed, 1);
+  assert.equal(first.unregistered, 1);
+  assert.ok(first.sessionsDisposed >= 1);
+  assert.equal(first.activeWork, false);
+  assert.equal(f.transports.length, 3);
+  const second = f.transports[2]!;
+  assert.equal(second.inited, 1);
+
+  await win.retire();
+  const winB = await f.openWindow();
+  assert.equal((await winB.ok<{ connections: Array<{ id: string }> }>('botImConnection:list')).connections.length, 1);
+  assert.equal(f.transports.length, 3);
+
+  second.activeWork = true;
+  let reentrantDrainError: unknown;
+  const drainEntered = Promise.withResolvers<void>(), drainRelease = Promise.withResolvers<void>();
+  t.after(() => drainRelease.resolve());
+  driver.onDisposeAllSessions = async handle => {
+    if (handle !== second) return;
+    try { await f.customRuntime!.retire(); } catch (error) { reentrantDrainError = error; }
+    drainEntered.resolve();
+    await drainRelease.promise;
+  };
+  regionalActive = true;
+  const regionalCall = winB.ok<{ connections: unknown[] }>('botImConnection:list');
+  await drainEntered.promise;
+  assert.match(String(reentrantDrainError), /IM_TRANSPORT_CLOSE_REENTRANT/);
+  assert.deepEqual(delegated, []);
+  assert.equal(second.strictDisposed, 1);
+  assert.equal(second.unregistered, 1);
+  const dupRetire = f.customRuntime!.retire();
+  drainRelease.resolve();
+  assert.deepEqual(await regionalCall, { connections: [] });
+  await dupRetire;
+  await f.customRuntime!.retire();
+  assert.deepEqual(delegated, ['botImConnection:list']);
+  assert.equal(second.strictDisposed, 1);
+  assert.equal(second.unregistered, 1);
+  assert.equal(second.sessionsDisposed, 1);
+  assert.equal(second.activeWork, false);
+  assert.equal(f.transports.length, 3);
 });
