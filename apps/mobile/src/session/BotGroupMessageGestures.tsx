@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Modal, Platform, Pressable, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
 import { Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
@@ -399,15 +399,19 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   ];
 
   const showQuickBar = canReact && !readOnly;
-  const estimatedHeight = (showQuickBar ? 56 : 0) + actions.length * 44;
+  const quickBarHeight = showQuickBar ? 56 : 0;
+  const estimatedHeight = quickBarHeight + actions.length * 44;
   const minTop = Math.max(insets.top, spacing.xl) + spacing.sm;
-  const maxTop = Math.max(minTop, windowHeight - Math.max(insets.bottom, spacing.xl) - estimatedHeight - spacing.sm);
+  const bottom = windowHeight - Math.max(insets.bottom, spacing.xl) - spacing.sm;
+  const maxTop = Math.max(minTop, bottom - estimatedHeight);
   let anchoredTop: number | null = null;
   if (anchorRect) {
     const below = anchorRect.y + anchorRect.height + spacing.sm;
     const above = anchorRect.y - estimatedHeight - spacing.sm;
     anchoredTop = below <= maxTop ? Math.max(minTop, below) : above >= minTop ? above : Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
   }
+
+  const maxActionHeight = Math.max(0, bottom - (anchoredTop ?? minTop) - quickBarHeight);
 
   return (
     <Modal visible transparent animationType="none" statusBarTranslucent onDismiss={presentation.markDismissed}
@@ -470,23 +474,25 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
             ) : null}
 
             <GlassCard style={styles.actionCard} testID={`botGroup.thread.context.${message.id}`}>
-              {actions.map((action, index) => (
-                <View key={action.id}>
-                  {index > 0 ? <View style={styles.separator} /> : null}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={action.label}
-                    accessibilityState={{ disabled: !!action.disabled }}
-                    disabled={action.disabled}
-                    onPress={action.onPress}
-                    style={({ pressed }) => [styles.actionRow, action.disabled && styles.actionDisabled, pressed && !action.disabled && styles.pressed]}
-                    testID={`botGroup.thread.context.${message.id}.action.${action.id}`}
-                  >
-                    <View style={styles.actionIconSlot}>{action.icon}</View>
-                    <Text numberOfLines={1} style={[styles.actionLabel, action.destructive && { color: colors.destructive }, action.disabled && styles.actionLabelDisabled]}>{action.label}</Text>
-                  </Pressable>
-                </View>
-              ))}
+              <ScrollView testID="botGroup.messageMenu.actions" style={{ maxHeight: maxActionHeight }} bounces={false} keyboardShouldPersistTaps="handled">
+                {actions.map((action, index) => (
+                  <View key={action.id}>
+                    {index > 0 ? <View style={styles.separator} /> : null}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={action.label}
+                      accessibilityState={{ disabled: !!action.disabled }}
+                      disabled={action.disabled}
+                      onPress={action.onPress}
+                      style={({ pressed }) => [styles.actionRow, action.disabled && styles.actionDisabled, pressed && !action.disabled && styles.pressed]}
+                      testID={`botGroup.thread.context.${message.id}.action.${action.id}`}
+                    >
+                      <View style={styles.actionIconSlot}>{action.icon}</View>
+                      <Text numberOfLines={1} style={[styles.actionLabel, action.destructive && { color: colors.destructive }, action.disabled && styles.actionLabelDisabled]}>{action.label}</Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </ScrollView>
             </GlassCard>
           </Animated.View>
         </View>

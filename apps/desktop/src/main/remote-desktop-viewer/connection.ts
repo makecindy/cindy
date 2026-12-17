@@ -42,6 +42,7 @@ export class RemoteViewerConnection {
   private pending = 0;
   private attempted = false;
   private mediaAttempt: string | null = null;
+  private readonly pendingReads = new Map<AbortController, RemoteDesktopRequest['op']>();
   private controlling = false;
   private wantsControl = false;
   private controlGeneration = 0;
@@ -58,7 +59,12 @@ export class RemoteViewerConnection {
   constructor(
     private readonly deps: {
       owner(): string;
-      request(deviceId: string, request: RemoteDesktopRequest, check: () => void): Promise<unknown>;
+      request(
+        deviceId: string,
+        request: RemoteDesktopRequest,
+        check: () => void,
+        cancelWait?: AbortSignal,
+      ): Promise<unknown>;
       readClipboard(): string;
       writeClipboard(value: string): void;
       clipboard?: ViewerClipboard;
@@ -136,6 +142,7 @@ export class RemoteViewerConnection {
     const target = this.target;
     if (!target || !this.lease || !isDesktopAttemptId(attempt))
       throw new Error('DESKTOP_VIDEO_STOPPED');
+    if (this.mediaAttempt !== attempt) this.cancelReads(true);
     this.mediaAttempt = attempt;
     return target.deviceId;
   }
@@ -158,6 +165,13 @@ export class RemoteViewerConnection {
     this.lifecycle = tail;
     return pending;
   }
+  private cancelReads(mediaOnly = false): void {
+    for (const [controller, op] of this.pendingReads) {
+      if (mediaOnly && op !== 'offer') continue;
+      this.pendingReads.delete(controller);
+      controller.abort();
+    }
+  }
   deactivate(lockScreen = false): void {
     this.safetyState.invalidate();
     this.clipboardProgress = null;
@@ -169,6 +183,7 @@ export class RemoteViewerConnection {
       owner = this.owner;
     this.lease = null;
     this.mediaAttempt = null;
+    this.cancelReads();
     this.controlling = false;
     this.wantsControl = false;
     this.controlPending = false;
@@ -289,7 +304,10 @@ export class RemoteViewerConnection {
                   .catch(() => {});
               throw new Error('DESKTOP_STOPPED');
             }
-            if (this.lease !== lease.lease) this.mediaAttempt = null;
+            if (this.lease !== lease.lease) {
+              this.mediaAttempt = null;
+              this.cancelReads();
+            }
             this.lease = lease.lease;
           }
           this.check(generation);
@@ -310,6 +328,7 @@ export class RemoteViewerConnection {
           if (request.op === 'stop' && this.lease === request.lease) {
             this.lease = null;
             this.mediaAttempt = null;
+            this.cancelReads();
           }
           return result;
         };
@@ -434,6 +453,27 @@ export class RemoteViewerConnection {
   }
   private async send(request: RemoteDesktopRequest, check: () => void): Promise<unknown> {
     const deviceId = this.target!.deviceId;
+    const relay = async () => {
+      check();
+      if (request.op !== 'offer' && request.op !== 'frame' && request.op !== 'heartbeat')
+        return this.deps.request(deviceId, request, check);
+      if (request.lease !== this.lease) throw new Error('DESKTOP_LEASE_EXPIRED');
+      const controller = new AbortController();
+      this.pendingReads.set(controller, request.op);
+      try {
+        const result = await this.deps.request(deviceId, request, check, controller.signal);
+        controller.signal.throwIfAborted();
+        return result;
+      } catch (error) {
+        if (controller.signal.aborted) {
+          check();
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        }
+        throw error;
+      } finally {
+        this.pendingReads.delete(controller);
+      }
+    };
     if (
       !this.deps.channel ||
       this.caps?.channelRequests !== true ||
@@ -442,7 +482,7 @@ export class RemoteViewerConnection {
       request.lease !== this.lease ||
       !isRemoteDesktopChannelRequest(request)
     )
-      return this.deps.request(deviceId, request, check);
+      return relay();
     check();
     const generation = this.generation;
     const id = `${generation}-${++this.channelRequestId}`;
@@ -462,7 +502,7 @@ export class RemoteViewerConnection {
     });
     if (outcome.kind === 'result') return outcome.value;
     if (outcome.kind === 'error') throw new Error(outcome.code);
-    return this.deps.request(deviceId, request, check);
+    return relay();
   }
   channelReply(generation: number, id: unknown, outcome: unknown): void {
     this.check(generation);

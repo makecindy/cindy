@@ -148,6 +148,24 @@ afterEach(() => {
 const event = (win: any) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
 const call = (channel: string, win: any, ...args: unknown[]) =>
   fixture.handlers.get(channel)!(event(win), ...args);
+it('distinguishes encrypted transport refusal from an unsupported desktop channel', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'computer' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({
+    ok: false,
+    error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Encrypted transport required' },
+  });
+  await expect(
+    call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'capabilities' }),
+  ).rejects.toThrow('DESKTOP_ENCRYPTION_REQUIRED');
+});
+
 it.each([
   ['DESKTOP_LEASE_EXPIRED', 'DESKTOP_LEASE_EXPIRED', 'DESKTOP_LEASE_EXPIRED'],
   ['DESKTOP_VIDEO_TIMEOUT', 'DESKTOP_VIDEO_TIMEOUT', 'DESKTOP_VIDEO_TIMEOUT'],

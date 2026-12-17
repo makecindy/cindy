@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { isNetworkishErrorMessage } from '../../shared/network-error.js';
+import { parseOverloadError } from '../../shared/overload-error.js';
 import {
   collectExtensionTempDiagnostics,
   describeExtensionLoadFailure,
@@ -23,6 +25,13 @@ afterEach(() => {
 });
 
 describe('pi extension load diagnostics', () => {
+  it('recognizes the numeric quota error only during extension loading', () => {
+    const failure = 'Failed to load extension: Unknown system error -122, write';
+    expect(describeExtensionLoadFailure(failure)).toContain('Local system temp directory diagnostics');
+    expect(isExtensionLoadWriteFailure(failure.replace('-122', '-1220'))).toBe(false);
+    expect(isExtensionLoadWriteFailure('Unknown system error -122, write')).toBe(false);
+  });
+
   it('只把写盘类扩展加载失败判为需要诊断', () => {
     expect(isExtensionLoadWriteFailure('Error: Failed to load extension "x": EDQUOT: unknown error, write')).toBe(true);
     expect(isExtensionLoadWriteFailure('Error: Failed to load extension "x": ENOSPC: no space left on device')).toBe(true);
@@ -67,5 +76,20 @@ describe('pi extension load diagnostics', () => {
     expect(described).toContain('the failing location is unknown');
     expect(described).toContain('JITI_FS_CACHE=0');
     expect(describeExtensionLoadFailure('Cannot find module placeholder')).toBeNull();
+  });
+
+  it.each([502, 503, 504, 529])('does not read %i in a volume size as an HTTP status', (size) => {
+    for (const unit of [1, 1024 ** 2, 1024 ** 3]) {
+      const diagnostics = formatExtensionTempDiagnostics({
+        tempDir: 'temp', jitiCacheDir: 'jiti', probe: { ok: true },
+        freeBytes: Math.floor((size + 0.6) * unit),
+      });
+      const message = `Failed to load extension: EDQUOT, write\n${diagnostics}`;
+      expect(diagnostics).toContain(`free space on that volume: ${size}`);
+      expect(isNetworkishErrorMessage(message)).toBe(false);
+      expect(parseOverloadError(message)).toBeNull();
+      expect(isNetworkishErrorMessage(`${message}\nHTTP 503`)).toBe(true);
+      expect(parseOverloadError(`${message}\nHTTP 529`)).toEqual({ kind: 'overloaded' });
+    }
   });
 });

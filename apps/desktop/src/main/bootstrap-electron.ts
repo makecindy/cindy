@@ -1323,7 +1323,7 @@ import {
 import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
 import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
-import { startBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
+import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
 import { registerFileBrowserIpc, registerFileBrowserTreeIpc } from './file-browser/index.js';
 import { disposeHtmlPreviews } from './file-browser/html-preview-ipc.js';
@@ -1890,7 +1890,7 @@ function installHostClientMode(): boolean {
     client: hostClient,
     instanceId: delegation.instanceId,
     userDataDir: app.getPath('userData'),
-    onDesktopQuit: stop => app.once('before-quit', stop),
+    onDesktopQuit: stop => onQuit('host-terminal-events', stop),
     stopEvents: () => eventBridge(),
   });
   const pluginConfirmations = new Map<string, { window: BrowserWindow; channel: string }>();
@@ -2311,7 +2311,7 @@ function installHostClientMode(): boolean {
     log: (line) => console.log(`[bootstrap-electron] client mode ${line}`),
   });
   installUnsupportedMakerFallbacks({ ipcMain, usage: channelUsage });
-  app.once('before-quit', () => {
+  onQuit('host-client-channel-usage', () => {
     const unserved = channelUsage.topUnserved(30);
     if (unserved.length) {
       console.log(`[bootstrap-electron] client mode unserved channels: ${unserved
@@ -2663,6 +2663,7 @@ function installHostClientMode(): boolean {
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.MCP_CHANGED, MAKER_PUSH.PI_PACKAGES_CHANGED,
         MAKER_PUSH.BOT_GROUP_CHANGED, MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, APP_SETTINGS_CHANGED,
+        MAKER_PUSH.BOT_GROUP_OUTBOX_CHANGED,
         MAKER_PUSH.BOT_PROFILE_CHANGED,
         MAKER_PUSH.SESSION_BACKGROUND_ACTIVITY_CHANGED,
         MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, MAKER_PUSH.CLAUDE_SESSION_ROUTE_CHANGED,
@@ -2829,7 +2830,7 @@ if (!hostClientMode && ipcUsageReportFile) {
     log: (line) => console.log(`[bootstrap-electron] ${line}`),
   });
   tapIpcChannelUsage(ipcMain, channelUsage);
-  app.once('before-quit', () => channelUsage.flush());
+  onQuit('embedded-channel-usage', () => channelUsage.flush());
 }
 
 let startPendingAccountProviderReadiness: { ownerId: string; start: () => void } | null = null;
@@ -7556,7 +7557,7 @@ const registerIpcHandlers = () => {
   );
 
   const companyReporting = !hostClientMode ? createCompanyTokenReporting(onAnalyticsPermissionChange) : null;
-  app.once('will-quit', () => companyReporting?.dispose());
+  if (companyReporting) onQuit('company-reporting', () => companyReporting.dispose(), 'post-async');
   ipcMain.handle('auth:initialize', async () => {
     try {
       let pendingCompletion: Promise<authManager.AuthState> | null = null;
@@ -8118,6 +8119,7 @@ const registerIpcHandlers = () => {
   });
   retryPiRuntimeAfterNetworkRecovery = engineStartup.retryPi;
   disposePiRuntimeRecovery = engineStartup.dispose;
+  onQuit('binary-background-updates', stopBinaryBackgroundUpdates);
   ipcMain.handle('check-environment', engineStartup.checkEnvironment);
 
   const allowedSystemSettingsUrls = new Set([
@@ -9367,7 +9369,7 @@ const registerIpcHandlers = () => {
       throwIpcError('PRECONDITION_FAILED', 'unavailable');
     }
   });
-  app.once('will-quit', stopMakeHistoryBuild);
+  onQuit('cindy-make-history', stopMakeHistoryBuild);
   ipcMain.handle('app:cindy-make-history-cancel-build', async (event, buildId: unknown) => {
     assertTrustedAppRendererEvent(event);
     assertCindyMakeEnabled();
@@ -9406,7 +9408,6 @@ const registerIpcHandlers = () => {
     return actCindyVersion(action, id);
   });
   onQuit('cindy-make-tests', () => cindyMakeTestController.stopAllAndWait(), 'async');
-  app.once('will-quit', () => cindyMakeTestController.stopAll());
   ipcMain.handle(
     'app:cindy-make-test',
     async (event, sessionId: unknown, completionId: unknown, action: unknown) => {
@@ -11318,19 +11319,18 @@ async function initializeReadyDesktop(): Promise<void> {
       return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
     },
   });
-  registerSelfHostedRelayIpc();
+  onQuit('self-hosted-relay', registerSelfHostedRelayIpc(), 'async');
   setAgentNetSwitchRemoteHandler(agentNetSwitchRemoteHandler());
   const peerAppUpdateHandler = getDesktopPeerAppUpdateHandler();
   setLocalPeerAppUpdateHandler(peerAppUpdateHandler);
   setPeerAppUpdateRemoteHandler(peerAppUpdateHandler);
-  const stopRemoteDeviceSettings = registerRemoteDeviceSettings();
-  app.once('will-quit', stopRemoteDeviceSettings);
+  onQuit('remote-device-settings', registerRemoteDeviceSettings());
   registerProviderGroupIpc({ reshare: providerGroupReshare });
   registerSubscriptionAccountsIpc();
   if (!hostClientMode) startUpgradeSplitRepair();
   registerProviderGroupRemoteHandler({ onGroupChanged: () => providerGroupReshare.kick('group') });
   registerProviderGroupReshare();
-  registerFilePeerIpc();
+  onQuit('file-peers', registerFilePeerIpc());
   registerLocalNetworkIpc();
   registerRemoteDesktopIpc(
     isGlobalVoiceInputOverlaySender,
@@ -11339,6 +11339,15 @@ async function initializeReadyDesktop(): Promise<void> {
       revoke: revokeFromRemoteDesktop,
       notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
       notifyRemoteDesktopSessionChanged,
+      setRemoteCaptionDrag(enabled, finalPoint) {
+        const win = mainWindowRef;
+        if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
+        void loadWindowsTaskbarNative().then((native) => {
+          if (!win.isDestroyed()) native.setRemoteCaptionDrag(win.getNativeWindowHandle(), enabled, finalPoint);
+        }).catch((error: unknown) => {
+          windowDragLog.warn('Remote caption drag unavailable', error);
+        });
+      },
     },
     getLiveScreenHost,
   );

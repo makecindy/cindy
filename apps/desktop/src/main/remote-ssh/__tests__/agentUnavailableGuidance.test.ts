@@ -89,7 +89,9 @@ describe('SSH_AGENT_UNAVAILABLE opt-in key guidance', () => {
     expect(formatAgentUnavailableError('environment-unset')).toContain('IdentityAgent');
     expect(formatAgentUnavailableError('environment-unset')).not.toContain('# xdt-maker:auth=key');
     expect(formatAgentUnavailableError('endpoint-empty')).toContain('IdentityAgent');
+    expect(formatAgentUnavailableError('endpoint-empty')).not.toContain('# xdt-maker:auth=key');
     expect(formatAgentUnavailableError('endpoint-unavailable')).toContain('IdentityAgent');
+    expect(formatAgentUnavailableError('endpoint-unavailable')).not.toContain('# xdt-maker:auth=key');
   });
 
   it('keeps ipcError.SSH_AGENT_UNAVAILABLE placeholder-free and brand-clean across all 13 locales', async () => {

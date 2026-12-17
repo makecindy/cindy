@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} credits remaining"
     },
+    "minimax": {
+      "title": "MiniMax plan quota",
+      "currentWindow": "Current window",
+      "thirdPartyTitle": "Third-party plan quota"
+    },
     "mimo": {
       "usage": "View MiMo Token Plan usage",
       "period": "Current cycle",
@@ -1342,6 +1347,7 @@
     "live": "Live",
     "controlling": "Controlling",
     "viewOnly": "View only",
+    "encryptionRequired": "Couldn’t establish an encrypted connection. Make sure Cindy is signed in and online on both devices, then try again.",
     "upgrade": "Update Cindy on the computer to use remote desktop.",
     "disabled": "On the computer, enable remote desktop in Settings → Remote Connection.",
     "busy": "Another device or Agent is using the computer. Stop controlling it from the other device or wait for the Agent to finish.",
@@ -2482,6 +2488,9 @@
         "addFailed": "Failed to add machine",
         "addConflict": "The SSH configuration changed while adding this machine. Reload it, review the host entry, and try again.",
         "connectFailed": "Connection failed",
+        "connectTimeout": "Could not reach {{target}} over TCP. Check the host and port, firewall or security group rules, and whether this computer's address is blocked by the server.",
+        "handshakeTimeout": "TCP to {{target}} is open, but the SSH handshake did not complete. Check that the SSH service on that port is running and not overloaded.",
+        "authTimeout": "TCP and the SSH handshake succeeded, but authentication with {{target}} did not finish in time. Check whether the local SSH agent is waiting for a confirmation or lacks the key, and whether server-side authentication (for example LDAP or 2FA) is responding slowly.",
         "disconnectFailed": "Disconnect failed",
         "removeFailed": "Remove failed",
         "autoConnectFailed": "Failed to save auto-connect setting",
@@ -8873,12 +8882,14 @@
         "fullAccessConfirm": {
           "title": "Use Full access in {{name}}?",
           "description": "New sessions in this group will run without per-step confirmation, no matter who @mentions the bot. Group messages are controlled by its members, so only do this if you trust everyone in the group.",
+          "dmDescription": "New sessions in any direct message with this bot will use Full access and run without per-step confirmation.",
           "confirm": "Use Full access",
           "cancel": "Cancel"
         },
         "widerConfirm": {
           "title": "Loosen permissions in {{name}}?",
           "description": "New sessions in this group will go from {{current}} to {{next}}, no matter who @mentions the bot. Group messages are controlled by its members, so only do this if you trust everyone in the group.",
+          "dmDescription": "New sessions in any direct message with this bot will switch from {{current}} to {{next}}.",
           "confirm": "Change anyway",
           "cancel": "Cancel"
         },
@@ -19034,6 +19045,8 @@
       "accountBoundaryPending": "Cindy is still switching account state, so this session can't start yet. Wait a moment, then press Retry. If this keeps happening, restart Cindy.",
       "codexThreadStale": "Codex auth mode changed — this session can't continue. Start a new session to apply it.",
       "codexStartupAuthBlocked": "Codex couldn’t start because the model source needs authorization. Your message hasn’t been sent. Restore access on the computer or service that provides this session’s model, then retry.",
+      "codexFallbackMetadataStale": "Couldn’t start this session: the Codex version doesn’t match what this {{appName}} build expects.",
+      "codexFallbackMetadataStaleRecovery": "Update {{appName}} and Codex to the latest version, then select Retry. If it still fails, share this error with the {{appName}} team.",
       "codexTaskLoginDisconnected": "The Codex login used by this session was disconnected. Sign in to ChatGPT again, then retry.",
       "codexSharedAuthLinkUnavailable": "Codex on this computer is signed in, but this session can’t reach that login: the link to it can’t be created (on Windows a standard account usually can’t create it). Make sure {{appName}} on this computer may create that link (on Windows, run it once as administrator or turn on developer mode), then click “Retry”. You can also click “Sign In to ChatGPT Again” so Cindy uses a sign-in of its own for this session.",
       "codexResumeNotReady": "Codex can't resume this session right now. Try again in a little while.",
@@ -22216,6 +22229,7 @@
         "menu": "Promote to project automation",
         "noWorkingDir": "Can’t promote an automation without a working directory",
         "pluginEngine": "Plugin engines only run on this computer, so this automation can’t become a project automation",
+        "script": "Project automations don’t support “Script only” mode",
         "success": "Promoted to project automation"
       },
       "editProject": {
@@ -27701,6 +27715,7 @@
     "loginSignedInElsewhere": "The command line is still signed in to another account, so signing in again won't switch it. Sign out in the command line first, then choose Sign in again. For an account you added separately, remove it and add it again.",
     "unassigned": "Account not assigned",
     "boundUnavailable": "Account unavailable",
+    "codexLoginUnconfirmed": "Couldn’t verify your ChatGPT sign-in. Check that you signed in to Codex with a ChatGPT account, then try again.",
     "providerManagedAuth": "The current Codex provider does not expose a ChatGPT account. When adding the provider, choose “$t(subscriptionAccounts.signIn.anotherAccount)” to use a separate folder.",
     "signIn": {
       "checking": "Checking local account…",

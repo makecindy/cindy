@@ -7,7 +7,7 @@ import { createModelPageConnection } from './plugin-market/modelPageConnection.j
 import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
   isModelPageChannel, type ModelPageConnection } from '../shared/officialModelPaging.js';
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
-import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../shared/ghostDisplayLocale.js';
+import { readGhostDisplayLocale, usesHostUiLocale } from '../shared/ghostDisplayLocale.js';
 import type { SupportedLocale } from '../shared/locale.js';
 import { createMainI18n } from './i18n.js';
 import { createRegionalPushDelivery, type RegionalPushDocumentTarget } from './im/regionalPushDelivery.js';
@@ -689,7 +689,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         contract: fingerprint,
         document: caller,
         focusHeader,
-        uiLocale: caller?.paging?.locale ?? (usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined),
+        uiLocale: caller?.paging?.locale ?? (usesHostUiLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined),
       }).finally(download?.unsubscribe);
       const lease = stream && caller?.id ? connectedLeases.get(caller.id) : undefined;
       if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream || instance !== instanceId ||

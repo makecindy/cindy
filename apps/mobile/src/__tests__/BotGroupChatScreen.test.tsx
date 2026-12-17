@@ -1124,6 +1124,30 @@ describe('group timeline', () => {
     }
   });
 
+  it('keeps the last long-press action reachable below quick reactions in landscape', async () => {
+    const originalWindow = h.window;
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    const menuId = 'botGroup.thread.context.' + messageId;
+    try {
+      h.window = { ...originalWindow, width: 844, height: 390 };
+      h.insets = { top: 24, bottom: 20, left: 47, right: 47 };
+      h.chat.server = true;
+      await render(group({ serverBacked: true, openPlan: null, messages: [
+        message(messageId, 1, { authorKind: 'user', content: 'Landscape', canLock: true, canDelete: true }),
+      ] }), 'ready', undefined, '');
+      await openTopicMenu(messageId);
+      const top = parseFloat(byId(menuId)!.parentElement!.parentElement!.style.paddingTop);
+      expect(byId('botGroup.messageMenu.quickReactions')).not.toBeNull();
+      const scrollId = 'botGroup.messageMenu.actions';
+      expect(byId(scrollId)?.contains(byId(menuId + '.action.delete'))).toBe(true);
+      expect(top + 56 + h.scrolls[scrollId].style.maxHeight).toBeLessThanOrEqual(390 - h.insets.bottom);
+      await click(menuId + '.action.quote');
+      expect(byId('botGroup.quote')?.textContent).toContain('Landscape');
+    } finally {
+      h.window = originalWindow;
+    }
+  });
+
   it('uses the in-pane iOS header beside the persistent sidebar and the native bar when narrow', async () => {
     const window = (width: number) => ({ width, height: 800, insets: { top: 59, right: 0, bottom: 34, left: 0 },
       regularWidth: width >= 600, regularHeight: true, barEdge: 'none' as const, regions: [], reservedRegionsSupported: false });
@@ -2975,18 +2999,18 @@ describe('group settings', () => {
     await act(async () => {
       h.inputFocused = true; h.keyboardVisible = true;
       h.row.onFocus(); h.row.onChangeText('保留未发送的文字');
-      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scrolls['botGroup.timeline'].onLayout({ nativeEvent: { layout: { height: 500 } } });
       (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 260, height: 80 } } });
       (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
-      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+      h.scrolls['botGroup.timeline'].onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
     });
     const scheduleTimer = vi.spyOn(globalThis, 'setTimeout');
     await click('botGroup.mentions');
     await act(async () => { await vi.advanceTimersToNextFrame(); });
     expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
     await act(async () => {
-      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
-      h.scroll.onTouchStart();
+      h.scrolls['botGroup.timeline'].onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+      h.scrolls['botGroup.timeline'].onTouchStart();
     });
     const dwellStarted = scheduleTimer.mock.calls.some(([, delay]) => delay === 800);
     scheduleTimer.mockRestore();
@@ -3001,7 +3025,7 @@ describe('group settings', () => {
     expect(readIds).toEqual([]);
     expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
 
-    await act(async () => h.scroll.onTouchStart());
+    await act(async () => h.scrolls['botGroup.timeline'].onTouchStart());
     await advance(799);
     expect(readIds).toEqual([]);
     await advance(1);
