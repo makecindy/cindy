@@ -271,7 +271,7 @@ vi.mock('../../cindy-brain/cardService.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../cindy-brain/cardService.js')>(), withCardToken: (r: unknown) => r,
 }));
 vi.mock('../../cindy-brain/forge.js', () => ({
-  FORGE_GUIDE: 'guide',
+  loadForgeGuide: async () => ({ FORGE_GUIDE: 'guide', FORGE_PAGE_MANUAL: 'pages' }),
   packGhostDir: packGhostDirMock,
   prepareForgePackage: prepareForgePackageMock,
   scaffoldGhostDir: scaffoldGhostDirMock,
