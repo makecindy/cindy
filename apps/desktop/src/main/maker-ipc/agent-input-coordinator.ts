@@ -80,6 +80,7 @@ import type { UsageLimitRecoverySnapshot } from './usageLimitRecoveryStore.js';
 import { classifyChildTaskTerminalFailure, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
 import {
   classifyNetworkRecoveryReason,
+  isBoundCodexSubscriptionConflict,
   type NetworkRecoveryErrorSignals,
 } from './networkRecoveryAutoResume.js';
 import type { NetworkRecoverySnapshot } from './networkRecoveryStore.js';
@@ -7357,11 +7358,13 @@ export class AgentInputCoordinator {
           !isNetworkRecoveryCandidateCurrent(latest)
         ) {
           const parsedCode = parseAgentErrorCode(latest.error ?? '')?.code;
+          const recoveryReason = isIpcError(err) && 'reason' in err && err.reason === 'BOUND_CODEX_SUBSCRIPTION'
+            ? err.reason : parsedCode;
           this.notifyNetworkRecoverableError(
             sessionId,
             head,
             latest.error ?? undefined,
-            parsedCode ? { code: parsedCode, reason: parsedCode } : undefined,
+            parsedCode ? { code: parsedCode, reason: recoveryReason } : undefined,
             true,
           );
         }
@@ -9829,6 +9832,7 @@ export class AgentInputCoordinator {
   ): void {
     const state = this.states.get(sessionId);
     if (!state || !this.willNotifyNetworkRecoverableError(state, item, beforeDispatch)) return;
+    if (sleepHeld && isBoundCodexSubscriptionConflict({ ...signals, message })) return;
     if (!sleepHeld && classifyNetworkRecoveryReason({ ...(signals ?? {}), message, isOffline: true }) === null) return;
     const token = ++this.networkRecoveryWaitSeq;
     state.networkRecoveryWait = {
