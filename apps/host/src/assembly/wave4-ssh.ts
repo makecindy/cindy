@@ -1,3 +1,4 @@
+import { sshAccessFields } from './ssh-access.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { SSH_DIRECTORY_LEASE_CHANNELS, type SshDirectoryLeaseChannel } from '../agent/wave4/sshDirectoryLeaseCore.js';
@@ -14,6 +15,7 @@ declare module './family-ports.js' {
   }
 }
 
+const access = 'ssh-access:request';
 const [stat, list, mkdir] = SSH_DIRECTORY_LEASE_CHANNELS;
 const draftGit = 'git-context:get-for-ssh-draft';
 const dismiss = 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade';
@@ -23,6 +25,7 @@ export const wave4SshAssembly = {
   family: 'wave4-ssh',
   ports: { wave4SshDirectories: 'lazy', wave4SshOwner: 'lazy', wave4SshRead: 'lazy' },
   resultFields: {
+    [access]: sshAccessFields,
     [stat]: {
       'result|0': { selection: 'required' },
       'result|0.selection': { id: 'required', root: 'required', user: 'required', hostname: 'required', port: 'required', ticket: 'required' },
@@ -49,7 +52,7 @@ export const wave4SshAssembly = {
     [generate]: { result: { name: 'required' } },
   },
   bind(ctx) {
-    const bind = (name: typeof draftGit | typeof dismiss | typeof generate): HostIpcBinding => async ([input], req) => {
+    const bind = (name: typeof access | typeof draftGit | typeof dismiss | typeof generate): HostIpcBinding => async ([input], req) => {
       const owner = ctx.wave4SshOwner(req);
       const db = getCurrentDbClientSnapshot();
       if (!owner || !db || db.userId !== req.owner.dataOwnerId || !req.registerReplyCheck)
@@ -77,6 +80,7 @@ export const wave4SshAssembly = {
       return dispatch(args, req);
     };
     return {
+      [access]: bind(access),
       [stat]: directory(stat), [list]: directory(list), [mkdir]: directory(mkdir),
       [draftGit]: bind(draftGit), [dismiss]: bind(dismiss), [generate]: bind(generate),
       [sshReads.list]: read(sshReads.list),
