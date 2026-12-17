@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
 import { telegramIm } from '../../im/index.js';
+import type { PeerOutboundPort } from '../../peer-inbox/peerInboxOutboundCore.js';
 import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
 import {
   createImOutboundCallerAuthorizer,
@@ -364,6 +365,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     remoteHostId?: string;
     authorizeFile?: (ctx: unknown, file: string) => Promise<boolean>;
     adapter?: Partial<ImOutboundAdapter>;
+    peer?: PeerOutboundPort;
   } = {}) {
     let valid = true;
     const adapter: ImOutboundAdapter = {
@@ -485,6 +487,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
       }),
       authorizeFile,
       adapter,
+      ...(options.peer ? { peer: options.peer } : {}),
     });
     const client = new Client({ name: 'cindy-im-test', version: '2.0.0' });
     const [tx, sx] = InMemoryTransport.createLinkedPair();
@@ -654,6 +657,55 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_READ_FAILED');
     lost = true;
     expect((await h.call('send_file', args)).body.errorCode).toBe('DELIVERY_UNKNOWN');
+  });
+
+  it('lists the Cindy channel next to IM targets and sends cindy targets through it only', async () => {
+    const peerTarget = 'cindy:00000000-0000-4000-8000-000000000002';
+    const peer: PeerOutboundPort = {
+      list: vi.fn(async () => ({
+        targets: [{
+          target_id: peerTarget, channel: 'cindy' as const, transport: 'personal' as const, kind: 'dm' as const, name: 'Lin',
+          chat_id: '00000000-0000-4000-8000-000000000002', thread_id: null, scope_id: 'cindy' as const, scope_name: null,
+          can_send_text: true as const, can_send_file: false as const,
+        }],
+        channel: {
+          channel: 'cindy' as const, transport: 'personal' as const, available: true,
+          formatting: { format: 'plain_text' as const, supports_tables: false as const, max_chars_per_message: 8000, max_file_mb: 0 as const, guidance: 'to their Cindy' },
+        },
+      })) as unknown as PeerOutboundPort['list'],
+      send: vi.fn(async () => ({
+        ok: true as const, deliveryState: 'sent' as const, messageId: 'm-1', target_id: peerTarget, channel: 'cindy' as const, transport: 'personal' as const, note: 'reply comes back',
+      })),
+    };
+    const h = await createHarness({ peer });
+
+    const all = await h.call('list_targets', { query: 'lin' });
+    expect(all.isError).toBe(false);
+    expect(all.body.targets.map((target: { channel: string }) => target.channel)).toEqual(['telegram', 'cindy']);
+    expect(all.body.channels.map((channel: { channel: string }) => channel.channel)).toContain('cindy');
+    expect(peer.list).toHaveBeenCalledWith('lin');
+
+    const only = await h.call('list_targets', { channel: 'cindy' });
+    expect(only.body.targets.map((target: { target_id: string }) => target.target_id)).toEqual([peerTarget]);
+    expect(h.adapter.listTargets).toHaveBeenCalledTimes(1);
+
+    const official = await h.call('list_targets', { transport: 'official' });
+    expect(official.body.targets.map((target: { channel: string }) => target.channel)).toEqual(['telegram']);
+
+    const sent = await h.call('send_message', { target_id: peerTarget, text: '  when is the release?  ', idempotency_key: 'release-check' });
+    expect(sent.isError).toBe(false);
+    expect(sent.body).toMatchObject({ ok: true, deliveryState: 'sent', messageId: 'm-1', channel: 'cindy' });
+    expect(peer.send).toHaveBeenCalledWith({ targetId: peerTarget, text: 'when is the release?', sessionId: 'sess-1', idempotencyKey: 'release-check' }, expect.any(Function));
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+
+    const read = await h.call('read_messages', { target_id: peerTarget });
+    expect(read.isError).toBe(true);
+    expect(read.body.errorCode).toBe('UNSUPPORTED_ON_CHANNEL');
+
+    const bare = await createHarness();
+    const missing = await bare.call('send_message', { target_id: peerTarget, text: 'hi' });
+    expect(missing.isError).toBe(true);
+    expect(missing.body.errorCode).toBe('CHANNEL_UNAVAILABLE');
   });
 
   it('enforces local path security and forwards v2 send_file options', async () => {
