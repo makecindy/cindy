@@ -18078,6 +18078,8 @@
       "alwaysAllowScoped": "本任务总是允许 {{scope}}",
       "alwaysAllowScopedHint": "作用于整个任务，且只限这里列出的范围。",
       "alwaysAllowSessionHint": "作用于整个任务，不只是这一次请求。",
+      "alwaysAllowForgePlugin": "始终允许",
+      "alwaysAllowForgePluginHint": "后续从同一目录更新此本地开发的插件时不再弹窗确认。",
       "autoReviewUnavailable": "自动审批没完成，请确认要不要允许这次操作。",
       "autoReviewReason": "自动审批需要你决定：{{reason}}",
       "titleCommand": "允许运行这条命令？",

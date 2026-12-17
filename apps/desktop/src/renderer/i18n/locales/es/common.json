@@ -18326,6 +18326,8 @@
       "alwaysAllowScoped": "Permitir siempre {{scope}} durante esta tarea",
       "alwaysAllowScopedHint": "Se aplica a toda la tarea y solo a lo que se indica aquí.",
       "alwaysAllowSessionHint": "Se aplica a toda la tarea, no solo a esta solicitud.",
+      "alwaysAllowForgePlugin": "Permitir siempre",
+      "alwaysAllowForgePluginHint": "Omitir futuras confirmaciones al actualizar este plugin de desarrollo local desde la misma carpeta.",
       "autoReviewUnavailable": "La revisión automática no pudo finalizar. Confirma si quieres permitir esta acción.",
       "autoReviewReason": "La revisión automática necesita tu decisión: {{reason}}",
       "titleCommand": "¿Permitir que se ejecute este comando?",

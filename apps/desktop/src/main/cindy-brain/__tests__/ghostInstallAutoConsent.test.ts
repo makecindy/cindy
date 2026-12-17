@@ -1,0 +1,92 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createForgeInstallAutoConsentStore } from '../ghostInstallAutoConsent.js';
+
+const tempDirs: string[] = [];
+
+function createTempStore() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-forge-auto-consent-'));
+  tempDirs.push(dir);
+  const filePath = path.join(dir, 'plugin-forge-auto-consent.json');
+  return {
+    dir,
+    filePath,
+    store: createForgeInstallAutoConsentStore(() => filePath),
+  };
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('createForgeInstallAutoConsentStore', () => {
+  it('binds always-allow records to both storagePart and canonical sourceDir and notifies listeners', async () => {
+    const { store, filePath } = createTempStore();
+    const onGranted = vi.fn();
+    const onOtherDirGranted = vi.fn();
+    const unsubscribe = store.subscribeGrant('_ns__local__demo', '/work/demo', onGranted);
+    const unsubscribeOther = store.subscribeGrant('_ns__local__demo', '/work/other', onOtherDirGranted);
+
+    expect(store.has('_ns__local__demo', '/work/demo')).toBe(false);
+
+    await store.grant('_ns__local__demo', {
+      ghostId: 'demo',
+      namespace: 'local',
+      sourceDir: '/work/demo',
+    });
+
+    expect(store.has('_ns__local__demo', '/work/demo')).toBe(true);
+    expect(store.has('_ns__local__demo', '/work/other')).toBe(false);
+    expect(store.has('_ns__local__other', '/work/demo')).toBe(false);
+    expect(onGranted).toHaveBeenCalledTimes(1);
+    expect(onOtherDirGranted).not.toHaveBeenCalled();
+
+    const persisted = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Record<string, unknown>;
+    expect(persisted['_ns__local__demo']).toMatchObject({
+      ghostId: 'demo',
+      namespace: 'local',
+      sourceDir: '/work/demo',
+    });
+
+    unsubscribe();
+    unsubscribeOther();
+    await store.grant('_ns__local__demo', {
+      ghostId: 'demo',
+      namespace: 'local',
+      sourceDir: '/work/demo-v2',
+    });
+    expect(store.has('_ns__local__demo', '/work/demo')).toBe(false);
+    expect(store.has('_ns__local__demo', '/work/demo-v2')).toBe(true);
+    expect(onGranted).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips disk writes when revoking an absent entry and removes existing entries', async () => {
+    const { store, filePath } = createTempStore();
+    await store.revoke('_ns__local__missing');
+    expect(fs.existsSync(filePath)).toBe(false);
+
+    await store.grant('_ns__local__demo', {
+      ghostId: 'demo',
+      namespace: 'local',
+      sourceDir: '/work/demo',
+    });
+    expect(store.has('_ns__local__demo', '/work/demo')).toBe(true);
+
+    await store.revoke('_ns__local__demo');
+    expect(store.has('_ns__local__demo', '/work/demo')).toBe(false);
+
+    await store.grant('_ns__local__demo', {
+      ghostId: 'demo',
+      namespace: 'local',
+      sourceDir: '/work/dir-a',
+    });
+    await store.revokeIfDifferentSourceDir('_ns__local__demo', '/work/dir-a');
+    expect(store.has('_ns__local__demo', '/work/dir-a')).toBe(true);
+    await store.revokeIfDifferentSourceDir('_ns__local__demo', '/work/dir-b');
+    expect(store.has('_ns__local__demo', '/work/dir-a')).toBe(false);
+  });
+});

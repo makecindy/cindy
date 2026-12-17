@@ -18146,6 +18146,8 @@
       "alwaysAllowScoped": "Selalu izinkan {{scope}} untuk tugas ini",
       "alwaysAllowScopedHint": "Berlaku untuk seluruh tugas, dan hanya untuk cakupan yang tercantum di sini.",
       "alwaysAllowSessionHint": "Berlaku untuk seluruh tugas, bukan hanya permintaan kali ini.",
+      "alwaysAllowForgePlugin": "Selalu izinkan",
+      "alwaysAllowForgePluginHint": "Lewati konfirmasi berikutnya saat memperbarui plugin pengembangan lokal ini dari folder yang sama.",
       "autoReviewUnavailable": "Peninjauan otomatis tidak selesai. Konfirmasi apakah tindakan ini diizinkan.",
       "autoReviewReason": "Peninjauan otomatis butuh keputusanmu: {{reason}}",
       "titleCommand": "Izinkan perintah ini dijalankan?",

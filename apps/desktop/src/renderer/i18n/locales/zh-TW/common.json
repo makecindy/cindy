@@ -18078,6 +18078,8 @@
       "alwaysAllowScoped": "本任務都允許 {{scope}}",
       "alwaysAllowScopedHint": "作用於整個任務，且只限這裡列出的範圍。",
       "alwaysAllowSessionHint": "作用於整個任務，不只是這一次請求。",
+      "alwaysAllowForgePlugin": "始終允許",
+      "alwaysAllowForgePluginHint": "後續從同一目錄更新此本機開發的插件時不再彈窗確認。",
       "autoReviewUnavailable": "自動審核未完成，請確認要不要允許這次操作。",
       "autoReviewReason": "自動審核需要你決定：{{reason}}",
       "titleCommand": "允許執行這條指令？",

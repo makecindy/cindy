@@ -785,6 +785,7 @@ describe('Forge session workdir gate', () => {
       packageSha256: createHash('sha256').update(bytes).digest('hex'),
       consentPrompt: expect.any(Function),
       mutationOwner: { mode: 'local', dataOwnerId: 'test', generation: 0 },
+      canonicalSourceDir: path.join(WORKDIR, 'plugin-src'),
     });
     expect(result).toMatchObject({
       ok: true,
