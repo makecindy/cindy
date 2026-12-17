@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const larkMocks = vi.hoisted(() => {
   const routes: string[] = [];
@@ -37,6 +37,25 @@ vi.mock('@larksuiteoapi/node-sdk', () => ({
       file: { create: vi.fn() },
     };
   },
+  WSClient: class {
+    private readonly onReady?: () => void;
+
+    constructor(options: { onReady?: () => void }) {
+      this.onReady = options.onReady;
+    }
+
+    async start(): Promise<void> {
+      this.onReady?.();
+    }
+
+    close(): void {}
+  },
+  EventDispatcher: class {
+    register(): this {
+      return this;
+    }
+  },
+  LoggerLevel: { info: 'info' },
   Domain: { Feishu: 'feishu-domain', Lark: 'lark-domain' },
 }));
 
@@ -59,6 +78,7 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 
 import { FeishuIM } from '../index.js';
 import * as outbound from '../outbound.js';
+import * as wsClient from '../wsClient.js';
 import { runInScope } from '../moduleScope.js';
 import type { RichChannelIM } from '../../channelIM.js';
 import type { IMHost } from '../../types.js';
@@ -100,15 +120,20 @@ function routes(): string[] {
 }
 
 describe('feishu group round reply anchors', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     larkMocks.routes.length = 0;
     resultOnly = false;
-    inScope(() => {
+    const status = await inScope(() => {
       outbound.unbindClient();
       outbound.forgetBoundAccount();
-      outbound.bindClient(creds);
+      return wsClient.start(creds, { announceLifecycle: false });
     });
+    expect(status).toBe('connected');
+  });
+
+  afterEach(async () => {
+    await inScope(() => wsClient.stop({ announceOffline: false, reason: 'test-cleanup' }));
   });
 
   it.each([false, true])(
