@@ -8,9 +8,11 @@ import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb
 import { setLifecycleAnnouncementFromIpc } from '../../../../desktop/src/main/hook-control/lifecycleAnnouncementIpc.js';
 import { setSlackCommunicationsFromIpc } from '../../../../desktop/src/main/hook-control/slackCommunicationsIpc.js';
 import { throwHookPrefsError } from '../../../../desktop/src/main/hook-control/officialBindingControlCore.js';
-import { commitHostSharedProjectPrefs } from '../../../../desktop/src/main/hook-control/sharedProjectPrefs.js';
 import {
-  commitHostSharedPrefEdited, getHostWorkspacePrefsStore, SHARED_PREFS_CHANNEL,
+  commitHostSharedProjectPrefs, commitHostSharedProviderSource,
+} from '../../../../desktop/src/main/hook-control/sharedProjectPrefs.js';
+import {
+  getHostWorkspacePrefsStore, SHARED_PREFS_CHANNEL,
 } from '../../../../desktop/src/main/hook-control/workspacePrefsStore.js';
 import { getHostWorkspaceProviderSourceStore } from '../../../../desktop/src/main/hook-control/workspaceProviderSourceStore.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
@@ -74,6 +76,14 @@ function sourcesView(entries: HookWorkspaceProviderSourceEntry[]) {
 async function setSource(payload: unknown, admit: Check) {
   const { channel, teamId = null, workspace, providerId, agentDeviceId, modelGroup } = parse(source, payload);
   const store = getHostWorkspaceProviderSourceStore();
+  if (channel === SHARED_PREFS_CHANNEL) {
+    if (getHostWorkspacePrefsStore().inspect().status !== 'ready' || store.inspect().status !== 'ready') unavailable();
+    const entries = await commitHostSharedProviderSource(
+      { teamId, workspace, providerId: providerId ?? null, agentDeviceId, modelGroup },
+      { assertWritable: admit, assertCurrent: admit },
+    );
+    return sourcesView(entries);
+  }
   const before = store.inspect();
   if (before.status !== 'ready') unavailable();
   const rest = before.value.entries.filter(row =>
@@ -82,18 +92,9 @@ async function setSource(payload: unknown, admit: Check) {
     if (rest.length >= HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES) throwIpcError('INVALID_PARAMS', 'Too many Hook routes');
     rest.push({ channel, teamId, workspace, providerId, ...(agentDeviceId && { agentDeviceId }), ...(modelGroup && { modelGroup }) });
   }
-  if (channel === SHARED_PREFS_CHANNEL && getHostWorkspacePrefsStore().inspect().status !== 'ready') unavailable();
   const saved = await store.commitAtomic({ set: { entries: rest } }, {
     expectedRevision: before.revision, assertWritable: admit, assertCurrent: admit,
   });
-  if (channel === SHARED_PREFS_CHANNEL) {
-    try {
-      admit();
-      await commitHostSharedPrefEdited(workspace, { assertWritable: admit, assertCurrent: admit });
-    } catch {
-      log.warn('Failed to record shared workspace preference origin after route commit');
-    }
-  }
   return sourcesView(saved.value.entries);
 }
 

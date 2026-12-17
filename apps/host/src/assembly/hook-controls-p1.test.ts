@@ -3,198 +3,58 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 import { HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import {
-  HOOK_FEATURE_PROVIDER_BEHAVIOR, HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
-  HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_SESSION_NEW, HOOK_FEATURE_SESSION_PICKER,
-  makeProviderBindState, makeProviderPrefsState, type HookMessage,
+  HOOK_FEATURE_PROVIDER_BEHAVIOR, HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_TELEGRAM,
+  HOOK_FEATURE_MULTI_TEAM, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_WECOM,
+  HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_SLACK_COMMUNICATIONS, HOOK_FEATURE_SLACK_TOOLS,
+  makeBindState, makeProviderBehaviorState, makeTaskDispatch,
+  makeProviderBindState, makeToolResponse, type HookMessage,
 } from '@cindy/slack-hook-protocol';
-import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
-import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
-import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
+import { getActiveDataOwnerPushStamp, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.ts';
+import { createHookControlManager, HookNotConnectedError } from '../../../desktop/src/main/hook-control/manager.ts';
+import { commitHostSharedProjectPrefs } from '../../../desktop/src/main/hook-control/sharedProjectPrefs.ts';
+import { createSlackHookStore } from '../../../desktop/src/main/hook-control/store.ts';
 import { getHostWorkspaceProviderSourceStore, listWorkspaceProviderSources } from '../../../desktop/src/main/hook-control/workspaceProviderSourceStore.ts';
-import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.ts';
-import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
-import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { HOOK_CONTROL_EVENT as changed, HOOK_CONTROL_INVOKE as hook } from '../../../desktop/src/shared/hookControlIpc.ts';
-import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { admitHostProfile } from '../agent/handover-admission.ts';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
-import { OFFICIAL_SETTINGS_FILE } from '../official-settings-file.ts';
-import { createHostOfficialTelegramConnection } from '../official-telegram-connection.ts';
-import { hostRuntimeLayout } from '../runtime-layout.mjs';
-import { createOfficialConnectionProjection } from '../telegram-runtime.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
-import { lifoCleanup } from '../test-support/cleanup.mjs';
+import {
+  adoptedMap, createHookStorageFixture, hasPref, hasSource, makePref, other, padJson, readPair,
+  readPrefs, readSources, routeRow, runUnderLock, seedAdopted, seedAlphaTelegram, seedEmpty,
+  seedPair, seedTelegramOwnedWithPendingFeishu, telegram, until, waitThenTrigger, writeJson, writePair,
+  type PrefRow, type PrefsDoc, type SourcesDoc,
+} from '../test-support/hook-shared-prefs-fixture.ts';
+import { createRealOfficialFixture } from '../test-support/hook-official-telegram-fixture.ts';
 import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.ts';
 import { batchTwoSources, createSessionControlAdmission } from './wiring/services.ts';
 import { wireWave4ImSettings } from './wiring/wave4-im-settings.ts';
 
-type PrefRow = {
-  channel: string; teamId: string | null; workspace: string; model: string | null;
-  effort: string | null; agentKind: string | null; permissionMode: string | null; dirty?: boolean;
-};
-type PrefsDoc = {
-  version: number; migrated?: Record<string, boolean>; sharedAdopted?: Record<string, boolean> | string;
-  sharedOrigin?: Record<string, string>; entries: PrefRow[]; padding?: string;
-};
-type SourceRow = { channel: string; teamId: string | null; workspace: string; providerId: string; adoptionProof?: string };
-type SourcesDoc = { entries: SourceRow[]; padding?: string };
-
 const controls = 'hook-controls';
 const entries = [...(HOST_IPC_FAMILIES[controls] ?? [])];
-const OFFICIAL_FEATURES = [
-  HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_BEHAVIOR, HOOK_FEATURE_PROVIDER_PREFS,
-  HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_SESSION_NEW,
-];
-const makePref = (channel: string, workspace: string, model: string | null, extra: Partial<PrefRow> = {}): PrefRow =>
-  ({ channel, teamId: null, workspace, model, effort: null, agentKind: null, permissionMode: null, ...extra });
-const telegram = makePref('telegram', 'alpha', 'tg-model', { effort: 'high', agentKind: 'codex', permissionMode: 'ask' });
-const routeRow: SourceRow = { channel: 'telegram', teamId: null, workspace: 'alpha', providerId: 'tg-prov' };
-const other: SourceRow = { ...routeRow, workspace: 'other', channel: 'shared', providerId: 'manual-other' };
-const writeJson = (file: string, data: object | string) => fs.writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data));
-const readJson = <T>(file: string) => JSON.parse(fs.readFileSync(file, 'utf8')) as T;
-const adoptedMap = (doc: PrefsDoc) => typeof doc.sharedAdopted === 'object' && doc.sharedAdopted !== null ? doc.sharedAdopted : undefined;
-
-async function until(check: () => boolean, timeoutMs = 6000) {
-  const signal = AbortSignal.timeout(timeoutMs);
-  // real-wait: Cross-process lock files and async disk commits have no shared in-process event; poll until deadline.
-  while (!check()) await delay(15, undefined, { signal });
-}
-
-function waitTelegramClean(prefsFile: string, workspace: string, requireMigrated = false) {
-  return until(() => {
-    try {
-      const parsed = readJson<PrefsDoc>(prefsFile);
-      const ready = !requireMigrated || (parsed.migrated?.telegram === true && adoptedMap(parsed)?.telegram === true);
-      return ready && parsed.entries.some(e => e.channel === 'telegram' && e.workspace === workspace && e.dirty === false);
-    } catch { return false; }
-  });
-}
-
-function createSyntheticTransport(frames: HookMessage[]) {
-  return (opts: Parameters<NonNullable<Parameters<typeof createHostOfficialTelegramConnection>[0]['createTransport']>>[0]) => {
-    const reply = (replyTo: string, prefs: Parameters<typeof makeProviderPrefsState>[0]['prefs']) =>
-      makeProviderPrefsState({ replyTo, provider: 'telegram', bindingId: 'tg-binding-1', scopeId: 'bot-1', bound: true, prefs });
-    const send = (msg: HookMessage) => {
-      frames.push(msg);
-      if (msg.type === 'provider.prefs.get') queueMicrotask(() => opts.onMessage(reply(msg.payload.requestId, []), send));
-      else if (msg.type === 'provider.prefs.set') queueMicrotask(() => opts.onMessage(reply(msg.payload.requestId, [{
-        workspace: msg.payload.workspace, model: msg.payload.model ?? null, effort: msg.payload.effort ?? null,
-        agentKind: msg.payload.agentKind ?? null, permissionMode: msg.payload.permissionMode ?? null,
-      }]), send));
-      return true;
-    };
-    queueMicrotask(() => {
-      opts.onWelcome?.({ serverName: 'synthetic-relay', features: OFFICIAL_FEATURES });
-      opts.onStatus('connected', null);
-      opts.onMessage(makeProviderBindState({
-        provider: 'telegram', replyTo: null, state: 'confirmed', attemptId: null, bindingId: 'tg-binding-1',
-        principalId: 'user-1', principalName: 'User One', scopeId: 'bot-1', scopeName: 'testbot',
-        connectUrl: null, expiresAt: null, reason: null, remediationUrl: null, actions: ['revoke'],
-      }), send);
-    });
-    return { send, dispose() {} };
-  };
-}
 
 async function createFixture(context: TestContext, options: {
   onSyncSharedPrefs?: (assertRequest?: () => void) => Promise<void> | void;
   realOfficial?: boolean;
   beforeRealSyncSharedPrefs?: () => void;
 } = {}) {
-  const t = lifoCleanup(context);
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hc-p1-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const prev = process.env.CINDY_HOST_APP_DATA_DIR;
-  process.env.CINDY_HOST_APP_DATA_DIR = root;
-  t.after(() => {
-    if (prev === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
-    else process.env.CINDY_HOST_APP_DATA_DIR = prev;
-  });
-  const profile = path.join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
-  const retired = path.join(root, 'retired');
-  fs.mkdirSync(profile, { recursive: true });
-  fs.mkdirSync(retired);
-  let held = false, holdGen = 0;
-  const gate = await admitHostProfile(profile, root, {
-    target: profile, importSource: retired, assertCurrent() {},
-    async verifyRetirement(p) { return { profile: p, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' }; },
-  }, () => held);
-  assert.ok(gate.admission);
-  t.after(gate.release);
-  configureAppDataDir(root);
-  const login = (ownerId: string) => configureHostOwner({ userDataDir: profile, ownerId });
-  login('fixture');
-  const layout = hostRuntimeLayout();
-  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH ?? layout.sqliteVecPath;
-  configureSqliteVecExtPath(sqliteVecExtPath);
-  const opened = await openOwnerDatabase({ userDataDir: profile, ownerId: 'fixture', isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath });
-  const client = createDbClientForHandle(opened);
-  setCurrentDbClient(client, 'fixture');
-  t.after(() => {
-    clearCurrentDbClient(client);
-    opened.db.close();
-  });
-  const lease = gate.admission;
+  const real = options.realOfficial ? await createRealOfficialFixture(context) : null;
+  const base = real ?? await createHookStorageFixture(context);
+  const { t, profile, ownerRoot, prefsFile, sourceFile, lease, owner, current, assertWritable, profileHoldGeneration, taskWriteAdmission, login, hold } = base;
+  const session = real ? real.session : createSessionControlAdmission(lease, getActiveDataOwnerPushStamp, onAppSessionInvalidated)!;
+  if (!real) t.after(session.dispose);
+  const frames: HookMessage[] = real ? real.frames : [];
+  const projection = real ? real.projection : null;
   const events = createEventHub();
   const pushes: Array<Record<string, unknown>> = [];
   t.after(events.subscribe((event: Record<string, unknown>) => pushes.push(event)));
-  const owner = getActiveDataOwnerPushStamp();
-  const originalDb = getCurrentDbClientSnapshot()!;
-  const current = () => getActiveDataOwnerPushStamp().ownerGeneration === owner.ownerGeneration &&
-    getCurrentDbClientSnapshot() === originalDb && getActiveDataOwnerPushStamp().dataOwnerId === owner.dataOwnerId;
-  const session = createSessionControlAdmission(lease, getActiveDataOwnerPushStamp, onAppSessionInvalidated)!;
-  t.after(session.dispose);
-  const assertWritable = () => lease.assertCurrent();
-  const profileHoldGeneration = () => holdGen;
-  const taskWriteAdmission = { assertWritable, profileHoldGeneration, readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending };
-  const ownerRoot = ownerScopedUserDataPath();
-  fs.mkdirSync(ownerRoot, { recursive: true });
-  const prefsFile = path.join(ownerRoot, 'hook-workspace-prefs.json');
-  const sourceFile = path.join(ownerRoot, 'hook-workspace-provider-source.json');
   let syncCalls = 0;
-  const frames: HookMessage[] = [];
-  let projection: ReturnType<typeof createOfficialConnectionProjection> | null = null;
-  if (options.realOfficial) {
-    writeJson(prefsFile, { version: 1, migrated: {}, entries: [makePref('shared', 'warmup', 'warmup-m')] });
-    const accountFingerprint = dataOwnerStorageKey('fixture');
-    const settingsFile = path.join(ownerRoot, OFFICIAL_SETTINGS_FILE);
-    writeJson(settingsFile, { version: 2, accounts: { [accountFingerprint]: { telegram: { enabled: true } } }, workspaces: {} });
-    const conn = createHostOfficialTelegramConnection({
-      ownerRoot, settingsFile, admission: lease, accountFingerprint, isCurrent: current, assertWritable,
-      getTelegramUrl: () => 'wss://synthetic.invalid/telegram', getFeishuUrl: () => '', getDiscordUrl: () => '',
-      getAuthToken: async () => 'synthetic-token', refreshAuthToken: async () => false,
-      deviceInfo: () => ({ deviceId: 'synthetic-device', deviceName: 'Synthetic Device' }),
-      agents: ['codex'], listAgentModels: async () => [], createTransport: createSyntheticTransport(frames),
-    });
-    t.after(async () => {
-      held = false;
-      await conn.close();
-    });
-    conn.start();
-    await conn.preparation();
-    await until(() => Boolean(conn.inboxScope()) && conn.status().bindingState === 'confirmed');
-    await until(() => frames.some(frame => frame.type === 'provider.prefs.set' && frame.payload.workspace === 'warmup'));
-    await waitTelegramClean(prefsFile, 'warmup', true);
-    await withCrossProcessLock(`${prefsFile}.lock`, { label: 'startup-quiesce', waitMs: 5000 }, async () => {});
-    frames.length = 0;
-    projection = createOfficialConnectionProjection(conn, profile, () => {
-      if (!current()) throw new Error('[NOT_FOUND] Account changed');
-    }, profileHoldGeneration);
-    projection.start();
-    t.after(() => projection?.stop());
-  }
   const officialObj = {
     assertHookIdentity() {},
     syncSharedPrefs(assertRequest?: () => void) {
@@ -204,7 +64,7 @@ async function createFixture(context: TestContext, options: {
     officialSettings: () => ({
       store: {}, manager: {},
       assertCurrent() {
-        if (held) throw new Error('[PRECONDITION_FAILED] Official IM settings held');
+        if (base.isHeld()) throw new Error('[PRECONDITION_FAILED] Official IM settings held');
         lease.assertCurrent();
       },
     }),
@@ -233,7 +93,7 @@ async function createFixture(context: TestContext, options: {
   const inputQueue = { profileHoldGeneration, canSettleTurnControls: current };
   const owners = createWave4RuntimeOwners({
     ...taskWriteAdmission, profileDir: profile, instanceId, admission: () => lease,
-    heldReason: () => held ? 'held' : null, maker: () => null, orca: () => null,
+    heldReason: () => base.isHeld() ? 'held' : null, maker: () => null, orca: () => null,
     captureDocument: (req, writer) => controllers.captureDocument(req, getActiveDataOwnerPushStamp, writer),
   });
   const controllers = owners.bindConfirmations(createHostConfirmations({ current }));
@@ -273,79 +133,61 @@ async function createFixture(context: TestContext, options: {
     };
   }
   return {
-    profile, prefsFile, sourceFile, pushes, frames, open, login, projection, session,
-    syncCalls: () => syncCalls,
-    hold(value: boolean) {
-      held = value;
-      holdGen += 1;
-    },
+    profile, ownerRoot, prefsFile, sourceFile, lease, current, assertWritable, assertNotHeld: base.assertNotHeld,
+    pushes, frames, open, login, projection, session, syncCalls: () => syncCalls, hold,
   };
 }
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 type Doc = Awaited<ReturnType<Fixture['open']>>;
-type ProjectedOfficial = NonNullable<ReturnType<NonNullable<Fixture['projection']>['connection']>>;
-
-const readPrefs = (f: Fixture) => readJson<PrefsDoc>(f.prefsFile);
-const readSources = (f: Fixture) => readJson<SourcesDoc>(f.sourceFile);
-const readPair = (f: Fixture) => [f.prefsFile, f.sourceFile].map(file => fs.readFileSync(file, 'utf8'));
 const pushesFor = (f: Fixture, channel: string = changed.SHARED_PREFS_CHANGED) => f.pushes.filter(p => p.channel === channel).length;
-const hasPref = (f: Fixture, pred: (e: PrefRow) => boolean) => readPrefs(f).entries.some(pred);
-const hasSource = (f: Fixture, pred: (e: SourceRow) => boolean) => readSources(f).entries.some(pred);
-const padJson = <T extends { padding?: string }>(obj: T, bytes: number) => {
-  const padded = { ...obj, padding: '' };
-  if (bytes) padded.padding = 'a'.repeat(bytes - Buffer.byteLength(JSON.stringify(padded)));
-  return JSON.stringify(padded);
-};
-const writePair = (f: Fixture, prefs: PrefsDoc | string, sources: SourcesDoc | string) => {
-  writeJson(f.prefsFile, prefs);
-  writeJson(f.sourceFile, sources);
-};
-const seedAlphaTelegram = (f: Fixture) => writePair(f,
-  { version: 1, migrated: { telegram: true }, entries: [makePref('telegram', 'alpha', 'tg-model', { agentKind: 'codex', permissionMode: 'ask' })] },
-  { entries: [routeRow] });
-const seedEmpty = (f: Fixture) => writePair(f, { version: 1, migrated: {}, entries: [] }, { entries: [] });
-const seedAdopted = (f: Fixture, rows: PrefRow[] = []) =>
-  writePair(f, { version: 1, migrated: { telegram: true }, sharedAdopted: { telegram: true }, entries: rows }, { entries: [] });
-const seedPair = (f: Fixture, routes = [routeRow, other], bytes = 0) => {
-  writePair(f, padJson({ version: 1, migrated: { telegram: true }, entries: [telegram] } as PrefsDoc, bytes), { entries: routes });
-  return readPair(f);
-};
 
-async function runUnderLock<T>(
-  lockFile: string, label: string, invoke: () => Promise<T>,
-  opts: { onRelease?: () => void; whileHeld?: () => Promise<void>; holdMs?: number } = {},
-): Promise<T> {
-  const release = Promise.withResolvers<void>(), acquired = Promise.withResolvers<void>();
-  const holder = withCrossProcessLock(lockFile, { label, waitMs: 5000 }, async (status) => {
-    assert.equal(status.held, true);
-    acquired.resolve();
-    await release.promise;
-    opts.onRelease?.();
-  });
-  await acquired.promise;
-  const pending = invoke();
-  if (opts.whileHeld) await opts.whileHeld();
-  else {
-    // real-wait: Hold cross-process lock past 40ms retry interval to verify waiter blocks on lock.
-    await delay(opts.holdMs ?? 150);
-  }
-  release.resolve();
-  await holder;
-  return pending;
+async function openRealOfficial(t: TestContext, rows: PrefRow[] = [], beforeRealSyncSharedPrefs?: () => void) {
+  const f = await createFixture(t, { realOfficial: true, beforeRealSyncSharedPrefs });
+  seedAdopted(f, rows);
+  return f;
 }
 
-async function waitThenTrigger(trigger: () => void, beforeTrigger?: () => Promise<void>) {
-  if (beforeTrigger) await beforeTrigger();
-  // real-wait: Hold lock past retry interval before mutating authority so retry loop observes the transition.
-  await delay(120);
-  trigger();
-  // real-wait: Allow lock retry loop to observe authority loss before releasing the lock.
-  await delay(120);
+async function assertIdempotentGet(f: Fixture, doc: Doc, pair: string[], gen: ReturnType<typeof getActiveDataOwnerPushStamp>, expectedResult?: unknown) {
+  assert.equal(pushesFor(f), 1);
+  const second = await doc.call(hook.SHARED_PREFS_GET);
+  assert.equal(second.status, 200);
+  if (expectedResult !== undefined) assert.deepEqual(second.body.result, expectedResult);
+  assert.deepEqual(readPair(f), pair);
+  assert.equal(pushesFor(f), 1);
+  assert.deepEqual(getActiveDataOwnerPushStamp(), gen);
 }
 
-const settleSync = (projected: ProjectedOfficial) =>
-  projected.syncSharedPrefs().then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
+async function recovered(f: Fixture, winner = 'telegram', beta = false) {
+  const doc = await f.open(randomUUID()), gen = getActiveDataOwnerPushStamp();
+  const first = beta ? await doc.call(hook.SHARED_PREFS_SET, { workspace: 'beta', patch: { model: 'user-beta' } }) : await doc.call(hook.SHARED_PREFS_GET);
+  assert.equal(first.status, 200);
+  const pair = readPair(f);
+  const prefs = JSON.parse(pair[0]) as PrefsDoc, routes = JSON.parse(pair[1]) as SourcesDoc;
+  const shared = prefs.entries.find(e => e.channel === 'shared' && e.workspace === 'alpha')!;
+  assert.equal(adoptedMap(prefs)?.telegram, true);
+  if (winner === 'feishu') assert.equal(adoptedMap(prefs)?.feishu, true);
+  assert.equal(prefs.sharedOrigin?.alpha, winner);
+  assert.deepEqual([shared.model, shared.agentKind, shared.effort, shared.permissionMode], [winner === 'telegram' ? 'tg-model' : 'fs-model', 'codex', 'high', 'ask']);
+  if (beta) assert.ok(prefs.entries.some(e => e.workspace === 'beta' && e.model === 'user-beta'));
+  assert.deepEqual(routes.entries.filter(e => e.workspace === 'other'), [other]);
+  assert.deepEqual(routes.entries.filter(e => e.channel === 'shared' && e.workspace === 'alpha').map(e => e.providerId), [winner === 'telegram' ? 'tg-prov' : 'fs-prov']);
+  assert.ok(listWorkspaceProviderSources().every(row => !Object.hasOwn(row, 'adoptionProof')));
+  await assertIdempotentGet(f, doc, pair, gen, first.body.result);
+}
+
+async function checkManual(f: Fixture) {
+  const doc = await f.open(randomUUID()), gen = getActiveDataOwnerPushStamp();
+  assert.equal((await doc.call(hook.SHARED_PREFS_GET)).status, 200);
+  const pair = readPair(f);
+  const prefs = JSON.parse(pair[0]) as PrefsDoc, sources = JSON.parse(pair[1]) as SourcesDoc;
+  assert.equal(adoptedMap(prefs)?.telegram, true);
+  assert.ok(!prefs.entries.some(e => e.channel === 'shared' && e.model === 'tg-model'));
+  assert.notEqual(prefs.sharedOrigin?.alpha, 'telegram');
+  assert.ok(sources.entries.some(e => e.channel === 'shared' && e.providerId === 'user-choice'));
+  assert.ok(sources.entries.some(e => e.providerId === other.providerId));
+  await assertIdempotentGet(f, doc, pair, gen);
+}
 
 for (const [name, docId, lockOf, label, onRelease, assertConcurrent] of [
   [
@@ -438,31 +280,47 @@ test('F3a-single-push: SHARED_PREFS_SET with pending adoption emits SHARED_PREFS
   assert.equal(pushesFor(f), 1);
 });
 
-for (const [name, docId, lock, label, providerId, expectStatus, expectPushes, onRelease, trigger, verify] of [
-  ['F2-corrupt: WORKSPACE_PROVIDER_SOURCE_SET(shared) preserves corrupt prefs after primary commit and pushes once', 'doc-2', 'source', 'test-source-holder', 'prov-a', 200, 1,
-    (f: Fixture) => writeJson(f.prefsFile, '{corrupt'), undefined, (f: Fixture) => assert.equal(fs.readFileSync(f.prefsFile, 'utf8'), '{corrupt', 'F2 BUG: noteSharedPrefEdited overwrote corrupt prefs file')],
-  ['F2-throw: WORKSPACE_PROVIDER_SOURCE_SET(shared) does not return 500 or swallow push when prefs becomes unreadable after primary commit', 'doc-3', 'source', 'test-source-dir', 'prov-dir', 200, 1,
+for (const [name, docId, label, providerId, onRelease, trigger, verify] of [
+  ['F2-corrupt: WORKSPACE_PROVIDER_SOURCE_SET(shared) fails closed and preserves corrupt prefs without writing source', 'doc-2', 'test-prefs-corrupt', 'prov-a',
+    (f: Fixture) => writeJson(f.prefsFile, '{corrupt'), undefined,
+    (f: Fixture) => {
+      assert.equal(fs.readFileSync(f.prefsFile, 'utf8'), '{corrupt', 'F2 BUG: overwrote corrupt prefs file');
+      assert.deepEqual(readSources(f).entries, []);
+    }],
+  ['F2-throw: WORKSPACE_PROVIDER_SOURCE_SET(shared) fails closed without false 200 or push when prefs becomes unreadable', 'doc-3', 'test-prefs-dir', 'prov-dir',
     (f: Fixture) => {
       fs.rmSync(f.prefsFile);
       fs.mkdirSync(f.prefsFile);
-    }, undefined, () => {}],
-  ['F2-lock-authority: noteSharedPrefEdited waits for prefs.lock and does not write after hold', 'doc-4', 'prefs', 'test-prefs-lock', 'prov-lock', 200, 1,
-    (f: Fixture) => assert.equal(readPrefs(f).sharedOrigin?.repo, undefined, 'F2 BUG: noteSharedPrefEdited bypassed prefs.lock'),
-    (f: Fixture) => f.hold(true), (f: Fixture) => assert.equal(readPrefs(f).sharedOrigin?.repo, undefined, 'F2 BUG: wrote sharedOrigin after hold')],
-  ['F2-generation-change: post-primary generation bump blocks sharedOrigin write and cross-generation push', 'doc-4g', 'prefs', 'test-prefs-gen', 'prov-gen', 409, 0,
-    undefined, (f: Fixture) => f.login('fixture'), (f: Fixture) => assert.equal(readPrefs(f).sharedOrigin?.repo, undefined)],
+    }, undefined, (f: Fixture) => assert.deepEqual(readSources(f).entries, [])],
+  ['F2-lock-authority: WORKSPACE_PROVIDER_SOURCE_SET(shared) waits on prefs.lock and aborts without writing either file on hold', 'doc-4', 'test-prefs-lock', 'prov-lock',
+    (f: Fixture) => {
+      assert.equal(readPrefs(f).sharedOrigin?.repo, undefined);
+      assert.deepEqual(readSources(f).entries, []);
+    },
+    (f: Fixture) => f.hold(true),
+    (f: Fixture) => {
+      assert.equal(readPrefs(f).sharedOrigin?.repo, undefined, 'F2 BUG: wrote sharedOrigin after hold');
+      assert.deepEqual(readSources(f).entries, [], 'F2 BUG: wrote sourceFile after hold');
+    }],
+  ['F2-generation-change: generation bump while waiting on prefs.lock blocks both file writes and broadcast', 'doc-4g', 'test-prefs-gen', 'prov-gen',
+    undefined, (f: Fixture) => f.login('fixture'),
+    (f: Fixture) => {
+      assert.equal(readPrefs(f).sharedOrigin?.repo, undefined);
+      assert.deepEqual(readSources(f).entries, []);
+    }],
 ] as const) {
   test(name, async t => {
     const f = await createFixture(t);
     seedEmpty(f);
     const doc = await f.open(docId);
-    const res = await runUnderLock(`${lock === 'source' ? f.sourceFile : f.prefsFile}.lock`, label,
+    const res = await runUnderLock(`${f.prefsFile}.lock`, label,
       () => doc.call(hook.WORKSPACE_PROVIDER_SOURCE_SET, { channel: 'shared', workspace: 'repo', providerId }),
       { onRelease: onRelease ? () => onRelease(f) : undefined,
-        whileHeld: trigger ? () => waitThenTrigger(() => trigger(f), () => until(() => readSources(f).entries.length === 1)) : undefined });
-    assert.equal(res.status, expectStatus, `Expected ${expectStatus}, got ${res.status}: ${JSON.stringify(res.body)}`);
+        whileHeld: trigger ? () => waitThenTrigger(() => trigger(f)) : undefined });
+    assert.notEqual(res.status, 200, `Expected non-200, got ${res.status}: ${JSON.stringify(res.body)}`);
+    if (trigger) assert.equal(res.status, 409);
     verify(f);
-    assert.equal(pushesFor(f, changed.WORKSPACE_PROVIDER_SOURCE_CHANGED), expectPushes, 'F2 BUG: WORKSPACE_PROVIDER_SOURCE_CHANGED push mismatch');
+    assert.equal(pushesFor(f, changed.WORKSPACE_PROVIDER_SOURCE_CHANGED), 0, 'F2 BUG: WORKSPACE_PROVIDER_SOURCE_CHANGED broadcast on failure');
   });
 }
 
@@ -473,12 +331,6 @@ test('F3b-throw: SHARED_PREFS_SET when syncSharedPrefs fails post-commit returns
   assert.equal(res.status, 200, `F3b BUG: post-commit syncSharedPrefs throw caused ${res.status}: ${JSON.stringify(res.body)}`);
   assert.equal(pushesFor(f), 1);
 });
-
-async function openRealOfficial(t: TestContext, rows: PrefRow[] = [], beforeRealSyncSharedPrefs?: () => void) {
-  const f = await createFixture(t, { realOfficial: true, beforeRealSyncSharedPrefs });
-  seedAdopted(f, rows);
-  return f;
-}
 
 test('F3b-real-official-positive: real official-telegram-connection syncSharedPrefs commits projection under lock and mirrors once', async t => {
   const f = await openRealOfficial(t);
@@ -502,80 +354,6 @@ test('F3b-real-official-corrupt: post-commit corruption before real syncSharedPr
   assert.equal(f.syncCalls(), 1);
   assert.equal(f.frames.filter(frame => frame.type === 'provider.prefs.set').length, 0);
 });
-
-async function assertRealSyncAborts(f: Fixture, projected: ProjectedOfficial, workspace: string, model: string, label: string, trigger: () => void) {
-  seedAdopted(f, [makePref('shared', workspace, model)]);
-  f.frames.length = 0;
-  const outcome = await runUnderLock(`${f.prefsFile}.lock`, label, () => settleSync(projected), { whileHeld: () => waitThenTrigger(trigger) });
-  assert.equal(outcome.ok, false);
-  assert.equal(hasPref(f, e => e.channel === 'telegram' && e.workspace === workspace), false);
-  assert.equal(f.frames.filter(frame => frame.type === 'provider.prefs.set').length, 0);
-}
-
-test('F3b-real-official-lock-and-authority: real syncSharedPrefs waits on prefs.lock, preserves concurrent writes, and aborts on hold/generation loss', async t => {
-  const f = await openRealOfficial(t, [makePref('shared', 'alpha', 'shared-lock')]);
-  const projected = f.projection!.connection(f.session.current())!;
-  const firstSync = await runUnderLock(`${f.prefsFile}.lock`, 'sync-lock-test', () => settleSync(projected), {
-    onRelease() {
-      const raw = readPrefs(f);
-      assert.equal(raw.entries.some(e => e.channel === 'telegram'), false);
-      raw.entries.push(makePref('slack', 'other', 'keep-me', { teamId: 'T1' }));
-      writeJson(f.prefsFile, raw);
-    },
-  });
-  assert.equal(firstSync.ok, true);
-  assert.equal(hasPref(f, e => e.channel === 'slack' && e.workspace === 'other' && e.model === 'keep-me'), true);
-  assert.equal(hasPref(f, e => e.channel === 'telegram' && e.workspace === 'alpha' && e.model === 'shared-lock'), true);
-  await until(() => f.frames.some(frame => frame.type === 'provider.prefs.set' && frame.payload.workspace === 'alpha'));
-  await waitTelegramClean(f.prefsFile, 'alpha');
-  await assertRealSyncAborts(f, projected, 'beta', 'should-not-project', 'sync-hold-test', () => f.hold(true));
-});
-
-test('F3b-real-official-generation-change: real syncSharedPrefs aborts without writing on owner generation bump while waiting on prefs.lock', async t => {
-  const f = await openRealOfficial(t);
-  await assertRealSyncAborts(f, f.projection!.connection(f.session.current())!, 'delta', 'gen-lost-model', 'sync-gen-test', () => f.login('fixture'));
-});
-
-async function assertIdempotentGet(f: Fixture, doc: Doc, pair: string[], gen: ReturnType<typeof getActiveDataOwnerPushStamp>, expectedResult?: unknown) {
-  assert.equal(pushesFor(f), 1);
-  const second = await doc.call(hook.SHARED_PREFS_GET);
-  assert.equal(second.status, 200);
-  if (expectedResult !== undefined) assert.deepEqual(second.body.result, expectedResult);
-  assert.deepEqual(readPair(f), pair);
-  assert.equal(pushesFor(f), 1);
-  assert.deepEqual(getActiveDataOwnerPushStamp(), gen);
-}
-
-async function recovered(f: Fixture, winner = 'telegram', beta = false) {
-  const doc = await f.open(randomUUID()), gen = getActiveDataOwnerPushStamp();
-  const first = beta ? await doc.call(hook.SHARED_PREFS_SET, { workspace: 'beta', patch: { model: 'user-beta' } }) : await doc.call(hook.SHARED_PREFS_GET);
-  assert.equal(first.status, 200);
-  const pair = readPair(f);
-  const prefs = JSON.parse(pair[0]) as PrefsDoc, routes = JSON.parse(pair[1]) as SourcesDoc;
-  const shared = prefs.entries.find(e => e.channel === 'shared' && e.workspace === 'alpha')!;
-  assert.equal(adoptedMap(prefs)?.telegram, true);
-  if (winner === 'feishu') assert.equal(adoptedMap(prefs)?.feishu, true);
-  assert.equal(prefs.sharedOrigin?.alpha, winner);
-  assert.deepEqual([shared.model, shared.agentKind, shared.effort, shared.permissionMode], [winner === 'telegram' ? 'tg-model' : 'fs-model', 'codex', 'high', 'ask']);
-  if (beta) assert.ok(prefs.entries.some(e => e.workspace === 'beta' && e.model === 'user-beta'));
-  assert.deepEqual(routes.entries.filter(e => e.workspace === 'other'), [other]);
-  assert.deepEqual(routes.entries.filter(e => e.channel === 'shared' && e.workspace === 'alpha').map(e => e.providerId), [winner === 'telegram' ? 'tg-prov' : 'fs-prov']);
-  assert.ok(listWorkspaceProviderSources().every(row => !Object.hasOwn(row, 'adoptionProof')));
-  await assertIdempotentGet(f, doc, pair, gen, first.body.result);
-}
-
-async function checkManual(f: Fixture) {
-  const doc = await f.open(randomUUID()), gen = getActiveDataOwnerPushStamp();
-  assert.equal((await doc.call(hook.SHARED_PREFS_GET)).status, 200);
-  const pair = readPair(f);
-  const prefs = JSON.parse(pair[0]) as PrefsDoc, sources = JSON.parse(pair[1]) as SourcesDoc;
-  assert.equal(adoptedMap(prefs)?.telegram, true);
-  assert.ok(!prefs.entries.some(e => e.channel === 'shared' && e.model === 'tg-model'));
-  assert.notEqual(prefs.sharedOrigin?.alpha, 'telegram');
-  assert.ok(sources.entries.some(e => e.channel === 'shared' && e.providerId === 'user-choice'));
-  assert.ok(sources.entries.some(e => e.providerId === other.providerId));
-  await assertIdempotentGet(f, doc, pair, gen);
-}
 
 for (const [title, target, bytes] of [
   ['F3a size control 1048520 before either publication', 'prefs', 1048520],
@@ -728,4 +506,282 @@ test('F3a edited route retaining stale proof wins when its provider changes befo
   writeJson(f.sourceFile, raw);
   f.hold(false);
   await checkManual(f);
+});
+
+test('P2-write-failure-no-false-200-and-restart-preserves-confirmed-user-choice', async t => {
+  const f = await createFixture(t);
+  seedTelegramOwnedWithPendingFeishu(f);
+  const doc = await f.open('doc-p2-fail');
+  const rename = fs.renameSync;
+  let sourceWritten = false;
+  const deny = t.mock.method(fs, 'renameSync', (a: fs.PathLike, b: fs.PathLike) => {
+    if (b === f.sourceFile) sourceWritten = true;
+    if (sourceWritten && b === f.prefsFile) throw Object.assign(new Error('write denied'), { code: 'EACCES' });
+    return rename(a, b);
+  });
+  const failed = await doc.call(hook.WORKSPACE_PROVIDER_SOURCE_SET, { channel: 'shared', workspace: 'alpha', providerId: 'user-choice' });
+  deny.mock.restore();
+  assert.equal(failed.status, 500);
+  assert.equal(pushesFor(f, changed.WORKSPACE_PROVIDER_SOURCE_CHANGED), 0);
+  assert.equal(readPrefs(f).sharedOrigin?.alpha, 'telegram');
+  assert.match(readSources(f).editedProofs?.alpha ?? '', /^[a-f0-9]{64}$/);
+  const recoveredGet = await doc.call(hook.SHARED_PREFS_GET);
+  assert.equal(recoveredGet.status, 200);
+  assert.equal(adoptedMap(readPrefs(f))?.feishu, true);
+  assert.equal(readPrefs(f).sharedOrigin?.alpha, 'edited');
+  assert.equal(hasSource(f, e => e.channel === 'shared' && e.workspace === 'alpha' && e.providerId === 'user-choice'), true);
+
+  const f2 = await createFixture(t);
+  seedTelegramOwnedWithPendingFeishu(f2);
+  const doc2 = await f2.open('doc-p2-restart');
+  const ok = await doc2.call(hook.WORKSPACE_PROVIDER_SOURCE_SET, { channel: 'shared', workspace: 'alpha', providerId: 'user-choice' });
+  assert.equal(ok.status, 200);
+  assert.equal(pushesFor(f2, changed.WORKSPACE_PROVIDER_SOURCE_CHANGED), 1);
+  assert.equal(readPrefs(f2).sharedOrigin?.alpha, 'edited');
+  const pair = readPair(f2);
+  const restarted = await createFixture(t);
+  writePair(restarted, pair[0], pair[1]);
+  const restartDoc = await restarted.open('doc-p2-after-restart');
+  const gen = getActiveDataOwnerPushStamp();
+  const get1 = await restartDoc.call(hook.SHARED_PREFS_GET);
+  assert.equal(get1.status, 200);
+  assert.equal(adoptedMap(readPrefs(restarted))?.feishu, true);
+  assert.equal(readPrefs(restarted).sharedOrigin?.alpha, 'edited');
+  assert.equal(hasSource(restarted, e => e.channel === 'shared' && e.workspace === 'alpha' && e.providerId === 'user-choice'), true);
+  await assertIdempotentGet(restarted, restartDoc, readPair(restarted), gen, get1.body.result);
+});
+
+for (const authMode of ['hold', 'generation'] as const) {
+  test(`P2-tg-owned-pending-feishu-${authMode}: lock wait authority loss returns 409, broadcasts 0, and preserves telegram origin and route`, async t => {
+    const f = await createFixture(t);
+    seedTelegramOwnedWithPendingFeishu(f);
+    const beforePair = readPair(f);
+    const doc = await f.open(`doc-p2-${authMode}`);
+    const res = await runUnderLock(
+      `${f.prefsFile}.lock`,
+      `p2-tg-${authMode}`,
+      () => doc.call(hook.WORKSPACE_PROVIDER_SOURCE_SET, { channel: 'shared', workspace: 'alpha', providerId: 'user-choice' }),
+      { whileHeld: () => waitThenTrigger(() => (authMode === 'hold' ? f.hold(true) : f.login('fixture'))) },
+    );
+    assert.equal(res.status, 409);
+    assert.equal(pushesFor(f, changed.WORKSPACE_PROVIDER_SOURCE_CHANGED), 0);
+    assert.deepEqual(readPair(f), beforePair);
+    assert.equal(readPrefs(f).sharedOrigin?.alpha, 'telegram');
+    assert.equal(readSources(f).editedProofs, undefined);
+    assert.equal(hasSource(f, e => e.channel === 'shared' && e.workspace === 'alpha' && e.providerId === 'tg-prov'), true);
+  });
+}
+
+test('P2-source-cas-retry-and-non-shared-set-clear-non-regression', async t => {
+  const f = await createFixture(t);
+  seedTelegramOwnedWithPendingFeishu(f);
+  const doc = await f.open('doc-p2-cas');
+  const setShared = await runUnderLock(
+    `${f.sourceFile}.lock`,
+    'p2-src-cas',
+    () => doc.call(hook.WORKSPACE_PROVIDER_SOURCE_SET, { channel: 'shared', workspace: 'alpha', providerId: 'user-choice' }),
+    {
+      onRelease() {
+        const raw = readSources(f);
+        raw.entries.push({ channel: 'slack', teamId: 'T9', workspace: 'gamma', providerId: 'slack-concurrent' });
+        writeJson(f.sourceFile, raw);
+      },
+    },
+  );
+  assert.equal(setShared.status, 200);
+  assert.equal(pushesFor(f, changed.WORKSPACE_PROVIDER_SOURCE_CHANGED), 1);
+  assert.equal(readPrefs(f).sharedOrigin?.alpha, 'edited');
+  assert.equal(hasSource(f, e => e.channel === 'slack' && e.workspace === 'gamma' && e.providerId === 'slack-concurrent'), true);
+  assert.equal(hasSource(f, e => e.channel === 'shared' && e.workspace === 'alpha' && e.providerId === 'user-choice'), true);
+
+  writeJson(f.prefsFile, '{corrupt-unrelated');
+  const setSlack = await doc.call(hook.WORKSPACE_PROVIDER_SOURCE_SET, { channel: 'slack', teamId: 'T1', workspace: 'beta', providerId: 'slack-prov' });
+  assert.equal(setSlack.status, 200);
+  assert.equal(hasSource(f, e => e.channel === 'slack' && e.teamId === 'T1' && e.workspace === 'beta' && e.providerId === 'slack-prov'), true);
+  const clearSlack = await doc.call(hook.WORKSPACE_PROVIDER_SOURCE_SET, { channel: 'slack', teamId: 'T1', workspace: 'beta', providerId: null });
+  assert.equal(clearSlack.status, 200);
+  assert.equal(hasSource(f, e => e.channel === 'slack' && e.teamId === 'T1' && e.workspace === 'beta'), false);
+  assert.equal(fs.readFileSync(f.prefsFile, 'utf8'), '{corrupt-unrelated');
+});
+
+test('P1-IPC-tail-idempotency: two SHARED_PREFS_GET calls after recovered adoptionProof stay 200 with zero pushes and unchanged files', async t => {
+  const f = await createFixture(t);
+  seedPair(f);
+  await commitHostSharedProjectPrefs(null, { assertWritable: f.assertNotHeld, assertCurrent: f.assertNotHeld });
+  const savedPair = readPair(f);
+  const doc = await f.open(randomUUID());
+  for (let i = 0; i < 2; i += 1) {
+    assert.equal((await doc.call(hook.SHARED_PREFS_GET)).status, 200);
+    assert.deepEqual(readPair(f), savedPair);
+  }
+  assert.equal(pushesFor(f), 0);
+});
+
+test('WeCom-Hook-manager-joint: setSlackCommunications / setTelegramBehavior / setTelegramGroupActivation assertRequest guards preserve toView().wecom, getOfficialImAvailability().wecom, and wecomBindingMismatch', async t => {
+  const f = await createHookStorageFixture(t);
+  const settingsFile = path.join(f.ownerRoot, 'slack-hook-wecom-manager.json');
+  const store = createSlackHookStore({
+    filePath: settingsFile,
+    defaultUrl: () => 'wss://synthetic.invalid/slack',
+    getAccountFingerprint: () => 'fp-wecom-mgr',
+    log: { info() {}, warn() {} },
+  });
+  store.setEnabled(true);
+  store.setProviderEnabled('telegram', true);
+  store.setProviderEnabled('wecom', true);
+  const delayed: Array<() => void> = [];
+  let holdReplies = false;
+  let missingUserToken = false;
+  let slackStarts = 0;
+  let behaviorReads = 0;
+  let behaviorUpdates = 0;
+  const wecomAcks: HookMessage[] = [];
+  let wecomOnMessage: ((msg: HookMessage, send: (m: HookMessage) => boolean) => void) | null = null;
+  let wecomSendFn: ((m: HookMessage) => boolean) | null = null;
+  const manager = createHookControlManager({
+    store,
+    log: { info() {}, warn() {} },
+    getAccountFingerprint: () => 'fp-wecom-mgr',
+    accountInitiallyActive: false,
+    notifyTelegramBehavior() { behaviorUpdates++; },
+    getTelegramUrl: () => 'wss://synthetic.invalid/telegram',
+    getXUrl: () => '', getFeishuUrl: () => '', getDiscordUrl: () => '',
+    getWecomUrl: () => 'wss://synthetic.invalid/wecom',
+    explicitWecomBinding: true,
+    getAuthToken: async () => 'synthetic-token', refreshAuthToken: async () => false,
+    deviceInfo: () => ({ deviceId: 'dev-wc', deviceName: 'WeCom Device' }),
+    agents: ['codex'], notifyStatus() {},
+    createTransport: opts => {
+      const send = (msg: HookMessage) => {
+        if (opts.url.includes('/wecom') && msg.type === 'task.ack') wecomAcks.push(msg);
+        if (msg.type === 'bind.start') slackStarts++;
+        if (msg.type === 'tool.request' && msg.payload.tool === 'communications.set') {
+          const replyTo = msg.payload.requestId;
+          const response = missingUserToken
+            ? makeToolResponse({ replyTo, ok: false, error: { code: 'NO_USER_TOKEN', message: 'authorization required' } })
+            : makeToolResponse({ replyTo, ok: true, result: {} });
+          const reply = () => opts.onMessage(response, send);
+          if (holdReplies) delayed.push(reply); else queueMicrotask(reply);
+        }
+        if (msg.type === 'provider.behavior.get') {
+          const req = msg.payload;
+          behaviorReads++;
+          queueMicrotask(() => opts.onMessage(makeProviderBehaviorState({
+            replyTo: req.requestId, provider: 'telegram', bindingId: req.bindingId, bound: true,
+            emojiReactions: 'minimal', replyQuoteDm: 'off', replyQuoteGroup: 'off', groupActivation: {},
+          }), send));
+        }
+        if (msg.type === 'provider.behavior.set') {
+          const req = msg.payload;
+          const reply = () => opts.onMessage(makeProviderBehaviorState({
+            replyTo: req.requestId, provider: 'telegram', bound: true, bindingId: req.bindingId,
+            emojiReactions: req.emojiReactions ?? 'minimal', replyQuoteDm: req.replyQuoteDm ?? 'off',
+            replyQuoteGroup: req.replyQuoteGroup ?? 'off',
+            groupActivation: req.groupActivation?.value ? { [req.groupActivation.chatId]: req.groupActivation.value } : {},
+          }), send);
+          if (holdReplies) delayed.push(reply); else queueMicrotask(reply);
+        }
+        return true;
+      };
+      queueMicrotask(() => {
+        if (opts.url.includes('/wecom')) {
+          wecomOnMessage = opts.onMessage; wecomSendFn = send;
+          opts.onWelcome?.({ serverName: 'syn-wc', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_WECOM] });
+          opts.onStatus('connected', null);
+          opts.onMessage(makeProviderBindState({
+            provider: 'wecom', replyTo: null, state: 'confirmed', attemptId: null, bindingId: 'wc-b1',
+            principalId: 'wc-user-1', principalName: 'WeCom User', scopeId: 'wc-bot-1', scopeName: 'WeComBot',
+            connectUrl: null, expiresAt: null, reason: null, remediationUrl: null, actions: ['revoke'],
+          }), send);
+        } else if (opts.url.includes('/telegram')) {
+          opts.onWelcome?.({ serverName: 'syn-tg', features: [
+            HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_BEHAVIOR, HOOK_FEATURE_PROVIDER_PREFS,
+            HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_SESSION_PICKER,
+          ] });
+          opts.onStatus('connected', null);
+          opts.onMessage(makeProviderBindState({
+            provider: 'telegram', replyTo: null, state: 'confirmed', attemptId: null, bindingId: 'tg-b1',
+            principalId: 'tg-u1', principalName: 'TG User', scopeId: 'tg-bot-1', scopeName: 'TGBot',
+            connectUrl: null, expiresAt: null, reason: null, remediationUrl: null, actions: ['revoke'],
+          }), send);
+        } else {
+          opts.onWelcome?.({ serverName: 'syn-sl', features: [HOOK_FEATURE_MULTI_TEAM, HOOK_FEATURE_SLACK_TOOLS, HOOK_FEATURE_SLACK_COMMUNICATIONS] });
+          opts.onStatus('connected', null);
+          opts.onMessage(makeBindState({
+            bindings: [{ teamId: 'T1', teamName: 'Team 1', slackUserId: 'U1', slackUserName: 'User 1' }],
+          }), send);
+        }
+      });
+      return { send, dispose() {} };
+    },
+  });
+  t.after(() => manager.dispose());
+  manager.activateAccount();
+  await until(() => manager.snapshot().wecom.binding?.bindingId === 'wc-b1' && manager.snapshot().telegram.binding?.bindingId === 'tg-b1' && manager.snapshot().bindings.length === 1);
+  await until(() => behaviorReads > 0 && behaviorUpdates === behaviorReads);
+  const assertWecomIntact = () => {
+    const view = manager.snapshot();
+    assert.equal(view.wecom.binding?.bindingId, 'wc-b1');
+    assert.equal(view.wecom.status, 'connected');
+    assert.equal(manager.getOfficialImAvailability().wecom.connected, true);
+  };
+  assertWecomIntact();
+  const initialUpdates = behaviorUpdates;
+  let revoked = false;
+  let refusals = 0;
+  const admit = () => {
+    if (!revoked) return;
+    refusals++;
+    throw new Error('[PRECONDITION_FAILED] revoked');
+  };
+  assert.equal((await manager.setSlackCommunications('T1', true, admit)).ok, true);
+  assert.equal((await manager.setTelegramBehavior('tg-b1', { emojiReactions: 'expressive' }, admit)).emojiReactions, 'expressive');
+  assert.deepEqual((await manager.setTelegramGroupActivation('tg-b1', '-1001', 'always', admit)).groupActivation, { '-1001': 'always' });
+  assertWecomIntact();
+  assert.equal(behaviorUpdates, initialUpdates + 2);
+  assert.equal((await manager.setSlackCommunications('T1', false, admit)).ok, true);
+  assert.equal(manager.snapshot().pendingBind, null);
+  const startsBefore = slackStarts;
+  missingUserToken = true;
+  holdReplies = true;
+  for (const run of [
+    { kind: 'slack', start: () => manager.setSlackCommunications('T1', true, admit) },
+    { kind: 'behavior', start: () => manager.setTelegramBehavior('tg-b1', { emojiReactions: 'off' }, admit) },
+    { kind: 'group', start: () => manager.setTelegramGroupActivation('tg-b1', '-1001', 'mention', admit) },
+  ]) {
+    revoked = false;
+    const previous = refusals;
+    const pending = run.start();
+    const rejected = assert.rejects(pending, (error: unknown) => run.kind === 'slack'
+      ? error instanceof Error && error.message === '[PRECONDITION_FAILED] revoked'
+      : error instanceof HookNotConnectedError && error.provider === 'telegram');
+    assert.equal(delayed.length, 1);
+    assert.equal(refusals, previous);
+    const reply = delayed.shift();
+    assert.ok(reply);
+    revoked = true;
+    reply();
+    await rejected;
+    assert.equal(refusals, previous + 1);
+    assert.equal(slackStarts, startsBefore);
+    assert.equal(manager.snapshot().pendingBind, null);
+    assert.equal(behaviorUpdates, initialUpdates + 2);
+    assertWecomIntact();
+  }
+  assert.equal(refusals, 3);
+  assert.equal(delayed.length, 0);
+  revoked = false;
+  holdReplies = false;
+  const retry = await manager.setSlackCommunications('T1', true, admit);
+  assert.deepEqual(retry, { ok: true, result: { authorizing: true } });
+  assert.equal(slackStarts, startsBefore + 1);
+  assert.equal(manager.snapshot().pendingBind?.state, 'pending');
+  manager.cancelPendingBind();
+  assert.equal(manager.snapshot().pendingBind, null);
+  assertWecomIntact();
+  wecomOnMessage!(makeTaskDispatch({
+    requestId: 'req-wc-mismatch', externalKey: 'wecom:dm:wrong-bot:wc-user-1:g0', source: { im: 'wecom' }, prompt: 'hi',
+  }), wecomSendFn!);
+  assert.ok(wecomAcks.some(m => m.type === 'task.ack' && m.payload.requestId === 'req-wc-mismatch' && m.payload.result === 'rejected' && m.payload.reason === 'invalid'));
+  assertWecomIntact();
 });

@@ -830,11 +830,6 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     };
   }
   function invokeIm(name: string, args: unknown[], ctx: Request, grant: Wave4Scope) {
-    const control = hookControls.find(key => key === name);
-    if (control) return enqueue(grant, captureHookControl(control, args, ctx, grant, {
-      connection, assertOwner: input.assertImOwner, publish: input.publish,
-      changeCompanion: payload => officialSettings(grant)['maker:hook-control:set-provider-companion']([payload], ctx),
-    }));
     return enqueue(grant, async () => {
       if (personalControls.includes(name) || name === 'botImConnection:list-adoptable' || name.startsWith('maker:hook-control:')) {
         input.assertImOwner();
@@ -874,6 +869,11 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       if (name === 'maker:composer-draft:mutate') return value => composer().mutate(req, args(value)[0]);
     }
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
+    const control = area === 'im' && imKeys.has(name) ? hookControls.find(key => key === name) : undefined;
+    if (control) return value => enqueue(grant, captureHookControl(control, args(value), ctx, grant, {
+      connection, assertOwner: input.assertImOwner, publish: input.publish,
+      changeCompanion: payload => officialSettings(grant)['maker:hook-control:set-provider-companion']([payload], ctx),
+    }));
     const origin = { admission, holdGeneration, readOwner: ports.readOwnerStamp,
       isDocumentCurrent(id: string) { grant.assertCurrent(); return id === grant.registration.document; } };
     if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant);

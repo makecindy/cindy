@@ -447,6 +447,16 @@ const behavior = { bindingId: 'binding', patch: { emojiReactions: 'expressive' }
 const group = { bindingId: 'binding', chatId: '-1001', mode: 'always' };
 const communications = { ...team, enabled: true };
 type ImFixture = Awaited<ReturnType<typeof fixture>>;
+const assertWecomViewContract = (view: Record<string, unknown>, snapshotView: ReturnType<ImFixture['snapshot']>) => {
+  const wecom = view.wecom as Record<string, unknown> | undefined;
+  assert.ok(wecom && typeof wecom === 'object', 'result.hook.wecom must be present on 346f2439');
+  assert.equal(typeof wecom.enabled, 'boolean');
+  assert.equal(typeof wecom.url, 'string');
+  assert.equal(typeof wecom.status, 'string');
+  assert.equal(typeof wecom.available, 'boolean');
+  assert.equal(typeof wecom.capabilityPending, 'boolean');
+  assert.deepEqual(wecom, snapshotView.wecom);
+};
 const enableOfficial = async (f: ImFixture, doc: Awaited<ReturnType<ImFixture['open']>>, slack: boolean) => {
   await doc.run(slack ? hook.SET_ENABLED : hook.SET_PROVIDER_ENABLED, slack ? { enabled: true } : enable);
   await until(() => slack ? f.snapshot().bindings.length === 1 : f.snapshot().telegram.binding?.state === 'confirmed');
@@ -475,10 +485,14 @@ test('two native streams share committed preferences, routes, lifecycle and X wi
   const replaced = await a.run(hook.WORKSPACE_PROVIDER_SOURCE_SET, route);
   assert.deepEqual(replaced.entries, [other, { ...route, teamId: null }]);
   assert.deepEqual((await b.run(hook.WORKSPACE_PROVIDER_SOURCE_SET, { ...route, providerId: null })).entries, [other]);
-  assert.equal((await a.run(hook.SET_LIFECYCLE_ANNOUNCEMENT, { enabled: true })).hook.lifecycleAnnouncement, true);
+  const lifecycleRes = await a.run(hook.SET_LIFECYCLE_ANNOUNCEMENT, { enabled: true });
+  assert.equal(lifecycleRes.hook.lifecycleAnnouncement, true);
+  assertWecomViewContract(lifecycleRes.hook, f.snapshot());
   assert.equal((await b.run(hook.GET)).hook.lifecycleAnnouncement, true);
   const assignX = { expectedBotId: null, botId: 'bot' };
-  assert.equal((await b.run(hook.SET_X_COMPANION, assignX)).hook.x.companionBotId, 'bot');
+  const xRes = await b.run(hook.SET_X_COMPANION, assignX);
+  assert.equal(xRes.hook.x.companionBotId, 'bot');
+  assertWecomViewContract(xRes.hook, f.snapshot());
   assert.notEqual((await a.call(hook.SET_X_COMPANION, { ...assignX, botId: null })).status, 200);
   assert.equal((await a.run(hook.GET)).hook.x.companionBotId, 'bot');
   await a.run(hook.SET_X_COMPANION, { expectedBotId: 'bot', botId: null });
@@ -529,7 +543,9 @@ test('Slack requires server support and the selected team, preserves failure the
   f.remote.slackError = 'INTERNAL';
   assert.notEqual((await a.call(hook.SET_SLACK_COMMUNICATIONS, communications)).status, 200);
   f.remote.slackError = '';
-  assert.equal((await a.run(hook.SET_SLACK_COMMUNICATIONS, communications)).hook.serverSlackCommunications, true);
+  const slackCommRes = await a.run(hook.SET_SLACK_COMMUNICATIONS, communications);
+  assert.equal(slackCommRes.hook.serverSlackCommunications, true);
+  assertWecomViewContract(slackCommRes.hook, f.snapshot());
   f.remote.slackError = 'NO_USER_TOKEN';
   const before = f.frames.filter(key => key === 'bind.start').length;
   await a.run(hook.SET_SLACK_COMMUNICATIONS, communications);
