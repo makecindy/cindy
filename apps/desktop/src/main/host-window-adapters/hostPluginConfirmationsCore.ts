@@ -10,13 +10,15 @@ export type HostPluginConfirmPromptChannel =
   | 'ghosts:install-consent:request'
   | 'ghosts:form-request'
   | 'ghosts:model-picker:request'
+  | 'forge-oidc-install:confirm-request'
   | 'plugin-publisher:confirm';
 
 export type HostPluginConfirmDismissChannel =
   | 'ghosts:confirm-dismissed'
   | 'ghosts:install-consent:dismissed'
   | 'ghosts:form-dismissed'
-  | 'ghosts:model-picker:dismissed';
+  | 'ghosts:model-picker:dismissed'
+  | 'forge-oidc-install:confirm-dismissed';
 
 export type HostPluginPromptChannel =
   | HostPluginConfirmPromptChannel
@@ -55,6 +57,7 @@ const REQUEST_TO_DISMISS: Readonly<Record<HostPluginConfirmPromptChannel, { chan
   'ghosts:install-consent:request': { channel: 'ghosts:install-consent:dismissed', payload: requestId => ({ requestId }) },
   'ghosts:form-request': { channel: 'ghosts:form-dismissed', payload: requestId => ({ requestId }) },
   'ghosts:model-picker:request': { channel: 'ghosts:model-picker:dismissed', payload: requestId => ({ requestId }) },
+  'forge-oidc-install:confirm-request': { channel: 'forge-oidc-install:confirm-dismissed', payload: requestId => ({ requestId }) },
   'plugin-publisher:confirm': { channel: 'plugin-publisher:confirm', payload: requestId => ({ dismissed: requestId }) },
 };
 
@@ -63,6 +66,7 @@ const DISMISS_TO_REQUEST: Readonly<Record<HostPluginConfirmDismissChannel, HostP
   'ghosts:install-consent:dismissed': 'ghosts:install-consent:request',
   'ghosts:form-dismissed': 'ghosts:form-request',
   'ghosts:model-picker:dismissed': 'ghosts:model-picker:request',
+  'forge-oidc-install:confirm-dismissed': 'forge-oidc-install:confirm-request',
 };
 
 const GLOBAL_ALLOWED_REQUESTS = new Set<HostPluginConfirmPromptChannel>([
