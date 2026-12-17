@@ -258,9 +258,14 @@ try {
       __CINDY_HOST_RELEASE__: JSON.stringify(metadata),
       'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(region),
     } };
-  await build({ ...common, entryPoints: [HOST_PACKAGE_MAIN], outfile: path.join(bin, 'host.mjs'), format: 'esm',
+  const { asciiHostEntry, hostAsciiOptions } = await tsImport('./host-package-ascii.ts', import.meta.url);
+  const entry = await build({ ...common, ...hostAsciiOptions, write: false, entryPoints: [HOST_PACKAGE_MAIN], outfile: path.join(bin, 'host.mjs'), format: 'esm',
     banner: { js: 'import { createRequire as hostCreateRequire } from "node:module"; const require = hostCreateRequire(import.meta.url);' },
   });
+  const [bundle] = entry.outputFiles;
+  const { code, notices } = asciiHostEntry(bundle.text);
+  await fs.writeFile(bundle.path, code);
+  if (notices) await fs.writeFile(bundle.path + '.licenses.txt', notices);
   const hostLocalesOut = path.join(bin, 'i18n-locales');
   await fs.mkdir(hostLocalesOut, { recursive: true });
   const desktopLocalesRoot = path.join(desktop, 'src', 'renderer', 'i18n', 'locales');
