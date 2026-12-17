@@ -7,7 +7,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
-import { hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
+import { wechatIm } from '../../im/index.js';
+import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
 import {
   createImOutboundCallerAuthorizer,
   createImOutboundMcpServer,
@@ -707,6 +708,52 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     });
     expect(remoteRes.isError).toBe(true);
     expect(remoteRes.body.errorCode).toBe('FILE_HOST_UNAVAILABLE');
+  });
+});
+
+describe('personal WeChat file submission', () => {
+  it('distinguishes recipient delivery from submission when an optional caption fails', async () => {
+    const tempDir = path.join(os.tmpdir(), 'fixture-wechat-file');
+    const file = vi.spyOn(wechatIm, 'sendFile').mockResolvedValue({ ok: true, messageId: 'fixture-file-submission' });
+    const caption = vi.spyOn(wechatIm, 'sendText')
+      .mockRejectedValueOnce(new Error('Fixture caption failure'))
+      .mockResolvedValueOnce({ messageId: 'fixture-caption-submission' });
+    const mocks = [
+      file,
+      caption,
+      vi.spyOn(wechatIm, 'getStatus').mockReturnValue({ kind: 'connected', appId: 'fixture-app' }),
+      vi.spyOn(wechatIm, 'getMostRecentPeerId').mockResolvedValue('fixture-peer'),
+      vi.spyOn(fs, 'mkdtemp').mockResolvedValue(tempDir),
+      vi.spyOn(fs, 'chmod').mockResolvedValue(undefined),
+      vi.spyOn(fs, 'writeFile').mockResolvedValue(undefined),
+      vi.spyOn(fs, 'rm').mockResolvedValue(undefined),
+    ];
+    const outboundFetch = vi.fn<typeof fetch>();
+    const adapter = createDesktopImOutboundAdapter(outboundFetch);
+    const target = { transport: 'personal', channel: 'wechat', scopeId: 'default', kind: 'dm', chatId: 'fixture-peer', threadId: null } as const;
+    const params = { bytes: Buffer.from('fixture attachment'), fileName: 'fixture.txt', mimeType: 'text/plain', threadId: null };
+    const expected = { ok: true, deliveryState: 'sent', messageId: 'fixture-file-submission', channel: 'wechat', transport: 'personal' };
+    const assertCurrent = vi.fn();
+    try {
+      const failedCaption = await adapter.sendFile(target, { ...params, caption: 'fixture caption', idempotencyKey: 'fixture-caption-failed' }, assertCurrent);
+      expect(failedCaption).toMatchObject({
+        ...expected,
+        captionDelivered: false,
+        warning: 'The file submission returned successfully, but delivery to the recipient is unconfirmed. The follow-up caption failed to send.',
+      });
+      const passedCaption = await adapter.sendFile(target, { ...params, caption: 'fixture caption', idempotencyKey: 'fixture-caption-succeeded' }, assertCurrent);
+      expect(passedCaption).toMatchObject({ ...expected, captionDelivered: true });
+      expect(passedCaption).not.toHaveProperty('warning');
+      const withoutCaption = await adapter.sendFile(target, { ...params, idempotencyKey: 'fixture-no-caption' }, assertCurrent);
+      expect(withoutCaption).toMatchObject(expected);
+      expect(withoutCaption).not.toHaveProperty('captionDelivered');
+      expect(withoutCaption).not.toHaveProperty('warning');
+      expect(file).toHaveBeenCalledTimes(3);
+      expect(caption).toHaveBeenCalledTimes(2);
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      for (const mock of mocks) mock.mockRestore();
+    }
   });
 });
 
