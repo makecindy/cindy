@@ -1,0 +1,215 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CLIPBOARD_CHUNK_CHARS, CLIPBOARD_MAX_CHARS, type DesktopInput } from '@cindy/device-link';
+import { createWindowsClipboard } from '../platform/windowsClipboard.js';
+import { RemoteDesktopService } from '../remoteDesktopService.js';
+
+const services: RemoteDesktopService[] = [];
+afterEach(() => {
+  for (const service of services.splice(0)) service.dispose();
+});
+
+async function fixture(control = true, supported = true) {
+  const revokedControllers: string[] = [];
+  const input = vi.fn(async (_events: DesktopInput[]) => true);
+  const counter = { read: vi.fn(async () => '42'), stop: vi.fn() };
+  const transfer = vi.fn<NonNullable<Parameters<typeof createWindowsClipboard>[2]>>(async (_, request) =>
+    JSON.stringify(request.content ? { version: '42' } : { text: 'selected' }),
+  );
+  const clipboard = createWindowsClipboard('fixture', input, transfer, counter, async () => supported);
+  const service = new RemoteDesktopService({
+    adapter: {
+      platform: 'win32',
+      listDisplays: async () => [{ id: 'win', name: 'fixture', width: 320, height: 240 }],
+      canControl: async () => true,
+      clipboard,
+    },
+    getSettings: () => ({
+      remoteControlEnabled: true,
+      remoteDesktopEnabled: true,
+      revokedControllers,
+    }),
+  });
+  services.push(service);
+  const caps = await service.handleRequest('viewer', { op: 'capabilities' });
+  const { lease } = (await service.handleRequest('viewer', {
+    op: 'start',
+    displayId: 'win',
+    control,
+    lockOnExit: false,
+  })) as { lease: string };
+  const send = (op: string, options = {}, peer = 'viewer') =>
+    service.handleRequest(peer, { op, lease, ...options });
+  const sync = (enabled = true) => send('clipboardSync', { enabled });
+  const content = (action: string, options = {}) => send('clipboardContent', { action, ...options });
+  return {
+    caps,
+    input,
+    counter,
+    transfer,
+    send,
+    sync,
+    content,
+    revokedControllers,
+  };
+}
+
+describe('Windows standby clipboard', () => {
+  it('keeps the old helper unavailable and never sends content to it', async () => {
+    const h = await fixture(true, false);
+    expect(h.caps).not.toHaveProperty('clipboardSync');
+    await expect(h.sync()).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+    await expect(h.send('clipboard', { action: 'copy' })).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+    expect(h.transfer).not.toHaveBeenCalled();
+  });
+
+  it('requires the controlling peer and current lease, stops polling on release', async () => {
+    const h = await fixture(false);
+    expect(h.caps).toMatchObject({
+      clipboardText: true,
+      clipboardContent: true,
+      clipboardSync: true,
+      clipboardInline: true,
+    });
+    await expect(h.sync()).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+    await expect(h.content('copy')).rejects.toThrow('DESKTOP_VIEW_ONLY');
+    await h.send('control', { enabled: true });
+    await expect(h.content('copy', { sync: true })).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+    await h.sync();
+    await expect(h.send('clipboardVersion', {}, 'stranger')).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    await expect(h.send('clipboardVersion')).resolves.toEqual({
+      version: '42',
+    });
+    await h.send('control', { enabled: false });
+    expect(h.counter.stop).toHaveBeenCalled();
+    await expect(h.send('clipboardVersion')).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+    expect(h.counter.read).toHaveBeenCalledTimes(1);
+    expect(h.transfer).not.toHaveBeenCalled();
+  });
+
+  it('copies selected text and sends Ctrl+V only for a confirmed manual paste', async () => {
+    const h = await fixture();
+    await expect(h.send('clipboard', { action: 'copy' })).resolves.toEqual({
+      text: 'selected',
+    });
+    expect(h.transfer.mock.calls[0][1]).toMatchObject({
+      textOnly: true,
+      selection: true,
+    });
+    await h.send('clipboard', { action: 'paste', text: 'manual' });
+    expect(h.input.mock.calls.at(-1)?.[0]).toEqual([
+      { kind: 'release' },
+      { kind: 'key', code: 'ControlLeft', down: true },
+      { kind: 'key', code: 'KeyV', down: true },
+      { kind: 'key', code: 'KeyV', down: false },
+      { kind: 'key', code: 'ControlLeft', down: false },
+    ]);
+    h.counter.read.mockResolvedValueOnce('43');
+    await expect(h.send('clipboard', { action: 'paste', text: 'stale' })).rejects.toThrow(
+      'DESKTOP_CLIPBOARD_CHANGED',
+    );
+    expect(h.input.mock.calls.at(-1)?.[0]).toEqual([{ kind: 'release' }]);
+    h.transfer.mockResolvedValueOnce('{"error":"DESKTOP_CLIPBOARD_COPY_FAILED"}');
+    await expect(h.send('clipboard', { action: 'copy' })).rejects.toThrow('DESKTOP_CLIPBOARD_COPY_FAILED');
+  });
+
+  it('uses versioned inline copies and writes without selection or injected input', async () => {
+    const h = await fixture();
+    await h.sync();
+    const sync = { sync: true, inline: true, version: '41' };
+    const data = JSON.stringify({
+      text: 'fixture',
+      html: '<b>fixture</b>',
+      rtf: '{fixture}',
+    });
+    h.transfer.mockResolvedValueOnce(data);
+    await expect(h.content('copy', sync)).resolves.toEqual({
+      data,
+      length: data.length,
+    });
+    expect(h.transfer.mock.calls[0][1]).toMatchObject({
+      textOnly: false,
+      selection: false,
+      version: '41',
+    });
+    await expect(h.content('paste', { ...sync, data })).resolves.toEqual({
+      version: '42',
+    });
+    expect(h.transfer.mock.calls[1][1]).toMatchObject({
+      content: JSON.parse(data),
+      version: '41',
+    });
+    await expect(
+      h.content('paste', {
+        ...sync,
+        data: 'a'.repeat(CLIPBOARD_CHUNK_CHARS + 1),
+      }),
+    ).rejects.toThrow('INVALID_REQUEST');
+    await expect(h.content('begin', { length: CLIPBOARD_MAX_CHARS + 1 })).rejects.toThrow('INVALID_REQUEST');
+    expect(h.input).not.toHaveBeenCalled();
+    expect(h.transfer).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires partial transfers on sync disable and refuses stale reads after stop', async () => {
+    const h = await fixture();
+    await h.sync();
+    const sync = { sync: true, version: '41' };
+    const data = JSON.stringify({ text: 'a'.repeat(CLIPBOARD_CHUNK_CHARS) });
+    h.transfer.mockResolvedValueOnce(data);
+    const { id } = (await h.content('copy', { ...sync, inline: true })) as {
+      id: string;
+    };
+    await expect(h.content('read', { ...sync, id, offset: 0 })).resolves.toEqual({
+      data: data.slice(0, CLIPBOARD_CHUNK_CHARS),
+    });
+    await h.sync(false);
+    await h.sync();
+    await expect(h.content('read', { ...sync, id, offset: 0 })).rejects.toThrow('CLIPBOARD_EXPIRED');
+    await h.send('stop');
+    await expect(h.content('copy')).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(h.transfer).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels the native transfer when synchronization stops or the lease ends', async () => {
+    const h = await fixture();
+    await h.sync();
+    for (const sync of [true, false]) {
+      let started!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      h.transfer.mockImplementationOnce(
+        (_binary, _request, _current, signal) =>
+          new Promise<string>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('DESKTOP_LEASE_EXPIRED')), {
+              once: true,
+            });
+            started();
+          }),
+      );
+      const pending = expect(h.content('copy', { sync })).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+      await ready;
+      if (sync) await h.sync(false);
+      else await h.send('stop');
+      await pending;
+    }
+  });
+
+  it('invalidates a pending write before commit when access is revoked', async () => {
+    const h = await fixture();
+    await h.sync();
+    h.transfer.mockImplementationOnce(async (_, _request, current) => {
+      h.revokedControllers.push('viewer');
+      expect(current()).toBe(false);
+      throw new Error('DESKTOP_LEASE_EXPIRED');
+    });
+    await expect(
+      h.content('paste', {
+        sync: true,
+        version: '41',
+        data: '{"text":"test"}',
+      }),
+    ).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(h.transfer).toHaveBeenCalledOnce();
+    expect(h.input).not.toHaveBeenCalled();
+  });
+});
