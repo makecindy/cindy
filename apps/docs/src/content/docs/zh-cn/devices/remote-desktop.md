@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
   - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
   - "apps/remote-daemon/src/service/windowsStandby.ts"
+  - "apps/remote-daemon/src/service/macStandby.ts"
+  - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
@@ -26,7 +28,7 @@ sources:
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
 verified: 2026-12-17
-verifiedRevision: 8edc53f55a1f2ecbaf942c90d7e87f36661a2ba7
+verifiedRevision: c6db610afaf60df2dcb0225e93d91f34073f0a77
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -37,6 +39,8 @@ verifiedRevision: 8edc53f55a1f2ecbaf942c90d7e87f36661a2ba7
 2. 在被控制的电脑上打开 **设置 → 远程连接**，开启 **允许远程桌面**。在 Mac 上，按引导在系统设置中授予屏幕录制与辅助功能权限。
 3. 在手机或另一台电脑的设备列表中选中这台电脑，打开 **远程桌面**。能看到画面后，试着滚动一个窗口来确认输入权限。
 4. 用完后点 **断开连接**。如需撤销访问权限，在被控电脑上打开 **设置 → 远程连接 → 我的设备**，找到刚才用来连接的手机或电脑，在它的 **它可以** 一栏关闭 **控制本机**。
+
+如果 Mac 上的权限引导显示 **Cindy Remote Daemon**，请按引导为这个后台程序单独授权。即使之前已给 Cindy 授权，升级后也可能需要这一步。如果系统设置里找不到它，点 **在访达中显示 CindyRemoteDaemon.app**，把选中的应用添加到对应的权限列表。如果 macOS 提示重新打开应用，请按提示操作。回到 Cindy 点 **重新检测**。
 
 能查看任务但看不到画面时，回到被控电脑检查远程桌面开关和屏幕权限。能看见但无法点击时，先检查输入权限。
 
