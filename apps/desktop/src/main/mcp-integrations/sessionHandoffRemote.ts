@@ -270,7 +270,11 @@ export function createRemoteSessionHandoff(deps: {
       if (!lease && replyAccess)
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, replyAccess };
       if (replyAccess && 'sessionId' in sender) sender = { ...sender, replyUnavailable: true };
-      assertCurrent();
+      try {
+        assertCurrent();
+      } catch {
+        return notSent();
+      }
       const delivered = capability.plainRequestBody === 1 || !captured?.legacy ? captured : { ...captured, ...captured.legacy };
       const body = delivered?.message ?? request.message;
       const source = delivered?.autoReviewUserText.request;
