@@ -652,7 +652,9 @@ test('enable-orca enforces pickedProject for local overrides, dialogue shape, an
   assert.ok(enabled);
   const historyPath = path.join(f.profile, 'orca-worker-projects.json');
   assert.equal(fs.existsSync(historyPath), true);
-  assert.ok(fs.readFileSync(historyPath, 'utf8').includes(pickedDir));
+  const history = JSON.parse(fs.readFileSync(historyPath, 'utf8')) as { byOwner?: Record<string, string[]> };
+  assert.ok(Array.isArray(history.byOwner?.['sharing-owner-a']));
+  assert.ok(history.byOwner['sharing-owner-a'].includes(pickedDir));
 
   const swappedDir = path.join(f.root, 'swapped-repo');
   fs.mkdirSync(swappedDir);
