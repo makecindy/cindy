@@ -89,4 +89,49 @@ describe('createForgeInstallAutoConsentStore', () => {
     await store.revokeIfDifferentSourceDir('_ns__local__demo', '/work/dir-b');
     expect(store.has('_ns__local__demo', '/work/dir-a')).toBe(false);
   });
+
+  it('preserves leading and trailing whitespace in canonical sourceDir identities', async () => {
+    const { store, filePath } = createTempStore();
+    const onTrimmedGranted = vi.fn();
+    const onSpacedGranted = vi.fn();
+    const unsubTrimmed = store.subscribeGrant('_ns__local__demo', '/work/dev-tool', onTrimmedGranted);
+    const unsubSpaced = store.subscribeGrant('_ns__local__demo', '/work/dev-tool ', onSpacedGranted);
+
+    await store.grant('_ns__local__demo', {
+      ghostId: 'demo',
+      namespace: 'local',
+      sourceDir: '/work/dev-tool',
+    });
+
+    expect(store.has('_ns__local__demo', '/work/dev-tool')).toBe(true);
+    expect(store.has('_ns__local__demo', '/work/dev-tool ')).toBe(false);
+    expect(store.has('_ns__local__demo', ' /work/dev-tool')).toBe(false);
+    expect(onTrimmedGranted).toHaveBeenCalledTimes(1);
+    expect(onSpacedGranted).not.toHaveBeenCalled();
+
+    await store.revokeIfDifferentSourceDir('_ns__local__demo', '/work/dev-tool ');
+    expect(store.has('_ns__local__demo', '/work/dev-tool')).toBe(false);
+
+    await store.grant('_ns__local__demo', {
+      ghostId: 'demo',
+      namespace: 'local',
+      sourceDir: '/work/dev-tool ',
+    });
+    expect(store.has('_ns__local__demo', '/work/dev-tool ')).toBe(true);
+    expect(store.has('_ns__local__demo', '/work/dev-tool')).toBe(false);
+    expect(onSpacedGranted).toHaveBeenCalledTimes(1);
+
+    const persisted = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Record<string, { sourceDir?: string }>;
+    expect(persisted['_ns__local__demo']?.sourceDir).toBe('/work/dev-tool ');
+
+    await store.grant('_ns__local__blank', {
+      ghostId: 'blank',
+      namespace: 'local',
+      sourceDir: '   ',
+    });
+    expect(store.has('_ns__local__blank', '   ')).toBe(false);
+
+    unsubTrimmed();
+    unsubSpaced();
+  });
 });

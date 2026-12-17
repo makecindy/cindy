@@ -106,7 +106,6 @@ export function PermissionPrompt({
     allowPersistentGrant &&
     (isFirstInstall || !showInstallSummary) &&
     hasPluginInstallAlwaysAllowForge(suggestions);
-  const canAlwaysAllow = canAlwaysAllowForSession || canAlwaysAllowForgePlugin;
   const isSharedProviderCredentialSession = hasProviderShareCredentialSessionApproval(suggestions);
   const sharedProviderTrust =
     !isPluginInstallConsent && permission.sharedProviderTrust && hasProviderShareCredentialTrustShare(suggestions)
@@ -320,16 +319,41 @@ export function PermissionPrompt({
           </Kbd>
         </Button>
 
-        {canAlwaysAllow && (
+        {canAlwaysAllowForgePlugin && (
+          <Tip
+            text={t('newChat.permissionPrompt.alwaysAllowForgePluginHint')}
+            side="top"
+            contentClassName="max-w-[320px] whitespace-pre-line break-all text-left"
+          >
+            <Button
+              pressFeedback={false}
+              variant="secondary"
+              size="lg"
+              onClick={handleAlwaysAllow}
+              disabled={submitting}
+              className={cn(secondaryActionClass, 'min-w-0 max-w-[min(100%,460px)]')}
+            >
+              <span className="min-w-0 truncate">
+                {t('newChat.permissionPrompt.alwaysAllowForgePlugin')}
+              </span>
+              <Kbd className="shrink-0">
+                Ctrl
+              </Kbd>
+              <Kbd className="-ml-1 shrink-0">
+                Enter
+              </Kbd>
+            </Button>
+          </Tip>
+        )}
+
+        {canAlwaysAllowForSession && (
           <Tip
             text={
-              canAlwaysAllowForgePlugin
-                ? t('newChat.permissionPrompt.alwaysAllowForgePluginHint')
-                : allowScope
-                  ? `${allowScope}\n${t('newChat.permissionPrompt.alwaysAllowScopedHint')}`
-                  : isSharedProviderCredentialSession
-                    ? t('newChat.sharedProviderCredential.sessionApprovalHint')
-                    : t('newChat.permissionPrompt.alwaysAllowSessionHint')
+              allowScope
+                ? `${allowScope}\n${t('newChat.permissionPrompt.alwaysAllowScopedHint')}`
+                : isSharedProviderCredentialSession
+                  ? t('newChat.sharedProviderCredential.sessionApprovalHint')
+                  : t('newChat.permissionPrompt.alwaysAllowSessionHint')
             }
             side="top"
             contentClassName="max-w-[320px] whitespace-pre-line break-all text-left"
@@ -343,11 +367,9 @@ export function PermissionPrompt({
               className={cn(secondaryActionClass, 'min-w-0 max-w-[min(100%,460px)]')}
             >
               <span className="min-w-0 truncate">
-                {canAlwaysAllowForgePlugin
-                  ? t('newChat.permissionPrompt.alwaysAllowForgePlugin')
-                  : allowScope
-                    ? t('newChat.permissionPrompt.alwaysAllowScoped', { scope: allowScope })
-                    : t('agentIsland.native.alwaysAllowForSession')}
+                {allowScope
+                  ? t('newChat.permissionPrompt.alwaysAllowScoped', { scope: allowScope })
+                  : t('agentIsland.native.alwaysAllowForSession')}
               </span>
               <Kbd className="shrink-0">
                 Ctrl

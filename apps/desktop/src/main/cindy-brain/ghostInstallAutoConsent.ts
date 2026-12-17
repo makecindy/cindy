@@ -30,10 +30,8 @@ const MAX_AUTO_CONSENT_GROWTH_BYTES = 16 * 1024;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function normalizeSourceDir(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.includes('\0')) return null;
-  return trimmed;
+  if (typeof value !== 'string' || value.length === 0 || value.includes('\0') || value.trim().length === 0) return null;
+  return value;
 }
 
 function sourceDirMatchKey(sourceDir: string): string {
