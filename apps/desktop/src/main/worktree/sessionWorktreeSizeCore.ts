@@ -48,14 +48,17 @@ export async function readSessionWorktreeSize(
   const ref = await readLocalSessionCheckout(owner, sessionId);
   if (!ref || signal.aborted || !isCurrent()) return null;
   const entries = readRegistry();
+  const canRead = (entry: WorktreeMeta) => !entry.quarantinePath
+    && (entry.ownerStamp === undefined || entry.ownerStamp?.dataOwnerId === owner.userId);
   const own = entries.find(entry => entry.sessionId === sessionId);
-  const meta = own ?? entries.find(entry => matchesBorrowedCheckout(ref, entry));
-  if (!meta || meta.quarantinePath || (meta.ownerStamp && meta.ownerStamp.dataOwnerId !== owner.userId)) return null;
+  const meta = own ?? entries.find(entry => canRead(entry) && matchesBorrowedCheckout(ref, entry));
+  if (!meta || !canRead(meta)) return null;
   if (own && !matchesLocalSessionCheckout(ref, own)) return null;
 
   const readRegistration = () => {
     const current = readRegistry().find(entry => entry.sessionId === meta.sessionId);
-    return current?.ownerStamp?.dataOwnerId === meta.ownerStamp?.dataOwnerId ? current : null;
+    return current && canRead(current) && current.ownerStamp?.dataOwnerId === meta.ownerStamp?.dataOwnerId
+      ? current : null;
   };
   const admit = async () => {
     if (!isCurrent() || !(await sessionStillOwnsCheckout(owner, meta))) return false;
