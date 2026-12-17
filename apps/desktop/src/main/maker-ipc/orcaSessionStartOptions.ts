@@ -256,7 +256,9 @@ export function createAcpLeadBriefingHandoff(deps: {
   readActiveTeamId(sessionId: string): Promise<string | undefined>;
   readRole(sessionId: string): Promise<OrcaRole | null>;
 }) {
-  const pendingBySession = new Map<string, { owner: string; teamId: string }>();
+  type Pending = { owner: string; teamId: string; reader?: unknown };
+  const pendingBySession = new Map<string, Pending>();
+  const ordinary = new WeakMap<object, { owner: string; providerId: string; bound?: Pending }>();
   function makeReader(id: string, pending: { owner: string; teamId: string }, text: string) {
     return () => {
       if (pendingBySession.get(id) !== pending || pending.owner !== deps.currentOwner()) return;
@@ -270,12 +272,41 @@ export function createAcpLeadBriefingHandoff(deps: {
       const pending = pendingBySession.get(id);
       return pending !== undefined && pending.owner === deps.currentOwner();
     },
+    rememberStart(live: object, o: MakerSessionCreateOpts) {
+      const owner = deps.currentOwner();
+      if (owner && o.agentKind === 'acp' && o.providerId && !o.agentDeviceId && !o.remoteHostId &&
+          !o.deviceHosted && !o.reviewMode && !o.botRuntimeProfile && !o[LOCAL_AGENT_CLIENT] &&
+          !o.orcaRole && !o.vendorOptions?.orcaRole && !o.vendorOptions?.orcaRemoteWorker) {
+        ordinary.set(live, { owner, providerId: o.providerId });
+      }
+    },
+    confirmBinding(id: string, live: object, reader: unknown) {
+      const pending = pendingBySession.get(id);
+      const start = ordinary.get(live);
+      if (reader && start && pending && pending.reader === reader && pending.owner === start.owner &&
+          deps.currentOwner() === start.owner) start.bound = pending;
+    },
+    capturePromotion(id: string, live: object) {
+      const start = ordinary.get(live);
+      const pending = pendingBySession.get(id);
+      if (!pending || start?.bound !== pending || deps.currentOwner() !== pending.owner) return;
+      return {
+        providerId: start.providerId,
+        teamId: pending.teamId,
+        current: () => pendingBySession.get(id) === pending && deps.currentOwner() === pending.owner,
+        async verify() {
+          return await deps.readRole(id) === 'lead' && await deps.readActiveTeamId(id) === pending.teamId;
+        },
+      };
+    },
     stage(id: string, teamId: string, text?: string) {
       const owner = deps.currentOwner();
       if (owner === null) return;
-      const pending = { owner, teamId };
+      const pending: Pending = { owner, teamId };
       pendingBySession.set(id, pending);
-      return text ? makeReader(id, pending, text) : undefined;
+      const reader = text ? makeReader(id, pending, text) : undefined;
+      pending.reader = reader;
+      return reader;
     },
     revoke(id: string) { pendingBySession.delete(id); },
     async forStart(id: string, text: string) {
@@ -329,6 +360,7 @@ export async function applyLeadVendorOptions(
   }
   if (live) {
     await live.setVendorOptions(patch);
+    handoff.confirmBinding(leadSessionId, live, patch.pluginEngineRoleBriefing);
     rememberOrcaSessionRole(leadSessionId, 'lead');
   }
 }

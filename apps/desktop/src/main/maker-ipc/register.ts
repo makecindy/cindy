@@ -863,7 +863,7 @@ import {
   scheduleWorktreeRecycleForStatusChange,
   setSessionRuntimeCleanup,
 } from '../localDb/ipc/sessions.js';
-import { createSessionOptionsReconciler } from './sessionOptionsReconciler.js';
+import { createSessionOptionsReconciler, readSessionExecutionRow } from './sessionOptionsReconciler.js';
 import { readSessionSource } from '../localDb/sessionDispatchSnapshot.js';
 import { agentDeviceRouteFields, persistProviderGroupRouteRow, readLatestAgentSwitchAttribution } from '../localDb/agentSwitchRows.js';
 
@@ -11715,6 +11715,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }),
     });
     wireSessionToIpc(session);
+    if (o.agentKind === 'acp') acpLeadBriefings.rememberStart(session, o);
     markOrcaMcpHydratedIfNeeded(session.id, o);
     try {
       const db = getDbClient().drizzle;
@@ -24221,6 +24222,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       rollbackAgentIslandUserPrompt(sessionId, clientId, source);
     },
     isSessionRunningError,
+    acpPromotion: {
+      capture: acpLeadBriefings.capturePromotion,
+      readRoute: readSessionExecutionRow,
+      getSessionProvider,
+      markHydrated: markOrcaMcpHydratedIfNeeded,
+    },
     reconcileCreateOptsWithDb: reconcileCreateOptsAgainstDb,
     peekPendingHandoff: (sessionId, retryClientId) => agentHandoffPending.peek(sessionId, retryClientId),
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),

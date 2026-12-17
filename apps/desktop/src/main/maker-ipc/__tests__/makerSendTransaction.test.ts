@@ -6458,13 +6458,15 @@ describe('maker SEND transaction', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['ordinary send', 'Worker report'] as const)('rehydrates the same ACP Lead and its Orca tools before %s', async entry => {
+  it.each([
+    ['ordinary send', false], ['Worker report', false], ['ordinary send', true], ['Worker report', true], ['failed write', true],
+  ] as const)('delivers the ACP Lead briefing before %s (Orca initially accepted: %s)', async (entry, accepted) => {
     const id = 'acp-lead';
     const workDir = path.join(os.tmpdir(), 'acp-lead-fixture');
     const nativeId = 'native-history-id';
     const history: unknown[] = [];
     const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
-    let hasOrca = false;
+    let hasOrca = accepted;
     let role: 'lead' | null = null;
     let hydrated = false;
     let live: MakerSendTransactionSession | undefined;
@@ -6495,8 +6497,9 @@ describe('maker SEND transaction', () => {
             reply({});
           }
           if (method === 'session/prompt') {
+            if (role && entry === 'failed write') throw new Error('fixture write failed');
             history.push(params.prompt);
-            if (hasOrca) toolResults.push(client.callTool({ name: 'get_workspace_info', arguments: {} }));
+            if (hasOrca && role) toolResults.push(client.callTool({ name: 'get_workspace_info', arguments: {} }));
             reply({ stopReason: 'end_turn' });
           }
         },
@@ -6509,14 +6512,16 @@ describe('maker SEND transaction', () => {
       auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
       runtimeConfig: {}, binaryPath: '', logger: createConsoleLogger('acp-test'), clientInfo: { name: 'test', version: '1' },
       endpoints: { connect: async () => connect() },
-      preparePiExtraSpawnConfig: async (_providers, ctx) => ctx?.vendorOptions?.orcaRole === 'lead' ? {
+      preparePiExtraSpawnConfig: async (_providers, ctx) => accepted || ctx?.vendorOptions?.orcaRole === 'lead' ? {
         mcpBridge: { token: 'fixture', servers: [{ name: 'cindy_orca', url: 'http://127.0.0.1:1/mcp/cindy_orca' }] },
       } : null,
     });
     const opts = { id, agentKind: 'acp' as const, workDir, workingDir: workDir, model: '', providerId: 'acp-plugin:example:example' };
     let handle = await engine.startSession(opts);
     const liveAdapter = () => createSession({
-      id, workDir, agentKind: 'acp',
+      id, workDir, agentKind: 'acp', model: handle.model, sdkSessionId: nativeId,
+      hasAcceptedMcpServer: name => handle.hasAcceptedMcpServer?.(name),
+      getStatus: () => 'active', hasStartedClosing: () => false,
       isTurnRunning: () => handle.isTurnRunning?.() ?? false,
       send: async (message, sendOpts) => {
         await sendOpts?.onAccepted?.();
@@ -6525,19 +6530,25 @@ describe('maker SEND transaction', () => {
       },
     });
     try {
-      live = liveAdapter();
+      const runtime = Object.assign(liveAdapter(), {
+        setVendorOptions: (patch: Record<string, unknown>) => handle.setVendorOptions!(patch),
+      });
+      live = runtime;
+      handoff.rememberStart(runtime, opts);
       await handle.send(ordinaryUserMessage('original native transcript'));
       await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
       role = 'lead';
       const vendorOptions = { orcaRole: role, orcaWorkflowId: 'team', orcaLeadSessionId: id };
       const briefing = renderOrcaRoleInstructions({ ...opts, vendorOptions })!;
-      await applyLeadVendorOptions(handoff, { leadSessionId: id, teamId: 'team', newTeam: true }, {
-        agentKind: 'acp', workDir,
-        setVendorOptions: patch => handle.setVendorOptions!(patch),
-      }, () => { hydrated = false; });
+      await applyLeadVendorOptions(handoff, { leadSessionId: id, teamId: 'team', newTeam: true }, runtime, () => { hydrated = false; });
       const warn = vi.fn();
       const { deps } = createDeps({
-        getSession: () => live, closeSession: async () => { await handle.close(); live = undefined; },
+        acpPromotion: {
+          capture: handoff.capturePromotion, getSessionProvider: () => opts.providerId,
+          readRoute: async () => ({ ...opts, sdkSessionId: nativeId, source: 'desktop', agentDeviceId: null, remoteHostId: null }),
+          markHydrated: () => { hydrated = true; },
+        },
+        getSession: () => live, closeSession: vi.fn(async () => { await handle.close(); live = undefined; }),
         isOrcaMcpHydrated: () => hydrated,
         synthesizeOrcaVendorOptionsFromDb: async (_id, next) => { next.orcaRole = 'lead'; next.vendorOptions = vendorOptions; return true; },
         reconcileCreateOptsWithDb: createSessionOptionsReconciler({
@@ -6555,6 +6566,17 @@ describe('maker SEND transaction', () => {
       });
       const tx = createMakerSendTransaction(deps);
       const report = { source: 'worker' as const, rawContent: entry, workerId: 'worker', reportClientId: 'report' };
+      if (entry === 'failed write') {
+        await tx.hydrateActiveOrcaSession(id, { ...opts, orcaRole: 'lead' });
+        expect(hydrated).toBe(true);
+        expect(deps.closeSession).not.toHaveBeenCalled();
+        await handle.send(ordinaryUserMessage(entry));
+        await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+        expect(calls.filter(call => call.method === 'session/prompt')).toHaveLength(2);
+        expect(handoff.hasPending(id)).toBe(true);
+        expect(history).toHaveLength(1);
+        return;
+      }
       if (entry !== 'Worker report') {
         await expect(tx.sendToAgentAccepted(id, entry, opts)).resolves.toMatchObject({ accepted: true });
       } else {
@@ -6589,11 +6611,14 @@ describe('maker SEND transaction', () => {
       }
       expect(warn).not.toHaveBeenCalled();
       expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
-      expect(calls.filter(call => call.method === 'session/resume').map(call => call.params.sessionId)).toEqual([nativeId]);
+      expect(calls.filter(call => call.method === 'session/resume').map(call => call.params.sessionId)).toEqual(accepted ? [] : [nativeId]);
+      expect(deps.closeSession).toHaveBeenCalledTimes(accepted ? 0 : 1);
+      expect(hydrated).toBe(true);
+      expect(handoff.hasPending(id)).toBe(false);
       expect(history).toHaveLength(2);
       expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
       expect(history[1]).toEqual([
-        { type: 'text', text: `${briefing}\n\n${RESTRICTED_DIRECTORY_REFRESH}` },
+        { type: 'text', text: accepted ? briefing : `${briefing}\n\n${RESTRICTED_DIRECTORY_REFRESH}` },
         { type: 'text', text: entry === 'Worker report' ? formatOrcaAgentText({ ...report, reportId: report.reportClientId }) : entry },
       ]);
       const results = await Promise.all(toolResults);
@@ -6604,12 +6629,60 @@ describe('maker SEND transaction', () => {
       await live!.send(ordinaryUserMessage('next'));
       expect(history[2]).toEqual([{ type: 'text', text: 'next' }]);
     } finally {
+      clearOrcaMcpHydrated(id);
       await handle.close();
       await Promise.allSettled(toolResults);
       await client.close();
       await mcp.close();
     }
   });
+
+  it.each(['engine', 'provider', 'model', 'native', 'device', 'remote', 'review', 'owner', 'team',
+    'handle', 'DB error', 'missing row', 'closing', 'unknown tools', 'live provider'])(
+    'falls back to Orca restoration on ACP promotion with %s drift', async drift => {
+      const session = createSession({ id: 'acp-drift', agentKind: 'acp', model: 'm', sdkSessionId: 'native',
+        getStatus: () => 'active', hasStartedClosing: () => drift === 'closing',
+        hasAcceptedMcpServer: () => drift === 'unknown tools' ? undefined : true,
+      });
+      let live = session;
+      let owner = 'owner';
+      const handoff = createAcpLeadBriefingHandoff({
+        currentOwner: () => owner, readActiveTeamId: async () => drift === 'team' ? 'other' : 'team',
+        readRole: async () => 'lead',
+      });
+      const opts = { agentKind: 'acp' as const, workingDir: session.workDir, model: 'm', providerId: 'p' };
+      const runtime = Object.assign(session, { setVendorOptions: async () => {} });
+      handoff.rememberStart(runtime, opts);
+      await applyLeadVendorOptions(handoff, { leadSessionId: session.id, teamId: 'team', newTeam: true }, runtime, vi.fn());
+      const markHydrated = vi.fn();
+      const { deps } = createDeps({
+        getSession: () => live, isOrcaMcpHydrated: () => false,
+        synthesizeOrcaVendorOptionsFromDb: async (id, co) => {
+          co.vendorOptions = { orcaRole: 'lead', orcaLeadSessionId: id };
+          return true;
+        },
+        acpPromotion: {
+          capture: handoff.capturePromotion, markHydrated,
+          getSessionProvider: () => drift === 'live provider' ? 'other' : 'p',
+          readRoute: async () => {
+            if (drift === 'DB error') throw new Error('unavailable');
+            if (drift === 'missing row') return;
+            if (drift === 'owner') owner = 'other';
+            if (drift === 'handle') live = { ...session };
+            return { ...opts, source: drift === 'review' ? 'review' : 'desktop',
+              agentKind: drift === 'engine' ? 'cc' : 'acp', model: drift === 'model' ? 'other' : 'm',
+              providerId: drift === 'provider' ? 'other' : 'p', sdkSessionId: drift === 'native' ? 'other' : 'native',
+              agentDeviceId: drift === 'device' ? 'other' : null, remoteHostId: drift === 'remote' ? 'other' : null };
+          },
+        },
+      }, session);
+      await expect(createMakerSendTransaction(deps).hydrateActiveOrcaSession(session.id, { ...opts, orcaRole: 'lead' }))
+        .resolves.toBe(true);
+      clearOrcaMcpHydrated(session.id);
+      expect(markHydrated).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    },
+  );
 
   it('leaves a live ACP Lead alone if a turn starts before direct hydration', async () => {
     const session = createSession({ agentKind: 'acp', isTurnRunning: () => true });
