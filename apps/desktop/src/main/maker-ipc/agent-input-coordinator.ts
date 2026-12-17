@@ -2031,6 +2031,14 @@ export class AgentInputCoordinator {
         restoredQueue.push(queued);
       }
     }
+    const appliedSavedQueuePause = savedQueuePausedByUser && (!state.queuePaused || state.queuePausedByRestore)
+      && state.activeTurn === null && !this.deps.isTurnRunning(sessionId)
+      && (restoredQueue.length > 0 || boundaryFilteredItems.some(item =>
+        !item.unsentGeneration && state.pendingQueue.some(queued => queued.clientId === item.clientId)));
+    if (appliedSavedQueuePause) {
+      state.queuePaused = true;
+      state.queuePausedByRestore = false;
+    }
     this.restoredQueueSessions.add(sessionId);
     if (state.queuedRoute) {
       for (const item of restoredQueue) {
@@ -2062,7 +2070,7 @@ export class AgentInputCoordinator {
         this.emit(sessionId);
         return;
       }
-      if (hasRestoredUnsent) this.emit(sessionId);
+      if (hasRestoredUnsent || appliedSavedQueuePause) this.emit(sessionId);
       else this.maybePersistQueueSnapshot(sessionId);
       return;
     }
@@ -2088,9 +2096,6 @@ export class AgentInputCoordinator {
       state.queuePaused = true;
       state.queuePausedByRestore = false;
       state.uncertainDeliveryClientId = unconfirmedReport.clientId;
-    } else if (savedQueuePausedByUser && !state.queuePaused && state.activeTurn === null && !this.deps.isTurnRunning(sessionId)) {
-      state.queuePaused = true;
-      state.queuePausedByRestore = false;
     } else if (!state.queuePaused && (wasQuiet || state.orcaReportsStopped === true)) {
       state.queuePaused = true;
       state.queuePausedByRestore = true;

@@ -496,6 +496,7 @@ import { createContextOverflowRollover } from '../../maker-ipc/contextOverflowRo
 import { acceptSessionRuntimeMutation, applySessionRuntimeOverrideForStart, clearAllSessionRuntimeControlStates } from '../../maker-ipc/sessionRuntimeControl.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
 import { buildOrcaQueueDispatchNote } from '../../maker-ipc/orcaQueueNote.js';
+import { NETWORK_RECOVERY_AUTO_RESUME_REASON, USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../shared/agentInputQueue.js';
 import { mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkClient, PROTOCOL_VERSION, REMOTE_AGENT_INVOKE_TIMEOUT_MS, providerShareGuestPeer, providerShareHostPeer, type InvokePayload, type Envelope } from '@cindy/device-link';
 import { createServer } from 'node:http';
@@ -11017,6 +11018,106 @@ describe('unreachable account service', () => {
       expect(sent).toHaveLength(2);
     } finally {
       await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['network', 'quota'] as const)('keeps the restored Codex retry paused when the %s wait supplies its head', async wait => {
+    vi.useFakeTimers();
+    type QueueSnapshot = Awaited<ReturnType<NonNullable<AgentInputCoordinatorDeps['loadQueueSnapshot']>>>;
+    const disk: { queue: QueueSnapshot } = { queue: [] };
+    const queueStore: Pick<AgentInputCoordinatorDeps, 'loadQueueSnapshot' | 'persistQueueSnapshot'> = {
+      loadQueueSnapshot: async () => structuredClone(disk.queue),
+      persistQueueSnapshot: (_id, items, orcaReportsStopped = false, queuePausedByUser) => {
+        disk.queue = structuredClone({ items, orcaReportsStopped, queuePausedByUser });
+      },
+    };
+    const id = 'restart-' + wait;
+    const clientId = 'original-codex-retry';
+    const original = createCodexAccountRetryHarness(queueStore);
+    let restarted: ReturnType<typeof createCodexAccountRetryHarness> | undefined;
+    let offline = false;
+    let identity = 'first@example.test';
+    let chatgptAccountId = 'first-account';
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.read.mockImplementation(async () => {
+      if (offline) throw unreachable();
+      return { authenticated: true, identity };
+    });
+    h.tokens.mockImplementation(async () => ({ identity, chatgptAccountId, canDispatch: () => true }));
+    h.login.mockImplementation(async () => {
+      identity = wait === 'network' ? 'second@example.test' : identity;
+      chatgptAccountId = 'second-account';
+      offline = false;
+    });
+    try {
+      await refreshSubscriptionPool('openai', true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
+      offline = true;
+      await original.coordinator.ensureQueueRestored(id);
+      enqueueCodexRetryInput(original.coordinator, id, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(original.coordinator.getProjection(id).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+      const snapshot = disk.queue;
+      if (Array.isArray(snapshot)) throw new Error('Expected the saved queue with pause state');
+      expect(snapshot.queuePausedByUser).toBe(true);
+      expect(snapshot.items.map(item => item.clientId)).toEqual([clientId]);
+      original.coordinator.clearSession(id);
+      disk.queue = snapshot;
+
+      const record = {
+        kind: 'queue-head' as const, item: structuredClone(snapshot.items[0]!),
+        error: wait === 'network' ? 'Network connection lost' : 'Weekly usage limit reached',
+      };
+      const recovery = { token: null as number | null };
+      const restored = createCodexAccountRetryHarness({
+        ...queueStore,
+        loadQueueSnapshot: async (): Promise<QueueSnapshot> => {
+          const coordinator = restored.coordinator;
+          const generation = coordinator.getGeneration(id);
+          const next = Date.now() + 60_000;
+          if (wait === 'quota') {
+            recovery.token = coordinator.restoreUsageLimitRecovery(id, record, generation);
+            expect(coordinator.armUsageLimitWait(id, recovery.token!, next)).toBe(true);
+          } else {
+            recovery.token = coordinator.restoreNetworkRecovery(id, record, generation);
+            expect(coordinator.armNetworkRecoveryWait(id, recovery.token!, next, 'network')).toBe(true);
+          }
+          return structuredClone(snapshot);
+        },
+      });
+      restarted = restored;
+      await restored.coordinator.ensureQueueRestored(id);
+      expect(recovery.token).not.toBeNull();
+      expect.soft(restored.coordinator.getProjection(id).queuePaused).toBe(true);
+      expect(restored.coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([clientId]);
+
+      await runSubscriptionAccountCommand({ action: 'login', providerId: 'openai', accountId: 'second',
+        loginKey: 'restart-retry-' + wait });
+      expect(h.login).toHaveBeenCalledOnce();
+      const info = { attempt: 1, maxAttempts: 1, sessionTotal: 1 };
+      const continueWait = () => wait === 'quota'
+        ? restored.coordinator.continueAfterUsageLimitReset(id, recovery.token!, { ...info, reason: USAGE_LIMIT_RESET_AUTO_RESUME_REASON })
+        : restored.coordinator.continueAfterNetworkRecovery(id, recovery.token!, { ...info, reason: NETWORK_RECOVERY_AUTO_RESUME_REASON });
+      expect(await continueWait()).toBe('resumed');
+      await vi.advanceTimersByTimeAsync(2);
+      expect.soft(restored.coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([clientId]);
+      expect.soft(restored.nativeStart).not.toHaveBeenCalled();
+      expect.soft(restored.persisted).not.toHaveBeenCalled();
+      expect.soft(restored.sent).toEqual([]);
+
+      restored.coordinator.resume(id);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(restored.coordinator.getProjection(id).queuePaused).toBe(false);
+      expect(restored.sent).toEqual([[id, { type: 'user', content: clientId }]]);
+      expect(restored.persisted.mock.calls.map(([, row]) => row.clientId)).toEqual([clientId]);
+      expect(restored.coordinator.getProjection(id).pendingQueue).toEqual([]);
+      expect(await continueWait()).toBe('superseded');
+    } finally {
+      original.coordinator.clearSession(id);
+      restarted?.coordinator.clearSession(id);
+      await Promise.all([...original.sessions.values(), ...(restarted?.sessions.values() ?? [])].map(session => session.close()));
       vi.useRealTimers();
     }
   });
