@@ -18110,6 +18110,8 @@
       "alwaysAllowScoped": "このタスクでは {{scope}} を常に許可",
       "alwaysAllowScopedHint": "このタスク全体に適用され、ここに挙げた範囲にのみ及びます。",
       "alwaysAllowSessionHint": "この 1 回のリクエストだけでなく、このタスク全体に適用されます。",
+      "alwaysAllowForgePlugin": "常に許可",
+      "alwaysAllowForgePluginHint": "今後、同じフォルダからこのローカル開発プラグインを更新するときは確認を省略します。",
       "autoReviewUnavailable": "自動レビューを完了できませんでした。この操作を許可するか確認してください。",
       "autoReviewReason": "自動レビューがあなたの判断を求めています：{{reason}}",
       "titleCommand": "このコマンドの実行を許可しますか？",

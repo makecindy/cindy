@@ -27,6 +27,9 @@ import {
   buildPermissionDecision,
   buildPermissionDecisionSummary,
   buildPermissionReviewPresentation,
+  hasPluginInstallAlwaysAllowForge,
+  isPluginInstallAlwaysAllowForge,
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
   buildPlanReviewDecision,
   buildPlanReviewDecisionSummary,
   buildPlanReviewEvidencePresentation,
@@ -1451,5 +1454,15 @@ describe('interaction shared model', () => {
       messageClientId: 'ask',
       questions: [{ question: markdown }],
     })).toEqual(target);
+  });
+
+  it('matches only exact Forge plugin install always-allow suggestions and excludes them from session suggestions', () => {
+    expect(hasPluginInstallAlwaysAllowForge([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toBe(true);
+    expect(isPluginInstallAlwaysAllowForge([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toBe(true);
+    expect(sessionScopedPermissionSuggestions([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toEqual([]);
+    expect(isPluginInstallAlwaysAllowForge([{ ...PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, extra: true }])).toBe(false);
+    expect(isPluginInstallAlwaysAllowForge([{ ...PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, destination: 'session' }])).toBe(false);
+    expect(isPluginInstallAlwaysAllowForge([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toBe(false);
+    expect(hasPluginInstallAlwaysAllowForge([{ type: 'pluginInstallAlwaysAllowForge', destination: 'session' }])).toBe(false);
   });
 });
