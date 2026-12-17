@@ -189,6 +189,27 @@ const PEER_LINKS: PeerLinksState = {
 };
 
 describe('DeviceManagementCards (shared modal & settings body)', () => {
+  it.each(['settings', 'modal'] as const)('identifies each same-name instance in %s without mixing their control state', (presentation) => {
+    const s = makeSettings([
+      makeDevice('release-123456', 'Workstation', { appVersion: '0.1.190' }),
+      makeDevice('dev-workstation-654321', 'Workstation', { appVersion: '0.0.0', remoteControlEnabled: false }),
+    ]);
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation={presentation} />
+      </MemoryRouter>,
+    );
+
+    const release = within(cardOf('release-123456'));
+    const development = within(cardOf('dev-workstation-654321'));
+    expect(release.getByText('v0.1.190')).toBeTruthy();
+    expect(release.queryByText('DEV')).toBeNull();
+    expect(release.queryByText('remoteDevice.statusModal.card.remoteControlOff')).toBeNull();
+    expect(development.getByText('v0.0.0')).toBeTruthy();
+    expect(development.getByText('DEV')).toBeTruthy();
+    expect(development.getByText('remoteDevice.statusModal.card.remoteControlOff')).toBeTruthy();
+  });
+
   beforeEach(() => {
     __resetDeviceStatusModalStoreForTests();
     Object.defineProperty(window, 'electronAPI', {

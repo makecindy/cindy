@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   directory: [] as Array<{
     deviceId: string;
     name: string;
+    appVersion?: string;
     platform: string;
     online: boolean;
     isSelf: boolean;
@@ -162,6 +163,22 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
     __resetDeviceStatusModalStoreForTests();
     delete (window as { electronAPI?: unknown }).electronAPI;
     vi.clearAllMocks();
+  });
+
+  it('identifies same-name instances and selects the development instance by its own ID', async () => {
+    const release = { ...mocks.directory[0], name: 'Workstation', appVersion: '0.1.190' };
+    const development = { ...release, deviceId: 'dev-workstation-654321', appVersion: '0.0.0' };
+    mocks.directory = [release, development];
+    mocks.devices = [
+      { ...mocks.devices[0], name: release.name },
+      { ...mocks.devices[0], deviceId: development.deviceId, name: development.name },
+    ];
+
+    const menu = await openMenu();
+    expect(within(menu).getByRole('menuitemcheckbox', { name: /Workstation.*v0\.1\.190/ })).toBeTruthy();
+    const devRow = within(menu).getByRole('menuitemcheckbox', { name: /Workstation.*v0\.0\.0.*DEV/ });
+    fireEvent.click(devRow);
+    expect(mocks.select).toHaveBeenCalledWith([development.deviceId]);
   });
 
   it('底部不再渲染独立的「远程桌面」子菜单，点击底部入口直接打开设备弹窗面板，且勾选框位于左侧', async () => {

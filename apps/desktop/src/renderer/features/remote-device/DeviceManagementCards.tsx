@@ -51,6 +51,8 @@ import { useDeviceWol } from './useDeviceWol';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { deviceDisplayName } from '@/lib/deviceName';
+import { deviceInstanceSuffixes, isDevelopmentDevice } from '@/features/device-link/deviceInstanceIdentity';
+import { DeviceInstanceLabel } from './DeviceInstanceLabel';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import type {
   DeviceMenuPlace,
@@ -436,14 +438,15 @@ export function DeviceManagementCards({
     }
   }, [selectedId, allOthers, standaloneById]);
 
+  const instanceSuffixes = useMemo(() => deviceInstanceSuffixes(s.devices ?? []), [s.devices]);
   const titleOf = useCallback(
     (d: DeviceLinkDeviceView) =>
       cloud?.displayName?.(d) ??
       deviceLabel(
-        { ...d, name: deviceDisplayName(d.deviceId, d.name, s.devices ?? []) },
+        { ...d, name: deviceDisplayName(d.deviceId, d.name, instanceSuffixes.has(d.deviceId) ? [] : s.devices ?? []) },
         t,
       ),
-    [cloud, s.devices, t],
+    [cloud, instanceSuffixes, s.devices, t],
   );
 
   const handleRename = useCallback(
@@ -927,12 +930,12 @@ export function DeviceManagementCards({
               </button>
             </div>
           ) : (
-            <span
-              className="min-w-0 flex-1 truncate text-14 font-medium leading-[1.35] text-[var(--text-primary)]"
-              title={title}
-            >
-              {title}
-            </span>
+            <DeviceInstanceLabel
+              name={title}
+              suffix={instanceSuffixes.get(d.deviceId)}
+              development={isDevelopmentDevice(d)}
+              className="flex-1 text-14 font-medium leading-[1.35] text-[var(--text-primary)]"
+            />
           )}
         </div>
 
@@ -1263,9 +1266,12 @@ export function DeviceManagementCards({
             </Tip>
             <div className="min-w-0">
               <div className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate text-14 font-medium text-[var(--text-primary)]" title={title}>
-                  {title}
-                </span>
+                <DeviceInstanceLabel
+                  name={title}
+                  suffix={instanceSuffixes.get(d.deviceId)}
+                  development={isDevelopmentDevice(d)}
+                  className="text-14 font-medium text-[var(--text-primary)]"
+                />
                 {cloudBadge}
               </div>
               {headerSub ? (
