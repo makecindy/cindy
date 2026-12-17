@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import JSZip from 'jszip';
 import type { IpcMainInvokeEvent } from 'electron';
+import { captureProjectRoot } from '@cindy/maker-core/project-root-identity';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { SESSION_SHARE_IMPORT_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/sessionShareImport.js';
@@ -19,7 +20,7 @@ import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sql
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { issueWritableDirectoryPickerGrant } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { buildPlainFile, sealPayload } from '../../../desktop/src/main/session-share/xdtshareCrypto.js';
-import { installSessionShareWindow, invokeSessionShareImport } from '../../../desktop/src/main/session-share/sessionShareWindowCore.js';
+import { bindSessionShareDirectory, installSessionShareWindow, invokeSessionShareImport } from '../../../desktop/src/main/session-share/sessionShareWindowCore.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
@@ -149,10 +150,12 @@ async function fixture(context: TestContext) {
   t.after(() => { server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())); });
   const url = 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port;
   const dialog = { next: plain as string | null, during: undefined as undefined | (() => void), opened: 0 };
+  const clock = { skew: 0 };
   let senders = 0;
   const windows = new Map<object, object>();
   installSessionShareWindow({
     window: event => (windows.get(event.sender) ?? null) as never, owner: () => JSON.stringify(readOwner()), fileTypeName: 'Share',
+    now: () => Date.now() + clock.skew,
     dialog: { async showOpenDialog() {
       dialog.opened++;
       dialog.during?.();
@@ -190,7 +193,7 @@ async function fixture(context: TestContext) {
     const signal = new AbortController();
     const calls: string[] = [];
     windows.set(contents, win);
-    const adapter = (action: string, input?: object) => invokeSessionShareImport(event, { id: doc, signal: signal.signal },
+    const adapter = (action: string, input?: object, id = doc) => invokeSessionShareImport(event, { id, signal: signal.signal },
       channel(action), input === undefined ? [] : [input], async body => {
         calls.push(action);
         const reply = await direct(action, body as object);
@@ -201,13 +204,18 @@ async function fixture(context: TestContext) {
       doc, direct, calls, frame, contents,
       inspect: (input?: object) => adapter('inspect', input) as Promise<{ draftId: string; encrypted: boolean; preview?: unknown }>,
       commit: (input: object) => adapter('commit', input) as Promise<{ sessionId: string }>,
-      grant: (draftId: string, directory = project) => issueWritableDirectoryPickerGrant({ scopeId: draftId, senderId: contents.id, directory }),
+      reloadedCommit: (input: object) => adapter('commit', input, randomUUID()),
+      win,
+      async grant(draftId: string, directory = project, picker: object | null = win) {
+        await issueWritableDirectoryPickerGrant({ scopeId: draftId, senderId: contents.id, directory });
+        await bindSessionShareDirectory(event, picker as never, draftId, directory);
+      },
       device: (action: string, input: object) => route.handle({ channel: channel(action), caller: 'device', headers, body: { args: [input], owner } }),
       retire: () => post(lifetime, { operation: 'retire', ticket }),
     };
   }
   const rows = () => client.query<{ id: string; working_dir: string | null }>("SELECT id, working_dir FROM sessions WHERE status != 'deleted'", []);
-  return { state, queue, window, rows, project, plain, sealed, profile, root, dialog, created };
+  return { state, queue, window, rows, project, plain, sealed, profile, root, dialog, created, clock };
 }
 
 async function code(promise: Promise<unknown>) {
@@ -297,11 +305,54 @@ test('only the directory the window picked can receive the import', async t => {
   const proof = { document: b.doc, path: f.project, dev: String(real.dev), ino: String(real.ino) };
   assert.notEqual((await a.direct('commit', { draftId: other.draftId, workingDir: f.project, directory: proof })).status, 200);
   const last = await a.inspect();
-  const stale = { document: a.doc, path: f.project, dev: String(real.dev), ino: String(real.ino) };
+  const root = await captureProjectRoot(realpathSync.native(f.project));
+  const stale = { document: a.doc, path: f.project, dev: String(real.dev), ino: String(real.ino), canonical: root.canonical, ancestors: root.ancestors };
+  const foreign = await a.inspect();
+  assert.equal((await a.direct('commit', { draftId: foreign.draftId, workingDir: f.project, directory: { ...stale, document: b.doc } })).error?.code,
+    'WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED');
   renameSync(f.project, f.project + '-moved');
   await mkdir(f.project);
   assert.equal((await a.direct('commit', { draftId: last.draftId, workingDir: f.project, directory: stale })).error?.code,
     'WRITABLE_DIRECTORY_TARGET_CHANGED');
+  assert.deepEqual(await f.rows(), []);
+});
+
+test('a directory recreated under the picked name after the picker returned is never handed to Host', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  const { draftId } = await a.inspect();
+  await a.grant(draftId);
+  renameSync(f.project, f.project + '-moved');
+  await mkdir(f.project);
+  assert.equal(await code(a.commit({ draftId, workingDir: f.project })), 'WRITABLE_DIRECTORY_TARGET_CHANGED');
+  assert.deepEqual(a.calls, ['inspect', 'inspect']);
+  assert.deepEqual(await f.rows(), []);
+  await a.grant(draftId);
+  const done = await a.commit({ draftId, workingDir: f.project });
+  assert.deepEqual(await f.rows(), [{ id: done.sessionId, working_dir: f.project }]);
+});
+
+test('a directory pick never widens to another window, picker, document, account or a later time', async t => {
+  const f = await fixture(t);
+  const a = await f.window(), b = await f.window();
+  const { draftId } = await a.inspect();
+  const refused = async () => assert.equal(await code(a.commit({ draftId, workingDir: f.project })), 'WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED');
+  await b.grant(draftId);
+  await refused();
+  await a.grant(draftId, f.project, b.win);
+  await refused();
+  await a.grant(draftId);
+  assert.equal(await code(a.reloadedCommit({ draftId, workingDir: f.project })), 'WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED');
+  await a.grant(draftId);
+  f.clock.skew = 6 * 60_000;
+  await refused();
+  f.clock.skew = 0;
+  await a.grant(draftId);
+  commitVolatileAppSession('cloud', 'successor', true);
+  try { await refused(); } finally { commitVolatileAppSession('cloud', 'fixture', true); }
+  await a.grant(draftId);
+  await refused();
+  assert.deepEqual(a.calls, ['inspect', 'inspect']);
   assert.deepEqual(await f.rows(), []);
 });
 

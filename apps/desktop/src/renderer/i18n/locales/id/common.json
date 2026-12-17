@@ -25165,6 +25165,7 @@
       "doneOrca": "Ikut diimpor {{count}} Worker kolaborasi",
       "conflictTitle": "Tugas ini sudah ada",
       "conflictBody": "Sudah ada tugas dengan identifier sama di perangkat ini (pernah diimpor, atau tugas aslinya memang di sini). Mengimpor lagi akan menimpa tugas yang ada dengan isi paket berbagi ini.",
+      "conflictBodyReplaceUnavailable": "Sudah ada tugas dengan identifier sama di perangkat ini. Menimpa tugas belum tersedia di perangkat ini, jadi tugas yang ada tetap tidak berubah.",
       "conflictOverwrite": "Timpa dan impor",
       "conflictCancel": "Batal",
       "failed": "Impor gagal"

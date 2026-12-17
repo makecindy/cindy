@@ -11,7 +11,10 @@ const flag = { type: 'boolean', optional: true } as const;
 const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties } as const);
 const either = (...variants: HostIpcSchema[]) => ({ type: 'oneOf', variants } as const);
 const selected = object({ document: text, file: location, dev: digits, ino: digits, size: digits, ctime: digits });
-const directory = { ...object({ document: text, path: location, dev: digits, ino: digits }), optional: true } as const;
+const directory = { ...object({
+  document: text, path: location, dev: digits, ino: digits, canonical: location,
+  ancestors: { type: 'array', items: { ...text, maxLength: 96 }, maxItems: 256 },
+}), optional: true } as const;
 
 export const SESSION_SHARE_IMPORT_IPC = [
   {

@@ -25205,6 +25205,7 @@
       "doneOrca": "Also imported {{count}} collaboration Workers",
       "conflictTitle": "This session already exists",
       "conflictBody": "A session with the same identifier already exists on this device (it was imported before, or it originated here). Importing again will overwrite the existing session with the contents of this share file.",
+      "conflictBodyReplaceUnavailable": "A session with the same identifier already exists on this device. Replacing it isn't available on this device yet, so the existing session stays unchanged.",
       "conflictOverwrite": "Overwrite & import",
       "conflictCancel": "Cancel",
       "failed": "Import failed"

@@ -1,9 +1,11 @@
 import path from 'node:path';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
+import { assertProjectRoot, captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/project-root-identity';
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { isWritableDirectoryGrantErrorCode } from '../../shared/writableDirectoryGrantError.js';
-import { consumeWritableDirectoryPickerGrants } from '../maker-ipc/writableDirectoryPickerGrant.js';
+import { consumeWritableDirectoryPickerGrants, PICKER_GRANT_TTL_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
 import { SHARE_FILE_EXTENSIONS } from './xdtshareFormat.pure.js';
 
 type Document = { id: string; signal: AbortSignal };
@@ -13,6 +15,7 @@ type WindowServices = {
   owner(): string | null;
   dialog: OpenDialog;
   fileTypeName: string;
+  now?(): number;
 };
 
 export interface ShareFileSelection {
@@ -29,13 +32,62 @@ export interface ShareDirectorySelection {
   path: string;
   dev: string;
   ino: string;
+  canonical: string;
+  ancestors: string[];
 }
+
+type Sender = IpcMainInvokeEvent['sender'];
+type DirectoryPick = { path: string; root: ProjectRootIdentity; dev: string; ino: string; expires: number };
+type DraftWindow = {
+  sender: Sender;
+  frame: IpcMainInvokeEvent['senderFrame'];
+  document: string;
+  signal: AbortSignal;
+  owner: string;
+  pick?: DirectoryPick;
+};
+
+const MAX_DRAFT_WINDOWS = 64;
+const draftWindows = new Map<string, DraftWindow>();
 
 const WINDOW_CHANNELS = new Set(['local-db:session-share:inspect', 'local-db:session-share:commit']);
 
 let services: WindowServices | undefined;
 export function installSessionShareWindow(input: WindowServices) {
   services = input;
+  draftWindows.clear();
+}
+
+function now() {
+  return services?.now?.() ?? Date.now();
+}
+
+function rememberDraft(draftId: string, event: IpcMainInvokeEvent, document: Document, owner: string) {
+  for (const [id, entry] of draftWindows) if (entry.signal.aborted) draftWindows.delete(id);
+  draftWindows.delete(draftId);
+  if (draftWindows.size >= MAX_DRAFT_WINDOWS) draftWindows.delete(draftWindows.keys().next().value!);
+  draftWindows.set(draftId, { sender: event.sender, frame: event.senderFrame, document: document.id, signal: document.signal, owner });
+}
+
+function sameWindow(entry: DraftWindow, sender: Sender) {
+  const frame = entry.frame;
+  return !entry.signal.aborted && entry.sender === sender && !sender.isDestroyed() && !!frame && !frame.detached &&
+    !frame.isDestroyed() && sender.mainFrame === frame && services?.owner() === entry.owner;
+}
+
+export async function bindSessionShareDirectory(event: IpcMainInvokeEvent, picker: BrowserWindow | null,
+  scope: string, selected: string): Promise<void> {
+  const entry = draftWindows.get(scope);
+  if (!entry) return;
+  const owned = () => draftWindows.get(scope) === entry && sameWindow(entry, event.sender) && !!picker &&
+    !picker.isDestroyed() && picker.webContents === event.sender && services?.window(event) === picker;
+  if (!owned()) return;
+  delete entry.pick;
+  if (!path.isAbsolute(selected)) return;
+  const root = await captureProjectRoot(await realpath(selected)).catch(() => null);
+  if (!root || !owned()) return;
+  const stat = statSync(root.canonical, { bigint: true });
+  entry.pick = { path: path.resolve(selected), root, dev: String(stat.dev), ino: String(stat.ino), expires: now() + PICKER_GRANT_TTL_MS };
 }
 
 export function isSessionShareWindowChannel(channel: string) {
@@ -92,6 +144,10 @@ export async function pickShareFile(document: string, window: BrowserWindow, che
   return { document, file, dev: String(stat.dev), ino: String(stat.ino), ctime: String(stat.ctimeNs), size: String(stat.size) };
 }
 
+function changedDirectory(): never {
+  throw createIpcError('WRITABLE_DIRECTORY_TARGET_CHANGED', 'Choose the working directory again');
+}
+
 async function authorizedDirectory(event: IpcMainInvokeEvent, document: string, draftId: string, directory: string,
   check: () => void): Promise<ShareDirectorySelection> {
   if (!path.isAbsolute(directory) || directory.trim() !== directory) invalid();
@@ -102,10 +158,21 @@ async function authorizedDirectory(event: IpcMainInvokeEvent, document: string, 
     if (isWritableDirectoryGrantErrorCode(code)) throw createIpcError(code, 'Choose the working directory again');
     throw error;
   }
+  const entry = draftWindows.get(draftId);
+  const pick = entry?.pick;
+  if (!entry || !pick || entry.document !== document || !sameWindow(entry, event.sender) || pick.expires <= now() ||
+      pick.path !== path.resolve(directory))
+    throw createIpcError('WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED', 'Choose the working directory again');
+  const verify = async () => {
+    if (await realpath(directory).catch(() => null) !== pick.root.canonical) changedDirectory();
+    await assertProjectRoot(pick.root).catch(changedDirectory);
+    const stat = statSync(pick.root.canonical, { bigint: true, throwIfNoEntry: false });
+    if (!stat?.isDirectory() || String(stat.dev) !== pick.dev || String(stat.ino) !== pick.ino) changedDirectory();
+  };
+  await verify();
   check();
-  const stat = statSync(directory, { bigint: true });
-  if (!stat.isDirectory() || !stat.ino) throw createIpcError('WRITABLE_DIRECTORY_UNAVAILABLE', 'Working directory unavailable');
-  return { document, path: directory, dev: String(stat.dev), ino: String(stat.ino) };
+  if (entry.pick !== pick || !sameWindow(entry, event.sender)) changedDirectory();
+  return { document, path: directory, dev: pick.dev, ino: pick.ino, canonical: pick.root.canonical, ancestors: [...pick.root.ancestors] };
 }
 
 export async function invokeSessionShareImport(event: IpcMainInvokeEvent, document: Document,
@@ -123,6 +190,8 @@ export async function invokeSessionShareImport(event: IpcMainInvokeEvent, docume
     if (!selected) return { status: 'canceled' };
     const result = await call({ ticket, selected });
     check();
+    const draftId = (result as { draftId?: unknown } | null)?.draftId;
+    if (typeof draftId === 'string' && draftId) rememberDraft(draftId, event, document, native.owner()!);
     return result;
   }
   if (channel !== 'local-db:session-share:commit') deny();

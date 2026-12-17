@@ -13,6 +13,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 import { readHostEndpoint, requestHostStop } from '../src/control.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
+import { installSessionShareWindow, invokeSessionShareImport } from '../../desktop/src/main/session-share/sessionShareWindowCore.ts';
 import {
   isModelPageChannel, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_PAGE, MODEL_SEQUENCE_HEADER,
 } from '../../desktop/src/shared/officialModelPaging.ts';
@@ -125,6 +126,10 @@ try {
   const connectionArgs = new Map([
     ['local-db:messages:updateContent', ['e2e-session', 'e2e-message', 'edited']],
     ['local-db:sessions:restore-if-archived', ['e2e-session', { workspaceKind: 'dialogue', workingDir: null, remoteHostId: null }]],
+    ['local-db:session-share:cancel', [{ draftId: 'e2e-draft' }]],
+    ['local-db:session-share:commit', [{ draftId: 'e2e-draft', workingDir: profile }]],
+    ['local-db:session-share:inspect', [{ start: true }]],
+    ['local-db:session-share:unlock', [{ draftId: 'e2e-draft', password: 'e2e-secret' }]],
     ['maker:cross-agent:convert', [[]]],
     ['maker:cross-agent:detect', [profile, 'codex']],
     ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
@@ -230,6 +235,25 @@ try {
     }
   }
   assert.deepEqual([...connectionArgs.keys()], []);
+  {
+    const requestsBefore = sent.length;
+    const forwarded = [];
+    const sender = { id: 1, isDestroyed: () => false };
+    const frame = { detached: false, parent: null, isDestroyed: () => false };
+    sender.mainFrame = frame;
+    const event = { sender, senderFrame: frame };
+    const foreign = { isDestroyed: () => false, webContents: { id: 2 } };
+    for (const window of [null, foreign]) {
+      installSessionShareWindow({ window: () => window, owner: () => 'e2e-owner', fileTypeName: 'Share',
+        dialog: { showOpenDialog: () => assert.fail('the picker must not open without the original window') } });
+      for (const [channel, args] of [['local-db:session-share:inspect', [{}]], ['local-db:session-share:commit', [{ draftId: 'e2e-draft', workingDir: profile }]]]) {
+        await assert.rejects(invokeSessionShareImport(event, { id: 'e2e-document', signal: new AbortController().signal }, channel, args,
+          body => { forwarded.push(body); return pinnedProxy.invoke(registry.get(channel), [body]); }), { code: 'PERMISSION_DENIED' }, channel);
+      }
+    }
+    assert.deepEqual(forwarded, []);
+    assert.equal(sent.length, requestsBefore);
+  }
   const upgradedScheduleChannels = new Set([
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',

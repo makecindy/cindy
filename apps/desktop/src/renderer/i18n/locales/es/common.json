@@ -25490,6 +25490,7 @@
       "doneOrca": "También se importaron {{count}} Workers de colaboración",
       "conflictTitle": "Esta tarea ya existe",
       "conflictBody": "Ya existe una tarea con el mismo identificador en este dispositivo (se importó antes o se creó aquí). Si la importas de nuevo, la tarea existente se sobrescribirá con el contenido de este archivo compartido.",
+      "conflictBodyReplaceUnavailable": "Ya existe una tarea con el mismo identificador en este dispositivo. Sobrescribirla aún no está disponible en este dispositivo, así que la tarea existente no cambia.",
       "conflictOverwrite": "Sobrescribir e importar",
       "conflictCancel": "Cancelar",
       "failed": "Importación fallida"

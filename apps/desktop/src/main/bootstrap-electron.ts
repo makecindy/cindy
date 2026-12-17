@@ -853,6 +853,7 @@ import { registerWindowManualDragIpc } from './windowManualDragIpc';
 import { loadPackagedWindowsShellNative, loadWindowsTaskbarNative } from './windowsTaskbarNative';
 import { createWindowsDeepLinkHandoff, deepLinkRequestData } from './windowsDeepLinkHandoff';
 import { setWindowsWindowDarkMode } from './windowsWindowDarkMode';
+import { bindSessionShareDirectory } from './session-share/sessionShareWindowCore.js';
 import {
   consumeWritableDirectoryPickerGrants,
   issueWritableDirectoryPickerGrant,
@@ -8630,6 +8631,7 @@ const registerIpcHandlers = () => {
           senderId: event.sender.id,
           directory: selectedPath,
         });
+        await bindSessionShareDirectory(event, targetWin, writableGrantScope, selectedPath);
       }
       return { success: true, path: displayedPath };
     },

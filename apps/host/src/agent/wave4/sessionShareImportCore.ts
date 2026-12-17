@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { constants, lstatSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
 import { open } from 'node:fs/promises';
+import { assertProjectRootSync } from '@cindy/maker-core/project-root-identity';
 import type { HostIpcHandlerContext as Caller } from '@cindy/maker-shared/host-ipc-registry';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { SHARE_FILE_READ_LIMIT_BYTES } from '../../../../desktop/src/main/session-share/sessionShareImportCore.js';
@@ -127,10 +128,16 @@ export function createSessionShareImportService(services: SessionShareImportServ
         const proof = directories.getStore();
         if (!proof || proof.document !== doc.document || proof.path !== directory)
           throwIpcError('WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED', 'Choose the working directory again');
+        const moved = (): never => throwIpcError('WRITABLE_DIRECTORY_TARGET_CHANGED', 'Working directory changed after it was selected');
         const verify = () => {
-          const stat = statSync(directory, { bigint: true, throwIfNoEntry: false });
-          if (!stat?.isDirectory() || String(stat.dev) !== proof.dev || String(stat.ino) !== proof.ino)
-            throwIpcError('WRITABLE_DIRECTORY_TARGET_CHANGED', 'Working directory changed after it was selected');
+          let canonical = '';
+          try {
+            canonical = realpathSync.native(directory);
+            assertProjectRootSync({ path: proof.canonical, canonical: proof.canonical, ancestors: proof.ancestors });
+          } catch { moved(); }
+          const stat = statSync(proof.canonical, { bigint: true, throwIfNoEntry: false });
+          if (canonical !== proof.canonical || !stat?.isDirectory() || String(stat.dev) !== proof.dev || String(stat.ino) !== proof.ino)
+            moved();
         };
         verify();
         return verify;

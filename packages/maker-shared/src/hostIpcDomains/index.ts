@@ -8,6 +8,7 @@ export { families as pluginOperations } from './plugin-operations.js';
 export { families as plugins } from './plugins.js';
 export { families as sessionHistoryOps } from './session-history-ops.js';
 export { families as sessionRecords } from './session-records.js';
+export { families as sessionShareImport } from './session-share-import.js';
 export { families as sessions } from './sessions.js';
 export { families as shared } from './shared.js';
 export { families as wave4AccountSafety } from './wave4-account-safety.js';

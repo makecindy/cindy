@@ -25207,6 +25207,7 @@
       "doneOrca": "Zusätzlich wurden {{count}} Worker für die Zusammenarbeit importiert",
       "conflictTitle": "Diese Aufgabe existiert bereits",
       "conflictBody": "Auf diesem Gerät existiert bereits eine Aufgabe mit derselben Kennung (sie wurde zuvor importiert oder hier erstellt). Ein erneuter Import überschreibt die vorhandene Aufgabe mit dem Inhalt dieser Freigabedatei.",
+      "conflictBodyReplaceUnavailable": "Auf diesem Gerät existiert bereits eine Aufgabe mit derselben Kennung. Das Überschreiben ist auf diesem Gerät noch nicht verfügbar, daher bleibt die vorhandene Aufgabe unverändert.",
       "conflictOverwrite": "Überschreiben und importieren",
       "conflictCancel": "Abbrechen",
       "failed": "Import fehlgeschlagen"

@@ -3,10 +3,16 @@ import type { HostFamilyAssembly } from './context.js';
 import type { wireSessionShareImport } from './wiring/session-share-import.js';
 
 type Service = ReturnType<typeof wireSessionShareImport>['sessionShareImport'];
-export type SessionShareImportPorts = { readonly sessionShareImport?: Service };
+
+declare module './family-ports.js' {
+  interface HostFamilySources {
+    readonly sessionShareImport?: Service;
+  }
+}
 
 export const sessionShareImport = {
   family: 'session-share-import',
+  ports: { sessionShareImport: 'lazy' },
   resultFields: {
     'local-db:session-share:inspect': {
       'result|0': { ticket: 'required' },
@@ -18,7 +24,7 @@ export const sessionShareImport = {
     },
   },
   bind(ctx) {
-    const service = () => (ctx as SessionShareImportPorts).sessionShareImport ?? throwIpcError('PRECONDITION_FAILED', 'Original share import unavailable');
+    const service = () => ctx.sessionShareImport ?? throwIpcError('PRECONDITION_FAILED', 'Original share import unavailable');
     return {
       'local-db:session-share:inspect': ([input], request) => service().inspect(request, input as Parameters<Service['inspect']>[1]),
       'local-db:session-share:unlock': ([input], request) => service().unlock(request, input as Parameters<Service['unlock']>[1]),
