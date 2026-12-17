@@ -393,6 +393,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
   const officialProjection = createOfficialConnectionProjection(official, ports.profileDir, assertCurrent, () => input.profileHoldGeneration());
   let closed = false;
   let officialPause: Promise<void> | null = null;
+  let closing: Promise<void> | null = null;
   let closingGeneration: number | null = null;
   let feishu: ReturnType<typeof createHostFeishu> | null = null;
   let discord: ReturnType<typeof createHostDiscord> | null = null;
@@ -659,21 +660,27 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       },
       stopIngress,
       async pause() {
+        if (closing) return closing;
         stopIngress();
-        await Promise.all([telegram.pause(), feishu?.pause(), discord?.pause(), officialPause]);
-        closingGeneration = null;
+        const pendingOfficialPause = officialPause;
+        const generation = closingGeneration;
+        await Promise.all([telegram.pause(), feishu?.pause(), discord?.pause(), pendingOfficialPause]);
+        if (closingGeneration === generation) closingGeneration = null;
       },
-      async close() {
+      close() {
         closed = true;
         stopIngress();
         bindingChanges.close();
-        await officialPause;
-        try { official?.close(); }
-        finally { await Promise.all([telegram.close(), feishu?.close(), discord?.close()]); }
+        return (closing ??= (async () => {
+          const pendingOfficialPause = officialPause;
+          await pendingOfficialPause;
+          try { await official?.close(); }
+          finally { await Promise.all([telegram.close(), feishu?.close(), discord?.close()]); }
+        })());
       },
     };
   } catch (error) {
-    try { official?.close(); } catch { log.warn('Official Telegram could not close'); }
+    try { await official?.close(); } catch { log.warn('Official Telegram could not close'); }
     unbind(); unbindCardInput();
     throw error;
   }

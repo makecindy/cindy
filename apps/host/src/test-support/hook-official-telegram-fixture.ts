@@ -108,7 +108,7 @@ export async function startTelegramOnFixture(
   });
   t.after(async () => {
     f.hold(false);
-    conn.close();
+    await conn.close();
   });
   conn.start();
   await conn.preparation();

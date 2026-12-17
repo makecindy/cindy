@@ -1,17 +1,26 @@
 import '../boot-settings.ts';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import {
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_WECOM, makeProviderBindState, type HookMessage,
 } from '@cindy/slack-hook-protocol';
+import {
+  getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated,
+} from '../../../desktop/src/main/appSessionState.ts';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { commitHostSharedProjectPrefs, commitHostSharedProviderSource } from '../../../desktop/src/main/hook-control/sharedProjectPrefs.ts';
 import { getHostWorkspaceProviderSourceStore } from '../../../desktop/src/main/hook-control/workspaceProviderSourceStore.ts';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
+import { createSessionControlAdmission } from '../assembly/wiring/services.ts';
+import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
+import { createEventHub } from '../events.mjs';
 import { OFFICIAL_SETTINGS_FILE } from '../official-settings-file.ts';
 import { createHostOfficialTelegramConnection } from '../official-telegram-connection.ts';
+import { createHostTelegramRuntime } from '../telegram-runtime.ts';
 import {
   adoptedMap, createHookStorageFixture, expireLocks, hasPref, hasSource, makePref, modHref, other,
   readPair, readPrefs, readSources, routeRow, runUnderLock, seedAdopted, seedPair, seedTelegramOwnedWithPendingFeishu,
@@ -157,7 +166,7 @@ for (const startupMode of ['mirror-only', 'unsolicited-no-perm'] as const) {
         const pairAfter = [fs.readFileSync(prefsFile, 'utf8'), fs.readFileSync(sourceFile, 'utf8')];
         reconnectUnchanged = pairBefore[0] === pairAfter[0] && pairBefore[1] === pairAfter[1];
       }
-      conn.close();
+      await conn.close();
       process.stdout.write(JSON.stringify({
         getCallsAtPush,
         setsFirstCount: setsFirst,
@@ -503,4 +512,274 @@ test('WeCom-Hook-OTC-joint: guarded createTransport acceptsSharedFrame, getWecom
   // real-wait: Allow late WeCom frame after pause to drain and confirm acceptsSharedFrame() dropped it.
   await delay(60);
   assert.deepEqual(readPair(f), prefsSnapshot);
+});
+
+function gateLockReleaseRename(t: TestContext, lockPath: string) {
+  let armed = true;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const originalRename = fs.promises.rename;
+  const mock = t.mock.method(fs.promises, 'rename', async (from: fs.PathLike, to: fs.PathLike) => {
+    if (armed && String(from) === lockPath) {
+      armed = false;
+      entered.resolve();
+      await release.promise;
+    }
+    return originalRename(from, to);
+  });
+  const restore = () => {
+    release.resolve();
+    mock.mock.restore();
+  };
+  t.after(restore);
+  return { entered: entered.promise, release: release.resolve, restore };
+}
+
+function lockArtifacts(dir: string): string[] {
+  return fs.readdirSync(dir).filter(name => name.includes('.lock') || name.endsWith('.tmp'));
+}
+
+test('teardown-awaits-inflight-lock-cleanup-and-coalesces-repeated-close', async t => {
+  const f = await createTelegramFixture(t);
+  seedPair(f);
+  const lockPath = `${f.prefsFile}.lock`;
+  const gate = gateLockReleaseRename(t, lockPath);
+  let ctrl!: SyntheticTransportControl;
+  const conn = await startTelegramOnFixture(t, f, {
+    getPrefs: () => [alphaServerRow],
+    onReady: c => { ctrl = c; },
+  });
+  await gate.entered;
+  assert.equal(fs.existsSync(lockPath), true);
+  assert.equal(fs.existsSync(`${lockPath}.reclaim.d`), true);
+
+  let pause1Done = false;
+  let close1Done = false;
+  let close2Done = false;
+  let pause2Done = false;
+  const p1 = conn.pause().then(() => { pause1Done = true; });
+  const c1 = conn.close();
+  const c2 = conn.close();
+  const p2 = conn.pause();
+  assert.equal(c1, c2);
+  assert.equal(p2, c1);
+  const c1Tracked = c1.then(() => { close1Done = true; });
+  const c2Tracked = c2.then(() => { close2Done = true; });
+  const p2Tracked = p2.then(() => { pause2Done = true; });
+
+  assert.throws(() => conn.officialSettings(), /Official IM connection is closed/);
+  await assert.rejects(() => conn.syncSharedPrefs(), /Official IM connection is closed/);
+  ctrl.pushPrefs([{ ...alphaServerRow, model: 'late-after-close' }]);
+  for (let i = 0; i < 4; i += 1) await setImmediate();
+  assert.deepEqual([pause1Done, close1Done, close2Done, pause2Done], [false, false, false, false]);
+
+  gate.release();
+  await Promise.all([p1, c1Tracked, c2Tracked, p2Tracked]);
+  gate.restore();
+  assert.deepEqual([pause1Done, close1Done, close2Done, pause2Done], [true, true, true, true]);
+  assert.deepEqual(lockArtifacts(f.ownerRoot), []);
+  assert.equal(hasPref(f, e => e.channel === 'shared' && e.workspace === 'alpha' && e.model === 'late-after-close'), false);
+  await fs.promises.rm(f.ownerRoot, { recursive: true });
+  assert.equal(fs.existsSync(f.ownerRoot), false);
+});
+
+test('pause-blocks-stale-gen-late-write-and-resume-does-not-swallow-new-gen', async t => {
+  const f = await createTelegramFixture(t);
+  seedPair(f);
+  const lockPath = `${f.prefsFile}.lock`;
+  let openArmed = true;
+  const openEntered = Promise.withResolvers<void>();
+  const openRelease = Promise.withResolvers<void>();
+  const originalOpen = fs.promises.open;
+  const openMock = t.mock.method(fs.promises, 'open', async (target: fs.PathLike, flags?: string | number, mode?: fs.Mode) => {
+    const handle = await originalOpen(target, flags, mode);
+    if (openArmed && String(target) === lockPath && flags === 'wx') {
+      openArmed = false;
+      openEntered.resolve();
+      await openRelease.promise;
+    }
+    return handle;
+  });
+  t.after(() => {
+    openRelease.resolve();
+    openMock.mock.restore();
+  });
+  let ctrl!: SyntheticTransportControl;
+  let remoteRows: ServerPrefRow[] = [alphaServerRow];
+  const conn = await startTelegramOnFixture(t, f, {
+    getPrefs: () => remoteRows,
+    onReady: c => { ctrl = c; },
+  });
+  await openEntered.promise;
+  let pause1Done = false;
+  const p1 = conn.pause().then(() => { pause1Done = true; });
+  for (let i = 0; i < 4; i += 1) await setImmediate();
+  assert.equal(pause1Done, false);
+  openRelease.resolve();
+  await p1;
+  openMock.mock.restore();
+  assert.equal(adoptedMap(readPrefs(f))?.telegram, undefined);
+  assert.deepEqual(lockArtifacts(f.ownerRoot), []);
+
+  conn.start();
+  await conn.preparation();
+  await until(() => adoptedMap(readPrefs(f))?.telegram === true && hasPref(f, e => e.channel === 'shared' && e.workspace === 'alpha' && e.model === 'tg-model'));
+
+  const cleanupGate = gateLockReleaseRename(t, lockPath);
+  const gen2Row: ServerPrefRow = { ...alphaServerRow, model: 'gen2-m2' };
+  remoteRows = [gen2Row];
+  ctrl.pushPrefs([gen2Row]);
+  await cleanupGate.entered;
+  let pause2Done = false;
+  const p2 = conn.pause().then(() => { pause2Done = true; });
+  conn.start();
+  for (let i = 0; i < 4; i += 1) await setImmediate();
+  assert.equal(pause2Done, false);
+  cleanupGate.release();
+  await p2;
+  cleanupGate.restore();
+  assert.equal(pause2Done, true);
+  await until(() => Boolean(conn.inboxScope()) && conn.status().bindingState === 'confirmed');
+  const gen3Row: ServerPrefRow = { ...alphaServerRow, model: 'gen3-m3' };
+  remoteRows = [gen3Row];
+  ctrl.pushPrefs([gen3Row]);
+  await until(() => hasPref(f, e => e.channel === 'shared' && e.workspace === 'alpha' && e.model === 'gen3-m3'));
+
+  await conn.pause();
+  assert.deepEqual(lockArtifacts(f.ownerRoot), []);
+  await Promise.all([conn.close(), conn.close()]);
+  assert.deepEqual(lockArtifacts(f.ownerRoot), []);
+  await fs.promises.rm(f.ownerRoot, { recursive: true });
+  assert.equal(fs.existsSync(f.ownerRoot), false);
+});
+
+async function openTelegramRuntimeOnFixture(
+  f: Awaited<ReturnType<typeof createTelegramFixture>>,
+  opts: { getPrefs: () => ServerPrefRow[]; onReady?: (control: SyntheticTransportControl) => void },
+) {
+  const owner = getCurrentDbClientSnapshot()!;
+  const credentials = await createPreparedLinuxCredentialStore({
+    userDataDir: f.profile, keyPromise: Promise.resolve(randomBytes(16)),
+  });
+  const session = createSessionControlAdmission(
+    f.lease, () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(), onAppSessionInvalidated,
+  )!;
+  f.t.after(() => session.dispose());
+  const accountFingerprint = dataOwnerStorageKey('fixture');
+  const settingsFile = path.join(f.ownerRoot, OFFICIAL_SETTINGS_FILE);
+  writeJson(settingsFile, { version: 2, accounts: { [accountFingerprint]: { telegram: { enabled: true } } }, workspaces: {} });
+  const unused = (): never => assert.fail('Unexpected external operation');
+  const eventHub = createEventHub();
+  const runtime = await createHostTelegramRuntime({
+    profileDir: f.profile, ownerId: 'fixture', ownerRoot: f.ownerRoot, owner, credentials,
+    maker: { listAvailableAgents: () => ['codex'], getSession: () => undefined },
+    input: {
+      profileHoldGeneration: f.profileHoldGeneration, profileHoldReason: () => null,
+      canSettleTurnControls: () => true, isTurnRunning: () => false, hasPendingQueuedWork: () => false,
+    },
+    isCurrent: f.current, assertWritable: f.assertWritable,
+    selection: { imSessionControl: {
+      registerSwitchedSessionVendorOptionsResolver: () => () => {}, readPendingAgentSwitchRoute: () => undefined,
+    } },
+    autoReview: { oneShot: {} }, listProviders: async () => [], listPluginEngineViews: () => [],
+    publish: eventHub.publish, fetch: unused, createMessage: unused, sessionCreated: unused,
+    official: {
+      admission: session.current(), isCurrent: f.current, accountFingerprint,
+      getTelegramUrl: () => 'wss://synthetic.invalid/telegram', getFeishuUrl: () => '', getDiscordUrl: () => '',
+      getAuthToken: async () => 'synthetic-token', refreshAuthToken: async () => false,
+      deviceInfo: () => ({ deviceId: 'synthetic-device', deviceName: 'Synthetic Device' }),
+      readHiddenProjects: () => [], createDraft: unused, isBusyForArchive: () => false, touchUserSendInDb: unused,
+      createTransport: createSyntheticTransport(f.frames, { getPrefs: opts.getPrefs, onReady: opts.onReady }),
+    },
+  } as unknown as Parameters<typeof createHostTelegramRuntime>[0]);
+  f.t.after(async () => {
+    f.hold(false);
+    await runtime.close();
+  });
+  return { runtime, session };
+}
+
+test('telegram-runtime-stopIngress-pause-resume-and-close-drain-official-locks', async t => {
+  const f = await createTelegramFixture(t);
+  seedPair(f);
+  const lockPath = `${f.prefsFile}.lock`;
+  let ctrl!: SyntheticTransportControl;
+  let remoteRows: ServerPrefRow[] = [alphaServerRow];
+  const { runtime, session } = await openTelegramRuntimeOnFixture(f, {
+    getPrefs: () => remoteRows, onReady: c => { ctrl = c; },
+  });
+
+  const firstGate = gateLockReleaseRename(t, lockPath);
+  await runtime.start();
+  await until(() => Boolean(runtime.officialInboxScope()) && runtime.officialStatus()?.bindingState === 'confirmed');
+  await firstGate.entered;
+  runtime.stopIngress();
+  assert.equal(runtime.captureOfficialConnection(session.current()), null);
+  let pausedDone = false;
+  const paused = runtime.pause().then(() => { pausedDone = true; });
+  for (let i = 0; i < 4; i += 1) await setImmediate();
+  assert.equal(pausedDone, false);
+  firstGate.release();
+  await paused;
+  firstGate.restore();
+  assert.equal(pausedDone, true);
+  assert.deepEqual(lockArtifacts(f.ownerRoot), []);
+
+  await runtime.start();
+  await until(() => Boolean(runtime.officialInboxScope()) && runtime.officialStatus()?.bindingState === 'confirmed');
+  await until(() => adoptedMap(readPrefs(f))?.telegram === true);
+
+  const secondGate = gateLockReleaseRename(t, lockPath);
+  const nextRow: ServerPrefRow = { ...alphaServerRow, model: 'runtime-gen2-m2' };
+  remoteRows = [nextRow];
+  ctrl.pushPrefs([nextRow]);
+  await secondGate.entered;
+  let close1Done = false;
+  let close2Done = false;
+  let postClosePauseDone = false;
+  const c1 = runtime.close();
+  const c2 = runtime.close();
+  const p3 = runtime.pause();
+  assert.equal(c1, c2);
+  const c1Tracked = c1.then(() => { close1Done = true; });
+  const c2Tracked = c2.then(() => { close2Done = true; });
+  const p3Tracked = p3.then(() => { postClosePauseDone = true; });
+  for (let i = 0; i < 4; i += 1) await setImmediate();
+  assert.deepEqual([close1Done, close2Done, postClosePauseDone], [false, false, false]);
+  secondGate.release();
+  await Promise.all([c1Tracked, c2Tracked, p3Tracked]);
+  secondGate.restore();
+  assert.deepEqual([close1Done, close2Done, postClosePauseDone], [true, true, true]);
+  assert.deepEqual(lockArtifacts(f.ownerRoot), []);
+  await fs.promises.rm(f.ownerRoot, { recursive: true });
+  assert.equal(fs.existsSync(f.ownerRoot), false);
+});
+
+test('telegram-runtime-already-paused-close-and-repeated-close-drain-cleanly', async t => {
+  const f = await createTelegramFixture(t);
+  seedPair(f);
+  const lockPath = `${f.prefsFile}.lock`;
+  const { runtime } = await openTelegramRuntimeOnFixture(f, { getPrefs: () => [alphaServerRow] });
+
+  const gate = gateLockReleaseRename(t, lockPath);
+  await runtime.start();
+  await until(() => Boolean(runtime.officialInboxScope()) && runtime.officialStatus()?.bindingState === 'confirmed');
+  await gate.entered;
+  const pausePromise = runtime.pause();
+  let closeWhilePausedDone = false;
+  const c1 = runtime.close();
+  const c2 = runtime.close();
+  assert.equal(c1, c2);
+  const cTracked = c1.then(() => { closeWhilePausedDone = true; });
+  for (let i = 0; i < 4; i += 1) await setImmediate();
+  assert.equal(closeWhilePausedDone, false);
+  gate.release();
+  await Promise.all([pausePromise, cTracked, c2]);
+  gate.restore();
+  assert.equal(closeWhilePausedDone, true);
+  assert.equal(runtime.officialInboxScope(), null);
+  assert.deepEqual(lockArtifacts(f.ownerRoot), []);
+  await runtime.close();
+  await fs.promises.rm(f.ownerRoot, { recursive: true });
+  assert.equal(fs.existsSync(f.ownerRoot), false);
 });

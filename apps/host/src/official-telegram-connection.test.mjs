@@ -123,7 +123,7 @@ async function hookRelay(t, options = {}) {
     ...(options.getWecomUrl && { getWecomUrl: options.getWecomUrl }),
   });
   t.after(async () => {
-    host.close();
+    await host.close();
     for (const socket of relay.clients) socket.terminate();
     await new Promise(resolve => relay.close(resolve));
     await rm(root, { force: true, recursive: true });
@@ -154,7 +154,7 @@ test('expired official Telegram link closes the connection and stays disabled af
   for (let i = 0; i < 100 && relay.clients.size; i++) await delay(10);
   assert.equal(relay.clients.size, 0);
   const beforeRestart = upgrades();
-  host.close();
+  await host.close();
   const restarted = createHostOfficialTelegramConnection({
     ownerRoot: root, accountFingerprint: 'host-fixture-account', isCurrent: () => true,
     assertWritable() {}, getTelegramUrl: () => 'ws://127.0.0.1:' + relay.address().port,
