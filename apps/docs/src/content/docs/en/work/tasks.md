@@ -82,7 +82,7 @@ When an official bot connects to a Git project, local Claude Code, Codex and Pi 
 
 If you switch from chat to the same session on desktop or mobile while the Git project is still read-only, Cindy prepares a separate worktree when you send a message there. Opening the session alone does not create a worktree.
 
-If you enable automatic worktree cleanup, processed tasks may hibernate after your chosen idle period. Cindy only frees a worktree that is unshared, has no uncommitted changes and can be restored. Your next chat message triggers restoration. If that fails, Cindy stops and keeps the recovery data.
+If you enable automatic worktree cleanup, processed tasks may hibernate after your chosen idle period. Cindy only frees a worktree that is unshared, has no uncommitted changes and can be restored. Your next chat message, or switching the task to another engine, triggers restoration. If that fails, Cindy stops and keeps the recovery data.
 
 ## Switch models within a task
 
@@ -102,7 +102,7 @@ If Claude Code says the current sign-in can’t resume the session, switch back 
 
 ## Restore an archived task’s worktree
 
-Open the archived task and select **Restore worktree** in the banner. If Cindy cannot verify whether another task still uses the worktree, recovery pauses and the saved draft stays in the snapshot. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
+Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
 
 ## Return to an earlier question
 

@@ -71,6 +71,12 @@ try {
 - 执行端在启动原生会话之前确认所有可用订阅账号均不支持请求模型时，启动失败回包可带错误码 `PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE`。新发起端只对未启动且收到该明确拒绝的组任务尝试其他成员；旧端仍使用原错误消息，不根据未知错误码重发。
 - 只有 Desktop 发起本机插件引擎组任务。已有原生会话不自动跨电脑迁移。组的任务切换建议可返回 `kind: 'plugin-switch'`、`memberKey` 和 `label`；不认识此建议的旧界面忽略它。用户确认后执行既有任务交接，使用同账号的目标引擎；不转移插件原生会话 ID。
 
+## Node Host 为同账号电脑运行内置引擎
+
+- Node Host 沿用 `maker:remote-agent:v1` 的 `caps`、`open` 与 `fork` 结构，不新增通道或能力位。`caps.agents` 按 Host 已登记的引擎如实声明 `claude-code`、`codex`、`pi` 是否可用，并声明 `nativeFork: true`；旧 Host 对三者一律返回 `available: false`。
+- 只接受同账号控制端。来源须开启远程调用并通过远程模型范围，否则返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`；分享来宾和供应商组任务返回 `REMOTE_AGENT_UNSUPPORTED`。Host 仍不声明 `guestRelay`、`directGuestExecution`、`runtimeSelectionReceipt` 和 `nativeHistoryTransfer`。
+- 同账号控制端不变，照旧直接发起 `open`：旧 Host 仍以 `REMOTE_AGENT_UNSUPPORTED` 拒绝，新 Host 正常启动。
+
 ## Orca Worker 归档原因
 
 - `maker:remote-agent:v1` 的 `worker-archive` 请求追加可选 `acceptsArchiveReasons: true`。供应端只对带此声明的执行设备在本轮仍有未确认关闭的实例、停机标记或不可确认的中转运行时返回 `REMOTE_AGENT_WORKER_UNCLOSED`；未声明时照旧返回 `REMOTE_AGENT_UNAVAILABLE`。它不是停机回执，Worker 保留。旧供应端忽略该字段。
@@ -367,3 +373,9 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 视频首块验证通过后，后续读在同一通道、相同准备标志之上使用 `playbackRange: { start, end, version }`（闭区间，每次最多 256 KiB）。每次重新授权和检查文件版本，响应的 `size` 是完整文件大小，`playbackOffset` 是此次起点。缺失能力且版本一致时切回旧分块，版本、大小、偏移或内容长度不匹配时终止。分块沿用文件并发限额、后台数据传输和不缓存重放结果的策略。视频顺读和手机端原图文件流共用同一套窗口规则，按单次传输独立计数，含当前块。直连四块，未知线路两块。中继从两块开始，观察至少四个完整块且最近两个均短于 1.2 秒后增加到三块，再连续两块短于 1.1 秒增加到四块。单块达到 1.8 秒、读取出错或切换线路时重置到对应初始值，缩小窗口时保留相邻已请求的块。无需新增服务端通道或更改 relay 帧。
 
 手机本机 HTTP 播放代理的 `httpMediaStart` 追加可选 `prefixBytes`、`blockBytes`。旧原生包按原有 1 MiB 读取，JS 拼接已验证的开头和缺失部分。新版原生包可先交付开头，再按块边界交付。完整收益需要更新电脑和手机原生包。
+
+## Worktree 恢复失败原因细分
+
+- Desktop 被控端的 `worktree:restore-for-session` 回包 `reason` 与 `worktree:restore-status` 的 `autoRestoreFailureReason` 追加 `in-use`（另一个任务仍在使用）和 `state-changed`（目录在快照后有变化，拒绝覆盖）。抛出的 Git 异常仍为 `git-error`，核查受阻仍为 `references-unverified`。
+- Node Host 不改 `worktree:restore-for-session` 的结果合同与指纹，沿用 `WORKTREE_REFERENCES_UNVERIFIED` 的做法改抛受控错误码 `WORKTREE_IN_USE`、`WORKTREE_STATE_CHANGED`（409）。
+- 新控制端按回包原因或错误码显示对应文案。旧控制端遇到未知原因或错误码时显示通用的「未知错误」，仍可从原按钮重试，无需新增通道、能力位或中转帧改动。旧被控端照旧只回 `git-error`。

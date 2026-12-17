@@ -358,6 +358,7 @@ import {
 } from './ImageGalleryContext';
 import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } from './replyGalleryImages';
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
+import { PrLinkAddScope } from './PrLinkAddScope';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
@@ -4643,12 +4644,17 @@ export function MessageStream({
       const visible = visibleRenderItemsRef.current;
       if (includeHeights && !savedIsNearBottom && items) {
         const byKey: Record<string, number> = {};
+        const elements = new Map<string, Element>();
+        for (const child of Array.from(items.children)) {
+          const key = child.getAttribute('data-render-item-key');
+          if (key && !elements.has(key)) elements.set(key, child);
+        }
         for (
           let index = Math.max(0, visible.length - RENDER_WINDOW_INITIAL_ITEMS);
           index < visible.length;
           index++
         ) {
-          const element = findRenderItemElement(items, visible[index].key);
+          const element = elements.get(visible[index].key);
           if (!element) continue;
           const style = getComputedStyle(element);
           byKey[visible[index].key] =
@@ -6644,6 +6650,7 @@ export function MessageStream({
 
   return (
     <ChatSessionFileProvider value={sessionFileValue}>
+      <PrLinkAddScope sessionId={sessionId}>
       <FilePreviewLightboxProvider key={sessionId}>
       <MemoryEntryInspectorProvider key={`memory-inspector:${sessionId ?? ''}`}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
@@ -7108,6 +7115,7 @@ export function MessageStream({
       </GhostFulfillmentContext.Provider>
       </MemoryEntryInspectorProvider>
       </FilePreviewLightboxProvider>
+      </PrLinkAddScope>
     </ChatSessionFileProvider>
   );
 }

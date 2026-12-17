@@ -331,6 +331,8 @@ function requestPluginTaskApproval(id: string, isCurrent: () => boolean, confirm
   }, capability));
 }
 
+const loadMakerHost = () => import('../maker-host/index.js');
+
 function findGhostHostToolTargetForInstanceId(id: string): PluginHostToolGhost | null {
   return findGhostTargetForInstanceIdIn({ getGhostManager, findGhostForInstanceId }, id);
 }
@@ -802,6 +804,7 @@ import { GhostBrowserExtensionSlot } from './browserExtensionSlot.js';
 import { createNativeBinding } from '../browser-extension/native-binding.js';
 import { loadWindowsTaskbarNative } from '../windowsTaskbarNative.js';
 import { broadcastTaskViewOpen, GhostTaskViewSlot } from './taskViewSlot.js';
+import { readBoundContextUsage } from './contextUsageCore.js';
 import { GhostSessionStateSlot, readGhostSessionStateRows } from './sessionStateSlot.js';
 import { LiveScreenHost } from './liveScreenHost.js';
 import { PluginLiveScreenViews } from '../remote-desktop-viewer/pluginViews.js';
@@ -6772,7 +6775,7 @@ export function getGhostCindySlot(): GhostCindySlot {
       readEvaluationImage: (...args) => readEvaluationImageFile(...args),
       invokeMedia: async ({ imagePaths, imageRefs, sessionId, assertCurrent, ...request }) => {
         assertCurrent();
-        const maker = sessionId ? (await import('../maker-host/index.js')).getMakerIfReady() : undefined;
+        const maker = sessionId ? (await loadMakerHost()).getMakerIfReady() : undefined;
         assertCurrent();
         const session = sessionId ? maker?.getSession(sessionId) : undefined;
         const turnGeneration = session?.getTurnGeneration();
@@ -10720,6 +10723,20 @@ export function registerGhostIpc(
     const type = (payload as { type?: unknown } | null)?.type;
     const coreResult = executionPipe(id, payload, () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id);
     if (coreResult !== undefined) return coreResult;
+    if (type === 'context-usage-request') {
+      const owner = ghostOwnerScope.capture();
+      const ownerId = getActiveAppSession().dataOwnerId;
+      const { getMakerIfReady } = await loadMakerHost();
+      if (ownerId == null || getCurrentDbClientUserId() !== ownerId || !ghostOwnerScope.isCurrent(owner) ||
+        !ghostOwnerScope.isStable(owner) || event.sender.isDestroyed() || ghostIdForLogicWebContents(event.sender.id) !== id) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED' };
+      }
+      return readBoundContextUsage(payload, {
+        boundSession: callId => dispatcherSingleton?.pendingCallSessionIdFor(id, callId) ?? null,
+        subscriber: () => findGhostHostToolTargetForInstanceId(id),
+        session: sessionId => getMakerIfReady()?.getSession(sessionId),
+      });
+    }
     if (type === 'session-state-request') {
       const owner = ghostOwnerScope.capture();
       const ownerId = getActiveAppSession().dataOwnerId;
@@ -12623,7 +12640,7 @@ function broadcastGhostsChanged(
   const visible = available.map((ghost) =>
     projectGhostForRenderer(ghost, timestampsById?.get(installedGhostStoragePart(ghost)), batch),
   );
-  broadcastGhostWindowPush('ghosts:changed', { ghosts: visible });
+  broadcastGhostWindowPush('ghosts:changed', { ghosts: visible, rosterChanged: !opts?.projectionOnly });
   notifyMobilePluginsChanged();
   if (ghostsChangedObserver) {
     try {

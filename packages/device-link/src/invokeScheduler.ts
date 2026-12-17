@@ -45,11 +45,16 @@ interface PeerQueue {
   running: Set<Job>;
 }
 
+type AdmissionReason = 'full' | 'expired' | 'slow';
+type AdmissionObserver =
+  | ((peer: string, reason: AdmissionReason, snapshot: Record<string, unknown>) => void)
+  | { report(peer: string, reason: AdmissionReason, snapshot: () => Record<string, unknown>): void };
+
 export class InvokeScheduler {
   private readonly peers = new Map<string, PeerQueue>();
 
   constructor(private readonly isPressured: (peerId: string) => boolean = () => false,
-    private readonly observe?: (peer: string, reason: 'full' | 'expired' | 'slow', snapshot: Record<string, unknown>) => void,
+    private readonly observe?: AdmissionObserver,
     private readonly now: () => number = () => performance.now()) {}
 
   snapshot(peerId: string): Record<string, unknown> {
@@ -73,10 +78,14 @@ export class InvokeScheduler {
       running: summarize(peer?.running ?? []), waiting: summarize(peer?.jobs ?? []) };
   }
 
-  private report(peer: string, reason: 'full' | 'expired' | 'slow', diagnostic?: InvokeDiagnostic, waitMs?: number): void {
+  private report(peer: string, reason: AdmissionReason, diagnostic?: InvokeDiagnostic, waitMs?: number): void {
     if (!this.observe) return;
-    try { this.observe(peer, reason, { ...this.snapshot(peer), channel: diagnosticChannel(diagnostic?.channel ?? 'unknown'),
-      request: diagnosticRef(diagnostic?.request), source: diagnostic?.source ?? 'client', waitMs }); } catch { }
+    const snapshot = () => ({ ...this.snapshot(peer), channel: diagnosticChannel(diagnostic?.channel ?? 'unknown'),
+      request: diagnosticRef(diagnostic?.request), source: diagnostic?.source ?? 'client', waitMs });
+    try {
+      if (typeof this.observe === 'function') this.observe(peer, reason, snapshot());
+      else this.observe.report(peer, reason, snapshot);
+    } catch { }
   }
 
   run<T>(

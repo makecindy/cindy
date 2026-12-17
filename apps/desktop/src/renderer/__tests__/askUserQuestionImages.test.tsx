@@ -217,6 +217,64 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
   });
 });
 
+describe('AskUserQuestionPrompt single-select answers without image attachments', () => {
+  it('submits a remote async option with a typed note and hides the image button', () => {
+    const { view, onAnswer } = renderPrompt(
+      {
+        requestId: 'req-remote-combo',
+        delivery: 'async',
+        questions: [{ question: 'Which option?', options: [{ label: 'Plan A' }, { label: 'Plan B' }] }],
+      },
+      { allowImageAttachments: false },
+    );
+
+    fireEvent.click(view.getByText('Type something else…'));
+    expect(view.queryByTestId('ask-user-add-image')).toBeNull();
+
+    const option = view.getByRole('button', { name: /^Plan B/ });
+    fireEvent.click(option);
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(option.getAttribute('aria-pressed')).toBe('true');
+    const send = view.getByRole('button', { name: 'Send answer' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+
+    fireEvent.change(view.getByPlaceholderText('Type your answer…'), {
+      target: { value: 'Keep header compact' },
+    });
+    fireEvent.click(send);
+
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer).toHaveBeenCalledWith('req-remote-combo', {
+      'Which option?': JSON.stringify(['Plan B', 'Keep header compact']),
+    });
+  });
+
+  it.each([
+    { scenario: 'a remote blocking question', delivery: undefined, answerConstraints: undefined, allowImageAttachments: false },
+    { scenario: 'an async question with answer constraints', delivery: 'async', answerConstraints: { required: true }, allowImageAttachments: true },
+  ] as const)('immediately submits only the option for $scenario', ({ delivery, answerConstraints, allowImageAttachments }) => {
+    const { view, onAnswer } = renderPrompt(
+      {
+        requestId: 'req-option-only',
+        delivery,
+        questions: [{ question: 'Which option?', options: [{ label: 'Plan A' }], answerConstraints }],
+      },
+      { allowImageAttachments },
+    );
+
+    fireEvent.click(view.getByText('Type something else…'));
+    fireEvent.change(view.getByPlaceholderText('Type your answer…'), {
+      target: { value: 'Keep header compact' },
+    });
+    const option = view.getByRole('button', { name: /^Plan A/ });
+    expect(option.getAttribute('aria-pressed')).toBeNull();
+    fireEvent.click(option);
+
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer).toHaveBeenCalledWith('req-option-only', { 'Which option?': 'Plan A' });
+  });
+});
+
 describe('AskUserQuestionBubble answer image rendering', () => {
   it('renders pure-image answers without marking them Skipped, and renders combined answers with images', () => {
     const pureImageMsg: ChatMessage = {

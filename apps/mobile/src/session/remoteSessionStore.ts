@@ -1,6 +1,8 @@
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
+import { cacheConfirmedHomeSessionStatus } from './mobileHomeListCache';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
 import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
@@ -118,6 +120,7 @@ interface DeviceShard {
   deviceId: string;
   deviceName: string;
   sessions: RemoteSession[];
+  activeListSubscription?: number;
 }
 
 export interface RemoteNewMakerWorktreePreference {
@@ -2035,6 +2038,7 @@ export interface RemoteDeviceDirectoryEntry {
 export interface RemoteDeviceDirectorySnapshot {
   devices: readonly RemoteDeviceDirectoryEntry[];
   authoritative: boolean;
+  complete: boolean;
 }
 
 const EMPTY_DEVICE_IDENTITY: readonly { deviceId: string; name: string }[] = [];
@@ -4089,7 +4093,11 @@ export const remoteSessionStore = {
     return deviceDirectory;
   },
 
-  setDeviceDirectory(devices: readonly RemoteDeviceDirectoryEntry[], authoritative: boolean): void {
+  setDeviceDirectory(
+    devices: readonly RemoteDeviceDirectoryEntry[],
+    authoritative: boolean,
+    { complete = authoritative }: { complete?: boolean } = {},
+  ): void {
     const normalized = devices.map((device) => ({
       deviceId: device.deviceId,
       name: device.name,
@@ -4099,11 +4107,13 @@ export const remoteSessionStore = {
     if (
       deviceDirectory
       && deviceDirectory.authoritative === authoritative
+      && deviceDirectory.complete === complete
       && deviceDirectoryEntriesEqual(deviceDirectory.devices, normalized)
     ) return;
     const identityChanged = deviceDirectory?.authoritative !== authoritative
       || !deviceListsEqual(deviceDirectory.devices, normalized);
-    deviceDirectory = { devices: normalized, authoritative };
+    deviceDirectory = { devices: normalized, authoritative, complete };
+    bumpHomeStatusVersion();
     if (shards.size > 1 || (shards.size === 1 && identityChanged)) recomputeSessions();
     else emit();
   },
@@ -4114,6 +4124,7 @@ export const remoteSessionStore = {
       ...deviceDirectory,
       devices: deviceDirectory.devices.filter((device) => device.deviceId !== deviceId),
     };
+    bumpHomeStatusVersion();
     recomputeSessions();
   },
 
@@ -4139,6 +4150,7 @@ export const remoteSessionStore = {
       name: item.name,
       state: item.state,
     }));
+    bumpHomeStatusVersion();
     emit();
   },
 
@@ -4258,7 +4270,13 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
-  setDeviceSessions(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): void {
+  setDeviceSessions(
+    deviceId: string,
+    deviceName: string,
+    rawSessions: readonly RemoteSession[],
+    list?: { status: 'active' | 'archived' | 'all'; subscription: number | null | undefined },
+  ): void {
+    const activeListSubscription = list?.status === 'archived' ? undefined : list?.subscription ?? undefined;
     if (!sessionListRefreshSeen.has(deviceId) || sessionListRefreshArmed.has(deviceId)) {
       sessionListRefreshSeen.add(deviceId);
       sessionListRefreshArmed.delete(deviceId);
@@ -4310,11 +4328,13 @@ export const remoteSessionStore = {
     if (
       existing
       && existing.deviceName === resolvedDeviceName
+      && existing.activeListSubscription === activeListSubscription
       && remoteSessionListsEqual(existing.sessions, nextSessions)
     ) {
       return;
     }
-    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, activeListSubscription });
+    if (existing?.activeListSubscription !== activeListSubscription) bumpHomeStatusVersion();
     sessionCatalogNotifyPending = true;
     recomputeSessions();
   },
@@ -4389,7 +4409,7 @@ export const remoteSessionStore = {
       }
     }
     if (remoteSessionListsEqual(existing.sessions, nextSessions)) return false;
-    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
+    shards.set(deviceId, { ...existing, deviceName: resolvedDeviceName, sessions: nextSessions });
     sessionCatalogNotifyPending = true;
     recomputeSessions();
     return true;
@@ -6020,6 +6040,11 @@ export const remoteSessionStore = {
         if (Object.keys(filtered).length > 0) {
           sessionMetaWriteGuard.advanceSnapshotFences(sessionId, Object.keys(filtered));
           this.applySessionPatch(deviceId, sessionId, filtered as Partial<RemoteSession>);
+          if (filtered.status === 'archived' || filtered.status === 'active') {
+            const owner = getMobileAuthOwner();
+            void cacheConfirmedHomeSessionStatus(owner.accountId, deviceId, sessionId, filtered,
+              () => isMobileAuthOwnerCurrent(owner));
+          }
         }
       }
       return;
@@ -6927,6 +6952,10 @@ export const remoteSessionStore = {
 
   getHomeSessions(): RemoteSession[] {
     return homeSessions;
+  },
+
+  getActiveDeviceSessionListSubscription(deviceId: string): number | undefined {
+    return shards.get(deviceId)?.activeListSubscription;
   },
 
   getMessages(sessionId: string): RemoteMessage[] {

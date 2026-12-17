@@ -642,29 +642,35 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
   };
 }
 
-function toolResultText(content: unknown, serializeInput = false): string {
+function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recovery'): string {
+  const serializeInput = mode === 'input';
   let value = content;
   if (typeof content === 'string' && !serializeInput) {
     if (!/^[{\[]/.test(content.trimStart())) return withoutImageData(content);
     try { value = JSON.parse(content); } catch { return withoutImageData(content); }
   }
-  let omittedImage = false;
+  let omittedMedia = false;
   try {
     const serialized = JSON.stringify(value, (_key, item: unknown) => {
       const block = asRecord(item);
+      if (mode === 'acp-recovery' && block?.type === 'audio' && typeof block.data === 'string' &&
+          typeof block.mimeType === 'string' && block.mimeType.startsWith('audio/')) {
+        omittedMedia = true;
+        return { ...block, data: '[audio omitted]' };
+      }
       if (block && (block.type === 'image' || block.type === 'input_image' || block.type === 'image_url' ||
           (typeof block.mimeType === 'string' && block.mimeType.startsWith('image/')))) {
-        omittedImage = true;
+        omittedMedia = true;
         return '[image omitted]';
       }
       if (typeof item === 'string') {
         const text = withoutImageData(item);
-        if (text !== item) omittedImage = true;
+        if (text !== item) omittedMedia = true;
         return text;
       }
       return item;
     }) ?? '';
-    return !serializeInput && typeof content === 'string' && !omittedImage ? content : serialized;
+    return !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized;
   } catch { return '(result could not be replayed)'; }
 }
 
@@ -916,9 +922,10 @@ function isHostInternalAssistantMeta(meta: Record<string, unknown> | undefined):
 
 function replayRecord(
   msg: HandoffSourceMessage,
-  includeToolResults: boolean,
+  opts: BuildHandoffOptions,
   hasCindyHelper: boolean,
 ): ReplayRecord | undefined {
+  const includeToolResults = opts.includeToolResults !== false;
   const meta = asRecord(parseJsonObjectString(msg.agentMeta));
   if (hasSubagentParent({ agentMeta: meta })) return;
   switch (msg.role) {
@@ -1018,7 +1025,7 @@ function replayRecord(
       const label = `[Tool] ${name}${id ? ` (id=${id})` : ''}`;
       return content?.input === undefined
         ? { label, toolId: id, text: '' }
-        : { label: `${label}:`, toolId: id, text: excerpt(toolResultText(content.input, true), HANDOFF_TOOL_USE_INPUT_MAX_CHARS) };
+        : { label: `${label}:`, toolId: id, text: excerpt(toolResultText(content.input, 'input'), HANDOFF_TOOL_USE_INPUT_MAX_CHARS) };
     }
     case 'tool_result': {
       if (!includeToolResults) return;
@@ -1037,7 +1044,9 @@ function replayRecord(
           outcome,
         };
       }
-      const text = toolResultText(content?.fullText ?? content?.output ?? content?.content ?? msg.content);
+      const acpRecovery = opts.fromAgentKind === 'acp' && opts.reason === 'native-session-recovery';
+      const text = toolResultText(content?.fullText ?? content?.output ?? content?.content ?? msg.content,
+        acpRecovery ? 'acp-recovery' : 'result');
       const status = content?.isError === true ? 'failed' : 'recorded; verify outcome from result';
       return {
         toolId: id,
@@ -1634,7 +1643,7 @@ function buildHandoffWithReplayUser(
     history,
   );
   for (const message of timeline) {
-    const record = replayRecord(message, opts.includeToolResults !== false, hasCindyHelper);
+    const record = replayRecord(message, opts, hasCindyHelper);
     if (record) {
       record.text = formatHistoricalImageMentions(record.text, opts);
       if (typeof record.budgetClass === 'object') record.budgetClass.text = formatHistoricalImageMentions(record.budgetClass.text, opts);
