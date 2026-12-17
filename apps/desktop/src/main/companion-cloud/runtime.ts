@@ -1254,9 +1254,14 @@ export function startCompanionCloud(input: {
       const assertClearCurrent = () => {
         fence.assertCurrent();
         const current = cloudActor(botId);
-        if (!current || current.id !== actor.id || (current.homeDeviceId != null && current.homeDeviceId !== self)
-          || state.isDemoted(botId) || installOwner(botId) === 'other') {
+        if (state.isDemoted(botId) || installOwner(botId) === 'other') {
           throw homeConflict(current?.homeDeviceId ?? actor.homeDeviceId);
+        }
+        if (!current) {
+          throw new Error('ACTOR_REGISTRY_UNAVAILABLE');
+        }
+        if (current.id !== actor.id || (current.homeDeviceId != null && current.homeDeviceId !== self)) {
+          throw homeConflict(current.homeDeviceId);
         }
         if (installId && (verifiedEpoch === null || !currentInstallEpoch(botId, verifiedEpoch))) {
           const settled = settledInstallOwner(botId, actor.id);
@@ -1314,6 +1319,21 @@ export function startCompanionCloud(input: {
         let readingFullPreferences = false;
         let invalidPreferencesResponse = false;
         let ownershipRecheckFailed = false;
+        const reverifyClearOwner = async () => {
+          verifiedEpoch = null;
+          if (installId) {
+            const invalidatedEpoch = nextInstallEpoch(botId);
+            dropStaleMineInstall(botId, invalidatedEpoch);
+          }
+          try {
+            verifiedEpoch = await verifyLocalOnlyInstallOwner(actor, api);
+          } catch (error) {
+            ownershipRecheckFailed = true;
+            noteDisableRetry(error);
+            throw error;
+          }
+          assertClearCurrent();
+        };
         try {
           assertClearCurrent();
           await mirror.ensureRoom(botId, actor.id, actor.name, assertClearCurrent, api);
@@ -1330,21 +1350,8 @@ export function startCompanionCloud(input: {
               readingFullPreferences = false;
               verifyPreferencesInstallRow(actor, rows);
             },
-            onRevisionConflict: async () => {
-              verifiedEpoch = null;
-              if (installId) {
-                const invalidatedEpoch = nextInstallEpoch(botId);
-                dropStaleMineInstall(botId, invalidatedEpoch);
-              }
-              try {
-                verifiedEpoch = await verifyLocalOnlyInstallOwner(actor, api);
-              } catch (error) {
-                ownershipRecheckFailed = true;
-                noteDisableRetry(error);
-                throw error;
-              }
-              assertClearCurrent();
-            },
+            onRevisionConflict: reverifyClearOwner,
+            onStoreRevisionsRead: reverifyClearOwner,
           });
           assertClearCurrent();
           state.update(botId, actor.id, entry => { entry.cloudClear = { stage: 'room', disablePending: true }; });
@@ -1368,7 +1375,11 @@ export function startCompanionCloud(input: {
           }
         }
         const conflict = hasClearError && Boolean(chatRejection(clearError, 409, 'HOME_DEVICE_CONFLICT'));
-        if (!conflict && !invalidPreferencesResponse && !ownershipRecheckFailed && live()) {
+        const actorRegistryUnavailable = hasClearError && clearError instanceof Error && clearError.message === 'ACTOR_REGISTRY_UNAVAILABLE';
+        if (actorRegistryUnavailable) {
+          noteDisableRetry(clearError);
+        }
+        if (!conflict && !invalidPreferencesResponse && !ownershipRecheckFailed && !actorRegistryUnavailable && live() && Boolean(cloudActor(botId))) {
           let disableError: unknown;
           let hasDisableError = false;
           try {
@@ -1437,13 +1448,18 @@ export function startCompanionCloud(input: {
           const assertRoomClearCurrent = () => {
             fence.assertCurrent();
             const currentEntry = state.bot(botId);
-            const currentActor = cloudActor(botId);
             if (!currentEntry?.cloudClear || currentEntry.cloudClear.stage !== 'room' || currentEntry.cloudClear.disablePending) {
               throw new Error('ROOM_CLEAR_STOPPED');
             }
-            if (!currentActor || currentActor.id !== entry.actorId || currentActor.homeDeviceId !== input.selfDeviceId
-              || state.isDemoted(botId) || installOwner(botId) === 'other') {
+            const currentActor = cloudActor(botId);
+            if (state.isDemoted(botId) || installOwner(botId) === 'other') {
               throw homeConflict(currentActor?.homeDeviceId ?? actor.homeDeviceId);
+            }
+            if (!currentActor) {
+              throw new Error('ACTOR_REGISTRY_UNAVAILABLE');
+            }
+            if (currentActor.id !== entry.actorId || currentActor.homeDeviceId !== input.selfDeviceId) {
+              throw homeConflict(currentActor.homeDeviceId);
             }
             if (installId && !currentInstallEpoch(botId, verifiedEpoch)) {
               const settled = settledInstallOwner(botId, entry.actorId);
@@ -2105,13 +2121,17 @@ export function startCompanionCloud(input: {
         if (currentActor?.disabled) {
           const assertEnableCurrent = () => {
             fence.assertCurrent();
+            const latestActor = cloudActor(botId);
             if (state.isDemoted(botId) || installOwner(botId) === 'other'
               || (currentActor.homeDeviceId != null && currentActor.homeDeviceId !== self)) {
-              throw homeConflict(currentActor.homeDeviceId);
+              throw homeConflict(latestActor?.homeDeviceId ?? currentActor.homeDeviceId);
+            }
+            if (latestActor && (latestActor.id !== currentActor.id || (latestActor.homeDeviceId != null && latestActor.homeDeviceId !== self))) {
+              throw homeConflict(latestActor.homeDeviceId);
             }
             if (installId && !currentInstallEpoch(botId, verifiedEpoch)) {
               const settled = settledInstallOwner(botId, currentActor.id);
-              if (settled === 'other' || settled === 'handed') throw homeConflict(currentActor.homeDeviceId);
+              if (settled === 'other' || settled === 'handed') throw homeConflict((latestActor ?? currentActor).homeDeviceId);
               dropStaleMineInstall(botId, installEpochs.get(botId) ?? verifiedEpoch + 1);
               throw new Error('INSTALL_CHECK_SUPERSEDED');
             }

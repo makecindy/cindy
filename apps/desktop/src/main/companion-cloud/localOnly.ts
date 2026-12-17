@@ -26,8 +26,9 @@ export async function clearCompanionValues(input: {
   assertCurrent?: () => void;
   onPreferencesRead?: (rows: CompanionRow[]) => void;
   onRevisionConflict?: () => Promise<void>;
+  onStoreRevisionsRead?: () => Promise<void>;
 }): Promise<void> {
-  const { api, state, botId, actorId, assertCurrent, onPreferencesRead, onRevisionConflict } = input;
+  const { api, state, botId, actorId, assertCurrent, onPreferencesRead, onRevisionConflict, onStoreRevisionsRead } = input;
   const guardedApi = guardApi(api, assertCurrent);
   const rememberTombstone = (kind: 'prefs' | 'stored', key: string, revision: number) => {
     const entry = state.bot(botId);
@@ -83,6 +84,7 @@ export async function clearCompanionValues(input: {
     return;
   }
   const revisions = await store.revisions(actorId, guardedApi);
+  await onStoreRevisionsRead?.();
   assertCurrent?.();
   for (const [key, entry] of revisions) {
     assertCurrent?.();
@@ -125,9 +127,9 @@ export async function clearCompanionRoom(input: {
         }
         budget -= 1;
       }
-      assertCurrent?.();
       before = message.seq;
-      state.update(botId, actorId, entry => { if (entry.cloudClear) entry.cloudClear = { ...entry.cloudClear, before: message.seq }; });
+      state.update(botId, actorId, entry => { if (entry.cloudClear?.stage === 'room') entry.cloudClear = { ...entry.cloudClear, before: message.seq }; });
+      assertCurrent?.();
     }
     if (page.length < 100) return true;
   }
