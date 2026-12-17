@@ -28214,6 +28214,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const handleSetModel = createHandleSetModel(() => ({
     maker,
+    needsSubscriptionAccountHandoff: (id, row) => needsSubscriptionAccountHandoff(id, row),
     updateRouteEffort,
     agentSwitchPending,
     broadcastSessionRuntimeProjection,
