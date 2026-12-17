@@ -194,23 +194,29 @@ describe('sortablejs bundled module entry', () => {
     const options = { forceFallback: true, fallbackOnBody: true, fallbackTolerance: 4 };
     const owner = BundledSortable.create(listA, options);
     const sibling = BundledSortable.create(listB, options);
+    const live = new Set([owner, sibling]);
+    const destroy = (instance: Sortable) => {
+      live.delete(instance);
+      instance.destroy();
+    };
 
     try {
       startEdgeAutoScroll(rowFor(listA, 'a1'));
       expect(BundledSortable.active).toBe(owner);
 
-      sibling.destroy();
+      destroy(sibling);
       document.dispatchEvent(pointer('pointermove', 10, SCROLLER_HEIGHT - 4));
 
       expect(() => vi.advanceTimersByTime(120)).not.toThrow();
       expect(BundledSortable.active).toBe(owner);
 
-      owner.destroy();
+      destroy(owner);
 
       expect(BundledSortable.active).toBeNull();
       expect(document.querySelectorAll(GHOST_SELECTOR)).toHaveLength(0);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
+      live.forEach((instance) => instance.destroy());
       scroller.remove();
     }
   });
