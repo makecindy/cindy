@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
   filterPendingRevokedLibrarySlotsForOwner,
+  isLibrarySlotRevoked,
   isPendingLibraryGrantRevocationEffective,
   libraryGrantRevocationsPath,
   parseLibraryGrantRevocations,
   readEffectiveRevokedLibrarySlots,
   readPhysicalDirectoryId,
+  readVerifiedRevokedLibrarySlotsSync,
 } from '../../../../../desktop/src/main/cindy-brain/libraryGrantRevocationCore.js';
 import { libraryExtraDirSlot } from '../../../../../desktop/src/main/maker-ipc/extraDirsValidator.js';
 import { libraryPaths } from '../../../plugins/presweep/libraryRecovery.js';
@@ -159,4 +161,56 @@ test('corrupt or mismatched-owner revocation ledger fails closed for library slo
   assert.deepEqual(await readEffectiveRevokedLibrarySlots(ownerBase, 'owner-a'), { kind: 'fail-closed' });
   assert.deepEqual(await filterPendingRevokedLibrarySlotsForOwner(dirs, ownerBase, 'owner-a'), [userDir]);
   assert.equal(parseLibraryGrantRevocations({ version: 2, entries: [] }), null);
+});
+
+test('synchronous verified revocation reader fails closed on corrupt bindings, hardlinks, and symlinked owner bases', t => {
+  const root = tempRoot(t);
+  const profile = path.join(root, 'profile');
+  const outside = path.join(root, 'outside');
+  const vault = path.join(root, 'vault');
+  for (const dir of [profile, outside, vault]) mkdirSync(dir, { recursive: true });
+
+  const paths = libraryPaths(profile, 'owner-a');
+  assert.deepEqual(readVerifiedRevokedLibrarySlotsSync(paths.base, 'owner-a', profile), { kind: 'none' });
+
+  mkdirSync(paths.base, { recursive: true });
+  const phys = readPhysicalDirectoryId(vault);
+  writeFileSync(
+    paths.bindingFile,
+    JSON.stringify({ version: 1, bindings: { [ghostA]: { generation: 1, realPathAtGrant: root } } }),
+  );
+  writeFileSync(
+    paths.revocationsFile,
+    JSON.stringify({
+      version: 1,
+      entries: [{
+        id: 'rev-1',
+        ghostId: ghostA,
+        ownerId: 'owner-a',
+        root: vault,
+        recordedAt: 1,
+        expectedBefore: { bindingGeneration: 1, bindingRealPath: root, rootPhysicalId: phys },
+      }],
+    }),
+  );
+  assert.deepEqual(readVerifiedRevokedLibrarySlotsSync(paths.base, 'owner-a', profile), { kind: 'none' });
+
+  writeFileSync(paths.bindingFile, '{broken-bindings');
+  assert.deepEqual(readVerifiedRevokedLibrarySlotsSync(paths.base, 'owner-a', profile), { kind: 'unverified' });
+
+  writeFileSync(paths.bindingFile, JSON.stringify({ version: 1, bindings: {} }));
+  const effective = readVerifiedRevokedLibrarySlotsSync(paths.base, 'owner-a', profile);
+  assert.equal(effective.kind, 'slots');
+  assert.equal(isLibrarySlotRevoked(libraryExtraDirSlot(vault), effective.slots), true);
+  assert.equal(isLibrarySlotRevoked(libraryExtraDirSlot(path.join(root, 'other')), effective.slots), false);
+
+  const hardlinkPath = path.join(paths.base, 'revocations-extra-link.json');
+  linkSync(paths.revocationsFile, hardlinkPath);
+  assert.deepEqual(readVerifiedRevokedLibrarySlotsSync(paths.base, 'owner-a', profile), { kind: 'unverified' });
+  rmSync(hardlinkPath);
+
+  const pathsEscaped = libraryPaths(profile, 'owner-escaped');
+  mkdirSync(path.dirname(pathsEscaped.base), { recursive: true });
+  symlinkSync(outside, pathsEscaped.base, 'dir');
+  assert.deepEqual(readVerifiedRevokedLibrarySlotsSync(pathsEscaped.base, 'owner-escaped', profile), { kind: 'unverified' });
 });

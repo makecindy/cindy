@@ -148,7 +148,12 @@ async function filterActiveOwnerPendingRevokedLibrarySlots(dirs: string[]): Prom
     userDataDir = realpathSync.native(userDataDir);
   } catch {
   }
-  return filterPendingRevokedLibrarySlotsForOwner(dirs, ownerScopedPath(userDataDir, snapshot.userId), snapshot.userId);
+  return filterPendingRevokedLibrarySlotsForOwner(
+    dirs,
+    ownerScopedPath(userDataDir, snapshot.userId),
+    snapshot.userId,
+    userDataDir,
+  );
 }
 
 export async function readSessionExtraDirsFromDb(id: string): Promise<string[]> {

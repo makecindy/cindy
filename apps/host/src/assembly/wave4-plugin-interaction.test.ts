@@ -21,6 +21,7 @@ import {
 } from '../../../desktop/src/main/host-window-adapters/hostLibraryPickWindowCore.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { readSessionExtraDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.js';
@@ -37,7 +38,9 @@ import { createHostGhostManager } from '../plugins-installed.js';
 import { createHostPluginRuntime } from '../plugins/runtime.js';
 import { libraryPaths } from '../plugins/presweep/libraryRecovery.js';
 import { admitHostProfile } from '../agent/handover-admission.js';
+import { createMemberControlRuntime } from '../agent/wave4/memberControlRuntime.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
+import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -46,6 +49,8 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
+import { createRequestDocumentRegistry } from './request-document.js';
+import { createHostSessionDirectories } from './session-control.js';
 import { wave4PluginInteraction } from './wave4-plugin-interaction.js';
 import { hostAssemblySources } from './wiring/index.js';
 import { batchTwoSources } from './wiring/services.js';
@@ -1146,4 +1151,196 @@ test('same-window concurrent unbind serializes cleanly and aborted pre-publish r
   assert.deepEqual(await readRestoredGrantSessions(rows, customDir, f.userDir), []);
   assert.equal(existsSync(f.paths.revocationsFile), false);
   assert.deepEqual((await readdir(f.paths.base)).filter(name => name.endsWith('.tmp')), []);
+});
+
+test('directory grant edits after interrupted unbind never resurrect revoked libraries across original-window, admission, restart, and retry', async t => {
+  const f = await productionLibraryFixture(t);
+  const original = await f.openWindow();
+  const other = await f.openWindow();
+  assert.equal((await original.pick()).ok, true);
+  assert.equal((await original.invoke(libraryChannels.relocate, [f.instance, f.destA])).status, 200);
+  const revokedDir = path.join(f.destA, f.instance);
+  const otherPluginRoot = f.paths.defaultRoot('_ns__local__other');
+  await mkdir(otherPluginRoot, { recursive: true });
+  const extraUserDir = path.join(f.root, 'user-extra-b');
+  await mkdir(extraUserDir, { recursive: true });
+  const rows = seedLibraryGrantSessions(f, revokedDir, otherPluginRoot);
+
+  f.state.onUpdate = () => {
+    f.state.onUpdate = undefined;
+    f.state.held = true;
+    f.state.generation += 1;
+  };
+  assert.equal((await original.invoke(libraryChannels.unbind)).status, 200);
+  assert.equal(existsSync(f.paths.revocationsFile), true);
+  assert.ok(f.readExtraDirs('live-session').includes(libraryExtraDirSlot(revokedDir)));
+  assert.ok(f.readExtraDirs('offline-session').includes(libraryExtraDirSlot(revokedDir)));
+  f.state.held = false;
+
+  const liveCalls: Array<{ id: string; dirs: string[]; library: string | null }> = [];
+  const makeSession = (id: string) => ({
+    id,
+    capabilities: { extraDirs: { supported: true } },
+    async setExtraDirs(dirs: string[], library: string | null, _remote: unknown, options: { assertCurrent(): void }) {
+      options.assertCurrent();
+      liveCalls.push({ id, dirs, library });
+    },
+  });
+  const liveSessions = new Map([
+    ['live-session', makeSession('live-session')],
+    ['other-plugin', makeSession('other-plugin')],
+  ]);
+  const maker = {
+    getSession: (id: string) => liveSessions.get(id),
+    closeSessionIfCurrent: async () => {},
+  } as unknown as import('@cindy/maker-core').Maker;
+  const persistFields = (id: string, patch: { extraDirs?: string[]; writableDirs?: string[] }, beforeDirectoryCommit?: () => void) =>
+    persistSessionFieldsWith({
+      captureOwnerScope: () => null,
+      isOwnerScopeCurrent: () => true,
+      broadcastSessionPatched: () => {},
+      applyContextWindowBudget: () => undefined,
+    }, id, patch, { beforeDirectoryCommit });
+
+  const docRegistry = createRequestDocumentRegistry();
+  const docLifetime = new AbortController();
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const reqAbort = new AbortController();
+  const memberCtx: HostIpcHandlerContext = {
+    caller: 'local',
+    callerDocument: 'member-win',
+    signal: reqAbort.signal,
+    owner: ownerStamp,
+    assertCallerAuthorized: () => {},
+    registerReplyCheck: () => {},
+    onReplyFinished: () => {},
+  };
+  docRegistry.bindAuthenticatedRequest(memberCtx, {
+    owner: ownerStamp,
+    connection: Symbol(),
+    document: 'member-win',
+    signal: docLifetime.signal,
+  });
+  const memberRuntime = createMemberControlRuntime({
+    profile: f.profile,
+    admission: () => f.services.admission,
+    captureDocument: docRegistry.capture,
+    profileHoldGeneration: () => f.state.generation,
+    assertWritable: f.authority.assertWritable,
+    getOrca: () => null,
+    getMaker: () => maker,
+    profileHoldReason: () => f.state.held ? 'held' : null,
+    persistSessionFields: persistFields,
+  });
+
+  const liveNext = await memberRuntime.setExtraDirs(memberCtx, 'live-session', [f.userDir, extraUserDir]);
+  assert.deepEqual(liveNext, [f.userDir, extraUserDir]);
+  assert.deepEqual(liveCalls, [{ id: 'live-session', dirs: [f.userDir, extraUserDir], library: null }]);
+  assert.deepEqual(f.readExtraDirs('live-session'), [f.userDir, extraUserDir]);
+
+  const controls = createHostSessionDirectories({
+    admission: { profile: f.profile, current: () => f.services.admission },
+    getMaker: () => maker,
+    profileHoldReason: () => f.state.held ? 'held' : null,
+    profileHoldGeneration: () => f.state.generation,
+    persistSessionFields: persistFields,
+    captureWritableGrant: id => ({
+      workingDir: undefined,
+      assertCurrent() {},
+      assertDirectories() {},
+      async apply(_dirs, check) { check(); },
+      async persist(dirs, check) { await persistFields(id, { writableDirs: dirs }, check); },
+      async terminate() {},
+    }),
+  });
+  assert.ok(controls.setWritableDirs);
+
+  const offlineNext = await controls.setExtraDirs('offline-session', [f.userDir]);
+  assert.deepEqual(offlineNext, [f.userDir]);
+  assert.deepEqual(f.readExtraDirs('offline-session'), [f.userDir]);
+
+  const otherNext = await controls.setExtraDirs('other-plugin', [f.userDir, extraUserDir]);
+  assert.deepEqual(otherNext, [f.userDir, extraUserDir, libraryExtraDirSlot(otherPluginRoot)]);
+  assert.deepEqual(liveCalls[1], {
+    id: 'other-plugin',
+    dirs: [f.userDir, extraUserDir, otherPluginRoot],
+    library: otherPluginRoot,
+  });
+  assert.deepEqual(f.readExtraDirs('other-plugin'), [f.userDir, extraUserDir, libraryExtraDirSlot(otherPluginRoot)]);
+
+  const writableAfterRevoke = await controls.setWritableDirs('aaaa', [revokedDir]);
+  assert.deepEqual(writableAfterRevoke.dirs, [revokedDir]);
+
+  const savedLedger = readFileSync(f.paths.revocationsFile, 'utf8');
+  writeFileSync(f.paths.revocationsFile, '{corrupt');
+  await assert.rejects(controls.setExtraDirs('other-plugin', [f.userDir]), /Library revocation state cannot be verified/);
+  await assert.rejects(controls.setWritableDirs('other-plugin', [otherPluginRoot]), /Library revocation state cannot be verified/);
+  assert.deepEqual(f.readExtraDirs('other-plugin'), [f.userDir, extraUserDir, libraryExtraDirSlot(otherPluginRoot)]);
+  writeFileSync(f.paths.revocationsFile, savedLedger);
+
+  const retry = await other.invoke(libraryChannels.unbind);
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.deepEqual(retry.body.result, { ok: true });
+  assert.equal(existsSync(f.paths.revocationsFile), false);
+  assert.deepEqual(f.readExtraDirs('live-session'), [f.userDir, extraUserDir]);
+  assert.deepEqual(f.readExtraDirs('offline-session'), [f.userDir]);
+  assert.deepEqual(f.readExtraDirs('aaaa'), [f.userDir]);
+  assert.deepEqual(f.readExtraDirs('zzzz'), [f.userDir]);
+  assert.deepEqual(f.readExtraDirs('other-plugin'), [f.userDir, extraUserDir, libraryExtraDirSlot(otherPluginRoot)]);
+  assert.deepEqual(await readRestoredGrantSessions(rows, revokedDir, f.userDir), []);
+
+  f.state.nextPick = f.destB;
+  assert.equal((await other.pick()).ok, true);
+  assert.equal((await other.invoke(libraryChannels.relocate, [f.instance, f.destB])).status, 200);
+  const revokedDirB = path.join(f.destB, f.instance);
+  const storedB = JSON.stringify([f.userDir, libraryExtraDirSlot(revokedDirB)]);
+  f.db.prepare("UPDATE sessions SET extra_dirs=? WHERE id IN ('live-session','offline-session','aaaa','zzzz')").run(storedB);
+  const rowsB = rows;
+  f.state.onUpdate = () => {
+    f.state.onUpdate = undefined;
+    f.state.held = true;
+    f.state.generation += 1;
+  };
+  assert.equal((await other.invoke(libraryChannels.unbind)).status, 200);
+  assert.equal(existsSync(f.paths.revocationsFile), true);
+  f.state.held = false;
+
+  const liveNextB = await controls.setExtraDirs('live-session', [f.userDir, extraUserDir]);
+  assert.deepEqual(liveNextB, [f.userDir, extraUserDir]);
+  assert.deepEqual(f.readExtraDirs('live-session'), [f.userDir, extraUserDir]);
+  assert.deepEqual(await controls.setExtraDirs('offline-session', [f.userDir]), [f.userDir]);
+  assert.deepEqual(f.readExtraDirs('offline-session'), [f.userDir]);
+
+  await f.runtime.close();
+  const restarted = await createHostPluginRuntime({
+    profileDir: f.profile,
+    ownerId: 'fixture',
+    manager: f.manager,
+    credentials: f.credentials,
+    isProfileHeld: () => false,
+    assertWritable: f.authority.assertWritable,
+    getLoginEmail: () => null,
+    getSession: () => undefined,
+    requestFileConfirmation: async () => assert.fail(),
+    invalidateFileConfirmations() {},
+    publish() {},
+    modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+    appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
+  });
+  try {
+    assert.equal(existsSync(f.paths.revocationsFile), false);
+    assert.deepEqual(f.readExtraDirs('live-session'), [f.userDir, extraUserDir]);
+    assert.deepEqual(f.readExtraDirs('offline-session'), [f.userDir]);
+    assert.deepEqual(f.readExtraDirs('aaaa'), [f.userDir]);
+    assert.deepEqual(f.readExtraDirs('zzzz'), [f.userDir]);
+    assert.deepEqual(f.readExtraDirs('other-plugin'), [f.userDir, extraUserDir, libraryExtraDirSlot(otherPluginRoot)]);
+    assert.deepEqual(await readRestoredGrantSessions(rowsB, revokedDirB, f.userDir), []);
+  } finally {
+    await restarted.close();
+  }
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const trace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] };
+    assert.ok(trace.first.some(ms => ms > 0));
+    t.diagnostic('directory-edit revocation slow-fs max delay ms=' + Math.max(...trace.first));
+  }
 });
