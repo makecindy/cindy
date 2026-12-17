@@ -16,7 +16,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendere
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
-import { getActiveDataOwnerPushStamp } from '../../appSessionState.js';
+import { beginAppSessionBoundary, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { MAKER_INVOKE, MAKER_SEND } from '../../maker-ipc/channels.js';
 import { registerRsbWindowIpc } from '../ipc.js';
 import type { RsbWindowController } from '../controller.js';
@@ -533,6 +533,23 @@ describe('right-sidebar-window IPC', () => {
       ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration + 1,
     } })).resolves.toBe('stale-context');
     expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true, userInitiated: false });
+  });
+
+  it('routes ACP child focus once and drops the same request while switching accounts', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const command = {
+      type: 'open-subagents-tab', sessionId: 'parent', focusRunId: 'child', focusProvider: 'acp', focusTab: true,
+    };
+    const click = () => handler({ sender: mainWebContents }, { command, allowOpen: true });
+    await expect(click()).resolves.toBe('routed');
+    const finish = beginAppSessionBoundary();
+    try {
+      await expect(click()).resolves.toBe('stale-context');
+    } finally {
+      finish();
+    }
+    expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true });
   });
 
   it('requires a provider-scoped Subagent focus and forwards the pair together', async () => {
