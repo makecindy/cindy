@@ -284,15 +284,17 @@ export async function runModelGroupBeforeSend(
     const recoveringScheduledBaseline = savedScheduledBaseline !== null;
     const liveAccountId = !row.agentDeviceId && row.providerId
       ? ports.readTaskAccount?.(sessionId, row.providerId, row.sdkSessionId) : undefined;
+    const restoredAccountId = savedScheduledBaseline?.providerId
+      ? savedScheduledBaseline.priorTaskAccounts?.[savedScheduledBaseline.providerId] : undefined;
     const baselineAccountId = (binding ? modelGroupCandidateAccountId(binding.pickedKey) : undefined)
-      ?? savedScheduledBaseline?.accountId ?? undefined;
+      ?? savedScheduledBaseline?.accountId ?? restoredAccountId ?? undefined;
     const baselineMatchesRow = !!savedScheduledBaseline
       && asModelGroupAgentKind(row.agentKind) === asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind))
       && (row.providerId ?? '') === (savedScheduledBaseline.providerId ?? '')
       && (row.model ?? '') === savedScheduledBaseline.model
       && (row.agentDeviceId ?? null) === (savedScheduledBaseline.agentDeviceId === undefined
         ? (row.agentDeviceId ?? null) : savedScheduledBaseline.agentDeviceId)
-      && (liveAccountId ?? null) === (baselineAccountId ?? null)
+      && (baselineAccountId === undefined || (liveAccountId ?? null) === baselineAccountId)
       && (row.effort || null) === (savedScheduledBaseline.effort ?? null)
       && (row.fastMode ?? false) === (savedScheduledBaseline.fastMode ?? false)
       && (savedScheduledBaseline.permissionMode === undefined
@@ -364,7 +366,7 @@ export async function runModelGroupBeforeSend(
           ...(liveAccountId ? { accountId: liveAccountId } : {}),
         });
         if (!retargeted) return { switched: false };
-        bindModelGroupSession(sessionId, binding.selection, liveKey, Date.now(), {
+        bindModelGroupSession(sessionId, binding.selection, alignment.targetKey, Date.now(), {
           completeAlignment: alignment,
           ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
         });

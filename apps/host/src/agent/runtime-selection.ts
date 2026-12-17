@@ -148,6 +148,8 @@ import {
   refreshActiveModelContextSettings,
 } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
+import { readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
+import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
@@ -1222,6 +1224,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
         retireScheduledBaseline,
         retargetScheduledBaseline,
+        readTaskAccount: (sessionId, providerId, nativeSessionId) => pluginEngineKeyFromProviderId(providerId)
+          ? (nativeSessionId
+            ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
+            : readSessionBoundPluginEngineAccount(sessionId, providerId))
+          : (nativeSessionId
+            ? readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId)
+            : readSessionBoundSubscriptionAccount(sessionId, providerId)),
         applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution }) =>
           applySessionRuntimeSelection(
             sid,

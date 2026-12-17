@@ -538,8 +538,38 @@ describe('persisted alignment', () => {
       agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null, accountId: 'acct-single',
     });
     expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
-    expect(readModelGroupSessionBinding('session')?.pickedKey)
-      .toBe(modelGroupCandidateKey({ ...to, accountId: 'acct-single' }));
+    expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(targetKey);
+  });
+
+  it('evaluates a pending alignment from an accountless scheduled baseline with a runtime pin', async () => {
+    prepare();
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retargetScheduledBaseline = vi.fn(async () => true);
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const applySameEngineRoute = vi.fn(async () => ({ effectiveProviderId: to.providerId }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-single',
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      writeSwitchNote: vi.fn(async () => {}),
+      describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+      retargetScheduledBaseline,
+      retireScheduledBaseline,
+    }, 'session', { scheduled: true });
+    expect(result).toMatchObject({ switched: true, decision: { cause: 'alignment', target: to } });
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: to.providerId }));
+    expect(retireScheduledBaseline).toHaveBeenCalledWith('session', rawBaseline, {
+      agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null,
+    });
   });
 
   it('rejects an expired alignment before completing a matching scheduled override', async () => {
