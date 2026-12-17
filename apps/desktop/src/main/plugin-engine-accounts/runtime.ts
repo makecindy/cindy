@@ -1373,7 +1373,7 @@ export async function acquirePluginEngineAccount(
     }) : null;
     weightStep = picked?.weightStep;
     let choice = pinnedTarget ?? picked?.key ?? null;
-    if (!choice && pending.size) return null;
+    if (!choice && pending.size) return { waitFor: Promise.race(pending) };
     let pinned = pinnedTarget !== undefined;
     if (!choice && rebind && binding && boundConfig && !boundConfig.paused) {
       choice = binding.accountId;
@@ -1395,6 +1395,10 @@ export async function acquirePluginEngineAccount(
     if (pinned) {
       const account = group.find(entry => entry.id === choice)
         ?? latest.accounts.find(entry => entry.id === choice);
+      if (pinnedTarget && requireReportedModel && account && !account.paused && !member.modelSupported) {
+        const report = state.statusFlights.get(accountKey(engineKey, pinnedTarget));
+        if (report) return { waitFor: report };
+      }
       if (!account
         || (requireReportedModel && (!member.modelSupported || account.paused || !admissibleFor(member.snapshot, account)))
         || (options.stayOnProvider && (account.paused || accountSuffix(latest, choice) !== ref.suffix || !offersModel(member.snapshot, model)))
@@ -1417,8 +1421,8 @@ export async function acquirePluginEngineAccount(
     return { selected: choice, pinned, reserved, pendingKey };
   };
   let selection = select();
-  while (!selection) {
-    await Promise.race(pending);
+  while ('waitFor' in selection) {
+    await selection.waitFor;
     selection = select();
   }
   if (options.dryRun) return null;

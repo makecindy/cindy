@@ -2165,6 +2165,44 @@ describe('plugin engine account pool', () => {
     await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:t2'])).rejects.toThrow('SUBSCRIPTION_ACCOUNTS_FULL');
   });
 
+  it.each(['supported', 'offline'] as const)('waits for a slow pinned Neon report before resuming (%s)', async result => {
+    const engine = 'antigravity:agy';
+    const providerId = 'acp-plugin:' + engine;
+    const neon = 'gemini-4-neon';
+    const keys = ['task:slow-neon'];
+    h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: 'antigravity', harnessId: 'agy',
+      models: [{ id: 'gemini-4-hydrogen', name: 'Hydrogen' }] }];
+    await updatePluginEnginePool(engine, pool => ({
+      ...pool, accounts: [...pool.accounts, { id: A, paused: false, limit: 4, weight: 1 }],
+    }));
+    h.status.set(A, { state: 'signed-in', models: [neon] });
+    const first = await acquirePluginEngineAccount(providerId, neon, keys, { routedAccountId: A });
+    await first!.bind(keys);
+    first!.release();
+    vi.useFakeTimers();
+    try {
+      await vi.advanceTimersByTimeAsync(61_000);
+      const probe = Promise.withResolvers<Awaited<ReturnType<typeof pluginHarnesses.readPluginHarnessAccountStatus>>>();
+      const read = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear().mockReturnValueOnce(probe.promise);
+      const settled = vi.fn();
+      const resumed = acquirePluginEngineAccount(providerId, neon, keys, { resuming: true });
+      void resumed.then(settled, settled);
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(settled).not.toHaveBeenCalled();
+      probe.resolve(result === 'supported' ? { state: 'signed-in', models: [neon] } : null);
+      if (result === 'supported') {
+        const lease = await resumed;
+        expect(lease).toMatchObject({ accountId: A, pinned: true });
+        lease!.release();
+      } else {
+        await expect(resumed).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      }
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('never falls back to an unverified default for an account-only Antigravity model', async () => {
     const engine = 'antigravity:agy';
     const providerId = 'acp-plugin:' + engine;
