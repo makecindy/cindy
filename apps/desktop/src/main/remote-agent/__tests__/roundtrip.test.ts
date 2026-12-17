@@ -1998,6 +1998,26 @@ describe('remote agent round trip', () => {
     }
   });
 
+  it('cancels remote startup after 30 seconds even when the first RPC never settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const invoked = Promise.withResolvers<void>();
+      const start = createDeviceAgentStarter({
+        remoteInvoke: async () => { invoked.resolve(); return new Promise<never>(() => {}); },
+        rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+        captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+      });
+      const result = start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'startup-timeout', workingDir: project, model: 'm',
+      } });
+      const rejected = expect(result).rejects.toThrow('[REMOTE_AGENT_TIMEOUT]');
+      await invoked.promise;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await rejected;
+      expect(hostSends).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('brings this computer\'s plugin roster, even an empty one, to the agent computer', async () => {
     const host = createHost();
     const invoke = makeDeps(host).invoke;

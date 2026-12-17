@@ -1556,7 +1556,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
   return async (input: StartInput): Promise<AgentSessionHandle> => {
     if (!input.options.sessionId) throw new Error('remote agent sessions require a session id');
     liveDirectGuestSessions.get(input.options.sessionId)?.failedStartCleanup?.();
+    const shared = !!parseProviderShareAgentDeviceId(input.deviceId) || deps.isSharedProviderDevice?.(input.deviceId) === true;
     const attempt = registerPendingRemoteStart(input.options.sessionId);
+    const startupTimer = shared ? undefined : setTimeout(() => {
+      attempt.abort(new Error('[REMOTE_AGENT_TIMEOUT] Remote session startup timed out after 30s.'));
+    }, 30_000);
     let startup!: Promise<AgentSessionHandle>;
     let rejectCancelled!: (error: unknown) => void;
     const cancelled = new Promise<never>((_, reject) => { rejectCancelled = reject; });
@@ -1580,6 +1584,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       }
       throw error;
     } finally {
+      clearTimeout(startupTimer);
       attempt.signal.removeEventListener('abort', onCancel);
       attempt.dispose();
     }
