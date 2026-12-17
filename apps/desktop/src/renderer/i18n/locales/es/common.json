@@ -19958,6 +19958,7 @@
       "addPrToHeader": "Añadir al encabezado",
       "prAlreadyInHeader": "Ya está en el encabezado",
       "prAddedToHeader": "Añadido al encabezado: el estado acompaña a esta tarea.",
+      "prAssociated": "Vinculado a esta tarea",
       "prAssociatedNotInHeader": "Enlazado, fuera del encabezado",
       "prSavedNotInHeader": "Enlace guardado. Los tres espacios del encabezado están ocupados; puedes fijar este PR desde la gestión de PR del encabezado de la tarea.",
       "linkCopied": "Enlace copiado",

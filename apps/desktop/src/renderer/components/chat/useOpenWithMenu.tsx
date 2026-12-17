@@ -5,8 +5,10 @@ import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
 
 import {
   MAX_STATUS_QUERIES,
+  orderSessionPrs,
   parseSessionPrUrl,
   prStatusKey,
+  type PrStatusResult,
   type SessionPrRef,
 } from '@cindy/maker-shared';
 import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
@@ -43,6 +45,21 @@ export interface UseOpenWithMenu {
   menu: ReactElement | null;
 }
 
+function addedPrInHeader(
+  refs: SessionPrRef[],
+  key: string,
+  statuses: ReadonlyMap<string, PrStatusResult>,
+): boolean | null {
+  const added = refs.find((ref) => prStatusKey(ref) === key);
+  if (!added) return null;
+  if (refs.length <= MAX_STATUS_QUERIES) return true;
+  if (!added.pinned && refs.filter((ref) => ref.pinned).length >= MAX_STATUS_QUERIES) return false;
+  if (refs.some((ref) => !statuses.has(prStatusKey(ref)))) return null;
+  return orderSessionPrs(refs, (ref) => ref, (ref) => statuses.get(prStatusKey(ref)))
+    .slice(0, MAX_STATUS_QUERIES)
+    .includes(added);
+}
+
 export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenWithMenu {
   const { t } = useTranslation();
   const [state, setState] = useState<{
@@ -55,7 +72,7 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId);
   const triggerRef = useRef<HTMLElement | null>(null);
   const refs = usePrRefsForSession(sessionId ?? '');
-  const { invalidateRemotePrRefs } = usePrActions();
+  const { getSuccessfulStatusesForSession, subscribePrChanges, invalidateRemotePrRefs } = usePrActions();
   const adding = useRef(false);
   const [busy, setBusy] = useState(false);
   const pr = state ? parseSessionPrUrl(state.url) : null;
@@ -104,16 +121,35 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
       } else {
         result = await window.electronAPI.gitContext.managePrRefs(input);
       }
-      if (isDataOwnerGenerationCurrent(owner)) {
-        const visible =
-          !Array.isArray(result) ||
-          (result as SessionPrRef[])
-            .filter((ref) => ref.removedAt == null && ref.associationSource !== 'legacy')
-            .slice(0, MAX_STATUS_QUERIES)
-            .some((ref) => prStatusKey(ref) === prStatusKey(pr));
-        if (visible) toast.success(t('chat.markdownRenderer.prAddedToHeader'));
-        else toast.info(t('chat.markdownRenderer.prSavedNotInHeader'));
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      const addedMessage = t('chat.markdownRenderer.prAddedToHeader');
+      const savedMessage = t('chat.markdownRenderer.prSavedNotInHeader');
+      if (!Array.isArray(result)) {
+        toast.success(addedMessage);
+        return;
       }
+      const savedRefs = (result as SessionPrRef[]).filter(
+        (ref) => ref.removedAt == null && ref.associationSource !== 'legacy',
+      );
+      const key = prStatusKey(pr);
+      const readPlacement = () => addedPrInHeader(savedRefs, key, getSuccessfulStatusesForSession(requestSessionId));
+      const visible = readPlacement();
+      if (visible !== null) {
+        if (visible) toast.success(addedMessage);
+        else toast.info(savedMessage);
+        return;
+      }
+      const id = toast.info(t('chat.markdownRenderer.prAssociated'), { onClose: () => unsubscribe() });
+      const unsubscribe = subscribePrChanges(() => {
+        if (!isDataOwnerGenerationCurrent(owner)) return unsubscribe();
+        const current = readPlacement();
+        if (current === null) return;
+        unsubscribe();
+        toast.update(id, current ? addedMessage : savedMessage, {
+          variant: current ? 'success' : 'info',
+          duration: 2000,
+        });
+      });
     } catch (error) {
       if (!isDataOwnerGenerationCurrent(owner)) return;
       const code = extractIpcError(error)?.code;

@@ -19790,6 +19790,7 @@
       "addPrToHeader": "Add to Header",
       "prAlreadyInHeader": "Already in Header",
       "prAddedToHeader": "Added to the header — status follows this session.",
+      "prAssociated": "Associated with this session",
       "prAssociatedNotInHeader": "Linked, not in Header",
       "prSavedNotInHeader": "Link saved. The header is full; pin this PR in the session header’s PR manager.",
       "linkCopied": "Link copied",
