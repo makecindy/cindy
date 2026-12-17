@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { i18n } from '@/i18n';
 import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride } from '@/state/workerCreationPrefs';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
@@ -68,6 +70,8 @@ function orderWorker(workerId: string, day: number): WorkerInfo {
 
 afterEach(() => {
   setDataOwnerGeneration(null);
+  remoteProjectsStore.__resetPinnedOriginsForTest();
+  __resetStickySessionOriginForTest();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -660,5 +664,172 @@ describe('Orca team enable progress', () => {
     expect(run.queue.getSnapshot().members[0].progress).toMatchObject({ status: 'uncertain', leadSessionId: lead });
     expect(enableFirst).toHaveBeenCalledOnce();
     expect(createWorker).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('releases a multi-member first-enable run once a later uncertain member is reconciled on the original team (remoteFirstTeam=%s)', async remoteFirstTeam => {
+    hostCreation();
+    setDataOwnerGeneration(`first-enable-reconcile-${remoteFirstTeam}`);
+    vi.spyOn(creationState, 'isOrcaCreationTeamEnded').mockResolvedValue(false);
+    const leadSessionId = 'lead-reconcile';
+    const leadDeviceId = remoteFirstTeam ? 'remote-device' : undefined;
+    if (leadDeviceId) remoteProjectsStore.pinSessionOrigin(leadDeviceId, leadSessionId);
+    const roster = teamWithFirst();
+    const landed = { workerId: 'landed-2', sessionId: 'session-2', label: 'reviewer-2', status: 'idle' as const };
+    const readRoster = vi.fn()
+      .mockResolvedValueOnce(roster)
+      .mockResolvedValueOnce({ ...roster, teamId: 'other-team', workers: [landed] })
+      .mockResolvedValue({ ...roster, workers: [...roster.workers, landed] });
+    const enableFirst = vi.fn(async () => firstCreated(leadSessionId));
+    const append = vi.fn(async (): Promise<OrcaMemberCreationResult> => ({
+      status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Lost reply') },
+    }));
+    const run = orcaTeamEnableRuns.start({
+      translate: key => key,
+      leadSessionId, leadDeviceId, remoteFirstTeam,
+      members, enableFirst, append,
+      readActiveTeamState: async () => enableFirst.mock.calls.length ? roster : noTeam,
+      readRoster,
+    }, draft, vi.fn(), { viewId })!;
+    await run.queue.start();
+    expect(run.queue.getSnapshot().members.map(({ progress }) => progress.status)).toEqual(['created', 'uncertain']);
+
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(isTeamEnableRunBlocking(run)).toBe(true);
+
+    orcaTeamEnableRuns.view(run, viewId);
+    expect(await run.queue.reconcileUncertain()).toBeNull();
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(isTeamEnableRunBlocking(run)).toBe(true);
+
+    orcaTeamEnableRuns.view(run, viewId);
+    expect(await run.queue.reconcileUncertain()).toEqual([{ memberId: 'next', worker: landed }]);
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(isTeamEnableRunBlocking(run)).toBe(false);
+    expect(orcaTeamEnableRuns.getSnapshot().runs).toContain(run);
+
+    await run.queue.retry();
+    expect(append).toHaveBeenCalledOnce();
+
+    const nextAppend = vi.fn(async () => firstCreated(leadSessionId));
+    const appendTeam = { id: roster.teamId!, existingMembers: [] };
+    const followUp = orcaTeamEnableRuns.start({
+      translate: key => key,
+      leadSessionId, leadDeviceId, expectedTeamId: appendTeam.id,
+      members: members.slice(0, 1), readActiveTeamState: async () => roster, append: nextAppend,
+    }, draft, undefined, { viewId, appendTeam });
+    expect(followUp).not.toBeNull();
+    await followUp?.queue.start();
+    expect(nextAppend).toHaveBeenCalledOnce();
+  });
+
+  it('re-blocks if a later retried member turns uncertain after an earlier uncertain member was reconciled and released', async () => {
+    hostCreation();
+    setDataOwnerGeneration('reconcile-then-retry-uncertain');
+    vi.spyOn(creationState, 'isOrcaCreationTeamEnded').mockResolvedValue(false);
+    const leadSessionId = 'lead-three';
+    remoteProjectsStore.pinSessionOrigin('remote-device', leadSessionId);
+    const threeMembers = [
+      ...members,
+      { id: 'third', form, displayName: 'Reviewer 3' },
+    ];
+    const roster = teamWithFirst();
+    const landedSecond = { workerId: 'landed-2', sessionId: 'session-2', label: 'reviewer-2', status: 'idle' as const };
+    let currentWorkers = [...roster.workers, landedSecond];
+    const readRoster = vi.fn(async () => ({ ...roster, workers: currentWorkers }));
+    const enableFirst = vi.fn(async () => firstCreated(leadSessionId));
+    const append = vi.fn()
+      .mockResolvedValueOnce({
+        status: 'uncertain' as const, leadSessionId, error: { code: 'OTHER' as const, cause: new Error('Lost reply 2') },
+      })
+      .mockResolvedValueOnce({
+        status: 'not-created' as const, error: { code: 'OTHER' as const, cause: new Error('Temporary failure 3') },
+      })
+      .mockResolvedValueOnce({
+        status: 'uncertain' as const, leadSessionId, error: { code: 'OTHER' as const, cause: new Error('Lost reply 3') },
+      });
+    const run = orcaTeamEnableRuns.start({
+      translate: key => key,
+      leadSessionId, remoteFirstTeam: true, leadDeviceId: 'remote-device',
+      members: threeMembers, enableFirst, append,
+      readActiveTeamState: async () => enableFirst.mock.calls.length ? { ...roster, workers: currentWorkers } : noTeam,
+      readRoster,
+    }, draft, vi.fn(), { viewId })!;
+    await run.queue.start();
+    expect(run.queue.getSnapshot().members.map(({ progress }) => progress.status)).toEqual(['created', 'uncertain', 'not-created']);
+
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(isTeamEnableRunBlocking(run)).toBe(false);
+
+    currentWorkers = [...roster.workers];
+    await run.queue.retry();
+    expect(append).toHaveBeenCalledTimes(3);
+    expect(run.queue.getSnapshot().members.map(({ progress }) => progress.status)).toEqual(['created', 'uncertain', 'uncertain']);
+    expect(isTeamEnableRunBlocking(run)).toBe(true);
+
+    const landedThird = { workerId: 'landed-3', sessionId: 'session-3', label: 'reviewer-3', status: 'idle' as const };
+    currentWorkers = [...roster.workers, landedThird];
+    orcaTeamEnableRuns.view(run, viewId);
+    expect(await run.queue.reconcileUncertain()).toEqual([{ memberId: 'third', worker: landedThird }]);
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(isTeamEnableRunBlocking(run)).toBe(false);
+  });
+
+  it('keeps an uncertain first member blocked on complete even when label-matched and clears remote tracking on external team end', async () => {
+    hostCreation();
+    setDataOwnerGeneration('uncertain-first-and-external-end');
+    const isEnded = vi.spyOn(creationState, 'isOrcaCreationTeamEnded').mockResolvedValue(false);
+    const leadSessionId = 'remote-lead-first';
+    const leadDeviceId = 'remote-device';
+    remoteProjectsStore.pinSessionOrigin(leadDeviceId, leadSessionId);
+    const roster = teamWithFirst();
+    const enableFirst = vi.fn(async (): Promise<OrcaMemberCreationResult> => ({
+      status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Lost first reply') },
+    }));
+    const run = orcaTeamEnableRuns.start({
+      translate: key => key,
+      leadSessionId, leadDeviceId, remoteFirstTeam: true,
+      members, enableFirst, append: requestCreateOrcaMember,
+      readActiveTeamState: async () => noTeam,
+      readRoster: async () => roster,
+    }, draft, vi.fn(), { viewId })!;
+    await run.queue.start();
+    expect(run.queue.getSnapshot().reconciliation).toEqual([{ memberId: 'first', worker: roster.workers[0] }]);
+
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(isTeamEnableRunBlocking(run)).toBe(true);
+    expect(orcaTeamEnableRuns.tracksRemoteFirstEnable(leadSessionId, leadDeviceId)).toBe(true);
+
+    orcaTeamEnableRuns.view(run, viewId);
+    expect(await orcaTeamEnableRuns.leaveUncertainRemoteTeam(run, viewId)).toBe(true);
+    expect(isTeamEnableRunBlocking(run)).toBe(false);
+
+    const secondLead = 'remote-lead-ended';
+    remoteProjectsStore.pinSessionOrigin(leadDeviceId, secondLead);
+    const landed = { workerId: 'landed-2', sessionId: 'session-2', label: 'reviewer-2', status: 'idle' as const };
+    const threeMembers = [...members, { id: 'third', form, displayName: 'Reviewer 3' }];
+    const enableSecond = vi.fn(async () => firstCreated(secondLead));
+    const appendSecond = vi.fn()
+      .mockResolvedValueOnce({
+        status: 'uncertain' as const, leadSessionId: secondLead, error: { code: 'OTHER' as const, cause: new Error('Lost reply') },
+      })
+      .mockResolvedValueOnce({
+        status: 'not-created' as const, error: { code: 'OTHER' as const, cause: new Error('Temporary failure') },
+      });
+    const endedRun = orcaTeamEnableRuns.start({
+      translate: key => key,
+      leadSessionId: secondLead, leadDeviceId, remoteFirstTeam: true,
+      members: threeMembers, enableFirst: enableSecond, append: appendSecond,
+      readActiveTeamState: async () => enableSecond.mock.calls.length ? roster : noTeam,
+      readRoster: async () => ({ ...roster, workers: [...roster.workers, landed] }),
+    }, draft, vi.fn(), { viewId })!;
+    await endedRun.queue.start();
+    expect(endedRun.queue.getSnapshot().reconciliation).toEqual([{ memberId: 'next', worker: landed }]);
+    expect(endedRun.queue.canRetry('third')).toBe(true);
+    expect(orcaTeamEnableRuns.tracksRemoteFirstEnable(secondLead, leadDeviceId)).toBe(true);
+    isEnded.mockResolvedValueOnce(true);
+    await orcaTeamEnableRuns.complete(endedRun, viewId);
+    expect(isTeamEnableRunBlocking(endedRun)).toBe(false);
+    expect(endedRun.queue.canRetry('third')).toBe(false);
+    expect(orcaTeamEnableRuns.tracksRemoteFirstEnable(secondLead, leadDeviceId)).toBe(false);
   });
 });

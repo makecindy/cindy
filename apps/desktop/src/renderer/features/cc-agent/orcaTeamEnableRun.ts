@@ -111,6 +111,7 @@ const runState = new Map<TeamEnableRun, {
   backgrounded: boolean;
   teamEnded: boolean;
   released: boolean;
+  releasedUncertainIds: Set<string>;
   card: TeamChatCard | null;
   newTask: boolean;
   pendingNewTaskView: boolean;
@@ -140,9 +141,11 @@ subscribeDataOwnerGeneration(() => {
 });
 
 export function isTeamEnableRunBlocking(run: TeamEnableRun) {
+  const state = runState.get(run);
   const current = run.queue.getSnapshot();
-  return current.status !== 'finished' || (!runState.get(run)?.released
-    && current.members.some(({ progress }) => progress.status === 'uncertain'));
+  return current.status !== 'finished' || (!state?.released
+    && current.members.some(({ id, progress }) =>
+      progress.status === 'uncertain' && !state?.releasedUncertainIds.has(id)));
 }
 
 export function isTeamEnableRunForSession(run: TeamEnableRun, sessionId: string, deviceId: string | null | undefined = getStickySessionDeviceId(sessionId)) {
@@ -172,7 +175,7 @@ function dismissRun(run: TeamEnableRun, viewId: string) {
   if (!isViewing(run, viewId)) return;
   const state = runState.get(run);
   if (!state) return;
-  if (isTeamEnableRunBlocking(run) || state.released || state.card) {
+  if (isTeamEnableRunBlocking(run) || state.released || state.releasedUncertainIds.size > 0 || state.card) {
     backgroundView(viewId);
   } else {
     removeRun(run);
@@ -249,6 +252,7 @@ export const orcaTeamEnableRuns = {
       backgrounded: false,
       teamEnded: false,
       released: false,
+      releasedUncertainIds: new Set<string>(),
       card: null as TeamChatCard | null,
       newTask: !input.single && viewId === undefined,
       pendingNewTaskView: !input.single && viewId === undefined,
@@ -453,20 +457,36 @@ export const orcaTeamEnableRuns = {
     if (!state || !isViewing(run, viewId)) return;
     const { queue } = run;
     const current = queue.getSnapshot();
+    const canReleaseReconciled = (snap: OrcaMemberCreationQueueSnapshot) =>
+      snap.status === 'finished' && snap.members.every(({ id, progress }) =>
+        progress.status !== 'uncertain'
+        || state.releasedUncertainIds.has(id)
+        || snap.reconciliation?.some(match => match.memberId === id));
     if (current.status === 'finished' && isTeamEnableRunBlocking(run)) {
-      if ((run.appendTeam || run.single) && current.members.every(({ id, progress }) =>
-        progress.status !== 'uncertain' || current.reconciliation?.some(match => match.memberId === id))) {
-        state.released = true;
+      if ((run.appendTeam || run.single) && canReleaseReconciled(current)) {
+        for (const { id, progress } of current.members) {
+          if (progress.status === 'uncertain') state.releasedUncertainIds.add(id);
+        }
         dismissRun(run, viewId);
         return;
       }
       const ended = state.teamEnded || await queue.confirmTeamEnded(state.deviceId ?? null);
       if (runState.get(run) !== state) return;
       if (ended || state.teamEnded) {
+        state.teamEnded = true;
         queue.stop('team-changed');
         state.released = true;
         state.backgrounded = true;
         publish({ ...snapshot, viewing: isViewing(run, viewId) ? null : snapshot.viewing });
+        return;
+      }
+      const latest = queue.getSnapshot();
+      if (latest.members[0]?.progress.status === 'created' && canReleaseReconciled(latest)) {
+        for (const { id, progress } of latest.members) {
+          if (progress.status === 'uncertain') state.releasedUncertainIds.add(id);
+        }
+        if (isViewing(run, viewId)) dismissRun(run, viewId);
+        else publish({ ...snapshot });
         return;
       }
     }
