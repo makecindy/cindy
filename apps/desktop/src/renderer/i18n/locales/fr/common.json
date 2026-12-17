@@ -11670,7 +11670,7 @@
       "dialog": {
         "createTitle": "Ajouter un serveur MCP",
         "editTitle": "Modifier le serveur MCP",
-        "desc": "Connectez un service distant ou un programme local. L’enregistrement n’interrompt pas les appels en cours. La prochaine connexion utilisera la nouvelle configuration.",
+        "desc": "Connectez un service distant HTTP/SSE ou un programme local stdio. Les sessions en cours compatibles synchronisent les nouveaux outils dès qu’elles sont inactives ou au tour suivant. Les appels en cours se poursuivent après l’enregistrement des modifications. La prochaine connexion utilisera la nouvelle configuration.",
         "embeddedGuide": "Ton assistant a ouvert ce formulaire pour configurer MCP pour la tâche en cours. Suis les instructions du fournisseur de services pour vérifier les informations préremplies, compléter les champs manquants et enregistrer la configuration.",
         "teammateDesc": "Connectez un service distant ou un programme local. Après l'enregistrement, votre ami l'ajoute à ses outils et peut l'utiliser dès le prochain message de cette conversation, sans nouvelle tâche."
       },

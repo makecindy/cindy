@@ -11568,7 +11568,7 @@
       "dialog": {
         "createTitle": "MCP-Server hinzufügen",
         "editTitle": "MCP-Server bearbeiten",
-        "desc": "Verbinde einen Remote-Dienst oder ein lokales Programm. Laufende Aufrufe bleiben beim Speichern unberührt. Für die nächste Verbindung gelten die neuen Einstellungen.",
+        "desc": "Verbinde einen HTTP/SSE-Dienst oder ein lokales stdio-Programm. Unterstützte laufende Sitzungen synchronisieren neue Werkzeuge im Leerlauf oder in der nächsten Runde. Laufende Aufrufe gehen nach dem Speichern weiter. Die neuen Einstellungen gelten ab der nächsten Verbindung.",
         "embeddedGuide": "Dein Assistent hat dieses Formular geöffnet, um MCP für die aktuelle Aufgabe einzurichten. Prüfe die vorausgefüllten Angaben anhand der Anleitung des Anbieters, ergänze fehlende Angaben und speichere die Konfiguration.",
         "teammateDesc": "Verbinde einen Remote-Dienst oder ein lokales Programm. Nach dem Speichern fügt dein Freund ihn seinen Werkzeugen hinzu und kann ihn ab der nächsten Nachricht in diesem Chat nutzen; eine neue Aufgabe ist nicht nötig."
       },

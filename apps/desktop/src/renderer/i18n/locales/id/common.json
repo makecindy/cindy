@@ -11552,7 +11552,7 @@
       "dialog": {
         "createTitle": "Tambah server MCP",
         "editTitle": "Ubah server MCP",
-        "desc": "Hubungkan layanan jarak jauh atau program lokal. Menyimpan pengaturan tidak mengganggu panggilan yang sedang berlangsung. Koneksi berikutnya akan menggunakan pengaturan baru.",
+        "desc": "Hubungkan layanan HTTP/SSE jarak jauh atau program stdio lokal. Sesi berjalan yang didukung menyinkronkan alat baru saat tidak aktif atau pada giliran berikutnya. Setelah perubahan disimpan, panggilan yang sedang berlangsung tetap berjalan dan koneksi berikutnya menggunakan pengaturan baru.",
         "embeddedGuide": "Asistenmu membuka formulir ini untuk menyiapkan MCP bagi tugas saat ini. Ikuti petunjuk penyedia layanan untuk memeriksa detail yang sudah terisi, lengkapi yang kosong, lalu simpan konfigurasinya.",
         "teammateDesc": "Hubungkan layanan jarak jauh atau program lokal. Setelah disimpan, rekanmu menambahkannya ke alat miliknya dan bisa memakainya mulai pesan berikutnya di obrolan ini, tanpa perlu membuat tugas baru."
       },

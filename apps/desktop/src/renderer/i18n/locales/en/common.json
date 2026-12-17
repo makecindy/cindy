@@ -11567,7 +11567,7 @@
       "dialog": {
         "createTitle": "Add MCP server",
         "editTitle": "Edit MCP server",
-        "desc": "Connect a remote service or a local program. Saving leaves calls in progress undisturbed. The next connection uses the new settings.",
+        "desc": "Connect a remote HTTP/SSE service or a local stdio program. Supported running sessions sync new tools when idle or on the next turn. When you save changes, calls in progress continue and the next connection uses the new settings.",
         "embeddedGuide": "Your assistant opened this form to set up MCP for the current session. Follow the service provider’s instructions to check any prefilled details, fill in what’s missing, and save the configuration.",
         "teammateDesc": "Connect a remote service or a local program. After saving, your buddy adds it to their tools and can use it from the next message in this chat, with no new session needed."
       },
