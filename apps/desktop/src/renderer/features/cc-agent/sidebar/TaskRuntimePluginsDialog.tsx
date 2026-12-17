@@ -8,6 +8,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import type { Session } from '@/lib/ccAgent.types';
 import { GHOST_CONTROL_POINTS, type GhostControlPointCandidate, type GhostControlPointFailureAction } from '../../../../shared/ghost';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../../shared/pluginEngines';
+import { isProviderShareAgentDeviceId } from '../../../../shared/providerShare';
 import { RUNTIME_PLUGIN_POINTS, type RuntimePluginPoint, type RuntimePluginSettings } from '../../../../shared/pluginRuntime';
 
 export function TaskRuntimePluginsDialog({ session, onDismiss }: { session: Session; onDismiss(): void }) {
@@ -53,7 +54,9 @@ export function TaskRuntimePluginsDialog({ session, onDismiss }: { session: Sess
         <div className="flex min-h-0 flex-col gap-5 overflow-y-auto">
           {RUNTIME_PLUGIN_POINTS.map(point => {
             const selected = settings[point] ?? [];
-            const list = [...(candidates[point] ?? [])];
+            const remoteApproval = point === 'will-tool-call' && !!session.agentDeviceId
+              && !session.remoteHostId && !isProviderShareAgentDeviceId(session.agentDeviceId);
+            const list = (candidates[point] ?? []).filter(item => !remoteApproval || item.remoteToolApproval);
             for (const target of selected) if (!list.some(item => item.pluginId === target.pluginId)) {
               list.push({ pluginId: target.pluginId, name: t('scheduler.editor.preRunPlugin.unavailable') });
             }
@@ -62,13 +65,13 @@ export function TaskRuntimePluginsDialog({ session, onDismiss }: { session: Sess
             const isAcp = (session.agentKind as string) === 'acp' || session.providerId?.startsWith('acp-plugin:') === true;
             const hostProvider = pluginEngineHostProviderIdFromProviderId(session.providerId);
             const managedAcp = isAcp && hostProvider && !hostProvider.startsWith('byok-');
-            const unsupported = nativeToolHook && (session.agentKind === 'codex' || isAcp || !!session.remoteHostId || !!session.agentDeviceId)
+            const unsupported = nativeToolHook && !remoteApproval && (session.agentKind === 'codex' || isAcp || !!session.remoteHostId || !!session.agentDeviceId)
               || point === 'will-model-request' && ((isAcp && !managedAcp) || !!session.remoteHostId || !!session.agentDeviceId)
               || point === 'system-prompt' && session.agentKind === 'pi' && !!session.agentDeviceId;
             const spec = GHOST_CONTROL_POINTS[point];
             return <fieldset key={point} disabled={busy || !loaded} className="flex flex-col gap-2">
               <legend className="mb-2 text-14 font-medium text-[var(--text-primary)]">{t(`settings.ghosts.perm.${spec.labelKey}`)}</legend>
-              {(point === 'will-model-request' || point === 'will-compose-context' || point === 'will-search-memory' || nativeToolHook) && <p className="text-13 leading-5 text-[var(--text-secondary)]">{t(`settings.ghosts.perm.${spec.detailKey}`)}</p>}
+              {(point === 'will-model-request' || point === 'will-compose-context' || point === 'will-search-memory' || nativeToolHook) && <p className="text-13 leading-5 text-[var(--text-secondary)]">{t(remoteApproval ? 'runtimePlugins.remoteApproval' : `settings.ghosts.perm.${spec.detailKey}`)}</p>}
               {unsupported && <p className="text-13 leading-5 text-[var(--text-secondary)]">{t(nativeToolHook ? 'runtimePlugins.nativeHooksUnsupported' : point === 'system-prompt' ? 'runtimePlugins.promptUnsupported' : 'runtimePlugins.unsupported')}</p>}
               {list.map(plugin => {
                 const target = selected.find(item => item.pluginId === plugin.pluginId);

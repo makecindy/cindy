@@ -66,6 +66,7 @@ import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../
 import { readProviderGroupBinding } from '../../provider-group/bindings.desktop.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
 import type { RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
+import type { RemotePluginPort } from './pluginController.js';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeaseDeadline,
   trackActiveSharedTaskProbe, trackLiveSharedTaskTarget, rememberSharedTaskAuthorization, forgetSharedTaskAuthorization,
   captureSharedTaskAuthorizationCheck } from './providerShareTaskLocation.js';
@@ -73,6 +74,7 @@ import { readStartupRecoveryRemainingMs } from '../../../shared/sharedTaskRecove
 import { workingDirEquals } from '../../../shared/workingDir.js';
 
 export interface DeviceAgentServiceDeps {
+  remotePlugins?: RemotePluginPort;
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
@@ -803,6 +805,13 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
     const handle = await startRemoteAgentSession(input.agentKind, opts, {
       readProviderGroupBinding: id => readProviderGroupBinding(id),
+      ...(deps.remotePlugins && sessionId && !opts[LOCAL_AGENT_CLIENT] ? {
+        remotePlugins: {
+          port: deps.remotePlugins,
+          isAuthorized: () => !shared && !isScopedPeer(input.deviceId) && runTarget === input.deviceId
+            && activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending(),
+        },
+      } : {}),
       startupSignal: attempt.signal,
       ...(pinned ? { requiredNativeSessionId: pinned.nativeId } : {}),
       assertStartupCurrent: requireCurrent,

@@ -326,7 +326,7 @@ it.each(['Claude JSON', 'Claude SSE', 'Codex HTTP', 'Codex WebSocket'].flatMap(r
     const control = createRuntimePluginControl({
       readSettings, captureOwner: () => () => true,
       screen: async (_, data) => {
-        if ('requestId' in data && data.requestId && data.requestStartedAt) {
+        if ('requestStartedAt' in data && data.requestId && data.requestStartedAt) {
           seen.push({ requestId: data.requestId, requestStartedAt: data.requestStartedAt });
         }
         if (!claude && child && 'request' in data && data.request) {

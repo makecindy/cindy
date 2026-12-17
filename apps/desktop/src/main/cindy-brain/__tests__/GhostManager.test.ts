@@ -186,6 +186,32 @@ it('updates notification candidates through actual installation mutations', asyn
   await expect(manager.listNotificationCandidatesAsync()).resolves.toEqual([]);
 });
 
+it('keeps remote point approvals across updates without extending them to newly declared points', async () => {
+  const declared = (version: string, remote?: string[]) => ({ ...goodManifest('observer'), version, slots: ['tool', 'subscribe'],
+    subscribe: { topics: ['turn'], hooks: ['will-tool-call'], ...(remote ? { remote } : {}) } });
+  const approvals = async () => {
+    const [listed] = manager.list();
+    const key = installedGhostStoragePart(listed!);
+    const [candidate] = await manager.listNotificationCandidatesAsync();
+    return [listed, candidate, manager.findInstalledInstance(key), manager.readInstalledInstanceTarget(key)]
+      .map(ghost => ghost!.approvedRemotePoints);
+  };
+  const update = async (name: string, manifest: Record<string, unknown>, approvedRemotePoints?: string[]) =>
+    expect(await manager.update(await makeCindy(name, manifest), { namespace: null, approvedRemotePoints,
+      expectedInstalledApproval: ghostInstallApprovalToken(manager.list()[0]!.approval) })).toMatchObject({ ghost: { enabled: true } });
+
+  await manager.install(await makeCindy('v1.cindy', declared('1.0.0', ['usage'])), { namespace: null });
+  expect(await approvals()).toEqual([undefined, undefined, undefined, undefined]);
+  await update('v2.cindy', declared('2.0.0', ['usage']), ['usage']);
+  expect(await approvals()).toEqual([['usage'], ['usage'], ['usage'], ['usage']]);
+  await update('v3.cindy', declared('3.0.0', ['usage', 'tool-approval']));
+  expect(await approvals()).toEqual([['usage'], ['usage'], ['usage'], ['usage']]);
+  await update('v4.cindy', declared('4.0.0'));
+  expect(await approvals()).toEqual([undefined, undefined, undefined, undefined]);
+  await update('v5.cindy', declared('5.0.0', ['usage']));
+  expect(await approvals()).toEqual([undefined, undefined, undefined, undefined]);
+});
+
 describe('official simulator identity migration', () => {
   it.each(['prepared', 'backed-up', 'placed', 'committed'] as const)(
     'recovers an interrupted rename at %s without duplicating the installed instance', async phase => {

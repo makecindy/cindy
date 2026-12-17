@@ -30,6 +30,18 @@
 首次连接先分页读取所需历史；事件顺序号只属于当次宿主运行，不能用作跨重启游标。
 停用、卸载、移除声明、更新安装或账号切换后，旧缓冲不会继续投递给新安装或新账号。
 
+### 同账号跨电脑任务的用量
+
+在任务所在电脑上声明以下订阅。执行电脑无需安装插件。
+
+```json
+{ "slots": ["subscribe"], "subscribe": { "topics": ["turn"], "remote": ["usage"] } }
+```
+
+当另一台电脑在本轮结束时报告用量，宿主通过 `turn` 异步投递 `did-remote-usage`。数据为 `{sessionId, agent, usage}`。
+`usage` 只包含本轮实际提供的 `inputTokens`、`outputTokens`、`cacheReadTokens` 和 `cacheCreationTokens`。缺失的计数保持未知，不补零。
+这是同一轮消耗的远端统计，勿与 `did-turn-end` 中的用量重复累加。该订阅不授予[工具审批](plugin-control-points.md)能力。
+
 ### 输入区快照（Desktop）
 
 在清单声明 `subscribe.topics: ["composer-state"]` 和 `mcpApps.host.capabilities: ["draft","context"]`。

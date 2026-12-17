@@ -302,6 +302,19 @@ Cindy 原有结果与插件结果各保留自身排序，交替合并
 原有检索仍正常返回；这个节点只有“照常检索”的出错策略。源任务／账号失效后丢弃迟到结果。
 Claude Code、Codex、Pi 都复用同一个检索入口；多插件仅调用任务实际选择的提供者。
 
+### 同账号跨电脑任务的工具审批
+
+任务和插件在 A，执行引擎在 B。插件在 A 声明以下能力，用户批准安装并在「任务插件」中选中后才参与审批。B 无需安装插件。
+
+```json
+{ "slots": ["subscribe"], "subscribe": { "hooks": ["will-tool-call"], "remote": ["tool-approval"] } }
+```
+
+只有 B 向 A 发起工具权限请求时，插件才会收到审批事件。自动执行的工具不经过此入口。用 `msg.data.remoteApproval === true` 区分远端审批和本机工具调用。
+远端 `will-tool-call` 的数据为 `{sessionId, remoteApproval: true, phase: "call", agent, toolName, requestId}`，不传工具参数、工具结果或模型正文。
+返回 `block` 可以阻止本次调用。`allow` 只让宿主继续原审批流程，插件不能替用户授权或修改工具输入。共享供应商和 SSH 不支持此入口。
+统计用量可以[单独订阅](plugin-event-subscriptions.md)，无需申请工具审批。
+
 ### 原生工具生命周期
 
 在 `subscribe.hooks` 声明 `will-tool-call` / `did-tool-result`，再由用户在现有「任务插件」中选择。

@@ -302,7 +302,7 @@ export interface RemoteAgentHandleController {
   onIdleReclaimed(onDrained: (unfinished: boolean) => void): void;
   afterQueuedEvents(onDrained: () => void): void;
   hasActiveTurn(): boolean;
-  confirm(request: LocalConfirmation, signal?: AbortSignal): Promise<ExecutorConfirmation>;
+  confirm(request: LocalConfirmation, signal?: AbortSignal, requestId?: string): Promise<ExecutorConfirmation>;
   readState(): Readonly<Record<string, unknown>>;
   isQuiet(): boolean;
   onReconnected(started: RemoteStartedInfo, runId?: string): void;
@@ -1092,10 +1092,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       }
       return null;
     },
-    async confirm(request, signal) {
+    async confirm(request, signal, reviewedRequestId) {
       if (!resolver || disposed || signal?.aborted) return false;
       const { onTrustShare, ...publicRequest } = request;
-      const requestId = deps.newId();
+      const requestId = reviewedRequestId ?? deps.newId();
       const trust = onTrustShare ? registerSharedProviderTrustAction(requestId, onTrustShare) : null;
       try {
         const decision = await resolver({ ...publicRequest, kind: 'permission', requestId }, signal);

@@ -17,6 +17,8 @@ export default {
     'removed-selection': { about: 'An uninstalled selected provider remains visible and clearable' },
     'native-tools': { about: 'Native tool call and result controls in the existing task-plugins dialog; scene data only' },
     'native-tools-codex': { about: 'Codex is explicitly unsupported and tool controls cannot be enabled; scene data only' },
+    'native-tools-remote': { about: 'Only opted-in approval plugins can be selected for another computer' },
+    'native-tools-remote-share': { about: 'Shared providers cannot enable remote tool approval' },
   },
   async check(page, ui) {
     const entry = page.getByRole('menuitem', { name: await ui.t('runtimePlugins.title'), exact: true });
@@ -26,6 +28,21 @@ export default {
     }
     await entry.click();
     await page.getByRole('dialog').waitFor();
+    if (ui.case.startsWith('native-tools-remote')) {
+      const approval = page.getByRole('checkbox', { name: 'Remote approval plugin', exact: true });
+      await approval.waitFor();
+      const shared = ui.case === 'native-tools-remote-share';
+      assert.equal(await approval.isDisabled(), shared);
+      assert.equal(await page.getByText(await ui.t('runtimePlugins.remoteApproval'), { exact: true }).count(), shared ? 0 : 1);
+      for (const box of await page.getByRole('checkbox', { name: 'Tool fixture plugin', exact: true }).all()) {
+        assert.equal(await box.isDisabled(), true);
+      }
+      if (!shared) {
+        await approval.check();
+        assert.equal(await approval.isChecked(), true);
+      }
+      return;
+    }
     if (ui.case.startsWith('native-tools')) {
       assert.equal(await page.getByRole('group').count(), 2);
       assert.equal(await page.getByRole('checkbox', { name: 'Tool fixture plugin', exact: true }).count(), 2);

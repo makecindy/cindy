@@ -6,6 +6,8 @@ import {
   type GhostCindyModelsAction,
   declaredGhostControlPoints,
   declaredGhostHarnesses,
+  declaredGhostRemotePoints,
+  type GhostRemotePluginPoint,
   GHOST_CONTROL_POINTS,
   isByokAcpBridgeManifest,
   type GhostControlPointId,
@@ -153,6 +155,17 @@ export function confirmedRuntimeDefaultOn(
   const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
   return shown?.some(item => item.key === 'runtime-default-on') ?? false;
+}
+
+export function confirmedRemotePoints(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost | null | undefined,
+  next: GhostManifest,
+): GhostRemotePluginPoint[] {
+  if (decision.mode !== 'confirmed') return [];
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
+  const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
+  return declaredGhostRemotePoints(next).filter(point => shown?.some(item => item.key === `subscribe:remote:${point}`));
 }
 
 function confirmedByokModelRelay(
@@ -517,6 +530,7 @@ export function verifyGhostPackageApproval(
     approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
     approvedByokModelRelay: confirmedByokModelRelay(decision, receiver, manifest),
     approvedRuntimeDefaultOn: confirmedRuntimeDefaultOn(decision, receiver, manifest),
+    approvedRemotePoints: confirmedRemotePoints(decision, receiver, manifest),
     approvedComposerPet: confirmedComposerPet(decision, receiver, manifest),
     approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
     observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),

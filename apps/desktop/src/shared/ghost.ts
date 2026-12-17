@@ -538,6 +538,24 @@ export interface GhostSubscribeNeeds {
   topics?: GhostSubscribeTopic[];
   hooks?: GhostSubscribeHook[];
   defaultOn?: true;
+  remote?: GhostRemotePluginPoint[];
+}
+
+export const GHOST_REMOTE_PLUGIN_POINTS = ['usage', 'tool-approval'] as const;
+export type GhostRemotePluginPoint = (typeof GHOST_REMOTE_PLUGIN_POINTS)[number];
+
+export function declaredGhostRemotePoints(manifest: Pick<GhostManifest, 'subscribe'>): GhostRemotePluginPoint[] {
+  const subscribe = manifest.subscribe;
+  return GHOST_REMOTE_PLUGIN_POINTS.filter((point) => subscribe?.remote?.includes(point) === true &&
+    (point === 'usage' ? subscribe.topics?.includes('turn') : subscribe.hooks?.includes('will-tool-call')) === true);
+}
+
+export function ghostRemotePointActive(
+  ghost: Pick<InstalledGhost, 'enabled' | 'manifest' | 'approval' | 'approvedRemotePoints'>,
+  point: GhostRemotePluginPoint,
+): boolean {
+  return ghost.enabled === true && ghost.approval?.state === 'approved' &&
+    declaredGhostRemotePoints(ghost.manifest).includes(point) && ghost.approvedRemotePoints?.includes(point) === true;
 }
 
 export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['will-model-request', 'did-tool-result'];
@@ -1104,6 +1122,7 @@ export interface InstalledGhost {
   approvedByokModelRelay?: string[];
   deferredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
+  approvedRemotePoints?: GhostRemotePluginPoint[];
   approvedComposerPet?: string;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -1565,6 +1584,10 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
   const harnesses = declaredGhostHarnesses(manifest);
   if (manifest.subscribe?.defaultOn) items.push({ key: 'runtime-default-on', kind: 'subscribe',
     labelKey: 'runtimeDefaultOn', detailKey: 'runtimeDefaultOnDetail' });
+  for (const point of declaredGhostRemotePoints(manifest)) {
+    const labelKey = point === 'usage' ? 'subscribeRemoteUsage' : 'subscribeRemoteToolApproval';
+    items.push({ key: `subscribe:remote:${point}`, kind: 'subscribe', labelKey, detailKey: `${labelKey}Detail` });
+  }
   if (harnesses.length > 0) {
     items.unshift({
       key: 'harnesses',
@@ -2059,8 +2082,14 @@ function withoutUnapprovedControlPoints(installed: InstalledGhost): GhostManifes
 
 function withoutUnapprovedDefaultOn(subscribe: GhostManifest['subscribe'], installed: InstalledGhost): GhostManifest['subscribe'] {
   if (!subscribe?.defaultOn || installed.approvedRuntimeDefaultOn === true) return subscribe;
-  const rest: GhostManifest['subscribe'] = { hooks: subscribe.hooks, topics: subscribe.topics };
+  const rest: GhostManifest['subscribe'] = { hooks: subscribe.hooks, topics: subscribe.topics, remote: subscribe.remote };
   return rest.hooks || rest.topics ? rest : undefined;
+}
+
+function withoutUnapprovedRemotePoints(subscribe: GhostManifest['subscribe'], installed: InstalledGhost): GhostManifest['subscribe'] {
+  return subscribe?.remote
+    ? { ...subscribe, remote: subscribe.remote.filter((point) => installed.approvedRemotePoints?.includes(point) === true) }
+    : subscribe;
 }
 
 function withoutUnapprovedHarnesses(installed: InstalledGhost): GhostManifest['harnesses'] {
@@ -2100,7 +2129,7 @@ export function diffInstalledGhostPermissionItems(
       cindy: installed.manifest.cindy ? { ...installed.manifest.cindy,
         models: declaredGhostCindyModelActions(installed.manifest).filter(action => installed.approvedCindyModelActions?.includes(action)),
       } : undefined,
-      subscribe: withoutUnapprovedDefaultOn(withoutUnapprovedControlPoints(installed), installed),
+      subscribe: withoutUnapprovedRemotePoints(withoutUnapprovedDefaultOn(withoutUnapprovedControlPoints(installed), installed), installed),
       tools: withoutUnapprovedAutoTools(installed),
       harnesses: withoutUnapprovedHarnesses(installed),
       fileOpener: installed.approvedFileOpenerExtensions?.length
@@ -4762,7 +4791,7 @@ function validateGhostManifestInput(
       return { ok: false, reason: '声明了 subscribe 订阅详单但 slots 未包含 "subscribe"' };
     }
     const subRaw = raw.subscribe as Record<string, unknown>;
-    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn']);
+    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn', 'remote']);
     for (const field of ['topics', 'hooks'] as const) {
       const listRaw = subRaw[field];
       if (listRaw === undefined) continue;
@@ -4797,8 +4826,23 @@ function validateGhostManifestInput(
         };
       }
     }
+    if (subRaw.remote !== undefined) {
+      const remote: unknown = subRaw.remote;
+      const validRemote = Array.isArray(remote) && remote.length > 0 && new Set(remote).size === remote.length &&
+        remote.every((item) => typeof item === 'string' && GHOST_SLOT_NAME_RE.test(item)) &&
+        (!remote.includes('usage') || subscribe.topics?.includes('turn') === true) &&
+        (!remote.includes('tool-approval') || subscribe.hooks?.includes('will-tool-call') === true);
+      if (validRemote) {
+        subscribe.remote = [...remote] as GhostRemotePluginPoint[];
+      } else if (!preserveHistoricalTasks && !preserveHistoricalParameterSize) {
+        return {
+          ok: false,
+          reason: 'subscribe.remote 必须是不重复的非空标识数组；usage 需要同时订阅 topics 的 turn，tool-approval 需要同时声明 hooks 的 will-tool-call',
+        };
+      }
+    }
     if (Object.keys(subscribe).length === 0) {
-      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined && subRaw.remote === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
       subscribe = undefined;
     }
     if (subscribe?.hooks?.some((hook) => (GHOST_MESSAGE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
@@ -6202,6 +6246,7 @@ export interface GhostEventSourceCandidate {
 export interface GhostControlPointCandidate {
   pluginId: string;
   name: string;
+  remoteToolApproval?: true;
 }
 
 export interface GhostControlPointInfo {
@@ -7187,6 +7232,7 @@ export type GhostDidEventName =
   | 'did-turn-start'
   | 'did-turn-end'
   | 'did-subagent-usage'
+  | 'did-remote-usage'
   | 'did-session-created'
   | 'did-session-archived'
   | 'did-session-switched'
@@ -7214,6 +7260,17 @@ export interface GhostEventTurnEndData extends GhostEventTurnStartData {
 
 export interface GhostEventSubagentUsageData extends GhostEventTurnStartData {
   requests: GhostTurnUsageSegment[];
+}
+
+export interface GhostEventRemoteUsageData {
+  sessionId: string;
+  agent: string;
+  usage: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
+  };
 }
 
 export interface GhostTurnUsageSegment {
@@ -7252,7 +7309,7 @@ export interface GhostEventInteractionActivityData {
 export type GhostEventActivityData = GhostEventThinkingData | GhostEventInteractionActivityData;
 
 export type GhostDidEventData =
-  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
+  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventRemoteUsageData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
   GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
 export interface GhostNativeRecoveryData {
   sessionId: string;
@@ -7335,7 +7392,15 @@ export interface GhostMemorySearchPointData {
 export interface GhostComposeContextPointData { sessionId: string; text: string }
 
 export type GhostToolPointData = import('@cindy/maker-core/tool-lifecycle').ToolLifecycleEvent & { sessionId: string };
-export type GhostControlPointData = GhostScheduleRunPointData | GhostRoutineRunPointData | GhostStartTaskPointData | GhostRuntimePointData | GhostModelPayloadPointData | GhostMemorySearchPointData | GhostComposeContextPointData | GhostToolPointData;
+export interface GhostRemoteToolApprovalData {
+  sessionId: string;
+  remoteApproval: true;
+  phase: 'call';
+  agent: string;
+  toolName: string;
+  requestId: string;
+}
+export type GhostControlPointData = GhostScheduleRunPointData | GhostRoutineRunPointData | GhostStartTaskPointData | GhostRuntimePointData | GhostModelPayloadPointData | GhostMemorySearchPointData | GhostComposeContextPointData | GhostToolPointData | GhostRemoteToolApprovalData;
 
 export interface GhostPickerModel {
   pluginId: string;

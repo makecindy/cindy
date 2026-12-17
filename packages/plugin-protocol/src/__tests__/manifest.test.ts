@@ -310,6 +310,21 @@ describe('Ghost manifest contract', () => {
     expect(validateGhostManifest({ ...base, subscribe: { hooks: ['will-user-message'] } }).ok).toBe(false);
   });
 
+  it('accepts remote points only alongside the subscription each one extends and drops malformed stored values', () => {
+    const base = { ...validManifest, schemaVersion: 3, minCindyVersion: '0.1.61', slots: undefined };
+    const topics = ['turn'], hooks = ['will-tool-call'];
+    const bad = [{ topics, remote: [] }, { topics, remote: true }, { topics, remote: ['usage', 'usage'] }, { topics, remote: ['Usage!'] },
+      { hooks, remote: ['usage'] }, { topics, remote: ['tool-approval'] }, { remote: ['usage'] }];
+    const subscribe = { topics, hooks, remote: ['usage', 'tool-approval', 'later-point'] };
+    expect(validateGhostManifest({ ...base, subscribe })).toMatchObject({ ok: true, manifest: { subscribe } });
+    for (const value of bad) {
+      expect(validateGhostManifest({ ...base, subscribe: value }).ok).toBe(false);
+      const stored = validateStoredGhostManifest({ ...base, subscribe: value });
+      expect(stored.ok).toBe(true);
+      if (stored.ok) expect(stored.manifest.subscribe?.remote).toBeUndefined();
+    }
+  });
+
   it('accepts defaultOn only with optimisation-only runtime controls and keeps it in the manifest', () => {
     const base = { ...validManifest, schemaVersion: 3, minCindyVersion: '0.1.61', slots: undefined };
     const hooks = ['will-model-request', 'did-tool-result'];

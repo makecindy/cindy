@@ -33,6 +33,8 @@ import {
   declaredAutoApproveTools,
   declaredGhostCindyModelActions,
   declaredGhostHarnesses,
+  declaredGhostRemotePoints,
+  type GhostRemotePluginPoint,
   type GhostCindyModelsAction,
   isGhostRuntimeControlPoint,
   ghostManifestToAuthorFormat,
@@ -212,6 +214,7 @@ export interface GhostInstallReceipt {
   approvedByokModelRelay?: string[];
   declaredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
+  approvedRemotePoints?: readonly string[];
   approvedComposerPet?: string;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -1308,6 +1311,11 @@ export function runtimeDefaultOnField(raw: unknown, manifest: GhostManifest): { 
   return manifest.subscribe?.defaultOn === true && raw === true ? { approvedRuntimeDefaultOn: true } : {};
 }
 
+export function approvedRemotePointsField(raw: unknown, manifest: GhostManifest): { approvedRemotePoints?: GhostRemotePluginPoint[] } {
+  const approved = Array.isArray(raw) ? declaredGhostRemotePoints(manifest).filter((point) => raw.includes(point)) : [];
+  return approved.length > 0 ? { approvedRemotePoints: approved } : {};
+}
+
 function approvedComposerPetField(raw: unknown, manifest: GhostManifest) {
   return typeof raw === 'string' && raw === composerPetApproval(getPluginHostUi(manifest)) ? { approvedComposerPet: raw } : {};
 }
@@ -1336,6 +1344,7 @@ export function createGhostInstallReceipt(input: {
   approvedByokModelRelay?: readonly string[];
   deferredDownloadHosts?: readonly string[];
   approvedRuntimeDefaultOn?: boolean;
+  approvedRemotePoints?: readonly string[];
   approvedComposerPet?: string;
   approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
@@ -1394,6 +1403,7 @@ export function createGhostInstallReceipt(input: {
     ...approvedHarnessesField(input.approvedHarnesses, input.manifest),
     ...approvedByokModelRelayField(input.approvedByokModelRelay, input.manifest),
     ...runtimeDefaultOnField(input.approvedRuntimeDefaultOn, input.manifest),
+    ...approvedRemotePointsField(input.approvedRemotePoints, input.manifest),
     ...approvedComposerPetField(input.approvedComposerPet, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
@@ -1619,6 +1629,7 @@ function validateReceipt(
       ...approvedByokModelRelayField(value.approvedByokModelRelay, manifestResult.manifest),
       ...(declaredDownloadHosts ? { declaredDownloadHosts } : {}),
       ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
+      ...approvedRemotePointsField(value.approvedRemotePoints, manifestResult.manifest),
       ...approvedComposerPetField(value.approvedComposerPet, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),

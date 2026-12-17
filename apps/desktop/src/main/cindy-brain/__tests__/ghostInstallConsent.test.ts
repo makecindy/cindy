@@ -21,6 +21,7 @@ import {
   GhostInstallConsentRequiredError,
   confirmedFileOpenerExtensions,
   confirmedRuntimeDefaultOn,
+  confirmedRemotePoints,
   confirmedTaskCapability,
   confirmedUiCapability,
   type GhostInstallConsentPrompt,
@@ -388,6 +389,39 @@ it('asks once whether a pure optimisation plugin applies to every task, and reco
   expect(confirmedRuntimeDefaultOn(upgrade, preDeclared, next)).toBe(true);
   const approved = { ...installed(next), approvedRuntimeDefaultOn: true };
   expect(await obtainGhostInstallConsent(policy, approved, next, reviewedDigest)).toEqual({ mode: 'unprompted' });
+});
+
+it('asks before a plugin gains each remote point, including one an earlier version stored unseen', async () => {
+  const declared = (remote?: string[]) => {
+    const result = validateGhostManifest({ schemaVersion: 3, minCindyVersion: '0.1.61', id: 'remote-observer', name: 'Remote Observer',
+      version: '1.0.0', entry: 'main.js', subscribe: { topics: ['turn'], hooks: ['will-tool-call'], ...(remote ? { remote } : {}) } });
+    if (!result.ok) throw new Error(result.reason);
+    return result.manifest;
+  };
+  const both = declared(['usage', 'tool-approval']);
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  const policy = { mode: 'prompt' as const, prompt, initiator: 'user' as const, origin: 'market' as const };
+  const fresh = await obtainGhostInstallConsent(policy, null, both, reviewedDigest);
+  expect(confirmedRemotePoints(fresh, null, both)).toEqual(['usage', 'tool-approval']);
+  expect(confirmedRemotePoints({ mode: 'unprompted' }, null, both)).toEqual([]);
+  expect(confirmedRemotePoints({ mode: 'exempt', reason: 'server-default-install' }, null, both)).toEqual([]);
+
+  const added = (call: number) => {
+    const { facts } = prompt.mock.calls[call]![0];
+    return facts.kind === 'update' ? facts.added.map(item => item.key) : facts.kind;
+  };
+  prompt.mockClear();
+  const plain = installed(declared());
+  expect(confirmedRemotePoints(await obtainGhostInstallConsent(policy, plain, both, reviewedDigest), plain, both)).toEqual(['usage', 'tool-approval']);
+  expect(added(0)).toEqual(['subscribe:remote:usage', 'subscribe:remote:tool-approval']);
+  const unseen = installed(both);
+  await obtainGhostInstallConsent(policy, unseen, both, reviewedDigest);
+  expect(added(1)).toEqual(['subscribe:remote:usage', 'subscribe:remote:tool-approval']);
+  const partial = { ...installed(both), approvedRemotePoints: ['usage' as const] };
+  expect(confirmedRemotePoints(await obtainGhostInstallConsent(policy, partial, both, reviewedDigest), partial, both)).toEqual(['tool-approval']);
+  const approved = { ...installed(both), approvedRemotePoints: ['usage' as const, 'tool-approval' as const] };
+  expect(await obtainGhostInstallConsent(policy, approved, both, reviewedDigest)).toEqual({ mode: 'unprompted' });
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, plain, both, reviewedDigest)).rejects.toSatisfy(isGhostInstallConsentRequiredError);
 });
 
 it('requires consent for previously unknown file opener declarations', async () => {

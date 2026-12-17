@@ -9,6 +9,7 @@ import {
   GHOST_CONTROL_POINT_IDS,
   declaredGhostControlPoints,
   ghostControlPointActive,
+  ghostRemotePointActive,
   type GhostControlPointCandidate,
   type GhostControlPointId,
   type GhostControlPointInfo,
@@ -98,6 +99,8 @@ export function listGhostControlPointCandidates(
     .map((ghost) => ({
       pluginId: installedGhostStoragePart(ghost),
       name: ghost.manifest.name,
+      ...(point === 'will-tool-call' && ghostRemotePointActive(ghost, 'tool-approval')
+        ? { remoteToolApproval: true as const } : {}),
     }));
 }
 

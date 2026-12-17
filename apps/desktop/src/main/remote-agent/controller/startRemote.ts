@@ -100,6 +100,9 @@ import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
 import type { RemoteSendHop } from '../sendDiagnostics';
 import { isSharedTaskAuthorizationDenied } from './poller';
+import {
+  createRemotePluginController, remotePluginUsageOf, remoteToolApprovalOf, type RemotePluginAccess, type RemotePluginBinding,
+} from './pluginController.js';
 
 const stoppedReconnectOffers = new WeakMap<RemoteAgentRemoteError, () => void>();
 const reconnectOfferCapture = new AsyncLocalStorage<{
@@ -169,6 +172,7 @@ export interface PreparedRemoteMcp {
 }
 
 export interface StartRemoteAgentDeps {
+  remotePlugins?: RemotePluginAccess;
   runtimeSelectionDeviceId?: string;
   readProviderGroupBinding?(sessionId: string): ProviderGroupBinding | null;
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
@@ -556,6 +560,7 @@ async function prepareAndStartRemoteAgentSession(
   const grantPermission = () => credentialGrantPermission(permissionMode, planMode);
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
+  let executorBinding: RemotePluginBinding | undefined;
   let providerId = opts.providerId;
   const backgroundNotifier = !hostToolsOnly && opts.sessionId && deps.backgroundContinuation
     ? new RemoteExecBackgroundNotifier({
@@ -636,7 +641,15 @@ async function prepareAndStartRemoteAgentSession(
           signal,
         ) ?? false;
       }
-      return controller?.confirm(approvalConfirmation(action), signal) ?? false;
+      const request = approvalConfirmation(action);
+      if (!controller || !remotePlugins || !executorBinding?.invokes.has('tool-approval')) {
+        return controller?.confirm(request, signal) ?? false;
+      }
+      const requestId = deps.newId();
+      const review = await remotePlugins.invoke(executorBinding, 'tool-approval',
+        { toolName: request.toolName, requestId }, signal ?? new AbortController().signal);
+      if (review.status === 'stopped' || (review.status === 'answered' && review.verdict === 'deny')) return false;
+      return controller.confirm(request, signal, requestId);
     },
     ...(credentialConsent
       ? {
@@ -843,6 +856,7 @@ async function prepareAndStartRemoteAgentSession(
     reconnectLocalBgNoticePending = false;
     if (localDisposal) return localDisposal;
     linkState = 'closed';
+    remotePlugins?.release();
     localDisposal = Promise.allSettled([
       Promise.resolve().then(() => leavePool?.()),
       Promise.resolve().then(() => relay?.close()),
@@ -855,6 +869,9 @@ async function prepareAndStartRemoteAgentSession(
   };
 
   const poller = deps.poller ?? new RemoteAgentPoller(deps.invoke, deps.log);
+  const remotePlugins = deps.remotePlugins && createRemotePluginController({
+    ...deps.remotePlugins, sessionId: opts.sessionId!, agent: kind, log: deps.log,
+  });
 
   async function openRun(
     payload: RemoteAgentOpenPayload,
@@ -862,6 +879,7 @@ async function prepareAndStartRemoteAgentSession(
     onOpened: (started: RemoteStartedInfo, runId: string) => void,
     reporting: boolean,
     runId: string,
+    peerVersion: number,
   ): Promise<RemoteAgentRunClient> {
     let projectionReady = false;
     let opened = false;
@@ -932,6 +950,12 @@ async function prepareAndStartRemoteAgentSession(
         workspace.addAliases(Object.entries(attachmentRoots).map(([name, to]) => ({ from: native.join(virtualRoot, 'additional', 'attachments', name), to })));
       }
     };
+    let pluginBinding: RemotePluginBinding | undefined;
+    const deliverEvent = (event: unknown) => {
+      controller?.onEvent(event, runId);
+      const usage = pluginBinding && remotePluginUsageOf(event);
+      if (pluginBinding && usage) remotePlugins?.emit(pluginBinding, 'usage', usage);
+    };
     const client: RemoteAgentRunClient = new RemoteAgentRunClient(runId, poller, {
       onReadInterrupted: (position) => opened && isCurrent() && controller?.hasActiveTurn() === true
         && isNativeSessionId(controller.handle.id)
@@ -950,7 +974,7 @@ async function prepareAndStartRemoteAgentSession(
           oneShotPending = false;
           hasHistory = true;
         }
-        if (controller && opened) controller.onEvent(event, runId);
+        if (controller && opened) deliverEvent(event);
         else early.push({ type: 'event', value: event });
       },
       onState: (incoming) => {
@@ -1025,6 +1049,19 @@ async function prepareAndStartRemoteAgentSession(
             controller?.notifyResumeLost();
           }
           return { type: 'callback', value };
+        }
+        const approval = pluginBinding && controller && request.type === 'interaction'
+          ? remoteToolApprovalOf(kind, request.request) : undefined;
+        if (remotePlugins && pluginBinding && approval) {
+          const review = await remotePlugins.invoke(pluginBinding, 'tool-approval', approval, signal);
+          if (review.status === 'answered' && review.verdict === 'deny') {
+            return { type: 'interaction', result: {
+              kind: 'permission', behavior: 'deny', reason: 'Blocked by a plugin selected for this task.',
+            } };
+          }
+          if (review.status === 'stopped') {
+            return { type: 'error', error: { code: 'REMOTE_AGENT_EXPIRED', message: 'This approval request is no longer active.' } };
+          }
         }
         const answered = controller?.onRequest(request);
         if (answered) return answered;
@@ -1125,6 +1162,9 @@ async function prepareAndStartRemoteAgentSession(
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
     active = client;
     latestRunId = client.runId;
+    const negotiated = remotePlugins?.negotiate({ runId, version: peerVersion, isCurrent });
+    if (negotiated?.status === 'bound') pluginBinding = negotiated.binding;
+    executorBinding = pluginBinding;
     let remoteStarted = false;
     try {
       const assertOffer = reconnect ? undefined : assertQuotaReopenOffer;
@@ -1190,7 +1230,7 @@ async function prepareAndStartRemoteAgentSession(
         reportingTimer.unref();
       }
       for (const item of early.splice(0)) {
-        if (item.type === 'event') controller?.onEvent(item.value, runId);
+        if (item.type === 'event') deliverEvent(item.value);
         else controller?.onState(item.value as Record<string, unknown>);
       }
       if (reconnect && expectedResume && isNativeSessionId(started.id) && started.id !== expectedResume && !resumeLost) {
@@ -1476,7 +1516,7 @@ async function prepareAndStartRemoteAgentSession(
         try {
           openDispatched = true;
           const client = await timing.measure('remote-open', () =>
-            openRun(payload, reconnect, onOpened, reporting, runId),
+            openRun(payload, reconnect, onOpened, reporting, runId, caps.version),
           );
           status = 'ok';
           return client;
@@ -1685,6 +1725,7 @@ async function prepareAndStartRemoteAgentSession(
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
         onAbort: () => {
           reconnectLocalBgNoticePending = false;
+          remotePlugins?.cancelPending();
           backgroundNotifier?.onAbort();
           executor.syncBackgroundWork();
         },

@@ -14,6 +14,7 @@ import { readRuntimePluginSettings, readTaskRuntimePluginSettings, setRuntimePlu
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
+import { createRemotePluginPort } from './remotePluginPort.js';
 import { createRuntimeContextProviders } from './runtimeContext.js';
 import { createRuntimePluginControl, type RuntimePluginDispatchTarget } from './runtimeControl.js';
 import { createStaticPromptProvider } from './staticPrompt.js';
@@ -264,6 +265,13 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   let ghostRuntimeControl: ReturnType<typeof createRuntimePluginControl> | undefined;
   const ghostToolLifecycleControl = withRetainedToolResults(
     createPluginToolLifecycle({ readSettings: readRuntimePluginSettings, control: getGhostRuntimePluginControl }));
+  const remotePlugins = createRemotePluginPort({
+    readSettings: readRuntimePluginSettings,
+    control: getGhostRuntimePluginControl,
+    gateway: getGhostSubscriptionGateway,
+    isEligibleSession: async sessionId => (await isGhostEligibleSession(sessionId)).outcome === 'eligible',
+    log,
+  });
   let ghostRuntimeContexts: ReturnType<typeof createRuntimeContextProviders> | undefined;
   function runtimeContextProviders() {
     return ghostRuntimeContexts ??= createRuntimeContextProviders(getGhostRuntimePluginControl());
@@ -376,5 +384,5 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   return { getGhostSubscriptionGateway, dropGhost, isGhostEligibleSession, hasEnabledUserMessageHookGhost,
     screenGhostUserMessage, getGhostRuntimePluginControl, ghostToolLifecycleControl, composeGhostRuntimeContext,
     ghostTaskSystemPrompt, searchGhostRuntimeMemories, screenGhostControlPoint, resolveGhostControlPointPlugin,
-    isPluginModelRouteAvailableNow, resolveToolApproval, resolveStartupToolApproval };
+    isPluginModelRouteAvailableNow, resolveToolApproval, resolveStartupToolApproval, remotePlugins };
 }

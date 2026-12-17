@@ -2646,6 +2646,28 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     if (r.ok) expect(r.manifest.subscribe).toEqual({ topics: ['turn', 'session', 'activity'] });
   });
 
+  it('lists each remote point as its own permission and keeps malformed stored values inert', () => {
+    const topics = ['turn'], hooks = ['will-tool-call'];
+    const bad = [{ topics, remote: [] }, { topics, remote: true }, { topics, remote: ['usage', 'usage'] }, { topics, remote: ['Usage!'] },
+      { hooks, remote: ['usage'] }, { topics, remote: ['tool-approval'] }, { remote: ['usage'] }];
+    const result = validateGhostManifest(withSub({ topics, hooks, remote: ['usage', 'tool-approval', 'later-point'] }));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(ghostPermissionItems(result.manifest).filter(item => item.key.startsWith('subscribe:remote:'))).toEqual([
+        { key: 'subscribe:remote:usage', kind: 'subscribe', labelKey: 'subscribeRemoteUsage', detailKey: 'subscribeRemoteUsageDetail' },
+        { key: 'subscribe:remote:tool-approval', kind: 'subscribe', labelKey: 'subscribeRemoteToolApproval', detailKey: 'subscribeRemoteToolApprovalDetail' },
+      ]);
+    }
+    for (const value of bad) {
+      expect(validateGhostManifest(withSub(value)).ok).toBe(false);
+      for (const read of [validateInstalledGhostManifest, validateStoredGhostManifest]) {
+        const stored = read(withSub(value));
+        expect(stored.ok).toBe(true);
+        if (stored.ok) expect(stored.manifest.subscribe?.remote).toBeUndefined();
+      }
+    }
+  });
+
   it('defaultOn 只接受纯优化节点,并单列一项权限', () => {
     const hooks = ['will-model-request', 'did-tool-result'];
     const result = validateGhostManifest(withSub({ hooks, defaultOn: true }));

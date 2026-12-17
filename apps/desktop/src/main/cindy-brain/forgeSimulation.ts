@@ -47,6 +47,7 @@ const topics: Record<GhostDidEventName, GhostSubscribeTopic> = {
   'did-turn-start': 'turn',
   'did-turn-end': 'turn',
   'did-subagent-usage': 'turn',
+  'did-remote-usage': 'turn',
   'did-session-created': 'session',
   'did-session-archived': 'session',
   'did-session-switched': 'session',

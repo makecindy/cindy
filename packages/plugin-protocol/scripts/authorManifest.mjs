@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.12.0';
+const revision = 'v3.13.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
 const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
@@ -101,6 +101,7 @@ manifest.fields.slots = authorField({ type: 'never' });
 manifest.fields.subscribe.shape = reference('GhostSubscribeNeeds', declared('manifest.ts', 'GhostSubscribeNeeds'));
 const subscription = definitions.get('GhostSubscribeNeeds');
 subscription.fields.topics.shape = { items: { type: 'string' } };
+subscription.fields.remote.shape = { items: { type: 'string' } };
 subscription.fields.hooks.shape = { items: { type: 'string' } };
 subscription.index = { type: 'unknown' };
 manifest.fields.githubRelease.shape = { type: 'string' };
@@ -215,6 +216,7 @@ Object.assign(pet.menu.items.properties.id, { pattern: '^[a-z][a-z0-9_-]{0,63}$'
 const eventNames = { minItems: 1, uniqueItems: true, items: { type: 'string', pattern: regexp('manifest.ts', 'GHOST_SLOT_NAME_RE') } };
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.topics, eventNames);
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.hooks, eventNames);
+Object.assign(schema.definitions.GhostSubscribeNeeds.properties.remote, eventNames);
 for (const field of Object.values(schema.definitions.GhostCindyNeeds.properties)) {
   if (field.type === 'array') Object.assign(field, eventNames);
 }
@@ -263,7 +265,10 @@ const sourceStrings = name => {
 schema.definitions.GhostSubscribeNeeds.allOf = [{
   if: has('defaultOn'),
   then: { ...has('hooks'), properties: { hooks: { items: { enum: sourceStrings('GHOST_RUNTIME_DEFAULT_ON_HOOKS') } } } },
-}];
+}, ...[['usage', 'topics', 'turn'], ['tool-approval', 'hooks', 'will-tool-call']].map(([point, field, name]) => ({
+  if: { ...has('remote'), properties: { remote: { contains: { const: point } } } },
+  then: { ...has(field), properties: { [field]: { contains: { const: name } } } },
+}))];
 schema.allOf = [
   whenPresentRequire('command', 'tools'),
   whenPresentRequire('settingsHeight', 'settingsHtml'),

@@ -702,6 +702,20 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedRuntimeDefaultOn: true, revision: old.receipt.revision } });
   });
 
+  it('round trips approved remote points and keeps older receipts approved without them', async () => {
+    const base = createSetupReceipt();
+    const parsed = validateGhostManifest({ schemaVersion: 3, minCindyVersion: '0.1.61', id: 'hello', name: 'Hello', version: '1.0.0',
+      entry: 'main.js', subscribe: { topics: ['turn'], remote: ['usage', 'later-point'] } });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    await store.write(createGhostInstallReceipt({ ...base, manifest: parsed.manifest, localeResources: {}, skillContentSha256: {} }));
+    const old = store.read('hello');
+    if (old.state !== 'approved') throw new Error('fixture not approved');
+    expect(old.receipt.manifest.subscribe?.remote).toEqual(['usage', 'later-point']);
+    expect(old.receipt.approvedRemotePoints).toBeUndefined();
+    await store.write({ ...old.receipt, approvedRemotePoints: ['usage', 'tool-approval', 'later-point'] });
+    expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedRemotePoints: ['usage'], revision: old.receipt.revision } });
+  });
+
   it('round trips independent observe approval without inferring it from tasks or targets grants', async () => {
     const receipt = createSetupReceipt();
     receipt.manifest.agent = { tasks: true, targets: true, observe: true };

@@ -19,6 +19,7 @@ import { buildUserProvider } from '@cindy/model-providers';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { RemotePluginPort } from '../controller/pluginController.js';
 
 const poolCli = vi.hoisted(() => ({
   active: false, reportWeeklyQuota: false, limited: new Set<string>(), weeklyLimited: new Set<string>(), signedOut: new Set<string>(),
@@ -257,6 +258,7 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
     route?: { endpoint: string; model: string; providerId: string; resolveHostedId?: boolean },
     initialPermissionMode = permissionMode,
     credentialConsent?: (request: InteractionRequest) => Promise<InteractionDecision>,
+    pluginPort?: RemotePluginPort,
   ) {
     const project = path.join(root, `project-${permissionMode}`);
     const hostRoot = path.join(root, `host-${permissionMode}`);
@@ -296,6 +298,7 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
       rgPath: RG,
       prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
       ...(credentialConsent ? { credentialConsent: { description: 'Fixture credential confirmation' } } : {}),
+      ...(pluginPort ? { remotePlugins: { port: pluginPort, isAuthorized: () => true } } : {}),
       capture: () => ({
         beforeWrite: async (file) => {
           captured.push(file);
@@ -466,6 +469,23 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
     expect(last.results[1].text).toContain(cmd ? 'hello from the controller' : 'hello.txt');
     expect(last.results[2].isError).toBe(false);
     expect(last.results[3].isError).toBe(true);
+  });
+
+  it('asks on this computer only after the plugin reviews a controller-side tool', { timeout: 120_000 }, async () => {
+    prepareProject('default', 'allowed-by-user.txt', 'blocked-by-plugin.txt');
+    const create = resolveExecutorShell().dialect === 'cmd' ? 'type nul >' : 'touch';
+    steps = ['allowed-by-user.txt', 'blocked-by-plugin.txt'].map(file => ({
+      name: 'mcp__cindy_exec__Bash', input: { command: `${create} ${file}`, description: 'Create file' },
+    }));
+    requests.length = 0;
+    const review = vi.fn<NonNullable<RemotePluginPort['review']>>()
+      .mockResolvedValueOnce('continue').mockResolvedValueOnce('deny');
+    const { project, asked } = await run('default', () => true, undefined, 'default', undefined, { review });
+    expect(review).toHaveBeenCalledTimes(2);
+    expect(asked).toHaveLength(1);
+    expect(review).toHaveBeenNthCalledWith(1, 'cc-hosted-default', 'claude-code', 'Bash', asked[0]!.requestId, expect.any(AbortSignal));
+    expect(fs.existsSync(path.join(project, 'allowed-by-user.txt'))).toBe(true);
+    expect(fs.existsSync(path.join(project, 'blocked-by-plugin.txt'))).toBe(false);
   });
 
   it('keeps a credential confirmation alive past the MCP first-response timeout', { timeout: 120_000 }, async () => {

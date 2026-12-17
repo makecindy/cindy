@@ -77,6 +77,16 @@ it('reports a rejected tool verdict as a failed denial', async () => {
     .resolves.toMatchObject({ ok: true, wouldDeliver: true, resultType: 'deny', failure: false });
 });
 
+it('predicts remote usage delivery only after the remote point is approved', async () => {
+  const observer: InstalledGhost = { ...approved, manifest: { ...approved.manifest, subscribe: { topics: ['turn'], remote: ['usage'] } } };
+  const scenario = { kind: 'event', name: 'did-remote-usage', data: { agent: 'codex', usage: { inputTokens: 1 } } } as const;
+  const authorized: InstalledGhost = { ...observer, approvedRemotePoints: ['usage'] };
+  for (const [ghost, wouldDeliver] of [[observer, false], [authorized, true]] as const) {
+    await expect(simulateForgePlugin({ instanceId, scenario }, { isCurrent: () => true, readInstall: () => ghost }))
+      .resolves.toMatchObject({ ok: true, wouldDeliver });
+  }
+});
+
 it('predicts buffered event delivery and applies an approved control result', async () => {
   const deps = { isCurrent: () => true, readInstall: vi.fn(() => approved) };
   await expect(simulateForgePlugin({ instanceId, scenario: { ...event, runtime: 'asleep' } }, deps))

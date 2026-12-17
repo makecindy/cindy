@@ -50,6 +50,12 @@ const eventScenario = z.discriminatedUnion('name', [
       agentRole: z.literal('subagent'), subagentId: label, usageId: label, includedInTurnTotal: z.literal(false),
     })).min(1),
   }) }),
+  z.strictObject({ ...event, name: z.literal('did-remote-usage'), data: z.strictObject({
+    agent: label, usage: z.strictObject({
+      inputTokens: count.optional(), outputTokens: count.optional(),
+      cacheReadTokens: count.optional(), cacheCreationTokens: count.optional(),
+    }),
+  }) }),
   z.strictObject({ ...event, name: z.literal('did-turn-start'), data: z.strictObject(turn) }),
   z.strictObject({ ...event, name: z.literal('did-turn-end'), data: z.strictObject({
     ...turn, turnStartedAt: count.optional(), durationMs: count, endReason: z.enum(['completed', 'interrupted', 'error']),

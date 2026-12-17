@@ -265,7 +265,11 @@ export interface GhostSubscribeNeeds {
   topics?: GhostSubscribeTopic[];
   hooks?: GhostSubscribeHook[];
   defaultOn?: true;
+  remote?: GhostRemotePluginPoint[];
 }
+
+export const GHOST_REMOTE_PLUGIN_POINTS = ['usage', 'tool-approval'] as const;
+export type GhostRemotePluginPoint = (typeof GHOST_REMOTE_PLUGIN_POINTS)[number];
 
 export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['will-model-request', 'did-tool-result'];
 
@@ -1592,7 +1596,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       };
     }
     const subRaw = raw.subscribe as Record<string, unknown>;
-    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn']);
+    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn', 'remote']);
     for (const field of ['topics', 'hooks'] as const) {
       const listRaw = subRaw[field];
       if (listRaw === undefined) continue;
@@ -1630,8 +1634,23 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
         };
       }
     }
+    if (subRaw.remote !== undefined) {
+      const remote: unknown = subRaw.remote;
+      const validRemote = Array.isArray(remote) && remote.length > 0 && new Set(remote).size === remote.length &&
+        remote.every((item) => typeof item === 'string' && GHOST_SLOT_NAME_RE.test(item)) &&
+        (!remote.includes('usage') || subscribe.topics?.includes('turn') === true) &&
+        (!remote.includes('tool-approval') || subscribe.hooks?.includes('will-tool-call') === true);
+      if (validRemote) {
+        subscribe.remote = [...remote] as GhostRemotePluginPoint[];
+      } else if (!preserveHistoricalParameterSize) {
+        return {
+          ok: false,
+          reason: 'subscribe.remote 必须是不重复的非空标识数组；usage 需要同时订阅 topics 的 turn，tool-approval 需要同时声明 hooks 的 will-tool-call',
+        };
+      }
+    }
     if (Object.keys(subscribe).length === 0) {
-      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined && subRaw.remote === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
       subscribe = undefined;
     }
     if (subscribe?.hooks?.some((hook) => (GHOST_SUBSCRIBE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {

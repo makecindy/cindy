@@ -26,6 +26,7 @@ export interface GhostsIpcDeps {
 const GHOST_CONTROL_POINT_CANDIDATE_FIELDS = {
   pluginId: 'required',
   name: 'required',
+  remoteToolApproval: 'optional',
 } as const satisfies ResultFields<GhostControlPointCandidate>;
 
 const GHOST_CONTROL_POINT_INFO_FIELDS = {

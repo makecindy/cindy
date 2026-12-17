@@ -23,6 +23,7 @@ import {
   GHOST_MODEL_REQUEST_MAX_CHARS,
   ghostControlPointActive,
   ghostInstallApprovalToken,
+  ghostRemotePointActive,
   ghostTaskEventApproved,
   type GhostActivityEventName,
   type GhostControlPointData,
@@ -249,6 +250,7 @@ export class GhostSubscriptionGateway {
       if (!ghost || ghostInstallApprovalToken(ghost.approval) !== ghostInstallApprovalToken(candidate.approval)) continue;
       if (!ghost.enabled || !ghostTaskEventApproved(ghost, topic)) continue;
       if (!ghost.manifest.subscribe?.topics?.includes(topic)) continue;
+      if (name === 'did-remote-usage' && !ghostRemotePointActive(ghost, 'usage')) continue;
       this.dispatchTo(ghost, topic, name, data, composerScope);
     }
   }
@@ -299,7 +301,7 @@ export class GhostSubscriptionGateway {
       data,
     };
     if (composerScope) this.composerScopes.set(evt, composerScope);
-    if (composerScope || topic === 'message' || topic === 'task-state' || topic === 'tool-execution' || topic === 'native-recovery') {
+    if (composerScope || name === 'did-remote-usage' || topic === 'message' || topic === 'task-state' || topic === 'tool-execution' || topic === 'native-recovery') {
       this.contentRecipients.set(evt, ghost);
     }
 
@@ -332,7 +334,8 @@ export class GhostSubscriptionGateway {
     if (nativeRecovery && !live) return true;
     if (recipient && 'topic' in evt) {
       if (!live?.enabled || ghostInstallApprovalToken(live.approval) !== ghostInstallApprovalToken(recipient.approval)
-        || !live.manifest.subscribe?.topics?.includes(evt.topic) || !ghostTaskEventApproved(live, evt.topic)) return true;
+        || !live.manifest.subscribe?.topics?.includes(evt.topic) || !ghostTaskEventApproved(live, evt.topic)
+        || (evt.name === 'did-remote-usage' && !ghostRemotePointActive(live, 'usage'))) return true;
     }
     const payload = e.pendingDropped > 0 ? { ...evt, dropped: e.pendingDropped } : evt;
     try {
@@ -565,6 +568,8 @@ export class GhostSubscriptionGateway {
     const findTarget = () => runtimePoint && this.deps.findGhostForDelivery
       ? this.deps.findGhostForDelivery(target.pluginId)
       : findInstalledGhostByInstanceId(this.deps.listGhosts(), target.pluginId);
+    const pointActive = (candidate: InstalledGhost) => ghostControlPointActive(candidate, point)
+      && (!('remoteApproval' in data) || ghostRemotePointActive(candidate, 'tool-approval'));
     const ghost = findTarget();
     const failed = (ghostId: string, ghostName: string, why: string): GhostRuntimeControlPointResult => {
       this.deps.onControlPointFailure?.('rejected');
@@ -572,7 +577,7 @@ export class GhostSubscriptionGateway {
       if (target.onFailure === 'allow') return { action: 'allow' };
       return { action: target.onFailure, ghostId, ghostName, reason: '', failure: true };
     };
-    if (!ghost || !ghostControlPointActive(ghost, point)) {
+    if (!ghost || !pointActive(ghost)) {
       if (toolPoint) return { action: 'allow' };
       return failed(target.pluginId, ghost?.manifest.name ?? target.pluginId, ghost ? 'inactive' : 'missing');
     }
@@ -584,7 +589,7 @@ export class GhostSubscriptionGateway {
     const controlApproval = ghostInstallApprovalToken(ghost.approval);
     const currentTarget = () => {
       const current = findTarget();
-      return this.ownerScopeUsable(ownerScope) && !!current && ghostControlPointActive(current, point)
+      return this.ownerScopeUsable(ownerScope) && !!current && pointActive(current)
         && ghostInstallApprovalToken(current.approval) === controlApproval;
     };
     const checked = (result: GhostRuntimeControlPointResult): RuntimePluginControlResult => {
@@ -599,8 +604,9 @@ export class GhostSubscriptionGateway {
     const newTaskScope = point === 'will-start-task' ? target.newTaskScope : undefined;
     const verdict = e.pointFused ? null : await this.askControlPoint(ghost, e, point, data,
       Math.min(spec.timeoutMs, timeoutMs ?? spec.timeoutMs), ownerScope, pause,
-      payloadScope && { ...payloadScope, installationCurrent: currentTarget }, newTaskScope);
-    if (!this.ownerScopeUsable(ownerScope)) return { action: 'allow' };
+      payloadScope && { ...payloadScope, installationCurrent: currentTarget }, newTaskScope, target.cancelSignal,
+      'remoteApproval' in data ? () => target.selectionCurrent?.() !== false && currentTarget() : undefined);
+    if (!this.ownerScopeUsable(ownerScope) || target.cancelSignal?.aborted) return { action: 'allow' };
     if (newTaskScope && !newTaskScope.resolutionCurrent()) return failed(ghostId, ghost.manifest.name, 'changed');
     if (toolPoint && !currentTarget()) return { action: 'allow' };
     if (verdict === null) {
@@ -674,8 +680,10 @@ export class GhostSubscriptionGateway {
     pause?: AbortSignal,
     payloadScope?: PayloadPluginScope & { installationCurrent: () => boolean },
     newTaskScope?: NewTaskPluginScope,
+    cancelSignal = newTaskScope?.signal,
+    remoteApprovalCurrent?: () => boolean,
   ): Promise<HookVerdict | null> {
-    if (pause?.aborted || newTaskScope?.signal.aborted) return null;
+    if (pause?.aborted || cancelSignal?.aborted) return null;
     const ghostId = installedGhostStoragePart(ghost);
     const hookId = this.deps.newHookId?.() ?? randomUUID();
     const deadline = this.deps.now() + timeoutMs;
@@ -704,7 +712,7 @@ export class GhostSubscriptionGateway {
       },
     });
     const stopWatchingPause = pause && this.watchHookDeliveryPause(pause, hookId, resolveVerdict);
-    const stopWatchingRequest = newTaskScope && this.watchHookDeliveryPause(newTaskScope.signal, hookId, resolveVerdict);
+    const stopWatchingRequest = cancelSignal && this.watchHookDeliveryPause(cancelSignal, hookId, resolveVerdict);
     const timer = setTimeout(() => {
       const awaitingVerdict = this.pendingHooks.delete(hookId);
       if (awaitingVerdict) this.deps.onControlPointFailure?.('timeout');
@@ -750,6 +758,10 @@ export class GhostSubscriptionGateway {
           return;
         }
       }
+      if (remoteApprovalCurrent && !remoteApprovalCurrent()) {
+        if (this.pendingHooks.delete(hookId)) resolveVerdict({ action: 'allow' });
+        return;
+      }
       this.deps.sendToGhost(ghostId, { type: 'event', name: point, hookId, ts: this.deps.now(), deadline, data: delivery?.data ?? data });
     })().catch((err) => {
       if (this.pendingHooks.delete(hookId)) {
@@ -763,7 +775,7 @@ export class GhostSubscriptionGateway {
     stopWatchingRequest?.();
     if (admissionRefusal) throw admissionRefusal.cause;
     if (verdict === null) {
-      if (!this.ownerScopeUsable(ownerScope) || pause?.aborted || newTaskScope?.signal.aborted
+      if (!this.ownerScopeUsable(ownerScope) || pause?.aborted || cancelSignal?.aborted
         || newTaskScope?.resolutionCurrent() === false) return null;
       e.pointFails += 1;
       this.deps.log?.warn('ghost control point failed', { ghostId, point, why: deliverFailure ?? 'timeout', fails: e.pointFails });

@@ -19,6 +19,8 @@ export interface NewTaskPluginScope {
 export type RuntimePluginDispatchTarget = RuntimePluginTarget & {
   payloadScope?: PayloadPluginScope;
   newTaskScope?: NewTaskPluginScope;
+  cancelSignal?: AbortSignal;
+  selectionCurrent?(): boolean;
 };
 type RuntimeControlPoint = Exclude<RuntimePluginPoint, 'system-prompt'>;
 
@@ -96,6 +98,7 @@ export function createRuntimePluginControl(deps: {
         taskSelectionOnly?: boolean;
         explicitTaskSelection?: boolean;
         independentTurnBudget?: boolean;
+        cancelDispatch?: boolean;
         companionPayloadTargets?: readonly CompanionPayloadTarget[];
         onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
       },
@@ -121,9 +124,10 @@ export function createRuntimePluginControl(deps: {
           : saved?.current() ? saved.budget : beginTurn(sessionId);
       const selection = JSON.stringify(selected);
       const ownerCurrent = deps.captureOwner();
+      const selectionCurrent = () => !signal?.aborted && ownerCurrent()
+        && JSON.stringify(read(sessionId)?.[point]) === selection;
       const assertCurrent = () => {
-        if (signal?.aborted || !ownerCurrent()
-          || JSON.stringify(read(sessionId)?.[point]) !== selection) {
+        if (!selectionCurrent()) {
           throw new RuntimePluginControlError('block', '', true, 'selection-changed');
         }
       };
@@ -147,7 +151,8 @@ export function createRuntimePluginControl(deps: {
           if (timeoutMs <= 0) throw new Error('Runtime plugin wait budget exhausted');
           const release = budgets.map(budget => budget.start());
           try {
-            return await deps.screen(point, data, target, timeoutMs);
+            return await deps.screen(point, data, scope?.cancelDispatch && signal
+              ? { ...target, cancelSignal: signal, selectionCurrent } : target, timeoutMs);
           } finally { for (const finish of release) finish(); }
         };
         const applyResult = async (target: RuntimePluginDispatchTarget, answer: { result?: RuntimePluginControlResult; error?: unknown }) => {
