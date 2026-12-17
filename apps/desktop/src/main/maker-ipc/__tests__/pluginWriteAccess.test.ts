@@ -11,6 +11,7 @@ import { hasLocalAgentVisibleRuntime, registerLocalAgentVisibleRuntime, takeOver
 import type { PermissionMode } from '@cindy/maker-core';
 import { forgetCredentialGrants, watchCredentialGrantRevocation } from '../../remote-agent/executor/credentialGrants.js';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
+import { isComposerBurstInterval } from '../../../shared/composerBurstFollowUp.js';
 const ownership = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => ownership.current }));
 
@@ -587,20 +588,25 @@ describe('new user input waits outside execution fences',()=>{
  const sendText=source.slice(sendStart,source.indexOf('      assertRemoteInputControlBoundary:',sendStart));
  const sendJs=ts.transpileModule(`return {${sendText}}.sendToAgentAccepted;`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const enqueueStart=source.indexOf('    MAKER_INVOKE.INPUT_ENQUEUE,');
- const enqueueText=source.slice(source.indexOf('      const sid = requireSessionId(sessionId);',enqueueStart),source.indexOf('      if (parsed.durableDelivery)',enqueueStart));
- const enqueueJs=ts.transpileModule(`return async function(event,sessionId,item){${enqueueText}};`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- it.each(['send','enqueue'].flatMap(entry=>[false,true].map(switchOwner=>({entry,switchOwner}))))('$entry waits for permission and rejects changed owner=$switchOwner',async({entry,switchOwner})=>{
+ const handlerStart=source.indexOf('    async (',enqueueStart);
+ const enqueueText=source.slice(handlerStart,source.indexOf('      if (parsed.durableDelivery)',handlerStart));
+ const enqueueJs=ts.transpileModule(`return ${enqueueText}};`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ it.each(['send','enqueue','burst enqueue'].flatMap(entry=>[false,true].map(switchOwner=>({entry,switchOwner}))))('$entry waits for permission and rejects changed owner=$switchOwner',async({entry,switchOwner})=>{
   const f=fixture();let release!:()=>void;
   const prior=withSessionPermissionChange('task',()=>new Promise<void>(r=>{release=r;}));
   await vi.waitFor(()=>expect(release).toBeTypeOf('function'));
   const dispatch=vi.fn(async()=>({}));
-  const deps={handoffProvisioningHolder:null,withSessionPermissionChange,getCurrentDbClientSnapshot:()=>ownership.current,throwIpcError:(code:string,message:string)=>{throw Object.assign(Error(message),{code});},sendToAgentAccepted:dispatch,isDeviceLinkInvoke:()=>false,attachTrustedDesktopSendContext:(_m:unknown,o:unknown)=>o,requireSessionId:(id:string)=>id,assertReviewExternalInputAllowed:async()=>{},assertTrustedAppRendererEvent:()=>{},prepareSharedTaskInput:dispatch,requireQueuedMessage:(x:unknown)=>x};
+  const captureBurstFollowUp=vi.fn(()=>undefined);
+  const deps={handoffProvisioningHolder:null,withSessionPermissionChange,getCurrentDbClientSnapshot:()=>ownership.current,throwIpcError:(code:string,message:string)=>{throw Object.assign(Error(message),{code});},sendToAgentAccepted:dispatch,isDeviceLinkInvoke:()=>false,attachTrustedDesktopSendContext:(_m:unknown,o:unknown)=>o,requireSessionId:(id:string)=>id,assertReviewExternalInputAllowed:async()=>{},assertTrustedAppRendererEvent:()=>{},prepareSharedTaskInput:dispatch,requireQueuedMessage:(x:unknown)=>x,isComposerBurstInterval,inputCoordinator:{captureBurstFollowUp}};
   const run=new Function(...Object.keys(deps),entry==='send'?sendJs:enqueueJs)(...Object.values(deps));
-  const result=(entry==='send'?run('task','hello',{},{}):run({},'task',{})).then((v:unknown)=>v,(e:Error)=>e);
+  const opts=entry==='burst enqueue'?{burstFollowUpSeconds:30}:undefined;
+  const result=(entry==='send'?run('task','hello',{},{}):run({},'task',{},opts)).then((v:unknown)=>v,(e:Error)=>e);
   await Promise.resolve();await Promise.resolve();expect(dispatch).not.toHaveBeenCalled();
   await withSendToSessionLock('task',async()=>{});
   if(switchOwner)f.changeOwner();release();await prior;const value=await result;
   if(switchOwner){expect(value).toMatchObject({code:'PRECONDITION_FAILED'});expect(dispatch).not.toHaveBeenCalled();}
   else expect(dispatch).toHaveBeenCalledOnce();
+  if(opts)expect(captureBurstFollowUp).toHaveBeenCalledExactlyOnceWith('task',30_000,expect.any(Number));
+  else expect(captureBurstFollowUp).not.toHaveBeenCalled();
  });
 });
