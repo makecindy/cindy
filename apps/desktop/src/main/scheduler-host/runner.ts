@@ -2183,7 +2183,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let fastMode =
       effectiveAgentKind === 'codex' || effectiveAgentKind === 'pi'
         ? isHeartbeat && !schedule.modelAgentKind
-          ? heartbeatFastMode
+          ? (schedule.fastMode || heartbeatFastMode)
           : schedule.fastMode
         : undefined;
     let createProviderId =
@@ -2710,6 +2710,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
       hydrateSessionProvider(session.id, heartbeatProviderId);
     }
 
+    const heartbeatFastOverride = isHeartbeat && !resolvedSelection && schedule.fastMode ? fastMode : undefined;
+    if (heartbeatFastOverride !== undefined && reusedLiveSession && effectiveAgentKind === 'codex') {
+      await session.setFastMode(heartbeatFastOverride);
+    }
     if (effectiveAgentKind === 'pi') {
       setSessionFastMode(session.id, fastMode ?? false);
     }
@@ -2722,7 +2726,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       {
         ...(schedule.source === 'bot' || isHeartbeat ? { permissionMode: null } : {}),
         effort: effortSwitchApplied ? runtimeReconciledEffort : undefined,
-        fastMode: resolvedSelection?.fastMode,
+        fastMode: resolvedSelection?.fastMode ?? heartbeatFastOverride,
         model: heartbeatModelChanged && modelSwitchApplied ? model : undefined,
         providerId:
           this.deps.bootstrapSession && !isHeartbeat
@@ -3654,7 +3658,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           assertQueuedRoute(live, routingBaseline, selection ? getSessionProvider(sessionId) : null, false, true);
         }
         if (!appliedDeferredSelection && schedule.targetSessionId && (this.deps.prepareModelPreferences || schedule.modelGroup || reason === 'model-switched')) {
-          const hasOverride = hasScheduledModelOverride(schedule, routingBaseline.agentKind);
+          const hasOverride = hasScheduledModelOverride(schedule);
           if (hasOverride && holder.boundModelGroupId) {
             await this.deps.prepareModelPreferences?.(sessionId, true, holder.boundModelGroupId);
           } else {
@@ -3673,7 +3677,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             agentKind: meta ? meta.agentKind : (rowSnapshot ? dbToMakerEngineKind(rowSnapshot.agentKind) : routingBaseline.agentKind),
             ...(rowSnapshot ? { agentDeviceId: rowSnapshot.agentDeviceId ?? null } : {}),
             effort: meta ? meta.effort : routingBaseline.effort,
-            fastMode: schedule.fastMode ?? (meta ? meta.fastMode : routingBaseline.fastMode),
+            fastMode: (hasOverride ? schedule.fastMode : undefined) ?? (meta ? meta.fastMode : routingBaseline.fastMode),
             providerId: refreshedProviderId,
           };
         }
@@ -4521,7 +4525,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (resolvedSelection && effortApplied) {
       setSessionEffort(live.id, resolvedSelection.effort);
     }
-    const queuedFastMode = resolvedSelection ? resolvedSelection.fastMode : baseline.explicitFastMode;
+    const queuedFastMode = resolvedSelection ? resolvedSelection.fastMode
+      : baseline.explicitFastMode ?? (schedule.fastMode || undefined);
     let fastModeApplied = true;
     if (queuedFastMode !== undefined && live.agentKind === 'codex') {
       try {
@@ -4537,12 +4542,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
       setSessionProvider(live.id, applyProviderId);
     }
     if (live.agentKind === 'pi') {
-      setSessionFastMode(live.id, baseline.explicitFastMode ?? baseline.fastMode ?? false);
+      setSessionFastMode(live.id, queuedFastMode ?? baseline.fastMode ?? false);
     }
     if (
       resolvedSelection ||
       (modelChanged && modelApplied) ||
       (effortChanged && effortApplied) ||
+      (queuedFastMode !== undefined && fastModeApplied) ||
       applyProviderId
     ) {
       await backfillSessionMeta(
@@ -4552,7 +4558,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           permissionMode: null,
           model: modelChanged && modelApplied ? targetModel : undefined,
           effort: effortChanged && effortApplied ? reconciledEffort : undefined,
-          fastMode: resolvedSelection?.fastMode ?? (fastModeApplied ? baseline.explicitFastMode : undefined),
+          fastMode: fastModeApplied ? queuedFastMode : undefined,
           providerId: applyProviderId ?? undefined,
         },
         this.deps.logger,
