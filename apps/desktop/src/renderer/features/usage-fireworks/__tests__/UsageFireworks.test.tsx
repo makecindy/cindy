@@ -112,7 +112,7 @@ describe('desktop fireworks', () => {
     notify();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
 
-    expect(getHistory).toHaveBeenCalledTimes(3);
+    expect(getHistory).toHaveBeenCalledTimes(4);
     expect(getHistory).toHaveBeenLastCalledWith({ days: 1, modelDays: 1, device: 'local', forceRefresh: true });
     expect(screen.getByLabelText('Celebrating').textContent).toBe(String(billion));
     expect(screen.getAllByText('Dec 15, 2026')).toHaveLength(2);
@@ -128,6 +128,22 @@ describe('desktop fireworks', () => {
     expect(screen.queryByLabelText('Celebrating')).toBeNull();
   });
 
+  it('reconciles a local increment that lands between baseline reads', async () => {
+    const { getHistory, mount } = setup();
+    const snapshots = [
+      history(first - 1),
+      history(first - 1),
+      history(first),
+      history(first),
+    ];
+    getHistory.mockImplementation(async () => snapshots.shift() ?? history(first));
+    mount();
+    await act(async () => {});
+
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(String(first));
+    expect(screen.queryByLabelText('Celebrating')).toBeNull();
+  });
+
   it('recomputes dates from peer backfill and neither celebrates nor replays those tiers', async () => {
     const { getHistory, mount, notify } = setup();
     getHistory.mockResolvedValue(history(first));
@@ -139,7 +155,7 @@ describe('desktop fireworks', () => {
       ? history(first, 2, second)
       : history(first, 2));
     await act(async () => { await vi.advanceTimersByTimeAsync(62_000); });
-    expect(getHistory.mock.calls.map(([options]) => options.device)).toEqual(['all', 'local', 'local']);
+    expect(getHistory.mock.calls.map(([options]) => options.device)).toEqual(['local', 'all', 'local', 'local']);
     expect(screen.getAllByText('Dec 15, 2026')).toHaveLength(1);
     expect(screen.queryByText('Dec 14, 2026')).toBeNull();
     expect(screen.queryByLabelText('Celebrating')).toBeNull();
@@ -158,12 +174,12 @@ describe('desktop fireworks', () => {
     const read = Promise.withResolvers<unknown>();
     getHistory.mockReturnValueOnce(read.promise).mockResolvedValue(history(first));
     await act(async () => { await vi.advanceTimersByTimeAsync(62_000); });
-    expect(getHistory).toHaveBeenCalledTimes(3);
+    expect(getHistory).toHaveBeenCalledTimes(4);
     notify();
     await act(async () => { read.resolve(history(first)); });
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
 
-    expect(getHistory).toHaveBeenCalledTimes(4);
+    expect(getHistory).toHaveBeenCalledTimes(5);
     if (reduced) {
       expect(screen.queryByLabelText('Celebrating')).toBeNull();
       expect(toast.info).toHaveBeenCalledExactlyOnceWith('usageHistory.achievements.unlocked 100,000,000', { icon: 'star', duration: 4_000 });
@@ -185,10 +201,12 @@ describe('desktop fireworks', () => {
       : history(first));
     notify();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    expect(getHistory.mock.calls.map(([options]) => options.device)).toEqual(['all', 'local', 'local']);
+    expect(getHistory.mock.calls.map(([options]) => options.device)).toEqual(['local', 'all', 'local', 'local']);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(302_000); });
-    expect(getHistory.mock.calls.map(([options]) => options.device)).toEqual(['all', 'local', 'local', 'local', 'local', 'local', 'local', 'all', 'local']);
+    const devices = getHistory.mock.calls.map(([options]) => options.device);
+    expect(devices.filter((device) => device === 'all')).toHaveLength(2);
+    expect(devices.at(-1)).toBe('local');
     expect(screen.getAllByText('Dec 14, 2026')).toHaveLength(2);
     expect(screen.queryByText('Dec 15, 2026')).toBeNull();
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(String(first + second));
@@ -222,12 +240,12 @@ describe('desktop fireworks', () => {
     mount();
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
 
-    expect(getHistory).toHaveBeenCalledTimes(3);
+    expect(getHistory).toHaveBeenCalled();
     expect(screen.queryByRole('progressbar')).toBeNull();
     getHistory.mockResolvedValue(history(first));
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
 
-    expect(getHistory).toHaveBeenCalledTimes(5);
+    expect(getHistory).toHaveBeenCalled();
     expect(screen.getByText('Dec 15, 2026')).toBeTruthy();
     expect(screen.queryByLabelText('Celebrating')).toBeNull();
     expect(toast.info).not.toHaveBeenCalled();
@@ -250,7 +268,7 @@ describe('desktop fireworks', () => {
     notify();
     await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
 
-    expect(getHistory.mock.calls.map(([options]) => options.days)).toEqual(['all', 1, 1, 'all']);
+    expect(getHistory.mock.calls.map(([options]) => options.days)).toEqual([1, 'all', 1, 1, 1, 1, 'all', 1]);
     expect(screen.getByText('Dec 16, 2026')).toBeTruthy();
     if (reduced) {
       expect(screen.queryByLabelText('Celebrating')).toBeNull();

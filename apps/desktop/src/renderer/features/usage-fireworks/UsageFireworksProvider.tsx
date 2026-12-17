@@ -114,7 +114,7 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
     const read = async (days: 1 | 'all', device: 'all' | 'local', live: boolean) => {
       const result = await usage.getHistory({ days, modelDays: 1, device, forceRefresh: true }) as UsageHistoryPayload | null;
       if (!isCurrent()) return null;
-      if (device === 'all' && result?.devicesSyncing) {
+      if (result?.devicesSyncing) {
         schedule(live);
         return null;
       }
@@ -143,12 +143,13 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
       );
     };
 
-    const applyProgress = (next: Progress, live: boolean) => {
+    const applyProgress = (next: Progress, liveMilestone: TokenMilestone | 0 = 0) => {
       setProgress(next);
-      if (next.reached <= seenMilestone.current) return;
-      seenMilestone.current = next.reached;
+      const previousSeen = seenMilestone.current;
       const reached = next.reached;
-      if (!reached) return;
+      const announcement = liveMilestone > previousSeen ? liveMilestone : 0;
+      if (reached > seenMilestone.current) seenMilestone.current = reached;
+      if (!reached && !announcement) return;
       const record = () => {
         if (!isCurrent()) return;
         let recorded = 0;
@@ -158,13 +159,29 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
         } catch {
           log.warn('Could not save fireworks state on this device');
         }
-        if (live && reached > recorded) announce(reached);
+        if (announcement && announcement > recorded) announce(announcement);
       };
       if (navigator.locks) {
         void navigator.locks.request(storageKey, record).catch(record);
       } else {
         record();
       }
+    };
+
+    const readBaseline = async (live: boolean) => {
+      const before = await read(1, 'local', live);
+      if (!isCurrent() || !before) return null;
+      const history = await read('all', 'all', live);
+      if (!isCurrent() || !history || history.todayKey !== before.todayKey) return null;
+      const after = await read(1, 'local', live);
+      if (!isCurrent() || !after || after.todayKey !== history.todayKey) return null;
+      const localTodayTokens = dayTokens(after.days, after.todayKey);
+      if (localTodayTokens !== dayTokens(before.days, before.todayKey)) {
+        const stableHistory = await read('all', 'all', live);
+        if (!isCurrent() || !stableHistory || stableHistory.todayKey !== after.todayKey) return null;
+        return { history: stableHistory, localTodayTokens };
+      }
+      return { history, localTodayTokens };
     };
 
     const refresh = async (live: boolean) => {
@@ -174,43 +191,39 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
         const previous = baseline;
         const checkedAt = performance.now();
         if (!previous) {
-          const history = await read('all', 'all', false);
-          if (!isCurrent() || !history) return;
-          const local = await read(1, 'local', false);
-          if (!isCurrent() || !local || local.todayKey !== history.todayKey) return;
+          const snapshot = await readBaseline(false);
+          if (!isCurrent() || !snapshot) return;
           baseline = {
-            todayKey: history.todayKey,
-            peerVersion: history.peerVersion,
-            days: history.days,
-            localTodayTokens: dayTokens(local.days, local.todayKey),
+            todayKey: snapshot.history.todayKey,
+            peerVersion: snapshot.history.peerVersion,
+            days: snapshot.history.days,
+            localTodayTokens: snapshot.localTodayTokens,
             checkedAt,
           };
-          applyProgress(tokenMilestoneProgress(history.days), false);
+          applyProgress(tokenMilestoneProgress(snapshot.history.days));
           retries = 0;
           return;
         }
 
         if (checkedAt - previous.checkedAt >= HISTORY_REFRESH_MS) {
-          const history = await read('all', 'all', false);
-          if (!isCurrent() || !history) return;
-          const local = await read(1, 'local', false);
-          if (!isCurrent() || !local || local.todayKey !== history.todayKey) return;
+          const snapshot = await readBaseline(false);
+          if (!isCurrent() || !snapshot) return;
           const previousProgress = tokenMilestoneProgress(previous.days);
-          const nextProgress = tokenMilestoneProgress(history.days);
+          const nextProgress = tokenMilestoneProgress(snapshot.history.days);
           const localDays = replaceLocalToday(
             previous.days,
             previous.todayKey,
             previous.localTodayTokens,
-            dayTokens(local.days, local.todayKey),
+            snapshot.localTodayTokens,
           );
           const localProgress = localDays ? tokenMilestoneProgress(localDays) : previousProgress;
-          const liveUnlock = (live || pendingLive) && history.peerVersion === previous.peerVersion
-            && localProgress.reached > previousProgress.reached;
+          const liveUnlock = (live || pendingLive) && snapshot.history.peerVersion === previous.peerVersion
+            && localProgress.reached > previousProgress.reached ? localProgress.reached : 0;
           baseline = {
-            todayKey: history.todayKey,
-            peerVersion: history.peerVersion,
-            days: history.days,
-            localTodayTokens: dayTokens(local.days, local.todayKey),
+            todayKey: snapshot.history.todayKey,
+            peerVersion: snapshot.history.peerVersion,
+            days: snapshot.history.days,
+            localTodayTokens: snapshot.localTodayTokens,
             checkedAt,
           };
           applyProgress(nextProgress, liveUnlock);
@@ -221,21 +234,21 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
         const local = await read(1, 'local', live || pendingLive);
         if (!isCurrent() || !local) return;
         if (local.todayKey !== previous.todayKey) {
-          const history = await read('all', 'all', live || pendingLive);
-          if (!isCurrent() || !history) return;
+          const snapshot = await readBaseline(live || pendingLive);
+          if (!isCurrent() || !snapshot) return;
           const previousProgress = tokenMilestoneProgress(previous.days);
-          const nextProgress = tokenMilestoneProgress(history.days);
+          const nextProgress = tokenMilestoneProgress(snapshot.history.days);
           const localProgress = tokenMilestoneProgress([
             ...previous.days,
-            { day: local.todayKey, tokens: dayTokens(local.days, local.todayKey) },
+            { day: snapshot.history.todayKey, tokens: snapshot.localTodayTokens },
           ]);
-          const liveUnlock = (live || pendingLive) && history.peerVersion === previous.peerVersion
-            && localProgress.reached > previousProgress.reached;
+          const liveUnlock = (live || pendingLive) && snapshot.history.peerVersion === previous.peerVersion
+            && localProgress.reached > previousProgress.reached ? localProgress.reached : 0;
           baseline = {
-            todayKey: history.todayKey,
-            peerVersion: history.peerVersion,
-            days: history.days,
-            localTodayTokens: dayTokens(local.days, local.todayKey),
+            todayKey: snapshot.history.todayKey,
+            peerVersion: snapshot.history.peerVersion,
+            days: snapshot.history.days,
+            localTodayTokens: snapshot.localTodayTokens,
             checkedAt,
           };
           applyProgress(nextProgress, liveUnlock);
@@ -256,7 +269,8 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
         }
         previous.days = nextDays;
         previous.localTodayTokens = currentLocalTokens;
-        applyProgress(tokenMilestoneProgress(nextDays), live || pendingLive);
+        const nextProgress = tokenMilestoneProgress(nextDays);
+        applyProgress(nextProgress, live || pendingLive ? nextProgress.reached : 0);
         retries = 0;
       } catch {
         if (retries++ < MAX_RETRIES) schedule(live);

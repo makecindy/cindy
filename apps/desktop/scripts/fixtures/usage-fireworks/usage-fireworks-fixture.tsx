@@ -9,17 +9,23 @@ import { ToastContainer } from '../../../src/renderer/components/ui/toast';
 const ownerId = 'usage-fixture';
 const generation = 1;
 const todayKey = '2026-12-15';
+let localTokens = 4_800_000_000;
 setDataOwnerGeneration(ownerId, generation);
+
+const usageChanged = (listener: (payload: unknown) => void) => subscription('usageChanged')((payload) => {
+  localTokens = 9_800_000_000;
+  listener(payload);
+});
 
 void mountPage({
   host: {
     maker: { usage: {
-      getHistory: async ({ days }: { days: number | 'all' }) => ({ todayKey, peerVersion: 1, days: days === 'all'
+      getHistory: async ({ device }: { device: 'all' | 'local' }) => ({ todayKey, peerVersion: 1, days: device === 'all'
         ? [{ day: '2026-05-02', tokens: 200_000_000 }, { day: todayKey, tokens: 30_000_000 }]
-        : [{ day: todayKey, tokens: 4_800_000_000 }],
+        : [{ day: todayKey, tokens: localTokens }],
       }),
-      onTodaySpendChanged: subscription('usageChanged'),
-      onTodayTokensChanged: subscription('tokensChanged'),
+      onTodaySpendChanged: usageChanged,
+      onTodayTokensChanged: usageChanged,
     } },
     onWindowHiddenChange: subscription('windowHidden'),
   },
