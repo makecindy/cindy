@@ -152,6 +152,8 @@ export function createRemoteUsageReader(agent: RemoteAgentEngineKind) {
       || !raw || !('input_tokens' in raw || 'output_tokens' in raw)) return current;
     const baseline = previous;
     previous = current;
+    const turnUsage = data?.type === 'result' ? projectUsage(data.claudeTurnUsage) : undefined;
+    if (turnUsage) return turnUsage;
     if (!baseline) return current;
     const delta: RemotePluginUsage = {};
     for (const [field] of USAGE_FIELDS) {

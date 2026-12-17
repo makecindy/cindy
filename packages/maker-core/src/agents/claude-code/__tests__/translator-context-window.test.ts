@@ -599,7 +599,7 @@ describe('Claude Code translator context window', () => {
     expect(tracker.snapshot().contextTokens).toBe(100);
   });
 
-  it('converts cumulative result usage into per-turn context usage', () => {
+  it('converts cumulative result usage into per-turn context usage', async () => {
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = {
@@ -702,9 +702,20 @@ describe('Claude Code translator context window', () => {
       uncachedInput: 30,
       apiCalls: 2,
     });
+
+    queue.end();
+    const results = [];
+    for await (const event of queue) if (event.type === 'done') results.push(event.data);
+    expect(results).toMatchObject([
+      { claudeTurnUsage: { inputTokens: 10, outputTokens: 1, cacheReadTokens: 90 } },
+      {
+        usage: { input_tokens: 30, output_tokens: 2, cache_read_input_tokens: 170 },
+        claudeTurnUsage: { inputTokens: 20, outputTokens: 1, cacheReadTokens: 80 },
+      },
+    ]);
   });
 
-  it('treats result usage after query rebuild as a fresh aggregate when baseline is reset', () => {
+  it('treats result usage after query rebuild as a fresh aggregate when baseline is reset', async () => {
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = {
@@ -803,6 +814,14 @@ describe('Claude Code translator context window', () => {
     );
 
     expect(tracker.snapshot().contextTokens).toBe(340);
+
+    queue.end();
+    const results = [];
+    for await (const event of queue) if (event.type === 'done') results.push(event.data);
+    expect(results).toMatchObject([
+      { claudeTurnUsage: { inputTokens: 100, outputTokens: 1, cacheReadTokens: 200 } },
+      { claudeTurnUsage: { inputTokens: 120, outputTokens: 1, cacheReadTokens: 220 } },
+    ]);
   });
 
   it('preserves message_start cache tokens when result usage omits cache fields', () => {

@@ -2582,6 +2582,7 @@ function handleResult(
   const settled = reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage);
   const resultWithUsageSegments = {
     ...safeResult,
+    claudeTurnUsage: resultUsage,
     requestUsage: ctx.tracker.getRequestMetering(),
     ...settled,
     usageSegments: settled.usageSegments.map(segment => {

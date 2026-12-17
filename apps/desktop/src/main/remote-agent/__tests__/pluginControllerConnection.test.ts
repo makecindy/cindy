@@ -287,6 +287,36 @@ describe('remote plugin usage over a connection', () => {
     expect(port.usage.mock.calls.map(call => call[2])).toEqual([{ inputTokens: 5 }, { inputTokens: 7 }]);
   });
 
+  it('uses Claude turn counts across a query rebuild with increasing totals in one run', async () => {
+    const port = pluginPort();
+    const results = [
+      {
+        usage: { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 200 },
+        claudeTurnUsage: { inputTokens: 100, outputTokens: 1, cacheReadTokens: 200 },
+      },
+      { reason: 'stream_end', usage: { input_tokens: 17 }, usageSegments: [] },
+      {
+        usage: { input_tokens: 120, output_tokens: 1, cache_read_input_tokens: 220 },
+        claudeTurnUsage: { inputTokens: 120, outputTokens: 1, cacheReadTokens: 220 },
+      },
+      {
+        usage: { input_tokens: 150, output_tokens: 4, cache_read_input_tokens: 242, cache_creation_input_tokens: 7 },
+        claudeTurnUsage: { inputTokens: 30, outputTokens: 3, cacheReadTokens: 22, cacheCreateTokens: 7, model: 'private' },
+      },
+    ];
+    const task = await startTask({ port, kind: 'claude-code', script: async agent => {
+      const result = results.shift()!;
+      agent.emit({ type: 'done', data: 'reason' in result ? result : { type: 'result', ...result } });
+    } });
+    while (results.length) await task.turn();
+    expect(port.usage.mock.calls.map(call => call[2])).toEqual([
+      { inputTokens: 100, outputTokens: 1, cacheReadTokens: 200 },
+      { inputTokens: 17 },
+      { inputTokens: 120, outputTokens: 1, cacheReadTokens: 220 },
+      { inputTokens: 30, outputTokens: 3, cacheReadTokens: 22, cacheCreationTokens: 7 },
+    ]);
+  });
+
   it('reports Claude SDK totals as deltas and restarts all counters when one resets', async () => {
     const port = pluginPort();
     const totals = [
