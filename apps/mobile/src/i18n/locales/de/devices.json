@@ -1343,6 +1343,7 @@
     "retry": "Erneut versuchen",
     "done": "Fertig",
     "readyNative": "Bereit zum Fortsetzen mit {{harness}}",
+    "readyCodexNative": "Importiert. Ob sich die ursprüngliche Codex-Sitzung fortsetzen lässt, hängt von der Anbieterkonfiguration auf dem Computer ab.",
     "readyHandoff": "Bereit – {{harness}} übernimmt; Wechsel jederzeit möglich",
     "cancelled": "Vor dem Import gestoppt",
     "stop": "Stoppen",

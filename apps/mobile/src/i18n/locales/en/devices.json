@@ -1367,6 +1367,7 @@
     "sumFailed_one": "{{count}} failed",
     "sumFailed_other": "{{count}} failed",
     "readyNative": "Ready to continue in {{harness}}",
+    "readyCodexNative": "Imported. Resuming the original Codex session depends on the provider configuration on the computer.",
     "readyHandoff": "Ready — {{harness}} picks it up; switch any time",
     "missingDir": "The original folder no longer exists. Choose a folder on the computer to continue.",
     "cancelled": "Stopped before importing",

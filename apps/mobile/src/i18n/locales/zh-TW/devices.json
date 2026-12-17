@@ -1367,6 +1367,7 @@
     "sumFailed_one": "{{count}} 個沒匯入成功",
     "sumFailed_other": "{{count}} 個沒匯入成功",
     "readyNative": "可以繼續，用 {{harness}} 原樣接著做",
+    "readyCodexNative": "已匯入。能否接續原本的 Codex 工作階段，取決於電腦上的供應商設定。",
     "readyHandoff": "可以繼續，由 {{harness}} 接著做，可隨時更換",
     "missingDir": "原資料夾已不存在，請在電腦上選一個資料夾繼續",
     "cancelled": "已停止，沒有匯入",

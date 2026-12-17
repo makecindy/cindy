@@ -137,6 +137,10 @@ interface ScanData { kind: 'scan'; total: number; candidates: Candidate[]; hidde
 interface JobItem { key: string; source: ImportSourceKey; title: string; status: string; step: string | null; messagesWritten: number; mode: string | null; harness: string | null; harnessLabel?: string | null; issue: string | null; sessionId: string | null }
 interface JobData { kind: 'job'; requestId: string; status: string; items: JobItem[] }
 
+function isUnverifiedCodexResume(it: JobItem): boolean {
+  return it.status === 'ready' && it.mode === 'native' && it.harness === 'codex';
+}
+
 function blockData(raw: unknown): unknown {
   const blocks = (raw as { blocks?: Array<{ primitive?: string; data?: unknown }> } | null)?.blocks;
   return blocks?.find(b => b.primitive === PRIMITIVE)?.data;
@@ -277,11 +281,13 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     if (it.status === 'failed') return { icon: <CircleX size={size} strokeWidth={iconStroke.regular} color={colors.statusError} />, text: tr(`failure.${it.issue ?? 'read-failed'}`) };
     if (it.status === 'cancelled') return { icon: <Clock size={size} strokeWidth={iconStroke.regular} color={colors.textTertiary} />, text: tr('cancelled') };
     const harness = it.harnessLabel || HARNESS[it.harness ?? 'cc'] || 'Claude Code';
-    return { icon: <CircleCheck size={size} strokeWidth={iconStroke.regular} color={colors.statusDone} />, text: it.mode === 'native' ? tr('readyNative', { harness }) : tr('readyHandoff', { harness }) };
+    const label = isUnverifiedCodexResume(it) ? 'readyCodexNative' : it.mode === 'native' ? 'readyNative' : 'readyHandoff';
+    return { icon: <CircleCheck size={size} strokeWidth={iconStroke.regular} color={colors.statusDone} />, text: tr(label, { harness }) };
   };
 
   const running = job?.status === 'running';
   const count = (s: string) => job?.items.filter(it => it.status === s).length ?? 0;
+  const readyToContinue = job?.items.filter(it => it.status === 'ready' && !isUnverifiedCodexResume(it)).length ?? 0;
   const order: Record<string, number> = { action: 0, failed: 1, cancelled: 2, ready: 3 };
   const jobItems = job ? (running ? job.items : [...job.items].sort((a, b) => (order[a.status] ?? 4) - (order[b.status] ?? 4))) : [];
 
@@ -300,7 +306,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
       {job ? <>
         <Text style={styles.heading}>{running ? tr('progressTitle', { count: job.items.length }) : tr('resultTitle', { count: count('ready') + count('action') })}</Text>
         {!running ? <View style={styles.summary}>
-          {count('ready') ? <Text style={styles.note}>{tr('sumReady', { count: count('ready') })}</Text> : null}
+          {readyToContinue ? <Text style={styles.note}>{tr('sumReady', { count: readyToContinue })}</Text> : null}
           {count('action') ? <Text style={styles.note}>{tr('sumAction', { count: count('action') })}</Text> : null}
           {count('failed') ? <Text style={styles.note}>{tr('sumFailed', { count: count('failed') })}</Text> : null}
         </View> : <Text style={styles.count}>{job.items.length - count('queued') - count('running')} / {job.items.length}</Text>}

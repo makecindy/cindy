@@ -1357,6 +1357,7 @@
     "retry": "Réessayer",
     "done": "Terminé",
     "readyNative": "Prête à reprendre avec {{harness}}",
+    "readyCodexNative": "Importée. La reprise de la session Codex d’origine dépend de la configuration du fournisseur sur l’ordinateur.",
     "readyHandoff": "Prête : {{harness}} prend le relais ; changez à tout moment",
     "cancelled": "Arrêtée avant l’importation",
     "stop": "Arrêter",

@@ -1367,6 +1367,7 @@
     "sumFailed_one": "{{count}} 个没导入成功",
     "sumFailed_other": "{{count}} 个没导入成功",
     "readyNative": "可以继续，用 {{harness}} 原样接着做",
+    "readyCodexNative": "已导入。Codex 能否原样续做取决于电脑上的供应商配置。",
     "readyHandoff": "可以继续，由 {{harness}} 接着做，可随时换",
     "missingDir": "原文件夹已不存在，请在电脑上选一个文件夹继续",
     "cancelled": "已停止，没有导入",

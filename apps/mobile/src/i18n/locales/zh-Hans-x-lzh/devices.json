@@ -1367,6 +1367,7 @@
     "sumFailed_one": "{{count}} 纳之未成",
     "sumFailed_other": "{{count}} 纳之未成",
     "readyNative": "可续，以 {{harness}} 原样接续",
+    "readyCodexNative": "已纳。Codex 可否原样接续，视电脑所设供应者而定。",
     "readyHandoff": "可续，由 {{harness}} 接续，可随时更易",
     "missingDir": "原卷匣已不存，请于机上择一卷匣以续",
     "cancelled": "已止，未纳",

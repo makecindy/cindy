@@ -1357,6 +1357,7 @@
     "retry": "Reintentar",
     "done": "Listo",
     "readyNative": "Lista para continuar en {{harness}}",
+    "readyCodexNative": "Importada. Reanudar la sesión original de Codex depende de la configuración del proveedor en el equipo.",
     "readyHandoff": "Lista: {{harness}} continúa; puedes cambiar cuando quieras",
     "cancelled": "Se detuvo antes de importar",
     "stop": "Detener",
