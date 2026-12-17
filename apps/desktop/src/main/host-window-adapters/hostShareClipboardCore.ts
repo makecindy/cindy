@@ -3,6 +3,7 @@ const MAX_GRANTS_PER_SENDER = 64;
 
 export interface ShareClipboardFrame {
   readonly frameToken?: string;
+  readonly parent?: ShareClipboardFrame | null;
   readonly detached?: boolean;
   isDestroyed?(): boolean;
 }
@@ -56,6 +57,7 @@ function isLiveSenderFrame(sender: ShareClipboardSender, frame: ShareClipboardFr
     if (typeof sender.isDestroyed === 'function' && sender.isDestroyed()) return false;
     if (frame.detached === true) return false;
     if (typeof frame.isDestroyed === 'function' && frame.isDestroyed()) return false;
+    if (frame.parent !== undefined && frame.parent !== null) return false;
     if (sender.mainFrame !== undefined && sender.mainFrame !== frame) return false;
     return true;
   } catch {

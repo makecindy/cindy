@@ -1,8 +1,8 @@
 import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
-  isMarketSharePrepareChannel,
-  recordHostIssuedShareUrl,
-} from './host-window-adapters/hostShareClipboardCore.js';
+  createHostMarketShareProxyGuard,
+  isMarketShareGuardedChannel,
+} from './host-window-adapters/hostMarketShareGuardCore.js';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { request as requestHttp } from 'undici';
@@ -1007,12 +1007,14 @@ export function registerHostIpcProxies(input: {
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
   readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
+  readonly isFocusedSender?: (event: IpcMainInvokeEvent) => boolean;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
   const entries = input.entries ?? HOST_IPC_ENTRIES;
   const focusEntry = entries.find(entry => entry.channel === HOST_IPC_FOCUS_CHANNEL);
   const outboxCommand = entries.find(entry => entry.channel === 'maker:bot-group:outbox-command');
+  const marketShareGuard = createHostMarketShareProxyGuard();
   type Document = { id: string; abort: AbortController; outboxOwner?: unknown;
     focusGeneration: number; latestFocus?: AbortController; focusCommit?: Promise<unknown> };
   const documents = new WeakMap<IpcMainInvokeEvent['sender'], Document>();
@@ -1138,15 +1140,21 @@ export function registerHostIpcProxies(input: {
           return input.invoke ? input.invoke(event, entry, params, caller) : input.proxy.invoke(entry, params, caller);
         });
       }
-      const sharePrepare = isMarketSharePrepareChannel(entry.channel);
-      const shareScope = sharePrepare ? input.proxy.captureShareGrantScope?.(document.signal) ?? null : null;
-      const run = input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
-      if (!sharePrepare) return run;
-      const result = await run;
-      if (result && typeof result === 'object' && 'url' in result && typeof (result as { url?: unknown }).url === 'string' && shareScope?.()) {
-        recordHostIssuedShareUrl(event, (result as { url: string }).url, { signal: document.signal, isCurrent: shareScope });
+      const dispatch = () =>
+        input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
+      if (isMarketShareGuardedChannel(entry.channel)) {
+        return marketShareGuard.invoke({
+          channel: entry.channel,
+          event,
+          args,
+          documentId: document.id,
+          documentSignal: document.signal,
+          captureScope: input.proxy.captureShareGrantScope,
+          isFocusedSender: input.isFocusedSender,
+          dispatch,
+        });
       }
-      return result;
+      return dispatch();
     });
     registered.push(entry.channel);
   }

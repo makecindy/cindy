@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { isFocusedAppContentWindow, markAppContentWindow } from '../../../desktop/src/main/windowFocusClassifier.js';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
@@ -447,6 +450,7 @@ async function fixture(context: TestContext, { legacy, install }: { legacy?: boo
   }
   return {
     root, prepared, state, expected, openWindow, release: occupancy.release, switchOwner,
+    url, token, instanceId,
     seedSecond: () => seed(root, 'second'), snapshot: () => snapshot(root),
     beforeReply(run: () => void | Promise<void>) { beforeSend = run; },
     abortBeforeReply(onAbort: () => void) {
@@ -771,4 +775,161 @@ test('sharing channels round-trip over HTTP with document isolation, hold protec
 
   f.beforeReply(first.retire);
   await denied(await first.call('prepare-share', [id, { includeAttribution: false }]));
+});
+
+test('dual-window Desktop proxy enforces focused original window confirmation before Host local-share upload with hold and release', async t => {
+  const f = await fixture(t, { install: false });
+  const { instanceId: targetInstance, expected } = f.prepared!.localShareTarget;
+  const connection = randomUUID();
+  const streamAbort = new AbortController();
+  const initialOwner = getActiveDataOwnerPushStamp();
+  let modelConnection = {
+    id: connection,
+    instance: f.instanceId,
+    owner: { dataOwnerId: initialOwner.dataOwnerId!, ownerGeneration: initialOwner.ownerGeneration },
+    signal: streamAbort.signal,
+  };
+  const ready = Promise.withResolvers<void>();
+  const headers = {
+    authorization: 'Bearer ' + f.token,
+    'x-cindy-host-instance': f.instanceId,
+    'x-cindy-model-connection': connection,
+    'x-cindy-host-owner': initialOwner.dataOwnerId!,
+    'x-cindy-host-owner-generation': String(initialOwner.ownerGeneration),
+  };
+  const stream = startHostEventStream({
+    confirmations: true,
+    open: (query, signal) => fetch(f.url + '/events' + query, { headers, signal }),
+    onState(s) { if (s.status === 'connected') ready.resolve(); },
+    onError: ready.reject,
+    onEvent() {},
+  });
+  t.after(() => {
+    streamAbort.abort();
+    stream.stop();
+  });
+  await ready.promise;
+
+  const makeWindow = (wid: number, frameToken: string) => {
+    const frame = { frameToken, parent: null, detached: false, isDestroyed: () => false };
+    const sender = Object.assign(new EventEmitter(), { id: wid, mainFrame: frame, isDestroyed: () => false });
+    let focused = false;
+    const browserWindow = { webContents: sender, isFocused: () => focused, isDestroyed: () => false } as unknown as import('electron').BrowserWindow;
+    markAppContentWindow(browserWindow);
+    return {
+      sender,
+      window: browserWindow,
+      event: { sender, senderFrame: frame } as unknown as import('electron').IpcMainInvokeEvent,
+      setFocused(value: boolean) { focused = value; },
+    };
+  };
+  const winA = makeWindow(91, 'e2e-frame-a');
+  const winB = makeWindow(92, 'e2e-frame-b');
+  const windows = new Map<unknown, import('electron').BrowserWindow>([[winA.sender, winA.window], [winB.sender, winB.window]]);
+
+  const proxy = createHostIpcProxy({
+    baseUrl: f.url,
+    token: f.token,
+    instanceId: f.instanceId,
+    modelConnection: () => modelConnection,
+    readOwner: () => {
+      const stamp = getActiveDataOwnerPushStamp();
+      return { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration, canEnterApp: true };
+    },
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    applyAuthState: () => {},
+  });
+  const handlers = new Map<string, (event: import('electron').IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  registerHostIpcProxies({
+    ipcMain: { removeHandler: ch => handlers.delete(ch), handle: (ch, fn) => { handlers.set(ch, fn); } },
+    proxy,
+    entries,
+    admit: {
+      'trusted-app-renderer': () => {},
+      'trusted-main-shell-renderer': () => {},
+      'trusted-main-window-main-frame': () => {},
+    },
+    isFocusedSender: event => isFocusedAppContentWindow(windows.get(event.sender)),
+  });
+
+  const prepareLocal = handlers.get('plugin-market:prepare-local-share')!;
+  const releaseLocal = handlers.get('plugin-market:release-local-share')!;
+  const uploads = () => f.prepared!.sent.filter(hop => hop.path === '/api/local-plugin-shares/uploads').length;
+  const opMain = 'wave4-proxy-op-' + 'a'.repeat(16);
+
+  winA.setFocused(false);
+  winB.setFocused(false);
+  assert.deepEqual(
+    await prepareLocal(winA.event, targetInstance, opMain, { includeAttribution: false }, expected, false),
+    { confirmationRequired: true },
+  );
+  assert.equal(uploads(), 0);
+
+  winA.setFocused(false);
+  winB.setFocused(true);
+  await assert.rejects(
+    () => Promise.resolve(prepareLocal(winA.event, targetInstance, opMain, { includeAttribution: false }, expected, true)),
+    /\[PERMISSION_DENIED\]/,
+  );
+  await assert.rejects(
+    () => Promise.resolve(prepareLocal(winB.event, targetInstance, opMain, { includeAttribution: false }, expected, true)),
+    /\[PERMISSION_DENIED\]/,
+  );
+  assert.equal(uploads(), 0);
+
+  winA.setFocused(true);
+  winB.setFocused(false);
+  f.state.held = true;
+  f.state.generation++;
+  await assert.rejects(
+    () => Promise.resolve(prepareLocal(winA.event, targetInstance, opMain, { includeAttribution: false }, expected, true)),
+  );
+  assert.equal(uploads(), 0);
+  f.state.held = false;
+
+  const published = await prepareLocal(winA.event, targetInstance, opMain, { includeAttribution: false }, expected, true);
+  assert.deepEqual(published, { title: 'Local share tool', url: `${shareRoot}/s/${shareId}`, imageSvg: '<svg />' });
+  assert.equal(uploads(), 1);
+
+  const attributed = await prepareLocal(winA.event, targetInstance, opMain, { includeAttribution: true }, expected, true);
+  assert.deepEqual(attributed, {
+    title: 'Local share tool', url: `${shareRoot}/s/${shareId}`, imageSvg: '<svg />', attribution: { displayName: 'Dash' },
+  });
+  assert.equal(uploads(), 1);
+
+  winA.setFocused(false);
+  await releaseLocal(winA.event, opMain);
+  winA.setFocused(true);
+  await assert.rejects(
+    () => Promise.resolve(prepareLocal(winA.event, targetInstance, opMain, { includeAttribution: false }, expected, true)),
+    /\[PERMISSION_DENIED\]/,
+  );
+
+  const opNav = 'wave4-proxy-nav-' + 'b'.repeat(16);
+  assert.deepEqual(
+    await prepareLocal(winA.event, targetInstance, opNav, { includeAttribution: false }, expected, false),
+    { confirmationRequired: true },
+  );
+  winA.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  winA.sender.emit('did-navigate');
+  await assert.rejects(
+    () => Promise.resolve(prepareLocal(winA.event, targetInstance, opNav, { includeAttribution: false }, expected, true)),
+    /\[PERMISSION_DENIED\]/,
+  );
+
+  const opSwitch = 'wave4-proxy-sw-' + 'c'.repeat(16);
+  assert.deepEqual(
+    await prepareLocal(winA.event, targetInstance, opSwitch, { includeAttribution: false }, expected, false),
+    { confirmationRequired: true },
+  );
+  f.switchOwner('owner-b');
+  modelConnection = {
+    ...modelConnection,
+    owner: { dataOwnerId: getActiveDataOwnerPushStamp().dataOwnerId!, ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration },
+  };
+  await assert.rejects(
+    () => Promise.resolve(prepareLocal(winA.event, targetInstance, opSwitch, { includeAttribution: false }, expected, true)),
+    /\[PERMISSION_DENIED\]/,
+  );
+  assert.equal(uploads(), 1);
 });
