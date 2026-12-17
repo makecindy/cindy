@@ -1225,6 +1225,46 @@ it('bounds automatic controlled catalogue retries by the fetch concurrency', asy
   }
 });
 
+it('keeps queued controlled retries counted as active retry budget slots', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+  setMobileAuthOwner('acct-catalog-retry-queued-budget');
+  const gates: Array<() => void> = [];
+  const reads = new Map<string, number>();
+  try {
+    const offered = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+    const seedInvoke = vi.fn(async () => offered) as unknown as RemoteInvoke;
+    const invokeMock = vi.fn((deviceId: string) => {
+      const count = (reads.get(deviceId) ?? 0) + 1;
+      reads.set(deviceId, count);
+      if (count % 2 === 1) {
+        return Promise.reject(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+      }
+      return new Promise((resolve) => { gates.push(() => resolve(offered)); });
+    });
+    const invoke = invokeMock as unknown as RemoteInvoke;
+    const routeCount = 257;
+    for (let index = 0; index < routeCount; index += 1) {
+      await loadControlledPluginEngines(`host-queued-${index}`, 'studio', seedInvoke, { isActive: () => true });
+      invalidateControlledPluginEnginesCache(`host-queued-${index}`, 'studio');
+      await loadControlledPluginEngines(`host-queued-${index}`, 'studio', invoke, { isActive: () => true });
+    }
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[0]);
+    expect(gates).toHaveLength(CONTROLLED_PLUGIN_ENGINE_FETCH_CONCURRENCY);
+    const extraCallsBefore = invokeMock.mock.calls.length;
+    await loadControlledPluginEngines('host-queued-extra', 'studio', seedInvoke, { isActive: () => true });
+    invalidateControlledPluginEnginesCache('host-queued-extra', 'studio');
+    await loadControlledPluginEngines('host-queued-extra', 'studio', invoke, { isActive: () => true });
+    await vi.advanceTimersByTimeAsync(CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.at(-1)!);
+    expect(invokeMock.mock.calls.length).toBe(extraCallsBefore + 1);
+  } finally {
+    setMobileAuthOwner(null);
+    gates.splice(0).forEach((release) => release());
+    for (let index = 0; index < 2000; index += 1) await Promise.resolve();
+    vi.useRealTimers();
+  }
+});
+
 it('queues a trailing read when a join lands on an in-flight controlled read that then fails', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('acct-join-inflight');

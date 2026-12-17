@@ -1319,6 +1319,7 @@ const CONTROLLED_LOCATIONS_RETRY_PREFIX = 'locations:';
 
 function isControlledRetryActive(retryKey: string): boolean {
   if (controlledRetryTimers.has(retryKey)) return true;
+  if (controlledRetryQueue.some((entry) => entry.retryKey === retryKey)) return true;
   if (retryKey.startsWith(CONTROLLED_CATALOG_RETRY_PREFIX)) {
     return controlledInFlight.has(retryKey.slice(CONTROLLED_CATALOG_RETRY_PREFIX.length));
   }
