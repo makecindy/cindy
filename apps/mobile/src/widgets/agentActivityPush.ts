@@ -297,7 +297,9 @@ export function startActivityPushSync(options: {
       if (isStale === false && recovery.wasStale)
         mobileDebugLog("info", "lifecycle", "activity-recovered");
       recovery.wasStale = isStale === true;
-      watchExpiry(registration.activityId, effectiveEnabled && isStale === true && hasLiveActivity);
+      const expired = effectiveEnabled && isStale === true && hasLiveActivity;
+      const deferExpiryUntilRegistered = !isAndroid && expired && !accepted;
+      if (!deferExpiryUntilRegistered) watchExpiry(registration.activityId, expired);
       const times = {
         confirmedAt: typeof confirmedAt === "number" && Number.isFinite(confirmedAt) ? confirmedAt : null,
         staleAt: typeof staleAt === "number" && Number.isFinite(staleAt) ? staleAt : null,
@@ -422,7 +424,8 @@ export function startActivityPushSync(options: {
         recovery.failure = { enabled: sendPut, until, delay };
         if (refreshStale) recovery.pendingRefreshActivity = registration.activityId;
         const status = error && typeof error === "object" && "status" in error ? Number(error.status) : undefined;
-        if ((accepted || deferredRegistration || paused) && key !== last &&
+        const needsUpdateToken = !isAndroid && sendPut && hasLiveActivity;
+        if ((accepted || deferredRegistration || paused || needsUpdateToken) && key !== last &&
             (trigger === "event" || AppState.currentState === "active") &&
             (status === undefined || status === 408 || status === 429 || status >= 500)) {
           backgroundDemand ||= trigger === "event";
@@ -443,6 +446,7 @@ export function startActivityPushSync(options: {
       if (wantsRefresh && recovery.pendingRefreshActivity !== undefined) retryAfter(Math.max(0, refreshAt - Date.now()));
       last = key;
       accepted = sendPut;
+      if (deferExpiryUntilRegistered && accepted) watchExpiry(registration.activityId, true);
       if (sendPut) registeredOnceForGeneration = captured;
       const registeredWithBackground = sendPut && (isAndroid ? Boolean(normalizedFcmToken || directStream) : !!registration.updateToken);
       mobileDebugLog("info", "lifecycle", "activity-registration", {

@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "Der Remote-Rechner antwortet gerade nicht. Die Hintergrundaufgabe wurde daher nicht gestoppt. Versuche es später erneut"
   },
   "renderer": {
+    "sourcePeer": "Von Cindy von {{name}}",
+    "sourcePeerUnnamed": "Eine Cindy-Nachricht",
     "sourceLocalApp": "Von lokaler App „{{name}}“ gesendet",
     "sourceLocalAppId": "App-ID: {{id}}",
     "failedSamplingAttempt": "Diese Antwort wurde nicht abgeschlossen. Ihr Inhalt dient nur als Referenz.",

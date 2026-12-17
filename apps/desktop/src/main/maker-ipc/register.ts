@@ -465,10 +465,13 @@ import { and, asc, desc, eq, gte, inArray, isNull, like, lt, ne, or, sql } from 
 import {
   applyScheduledModelSelection,
   createScheduledModelScope,
+  clearNoopScheduledModelBaseline,
   createScheduledModelSelectionResolver,
   reconcileResolvedSelectionRoute,
   reconcileScheduledModelRouteBeforeBaseline,
+  recordScheduledBoundByokModel,
   type ScheduledModelSelection,
+  ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelectionLease,
   updateScheduledModelBaselineIfUnchanged,
@@ -543,6 +546,9 @@ import {
 import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceLinkPeerOnline, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
 import { desktopAccountPreferenceChanges } from '../account-preferences/accountPreferences.desktop.js';
+import { createDesktopPeerInboxHolder } from '../peer-inbox/peerInbox.desktop.js';
+import { registerPeerInboxIpc } from '../peer-inbox/peerInboxIpc.js';
+import { discardPeerInboxQueuedInput, matchesPeerInboxClaim } from '../peer-inbox/peerInboxTurn.js';
 import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChanges.js';
 import { desktopProviderSync } from '../provider-sync/providerSync.desktop.js';
 import { desktopProviderUseResumed, startDesktopProviderUse } from '../provider-sync/providerUseRecorder.desktop.js';
@@ -1596,7 +1602,7 @@ import {
 } from './agentHandoff.js';
 import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceMessageClientId, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
 import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from './senderMessageAnchor.js';
-import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
+import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin, isKeyedScriptDelivery } from './queuedInputOrigin.js';
 import { deliverRemotePluginTaskReturn } from './remotePluginTaskReturn.js';
 import {
   attemptHandoffSteer,
@@ -1862,6 +1868,7 @@ import {
   peekModelGroupSessionBinding,
   projectModelGroupSessionListBinding,
   readActiveModelGroupBindingForDispatch,
+  readModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
@@ -1947,8 +1954,11 @@ import {
 } from './channelModelGroupFallback.js';
 import {
   createHandleSetModel,
+  piModelSelectionUnderLockOptions,
   type ApplySessionRuntimeSelection,
+  type PiModelSelectionOptions,
 } from './sessionRuntimeSelectionApply.js';
+import { applyScheduledRuntimeModelSelection, runtimeSelectionRequiresModelWindowConfirmation } from './scheduledRuntimeModelSelection.js';
 import {
   createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
@@ -4782,6 +4792,7 @@ interface OrcaCollabService {
     silent?: boolean;
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
     signal?: AbortSignal;
+    onLocalSessionAllocationChanged?: (sessionId: string | null) => void;
   }, fromSessionTool?: true, onLocalChildOpened?: (childId: string) => void) => Promise<SendToSessionResult>;
   setCurrentTurnNotification: (params: {
     sessionId: string;
@@ -7265,13 +7276,13 @@ let healStaleExplicitProviderRouteHolder: ((
 let applyPiImModelSelectionHolder: ((
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
-  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
+  options?: PiModelSelectionOptions & { scheduledQueuePreparation?: boolean },
 ) => Promise<{ status: 'applied' | 'deferred'; generation?: number; effectiveProviderId?: string | null; effectiveModelId?: string }>) | null = null;
 
 export async function applyPiImModelSelectionUnderLock(
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
-  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
+  options?: PiModelSelectionOptions & { scheduledQueuePreparation?: boolean },
 ): Promise<{ status: 'applied' | 'deferred'; generation?: number; effectiveProviderId?: string | null; effectiveModelId?: string }> {
   if (!applyPiImModelSelectionHolder) throw new Error('Pi model selection is not ready');
   return applyPiImModelSelectionHolder(sessionId, model, providerId, previousRoute, options);
@@ -7633,6 +7644,14 @@ export function anySessionInTurn(maker?: Pick<Maker, 'listActiveSessions'> | nul
 
 export function listInTurnSessionIds(maker?: Pick<Maker, 'listActiveSessions'> | null): string[] {
   return collectInTurnSessionIds(sessionTurnActivityTracker, maker?.listActiveSessions() ?? []);
+}
+
+export function listActiveHandoffSessionIds(): Iterable<string> {
+  const running = [
+    ...listInTurnSessionIds(getMakerIfReady()),
+    ...(agentInputCoordinatorHolder?.listSessionsPreparingHandoffFirstInput() ?? []),
+  ];
+  return handoffProvisioningHolder?.listRunningAndProvisioningSessionIds(running) ?? running;
 }
 
 let goalClearObserver: ((sessionId: string) => void) | null = null;
@@ -11246,7 +11265,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
 
   async function bootstrapSession(o: CreateOpts, assertAccess?: () => void, nativeHistoryResume = false,
-    reconnect?: SharedReconnectRecovery, inheritDesktopPrompt = false): Promise<{
+    reconnect?: SharedReconnectRecovery, inheritDesktopPrompt = false,
+    onSessionAllocated?: (sessionId: string) => void): Promise<{
     session: Awaited<ReturnType<typeof maker.createSession>>;
     didCreateSessionRow: boolean;
     didInjectOrcaInstructions: boolean;
@@ -11256,7 +11276,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let insertedSession: Session | undefined;
     const creationObserver = {
       assertStartCurrent() { assertAccess?.(); },
-      onMetadataCreated(created: Session) { insertedSession = created; },
+      onMetadataCreated(created: Session) {
+        insertedSession = created;
+        onSessionAllocated?.(created.id);
+      },
     };
     let claimedReconnectToken: string | undefined;
     const assertQuotaReopenOffer = reconnect?.assertQuotaReopenOffer;
@@ -14391,10 +14414,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             effort: route.effort,
             permissionMode: route.permissionMode,
           };
+          const engines = deviceId ? [] : listPluginEngineViews();
           const admitted = deviceId
             ? await agentSwitchDeps.admitRemotePluginEngineTarget!(deviceId, target)
-            : admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
-          return {
+            : admitPluginEngineSwitchTarget(target, engines, readModelDisableOverrides());
+          return recordScheduledBoundByokModel({
             agentKind: 'acp',
             agentDeviceId: deviceId,
             providerId: route.providerId,
@@ -14405,7 +14429,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(route.permissionMode !== undefined && isScheduledBaselinePermissionMode(admitted.permissionMode)
               ? { permissionMode: admitted.permissionMode }
               : {}),
-          };
+          }, engines);
         } catch (error) {
           if (isIpcError(error)) throw error;
           throwIpcError('MODEL_SELECTION_UNAVAILABLE', error instanceof Error ? error.message : String(error));
@@ -14455,20 +14479,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return result;
     },
     applyModel: async (route) => {
-      if (signal?.aborted) throw new Error('Scheduled model selection aborted');
-      const thinking = route.agentKind === 'pi' ? route.thinking : undefined;
-      const result = await applySessionRuntimeSelection(sessionId, route.model, route.providerId,
-        { effort: route.effort, fastMode: route.fastMode, ...(thinking !== undefined ? { thinking } : {}) },
-        { source: 'user', configStaged: true, sessionLockHeld: true, applyingUserSelectionOnSend: true, assertScheduledModelCurrent: assertModelCurrent }).catch(error => {
-        if (isCredentialModeSwitchBusyError(error)) {
-          throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred', { cause: error });
-        }
-        throw error;
-      });
-      if (result.deferred) throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred');
-      if (result.superseded || runtimeSelectionRequiresModelWindowConfirmation(result)) {
-        throw new Error('Scheduled model selection could not be applied');
-      }
+      const thinking = await applyScheduledRuntimeModelSelection(
+        applySessionRuntimeSelection, sessionId, route, signal, assertModelCurrent,
+      );
       if (thinking !== undefined && !maker.getSession(sessionId)) {
         agentSwitchDeps.rememberThinkingIntent?.({ agentKind: 'pi', model: route.model, providerId: route.providerId, thinking });
       }
@@ -14570,6 +14583,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!updated.length) return false;
       await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
       return true;
+    },
+    clearNoop: async (sessionId, raw, baseline) => {
+      const owner = captureSessionRuntimeControlOwnerEpoch();
+      const cleared = await clearNoopScheduledModelBaseline(getDbClient(), sessionId, raw, baseline);
+      if (!sessionRuntimeControlOwnerEpochMatches(owner)) throw new Error('Account changed during scheduled model selection');
+      if (cleared) await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
+      return cleared;
     },
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||
       isUserPendingAgentSwitchIntent(agentSwitchPending.get(sessionId)),
@@ -15327,6 +15347,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     sourceFiles?: string[];
     expiresAtMs?: number;
     feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+    peerInbox?: AgentInputQueuedMessage['peerInbox'];
     feishuCardReply?: AgentInputQueuedMessage['feishuCardReply'];
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
     botTaskCoordination?: BotTaskCoordination;
@@ -15363,14 +15384,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     resumeWithStoredPermissionMode?: boolean;
     pluginReply?: MessageSourcePluginReply;
     beforeLocalTaskDispatch?: (taskId: string) => Promise<void>;
+    onLocalSessionAllocationChanged?: (sessionId: string | null) => void;
     silent?: boolean;
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
     signal?: AbortSignal;
   }, hostDispatch?: 'bot' | 'group' | 'group-assistant', localSessionTool = false, inheritDesktopPrompt = false): Promise<SendToSessionInternalResult> {
+    const assertInboxCurrent = params.peerInbox ? params.assertDispatchCurrent : undefined;
     await assertTaskActionCurrent();
+    assertInboxCurrent?.();
     if (params.sourceFiles && (!params.targetSessionId || !params.dispatcherSessionId))
       return { ok: false, errorCode: 'INVALID_ARGS', message: 'File handoff requires existing local source and target tasks.' };
-    if (hasTaskActionAuthorization()) params = { ...params, forceQueue: true };
+    if (hasTaskActionAuthorization() || params.peerInbox) params = { ...params, forceQueue: true };
     const {
       targetSessionId,
       message,
@@ -15507,6 +15531,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
     let deferredBeforeSendUntilIdle = false;
     if (targetSessionId) {
+      assertInboxCurrent?.();
       try {
         await assertReviewExternalInputAllowed(targetSessionId);
       } catch (error) {
@@ -15579,7 +15604,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         account?: { providerId: string; accountId?: string };
       } | null = null;
       try {
+        const creationOwner = getCurrentDbClientSnapshot();
         const db = getDbClient().drizzle;
+        const rollbackNewTask = async (sessionId: string) => {
+          if (getCurrentDbClientSnapshot() !== creationOwner) return;
+          const deleted = await deleteUnsentSessionRow(sessionId, db).catch(() => undefined);
+          if (deleted) params.onLocalSessionAllocationChanged?.(null);
+        };
         let inherited: SendToSessionCreateDefaults;
         if (dispatcherSessionId) {
           const meta = await maker.getSessionMeta(dispatcherSessionId).catch(() => null);
@@ -15844,8 +15875,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 ...(createdBySession ? { createdBySession } : {}),
               },
             });
+            params.onLocalSessionAllocationChanged?.(provisionedSessionId);
             if (callerSignal?.aborted) {
-              await deleteUnsentSessionRow(provisionedSessionId).catch(() => undefined);
+              await rollbackNewTask(provisionedSessionId);
               return cancelledResult();
             }
             const provOutcome = await handoffProvisioningHolder.beginProvisioning({
@@ -15857,7 +15889,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               ...(callerSignal ? { callerSignal } : {}),
             });
             if (provOutcome.state === 'failed') {
-              await deleteUnsentSessionRow(provisionedSessionId).catch(() => undefined);
+              await rollbackNewTask(provisionedSessionId);
               if (provOutcome.cancelled) return cancelledResult();
               return {
                 ok: false,
@@ -15896,12 +15928,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 } else {
                   await worktreeManager.removeWorktreeForSession(provisionedSessionId).catch(() => undefined);
                 }
-                await deleteUnsentSessionRow(provisionedSessionId).catch(() => undefined);
+                await rollbackNewTask(provisionedSessionId);
                 return cancelledResult();
               }
               if (provOutcome.state === 'provisioning') {
                 await enqueueSendToSessionMessage({
                   targetSessionId: provisionedSessionId,
+                  handoffFirstInput: true,
                   message,
                   persistedContent: persistedContent ?? message,
                   clientId,
@@ -15961,6 +15994,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               }
               await enqueueSendToSessionMessage({
                 targetSessionId: provisionedSessionId,
+                handoffFirstInput: true,
                 message,
                 persistedContent: persistedContent ?? message,
                 clientId,
@@ -16103,7 +16137,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           return cancelledResult();
         }
+        assertInboxCurrent?.();
         const { row: openedRow, value: { session } } = await openSession({
+          assertCurrent: assertInboxCurrent,
           id: createOpts.id, body: { title: newTitle,
             agentKind: inherited.agentKind === 'claude-code' ? 'cc' : inherited.agentKind,
             model: inherited.model, providerId: inherited.providerId, effort: inherited.effort,
@@ -16122,6 +16158,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               preparedModelGroup.account.accountId,
             );
           }
+          if (params.peerInbox) {
+            assertCurrent();
+            await noteSharedChannelSession(row.id);
+            assertCurrent();
+          }
           const created = await bootstrapSession({ ...createOpts, id: row.id, model: row.model,
             isNewMakerTask: async () => {
               assertCurrent();
@@ -16131,7 +16172,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               return fresh;
             },
             providerId: row.providerId, effort: (row.effort || undefined) as CreateOpts['effort'],
-            fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir }, assertCurrent, false, undefined, inheritDesktopPrompt);
+            fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir },
+          assertCurrent, false, undefined, inheritDesktopPrompt, params.onLocalSessionAllocationChanged);
           if (preparedModelGroup && executionOverrides?.effort !== undefined) {
             markModelGroupSessionTaskEffort(created.session.id, executionOverrides.effort);
           }
@@ -16180,12 +16222,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               : {}),
           });
         }
-        const clientId = createId();
+        const clientId = (params.peerInbox ? explicitClientId : undefined) ?? createId();
         createdPreviewSessionId = session.id;
         createdPreviewClientId = clientId;
         if (callerSignal?.aborted) {
           await maker.closeSession(session.id, 'requested').catch(() => undefined);
-          await deleteUnsentSessionRow(session.id).catch(() => undefined);
+          await rollbackNewTask(session.id);
           if (handoffWorktree) {
             await worktreeManager.removeWorktreeForSession(handoffWorktree.sessionId).catch(() => undefined);
             handoffWorktree = null;
@@ -16195,13 +16237,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!inheritedAgentDeviceId && !session.remoteHostId && params.beforeLocalTaskDispatch) {
           await params.beforeLocalTaskDispatch(session.id);
         }
-        if (verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true) {
+        if (verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true || params.peerInbox) {
           const meta = await maker.getSessionMeta(session.id);
           const dbRow = await getSessionRowSnapshot(session.id);
           if (!meta || !dbRow) throw new Error('Created session metadata unavailable');
           await enqueueSendToSessionMessage({ targetSessionId: session.id, message,
+            handoffFirstInput: true,
             persistedContent: persistedContent ?? message, clientId, meta, dbRow,
             origin: queuedOrigin, sourcePlugin, autoReviewUserText: params.autoReviewUserText,
+            peerInbox: params.peerInbox,
+            assertDispatchCurrent: assertInboxCurrent,
             ...(params.silent === true
               ? { silent: true, quietArchiveOnSilentComplete: silentCreateArchive }
               : {}),
@@ -16342,6 +16387,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let admissionLock: string | undefined;
     return withSendToSessionLock(targetSessionId, async () => {
       await assertTaskActionCurrent();
+      assertInboxCurrent?.();
       const rejected = await rejectUnsupportedTarget(targetSessionId);
       if (rejected) return rejected;
       await scheduledModelScope.restoreBeforeSend(targetSessionId);
@@ -16449,6 +16495,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             autoReviewUserText: params.autoReviewUserText,
             botTaskCoordination: params.botTaskCoordination,
             feishuGuestScope: params.feishuGuestScope,
+            peerInbox: params.peerInbox,
             feishuCardReply: params.feishuCardReply,
             inheritTargetPlanMode: params.inheritTargetPlanMode,
             taskActionDeliveryGuard: params.taskActionDeliveryGuard,
@@ -16507,8 +16554,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (durableDelivery) {
           await inputCoordinator.ensureQueueRestored(targetSessionId);
           const persisted = await getPersistedInputClientIds(targetSessionId, [qClientId]);
-          if (persisted.has(qClientId) || inputCoordinator.hasKnownClientId(targetSessionId, qClientId)) {
-            await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+          const scriptDelivery = isKeyedScriptDelivery({ clientId: qClientId, origin: queuedOrigin });
+          const known = persisted.has(qClientId) || inputCoordinator.hasKnownClientId(targetSessionId, qClientId);
+          const mergedOrCancelled = scriptDelivery && !known && (
+            hasInputDeliveryCancellation(targetSessionId, qClientId)
+            || inputCoordinator.hasQueuedItemWhere(targetSessionId,
+              item => item.mergedDeliveryClientIds?.includes(qClientId) === true, { includeRecovery: true })
+          );
+          if (known || mergedOrCancelled) {
+            if (scriptDelivery) {
+              const [receipt] = await readInputDeliveryReceipts(targetSessionId, [qClientId]);
+              if (receipt.state === 'removed') {
+                return { ok: false as const, errorCode: 'REQUEST_CANCELLED' as const, message: 'Scheduled input was removed.' };
+              }
+              if (receipt.state === 'unknown'
+                || (receipt.state === 'pending' && hasInputDeliveryCancellation(targetSessionId, qClientId))) {
+                return { ok: false as const, errorCode: 'AGENT_NOT_READY' as const, message: 'Scheduled input receipt unavailable.' };
+              }
+            } else {
+              await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+            }
             return { ok: true as const, targetSessionId, agentKind: targetAgentKind,
               wakeKind: 'queued' as const, queuedMessageId: qClientId, targetTitle: dbRow.title,
               targetLastUserSendAt: dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null };
@@ -16533,6 +16598,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sourcePlugin,
           autoReviewUserText: params.autoReviewUserText,
           feishuGuestScope: params.feishuGuestScope,
+          peerInbox: params.peerInbox,
           feishuCardReply: params.feishuCardReply,
           botTaskCoordination: params.botTaskCoordination,
           authorizationGuard: params.authorizationGuard,
@@ -17309,9 +17375,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (outcome.state === 'failed') return { state: 'failed', message: outcome.message, ...(outcome.cancelled ? { cancelled: true as const } : {}) };
         return { state: 'provisioning' };
       },
-      rollbackUnsentSession: async (id) => {
-        await deleteUnsentSessionRow(id);
-      },
+      rollbackUnsentSession: async (id) => Boolean(await deleteUnsentSessionRow(id)),
       openSessionCommit: async (row, assertCurrent) => {
         const db = getDbClient(); assertCurrent();
         await db.drizzle.insert(sessions).values(row).run();
@@ -17356,6 +17420,45 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!result.ok) throw new Error('CARD_INPUT_UNAVAILABLE');
     await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
     check();
+  });
+
+  const peerInboxHolder = createDesktopPeerInboxHolder({
+    send: async input => {
+      const result = await sendToSessionInternal({
+        ...(input.targetSessionId ? { targetSessionId: input.targetSessionId } : {
+          title: input.title,
+          createDefaults: {
+            agentKind: input.route!.agentKind, model: input.route!.model, providerId: input.route!.providerId,
+            effort: input.route!.effort as SendToSessionCreateDefaults['effort'], fastMode: input.route!.fastMode,
+            workingDir: '', workspaceKind: 'dialogue', projectDir: null, permissionMode: 'default',
+          },
+        }),
+        message: input.message, clientId: input.clientId, sourcePlugin: input.sourcePlugin, peerInbox: input.peerInbox, forceQueue: true,
+        assertDispatchCurrent: input.assertCurrent,
+      });
+      return result.ok ? { ok: true, targetSessionId: result.targetSessionId } : { ok: false, errorCode: result.errorCode };
+    },
+    isSessionUsable: async sessionId => {
+      const row = await getSessionRowSnapshot(sessionId);
+      return row?.status === 'active' && !row.remoteHostId;
+    },
+    async hasPendingInput(sessionId, messageId, clientId, assertCurrent) {
+      const row = await getSessionRowSnapshot(sessionId);
+      assertCurrent();
+      if (row?.status !== 'active' || row.remoteHostId) return false;
+      await inputCoordinator.ensureQueueRestored(sessionId);
+      assertCurrent();
+      if (!inputCoordinator.isQueueRestored(sessionId)) throw new Error('Peer inbox queue is unavailable');
+      return inputCoordinator.hasQueuedItemWhere(sessionId, item => matchesPeerInboxClaim(item, messageId, clientId),
+        { includeRecovery: true });
+    },
+    defaultRoute: () => readLocalDraftDefault(),
+    taskTitle: name => t('peerInbox.taskTitle').replace('{{name}}', name),
+    broadcast: () => broadcastToAllWindows(MAKER_PUSH.PEER_INBOX_CHANGED, null),
+  });
+  registerPeerInboxIpc(createElectronIpcHandlerRegistry(), {
+    assertTrustedCaller: event => assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),
+    inbox: () => peerInboxHolder.inbox(),
   });
 
   initializeBotAuthorizationHost(async (card, validate, assertAuthorizationCurrent) => {
@@ -17813,7 +17916,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (current()) getAgentIslandService()?.setGroupChat(groupId, input);
     },
     onAccountPreferenceChanged: (key) => desktopAccountPreferenceChanges.notify(key),
-    onAccountChangesResumed: (missed) => desktopProviderUseResumed(missed),
+    onPeerInboxChanged: () => peerInboxHolder.noteChanged(),
+    onAccountChangesResumed: (missed) => {
+      desktopProviderUseResumed(missed);
+      if (missed) peerInboxHolder.noteChanged();
+    },
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;
@@ -17986,6 +18093,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REACTORS, async (event, input) => {
     return documents.room(event, input?.groupId, async chat =>
       chat ? chat.reactors(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
+  });
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REACTORS_PAGE, async (event, input) => {
+    return documents.room(event, input?.groupId, async chat =>
+      chat ? chat.reactorsPage(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_CREATEINVITE, async (event, input) => {
     return documents.room(event, input?.groupId, async chat =>
@@ -20010,8 +20121,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function enqueueSendToSessionMessage(params: {
+    handoffFirstInput?: true;
     expiresAtMs?: number;
     feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+    peerInbox?: AgentInputQueuedMessage['peerInbox'];
     feishuCardReply?: AgentInputQueuedMessage['feishuCardReply'];
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
     botTaskCoordination?: BotTaskCoordination;
@@ -20068,8 +20181,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const content = `${UI_ACTION_TRIGGER_PREFIX}${params.readBackgroundWakeMessage()}`;
         queued.text = queued.persistedContent = queued.chatMessage.content = content;
       }
-      inputCoordinator.enqueue(params.targetSessionId, queued,
-        params.manualUiSend ? { manualUiSend: true } : undefined, params.sharedReconnectTarget);
+      inputCoordinator.enqueue(params.targetSessionId, queued, {
+        manualUiSend: params.manualUiSend,
+        handoffFirstInput: params.handoffFirstInput,
+      }, params.sharedReconnectTarget);
     };
     if (params.authorizationGuard) await commitBotAuthorizationInput(params.authorizationGuard, enqueue);
     else enqueue();
@@ -20082,6 +20197,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function buildSessionControlInputItem(params: {
     expiresAtMs?: number;
     feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+    peerInbox?: AgentInputQueuedMessage['peerInbox'];
     feishuCardReply?: AgentInputQueuedMessage['feishuCardReply'];
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
     botTaskCoordination?: BotTaskCoordination;
@@ -20138,6 +20254,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && params.persistedContent !== `${UI_ACTION_TRIGGER_PREFIX}${params.message}`;
     const queued: AgentInputQueuedMessage = {
       clientId: params.clientId,
+      ...(isKeyedScriptDelivery(params) ? { durableDelivery: true as const } : {}),
       ...(params.expiresAtMs !== undefined ? { expiresAtMs: params.expiresAtMs } : {}),
       text: modelOnlyEnvelope ? params.persistedContent
         : hiddenTriggerForAgent ? `${UI_ACTION_TRIGGER_PREFIX}${params.message}` : params.message,
@@ -20152,6 +20269,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : {}),
       ...(params.feishuCardReply && { feishuCardReply: params.feishuCardReply }),
       ...(params.feishuGuestScope && { feishuGuestScope: params.feishuGuestScope }),
+      ...(params.peerInbox && { peerInbox: params.peerInbox }),
       persistedContent,
       model: createOpts.model,
       effort: createOpts.effort ?? '',
@@ -20238,6 +20356,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     applyPendingAgentSwitch: (sessionId) =>
       applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true }),
     hasPendingAgentSwitch: (sessionId) => !!agentSwitchPending.get(sessionId),
+    hasLiveModelGroupRoute: async (sessionId) =>
+      !!(await readModelGroupBindingForDispatch(sessionId)) ||
+      ((await readSessionSource(sessionId)) === 'bot' && !(await isModelGroupSessionDetachedForDispatch(sessionId))),
+    prepareLiveModelGroupRoute: (sessionId, hasImages) =>
+      runDesktopModelGroupBeforeSend(sessionId, { bootstrapAfterSwitch: true, hasImages }),
     peekPendingHandoff: (sessionId) => agentHandoffPending.peek(sessionId),
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),
     shouldQueueNewTurn: (sessionId, orcaReport): boolean => inputCoordinator.shouldQueueNewTurn(sessionId, orcaReport),
@@ -21385,12 +21508,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let applySessionRuntimeSelection: ApplySessionRuntimeSelection = async () => {
     throw new Error('session runtime selection is not ready');
   };
-  const runtimeSelectionRequiresModelWindowConfirmation = (result: {
-    contextWindowConfirmationRequired?: number;
-    contextTokensForConfirmation?: number;
-  }): boolean =>
-    result.contextWindowConfirmationRequired !== undefined ||
-    result.contextTokensForConfirmation !== undefined;
   const settlePendingSessionRuntimeControl = createPendingSessionRuntimeControlSettlement({
     applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
     runtimeSelectionRequiresModelWindowConfirmation,
@@ -26022,6 +26139,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       queueMicrotask(() => markQueuedAttachmentDurableAfterSnapshot(id, to, owner));
     },
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
+      if (item.peerInbox && !opts?.mergedInto && !opts?.admissionFailed) {
+        discardPeerInboxQueuedInput(sessionId, item.peerInbox, item.clientId);
+      }
       void settleTaskActionInput(item).catch(() => undefined);
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
       const expiry = opts?.expired && item.origin?.kind === 'session' && item.expiresAtMs !== undefined
@@ -26495,6 +26615,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     delete normalized.toolsDisabled;
     delete normalized.feishuCardReply;
     delete normalized.feishuGuestScope;
+    delete normalized.peerInbox;
     delete normalized.channelGuestInput;
     delete normalized.directSessionRecovery;
     delete normalized.uiLanguage;
@@ -28180,6 +28301,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const handleSetModel = createHandleSetModel(() => ({
     maker,
+    needsSubscriptionAccountHandoff: (id, row) => needsSubscriptionAccountHandoff(id, row),
     updateRouteEffort,
     agentSwitchPending,
     broadcastSessionRuntimeProjection,
@@ -28237,12 +28359,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   applyPiPendingSelection = createApplyPiPendingSelection({ handleSetModel });
   applyPiImModelSelectionHolder = async (sessionId, model, providerId, previousRoute, options) => {
-    const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
-      source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
-      ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
-      ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
-      ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
-    });
+    const result = await handleSetModel(sessionId, model, providerId, undefined, undefined,
+      piModelSelectionUnderLockOptions(previousRoute, options));
+    if (options?.scheduledQueuePreparation && (result.superseded || runtimeSelectionRequiresModelWindowConfirmation(result))) {
+      throw new ScheduledModelSelectionApplyError(
+        { model, providerId: providerId ?? null },
+        result.superseded ? 'superseded' : 'context-window-confirmation',
+      );
+    }
     if (result.superseded) throw new Error('Pi model selection was superseded');
     if (result.contextWindowConfirmationRequired) {
       throw new Error('Pi model selection needs confirmation for its smaller context window');
