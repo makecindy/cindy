@@ -293,6 +293,7 @@ import {
 import { SessionPrStrip, SessionPrStripView } from '@/session/SessionPrStrip';
 import { ComposerPrButton } from '@/session/ComposerPrButton';
 import { SessionPrLinks } from '@/session/SessionPrLinks';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { detectPrCapsulePeek, prCapsuleRingModel, prCapsuleSummary } from '@/session/sessionPrStripModel';
 import { lightColors } from '@/theme/tokens';
 
@@ -855,6 +856,35 @@ describe('SessionPrStrip', () => {
     expect(capsule()).toBeNull();
     expect(listReads()).toBe(2);
     expect(statusQueries).toHaveLength(1);
+  });
+
+  it('ignores a manager read that answers after the relay route changed', async () => {
+    h.refs = [ref(1)];
+    const invoke = h.invoke!;
+    const pending = Promise.withResolvers<unknown>();
+    h.invoke = vi.fn((deviceId, channel, args) =>
+      channel === 'git-context:pr-refs:manage' ? pending.promise : invoke(deviceId, channel, args));
+    const press = async (label: string) => {
+      const button = [...node.querySelectorAll('button')].find((item) => item.textContent === label);
+      expect(button).toBeDefined();
+      await act(async () => { button!.click(); });
+    };
+    await renderStrip({ manage: true });
+    await press('session.githubPrs.title');
+    const listReadsBefore = vi.mocked(invoke).mock.calls.filter(([, channel]) => channel === 'git-context:pr-refs:list').length;
+    try {
+      act(() => {
+        setActiveSelfHostedRelay({
+          relayId: 'relay-switch', name: 'Switch Relay', baseUrl: 'https://relay.example.invalid', credential: 'cred', signing: null,
+        });
+      });
+      await act(async () => { pending.resolve([ref(7)]); await Promise.resolve(); });
+      expect(node.textContent).not.toContain('#7');
+      const listReadsAfter = vi.mocked(invoke).mock.calls.filter(([, channel]) => channel === 'git-context:pr-refs:list').length;
+      expect(listReadsAfter).toBe(listReadsBefore);
+    } finally {
+      setActiveSelfHostedRelay(null);
+    }
   });
 
   it.each([

@@ -238,6 +238,36 @@ describe('cross-device send_to_session sender', () => {
     },
   );
 
+  it.each([
+    ['timeout returned by the probe', { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'timed out' } }, 'REMOTE_UNAVAILABLE'],
+    ['in-flight timeout thrown by the probe', Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'), { inFlight: true }), 'REMOTE_UNAVAILABLE'],
+    ['timeout thrown by the probe', new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'), 'REMOTE_UNAVAILABLE'],
+    ['host error thrown by the probe', new Error('Error: [PRECONDITION_FAILED] Task visibility is not ready'), 'REMOTE_UNAVAILABLE'],
+    ['offline probe', { ok: false, error: { code: 'DEVICE_OFFLINE', message: '' } }, 'REMOTE_DEVICE_OFFLINE'],
+    ['probe on an older computer', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'no'), 'REMOTE_UNSUPPORTED'],
+  ] as const)('reports an existing-task message as not sent when only the capability probe failed (%s)', async (_name, probe, errorCode) => {
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action !== 'task-action-capability') throw new Error('message must not be sent');
+      if (probe instanceof Error) throw probe;
+      return probe as InvokeResultPayload;
+    });
+    const result = await createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} })(
+      { deviceId: 'mbp', sessionId: 's9' }, { message: 'hi', sender: async () => ({ sessionId: 'me' }) });
+    expect(result).toMatchObject({ ok: false, errorCode });
+    expect(result.ok === false && result.message).toContain('没有发出');
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke.mock.calls[0]![2][0]).toEqual({ action: 'task-action-capability', sessionId: 's9' });
+  });
+
+  it('keeps an existing-task message uncertain when the timeout comes after the probe succeeded', async () => {
+    const s = setup(Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'), { inFlight: true }));
+    expect(await s.send()).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+    expect(s.invoke).toHaveBeenCalledTimes(2);
+    expect(await validateRemoteTaskActionReceipt('mbp', {
+      receiptId: issued.at(-1)!, sessionId: 'me', targetSessionId: 's9', message: 'hi',
+    })).toBe(true);
+  });
+
   it('preserves an explicit budget-model creation rejection', async () => {
     const rejection = { ok: false as const, errorCode: 'BUDGET_MODEL_REQUIRES_API_MODE', message: 'Connect Cindy AI to use this model' };
     const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
@@ -591,6 +621,34 @@ describe('cross-device send_to_session sender', () => {
       ),
     ).toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each(['send', 'create'] as const)('reports no dispatch for %s when the account changes during the capability check', async action => {
+    let owner = 1;
+    const invoke = vi.fn(async (): Promise<InvokeResultPayload> => {
+      owner += 1;
+      return { ok: true, result: { taskActionVersion: 1, ordinaryCreateVersion: 1 } };
+    });
+    const send = createRemoteSessionHandoff({
+      invoke,
+      captureAccess: () => {
+        const captured = owner;
+        return () => {
+          if (captured !== owner) throw new Error('History owner changed');
+        };
+      },
+    });
+    const result = await send({ deviceId: 'mbp', sessionId: 's9' }, {
+      message: 'hi',
+      sender: async () => ({ sessionId: 'me' }),
+      ...(action === 'create' ? { create: async () => ({ permissionMode: 'ask' as const }) } : {}),
+    });
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledWith(
+      'mbp', DL_SESSION_HANDOFF_CHANNEL, [{ action: 'task-action-capability', sessionId: 's9' }],
+      { preSend: expect.any(Function) },
+    );
+    expect(result).toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY', message: '账号正在切换，消息没有发出。' });
   });
 
   it('holds one account record across the sender lookup, the send and the reply', async () => {

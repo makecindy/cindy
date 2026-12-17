@@ -34,6 +34,8 @@
 来源任务可通过 send_to_session 的 file_paths 显式移交当前工作目录内产物，沿原任务动作权限和目标准入。宿主保存目标任务专属快照并与消息持久入队，不授予目标读取来源目录的权限；不支持远程目标或远程文件，也不会在旧宿主静默降级成仅文本。
 实现见 channelToolScope.ts、turnRunner.ts 与 feishu/fileDeliveryLedger.ts。
 
+执行任务这一轮由本机另一个任务经 send_to_session 派来时，它把结果发回该派单任务（target_session_id 为派单任务，参数只含 message、delivery、silent、receipt_status）走原路回执：不要求实时权限快照或用户确认，只在这条派单输入仍是活动输入时有效，并照常核对执行任务未被删除或清空。符合条件时即使当时有权限快照也走原路回执，之后切换权限或计划模式不会让它过期。原路回执不覆盖其他目标、其他会话动作、附件移交或截止时间，也不对伙伴、自动化、共享任务和群聊专线开放；派单任务已迁到别处时不自动转投，返回 TASK_MOVED 与新地址，改发新地址时走普通任务动作授权。投递到派单任务的消息在 origin 上带 `dispatchReceipt`（可含 done / failed / blocked 状态），来源说明据此告诉派单任务这是回执及其状态；回执本身不再构成派单关系，派单任务不能凭它走原路回复。其余自动轮次被拦截时，`TASK_ACTION_AUTHORIZATION_REQUIRED` 的 message 写明具体原因（共享任务、权限状态未就绪、计划模式、权限模式、权限正在切换）。实现见 dispatchReceipt.ts 与 taskActionHost.ts。
+
 ## 官方 IM 项目工作区
 
 - 以有效的会话绑定和当前项目授权决定能否继续。收件箱完成只更新已处理时间，显式归档、删除及换代仍结束旧会话。已处理任务收到新消息后按新活动重新分区。

@@ -12,9 +12,11 @@ import {
   MOBILE_MAKER_CHANNELS,
 } from "@/device-link/mobileMakerTransport";
 import type { RemoteInvoke } from "@/device-link/mobileMakerTransport";
-import { installPeerFileDownload } from "@/device-link/peerFileRegistry";
+import { openPeerMediaStream } from '@/device-link/peerMediaStream';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { installPeerFileDownload, installPeerStreamTransport, recordPeerMediaPlayback } from "@/device-link/peerFileRegistry";
 const fileCache = vi.hoisted(() => ({ readLatest: vi.fn(), readInline: vi.fn(), storeInline: vi.fn(), invalidate: vi.fn(), download: vi.fn() }));
-vi.mock('@/device-link/peerMediaStream', () => ({ openPeerMediaStream: async () => null }));
+vi.mock('@/device-link/peerMediaStream', () => ({ openPeerMediaStream: vi.fn(async () => null) }));
 vi.mock('@/device-link/peerFileCache', () => ({ createPeerFileCache: async () => fileCache }));
 import { isDirectPreviewableMediaUrl, resolveMobileRemoteMedia } from "@/session/remoteMedia";
 import { resolveMobileInvokeTimeoutMs } from '@/device-link/invokeTimeouts';
@@ -327,6 +329,25 @@ describe("mobile maker transport", () => {
       expect(fileCache.invalidate).toHaveBeenCalledWith('d', 'xdt-file://open?path=/a.html');
       expect(invoke).toHaveBeenCalledTimes(5);
     } finally { authOwnerTesting.reset(); vi.clearAllMocks(); }
+  });
+  it('attributes playback to a peer stream only when the result has a playback receipt', async () => {
+    const metadata = { size: 1_000_000, mimeType: 'video/mp4', transferRequired: true, ossKey: '' };
+    const direct = { ...metadata };
+    recordPeerMediaPlayback(direct, { url: 'http://127.0.0.1:1234/token', isOpen: () => true, close: async () => {} });
+    vi.mocked(openPeerMediaStream).mockResolvedValueOnce(direct);
+    const invoke = vi.fn(async (_device, _channel, args) => args[0].prepareOnly ? metadata : { ...metadata, ossKey: 'server/key' });
+    const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+    const events: unknown[] = [];
+    setMobileDebugSink((_level, _scope, [event, data]) => {
+      if (event === 'remote read result') events.push(data);
+    });
+    try {
+      await maker.fetchRemoteMedia('xdt-video://cache/a.mp4', { playback: true });
+      await maker.fetchRemoteMedia('xdt-video://cache/b.mp4', { playback: true });
+      expect(events).toEqual([expect.objectContaining({ route: 'peer-stream' }), expect.objectContaining({ route: 'upload' })]);
+    } finally {
+      setMobileDebugSink(undefined);
+    }
   });
   describe.each([
     ["video", "video/mp4", "mp4"],
@@ -1645,4 +1666,77 @@ it('retries an existing image artifact on the task Host without sending a new pr
   const { calls, maker } = harness();
   await maker.input.retryImageDelivery('task', 'a'.repeat(64));
   expect(calls).toEqual([{ deviceId: 'dev-1', channel: 'maker:images:retry', args: ['task', 'a'.repeat(64)] }]);
+});
+
+describe('mobile same-account media transport', () => {
+  const version = 'a'.repeat(64);
+  const url = 'xdt-image://local/a.png';
+
+  it.each([152225, 386181, 508321])('resolves a %i-byte image on the first round trip without using the peer queue', async size => {
+    const uninstall = installPeerStreamTransport(() => true);
+    const peer = vi.fn(async () => { throw new Error('must not wait behind the peer queue'); });
+    const remove = installPeerFileDownload(peer);
+    const original = { size, version, ossKey: '', mimeType: 'image/png' };
+    const invoke = vi.fn(async (_device, _channel, [args]) => {
+      expect(args).toEqual({ url, prepareOnly: true, metadataOnly: true, mediaStart: 'image' });
+      return { ...original, inlineBase64: Buffer.alloc(original.size, 17).toString('base64') };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      const media = await resolveMobileRemoteMedia({ kind: 'image', url }, {
+        findLocalImage: async () => null, fetchRemoteMedia: maker.fetchRemoteMedia,
+        retainLocalImage: async image => image, presignGet: vi.fn(),
+      });
+      expect(media.url.startsWith('data:image/png;base64,')).toBe(true);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(peer).not.toHaveBeenCalled();
+    } finally { uninstall(); remove(); }
+  });
+
+  it('validates cached originals without downloading another inline copy and updates changed versions via the cache writer', async () => {
+    setMobileAuthOwner('image-owner');
+    const uninstall = installPeerStreamTransport(() => true);
+    const original = { size: 152225, version, ossKey: '', mimeType: 'image/png' };
+    const changed = { ...original, version: 'b'.repeat(64) };
+    fileCache.readLatest.mockResolvedValueOnce(original);
+    const invoke = vi.fn(async () => ({ ...changed, transferRequired: true }));
+    const peer = vi.fn(async () => changed);
+    const remove = installPeerFileDownload(peer);
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      const retained = vi.fn();
+      expect(await maker.fetchRemoteMedia(url, { stream: false, originalImage: true, retainBackground: retained })).toEqual(original);
+      await vi.waitFor(() => expect(retained).toHaveBeenCalledWith(changed, expect.any(Function)));
+      expect(invoke).toHaveBeenCalledWith('mac', 'device-link:media:fetch', [{ url, prepareOnly: true, metadataOnly: true }]);
+      expect(peer).toHaveBeenCalledTimes(1);
+    } finally { uninstall(); remove(); authOwnerTesting.reset(); }
+  });
+
+  it('opens the player from metadata plus prefix, then requests only versioned blocks and cancels read-ahead on close', async () => {
+    const uninstall = installPeerStreamTransport(() => true, () => 'relay');
+    const size = 2 * 1024 * 1024;
+    const file = { size, version, mimeType: 'video/mp4', transferRequired: true, ossKey: '' };
+    const video = 'xdt-video://cache/a.mp4';
+    const invoke = vi.fn(async (_device, _channel, [request], _options?) => {
+      const { start, end } = request.playbackRange ?? { start: 0, end: 131071 };
+      return { ...file, playbackBase64: Buffer.alloc(end - start + 1, 7).toString('base64'), playbackOffset: start };
+    });
+    vi.mocked(openPeerMediaStream).mockImplementationOnce(async (_device, _url, metadata, _guard, _signal, _compat, reader) => {
+      expect(metadata).toEqual(file);
+      expect(await reader!(0, 131071)).toHaveLength(131072);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(await reader!(131072, 393215)).toHaveLength(262144);
+      reader!.close();
+      return metadata;
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      await maker.fetchRemoteMedia(video, { playback: true });
+      expect(invoke.mock.calls[0][2][0]).toMatchObject({ mediaStart: 'video', prepareOnly: true });
+      expect(invoke.mock.calls.slice(1).map(c => c[2][0].playbackRange)).toEqual([
+        { start: 131072, end: 393215, version }, { start: 393216, end: 655359, version },
+      ]);
+      expect(invoke.mock.calls[2][3].cancelWhileQueued.aborted).toBe(true);
+    } finally { uninstall(); }
+  });
 });

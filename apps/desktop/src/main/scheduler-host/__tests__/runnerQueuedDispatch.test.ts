@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -131,6 +132,7 @@ import {
   type SchedulerQueueDeps,
 } from '../runner.desktop';
 import { isHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInteractionSurface';
+import { installSleepAware } from '../../sleepAware.js';
 import { withScheduleLock } from '../scheduleLock';
 import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../replyOrigin';
 import { scheduledReplyRequest, scheduleReplyOrigins } from '../replyOrigin.desktop';
@@ -5159,6 +5161,88 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       await expect(firePromise).resolves.toMatchObject({ sessionId: SESSION_ID });
       expect(queue.removeCalls).toEqual([]);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      signal: '未安装休眠观测',
+      platform: undefined,
+      suspend: false,
+      level: 'info',
+      message: '[runner] absorbed unobserved gap into queued dispatch wait',
+      cause: 'unobserved',
+    },
+    {
+      signal: 'Windows 未观测电源事件',
+      platform: 'win32',
+      suspend: false,
+      level: 'info',
+      message: '[runner] absorbed unobserved gap into queued dispatch wait',
+      cause: 'unobserved',
+    },
+    {
+      signal: 'macOS 间隔内收到休眠与唤醒',
+      platform: 'darwin',
+      suspend: true,
+      level: 'info',
+      message: '[runner] absorbed system-suspend gap into queued dispatch wait',
+      cause: 'system-suspend',
+    },
+    {
+      signal: 'macOS 间隔内没有休眠事件',
+      platform: 'darwin',
+      suspend: false,
+      level: 'warn',
+      message: '[runner] absorbed event-loop stall gap into queued dispatch wait',
+      cause: 'event-loop-stall',
+    },
+  ] as const)('$signal 的排队轮询大间隔只记为 $cause,等待额度照常扣除', async ({ platform, suspend, level, message, cause }) => {
+    vi.useFakeTimers();
+    const powerEvents = new EventEmitter();
+    const disposeSleepAware = platform === undefined ? () => {} : installSleepAware({
+      platform,
+      now: Date.now,
+      getSystemIdleTime: () => Infinity,
+      log: vi.fn(),
+      subscribe(event, listener) {
+        powerEvents.on(event, listener);
+        return () => { powerEvents.off(event, listener); };
+      },
+      startSampling: () => () => {},
+    });
+    try {
+      const harness = createSessionHarness(async () => ({ accepted: true }));
+      const queue = createQueueHarness({ busy: true });
+      const { runner, logger } = createRunnerHarness(harness.session, queue.deps);
+
+      const firePromise = runner.fire(heartbeatSchedule(), createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
+
+      await vi.advanceTimersByTimeAsync(QUEUED_DISPATCH_TRACK_POLL_MS);
+      if (suspend) powerEvents.emit('suspend');
+      vi.setSystemTime(Date.now() + 49 * 60_000);
+      if (suspend) powerEvents.emit('resume');
+      await vi.advanceTimersByTimeAsync(QUEUED_DISPATCH_TRACK_POLL_MS);
+
+      const gapLogs = (['info', 'warn'] as const).flatMap(logLevel =>
+        logger[logLevel].mock.calls
+          .filter(([text]) => /absorbed .* gap into queued dispatch wait/.test(String(text)))
+          .map(([text, meta]) => ({ level: logLevel, message: text, meta })));
+      expect(gapLogs).toEqual([{
+        level,
+        message,
+        meta: expect.objectContaining({ cause, suspendGapMs: 49 * 60_000 }),
+      }]);
+      expect(queue.removeCalls).toEqual([]);
+
+      await queue.accept();
+      harness.emit({ type: 'done', data: {}, source: 'claude-code' });
+      await expect(firePromise).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(queue.removeCalls).toEqual([]);
+    } finally {
+      disposeSleepAware();
       vi.useRealTimers();
     }
   });

@@ -1,3 +1,4 @@
+import { distinguishDesktopDisplays } from "./remoteDesktop.js";
 import type {
   RemoteDesktopCapabilities,
   RemoteDesktopDisplayMode,
@@ -90,6 +91,8 @@ export class RemoteDesktopViewerSession {
         throw new Error("CHANNEL_NOT_ALLOWED");
       caps = liveScreenCapabilities(caps);
     }
+    const displays = distinguishDesktopDisplays(caps.displays);
+    if (displays !== caps.displays) caps = { ...caps, displays };
     await options.onCapabilities?.(caps);
     check();
     const display = options.screen
@@ -510,7 +513,18 @@ export function findRememberedMode(
   );
 }
 
+export function remoteDesktopRequiresEncryption(code: unknown, message: unknown): boolean {
+  return (
+    typeof message === "string" &&
+    (code === "CHANNEL_NOT_ALLOWED" ||
+      code === "DEVICE_LINK_CHANNEL_NOT_ALLOWED" ||
+      /\b(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\b/.test(message)) &&
+    /\bEncrypted transport required\b/i.test(message)
+  );
+}
+
 export function remoteDesktopFailureKey(code: string): string | null {
+  if (/DESKTOP_ENCRYPTION_REQUIRED/.test(code)) return "encryptionRequired";
   if (/DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED/.test(code))
     return "lockScreenServiceRequired";
   if (/DESKTOP_INPUT_UNSUPPORTED/.test(code)) return "inputUnsupported";

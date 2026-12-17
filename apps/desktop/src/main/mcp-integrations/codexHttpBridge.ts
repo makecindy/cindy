@@ -36,6 +36,7 @@ export interface CodexHttpBridge {
   withDiscoveryContext<T>(ctx: LiziMcpSessionContext, run: () => Promise<T>): Promise<T>;
   prepareToolCancellation(identity: AppToolCallIdentity): () => void;
   registerThreadContext(threadId: string, ctx: LiziMcpSessionContext): void;
+  hasAttestedDescendantContext(threadId: string, rootThreadId: string, sessionId: string): boolean;
   unregisterThreadContext(threadId: string, expectedSessionInstanceId?: string): void;
   registerSessionCtx(sessionId: string, ctx: LiziMcpSessionContext): void;
   unregisterSessionCtx(sessionId: string, expectedCtx?: LiziMcpSessionContext): void;
@@ -212,6 +213,8 @@ async function startCodexHttpBridge(
     transportsByServer.set(name, new Map());
   }
   const threadContextStore = createCodexMcpThreadContextStore();
+  const liveRootInstanceByThread = new Map<string, string>();
+  const liveDescendantInstanceByThread = new Map<string, string>();
   const toolCancellation = new AppToolCancellation();
   const discoveryContexts = new Map<string, LiziMcpSessionContext>();
   const retiredInstances = new Set<string>();
@@ -673,6 +676,12 @@ async function startCodexHttpBridge(
   };
 
   const closeSessionInstance = (sessionInstanceId: string): void => {
+    for (const [threadId, instanceId] of liveRootInstanceByThread) {
+      if (instanceId === sessionInstanceId) liveRootInstanceByThread.delete(threadId);
+    }
+    for (const [threadId, instanceId] of liveDescendantInstanceByThread) {
+      if (instanceId === sessionInstanceId) liveDescendantInstanceByThread.delete(threadId);
+    }
     retiredInstances.add(sessionInstanceId);
     if (retiredInstances.size > 4096) retiredInstances.delete(retiredInstances.values().next().value!);
     const handshake = instanceHandshakes.get(sessionInstanceId);
@@ -770,8 +779,39 @@ async function startCodexHttpBridge(
     registerThreadContext: (threadId, ctx) => {
       if (ctx.sessionInstanceId) retiredInstances.delete(ctx.sessionInstanceId);
       threadContextStore.registerThreadContext(threadId, ctx);
+      if (ctx.agentKind === 'codex' && ctx.mcpCallerKind === 'root' &&
+          ctx.mcpCallerAttested === true && ctx.sessionInstanceId) {
+        liveRootInstanceByThread.set(threadId, ctx.sessionInstanceId);
+      } else {
+        liveRootInstanceByThread.delete(threadId);
+      }
+      if (ctx.agentKind === 'codex' && ctx.mcpCallerKind === 'descendant' &&
+          ctx.mcpCallerAttested === true && ctx.sessionInstanceId) {
+        liveDescendantInstanceByThread.set(threadId, ctx.sessionInstanceId);
+      } else {
+        liveDescendantInstanceByThread.delete(threadId);
+      }
     },
-    unregisterThreadContext: threadContextStore.unregisterThreadContext,
+    hasAttestedDescendantContext: (threadId, rootThreadId, sessionId) => {
+      const ctx = threadContextStore.getContextForThreadId(threadId);
+      const root = threadContextStore.getContextForThreadId(rootThreadId);
+      return !!threadId && !!rootThreadId && threadId !== rootThreadId && !!sessionId &&
+        root?.agentKind === 'codex' && root.sessionId === sessionId && !!root.sessionInstanceId &&
+        liveRootInstanceByThread.get(rootThreadId) === root.sessionInstanceId &&
+        root.mcpCallerKind === 'root' && root.mcpCallerAttested === true && ctx?.agentKind === 'codex' &&
+        liveDescendantInstanceByThread.get(threadId) === root.sessionInstanceId &&
+        ctx.sessionId === sessionId && ctx.sessionInstanceId === root.sessionInstanceId &&
+        ctx.mcpCallerKind === 'descendant' && ctx.mcpCallerAttested === true &&
+        isFrozenMcpServerAllowed(ctx.vendorOptions, 'cindy');
+    },
+    unregisterThreadContext: (threadId, expectedSessionInstanceId) => {
+      const current = threadContextStore.getContextForThreadId(threadId);
+      if (expectedSessionInstanceId === undefined || current?.sessionInstanceId === expectedSessionInstanceId) {
+        liveRootInstanceByThread.delete(threadId);
+        liveDescendantInstanceByThread.delete(threadId);
+      }
+      threadContextStore.unregisterThreadContext(threadId, expectedSessionInstanceId);
+    },
     registerSessionCtx: (sessionId, ctx) => {
       const stack = sessionCtxById.get(sessionId);
       if (stack) {

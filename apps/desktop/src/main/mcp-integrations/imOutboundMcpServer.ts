@@ -357,6 +357,7 @@ const ALLOWED_USER_SOURCES = new Set([
   'discord-hook',
   'slack',
   'wecom',
+  'wecom-hook',
   'dingtalk',
   'wechat',
   'imessage',

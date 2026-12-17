@@ -756,7 +756,10 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       },
       pluginSetupMissing,
     },
-    readState: () => stateFile.read(),
+    readState: () => {
+      stateFile.invalidateIfChanged();
+      return stateFile.read();
+    },
     updateState: (edit, check) => stateFile.updateAtomic(({ value }) => edit(value), { preserveDefaults: true, assertWritable: check }),
     writeState: (next) => stateFile.writePatchAtomic(next, { preserveDefaults: true }),
     checklistItemDone: (item) => createChecklistDoneChecker()(item),
