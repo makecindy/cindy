@@ -1,5 +1,6 @@
 import { WECHAT_DEFAULTS as DEFAULTS, WECHAT_SETTINGS_VERSION as SETTINGS_VERSION, normalizeWechatSettings as normalizeSettings, type WechatChannelSettings, type WechatChannelSettingsState } from '../../savedSettingsProjections.js';
 import fs from 'node:fs';
+import { resolveApprovedUserDataRoot } from '../../utils/approvedUserDataRoot.js';
 import { pinDirectory } from '../../utils/pinnedDirectory.js';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -58,33 +59,44 @@ function revision(file: string) {
   return [identity(stat), stat.ctimeNs, stat.mtimeNs, stat.size].join(':');
 }
 
-function directoryIdentity(dir: string): string | undefined {
+function settingsDirectory(dir: string) {
+  const resolution = resolveApprovedUserDataRoot(dir);
+  if (resolution.status === 'invalidated') changed();
+  if (resolution.status === 'approved') {
+    if (path.relative(resolution.physicalPath, fs.realpathSync.native(dir))) changed();
+    return { id: identity(resolution.physicalStat), physical: resolution.physicalPath, approved: true };
+  }
   const entry = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
   if (!entry) return;
-  if (!entry.isDirectory()) changed();
-  return identity(entry);
+  if (resolution.status === 'missing' || !entry.isDirectory()) changed();
+  const physical = fs.realpathSync.native(dir);
+  if (path.relative(dir, physical) &&
+    !(process.platform === 'darwin' && /^\/(tmp|var)\//.test(dir) && physical === '/private' + dir)) changed();
+  return { id: identity(entry), physical, approved: false };
 }
 
 export function captureWechatSettings(rootPath?: string) {
   const file = settingsFilePath(rootPath);
   const dir = path.dirname(file);
   let anchor = dir;
-  while (!directoryIdentity(anchor)) {
+  let directory = settingsDirectory(anchor);
+  while (!directory) {
     if (path.dirname(anchor) === anchor) changed();
     anchor = path.dirname(anchor);
+    directory = settingsDirectory(anchor);
   }
-  const physical = fs.realpathSync.native(anchor);
-  if (path.relative(anchor, physical) &&
-    !(process.platform === 'darwin' && /^\/(tmp|var)\//.test(anchor) && physical === '/private' + anchor)) changed();
-  const original = directoryIdentity(anchor);
-  const version = revision(file);
-  const state = readWechatChannelSettings(dir, 'write');
+  const { id, physical, approved } = directory;
+  const readDir = approved ? path.join(physical, path.relative(anchor, dir)) : dir;
+  const readFile = settingsFilePath(readDir);
+  const version = revision(readFile);
+  const state = readWechatChannelSettings(readDir, 'write');
   function check() {
-    if (directoryIdentity(anchor) !== original || fs.realpathSync.native(anchor) !== physical
-      || revision(file) !== version) changed();
+    const live = settingsDirectory(anchor);
+    if (live?.id !== id || live.physical !== physical || live.approved !== approved
+      || revision(readFile) !== version) changed();
   }
   check();
-  return { file, dir, anchor, check, state };
+  return { file, dir, anchor, id, approved, check, state };
 }
 
 type Snapshot = ReturnType<typeof captureWechatSettings>;
@@ -96,27 +108,34 @@ function updateSettings(rootPath: string | undefined, assertCurrent: (() => void
   const { dir, file, anchor } = snapshot;
   if (file !== settingsFilePath(rootPath)) changed();
   snapshot.check();
+  let expectedId = snapshot.id;
   if (dir !== anchor) {
     let current = anchor;
-    let parentId = directoryIdentity(current);
     for (const part of path.relative(anchor, dir).split(path.sep)) {
-      assertCurrent?.();
-      snapshot.check();
-      const next = path.join(current, part);
-      if (directoryIdentity(current) !== parentId || directoryIdentity(next)) changed();
-      fs.mkdirSync(next, { mode: 0o700 });
-      current = next;
-      parentId = directoryIdentity(current) ?? changed();
+      const parent = pinDirectory(anchor, current, { allowChildChanges: true });
+      try {
+        assertCurrent?.();
+        snapshot.check();
+        if (identity(parent.stat) !== expectedId) changed();
+        const next = path.join(parent.path, part);
+        if (fs.lstatSync(next, { bigint: true, throwIfNoEntry: false })) changed();
+        fs.mkdirSync(next, { mode: 0o700 });
+        const created = fs.lstatSync(next, { bigint: true });
+        if (!created.isDirectory()) changed();
+        expectedId = identity(created);
+        current = path.join(current, part);
+      } finally { parent.close(); }
     }
   }
   const pin = pinDirectory(dir, dir, { allowChildChanges: true });
+  const destination = settingsFilePath(pin.path);
   const lock = path.join(pin.path, 'wechat-channel.json.lock');
   const tmp = path.join(pin.path, 'wechat-channel.json.' + randomUUID() + '.tmp');
   let lockId: string | undefined;
   let tempId: string | undefined;
   const check = () => {
     assertCurrent?.();
-    if (directoryIdentity(dir) !== identity(pin.stat)) changed();
+    if (identity(pin.stat) !== expectedId || (dir !== anchor && settingsDirectory(dir)?.id !== expectedId)) changed();
     snapshot.check();
     if (lockId && !revision(lock)?.startsWith(lockId + ':')) changed();
   };
@@ -131,12 +150,12 @@ function updateSettings(rootPath: string | undefined, assertCurrent: (() => void
       throw error;
     }
     check();
-    const current = readWechatChannelSettings(dir, 'write');
+    const current = readWechatChannelSettings(snapshot.approved ? pin.path : dir, 'write');
     if (current.companionBotId !== snapshot.state.companionBotId || current.workingDir !== snapshot.state.workingDir) changed();
     const settings = update(current);
     check();
     if (!settings) {
-      fs.rmSync(path.join(pin.path, path.basename(file)), { force: true });
+      fs.rmSync(destination, { force: true });
       return { ...DEFAULTS, workingDirAvailable: true };
     }
     const fd = fs.openSync(tmp, 'wx', 0o600);
@@ -147,7 +166,7 @@ function updateSettings(rootPath: string | undefined, assertCurrent: (() => void
     const staged = revision(tmp);
     check();
     if (!staged || revision(tmp) !== staged || !staged.startsWith(tempId + ':')) changed();
-    fs.renameSync(tmp, file);
+    fs.renameSync(tmp, destination);
     tempId = undefined;
     return { ...settings, workingDirAvailable: !settings.workingDir || isAccessibleDirectory(settings.workingDir) };
   } finally {

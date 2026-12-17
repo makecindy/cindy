@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDbClientForHandle } from '../../../localDb/client/createDbClientForHandle.js';
 import * as schema from '../../../localDb/schema.js';
 import { withBotProfileLocks } from '../../../maker-ipc/botProfileLock.js';
+import { configureUserDataDir, getUserDataDir } from '../../../userDataPath.js';
 import { captureDomesticImOwnership } from '../../domesticImOwnershipCore.js';
 import {
   captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir,
@@ -118,7 +119,7 @@ it('does not publish or clean a successor when the physical owner directory chan
   expect(fs.readFileSync(path.join(owner, 'wechat-channel.json.lock'), 'utf8')).toBe('successor');
 });
 
-function fixture() {
+function fixture(ownerRoot = root) {
   const sql = new Database(path.join(root, 'wechat.sqlite'));
   sql.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER,
     list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
@@ -153,12 +154,36 @@ function fixture() {
     blobStore: { resolveSafe() { throw Error('unexpected media'); } }, ingestMedia() { throw Error('unexpected ingest'); } }));
   const changed = vi.fn();
   const locks: string[][] = [];
-  const ops = createDomesticWechatOperations(im, { ownerRoot: () => root,
+  const ops = createDomesticWechatOperations(im, { ownerRoot: () => ownerRoot,
     withLocks(ids, run) { locks.push(ids); return withBotProfileLocks(ids, run); }, botActive: async () => true, changed });
   const store = new WechatTaskStore(db, Buffer.alloc(32, 1), instanceScope.assertCurrent);
   const activate = () => store.activateBindingEpoch({ bindingEpoch: 'epoch', expectedActiveEpoch: null, now: 1 });
   return { sql, state, activate, live, store, im, ops, changed, request, document, locks, instanceScope };
 }
+
+it.each(['root', 'ancestor'])('binds and reassigns a buddy under an approved userData %s link', async mode => {
+  const previous = getUserDataDir();
+  const target = path.join(root, 'target');
+  const link = path.join(root, 'link');
+  const suffix = mode === 'root' ? '' : 'CindyGlobal';
+  const profile = path.join(link, suffix);
+  const physicalOwner = path.join(target, suffix, 'owners', 'A');
+  fs.mkdirSync(path.join(target, suffix), { recursive: true });
+  fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const f = fixture(path.join(profile, 'owners', 'A'));
+  try {
+    configureUserDataDir(profile);
+    await f.ops.setCompanion('first', false, f.request);
+    expect(readWechatChannelSettings(physicalOwner).companionBotId).toBe('first');
+    await f.ops.setCompanion('second', true, f.request);
+    expect(readWechatChannelSettings(physicalOwner).companionBotId).toBe('second');
+    expect(f.locks).toEqual([['first'], ['first', 'second']]);
+    expect(fs.readdirSync(physicalOwner)).toEqual(['wechat-channel.json']);
+  } finally {
+    configureUserDataDir(previous);
+    f.sql.close();
+  }
+});
 
 it.each(['hold', 'account', 'database', 'document'])('settles a published change under %s without a second write', async mode => {
   const f = fixture();
