@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   contextFromDeviceLinkMirror,
   contextFromLocalSessionRow,
+  resolveRsbHostContextFromSession,
 } from '../resolveHostContext.js';
 
 describe('resolveHostContext mappers', () => {
@@ -89,4 +90,43 @@ describe('resolveHostContext mappers', () => {
       })?.workdir,
     ).toBeNull();
   });
+});
+
+const fixture = vi.hoisted(() => ({ list: vi.fn(), session: vi.fn(), snapshot: {}, owner: 1 }));
+vi.mock('../../appSessionState.js', () => ({
+  activeOwnerScopeKey: () => String(fixture.owner),
+  isAppSessionBoundaryPending: () => false,
+}));
+vi.mock('../../localDb/client/current.js', () => ({
+  getCurrentDbClientSnapshot: () => fixture.snapshot,
+  getDbClient: () => ({ drizzle: {
+    select() { return this; }, from() { return this; }, leftJoin() { return this; }, where() { return this; },
+    limit: fixture.session,
+  } }),
+}));
+vi.mock('../../localDb/subagentRuns.js', () => ({ listSubagentRuns: fixture.list }));
+
+it('restores detached ACP availability only for visible runs of the current parent and account', async () => {
+  const session = { id: 'parent', agentKind: 'acp', remoteHostId: null, workingDir: null };
+  fixture.session.mockResolvedValue([session]);
+  fixture.list.mockResolvedValueOnce({ runs: [] }).mockResolvedValueOnce({ runs: [{ id: 'child', status: 'completed' }] });
+  const resolve = () => resolveRsbHostContextFromSession(session.id);
+  expect((await resolve())?.subagentsAvailable).toBe(false);
+  expect((await resolve())?.subagentsAvailable).toBe(true);
+  expect(fixture.list).toHaveBeenLastCalledWith('parent', { providers: ['acp'], limit: 1 });
+  fixture.list.mockImplementationOnce(async () => {
+    fixture.snapshot = {};
+    return { runs: [{ id: 'old' }] };
+  });
+  expect(await resolve()).toBeNull();
+  fixture.session.mockImplementationOnce(async () => {
+    fixture.owner += 1;
+    return [session];
+  });
+  expect(await resolve()).toBeNull();
+  fixture.session.mockResolvedValueOnce([{ ...session, remoteHostId: 'ssh' }]);
+  expect((await resolve())?.subagentsAvailable).toBe(false);
+  fixture.session.mockResolvedValue([{ ...session, agentKind: 'unknown' }]);
+  expect((await resolve())?.subagentsAvailable).toBe(false);
+  expect(fixture.list).toHaveBeenCalledTimes(3);
 });
