@@ -14,6 +14,7 @@ import {
 import {
   chooseMobileVoiceOverlayAction,
   dismissMobileVoiceOverlay,
+  hasPendingMobileVoiceOverlayResizeRelease,
   isMobileVoiceOverlayActive,
   moveMobileVoiceOverlayPointer,
   presentMobileVoiceOverlay,
@@ -103,6 +104,8 @@ export function useComposerHoldToTalk({
   const holdGestureEnabled = enabled && !inputFocused;
   const enabledRef = useRef(holdGestureEnabled);
   enabledRef.current = holdGestureEnabled;
+  const composerOutcomeAllowedRef = useRef(enabled || tapEnabled);
+  composerOutcomeAllowedRef.current = enabled || tapEnabled;
 
   const activeSessionIdRef = useRef<string | null>(null);
   const runSeqRef = useRef(0);
@@ -145,7 +148,7 @@ export function useComposerHoldToTalk({
     try {
       const action = resolveHoldToTalkAction(outcome);
       if (action.type === 'notice') showNotice(action.notice);
-      else if (action.type !== 'none') onActionRef.current(action);
+      else if (action.type !== 'none' && composerOutcomeAllowedRef.current) onActionRef.current(action);
     } finally {
       endHold();
     }
@@ -312,13 +315,16 @@ export function useComposerHoldToTalk({
       const sessionId = activeSessionIdRef.current;
       if (sessionId) {
         releaseMobileVoiceOverlayPointer(sessionId, { x: pageX, y: pageY });
+        if (!composerOutcomeAllowedRef.current && hasPendingMobileVoiceOverlayResizeRelease(sessionId)) {
+          chooseMobileVoiceOverlayAction(sessionId, 'cancel');
+        }
       }
     },
     onPanResponderTerminate: () => {
       clearHoldTimer();
-      if (!holdEngagedRef.current) return;
-      holdEngagedRef.current = false;
       const sessionId = activeSessionIdRef.current;
+      if (!holdEngagedRef.current && !(sessionId && hasPendingMobileVoiceOverlayResizeRelease(sessionId))) return;
+      holdEngagedRef.current = false;
       if (sessionId) {
         chooseMobileVoiceOverlayAction(sessionId, 'interrupted');
       }
@@ -346,10 +352,11 @@ export function useComposerHoldToTalk({
   }, [clearHoldTimer, endHold]);
 
   useEffect(() => {
-    if (!canUseOverlay) {
+    const sessionId = activeSessionIdRef.current;
+    if (!canUseOverlay || (!enabled && !tapEnabled && sessionId && hasPendingMobileVoiceOverlayResizeRelease(sessionId))) {
       cancelActiveRun();
     }
-  }, [canUseOverlay, cancelActiveRun]);
+  }, [canUseOverlay, enabled, tapEnabled, cancelActiveRun]);
 
   useEffect(() => cancelActiveRun, [cancelActiveRun]);
 

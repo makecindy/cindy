@@ -487,7 +487,9 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   expect(holdSnapshot?.tapMode).toBe(false);
   expect(holdSnapshot?.settled).toBe('安卓混合');
 
-  overlayStore.setMobileVoiceOverlayZoneRects({
+  const measurement = overlayStore.beginMobileVoiceOverlayZoneMeasurement(holdSnapshot!.geometryInstanceId);
+  expect(measurement).not.toBeNull();
+  overlayStore.commitMobileVoiceOverlayZoneMeasurement(holdSnapshot!.geometryInstanceId, measurement!, {
     cancel: { x: 40, y: 600, width: 72, height: 72 },
     edit: { x: 260, y: 600, width: 72, height: 72 },
   });
@@ -649,4 +651,95 @@ it('buffers early updates until native tap overlay is presented and dismisses on
     resolveLatePresent(true);
   });
   expect(dismissExternalOverlay).toHaveBeenCalledTimes(2);
+});
+
+it.each(['timeout', 'readonly', 'termination'] as const)('settles an Android release pending measurement on %s without dispatching Send', async (ending) => {
+  vi.useFakeTimers();
+  bridge.platform = 'android';
+  const { useComposerHoldToTalk } = await import('@/session/useComposerHoldToTalk');
+  const overlayStore = await import('@/session/mobileVoiceOverlayStore');
+  const onAction = vi.fn();
+  const finish = vi.fn<HoldToTalkHybridDriver['finish']>(async (kind) =>
+    kind === 'send' || kind === 'edit' ? { kind, text: '已捕获的文字' } : { kind: 'cancelled' });
+  const cancel = vi.fn();
+  const driver: HoldToTalkHybridDriver = {
+    limitSeconds: 180,
+    start: async (overlay) => {
+      overlay.update({ settled: '已捕获', pending: '', level: .25, phase: 'listening' });
+      return null;
+    },
+    finish,
+    cancel,
+  };
+  function Probe({ enabled }: { enabled: boolean }) {
+    return useComposerHoldToTalk({ enabled, tapEnabled: enabled, onAction, hybridDriver: driver }).element as never;
+  }
+  const root = createRoot(document.createElement('div'));
+  await act(async () => root.render(createElement(Probe, { enabled: true })));
+  cleanups.push(() => act(() => root.unmount()));
+
+  await act(async () => {
+    bridge.panHandlers!.onPanResponderGrant({ nativeEvent: { pageX: 100, pageY: 700 } });
+    vi.advanceTimersByTime(300);
+  });
+  const snapshot = overlayStore.getMobileVoiceOverlaySnapshot()!;
+  expect(snapshot.settled).toBe('已捕获');
+  overlayStore.beginMobileVoiceOverlayZoneMeasurement(snapshot.geometryInstanceId, true);
+  await act(async () => {
+    bridge.panHandlers!.onPanResponderRelease({ nativeEvent: { pageX: 100, pageY: 300 } });
+  });
+  expect(finish).not.toHaveBeenCalled();
+  if (ending === 'readonly') await act(async () => root.render(createElement(Probe, { enabled: false })));
+  if (ending === 'termination') await act(async () => bridge.panHandlers!.onPanResponderTerminate({}));
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  switch (ending) {
+    case 'timeout':
+      expect(finish.mock.calls.flat()).toEqual(['edit']);
+      expect(onAction.mock.calls.flat()).toEqual([{ type: 'edit', text: '已捕获的文字' }]);
+      break;
+    case 'readonly':
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(finish).not.toHaveBeenCalled();
+      expect(onAction).not.toHaveBeenCalled();
+      break;
+    case 'termination':
+      expect(finish.mock.calls.flat()).toEqual(['interrupted']);
+      expect(onAction).not.toHaveBeenCalled();
+      break;
+  }
+  expect(overlayStore.getMobileVoiceOverlaySnapshot()).toBeNull();
+});
+
+it('does not deliver a resolved Android resize decision after the composer becomes readonly during recognition finish', async () => {
+  vi.useFakeTimers();
+  bridge.platform = 'android';
+  const { useComposerHoldToTalk } = await import('@/session/useComposerHoldToTalk');
+  const overlayStore = await import('@/session/mobileVoiceOverlayStore');
+  const onAction = vi.fn();
+  let settle!: (outcome: Awaited<ReturnType<HoldToTalkHybridDriver['finish']>>) => void;
+  const finish = vi.fn<HoldToTalkHybridDriver['finish']>(() => new Promise(resolve => { settle = resolve; }));
+  const driver: HoldToTalkHybridDriver = { limitSeconds: 180, start: async () => null, finish, cancel: vi.fn() };
+  function Probe({ enabled }: { enabled: boolean }) {
+    return useComposerHoldToTalk({ enabled, tapEnabled: enabled, onAction, hybridDriver: driver }).element as never;
+  }
+  const root = createRoot(document.createElement('div'));
+  await act(async () => root.render(createElement(Probe, { enabled: true })));
+  cleanups.push(() => act(() => root.unmount()));
+  await act(async () => {
+    bridge.panHandlers!.onPanResponderGrant({ nativeEvent: { pageX: 100, pageY: 700 } });
+    vi.advanceTimersByTime(300);
+  });
+  const { geometryInstanceId } = overlayStore.getMobileVoiceOverlaySnapshot()!;
+  const measurement = overlayStore.beginMobileVoiceOverlayZoneMeasurement(geometryInstanceId, true)!;
+  await act(async () => {
+    bridge.panHandlers!.onPanResponderRelease({ nativeEvent: { pageX: 210, pageY: 345 } });
+    overlayStore.commitMobileVoiceOverlayZoneMeasurement(geometryInstanceId, measurement, {
+      cancel: { x: 40, y: 150, width: 72, height: 72 }, edit: { x: 308, y: 150, width: 72, height: 72 },
+    });
+  });
+  expect(finish.mock.calls.flat()).toEqual(['send']);
+  await act(async () => root.render(createElement(Probe, { enabled: false })));
+  await act(async () => settle({ kind: 'send', text: '不要发送' }));
+  expect(onAction).not.toHaveBeenCalled();
+  expect(overlayStore.getMobileVoiceOverlaySnapshot()).toBeNull();
 });

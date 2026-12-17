@@ -8,6 +8,7 @@ import {
   StyleSheet,
   View,
   useWindowDimensions,
+  type LayoutChangeEvent,
   type ScrollViewInstance,
   type ViewInstance,
 } from 'react-native';
@@ -18,10 +19,13 @@ import { playHaptic } from '@/platform/haptics';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, typeScale } from '@/theme/tokens';
 import {
+  beginMobileVoiceOverlayZoneMeasurement,
   chooseMobileVoiceOverlayAction,
+  commitMobileVoiceOverlayZoneMeasurement,
   getMobileVoiceOverlaySnapshot,
-  setMobileVoiceOverlayZoneRects,
+  releaseMobileVoiceOverlayPointer,
   subscribeMobileVoiceOverlay,
+  type MobileVoiceOverlayRect,
   type MobileVoiceOverlayState,
 } from './mobileVoiceOverlayStore';
 
@@ -72,23 +76,56 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const cancelRef = useRef<ViewInstance | null>(null);
   const editRef = useRef<ViewInstance | null>(null);
 
-  const measureZones = useCallback(() => {
+  const rootFrameRef = useRef<{
+    instanceId: number;
+    hasPositiveFrame: boolean;
+    rect: MobileVoiceOverlayRect | null;
+  } | null>(null);
+  const { geometryInstanceId } = state;
+
+  const measureZones = useCallback((rootChanged = false) => {
+    const root = rootFrameRef.current;
+    if (root?.instanceId === geometryInstanceId && !root.rect) return;
+    const measurement = beginMobileVoiceOverlayZoneMeasurement(geometryInstanceId, rootChanged);
+    if (measurement === null) return;
+    let cancel: MobileVoiceOverlayRect | undefined;
+    let edit: MobileVoiceOverlayRect | undefined;
+    const commit = () => {
+      if (cancel && edit) commitMobileVoiceOverlayZoneMeasurement(geometryInstanceId, measurement, { cancel, edit });
+    };
     cancelRef.current?.measureInWindow((x, y, width, height) => {
-      if (width > 0 && height > 0) {
-        setMobileVoiceOverlayZoneRects({ cancel: { x, y, width, height } });
-      }
+      cancel = { x, y, width, height };
+      commit();
     });
     editRef.current?.measureInWindow((x, y, width, height) => {
-      if (width > 0 && height > 0) {
-        setMobileVoiceOverlayZoneRects({ edit: { x, y, width, height } });
-      }
+      edit = { x, y, width, height };
+      commit();
     });
-  }, []);
+  }, [geometryInstanceId]);
+
+  const measureCurrentZones = useCallback(() => measureZones(), [measureZones]);
+  const handleRootLayout = useCallback((event: LayoutChangeEvent) => {
+    const { x, y, width, height } = event.nativeEvent.layout;
+    const previous = rootFrameRef.current?.instanceId === geometryInstanceId ? rootFrameRef.current : null;
+    if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+      if (previous && !previous.rect) return;
+      const hadPositiveFrame = previous?.hasPositiveFrame === true;
+      rootFrameRef.current = { instanceId: geometryInstanceId, hasPositiveFrame: hadPositiveFrame, rect: null };
+      beginMobileVoiceOverlayZoneMeasurement(geometryInstanceId, hadPositiveFrame);
+      return;
+    }
+    const rect = { x, y, width, height };
+    const last = previous?.rect;
+    const rootChanged = previous?.hasPositiveFrame === true
+      && (!last || last.x !== x || last.y !== y || last.width !== width || last.height !== height);
+    rootFrameRef.current = { instanceId: geometryInstanceId, hasPositiveFrame: true, rect };
+    measureZones(rootChanged);
+  }, [geometryInstanceId, measureZones]);
 
   useEffect(() => {
-    const frame = requestAnimationFrame(measureZones);
+    const frame = requestAnimationFrame(measureCurrentZones);
     return () => cancelAnimationFrame(frame);
-  }, [measureZones, state.sessionId, windowWidth]);
+  }, [measureCurrentZones, windowWidth]);
 
   useEffect(() => {
     setElapsedSeconds(0);
@@ -113,12 +150,12 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
         if (state.tapMode) {
           chooseMobileVoiceOverlayAction(state.sessionId, 'limitReached');
         } else {
-          chooseMobileVoiceOverlayAction(state.sessionId, state.zone);
+          releaseMobileVoiceOverlayPointer(state.sessionId);
         }
       }
     }, 250);
     return () => clearInterval(timer);
-  }, [state.closing, state.held, state.limitSeconds, state.sessionId, state.startedAt, state.tapMode, state.zone]);
+  }, [state.closing, state.held, state.limitSeconds, state.sessionId, state.startedAt, state.tapMode]);
 
   useEffect(() => {
     const appSub = AppState.addEventListener('change', (nextState) => {
@@ -156,6 +193,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   return (
     <View
       accessibilityViewIsModal
+      onLayout={handleRootLayout}
       pointerEvents={state.tapMode ? 'auto' : 'none'}
       style={styles.root}
       testID="mobileVoiceOverlay.root"
@@ -219,7 +257,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
         </Text>
 
         <View style={styles.zoneRow}>
-          <View ref={cancelRef} collapsable={false} onLayout={measureZones}>
+          <View ref={cancelRef} collapsable={false} onLayout={measureCurrentZones}>
             <Pressable
               accessibilityLabel={state.strings.cancel}
               accessibilityRole="button"
@@ -251,7 +289,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
             </Pressable>
           </View>
 
-          <View ref={editRef} collapsable={false} onLayout={measureZones}>
+          <View ref={editRef} collapsable={false} onLayout={measureCurrentZones}>
             <Pressable
               accessibilityLabel={state.strings.edit}
               accessibilityRole="button"
