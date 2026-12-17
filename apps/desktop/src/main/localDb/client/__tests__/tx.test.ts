@@ -1921,6 +1921,30 @@ describe('db worker tx handlers', () => {
   );
 
   it.each([false, true])(
+    'sessions.setStatus clears the persisted silent turn policy only when restoring (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(
+        async (client) => {
+          await seedSession(client, 'restored');
+          await seedSession(client, 'archived');
+          await client.exec("UPDATE sessions SET last_turn_inbox_policy = 'silent'");
+          await client.tx('sessions.setStatus', { sessionIds: ['restored', 'archived'], status: 'archived' });
+          await expect(client.query('SELECT id, last_turn_inbox_policy AS policy FROM sessions ORDER BY id')).resolves.toEqual([
+            { id: 'archived', policy: 'silent' },
+            { id: 'restored', policy: 'silent' },
+          ]);
+          await client.tx('sessions.setStatus', { sessionIds: ['restored'], status: 'active' });
+          await expect(client.query('SELECT id, last_turn_inbox_policy AS policy FROM sessions ORDER BY id')).resolves.toEqual([
+            { id: 'archived', policy: 'silent' },
+            { id: 'restored', policy: null },
+          ]);
+        },
+        { useInlineWorker },
+      );
+    },
+  );
+
+  it.each([false, true])(
     'sessions.setStatus rejects Bot tasks atomically (inline=%s)',
     async (useInlineWorker) => {
       await withClient(

@@ -321,7 +321,7 @@ describe('local-db:sessions:restore-if-archived', () => {
     { agentKind: 'cc', providerId: null },
     { agentKind: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
   ])('restores when archived status and the full project identity still match ($agentKind)', async ({ agentKind, providerId }) => {
-    h.sqlite!.prepare("UPDATE sessions SET agent_kind = ?, sdk_session_id = 'native-history', provider_id = ? WHERE id = 'target'")
+    h.sqlite!.prepare("UPDATE sessions SET agent_kind = ?, sdk_session_id = 'native-history', provider_id = ?, last_turn_inbox_policy = 'silent' WHERE id = 'target'")
       .run(agentKind, providerId);
     const updated = (await restore()) as {
       id: string;
@@ -339,11 +339,11 @@ describe('local-db:sessions:restore-if-archived', () => {
       providerId,
     });
     expect(readStatus()).toBe('active');
-    expect(h.sqlite!.prepare("SELECT sdk_session_id, provider_id FROM sessions WHERE id = 'target'").get())
-      .toEqual({ sdk_session_id: 'native-history', provider_id: providerId });
+    expect(h.sqlite!.prepare("SELECT sdk_session_id, provider_id, last_turn_inbox_policy FROM sessions WHERE id = 'target'").get())
+      .toEqual({ sdk_session_id: 'native-history', provider_id: providerId, last_turn_inbox_policy: null });
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'target',
-      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
     });
   });
 

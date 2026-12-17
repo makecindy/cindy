@@ -3428,20 +3428,24 @@ test('silent script dispatch hands the original archive policy to the last queue
 
 test('the Host records each turn end inbox policy so a silent completion survives lost live activity', { timeout: 30_000 }, async t => {
   const recorded = [];
+  let onRecorded = () => {};
+  const nextRecord = () => new Promise(resolve => { onRecorded = resolve; });
   const h = createHarness({
     turnNotificationRegistry: createTurnNotificationRegistry(),
-    recordTurnInboxPolicy: (id, policy) => recorded.push([id, policy]),
+    recordTurnInboxPolicy: (id, policy) => { recorded.push([id, policy]); onRecorded(); },
   });
   t.after(() => h.queue.dispose());
   const id = 'silent-policy';
   await enqueueUntilSent(h, id, { clientId: 'silent-run', text: 'run' }, 1, trustedHandoff({ silent: true }));
+  let recordedTurn = nextRecord();
   h.maker.getSession(id).emit({ type: 'done', data: {} });
-  await new Promise(resolve => setTimeout(resolve, 50));
+  await recordedTurn;
   assert.deepEqual(recorded, [[id, 'silent']]);
   recorded.length = 0;
   await enqueueUntilSent(h, id, { clientId: 'loud-run', text: 'again' }, 2, trustedHandoff({}));
+  recordedTurn = nextRecord();
   h.maker.getSession(id).emit({ type: 'done', data: {} });
-  await new Promise(resolve => setTimeout(resolve, 50));
+  await recordedTurn;
   assert.deepEqual(recorded, [[id, undefined]]);
 });
 

@@ -522,6 +522,7 @@ export function sessionPatchToRow(
     out.archivedAt = patch.status === 'archived'
       ? (opts?.archivedAt !== undefined ? opts.archivedAt : Date.now())
       : null;
+    if (patch.status === 'active') out.lastTurnInboxPolicy = null;
   }
   if (patch.orcaRole !== undefined) out.orcaRole = patch.orcaRole;
   if (patch.extraDirs !== undefined) out.extraDirs = safeStringify(patch.extraDirs);

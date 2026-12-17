@@ -1341,13 +1341,15 @@ describe('local-db:sessions:update handler wiring', () => {
   });
 
   it.each([false, true])('restores and broadcasts without reacquiring a held direct-send lease (held: %s)', async routeLockHeld => {
-    h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run('codex-local');
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', last_turn_inbox_policy = 'silent' WHERE id = ?").run('codex-local');
     h.routeLock.mockClear();
     await restoreArchivedSessionForSend('codex-local', { routeLockHeld });
-    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get('codex-local')).toEqual({ status: 'active' });
+    expect(h.sqlite!.prepare('SELECT status, last_turn_inbox_policy FROM sessions WHERE id = ?').get('codex-local'))
+      .toEqual({ status: 'active', last_turn_inbox_policy: null });
     expect(h.routeLock).toHaveBeenCalledTimes(routeLockHeld ? 0 : 1);
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', expect.objectContaining({
-      sessionId: 'codex-local', patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
+      sessionId: 'codex-local',
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
     }));
   });
 
