@@ -204,6 +204,15 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
     'result|2': { state: 'required', worktreePath: 'required', hasSnapshot: 'required' },
     'result|3': { state: 'required', worktreePath: 'required' },
   },
+  'worktree:restore-status:v2': {
+    'result|0': { state: 'required' },
+    'result|1': { state: 'required', worktreePath: 'required', hasSnapshot: 'optional' },
+    'result|2': {
+      state: 'required', worktreePath: 'required', hasSnapshot: 'required',
+      autoRestoreFailed: 'optional', autoRestoreFailureReason: 'optional',
+    },
+    'result|3': { state: 'required', worktreePath: 'required' },
+  },
   'worktree:storage-overview': {
     result: {
       repos: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', unavailableCount: 'optional', isMacOs: 'required',
@@ -671,6 +680,23 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     return deniedCount ? { ...overview, unavailableCount: (overview.unavailableCount ?? 0) + deniedCount } : overview;
   }));
 
+  const restoreStatus = async (args: readonly unknown[], ctx: HostIpcHandlerContext) => {
+    try {
+      return await read(ctx, async (admission) => {
+        const sessionId = requireSessionId(args[0]);
+        const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+        const worktree = deps.getWorktree();
+        return worktree.restoreStatus(sessionId, {
+          scope, owner: admission.owner, budget: budgetFor(ctx),
+          checkoutAdmission: registry => worktree.browse.checkoutAdmission({ scope, owner: admission.owner }, registry),
+        });
+      });
+    } catch (error) {
+      if (isIpcError(error) && error.code === 'OWNER_CHANGED') throw new HostIpcOwnerScopeChangedError();
+      throw error;
+    }
+  };
+
   const bindings: Record<string, HostIpcBinding> = {
     'git-context:find-linked-worktree': (args, ctx) => read(ctx, async (admission) => {
       const body = (args[0] ?? {}) as { sessionId?: unknown };
@@ -828,21 +854,11 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       return { ok, ...(snapshotApplied === undefined ? {} : { snapshotApplied }), ...(reason ? { reason } : {}) };
     }),
     'worktree:restore-status': async (args, ctx) => {
-      try {
-        return await read(ctx, async (admission) => {
-          const sessionId = requireSessionId(args[0]);
-          const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
-          const worktree = deps.getWorktree();
-          return worktree.restoreStatus(sessionId, {
-            scope, owner: admission.owner, budget: budgetFor(ctx),
-            checkoutAdmission: registry => worktree.browse.checkoutAdmission({ scope, owner: admission.owner }, registry),
-          });
-        });
-      } catch (error) {
-        if (isIpcError(error) && error.code === 'OWNER_CHANGED') throw new HostIpcOwnerScopeChangedError();
-        throw error;
-      }
+      const status = await restoreStatus(args, ctx);
+      if (status.state !== 'restorable') return status;
+      return { state: status.state, worktreePath: status.worktreePath, hasSnapshot: status.hasSnapshot };
     },
+    'worktree:restore-status:v2': restoreStatus,
     'worktree:current-size:v1': (args, ctx) => read(ctx, async admission => {
       const { sessionId, viewId, cancel } = args[0] as { sessionId: string; viewId: string; cancel?: boolean };
       if (cancel) {
