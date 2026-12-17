@@ -2465,6 +2465,23 @@ it('pins an explicit guest invitation and rejects a conflicting root before any 
   await expect(joinAgentNetSharedTask(conflict, 'Guest')).rejects.toThrow('ROUTE_CONFLICT');
   expect(state.http).toHaveBeenCalledOnce();
 });
+const FRIEND_SHARING_ORIGIN = 'https://friend.example.test';
+
+function isFriendSharingOrigin(url: string): boolean {
+  const parsed = URL.parse(url);
+  return parsed?.protocol === 'https:' && parsed.origin === FRIEND_SHARING_ORIGIN;
+}
+
+it('routes fixture requests only to the exact HTTPS sharing origin', () => {
+  expect(isFriendSharingOrigin(`${FRIEND_SHARING_ORIGIN}/api/device-link/shared-tasks`)).toBe(true);
+  expect(isFriendSharingOrigin('https://friend.example.test:443/shared-tasks')).toBe(true);
+  expect(isFriendSharingOrigin('https://friend.example.test:8443/shared-tasks')).toBe(false);
+  expect(isFriendSharingOrigin('https://friend.example.test.local/shared-tasks')).toBe(false);
+  expect(isFriendSharingOrigin('http://friend.example.test/shared-tasks')).toBe(false);
+  expect(isFriendSharingOrigin(`blob:${FRIEND_SHARING_ORIGIN}/fixture`)).toBe(false);
+  expect(isFriendSharingOrigin('/shared-tasks')).toBe(false);
+});
+
 it('does not reuse a previous guest listing after departure and readmission to the same task', async () => {
   const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'readmitted-task', invitation: randomBytes(32).toString('base64url'),
     networkId: 'private:remote', rootPublicKey: state.api.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
@@ -2474,7 +2491,7 @@ it('does not reuse a previous guest listing after departure and readmission to t
   let page: Record<string, unknown> = { sharedTasks: [guestRow] };
   state.http.mockImplementation(async (url: string) => {
     if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
-    return Response.json(url.startsWith('https://friend.example.test') ? page : { sharedTasks: [] });
+    return Response.json(isFriendSharingOrigin(url) ? page : { sharedTasks: [] });
   });
   await joinAgentNetSharedTask(invitation, 'Guest');
   await expect(listAgentNetSharedTasks(vi.fn())).resolves.toMatchObject({ sharedTasks: [guestRow] });
@@ -2498,7 +2515,7 @@ it.each([
   const started = Promise.withResolvers<void>();
   state.http.mockImplementation(async (url: string) => {
     if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
-    if (!url.startsWith('https://friend.example.test')) return Response.json({ sharedTasks: [] });
+    if (!isFriendSharingOrigin(url)) return Response.json({ sharedTasks: [] });
     if (held && url.endsWith('/shared-tasks')) { const pending = held; held = null; started.resolve(); return pending.promise; }
     return Response.json(page);
   });
@@ -2537,7 +2554,7 @@ it('identifies only the current guest host before the origin has ever listed the
   let incomplete = true;
   state.http.mockImplementation(async (url: string) => {
     if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'member', status: 'joined', created: true });
-    if (url.startsWith('https://friend.example.test')) return Response.json({ sharedTasks: [], authorityIncomplete: incomplete });
+    if (isFriendSharingOrigin(url)) return Response.json({ sharedTasks: [], authorityIncomplete: incomplete });
     return Response.json({ sharedTasks: [], authorityIncomplete: true, unavailableSharedTaskIds: [receipt.resourceId] });
   });
   const list = () => listAgentNetSharedTasks(vi.fn());
@@ -2565,7 +2582,7 @@ it('keeps a joined guest task listed as unavailable while its origin returns an 
   let page: Record<string, unknown> = { sharedTasks: [guestRow] };
   state.http.mockImplementation(async (url: string) => {
     if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
-    if (url.startsWith('https://friend.example.test') && url.endsWith('/shared-tasks')) return Response.json(page);
+    if (isFriendSharingOrigin(url) && url.endsWith('/shared-tasks')) return Response.json(page);
     return Response.json({ sharedTasks: [] });
   });
   await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
@@ -2601,7 +2618,7 @@ it('rebuilds a shared-task guest connection closed with 4410 once listed active 
   let page: Record<string, unknown> = { sharedTasks: [guestRow] };
   state.http.mockImplementation(async (url: string) => {
     if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
-    if (url.startsWith('https://friend.example.test') && url.endsWith('/shared-tasks')) return Response.json(page);
+    if (isFriendSharingOrigin(url) && url.endsWith('/shared-tasks')) return Response.json(page);
     return Response.json({ sharedTasks: [] });
   });
   await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');
@@ -2651,7 +2668,7 @@ it('defers reviving a 4410 shared-task guest connection until an active server R
     state.http.mockImplementation(async (url: string) => {
       if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
       if (url.endsWith('/sharing/transport')) return Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers: { 'retry-after': '180' } });
-      if (url.startsWith('https://friend.example.test') && url.endsWith('/shared-tasks')) return Response.json({ sharedTasks: [guestRow] });
+      if (isFriendSharingOrigin(url) && url.endsWith('/shared-tasks')) return Response.json({ sharedTasks: [guestRow] });
       return Response.json({ sharedTasks: [] });
     });
     await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'), 'Guest');

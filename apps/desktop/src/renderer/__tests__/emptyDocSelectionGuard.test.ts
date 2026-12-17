@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   collapseBlankDocDomSelection,
+  createEmptyDocSelectionGuardPlugin,
   EmptyDocSelectionGuard,
   isBlankParagraphDoc,
   normalizeBlankDocSelection,
@@ -238,5 +239,35 @@ describe('collapseBlankDocDomSelection', () => {
     const { view, selection } = makeView({ selection: { rangeCount: 0 } });
     expect(collapseBlankDocDomSelection(view)).toBe(false);
     expect(selection.collapse).not.toHaveBeenCalled();
+  });
+
+  it('节点未挂载到文档时不读取 DOM 选区', () => {
+    const editor = makeEditor();
+    const getSelection = vi.fn();
+    const dom = {
+      isConnected: false,
+      ownerDocument: { getSelection },
+      contains: () => true,
+      firstChild: { nodeName: 'P' } as unknown as Node,
+    } as unknown as HTMLElement;
+    expect(collapseBlankDocDomSelection({ composing: false, dom, state: { doc: editor.state.doc } })).toBe(false);
+    expect(getSelection).not.toHaveBeenCalled();
+  });
+
+  it('插件视图在状态未变化时不读取 DOM 选区', () => {
+    const editor = makeEditor({ guard: false });
+    const getSelection = vi.fn(() => null);
+    const plugin = createEmptyDocSelectionGuardPlugin();
+    const view = {
+      composing: false,
+      dom: { isConnected: true, ownerDocument: { getSelection }, contains: () => false, firstChild: null } as unknown as HTMLElement,
+      state: editor.state,
+    };
+    const pluginView = plugin.spec.view?.(view as never);
+    pluginView?.update?.(view as never, editor.state);
+    expect(getSelection).not.toHaveBeenCalled();
+    const nextState = editor.state.apply(editor.state.tr);
+    pluginView?.update?.({ ...view, state: nextState } as never, editor.state);
+    expect(getSelection).toHaveBeenCalledTimes(1);
   });
 });

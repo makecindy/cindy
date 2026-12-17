@@ -29,6 +29,7 @@ import type { RsbWindowController } from './controller.js';
 
 const log = createLogger('right-sidebar-window-ipc');
 const SUBAGENT_PROVIDERS = [
+  'acp',
   'claude-code',
   'codex',
   'pi',
@@ -129,7 +130,8 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     }
     const preview = requireObject(r.pluginPreview, 'command.pluginPreview');
     if (!isPluginInstanceKey(preview.instanceId) || !isDataOwnerPushStamp(preview.ownerStamp) ||
-        (preview.reuseExisting !== undefined && preview.reuseExisting !== true)) {
+        (preview.reuseExisting !== undefined && preview.reuseExisting !== true) ||
+        (preview.remoteCard !== undefined && preview.remoteCard !== 'relay' && preview.remoteCard !== 'external')) {
       throwIpcError('INVALID_PARAMS', 'Invalid plugin preview context');
     }
     const { dataOwnerId, ownerGeneration } = preview.ownerStamp;
@@ -139,6 +141,7 @@ function parseCommand(raw: unknown): RsbWindowCommand {
         instanceId: preview.instanceId,
         ownerStamp: { dataOwnerId, ownerGeneration },
         ...(preview.reuseExisting === true ? { reuseExisting: true } : {}),
+        ...(preview.remoteCard !== undefined ? { remoteCard: preview.remoteCard } : {}),
       },
     };
   }
@@ -515,6 +518,7 @@ export function registerRsbWindowIpc(opts: {
       log.warn('RSB_WINDOW_SEND_COMMAND from non-main-window sender, dropped');
       return 'stale-context';
     }
+    if (request.command.type === 'open-subagents-tab' && isAppSessionBoundaryPending()) return 'stale-context';
     if (request.command.type === 'open-web-browser' && request.command.pluginPreview) {
       const { ownerStamp } = request.command.pluginPreview;
       const current = getActiveDataOwnerPushStamp();
