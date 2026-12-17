@@ -4,9 +4,13 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const translations = vi.hoisted(() => ({ interpolateNames: false }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { port?: number }) => options?.port === undefined ? key : `${key}:${options.port}`,
+    t: (key: string, options?: { port?: number; name?: string }) => {
+      if (options?.port !== undefined) return `${key}:${options.port}`;
+      return translations.interpolateNames && options?.name ? `${key}:${options.name}` : key;
+    },
   }),
   Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
 }));
@@ -224,7 +228,10 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     });
   });
 
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    translations.interpolateNames = false;
+  });
 
   it(
     'groups online/offline devices, opens detail drawer, and wires access pills in the modal',
@@ -372,6 +379,87 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     fireEvent.click(menuItem('settings.devices.delete'));
     expect(screen.getByText('settings.devices.deleteTitle')).toBeTruthy();
     expect(s.remove).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes two same-name offline delete confirmations and removes the selected full IDs', async () => {
+    translations.interpolateNames = true;
+    const release = makeDevice('release-workstation-123456', 'Workstation', { online: false });
+    const development = makeDevice('dev-workstation-654321', 'Workstation', { online: false });
+    const s = makeSettings([release, development]);
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="settings" />
+      </MemoryRouter>,
+    );
+
+    const targets = [
+      [release.deviceId, 'Workstation · …123456'],
+      [development.deviceId, 'Workstation · …654321 · DEV'],
+    ];
+    for (const [deviceId, name] of targets) {
+      fireEvent.contextMenu(cardOf(deviceId));
+      fireEvent.click(menuItem('settings.devices.delete'));
+      const confirm = screen.getByRole('alertdialog', { name: `settings.devices.deleteTitle:${name}` });
+      await act(async () => {
+        fireEvent.click(within(confirm).getByRole('button', { name: 'settings.devices.delete' }));
+      });
+    }
+    expect(vi.mocked(s.remove).mock.calls).toEqual([[release.deviceId], [development.deviceId]]);
+  });
+
+  it('carries the instance name and full ID through controls, sleep, desktop and terminal actions', async () => {
+    translations.interpolateNames = true;
+    const release = makeDevice('release-workstation-123456', 'Workstation', { appVersion: '0.1.190' });
+    const development = makeDevice('dev-workstation-654321', 'Workstation', { appVersion: '0.0.0' });
+    const s = makeSettings([release, development]);
+    const targets = [
+      { deviceId: release.deviceId, name: 'Workstation · v0.1.190' },
+      { deviceId: development.deviceId, name: 'Workstation · v0.0.0 · DEV' },
+    ];
+    const remotePowerDevice = vi.fn(async () => ({ ok: true }));
+    Object.assign(window.electronAPI.deviceLink, {
+      getWolStatus: vi.fn(async () => ({ remotePowerEnabledDeviceIds: targets.map(({ deviceId }) => deviceId) })),
+      remotePowerDevice,
+    });
+    const sshHosts = {
+      hosts: new Map<string, SshDeviceHostView>(targets.map(({ deviceId }) => [
+        deviceId, { deviceId, alias: `cindy-${deviceId}`, hostId: deviceId, state: 'ready', reason: null, blocked: null },
+      ])),
+      restore: vi.fn(async () => undefined),
+    };
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="modal" sshHosts={sshHosts} />
+      </MemoryRouter>,
+    );
+
+    for (const { deviceId, name } of targets) {
+      const card = cardOf(deviceId);
+      expect(within(card).getByRole('button', { name: `settings.devices.actions.menuAria:${name}` })).toBeTruthy();
+      fireEvent.click(card);
+      const drawer = within(screen.getByLabelText(`remoteDevice.statusModal.drawer.ariaLabel:${name}`));
+      expect(drawer.getByRole('button', { name: `settings.devices.actions.settingsAria:${name}` })).toBeTruthy();
+      expect(drawer.getByRole('button', { name: `settings.devices.actions.updateAria:${name}` })).toBeTruthy();
+      fireEvent.click(drawer.getByRole('button', { name: `settings.remoteControl.deviceControlToggleAria:${name}` }));
+      fireEvent.click(drawer.getByRole('button', { name: `settings.remoteControl.myDevices.allowInboundAria:${name}` }));
+      fireEvent.click(await drawer.findByRole('button', { name: `settings.devices.wol.sleepAria:${name}` }));
+      const sleep = screen.getByRole('alertdialog', { name: `settings.devices.wol.sleepConfirmTitle:${name}` });
+      await act(async () => {
+        fireEvent.click(within(sleep).getByRole('button', { name: 'settings.devices.wol.sleepConfirmAction' }));
+      });
+      fireEvent.click(drawer.getByRole('button', { name: 'remoteDesktop.title' }));
+      fireEvent.click(drawer.getByRole('button', { name: 'deviceTerminal.title' }));
+      fireEvent.contextMenu(card);
+      fireEvent.click(menuItem('remoteDesktop.title'));
+      fireEvent.contextMenu(card);
+      fireEvent.click(menuItem('deviceTerminal.title'));
+    }
+    expect(vi.mocked(s.setDeviceControlEnabled).mock.calls).toEqual(targets.map(({ deviceId }) => [deviceId, false]));
+    expect(vi.mocked(s.revoke).mock.calls).toEqual(targets.map(({ deviceId }) => [deviceId]));
+    expect(remotePowerDevice.mock.calls).toEqual(targets.map(({ deviceId }) => [deviceId, 'sleep']));
+    for (const open of [window.electronAPI.openRemoteDesktop, window.electronAPI.openDeviceTerminal]) {
+      expect(vi.mocked(open).mock.calls).toEqual(targets.flatMap((target) => [[target], [target]]));
+    }
   });
 
   it("puts a cloud computer's own actions in its card menu and never offers directory delete for it", () => {

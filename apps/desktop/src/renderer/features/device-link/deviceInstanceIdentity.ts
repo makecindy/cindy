@@ -13,6 +13,10 @@ export function isDevelopmentDevice(device: DeviceInstance): boolean {
   return device.deviceId.startsWith('dev-') || /^0\.0\.0(?:$|[-+])|^\d+\.\d+\.\d+-dev(?:elopment)?(?:$|[.+-])/i.test(version);
 }
 
+export function formatDeviceInstanceName(name: string, suffix?: string, development?: boolean): string {
+  return [name, suffix, development ? 'DEV' : undefined].filter(Boolean).join(' · ');
+}
+
 export function deviceInstanceSuffixes(devices: readonly DeviceInstance[]): ReadonlyMap<string, string> {
   const groups = new Map<string, Map<string, DeviceInstance>>();
   for (const device of devices) {
