@@ -1630,6 +1630,7 @@ import {
 } from '@cindy/maker-shared/synthetic-trigger';
 import {
   createContextOverflowRollover,
+  rebuildForAccountChange,
   canContinueContextRecovery,
   isContextOverflowErrorData,
   isOversizedHistoryErrorData,
@@ -13760,8 +13761,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     hasLiveSession: id => !!maker.getSession(id),
     rebuildForAccountChange: async (id, assertCurrent) => {
       if (subscriptionAccountRecoveryDeps.isRunning(id)) throwIpcError('PRECONDITION_FAILED', 'Task is busy');
-      await subscriptionAccountRecoveryDeps.rebuild(id, assertCurrent,
-        { accountSelection: true, replay: agentInputCoordinatorHolder?.accountSelectionReplay(id) });
+      if (!contextOverflowRolloverHolder) throw new Error('Subscription account recovery is not ready');
+      await rebuildForAccountChange(contextOverflowRolloverHolder, id, assertCurrent,
+        agentInputCoordinatorHolder?.accountSelectionReplay(id), agentInputCoordinatorHolder?.getInputAbortSignal(id));
     },
     readPendingSessionTarget: readPendingModelGroupTarget,
     markPendingModelGroupPick: (sessionId, pickedKey) => agentSwitchPending.markModelGroupPick(sessionId, pickedKey),

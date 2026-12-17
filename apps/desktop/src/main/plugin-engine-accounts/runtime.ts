@@ -948,10 +948,31 @@ function admissibleFor(snapshot: StatusSnapshot | undefined, account: PluginEngi
   return account.id === 'default' && !account.reloginIdentity && (!snapshot || snapshot.failed);
 }
 
-export function requiresPluginAccountModelReport(engineKey: string, model: string | undefined): boolean {
+function pluginAccountModelSource(engineKey: string, model: string | undefined): 'declared' | 'reported' | null {
   const harness = liveEngine(engineKey);
-  return !!model && model !== PLUGIN_ENGINE_DEFAULT_MODEL && !!harness && supportsAccountModels(harness)
-    && !harness.models?.some(item => item.id === model);
+  if (!model || model === PLUGIN_ENGINE_DEFAULT_MODEL || !harness || !supportsAccountModels(harness)) return null;
+  return harness.models?.some(item => item.id === model) ? 'declared' : 'reported';
+}
+
+export function accountOffersSwitchModel(providerId: string, accountId: string, model: string): boolean {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref) return false;
+  const source = pluginAccountModelSource(ref.engineKey, model);
+  const account = listPluginEnginePoolSources(providerId, model)?.find(entry => entry.id === accountId);
+  return !!source && !!account?.admissible && (!!account.supportedModelIds?.has(model)
+    || (source === 'declared' && !!account.inheritsEngineModels));
+}
+
+export async function needsPluginAccountModelHandoff(providerId: string, accountId: string, model: string): Promise<boolean> {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref || !pluginAccountModelSource(ref.engineKey, model)) return false;
+  const state = currentRuntime();
+  const account = providerAccounts(effectivePluginEnginePool(ref.engineKey), ref.suffix).find(entry => entry.id === accountId);
+  if (account && !account.paused && !hasActiveLogin(state, ref.engineKey, accountId)) {
+    await readStatus(state, ref, accountId);
+    assertOwner(state);
+  }
+  return !accountOffersSwitchModel(providerId, accountId, model);
 }
 
 function offersModel(snapshot: StatusSnapshot | undefined, model: string | undefined): boolean {
@@ -1050,6 +1071,7 @@ function expirePendingStarts(state: RuntimeState): void {
 interface AcquireOptions {
   resuming?: boolean;
   stayOnProvider?: boolean;
+  modelSwitch?: boolean;
   routedAccountId?: string;
   exclude?: ReadonlySet<string>;
   dryRun?: boolean;
@@ -1154,7 +1176,7 @@ export async function acquirePluginEngineAccount(
       return snap?.status?.state === 'signed-in' && snap.status.fingerprint
         ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
     })).size;
-    const requireReportedModel = requiresPluginAccountModelReport(engineKey, model);
+    const requireReportedModel = pluginAccountModelSource(engineKey, model) === 'reported';
     const members = group.map((account): SelectionMember => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
@@ -1165,7 +1187,7 @@ export async function acquirePluginEngineAccount(
       const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !cooling;
       const modelSupported = requireReportedModel
         ? isStatusFresh(snapshot, now) && !!model && !!snapshot?.status?.models?.includes(model)
-        : offersModel(snapshot, model);
+        : offersModel(snapshot, model) && (!options.modelSwitch || (isStatusFresh(snapshot, now) && signedInFor(snapshot, account)));
       let rejection: PluginPoolRejection | null = null;
       let retryAt: number | null = null;
       if (!loggingIn && modelSupported && snapshot?.status && !snapshot.failed) {
