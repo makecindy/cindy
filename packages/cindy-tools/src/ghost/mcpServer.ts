@@ -5,7 +5,6 @@ import { getSharedMcpJsonSchemaValidator } from "../mcpJsonSchemaValidator.js";
 
 import type {
   CindyEvaluateToolRequest,
-  CindyForgeScaffoldTemplate,
   CindyGhostInfo,
   CindyGhostManualRequest,
   CindyGhostSetupAllowedAction,
@@ -177,6 +176,7 @@ const D_GHOST_FORGE_GUIDE = [
 const D_GHOST_FORGE_SCAFFOLD = [
   "在一个全新的目录里生成可直接修改的 Cindy 插件源码骨架，绝不覆盖已有目录或文件。",
   "动手前按 cindy-plugin-creator 的 §0 对齐原生入口、权限和验收条件，沿用已确定的选择。",
+  "按 §2 分别写用户简介 description 和模型召回场景 whenToUse。交付前按 §7.2 核对实际文案和首次使用路径。",
   "template 可选:plain(普通沙箱工具)、agent-action(卡片点击后让 Agent 继续/分叉/新建)、",
   "node-json-rpc(普通随包 Node 服务)、node-mcp(随包 stdio MCP)。Node 模板只写零依赖示例",
   "源码，不会执行 npm install / npx / postinstall。修改源码后按需求选择 ghost_forge_pack 或 ghost_forge_install。",
@@ -1204,15 +1204,7 @@ export async function handleForgeGuide(
 
 export async function handleForgeScaffold(
   deps: CindyGhostsMcpDeps,
-  input: {
-    dir: string;
-    template: CindyForgeScaffoldTemplate;
-    withUi?: boolean;
-    id: string;
-    name: string;
-    description?: string;
-    minCindyVersion?: string;
-  },
+  input: z.infer<typeof GHOST_FORGE_SCAFFOLD_INPUT_SCHEMA>,
 ): Promise<McpTextResult> {
   try {
     const result = await deps.forgeScaffold(input);
@@ -1602,7 +1594,11 @@ const GHOST_FORGE_SCAFFOLD_INPUT_SCHEMA = z.object({
   description: z
     .string()
     .optional()
-    .describe("一句话说明插件用途；省略时会生成占位说明"),
+    .describe("用一句话说明能帮用户完成什么。省略时介绍模板的演示功能"),
+  whenToUse: z
+    .string()
+    .optional()
+    .describe("给模型的发现线索，写用户意图和常见说法，勿写调用步骤。省略时使用模板的演示场景"),
   minCindyVersion: z
     .string()
     .optional()
