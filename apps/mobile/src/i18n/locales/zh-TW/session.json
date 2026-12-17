@@ -771,6 +771,8 @@
     "acpExecutorStepInterrupted": "插件引擎內部執行狀態異常，本輪回覆已中斷。在此任務中重試或繼續，Cindy 會自動重建引擎程序。",
     "companionModelRequired": "夥伴的主要電腦上沒有可用的夥伴模型。請在那台電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」中選一個已啟用的模型，再重試原訊息。",
     "replyFailed": "回覆未完成",
+    "geminiSwitchSuggestion": "服務商建議改用 Gemini。選好模型後，請重試傳送這則訊息。",
+    "thirdPartyUsageLimit": "第三方模型額度已用完",
     "usageLimitReached": "模型帳號已達到用量上限",
     "showErrorDetails": "錯誤詳情",
     "hideErrorDetails": "收起詳情",

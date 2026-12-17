@@ -21,6 +21,8 @@ import {
   CLIENT_REGISTRY_DIRECTORY, cutoverScope, cutoverSocket, cutoverProof, proofMatches, hasCutoverWitness, retirementFileIdentity,
   type CutoverEndpoint,
 } from '../../../desktop/src/main/host-cutover-launch.js';
+import { cutoverProofV2, parseCutoverReleaseIdentity } from '../../../desktop/src/main/hostReleaseIdentityCore.js';
+import { hostPackagedReleaseIdentity } from '../runtime-layout.mjs';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 
@@ -85,11 +87,35 @@ export async function listenForCutoverClient(lease: AdmissionLease, endpoint: Cu
     lease.assertCurrent();
     barrier?.assertCurrent();
   };
+  const boundRelease = parseCutoverReleaseIdentity(endpoint);
+  const hasPartialRelease = !boundRelease && (
+    endpoint.version !== undefined || endpoint.commit !== undefined || endpoint.region !== undefined
+  );
+  if (hasPartialRelease) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const server = createServer({ maxHeaderSize: 2048, headersTimeout: 3000, requestTimeout: 3000 }, (req, res) => {
     const nonce = req.headers['x-cindy-challenge'];
     try {
-      if (req.method !== 'POST' || req.url !== '/' || typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce) ||
-          !proofMatches(req.headers['x-cindy-proof'], cutoverProof(token, 'client', scope, endpoint, nonce))) {
+      const protocolVersion = req.headers['x-cindy-cutover-version'];
+      if (req.method !== 'POST' || req.url !== '/' || typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) {
+        res.writeHead(403).end();
+        return;
+      }
+      if (boundRelease) {
+        if (protocolVersion !== '2'
+            || !proofMatches(req.headers['x-cindy-proof'], cutoverProofV2(token, 'client', scope, endpoint, boundRelease, nonce))) {
+          res.writeHead(403).end();
+          return;
+        }
+        assertCurrent();
+        if (scope !== cutoverScope(lease.profile)) throw new Error('profile changed');
+        res.writeHead(204, {
+          'x-cindy-cutover-version': '2',
+          'x-cindy-proof': cutoverProofV2(token, 'host', scope, endpoint, boundRelease, nonce),
+        }).end();
+        return;
+      }
+      if (protocolVersion !== undefined
+          || !proofMatches(req.headers['x-cindy-proof'], cutoverProof(token, 'client', scope, endpoint, nonce))) {
         res.writeHead(403).end();
         return;
       }
@@ -386,7 +412,10 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
     clientRegistry(directory: string) { return occupancy.admission ? join(directory, CLIENT_REGISTRY_DIRECTORY) : directory; },
     listen(endpoint: CutoverEndpoint, token: string, lost: () => void) {
       if (!occupancy.admission || !cutover) throw new AdmissionError('HANDOVER_UNVERIFIED');
-      opening = listenForCutoverClient(occupancy.admission, endpoint, token, async () => cutover.clientBarrier, lost);
+      const packaged = endpoint.version === undefined && endpoint.commit === undefined
+        ? hostPackagedReleaseIdentity() : null;
+      const boundEndpoint: CutoverEndpoint = packaged ? { ...endpoint, ...packaged } : endpoint;
+      opening = listenForCutoverClient(occupancy.admission, boundEndpoint, token, async () => cutover.clientBarrier, lost);
       return opening;
     },
     async drainClients(stopProxy: () => Promise<unknown>) {

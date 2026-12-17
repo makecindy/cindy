@@ -308,7 +308,7 @@ export interface BindStatePayload {
   communications?: (BindStateEntry & { enabled: boolean })[];
 }
 
-export const HOOK_PROVIDERS = ['slack', 'telegram', 'x', 'feishu', 'discord'] as const;
+export const HOOK_PROVIDERS = ['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom'] as const;
 export type HookProvider = (typeof HOOK_PROVIDERS)[number];
 
 export const PROVIDER_BIND_STATES = [
@@ -646,6 +646,8 @@ export const HOOK_FEATURE_PROVIDER_X = 'provider:x';
 export const HOOK_FEATURE_PROVIDER_FEISHU = 'provider:feishu';
 
 export const HOOK_FEATURE_PROVIDER_DISCORD = 'provider:discord';
+
+export const HOOK_FEATURE_PROVIDER_WECOM = 'provider:wecom';
 
 export const HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT = 'lifecycle-announcement-v1';
 
