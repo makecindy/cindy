@@ -371,6 +371,26 @@ describe('Cindy message inbox', () => {
     expect(message.id).toBe(second.id);
   });
 
+  it('stops renewing a withdrawn input even while releasing its claim is retried', async () => {
+    let failRelease = true;
+    const h = harness({
+      beforeRequest: async route => {
+        if (failRelease && route.endsWith('/release')) throw new Error('offline');
+      },
+    });
+    const message = h.add(LIN, 'withdraw', { requestedAt: '2026-12-17T00:00:00Z' });
+    await h.inbox.sync();
+    expect(h.posted('/claim')).toHaveLength(1);
+    await h.inbox.settle(message.id, { kind: 'failed' });
+    h.tick(60_000);
+    expect(h.posted('/claim')).toHaveLength(1);
+    expect(h.local().claims[message.id].settlement?.outcome).toEqual({ kind: 'failed' });
+    failRelease = false;
+    await h.inbox.sync();
+    expect(h.rows[0].claimed).toBe(false);
+    expect(h.local().claims).toEqual({});
+  });
+
   it('settles after a restart from the claim it saved', async () => {
     const first = harness({ preferences: now });
     const message = first.add(LIN, 'ping');

@@ -30,6 +30,7 @@ export interface PeerInboxHost {
     sourcePlugin: MessageSourcePlugin;
     peerInbox: { messageId: string };
     route?: PeerInboxRoute;
+    assertCurrent(): void;
   }): Promise<{ ok: true; targetSessionId: string } | { ok: false; errorCode: string }>;
   isSessionUsable(sessionId: string): Promise<boolean>;
   defaultRoute(): PeerInboxRoute | undefined;
@@ -42,8 +43,9 @@ export interface PeerInboxHolderPorts {
   request: AccountPreferenceRequest;
   preferences: AccountPreferences;
   subscribePreferenceChanges(listener: (key: string) => void): () => void;
-  bindTurnOutcome(sink: (messageId: string, sessionId: string, outcome: PeerInboxOutcome) => void): () => void;
+  bindTurnOutcome(sink: (messageId: string, sessionId: string, outcome: PeerInboxOutcome) => Promise<void> | undefined): () => void;
   ownerKey(): string;
+  lifetime?(): number | null;
   localStateFile(): string;
   deviceName(): string;
   warn(message: string): void;
@@ -51,7 +53,7 @@ export interface PeerInboxHolderPorts {
 
 export function createPeerInboxHolder(ports: PeerInboxHolderPorts) {
   const { host } = ports;
-  let current: { owner: string; inbox: PeerInbox } | null = null;
+  let current: { owner: string; lifetime: number | null | undefined; inbox: PeerInbox } | null = null;
   let warned = new Set<string>();
 
   function warnOnce(stage: string, error: unknown): void {
@@ -66,14 +68,17 @@ export function createPeerInboxHolder(ports: PeerInboxHolderPorts) {
 
   async function request(path: string, init: Parameters<AccountPreferenceRequest>[1]): Promise<unknown> {
     try {
-      return await ports.request(path, init);
+      init.assertCurrent?.();
+      const value = await ports.request(path, init);
+      init.assertCurrent?.();
+      return value;
     } catch (error) {
       if (error instanceof AccountPreferenceError) throw new PeerInboxError(error.code, error.status);
       throw error;
     }
   }
 
-  async function deliver(input: PeerInboxDelivery) {
+  async function deliver(input: PeerInboxDelivery, assertCurrent: () => void) {
     const route = input.sessionId ? undefined : host.defaultRoute();
     if (!input.sessionId && !route) return { ok: false as const, code: 'ROUTE_UNAVAILABLE' };
     const result = await host.send({
@@ -82,14 +87,19 @@ export function createPeerInboxHolder(ports: PeerInboxHolderPorts) {
       clientId: `peer-inbox:${input.messageId}`,
       sourcePlugin: peerSourcePlugin(input.peer.id, input.peer.name, input.continuation),
       peerInbox: { messageId: input.messageId },
+      assertCurrent,
     });
     return result.ok ? { ok: true as const, sessionId: result.targetSessionId } : { ok: false as const, code: result.errorCode };
   }
 
-  function create(owner: string): PeerInbox {
+  function create(owner: string, lifetime: number | null | undefined): PeerInbox {
     const file = ports.localStateFile();
-    const isCurrent = () => current?.inbox === instance && ports.ownerKey() === owner;
-    const assertCurrent = () => { if (!isCurrent()) throw new PeerInboxError('OWNER_CHANGED'); };
+    const isCurrent = () => current?.inbox === instance && ports.ownerKey() === owner
+      && lifetime !== null && ports.lifetime?.() === lifetime;
+    const assertCurrent = () => {
+      if (isCurrent()) return;
+      throw new PeerInboxError(ports.lifetime?.() === null ? 'UNAVAILABLE' : 'OWNER_CHANGED');
+    };
     const instance: PeerInbox = createPeerInbox({
       request: (path, init) => request(path, {
         ...init, assertCurrent: () => { assertCurrent(); init.assertCurrent?.(); },
@@ -100,7 +110,7 @@ export function createPeerInboxHolder(ports: PeerInboxHolderPorts) {
         return result.value;
       },
       updatePreference: (key, update) => ports.preferences.update(key, update, assertCurrent),
-      deliver: input => isCurrent() ? deliver(input) : Promise.resolve({ ok: false as const, code: 'OWNER_CHANGED' }),
+      deliver: input => isCurrent() ? deliver(input, assertCurrent) : Promise.resolve({ ok: false as const, code: 'OWNER_CHANGED' }),
       isSessionUsable: sessionId => host.isSessionUsable(sessionId),
       readLocal: () => readPeerInboxLocalState(file),
       writeLocal: state => writePeerInboxLocalState(file, state, assertCurrent),
@@ -120,9 +130,10 @@ export function createPeerInboxHolder(ports: PeerInboxHolderPorts) {
 
   function inbox(): PeerInbox {
     const owner = ports.ownerKey();
-    if (current?.owner !== owner) {
+    const lifetime = ports.lifetime?.();
+    if (current?.owner !== owner || current.lifetime !== lifetime) {
       current?.inbox.dispose();
-      current = { owner, inbox: create(owner) };
+      current = { owner, lifetime, inbox: create(owner, lifetime) };
       current.inbox.start();
     }
     return current.inbox;
@@ -133,9 +144,7 @@ export function createPeerInboxHolder(ports: PeerInboxHolderPorts) {
     current = null;
   }
 
-  const stopOutcome = ports.bindTurnOutcome((messageId, _sessionId, outcome) => {
-    void inbox().settle(messageId, outcome);
-  });
+  const stopOutcome = ports.bindTurnOutcome((messageId, _sessionId, outcome) => inbox().settle(messageId, outcome));
   const stopPreferences = ports.subscribePreferenceChanges(key => {
     if (key === PEER_INBOX_PREFERENCE_KEY) inbox().noteChanged();
   });

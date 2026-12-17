@@ -1452,7 +1452,7 @@ export function createInputQueue(deps) {
         });
         if (!target?.ok) throw new Error('CARD_TARGET_GONE');
       },
-      async enqueuePeerInbox(id, item, handoff) {
+      async enqueuePeerInbox(id, item, handoff, assertInboxCurrent) {
         let started = false;
         try {
           const target = await api.enqueue(id, item, {
@@ -1461,9 +1461,10 @@ export function createInputQueue(deps) {
             validateTarget: async () => {
               const stored = await deps.readSession(id, { forHandoff: true });
               assertCurrent();
+              assertInboxCurrent();
               return stored && !stored.remoteHostId ? { ok: true } : { ok: false, errorCode: 'NOT_FOUND' };
             },
-            taskActionDeliveryGuard: async () => { assertCurrent(); },
+            taskActionDeliveryGuard: async () => { assertCurrent(); assertInboxCurrent(); },
             onQueueAcceptanceStarted: () => { started = true; },
             requireDurable: true,
           });

@@ -3484,17 +3484,17 @@ test('a Cindy message waits in the queue as a guest turn from its sender', async
   const handoff = { sourcePlugin, peerInbox: { messageId: 'message-1' }, firstInput: false };
   await enqueue(h, id, { clientId: 'running', text: 'running' });
 
-  assert.deepEqual(await h.queue.enqueuePeerInbox(id, { clientId: 'peer-inbox:message-1', text: 'Is the build green?' }, handoff), { ok: true });
+  assert.deepEqual(await h.queue.enqueuePeerInbox(id, { clientId: 'peer-inbox:message-1', text: 'Is the build green?' }, handoff, () => {}), { ok: true });
   const queued = h.queue.orcaCoordinator().getQueueControlSnapshot(id).pendingQueue;
   assert.deepEqual(queued.map(item => [item.clientId, item.text, item.peerInbox, item.sourcePlugin]),
     [['peer-inbox:message-1', 'Is the build green?', { messageId: 'message-1' }, sourcePlugin]]);
   assert.equal(h.maker.getSession(id).sent.length, 1);
 
-  assert.deepEqual(await h.queue.enqueuePeerInbox(id, { clientId: 'peer-inbox:message-1', text: 'Is the build green?' }, handoff), { ok: true });
+  assert.deepEqual(await h.queue.enqueuePeerInbox(id, { clientId: 'peer-inbox:message-1', text: 'Is the build green?' }, handoff, () => {}), { ok: true });
   assert.equal(h.queue.orcaCoordinator().getQueueControlSnapshot(id).pendingQueue.length, 1);
 
   for (const target of ['peer-gone', 'peer-remote']) {
-    assert.deepEqual(await h.queue.enqueuePeerInbox(target, { clientId: 'peer-inbox:message-2', text: 'hello' }, handoff),
+    assert.deepEqual(await h.queue.enqueuePeerInbox(target, { clientId: 'peer-inbox:message-2', text: 'hello' }, handoff, () => {}),
       { ok: false, errorCode: 'NOT_FOUND' });
   }
   await h.queue.dispose();

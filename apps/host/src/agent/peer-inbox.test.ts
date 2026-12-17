@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -18,6 +19,7 @@ function host(t: TestContext, options: {
   message?: Record<string, unknown>;
   local?: unknown;
   usable?: string[];
+  beforeRequest?: (route: string) => Promise<void> | undefined;
   enqueue?: () => Promise<{ ok: true } | { ok: false; errorCode: string }>;
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-peer-inbox-'));
@@ -25,7 +27,8 @@ function host(t: TestContext, options: {
   const file = path.join(root, 'peer-inbox.json');
   if (options.local) fs.writeFileSync(file, JSON.stringify(options.local));
   let ready = options.ready ?? true;
-  let outcome: ((messageId: string, sessionId: string, outcome: PeerInboxOutcome) => void) | null = null;
+  let holdGeneration = 0;
+  let outcome: ((messageId: string, sessionId: string, outcome: PeerInboxOutcome) => Promise<void> | undefined) | null = null;
   const paths: string[] = [];
   const posted: Array<{ path: string; body: unknown }> = [];
   const created: Array<Record<string, unknown>> = [];
@@ -39,14 +42,16 @@ function host(t: TestContext, options: {
   };
   const inbox = createHostPeerInbox({
     ready: () => ready,
+    profileHoldGeneration: () => holdGeneration,
     request: async (route, init) => {
+      await options.beforeRequest?.(route);
       init.assertCurrent?.();
       paths.push(route);
       if (route === '/inbox/settings') return { enabled: true, deviceId: 'host', thisDevice: 'host', revision: 1, seenAt: null, unseen: 0 };
       if (route.startsWith('/inbox/messages?box=in')) return { messages: [message], people: { [LIN]: { id: LIN, name: 'Lin' } }, nextBefore: null };
       if (route.startsWith('/inbox/messages?box=out')) return { messages: [], people: {} };
       if (route === '/inbox/contacts') return [];
-        if (route.endsWith('/claim')) return { epoch: 1 };
+      if (route.endsWith('/claim')) return { epoch: 1 };
       if (route.endsWith('/state') || route.endsWith('/release') || route === '/inbox/messages') {
         posted.push({ path: route, body: init.body });
         message.state = 'handled';
@@ -77,15 +82,10 @@ function host(t: TestContext, options: {
   });
   t.after(() => inbox.dispose());
   return {
-    inbox, paths, posted, created, discarded, enqueued, pushes,
-    setReady: (value: boolean) => { ready = value; },
+    inbox, file, paths, posted, created, discarded, enqueued, pushes,
+    setReady: (value: boolean) => { ready = value; holdGeneration += 1; },
     outcome: () => outcome,
   };
-}
-
-async function until(check: () => boolean): Promise<void> {
-  for (let turn = 0; turn < 200 && !check(); turn += 1) await new Promise(resolve => setImmediate(resolve));
-  assert.equal(check(), true);
 }
 
 test('the Host opens a conversation task for a Cindy message and queues it as a guest turn', async t => {
@@ -123,8 +123,8 @@ test('a reply from the other person continues the task that asked', async t => {
 test('the finished turn goes back to the sender as the reply', async t => {
   const h = host(t);
   await h.inbox.inbox()!.sync();
-  h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Green since 14:00.' });
-  await until(() => h.posted.length === 1);
+  await h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Green since 14:00.' });
+  assert.equal(h.posted.length, 1);
   assert.equal(h.posted[0].path, '/inbox/messages');
   assert.deepEqual({ ...(h.posted[0].body as Record<string, unknown>), operationId: undefined },
     { operationId: undefined, to: LIN, text: 'Green since 14:00.', replyToId: MESSAGE, settle: { epoch: 1 } });
@@ -166,6 +166,54 @@ test('the Host has no inbox while it is signed out or the desktop app holds the 
 
   h.setReady(true);
   assert.notEqual(h.inbox.inbox(), live);
+});
+
+test('a reply prepared before a profile hold cannot dispatch after desktop releases the profile', async t => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const h = host(t, {
+    beforeRequest: route => {
+      if (route !== '/inbox/messages') return;
+      started.resolve();
+      return release.promise;
+    },
+  });
+  const stale = h.inbox.inbox()!;
+  await stale.sync();
+  const reply = h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Too late' });
+  await started.promise;
+  h.setReady(false);
+  h.setReady(true);
+  release.resolve();
+  await reply;
+  assert.deepEqual(h.posted, []);
+  const state = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+  assert.equal(state.claims[MESSAGE].settlement.outcome.text, 'Too late');
+  assert.notEqual(h.inbox.inbox(), stale);
+});
+
+test('a local inbox write cannot commit after desktop takes the profile', async t => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const writeFile = fsPromises.writeFile;
+  const h = host(t);
+  const live = h.inbox.inbox()!;
+  await live.sync();
+  const before = fs.readFileSync(h.file, 'utf8');
+  t.mock.method(fsPromises, 'writeFile', async (...args: Parameters<typeof writeFile>) => {
+    await writeFile(...args);
+    if (String(args[0]).startsWith(h.file + '.')) {
+      started.resolve();
+      await release.promise;
+    }
+  });
+  const reply = h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Too late' });
+  await started.promise;
+  h.setReady(false);
+  release.resolve();
+  await reply;
+  assert.equal(fs.readFileSync(h.file, 'utf8'), before);
+  assert.deepEqual(h.posted, []);
 });
 
 test('only a model on this computer can open the task', () => {

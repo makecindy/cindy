@@ -21,6 +21,7 @@ export interface HostPeerInboxHandoff {
 
 export interface HostPeerInboxPorts {
   ready(): boolean;
+  profileHoldGeneration(): number;
   request: AccountPreferenceRequest;
   subscribePreferenceChanges: PeerInboxHolderPorts['subscribePreferenceChanges'];
   bindTurnOutcome: PeerInboxHolderPorts['bindTurnOutcome'];
@@ -29,12 +30,13 @@ export interface HostPeerInboxPorts {
   deviceName(): string;
   defaultRoute(): PeerInboxRoute | undefined;
   taskTitle(name: string): string;
-  createTask(input: Record<string, unknown>): Promise<void>;
-  discardTask(sessionId: string): Promise<void>;
+  createTask(input: Record<string, unknown>, assertCurrent: () => void): Promise<void>;
+  discardTask(sessionId: string, assertCurrent: () => void): Promise<void>;
   enqueue(
     sessionId: string,
     item: { clientId: string; text: string },
     handoff: HostPeerInboxHandoff,
+    assertCurrent: () => void,
   ): Promise<{ ok: true } | { ok: false; errorCode: string }>;
   isSessionUsable(sessionId: string): Promise<boolean>;
   publishChanged(): void;
@@ -60,7 +62,7 @@ export function createHostPeerInbox(ports: HostPeerInboxPorts) {
   const holder = createPeerInboxHolder({
     host: {
       async send(input) {
-        if (!ports.ready()) return { ok: false, errorCode: 'UNAVAILABLE' };
+        input.assertCurrent();
         const created = !input.targetSessionId;
         const sessionId = input.targetSessionId ?? ports.createId();
         if (created) {
@@ -72,19 +74,27 @@ export function createHostPeerInbox(ports: HostPeerInboxPorts) {
             ...(route.effort ? { effort: route.effort } : {}),
             ...(route.fastMode !== undefined ? { fastMode: route.fastMode } : {}),
             workspaceKind: 'dialogue', permissionMode: 'default', deferRuntimeStart: true,
-          });
+          }, input.assertCurrent);
         }
         let result: Awaited<ReturnType<HostPeerInboxPorts['enqueue']>>;
+        const discardUnsent = async () => {
+          if (!created) return;
+          try {
+            input.assertCurrent();
+            await ports.discardTask(sessionId, input.assertCurrent);
+          } catch {}
+        };
         try {
+          input.assertCurrent();
           result = await ports.enqueue(sessionId, { clientId: input.clientId, text: input.message }, {
             sourcePlugin: input.sourcePlugin, peerInbox: input.peerInbox, firstInput: created,
-          });
+          }, input.assertCurrent);
         } catch (error) {
-          if (created) await ports.discardTask(sessionId).catch(() => undefined);
+          await discardUnsent();
           throw error;
         }
         if (result.ok) return { ok: true, targetSessionId: sessionId };
-        if (created) await ports.discardTask(sessionId).catch(() => undefined);
+        await discardUnsent();
         return { ok: false, errorCode: result.errorCode };
       },
       isSessionUsable: sessionId => ports.isSessionUsable(sessionId),
@@ -95,7 +105,8 @@ export function createHostPeerInbox(ports: HostPeerInboxPorts) {
     request,
     preferences: createAccountPreferences({ request, operationPrefix: 'peer-inbox' }),
     subscribePreferenceChanges: listener => ports.subscribePreferenceChanges(key => { if (ports.ready()) listener(key); }),
-    bindTurnOutcome: sink => ports.bindTurnOutcome((...outcome) => { if (ports.ready()) sink(...outcome); }),
+    bindTurnOutcome: sink => ports.bindTurnOutcome((...outcome) => ports.ready() ? sink(...outcome) : undefined),
+    lifetime: () => ports.ready() ? ports.profileHoldGeneration() : null,
     ownerKey: () => ports.ownerKey(),
     localStateFile: () => ports.localStateFile(),
     deviceName: () => ports.deviceName(),
@@ -111,6 +122,7 @@ export function createHostPeerInbox(ports: HostPeerInboxPorts) {
   return {
     inbox,
     noteChanged: () => { inbox()?.noteChanged(); },
+    release: holder.release,
     dispose: () => holder.dispose(),
   };
 }

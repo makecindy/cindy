@@ -383,7 +383,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       } catch (error) {
         ports.warn('settle', error);
         if (!(error instanceof PeerInboxError) || !['CLAIM_LOST', 'INBOX_MESSAGE_NOT_FOUND', 'REPLY_TARGET_NOT_FOUND'].includes(error.code)) {
-          if (handlesHere()) keepClaim(messageId, entry.epoch);
+          if (outcome.kind !== 'failed' && handlesHere()) keepClaim(messageId, entry.epoch);
           return;
         }
       }
@@ -412,6 +412,10 @@ export function createPeerInbox(ports: PeerInboxPorts) {
           claims: { ...state.claims, [messageId]: { ...entry, settlement: { operationId: ports.createId(), outcome: finalOutcome } } },
         };
       });
+      if (local?.claims[messageId]?.settlement?.outcome.kind === 'failed') {
+        active.get(messageId)?.();
+        active.delete(messageId);
+      }
       await flushSettlement(messageId);
     } catch (error) {
       ports.warn('settle', error);

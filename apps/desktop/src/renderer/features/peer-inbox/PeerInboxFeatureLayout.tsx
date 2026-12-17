@@ -228,7 +228,7 @@ function DetailHeader({ entry, trailing }: { entry: PeerInboxEntry; trailing?: R
   );
 }
 
-function useThread(message: PeerInboxMessage, revision: string): PeerInboxMessage[] {
+function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): PeerInboxMessage[] {
   const [thread, setThread] = useState<PeerInboxMessage[]>([message]);
   useEffect(() => {
     let active = true;
@@ -240,8 +240,11 @@ function useThread(message: PeerInboxMessage, revision: string): PeerInboxMessag
       })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [message.threadId, revision]);
-  return thread.some(item => item.id === message.id) ? thread : [message];
+  }, [message.threadId, snapshot]);
+  if (!thread.some(item => item.id === message.id)) return [message];
+  const recalled = new Map(snapshot.messages.filter(item => item.threadId === message.threadId && item.recalled)
+    .map(item => [item.id, item]));
+  return thread.map(item => recalled.get(item.id) ?? item);
 }
 
 function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { kind: 'message' }>; snapshot: PeerInboxSnapshot }) {
@@ -250,7 +253,7 @@ function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { k
   const { act } = usePeerInbox();
   const [busy, setBusy] = useState<'handle' | 'mark' | null>(null);
   const { message, status, person } = entry;
-  const thread = useThread(message, `${message.state}:${message.outcome}:${snapshot.messages.length}`);
+  const thread = useThread(message, snapshot);
   const own = snapshot.preferences.people[person.id]?.arrival ?? 'default';
   const taskId = snapshot.handlesHere ? snapshot.sessions[message.id] : undefined;
   const run = async (kind: 'handle' | 'mark', action: Parameters<typeof act>[0]) => {

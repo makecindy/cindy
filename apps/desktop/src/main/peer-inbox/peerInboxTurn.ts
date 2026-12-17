@@ -1,6 +1,7 @@
-import type { AgentEvent, TurnPermissionPolicy } from '@cindy/maker-core';
+import type { AgentEvent, Session, TurnPermissionPolicy } from '@cindy/maker-core';
 import { PLUGIN_REPLY_NO_REPLY } from '@cindy/maker-shared/message-source';
 
+import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { observeHookTurn } from '../hook-control/turnObserver.js';
 import { channelGuestForceConfirmToolCall } from '../im/shared/channelToolPolicy.js';
 import { readImRuntimePorts } from '../im/shared/runtimePorts.js';
@@ -17,6 +18,18 @@ export type PeerInboxTurnOutcome =
 type OutcomeSink = (messageId: string, sessionId: string, outcome: PeerInboxTurnOutcome) => void;
 
 let outcomeSink: OutcomeSink | undefined;
+const peerTurns = new WeakMap<Session, (generation: number) => {
+  policy: TurnPermissionPolicy;
+  adopt(generation: number): void;
+} | undefined>();
+
+export function discardPeerInboxQueuedInput(sessionId: string, item: AgentInputQueuedMessage): void {
+  if (item.peerInbox) outcomeSink?.(item.peerInbox.messageId, sessionId, { kind: 'failed' });
+}
+
+export function peerInboxSilentStopContinuation(session: Session, generation: number) {
+  return peerTurns.get(session)?.(generation);
+}
 
 export function bindPeerInboxTurnOutcome(sink: OutcomeSink): () => void {
   outcomeSink = sink;
@@ -49,19 +62,42 @@ export function observePeerInboxReply(sessionId: string, messageId: string) {
     const ports = readImRuntimePorts();
     const session = ports.maker().getSession(sessionId);
     if (!session || session !== instance || owner !== getCurrentDbClientSnapshot()) return undefined;
-    const generation = session.getTurnGeneration();
+    let generation = session.getTurnGeneration();
     let completed = false;
     let settled = false;
+    const continuation = (previous: number) => previous === generation && owner === getCurrentDbClientSnapshot()
+      ? {
+        policy: createPeerInboxTurnPermissionPolicy(messageId),
+        adopt: (reserved: number) => { generation = reserved; },
+      }
+      : undefined;
+    peerTurns.set(session, continuation);
     const settle = (outcome: PeerInboxTurnOutcome) => {
       if (settled) return;
       settled = true;
+      if (peerTurns.get(session) === continuation) peerTurns.delete(session);
       if (owner === getCurrentDbClientSnapshot()) outcomeSink?.(messageId, sessionId, outcome);
     };
-    const observer = observeHookTurn(session, {
+    const observer = observeHookTurn({
+      id: session.id,
+      onStatusChange: listener => session.onStatusChange(listener),
+      beginTurnContinuationWait: id => session.beginTurnContinuationWait(id),
+      onTurnContinuationChange: listener => session.onTurnContinuationChange(listener),
+      onEvent: listener => session.onEvent(event => {
+        const eventGeneration = event.sessionTurnGeneration;
+        if (event.turnScope === 'background' || eventGeneration === undefined || eventGeneration < generation) return;
+        if (eventGeneration > generation) {
+          observer.stop();
+          settle({ kind: 'failed' });
+          return;
+        }
+        listener(event);
+      }),
+    }, {
       log,
       onTurnTerminal: (_origin, completion) => {
         const terminal = session.getObservedCurrentTurnTerminal();
-        completed = session.getTurnGeneration() === generation && terminal.kind === 'done' && !wasStopped(completion);
+        completed = terminal.generation === generation && terminal.kind === 'done' && !wasStopped(completion);
       },
       onSilentStopSettled: (...args) => ports.sessionControl.onSilentStopSettled(...args),
     });

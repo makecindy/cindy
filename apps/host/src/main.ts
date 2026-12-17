@@ -821,6 +821,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
           message, () => {
             groupEntry?.stopExecution();
             companionAssembly?.hold();
+            hostPeerInbox?.release();
           })) {
           hostWorktreeProvisioning?.onOwnerChanged();
           void hostLearn.retire();
@@ -852,6 +853,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       modelAccess?.resumeAfterProfileHold();
       recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       notifyProfileWritable();
+      hostPeerInbox?.noteChanged();
       void migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
@@ -5963,19 +5965,21 @@ function startDeviceLink(): void {
     request: createHostAccountPreferenceRequest({ endpoint: chatEndpoint, request: (...args) => chatRequest(...args) }),
     subscribePreferenceChanges: listener => accountPreferenceChanges.subscribe(listener),
     bindTurnOutcome: bindPeerInboxTurnOutcome,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
     ownerKey: activeOwnerScopeKey,
     localStateFile: () => ownerScopedUserDataPath(PEER_INBOX_LOCAL_STATE_FILE),
     deviceName: () => readHostDeviceName(),
     defaultRoute: () => hostPeerInboxRoute(getSelectedNewMakerRoute(activeOwnerScopeKey())),
     taskTitle: name => groupI18n.t('peerInbox.taskTitle').replace('{{name}}', name),
-    createTask: async input => { await createHostRuntimeSession(runtimeCreatePorts(), input); },
-    async discardTask(sessionId) {
-      const deleted = await deleteUnsentSessionRow(sessionId);
+    createTask: async (input, assertCurrent) => { await createHostRuntimeSession(runtimeCreatePorts(), input, { assertCurrent }); },
+    async discardTask(sessionId, assertCurrent) {
+      const deleted = await deleteUnsentSessionRow(sessionId, undefined, assertCurrent);
       if (!deleted) return;
+      assertCurrent();
       removeEmptyDialogueDir(sessionId, deleted.workingDir ?? undefined);
       sessionDraftPorts.emitSessionListChangedLocally(sessionId);
     },
-    enqueue: (sessionId, item, handoff) => inputQueue.enqueuePeerInbox(sessionId, item, handoff),
+    enqueue: (sessionId, item, handoff, assertCurrent) => inputQueue.enqueuePeerInbox(sessionId, item, handoff, assertCurrent),
     isSessionUsable: async sessionId => {
       const row = await getSessionRowSnapshot(sessionId);
       return row?.status === 'active' && !row.remoteHostId;

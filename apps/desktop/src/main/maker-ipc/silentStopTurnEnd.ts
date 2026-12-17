@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { Maker, SendOrigin } from '@cindy/maker-core';
+import type { Maker, SendOrigin, SessionSendOptions } from '@cindy/maker-core';
 import type { createMessage as createDbMessageType } from '../localDb/ipc/messages.js';
 import { toDesktopSessionDispatchOutcome } from '../maker-host/send-outcome.js';
 import { blockSharedGuestMemoryForTurn } from '../maker-host/sharedGuestMemoryGuard.js';
 import { continueSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
+import { peerInboxSilentStopContinuation } from '../peer-inbox/peerInboxTurn.js';
+import { withImTurnPermissions } from './telegramQuestionReply.js';
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
 import { bindSilentStopContinuationGeneration } from './silentStopContinuationBinding.js';
 import { SILENT_STOP_RESUME_PROMPT, type SilentStopAutoResumeGuard } from './silentStopAutoResume.js';
@@ -87,24 +89,25 @@ export async function handleSilentStopTurnEndWithPorts(
     try {
       productTurnWallClockTracker.preserveForContinuation(session.id);
       const clientId = randomUUID();
-      const sendResult = await session.sendHostTurnContinuation(
+      const peerTurn = peerInboxSilentStopContinuation(session, generation);
+      const send = (permissions: Partial<SessionSendOptions>) => session.sendHostTurnContinuation(
         { type: 'user', content: SILENT_STOP_RESUME_PROMPT },
         {
+          ...permissions,
           origin: turnOrigin,
           onDispatching: () => advanceRuntimeRecoveryNotice(session),
-          ...binding.sendOpts,
           ...(guestTurn && {
-            afterTurnReserved: () => {
+            afterTurnReserved: async () => {
               guestTurn();
               blockSharedGuestMemoryForTurn(session);
+              await permissions.afterTurnReserved?.();
             },
           }),
-          ...(startContinuationMarker && {
-            onTurnReserved: (reserved: number) => {
-              binding.sendOpts.onTurnReserved(reserved);
-              reservedGeneration = reserved;
-            },
-          }),
+          onTurnReserved: (reserved: number) => {
+            binding.sendOpts.onTurnReserved(reserved);
+            peerTurn?.adopt(reserved);
+            if (startContinuationMarker) reservedGeneration = reserved;
+          },
           onAccepted: async (signal) => {
             await createDbMessage(session.id, {
               clientId,
@@ -133,6 +136,9 @@ export async function handleSilentStopTurnEndWithPorts(
           },
         },
       );
+      const sendResult = peerTurn
+        ? await withImTurnPermissions({ session, policy: peerTurn.policy }, send)
+        : await send({});
       const outcome = toDesktopSessionDispatchOutcome(sendResult, {
         source: 'silent-stop-auto-resume',
         context: `maker-ipc.silent-stop.auto-resume sessionId=${session.id}`,
