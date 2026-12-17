@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PanelRight } from 'lucide-react';
+import { SUBAGENT_PROVIDERS } from '@cindy/maker-shared/subagent-workspace';
 
 import { RightSidebarShell } from '@/features/right-sidebar/RightSidebarShell';
 import { ToastContainer } from '@/components/ui/toast';
@@ -107,7 +108,13 @@ export function SidebarTabWindowLayout() {
         const rawPatch = next.revealStatePatch;
         const targetTab = getBucket(next.sessionId).tabs.find((t) => t.id === next.revealTabId);
         const filteredPatch: Record<string, unknown> = {};
-        if (targetTab?.kind === 'group-thread') {
+        if (targetTab?.kind === 'subagents') {
+          if (typeof rawPatch.selectedRunId === 'string' && rawPatch.selectedRunId &&
+              SUBAGENT_PROVIDERS.some((provider) => provider === rawPatch.selectedProvider)) {
+            filteredPatch.selectedRunId = rawPatch.selectedRunId;
+            filteredPatch.selectedProvider = rawPatch.selectedProvider;
+          }
+        } else if (targetTab?.kind === 'group-thread') {
           if (typeof rawPatch.focusMessageId === 'string' && rawPatch.focusMessageId) {
             filteredPatch.focusMessageId = rawPatch.focusMessageId;
           }

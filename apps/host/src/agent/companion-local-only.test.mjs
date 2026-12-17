@@ -215,7 +215,7 @@ function startRuntime(t, closeDatabase, rows, cloudActor = {},
       if (gate) await gate.gate;
       return [{ id: BOT, status: 'active', canonicalSessionId: SESSION }];
     },
-    changed() {}, accountPreferenceChanged() {}, accountChangesResumed() {},
+    changed() {}, accountPreferenceChanged() {}, peerInboxChanged() {}, accountChangesResumed() {},
     deliverClaimed: customDeliverClaimed ?? (async (_home, botId, message) => {
       if (!directRoomClaim) assert.fail('No work is delivered in this fixture');
       claimedDeliveries.push({ botId, message });

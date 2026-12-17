@@ -5479,7 +5479,7 @@
           "not-found": "No pude encontrar ese modelo. Verifique el nombre o el enlace de la biblioteca.",
           "unauthorized": "Este modelo necesita un inicio de sesión Hugging Face para descargar.",
           "refused": "No puedo comunicarme con el servicio de modelos local. Asegúrese de que Ollama se esté ejecutando.",
-          "generic": "No se pudo descargar el modelo"
+          "generic": "No se pudo descargar el modelo. Comprueba la conexión y el espacio libre en disco y vuelve a intentarlo."
         },
         "added": "Modelo agregado a Cindy",
         "status": {
@@ -14922,6 +14922,16 @@
         "reactionCount": "{{emoji}} · {{count}} reacciones",
         "reactionTotal": "{{emoji}} · {{count}} reacciones",
         "reactionWho": "{{emoji}} · {{count}} reacciones: {{names}}",
+        "reactionPeople_many": "{{count}} reacciones",
+        "reactionPeople_one": "{{count}} reacción",
+        "reactionPeople_other": "{{count}} reacciones",
+        "reactorsShown_many": "{{count}} personas cargadas",
+        "reactorsShown_one": "{{count}} persona cargada",
+        "reactorsShown_other": "{{count}} personas cargadas",
+        "reactorsRemaining_many": "y {{count}} personas más",
+        "reactorsRemaining_one": "y {{count}} persona más",
+        "reactorsRemaining_other": "y {{count}} personas más",
+        "reactorsLoadFailed": "No se pudieron cargar los nombres",
         "reactorSelf": "Tú",
         "reactorFormer": "{{name}} (ya no está en el grupo)",
         "reactorsUnavailable_one": "Nombre no disponible para {{count}} miembro más",
@@ -28419,7 +28429,18 @@
         "off": "Sin reserva (0%)",
         "option": "Reservar {{percent}}%",
         "optionRecommended": "Reservar {{percent}}% (Recomendado)",
-        "summary": "Reserva ≥{{percent}}%"
+        "summary": "Reserva ≥{{percent}}%",
+        "hintOff": "No reserva cuota antes de agotarse · No afecta a las fuentes de pago por uso",
+        "hintActive": "Deja de usar la fuente con ≤{{percent}}% restante · No afecta a las fuentes de pago por uso",
+        "rangeError": "Introduce un número entero de 0 a 99; 100% desactiva todas las fuentes de suscripción",
+        "presetOff": "Sin reserva",
+        "presetRecommended": "{{percent}}% Recomendado",
+        "customBadge": "Personalizado · {{percent}}%",
+        "decrease": "Reducir 1%",
+        "increase": "Aumentar 1%",
+        "sliderAria": "Control deslizante de reserva mínima de cuota",
+        "presetsAria": "Valores predefinidos de reserva de cuota",
+        "scaleOff": "0% (Sin reserva)"
       },
       "newRoute": "Nueva ruta",
       "newRouteName": "Nueva ruta",
@@ -29123,5 +29144,137 @@
     "routeBrowserXvfbHint": "Usa DISPLAY {{display}} para iniciar sesiones de navegador sin interfaz en esta pantalla virtual.",
     "routeBrowserMissing": "No se encontró ningún navegador administrado por Cindy en ejecución. Inicia primero la automatización del navegador.",
     "permissionRequired": "Concede el permiso de Accesibilidad en Ajustes del Sistema para mover ventanas sin robar el foco."
+  },
+  "peerInbox": {
+    "messageSource": "Del Cindy de {{name}}",
+    "messageSourceUnnamed": "Un mensaje de Cindy",
+    "title": "Mensajes",
+    "taskTitle": "Mensajes de {{name}}",
+    "bell": {
+      "new": "Mensajes nuevos"
+    },
+    "list": {
+      "open": "Pendientes",
+      "done": "Atendidos",
+      "emptyTitle": "Aún no hay mensajes",
+      "emptyHint": "Aquí aparecen los mensajes que envía el Cindy de tus colegas y contactos."
+    },
+    "summary": {
+      "ask": "A la espera de tu decisión",
+      "scheduled": "Se atienden cada {{n}} min",
+      "now": "Se atienden al llegar"
+    },
+    "status": {
+      "recalled": "Retirado por el remitente",
+      "working": "Cindy se está ocupando",
+      "requested": "Empieza enseguida",
+      "requestedOn": "A la espera de {{device}}",
+      "failed": "No se pudo completar. A la espera de tu decisión",
+      "capped": "Límite por hora alcanzado. A la espera de tu decisión",
+      "ask": "A la espera de tu decisión",
+      "scheduled": "A la espera de la próxima ronda",
+      "now": "A la espera de ser atendido",
+      "replied": "Respondido",
+      "noReply": "Atendido, no hace falta responder",
+      "manual": "Marcado como atendido"
+    },
+    "request": {
+      "status": "Quiere añadirte",
+      "body": "{{name}} quiere añadirte como contacto. Si aceptas, su Cindy podrá enviarte mensajes.",
+      "accept": "Aceptar",
+      "decline": "Rechazar"
+    },
+    "detail": {
+      "mine": "Mi Cindy",
+      "handle": "Dejar que Cindy lo atienda",
+      "handleOn": "Atender en {{device}}",
+      "markDone": "Marcar como atendido",
+      "markOpen": "Marcar como pendiente",
+      "openTask": "Abrir tarea",
+      "recalled": "El remitente retiró este mensaje."
+    },
+    "note": {
+      "person": "Cindy lo atenderá en la tarea de {{name}}.",
+      "message": "Cindy abrirá una tarea nueva para este mensaje."
+    },
+    "arrival": {
+      "label": "Al llegar",
+      "ask": "Yo decido",
+      "scheduled": "Con horario",
+      "now": "Enseguida",
+      "default": "Predeterminado ({{value}})"
+    },
+    "settings": {
+      "title": "Ajustes de mensajes",
+      "receive": "Recibir mensajes",
+      "modeLabel": "A dónde van los mensajes",
+      "device": "Se atienden en",
+      "thisDevice": "Este ordenador",
+      "otherDevice": "Otro ordenador",
+      "useThis": "Usar este ordenador",
+      "every": "Intervalo",
+      "minutes": "{{n}} min",
+      "cap": "Límite automático por persona",
+      "capValue": "{{n}} por hora",
+      "hint": "Solo este ordenador atiende los mensajes, y solo cambia si lo cambias tú. Puedes definir qué ocurre al llegar para cada persona."
+    },
+    "mode": {
+      "person": "Una tarea por persona",
+      "personHint": "Cada persona tiene su propia tarea y sus mensajes posteriores van ahí",
+      "message": "Una tarea por mensaje",
+      "messageHint": "Cada mensaje abre su propia tarea"
+    },
+    "welcome": {
+      "title": "Activar Mensajes",
+      "body": "El Cindy de tus colegas y contactos podrá enviarte mensajes. Esperan a que decidas, y solo este ordenador los atiende.",
+      "enable": "Activar",
+      "hint": "Puedes cambiarlo más tarde desde la parte superior de Mensajes."
+    },
+    "unavailable": {
+      "title": "Los mensajes no están disponibles ahora",
+      "body": "Inicia sesión en tu cuenta de Cindy, comprueba la conexión y vuelve a intentarlo."
+    },
+    "people": {
+      "title": "Personas",
+      "add": "Añadir a alguien",
+      "search": "Buscar colegas",
+      "friends": "Contactos",
+      "pending": "A la espera de que acepte",
+      "colleagues": "Colegas",
+      "emptyTitle": "Aún no hay nadie a quien escribir",
+      "emptyHint": "Comparte tu código de tarjeta o pega el de otra persona para añadirla.",
+      "receiving": "Recibe mensajes",
+      "notReceiving": "Aún no recibe mensajes",
+      "send": "Pedir a Cindy que le escriba",
+      "remove": "Eliminar contacto",
+      "removeConfirm": "Confirmar eliminación",
+      "recent": "Recientes",
+      "noRecent": "Aún no hay nada",
+      "back": "Volver a Mensajes",
+      "sendDraft": "Envía a {{name}} un mensaje de Cindy: "
+    },
+    "add": {
+      "myCode": "Mi código de tarjeta",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "theirCode": "Su código de tarjeta",
+      "find": "Buscar",
+      "request": "Enviar solicitud",
+      "requested": "Solicitud enviada. A la espera de que acepte",
+      "already": "Ya podéis enviaros mensajes",
+      "self": "Este es tu propio código de tarjeta",
+      "notFound": "Nadie tiene este código de tarjeta",
+      "hint": "Envía este código a alguien. Cuando envíe la solicitud, acéptala en Mensajes."
+    },
+    "error": {
+      "UNAVAILABLE": "Los mensajes no están disponibles ahora",
+      "RATE_LIMITED": "Demasiados intentos. Inténtalo más tarde",
+      "NOT_FOUND": "Esto ya no está aquí",
+      "CONFLICT": "Ya se atendió",
+      "NOT_HANDLING_DEVICE": "Este ordenador no es el que atiende los mensajes",
+      "DEVICE_REQUIRED": "Este ordenador aún no puede atender mensajes",
+      "OFFLINE": "No se puede conectar. Inténtalo más tarde",
+      "FAILED": "No funcionó. Inténtalo más tarde"
+    }
   }
 }

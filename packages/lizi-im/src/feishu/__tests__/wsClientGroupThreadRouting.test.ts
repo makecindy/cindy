@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
 
 import { pendingTopicLeaseCountForTest, resetDualDeliveryForTest } from '../dualDelivery.js';
 import { feishuEvents } from '../events.js';
@@ -190,6 +191,7 @@ afterEach(async () => {
 });
 
 beforeAll(async () => {
+  await loadFeishuSdk();
   wsClient = await import('../wsClient.js');
 });
 

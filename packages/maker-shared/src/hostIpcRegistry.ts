@@ -83,6 +83,7 @@ export interface HostIpcEntry {
   readonly timeoutMs?: number;
   readonly awaitsAcceptedWork?: true | 'write';
   readonly documentScope?: HostIpcDocumentScope;
+  readonly documentScopeWhen?: (args: readonly unknown[]) => boolean;
 }
 
 export const HOST_IPC_PROTOCOL = 1;

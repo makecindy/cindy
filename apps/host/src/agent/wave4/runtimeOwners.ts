@@ -11,6 +11,7 @@ import { createDbWorkspaceMaintenancePorts, createWave4MaintenanceRuntime, type 
 import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
 import { createChatServerReadsRuntime, type ChatReadsIdentity, type ChatServerReadsPorts } from './chatServerReadsRuntime.js';
 import type { createRoomGrantSource } from './roomGrantSource.js';
+import type { Snapshot } from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { createGroupRoomsExecutionRuntime } from './groupRoomsExecutionRuntime.js';
 import { createHostPluginContribRuntime, type HostPluginContribPorts } from './pluginContribRuntime.js';
 import { createHelpAskRuntime } from './helpAskRuntime.js';
@@ -32,6 +33,7 @@ import { IM_OFFICIAL_CHANNELS } from '../../assembly/im-official.js';
 import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../../assembly/im-personal.js';
 import { IM_TEAMMATE_STAGE5_CHANNELS, type ImTeammateAdoption } from '../../assembly/im-teammate-stage5.js';
 import { createImTeammateTransportBridge, type ImTeammateTransportPorts } from './imTeammateTransportBridge.js';
+import { openSelectedCindyFile } from './cindyFileImportCore.js';
 import { createDeviceLocalRuntime } from './deviceLocalRuntime.js';
 import { createMemberControlRuntime } from './memberControlRuntime.js';
 import { createSessionRecordsRuntime, type LocalRuntimePorts } from './sessionRecordsRuntime.js';
@@ -937,6 +939,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant);
     if (area === 'deviceOps') {
       switch (name) {
+        case 'cindy-files:open': return value => openSelectedCindyFile(req, grant, args(value)[0]);
         case 'maker:android:status': return () => device().status(req);
         case 'maker:android:prepare-adb': return () => device().prepareAdb(req);
         case 'maker:android:set-adb-path': return value => device().setAdbPath(req, args(value)[0]);
@@ -1014,7 +1017,8 @@ const roomCommands: readonly RoomAction[] = [
   'maker:bot-group:stop', 'maker:bot-group:update', 'maker:chat-server:followThread',
   'maker:chat-server:reply', 'maker:chat-server:shareToMain',
 ];
-const reads = ['thread', 'listThreads', 'previewInvite', 'readers', 'reactors'] as const;
+const reads = { thread: 'thread', listThreads: 'listThreads', previewInvite: 'previewInvite', readers: 'readers',
+  reactors: 'reactors', 'reactors-page': 'reactorsPage' } as const;
 const projectActions = new Map<string, Exclude<keyof ReturnType<typeof createProjectOperationRuntime>, 'retire'>>([
   ['worktree:checkout', 'checkout'], ['worktree:sync-branch', 'syncBranch'],
   ['maker:project-automation:pending-imports', 'pendingImports'], ['maker:project-automation:reconcile', 'reconcile'],
@@ -1169,7 +1173,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   let maintenance: ReturnType<typeof createWave4MaintenanceRuntime> | undefined;
   const windows = new WeakMap<DocumentRegistration, PublisherRequester>();
   const prepared = new Map<string, DocumentRegistration>();
-  type RoomCall = { grant: Wave4Scope; identity?: ChatReadsIdentity; capture?: Rooms['capture'] };
+  type RoomCall = { grant: Wave4Scope; identity?: ChatReadsIdentity; capture?: Rooms['capture']; snapshot?: Snapshot };
   const roomCalls = new AsyncLocalStorage<RoomCall>();
   const registrations = new Map<string, DocumentRegistration>();
   function window(grant: Wave4Scope) {
@@ -1255,6 +1259,11 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   });
   const queries = createChatServerReadsRuntime({
     ...input.reads, identity: () => roomCalls.getStore()?.identity ?? null,
+    reactorSnapshot: room => {
+      const snapshot = roomCalls.getStore()?.snapshot;
+      if (snapshot?.room.id !== room) return retired();
+      return snapshot;
+    },
     session() {
       const connection = input.groupEntry()?.captureConnectionLifetime();
       if (!connection) return null;
@@ -1271,7 +1280,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     previewWarnings.set(code, now + 30_000);
     input.reads.log?.(`Chat invite preview failed during query: ${code}`, code);
   }
-  async function readChat(method: typeof reads[number], ctx: Request, raw: unknown) {
+  async function readChat(method: typeof reads[keyof typeof reads], ctx: Request, raw: unknown) {
     const grant = rooms();
     const request = z.object({ groupId: z.string().min(1).optional() }).passthrough().parse(raw);
     const room = method === 'previewInvite' ? undefined : request.groupId ?? retired();
@@ -1306,17 +1315,19 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
     if (area === 'chatRooms') {
       const command = roomCommands.find(key => key === name);
-      const method = reads.find(key => name === 'maker:chat-server:' + key);
+      const readName = (Object.keys(reads) as Array<keyof typeof reads>).find(key => name === 'maker:chat-server:' + key);
+      const method = readName && reads[readName];
       if (!command && !method) return null;
       return payload => {
         const state: RoomCall = { grant };
         return roomCalls.run(state, async () => {
           const prefetch = window(grant).captureRoom ?? retired();
           const args = structuredClone(Array.isArray(payload) ? payload : [payload]);
-          const channel = command ?? `maker:chat-server:${method ?? retired()}` as const;
+          const channel = command ?? `maker:chat-server:${readName ?? retired()}` as const;
           const prepared = await prefetch(ctx, grant, channel, args[0]);
           grant.assertBeforeCommit();
           state.capture = prepared.capture;
+          state.snapshot = prepared.snapshot;
           return prepared.run(() => command ? commands()(command, args, ctx) : readChat(method ?? retired(), ctx, args[0]));
         });
       };

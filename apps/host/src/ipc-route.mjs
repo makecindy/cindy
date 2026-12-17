@@ -107,7 +107,8 @@ export function createHostIpcRoute(deps) {
     }
     const documentId = headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
     const validDocument = typeof documentId === 'string' && /^[0-9A-Za-z_-]{1,64}$/.test(documentId);
-    const connected = documentPolicy.requiresDocumentConnection(channel) ||
+    const scope = documentPolicy.documentScope(channel, Array.isArray(body?.args) ? body.args : undefined);
+    const connected = scope === 'connection' ||
       (channel === DOCUMENT_LIFETIME_CONTROL && headers[MODEL_CONNECTION_HEADER] !== undefined);
     const stream = connected ? documentStream : undefined;
     if (connected && (!stream || stream.id !== headers[MODEL_CONNECTION_HEADER] || !assertCallerAuthorized))
@@ -167,7 +168,7 @@ export function createHostIpcRoute(deps) {
     const requestReplyChecks = [];
     const ctx = Object.freeze({
       caller: audience,
-      ...(trustedNativeClient === true && stream && validDocument && documentPolicy.requiresDocumentLifetime(channel)
+      ...(trustedNativeClient === true && stream && validDocument && scope !== null
         ? { nativeHostInstance: deps.instanceId } : {}),
       ...(callerDocument !== undefined ? { callerDocument } : {}),
       ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
@@ -208,9 +209,9 @@ export function createHostIpcRoute(deps) {
     try {
       assertCallerAuthorized?.();
       if (confirm && (entry.ipcKind === 'event' || !entry.nativeOnly || !stream || !deletionTransport || entry.access !== 'write' ||
-          !documentPolicy.requiresDocumentLifetime(channel)))
+          scope === null))
         return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
-      if (documentPolicy.requiresDocumentLifetime(channel)) {
+      if (scope !== null) {
         if (trustedNativeClient !== true || !validDocument || !ingress.dataOwnerId)
           return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
         settlement = documents.bind(ctx, { instance, stream, document: documentId, owner: ctx.owner }, body.documentTicket,
