@@ -72,7 +72,9 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId);
   const triggerRef = useRef<HTMLElement | null>(null);
   const refs = usePrRefsForSession(sessionId ?? '');
-  const { getSuccessfulStatusesForSession, subscribePrChanges, invalidateRemotePrRefs } = usePrActions();
+  const {
+    getRawRefsForSession, getSuccessfulStatusesForSession, subscribePrChanges, invalidateRemotePrRefs,
+  } = usePrActions();
   const adding = useRef(false);
   const [busy, setBusy] = useState(false);
   const pr = state ? parseSessionPrUrl(state.url) : null;
@@ -110,6 +112,7 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
         deviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(requestSessionId);
       }
       if (!isDataOwnerGenerationCurrent(owner)) return;
+      const beforeAdd = getRawRefsForSession(requestSessionId);
       let result: unknown;
       if (deviceId) {
         result = await window.electronAPI.deviceLink.invoke(
@@ -128,11 +131,17 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
         toast.success(addedMessage);
         return;
       }
-      const savedRefs = (result as SessionPrRef[]).filter(
-        (ref) => ref.removedAt == null && ref.associationSource !== 'legacy',
-      );
+      const savedRefs = result as SessionPrRef[];
       const key = prStatusKey(pr);
-      const readPlacement = () => addedPrInHeader(savedRefs, key, getSuccessfulStatusesForSession(requestSessionId));
+      let awaitingRefresh = true;
+      const readPlacement = () => {
+        const latest = getRawRefsForSession(requestSessionId);
+        if (latest !== beforeAdd) awaitingRefresh = false;
+        const candidates = (awaitingRefresh ? savedRefs : latest).filter(
+          (ref) => ref.removedAt == null && ref.associationSource !== 'legacy',
+        );
+        return addedPrInHeader(candidates, key, getSuccessfulStatusesForSession(requestSessionId));
+      };
       const visible = readPlacement();
       if (visible !== null) {
         if (visible) toast.success(addedMessage);

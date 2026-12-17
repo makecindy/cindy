@@ -35,6 +35,7 @@ vi.mock('@/contexts/PrRefsContext', () => ({
     return { successfulStatuses: prState.successfulStatuses };
   },
   usePrActions: () => ({
+    getRawRefsForSession: () => prState.refs,
     getSuccessfulStatusesForSession: prState.readSuccessfulStatuses,
     subscribePrChanges: prState.subscribe,
     invalidateRemotePrRefs: prState.invalidate,
@@ -381,6 +382,41 @@ describe('UserMessageUrlLink', () => {
       await waitFor(() => expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prAddedToHeader'));
       expect(toast.info).not.toHaveBeenCalled();
       expect(prState.subscribe).not.toHaveBeenCalled();
+    });
+
+    it('uses the latest associations when another open PR arrives before the added PR status', async () => {
+      const newer = makeRef(5);
+      for (const ref of [...others, newer]) {
+        prState.successfulStatuses.set(prStatusKey(ref), successfulStatus(ref, ref.prNumber === 1 ? 'merged' : 'open'));
+      }
+      prState.refs = others;
+      add([added, ...others]);
+      await waitFor(() => expect(prState.listeners.size).toBe(1));
+      prState.refs = [newer, added, ...others];
+      prState.listeners.forEach((notify) => notify());
+      expect(toast.update).not.toHaveBeenCalled();
+      prState.successfulStatuses.set(prStatusKey(added), successfulStatus(added, 'merged'));
+      prState.listeners.forEach((notify) => notify());
+      expect(toast.update).toHaveBeenCalledExactlyOnceWith(
+        'feedback', 'chat.markdownRenderer.prSavedNotInHeader', { variant: 'info', duration: 2000 },
+      );
+      expect(prState.listeners.size).toBe(0);
+    });
+
+    it('does not claim placement after the association has disappeared', async () => {
+      prState.refs = others;
+      add([added, ...others]);
+      await waitFor(() => expect(prState.listeners.size).toBe(1));
+      prState.refs = [added, ...others];
+      prState.listeners.forEach((notify) => notify());
+      prState.refs = [...others];
+      for (const ref of [added, ...others]) {
+        prState.successfulStatuses.set(prStatusKey(ref), successfulStatus(ref, 'open'));
+      }
+      prState.listeners.forEach((notify) => notify());
+      expect(toast.update).not.toHaveBeenCalled();
+      vi.mocked(toast.info).mock.calls[0]![1]!.onClose!();
+      expect(prState.listeners.size).toBe(0);
     });
 
     it.each(['merged', 'open', 'dismiss', 'owner'] as const)(
