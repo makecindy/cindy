@@ -13,10 +13,10 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions } from '../useBotWorkspaceData';
-import { botTaskStatusLabelKey } from '../BotTaskStatusIcon';
 import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
+import { botTaskStatusLabelKey } from '../botTaskStatusLabel';
 import { parseQualifiedSessionRef } from '../botFollowScopes';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../../shared/sessionOrigin';
@@ -2218,9 +2218,13 @@ describe('BotSidebarNestedTasks', () => {
 
     const deliveredButton = screen.getByText('Delivered report').closest('button')!;
     fireEvent.keyDown(document, { key: 'Tab' });
-    fireEvent.focus(deliveredButton);
+    expect(deliveredButton.getAttribute('aria-label')).toBe('Delivered report');
+    expect(screen.getByRole('button', { name: 'Delivered report' })).toBe(deliveredButton);
+    expect(deliveredButton.getAttribute('aria-description')).toBe('bots.glance.unread');
+    expect(deliveredButton.querySelector('[role="img"]')?.closest('[title]')).toBeNull();
+    act(() => deliveredButton.focus());
     expect(await screen.findByRole('tooltip')).toHaveProperty('textContent', 'bots.glance.unread');
-    fireEvent.blur(deliveredButton);
+    act(() => deliveredButton.blur());
 
     rerender(
       <BotSidebarNestedTasks
@@ -2235,10 +2239,13 @@ describe('BotSidebarNestedTasks', () => {
     );
 
     expect(rowIcon('Delivered report').getAttribute('aria-label')).toBe('bots.workspace.canContinue');
-    expect(rowIcon('Delivered report').getAttribute('title')).toBe('bots.workspace.canContinue');
     const updatedDeliveredButton = screen.getByText('Delivered report').closest('button')!;
     fireEvent.keyDown(document, { key: 'Tab' });
-    fireEvent.focus(updatedDeliveredButton);
+    expect(updatedDeliveredButton.getAttribute('aria-label')).toBe('Delivered report');
+    expect(screen.getByRole('button', { name: 'Delivered report' })).toBe(updatedDeliveredButton);
+    expect(updatedDeliveredButton.getAttribute('aria-description')).toBe('bots.workspace.canContinue');
+    expect(updatedDeliveredButton.querySelector('[role="img"]')?.closest('[title]')).toBeNull();
+    act(() => updatedDeliveredButton.focus());
     expect(await screen.findByRole('tooltip')).toHaveProperty('textContent', 'bots.workspace.canContinue');
     fireEvent.click(updatedDeliveredButton);
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/cc-agent/t-unread'));
@@ -2278,6 +2285,7 @@ describe('BotSidebarNestedTasks', () => {
 
     const toggle = screen.getByTestId('bot-icons-active-toggle');
     const labels = within(toggle).getAllByRole('img').map((el) => el.getAttribute('aria-label'));
+    expect(toggle.querySelector('[role="img"][title]')).toBeNull();
     expect(labels).toEqual([
       'bots.collab.status.failed',
       'bots.avatarStatus.awaiting',

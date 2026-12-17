@@ -34,7 +34,8 @@ import { cn } from '@/lib/utils';
 import { BotAvatar } from './BotAvatar';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import type { BotChatIdentity } from './BotSessionContentHeader';
-import { BotTaskStatusIcon, botTaskStatusLabelKey } from './BotTaskStatusIcon';
+import { BotTaskStatusIcon } from './BotTaskStatusIcon';
+import { botTaskStatusLabelKey } from './botTaskStatusLabel';
 import { TeammateSessionMenu } from './TeammateSessionMenu';
 import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary } from './useBotWorkspaceData';
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
@@ -115,6 +116,7 @@ function NestedTaskRow({
   const task = item.session;
   const isDone = item.bucket === 'archived';
   const title = task.title?.trim() || t('bots.collab.backgroundTask');
+  const [statusFocused, setStatusFocused] = useState(false);
   const statusLabelKey = botTaskStatusLabelKey(item.status, item.unreadDone);
   const statusLabel = statusLabelKey ? t(statusLabelKey) : undefined;
 
@@ -143,58 +145,59 @@ function NestedTaskRow({
           : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
       )}
     >
-      <Tip text={statusLabel} side="right">
-        <button
-          type="button"
-          onMouseDown={preventMiddleClickAutoscroll}
-          onClick={(event) => {
-            if (isSidebarNewWindowActivation(event)) {
-              event.preventDefault();
-              onOpenMain(true);
-              return;
-            }
-            onOpenPanel();
-          }}
-          onAuxClick={(event) => {
-            if (event.button !== 1) return;
+      <button
+        type="button"
+        aria-label={title}
+        aria-description={statusLabel}
+        onFocus={event => setStatusFocused(event.currentTarget.matches(':focus-visible'))}
+        onBlur={() => setStatusFocused(false)}
+        onMouseDown={preventMiddleClickAutoscroll}
+        onClick={(event) => {
+          if (isSidebarNewWindowActivation(event)) {
             event.preventDefault();
-            event.stopPropagation();
             onOpenMain(true);
-          }}
+            return;
+          }
+          onOpenPanel();
+        }}
+        onAuxClick={(event) => {
+          if (event.button !== 1) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onOpenMain(true);
+        }}
+        className={cn(
+          'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+          buttonPaddingClass,
+        )}
+      >
+        <Tip text={statusLabel} side="top" forceOpen={statusFocused} onEscapeKeyDown={() => setStatusFocused(false)}>
+          <span className="inline-flex shrink-0">
+            <BotTaskStatusIcon status={item.status} unread={item.unreadDone} size={12} label={statusLabel} />
+          </span>
+        </Tip>
+        {leading}
+        <span
+          title={title}
           className={cn(
-            'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-            buttonPaddingClass,
+            'min-w-0 flex-1 truncate text-13 leading-[1.38]',
+            isActive
+              ? 'font-medium text-[var(--text-primary)]'
+              : isDone
+                ? 'text-[var(--sidebar-list-muted)]'
+                : 'text-[var(--sidebar-nav-text)]',
           )}
         >
-          <BotTaskStatusIcon
-            status={item.status}
-            unread={item.unreadDone}
-            size={12}
-            label={statusLabel}
+          {title}
+        </span>
+        <span className="flex shrink-0 items-center gap-1">
+          <BotRelativeTimestamp
+            timestampAt={item.activityAt}
+            now={now}
+            className="text-11 tabular-nums text-[var(--sidebar-list-muted)] group-hover/nested:hidden group-focus-within/nested:hidden"
           />
-          {leading}
-          <span
-            title={title}
-            className={cn(
-              'min-w-0 flex-1 truncate text-13 leading-[1.38]',
-              isActive
-                ? 'font-medium text-[var(--text-primary)]'
-                : isDone
-                  ? 'text-[var(--sidebar-list-muted)]'
-                  : 'text-[var(--sidebar-nav-text)]',
-            )}
-          >
-            {title}
-          </span>
-          <span className="flex shrink-0 items-center gap-1">
-            <BotRelativeTimestamp
-              timestampAt={item.activityAt}
-              now={now}
-              className="text-11 tabular-nums text-[var(--sidebar-list-muted)] group-hover/nested:hidden group-focus-within/nested:hidden"
-            />
-          </span>
-        </button>
-      </Tip>
+        </span>
+      </button>
 
       <NestedTaskRowActions
         item={item}

@@ -7,36 +7,6 @@ import { cn } from '@/lib/utils';
 
 export type BotTaskVisualStatus = PartnerTaskStatus;
 
-export function botTaskStatusLabelKey(
-  status: Exclude<BotTaskVisualStatus, null>,
-  unread?: boolean,
-): string;
-export function botTaskStatusLabelKey(
-  status: BotTaskVisualStatus,
-  unread?: boolean,
-): string | null;
-export function botTaskStatusLabelKey(
-  status: BotTaskVisualStatus,
-  unread = false,
-): string | null {
-  switch (status) {
-    case 'error':
-      return 'bots.collab.status.failed';
-    case 'awaiting':
-      return 'bots.avatarStatus.awaiting';
-    case 'running':
-      return 'bots.workspace.inProgress';
-    case 'pending':
-      return unread ? 'bots.glance.unread' : 'bots.workspace.canContinue';
-    case 'snoozed':
-      return 'ccAgent.sidebar.inbox.snoozed';
-    case 'done':
-      return 'bots.workspace.done';
-    case null:
-      return null;
-  }
-}
-
 export interface BotTaskStatusIconProps {
   status: BotTaskVisualStatus;
   unread?: boolean;
@@ -57,7 +27,6 @@ export function BotTaskStatusIcon({
   return (
     <span
       data-task-status={status}
-      title={label}
       aria-label={label}
       role={label ? 'img' : undefined}
       aria-hidden={label ? undefined : true}
