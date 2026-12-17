@@ -8,8 +8,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SshKeySetupDialog.tsx"
   - "packages/maker-remote-ssh/src/sshAuthentication.ts"
   - "packages/maker-remote-ssh/src/bootstrap/installer.ts"
-verified: 2026-12-12
-verifiedRevision: 9e6bb0bc76025e64f0bc2724dd5a26f368e74fae
+verified: 2026-12-17
+verifiedRevision: bca458464a45aa89b82382ac5ebfc9e85cef9827
 ---
 
 在电脑上准备好主机名、端口、用户名和服务器认可的 SSH 密钥。请向服务器管理员取得主机指纹，方便首次连接时核对。
