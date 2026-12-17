@@ -1622,6 +1622,22 @@ async function applyVoiceInputGlobalShortcut(
       registeredAccelerator === reservationAccelerator && registeredNativeShortcutKey === null;
     const reservedNewAccelerator =
       registeredAccelerator !== reservationAccelerator || hadSamePlainAccelerator;
+    const restorePlainShortcut = () => {
+      if (!globalShortcut.register(reservationAccelerator, handleGlobalVoiceInputShortcut)) {
+        registeredAccelerator = null;
+        registeredShortcut = null;
+        voiceShortcutRegistration.emit('released', reservationAccelerator);
+      }
+    };
+    const discardNewReservation = () => {
+      if (!reservedNewAccelerator) return;
+      if (hadSamePlainAccelerator) {
+        globalShortcut.unregister(reservationAccelerator);
+        restorePlainShortcut();
+      } else {
+        releaseVoiceAccelerator(reservationAccelerator);
+      }
+    };
     if (hadSamePlainAccelerator) {
       globalShortcut.unregister(reservationAccelerator);
     }
@@ -1630,12 +1646,7 @@ async function applyVoiceInputGlobalShortcut(
       !globalShortcut.register(reservationAccelerator, () => {
       })
     ) {
-      if (hadSamePlainAccelerator) {
-        if (!globalShortcut.register(reservationAccelerator, handleGlobalVoiceInputShortcut)) {
-          registeredAccelerator = null;
-          registeredShortcut = null;
-        }
-      }
+      if (hadSamePlainAccelerator) restorePlainShortcut();
       log.warn('Linux X11 global shortcut reservation failed', { accelerator: reservationAccelerator });
       return {
         ok: false,
@@ -1648,7 +1659,7 @@ async function applyVoiceInputGlobalShortcut(
     ) {
       if (reservedNewAccelerator) {
         if (registeredAccelerator && registeredAccelerator !== reservationAccelerator) {
-          globalShortcut.unregister(registeredAccelerator);
+          releaseVoiceAccelerator(registeredAccelerator);
         }
         registeredAccelerator = reservationAccelerator;
       }
@@ -1662,20 +1673,12 @@ async function applyVoiceInputGlobalShortcut(
       LINUX_X11_NATIVE_LISTENER_FAILURE_MESSAGE,
     );
     if (!result.ok && result.superseded) {
-      if (reservedNewAccelerator) {
-        globalShortcut.unregister(reservationAccelerator);
-        if (hadSamePlainAccelerator) {
-          if (!globalShortcut.register(reservationAccelerator, handleGlobalVoiceInputShortcut)) {
-            registeredAccelerator = null;
-            registeredShortcut = null;
-          }
-        }
-      }
+      discardNewReservation();
       return { ok: false, error: result.error, errorCode: 'superseded' };
     }
     if (!result.ok) {
       const previousWasLinuxNative = Boolean(
-        previousShortcut &&
+        registeredNativeShortcutKey !== null && previousShortcut &&
           voiceInputShortcutNeedsLinuxX11NativeListener(previousShortcut, process.platform, process.env),
       );
       if (previousWasLinuxNative && previousShortcut) {
@@ -1686,7 +1689,7 @@ async function applyVoiceInputGlobalShortcut(
         );
         if (restored.ok && stableVoiceInputShortcutKey(previousShortcut) === nativeShortcutKey) {
           if (previousAccelerator && previousAccelerator !== reservationAccelerator) {
-            globalShortcut.unregister(previousAccelerator);
+            releaseVoiceAccelerator(previousAccelerator);
           }
           registeredAccelerator = reservationAccelerator;
           registeredShortcut = shortcut;
@@ -1696,7 +1699,7 @@ async function applyVoiceInputGlobalShortcut(
         }
         if (!restored.ok) {
           if (previousAccelerator) {
-            globalShortcut.unregister(previousAccelerator);
+            releaseVoiceAccelerator(previousAccelerator);
           }
           registeredAccelerator = null;
           registeredShortcut = null;
@@ -1704,15 +1707,7 @@ async function applyVoiceInputGlobalShortcut(
           registeredNativeShortcutKey = null;
         }
       }
-      if (reservedNewAccelerator) {
-        globalShortcut.unregister(reservationAccelerator);
-        if (hadSamePlainAccelerator) {
-          if (!globalShortcut.register(reservationAccelerator, handleGlobalVoiceInputShortcut)) {
-            registeredAccelerator = null;
-            registeredShortcut = null;
-          }
-        }
-      }
+      discardNewReservation();
       log.warn('Linux X11 native global shortcut registration failed', {
         code: shortcut.code,
         error: result.error,
@@ -1724,7 +1719,7 @@ async function applyVoiceInputGlobalShortcut(
       };
     }
     if (previousAccelerator && previousAccelerator !== reservationAccelerator) {
-      globalShortcut.unregister(previousAccelerator);
+      releaseVoiceAccelerator(previousAccelerator);
     }
     registeredAccelerator = reservationAccelerator;
     registeredShortcut = shortcut;

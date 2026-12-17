@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { commitVolatileAppSession, getActiveAppSession, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import { registerGlobalVoiceInputIpc } from '../../voice-input/global.js';
+import { LinuxX11FunctionKeyShortcutListener } from '../../voice-input/LinuxX11FunctionKeyShortcutListener.js';
 import type { VoiceInputShortcut } from '../../../shared/voiceInputData';
 import type { AppShortcutOverrides } from '../../../shared/appShortcuts';
 import { nativeShortcutSettings } from '../../host-settings/additionalShortcuts';
@@ -218,6 +219,55 @@ describe('desktop global shortcuts', () => {
     } finally {
       stop?.();
       stop = undefined;
+      commitVolatileAppSession(originalSession.mode, originalSession.dataOwnerId);
+      configureUserDataDir(originalDirectory);
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores the main window key when the next X11 account uses a different bare voice function key', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const originalDirectory = getUserDataDir();
+    const originalSession = getActiveAppSession();
+    vi.useFakeTimers();
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    configureUserDataDir(native.directory);
+    const startListener = vi.spyOn(LinuxX11FunctionKeyShortcutListener.prototype, 'setShortcut').mockResolvedValue({ ok: true });
+    const selectVoice = (owner: string, code: string) => {
+      commitVolatileAppSession('cloud', owner);
+      voiceInputDataStore.updateSettings({ shortcut: { code, key: code, modifiers: { meta: false, ctrl: false, alt: false, shift: false, fn: false } } });
+    };
+    const applyVoice = () => syncVoice({}, voiceInputDataStore.getShortcut());
+    try {
+      selectVoice('B', 'F6');
+      selectVoice('A', 'F7');
+      stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+      await setOverride('show-main-window', 'F6');
+      commitVolatileAppSession('cloud', 'B');
+      expect(await applyVoice()).toMatchObject({ ok: true });
+      const reserved = native.keys.get('F6');
+      expect(reserved).toBeTypeOf('function');
+      commitVolatileAppSession('cloud', 'A');
+      expect(native.keys.get('F6')).toBe(reserved);
+      startListener.mockResolvedValueOnce({ ok: false, error: 'helper failed' });
+      expect(await applyVoice()).toMatchObject({ ok: false });
+      expect(native.keys.get('F6')).toBe(reserved);
+      expect(native.keys.has('F7')).toBe(false);
+      expect(await applyVoice()).toMatchObject({ ok: true });
+      expect(startListener).toHaveBeenLastCalledWith(expect.objectContaining({ code: 'F7' }));
+      expect(native.keys.has('F7')).toBe(true);
+      native.keys.get('F6')?.();
+      expect(showMainWindow).toHaveBeenCalledOnce();
+      expect(snapshot().globalFailures).not.toContain('show-main-window');
+    } finally {
+      stop?.();
+      stop = undefined;
+      voiceInputDataStore.updateSettings({ shortcut: null });
+      await applyVoice();
+      Object.defineProperty(process, 'platform', platform);
       commitVolatileAppSession(originalSession.mode, originalSession.dataOwnerId);
       configureUserDataDir(originalDirectory);
       vi.useRealTimers();
