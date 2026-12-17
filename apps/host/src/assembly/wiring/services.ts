@@ -50,6 +50,9 @@ import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { createHostDeviceLink } from '../../device-link.js';
 import type { createHostPluginGateway } from '../../plugins/gateway.js';
+import { createMediaTransfer, DirectMediaRouteState, type MediaTransferPorts } from '../../../../desktop/src/main/device-link/mediaTransfer.js';
+import { hostBlobStore, hostMediaIngest } from '../../media-store.js';
+import { createHostRemoteAvatarTransport } from '../../agent/wave4/companionAvatarCore.js';
 import { createDbMaintenanceSources, type DbMaintenanceSourceDeps } from '../../agent/wave4/maintenanceDbSourcesCore.js';
 import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -718,6 +721,13 @@ export function batchThreeSources(s: BatchSource, source: {
   recycleMaintenance?: DbMaintenanceSourceDeps['recycleMaintenance'];
   plugins(): Awaited<ReturnType<typeof createHostPluginRuntime>> | null;
   market: ReturnType<ReturnType<BatchThreePorts['plugin']>['marketApi']>;
+  deviceLink?(): {
+    listCompanionDevices?: () => Promise<readonly { deviceId: string; online: boolean }[]>;
+    invokeRemoteWorker?: (peer: string, channel: string, args: unknown[], check?: () => void) => Promise<{
+      ok: boolean; result?: unknown; error?: { code?: string; message?: string };
+    }>;
+    getRemoteLinkCloseEpoch?: (deviceId: string) => number;
+  } | null | undefined;
   refresh(): Promise<boolean>;
   invalidate(reason: string): Promise<void>;
   groupEntry: BatchThreePorts['groupEntry'];
@@ -762,8 +772,58 @@ export function batchThreeSources(s: BatchSource, source: {
     },
   });
   const untitledAttachment = () => 'Attachment';
+  const mediaRoute = new DirectMediaRouteState(() => Date.now());
+  const readLocalProfiles = async (botIds: string[]) => (
+    botIds.length ? getDbClient().drizzle.select({
+      id: botProfiles.id, status: botProfiles.status, avatar: botProfiles.avatar,
+      avatarColor: botProfiles.avatarColor, displayName: botProfiles.displayName, description: botProfiles.description,
+    }).from(botProfiles).where(inArray(botProfiles.id, [...new Set(botIds)])).all() : []
+  );
   return {
     dbMaintenance, captureMaintenance: s.captureMaintenance,
+    cloudChat: {
+      ossBaseUrl: () => endpoints().ossApiBaseUrl,
+      token,
+      outboundFetch: (url, init, beforeDispatch) => hostOutbound.outboundFetch(url, init, beforeDispatch),
+      listCompanionDevices: async () => await source.deviceLink?.()?.listCompanionDevices?.() ?? [],
+      readLocalProfiles,
+      publishAttachments(groupId, attachments) {
+        if (!source.current()) return;
+        s.eventHub.publish({
+          type: 'plugin_push',
+          channel: 'maker:bot-group:attachments-changed',
+          payload: { groupId, attachments },
+          ownerStamp: getActiveDataOwnerPushStamp(),
+        });
+      },
+    },
+    companionAvatar: {
+      blobStore: hostBlobStore,
+      ingestMedia: hostMediaIngest.ingestMedia,
+      remoteTransport() {
+        const link = source.deviceLink?.();
+        const deviceLinkBase = endpoints().deviceLinkApiBaseUrl;
+        if (!link?.invokeRemoteWorker || !deviceLinkBase) return null;
+        const apiFetch: MediaTransferPorts['deviceLinkApiFetch'] = <T>(
+          apiPath: string,
+          opts?: Parameters<MediaTransferPorts['deviceLinkApiFetch']>[1],
+        ) => s.serverApi<T>(apiPath, { ...opts, baseUrl: deviceLinkBase, cache: 'no-store', redactErrorDetails: true });
+        const transfer = createMediaTransfer({
+          fetch: (url, init) => hostOutbound.outboundFetch(url, init),
+          uploadFetch: (url, init) => hostOutbound.outboundFetch(url, init),
+          deviceLinkApiFetch: apiFetch,
+          officialDeviceLinkApiFetch: apiFetch,
+          requireAppCapability: () => undefined,
+          mediaRouteForUpload: () => mediaRoute,
+        });
+        return createHostRemoteAvatarTransport({
+          invokeRemoteWorker: link.invokeRemoteWorker.bind(link),
+          getRemoteLinkCloseEpoch: link.getRemoteLinkCloseEpoch?.bind(link),
+          downloadToBuffer: ossKey => transfer.downloadToBuffer(ossKey),
+          removeRemote: ossKey => transfer.removeRemote(ossKey),
+        });
+      },
+    },
     maintenance: {
       heldReason: s.hostWriteRefusal, queue: {
         profileHoldGeneration: s.inputQueue.profileHoldGeneration, isTurnRunning: s.inputQueue.isTurnRunning,

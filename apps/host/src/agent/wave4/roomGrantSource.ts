@@ -33,8 +33,16 @@ const declarations = {
   'maker:bot-group:plan-retry': 'execute',
   'maker:bot-group:plan-continue': 'execute',
   'maker:bot-group:plan-dismiss': 'execute',
+  'maker:chat-server:acceptInvite': 'join',
+  'maker:chat-server:createInvite': 'invite',
   'maker:chat-server:followThread': 'chat',
+  'maker:chat-server:manage': 'manage',
+  'maker:chat-server:mask': 'mask',
+  'maker:chat-server:mentions': 'mentions',
+  'maker:chat-server:ownedBots': 'actor',
+  'maker:chat-server:react': 'chat',
   'maker:chat-server:reply': 'chat',
+  'maker:chat-server:revokeInvite': 'invite',
   'maker:chat-server:shareToMain': 'chat',
   'maker:chat-server:listThreads': 'read',
   'maker:chat-server:previewInvite': 'preview',
@@ -43,18 +51,65 @@ const declarations = {
   'maker:chat-server:thread': 'thread',
 } as const;
 type Channel = keyof typeof declarations;
+type EffectiveAction = typeof declarations[Channel] | 'unarchive' | 'hide' | 'direct-read';
 const registrations = new WeakMap<DocumentRegistration, string>();
 function deny(): never { throwIpcError('PERMISSION_DENIED', 'Original room authorization required'); }
 
-function revisionOf(snapshot: Snapshot, room: string, self: string, action: typeof declarations[Channel]) {
+function resolveEffectiveAction(channel: Channel, input: unknown): EffectiveAction {
+  if (channel !== 'maker:chat-server:manage') return declarations[channel];
+  const record = input && typeof input === 'object' && !Array.isArray(input)
+    ? input as { action?: unknown } : null;
+  const action = record?.action && typeof record.action === 'object' && !Array.isArray(record.action)
+    ? record.action as { type?: unknown; archived?: unknown; action?: unknown; conversationKind?: unknown } : null;
+  switch (action?.type) {
+    case 'update':
+    case 'groupAvatar':
+    case 'lockTopic':
+    case 'transfer':
+    case 'dissolve':
+      return 'manage';
+    case 'archive':
+      return action.archived === false ? 'unarchive' : 'manage';
+    case 'hide':
+      return 'hide';
+    case 'member':
+      if (action.action === 'leave') return 'leave';
+      if (action.action === 'ban' || action.action === 'unban' || action.action === 'role') return 'manage';
+      return 'chat';
+    case 'read':
+      return action.conversationKind === 'direct' ? 'direct-read' : 'chat';
+    default:
+      return 'chat';
+  }
+}
+
+function isWritableCall(action: EffectiveAction, input: unknown): boolean {
+  if (action === 'preview' || action === 'read' || action === 'actor') return false;
+  if (action === 'thread') {
+    return !!input && typeof input === 'object' && 'markRead' in input && input.markRead === true
+      && !('before' in input && input.before);
+  }
+  if (action === 'mask') {
+    return !!input && typeof input === 'object' && 'action' in input && input.action !== undefined;
+  }
+  if (action === 'mentions') {
+    return !!input && typeof input === 'object' && 'readIds' in input && input.readIds !== undefined;
+  }
+  return true;
+}
+
+function revisionOf(snapshot: Snapshot, room: string, self: string, action: EffectiveAction) {
   const { room: group, members } = snapshot;
-  if (group.id !== room || group.archived !== false || group.dissolved_at || (group.state !== undefined && group.state !== 'joined')
+  const allowArchived = action === 'unarchive' || action === 'hide' || action === 'leave';
+  const allowDissolved = action === 'hide';
+  if (group.id !== room || (!allowArchived && group.archived !== false) || (!allowDissolved && group.dissolved_at)
+    || (group.state !== undefined && group.state !== 'joined')
     || !Number.isSafeInteger(group.revision) || group.revision < 1 || new Set(members.map(m => m.id)).size !== members.length) deny();
   const member = members.find(m => m.id === self);
   if (!member || member.kind !== 'human' || member.state !== 'joined' || member.ownerActorId !== self ||
     !['owner', 'admin', 'member', 'guest'].includes(member.role)) deny();
-  if (action === 'manage' && !chatGroupManagementActor(members, self)) deny();
-  if (member.role === 'guest' && action !== 'leave' && (member.guestAccess !== 'tools' &&
+  if ((action === 'manage' || action === 'unarchive') && !chatGroupManagementActor(members, self)) deny();
+  if (member.role === 'guest' && action !== 'leave' && action !== 'hide' && action !== 'direct-read' && (member.guestAccess !== 'tools' &&
     (member.guestAccess !== 'chat' || action === 'execute'))) deny();
   const access = members.filter(m => m.state === 'joined').map(m => {
     if (m.kind === 'bot' || m.role === 'guest' || m.accessRevision !== undefined || m.guestAccess !== undefined) {
@@ -74,12 +129,11 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
     const db = getCurrentDbClientSnapshot();
     if (registration !== original || !Object.hasOwn(declarations, channel) || !entry || !lease || !realm || !owner || db?.userId !== owner ||
       ctx.caller !== 'local' || !document || !assertCallerAuthorized || !registerReplyCheck || !onReplyFinished) deny();
-    const action = declarations[channel];
-    const room = action === 'create' || action === 'preview' ? undefined : chatId.parse(
+    const action = resolveEffectiveAction(channel, input);
+    const room = action === 'create' || action === 'preview' || action === 'join' || action === 'actor' ? undefined : chatId.parse(
       typeof input === 'string' ? input : input && typeof input === 'object' && 'groupId' in input ? input.groupId : undefined);
-    const writable = action !== 'preview' && action !== 'read' && (action !== 'thread' ||
-      !!input && typeof input === 'object' && 'markRead' in input && input.markRead === true && !('before' in input && input.before));
-    const admitted = captureDomainAdmission(ports.profile, lease);
+    const writable = isWritableCall(action, input);
+    const admitted = writable ? captureDomainAdmission(ports.profile, lease) : null;
     const signal = AbortSignal.any([scope.signal, ctx.signal, registration.signal]);
     let retired = false;
     const delivery = () => {
@@ -92,22 +146,29 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
       assertCallerAuthorized();
       scope.assertCurrent();
       if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
-      else admitted();
+      else if (admitted) admitted();
+      else lease.assertCurrent();
     };
-    const before = () => { delivery(); scope.assertBeforeCommit(); admitted(); };
+    const before = () => { delivery(); if (writable) { scope.assertBeforeCommit(); admitted!(); } };
     before();
-    const effects = new Map<string, { type: string; target?: string; archive: boolean; committed: boolean; observed: boolean }>();
+    const effects = new Map<string, {
+      type: string; target?: string; archive?: boolean; dissolve?: boolean; transfer?: boolean; botAccess?: boolean;
+      committed: boolean; observed: boolean;
+    }>();
     const invalidate = (change?: ChatChange) => {
       const data = change?.data as Record<string, unknown> | undefined;
       const id = change?.operationId ?? data?.operationId;
       const effect = typeof id === 'string' && effects.get(id);
-      if (effect && effect.type === change?.type && (data?.archived === undefined || data.archived === effect.archive)
+      if (effect && effect.type === change?.type
+        && (data?.archived === undefined || effect.archive === undefined || data.archived === effect.archive)
         && (!effect.target || effect.target === data?.actorId)
-        && !data?.dissolvedAt && data?.role === undefined && data?.accessRevision === undefined && data?.guestAccess === undefined
-        && (effect.target !== pin.self || data?.state === 'left')) effect.observed = true;
+        && (!data?.dissolvedAt || effect.dissolve === true)
+        && (data?.role === undefined || effect.transfer === true)
+        && ((data?.accessRevision === undefined && data?.guestAccess === undefined) || effect.botAccess === true)
+        && (effect.target !== pin.self || data?.state === 'left' || effect.transfer === true || effect.botAccess === true || change?.type === 'conversation.updated')) effect.observed = true;
       else retired = true;
     };
-    const pin = entry.retainRoomGrant(room, invalidate);
+    const pin = entry.retainRoomGrant(room, invalidate, action === 'direct-read' ? { kind: 'direct' } : undefined);
     const lifetime = AbortSignal.any([signal, pin.connection.signal]);
     const release = () => {
       retired = true;
@@ -117,7 +178,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
     lifetime.addEventListener('abort', release, { once: true });
     try {
       onReplyFinished(release);
-      const snapshot = await pin.prefetch(lifetime, before);
+      const snapshot = await pin.prefetch(lifetime, before, writable);
       before();
       const revision = room ? revisionOf(snapshot ?? deny(), room, pin.self, action) : action;
       const registrationId = registrations.get(registration) ?? randomUUID();
@@ -138,17 +199,57 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
         pin.assertWritable();
       };
       const authority = Object.freeze({ principal, requestId, receiptLifetime: pin.connection.signal,
-        assertReadable, assertWritable });
+        assertReadable, assertWritable, assertDeliveryCurrent: assertReadable });
       const capture: Capture = (request, id) => {
         if (request !== ctx) deny();
         assertReadable(id);
         return { authority, revision, assertGrantCurrent };
+      };
+      const trackDispatch = (route: string, method: string, body: unknown) => {
+        if (action === 'leave' && effects.size) deny();
+        assertWritable(room);
+        const data = body as Record<string, unknown> | undefined;
+        const id = data?.operationId;
+        if (typeof id !== 'string' || !room) return () => {};
+        const patch = method === 'PATCH' && route === '/conversations/' + room;
+        const members = method === 'POST' && route === '/conversations/' + room + '/members';
+        const dissolve = method === 'POST' && route === '/conversations/' + room + '/dissolve';
+        const transfer = method === 'POST' && route === '/conversations/' + room + '/transfer';
+        const botAccess = method === 'POST' && route === '/conversations/' + room + '/bot-access';
+        const nickname = method === 'POST' && route === '/conversations/' + room + '/nickname';
+        const assistantDevice = method === 'POST' && route === '/conversations/' + room + '/assistant-device';
+        let effect: {
+          type: string; target?: string; archive?: boolean; dissolve?: boolean; transfer?: boolean; botAccess?: boolean;
+          committed: boolean; observed: boolean;
+        } | undefined;
+        if (patch && (action === 'manage' || action === 'unarchive' || action === 'leave')) {
+          effect = { type: 'conversation.updated', archive: data?.archived === true, committed: false, observed: false };
+        } else if (members && (action === 'manage' || action === 'chat' || (action === 'leave' && data?.action === 'leave'))) {
+          effect = { type: 'membership.changed', target: String(data?.actorId), transfer: typeof data?.transferOwnerTo === 'string', committed: false, observed: false };
+        } else if (dissolve && action === 'manage') {
+          effect = { type: 'conversation.updated', dissolve: true, committed: false, observed: false };
+        } else if (transfer && (action === 'manage' || action === 'leave')) {
+          effect = { type: 'membership.changed', target: String(data?.actorId), transfer: true, committed: false, observed: false };
+        } else if (botAccess && (action === 'manage' || action === 'chat')) {
+          effect = { type: 'membership.changed', target: String(data?.actorId), botAccess: true, committed: false, observed: false };
+        } else if (nickname && (action === 'manage' || action === 'chat')) {
+          effect = { type: 'membership.changed', target: String(data?.actorId), committed: false, observed: false };
+        } else if (assistantDevice && (action === 'manage' || action === 'chat')) {
+          effect = { type: 'conversation.updated', committed: false, observed: false };
+        }
+        if (effect) effects.set(id, effect);
+        return () => { if (effect) effect.committed = true; };
       };
       assertGrantCurrent();
       registerReplyCheck(() => { try { assertGrantCurrent(); return true; } catch { return false; } });
       let used = false;
       return {
         capture,
+        authority,
+        revision,
+        snapshot,
+        writable,
+        onDispatch: trackDispatch,
         run<T>(execute: () => T) {
           assertGrantCurrent();
           if (used) deny();
@@ -158,19 +259,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
             verify(next) {
               if (!room || revisionOf(next, room, pin.self, action) !== revision) deny();
             },
-            onDispatch(route, method, body) {
-              if (action === 'leave' && effects.size) deny();
-              assertWritable(room);
-              const patch = method === 'PATCH' && route === '/conversations/' + room;
-              const members = method === 'POST' && route === '/conversations/' + room + '/members';
-              const data = body as Record<string, unknown> | undefined;
-              const id = data?.operationId;
-              const effect = { type: patch ? 'conversation.updated' : 'membership.changed',
-                target: members ? String(data?.actorId) : undefined, archive: data?.archived === true, committed: false, observed: false };
-              if (typeof id === 'string' && ((patch && (action === 'manage' || action === 'leave')) ||
-                (members && (action === 'manage' || (action === 'leave' && data?.action === 'leave'))))) effects.set(id, effect);
-              return () => { effect.committed = true; };
-            },
+            onDispatch: trackDispatch,
           }, execute);
         },
       };

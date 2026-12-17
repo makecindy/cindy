@@ -587,7 +587,8 @@ export function createHostServer(input) {
           () => deps.readSessionOwnerStamp?.(),
           () => request.aborted || response.destroyed,
         ) : undefined;
-        const avatarEdit = url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL) && isTrustedNativeClient();
+        const avatarEdit = (url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL)
+          || url.pathname === hostIpcPath('maker:chat-server:manage')) && isTrustedNativeClient();
         const body = await readJson(request, avatarEdit ? PROFILE_UPDATE_BODY_LIMIT
           : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined);
         if (deletionControl && deps.isOwnerReady?.() === false &&

@@ -30,7 +30,7 @@ test('cloud queries and thread writes retain their native contracts alongside th
     assert.equal(entry.awaitsAcceptedWork === true, writes);
   }
   for (const action of ['status', 'mask', 'mentions', 'ownedBots', 'acceptInvite', 'createInvite', 'manage', 'react', 'revokeInvite'])
-    assert.equal(findHostIpcEntry(prefix + action), undefined);
+    assert.equal(entries.some(entry => entry.channel === prefix + action), false);
   for (const action of ['create', 'update', 'set-members', 'delete', 'continue', 'stop'])
     assert.equal(findHostIpcEntry('maker:bot-group:' + action), undefined);
   for (const channel of [prefix + 'reply', 'maker:bot-group:plan-start']) {

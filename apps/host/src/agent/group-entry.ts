@@ -30,7 +30,7 @@ import type { RoomExecution } from '../../../desktop/src/main/maker-ipc/chatExec
 import { RequestNotSentError } from '../../../desktop/src/main/serverApiClient.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import { botGroupStopRunEpoch, readBotGroupThreadShareCard, type BotGroupDetail } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, readBotGroupThreadShareCard, type BotGroupDetail } from '@cindy/maker-shared/botGroupChat';
 import { botGroupListMessage, readBotGroupListMessagePage } from '@cindy/maker-shared/botGroupPresentation';
 import { createConversationListState, InvalidConversationListReceipt } from '@cindy/maker-shared/chatConversationList';
 import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
@@ -1194,7 +1194,41 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (!disposed && endpoint) return readChatGroupSendReceipt(endpoint, input, assertCurrent);
     },
     captureConnectionLifetime,
-    retainRoomGrant(room: string | undefined, invalidate: (change?: ChatChange) => void) {
+    knownPersonalMask: () => BOT_GROUP_PERSONAL_REPLIES_ENABLED && (activeIdentity ?? latestIdentity)?.me?.capabilities?.personalMask === 1,
+    personalList: () => personalList,
+    emitChanged: (groupId: string) => { clearGroupReads(groupId); ports.changed?.(groupId); },
+    subscribeRoom(groupId: string) {
+      const actor = (activeIdentity ?? latestIdentity)?.self;
+      if (actor) changes?.watchRoom(actor, groupId, '0');
+    },
+    async cleanupDetachedRoom(groupId: string) {
+      clearGroupReads();
+      if (execution?.current()) await execution.cleanupDetachedRoom(groupId).catch(() => undefined);
+    },
+    cancelMessageEdits(groupId: string, messageId: string | null | undefined) {
+      if (execution?.current() && messageId) execution.cancelMessageEdits(groupId, messageId);
+    },
+    checkRoomLeases(groupId: string, scope?: 'own') {
+      if (execution?.current()) execution.checkRoomLeases(groupId, scope);
+    },
+    companionCanClaim: (botId: string) => ports.execution?.companionCanClaim?.(botId) ?? true,
+    async retryAttachment(groupId: string, mediaId: string, name: string, assertWritable: () => void) {
+      const endpoint = ports.endpoint?.();
+      if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+      const current = captureScope();
+      const check = () => { assertWritable(); if (!current()) throw new Error('OWNER_CHANGED'); };
+      const api: ChatRequest = <T>(route: string, method = 'GET', body?: unknown, actorId?: string) =>
+        ports.request<T>(route, new AbortController().signal, method, body, actorId, check, method === 'GET', undefined, check);
+      const media = createHostCompanionMedia(api, () => { try { check(); return true; } catch { return false; } }, endpoint,
+        (url, init) => hostOutbound.outboundFetch(url, init, check));
+      try {
+        const attachment = await media.download(groupId, mediaId, { forceRetry: true, assertWritable: check });
+        return { ...attachment, ...(name && !attachment.name ? { name } : {}) };
+      } finally {
+        await media.dispose();
+      }
+    },
+    retainRoomGrant(room: string | undefined, invalidate: (change?: ChatChange) => void, options?: { kind?: 'group' | 'direct' }) {
       if (!changes) throw Error('CHAT_UNAVAILABLE');
       const initial = captureScope(false);
       const hold = ports.profileHoldGeneration();
@@ -1209,8 +1243,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       };
       return {
         ...pin, check, assertWritable,
-        async prefetch(signal: AbortSignal, authorize: () => void) {
-          const before = () => { signal.throwIfAborted(); authorize(); assertWritable(); };
+        async prefetch(signal: AbortSignal, authorize: () => void, writable = true) {
+          const before = () => { signal.throwIfAborted(); authorize(); if (writable) assertWritable(); else check(); };
           const get: ChatRequest = async <T>(route: string) => {
             before();
             const value = await ports.request<T>(route, signal, 'GET', undefined, undefined, before, true, undefined, before);
@@ -1221,7 +1255,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           if (actor.kind !== 'human' || actor.disabled || chatId.parse(actor.id) !== pin.self ||
               actor.externalId !== getActiveDataOwnerPushStamp().dataOwnerId) throw Error('IDENTITY_MISMATCH');
           if (!room) return;
-          const snapshot = await validatedSnapshot(get, chatId.parse(room));
+          const snapshot = await validatedSnapshot(get, chatId.parse(room), options?.kind ?? 'group');
           await pin.subscribe(snapshot.cursor);
           before();
           return snapshot;
