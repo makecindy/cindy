@@ -419,6 +419,7 @@ async function submit(options: {
   activePluginEngine?: ActivePluginEngine | null;
   dlPluginEngine?: PluginEngineSelection | null;
   workingDir?: string;
+  writableDirs?: string[];
   finishPluginCheckout?: (request: { name: string; sourceBranch: string }) => Promise<void>;
   onFirstSend?: () => void;
   toastError?: ReturnType<typeof vi.fn>;
@@ -712,7 +713,7 @@ async function submit(options: {
     remoteDraftPermissionForDevice: options.remoteDraftPermissionForDevice ?? null,
     effectiveRemoteHostId: options.remoteHostId, effectiveAgentDeviceId: options.agentDeviceId,
     effectiveWorkingDir: options.workingDir ?? (hasWorktree || options.worktree ? baseRepo : options.remoteHostId ? '/remote/project' : null),
-    effectiveExtraDirs: [], effectiveWritableDirs: [], effectiveFastMode: false, effectivePlanMode: false,
+    effectiveExtraDirs: [], effectiveWritableDirs: options.writableDirs ?? [], effectiveFastMode: false, effectivePlanMode: false,
     effectiveDeviceLinkDeviceId: options.deviceId, effectiveDeviceLinkDeviceName: options.deviceName ?? options.deviceId,
     catalogDeviceId: modelCatalogKey(options.agentDeviceId ?? options.deviceId, options.catalogHostDeviceId),
     agentCatalogProviders: providers, deviceProvidersLoading: false, deviceProvidersUnsupported: false,
@@ -752,7 +753,7 @@ async function submit(options: {
     remoteProjectsStore,
     createSession, rememberCreatedWorkspace: vi.fn(), beginPendingCreatedWorkspace: vi.fn(() => null), endPendingCreatedTaskWorkspace: vi.fn(), carryDraftFavoriteAnchorToSession: noop,
     clearPendingLocalWorkdirModelRestore: vi.fn(),
-    makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
+    makerChatStore: { setSessionRuntime: vi.fn(), sendMessage, autoNameSession: noop },
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
     sessionsStore: { patchLocal: vi.fn(), setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
     prepareProvisionalDraftForSend: (args: { id: string }) => args.id,
@@ -4247,6 +4248,27 @@ describe('plugin engine draft collaboration', () => {
     expect(result.listAgentSkills).not.toHaveBeenCalled();
     expect(result.sendMessage).toHaveBeenCalledOnce();
     expect(result.sendMessage.mock.calls[0][1]).toBe('/cindy-plugin-creator hello');
+  });
+});
+
+describe.each([
+  { writableDirs: [] },
+  { writableDirs: ['/fixture/extra'] },
+])('first send with writable directories $writableDirs', ({ writableDirs }) => {
+  it.each([
+    { workingDir: '/remote/project', remoteHostId: 'ssh-host', expected: 'ssh-host' },
+    { workingDir: '/fixture/repo', remoteHostId: undefined, expected: null },
+    { workingDir: '', remoteHostId: 'ssh-host', expected: null },
+  ])('sets the host before sending in "$workingDir" with host $remoteHostId', async ({ workingDir, remoteHostId, expected }) => {
+    const result = await submit({ workingDir, remoteHostId, writableDirs });
+    const { setSessionRuntime } = result.environment.makerChatStore;
+    expect(result.errors).toEqual([]);
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+    expect(setSessionRuntime).toHaveBeenCalledOnce();
+    expect(setSessionRuntime).toHaveBeenCalledWith(
+      result.sendMessage.mock.calls[0][0], expect.objectContaining({ remoteHostId: expected }),
+    );
+    expect(setSessionRuntime).toHaveBeenCalledBefore(result.sendMessage);
   });
 });
 
