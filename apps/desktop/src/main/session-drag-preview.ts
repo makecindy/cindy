@@ -42,7 +42,7 @@ function createSessionDragPreviewWindow(label: string, palette: SessionDragPrevi
       navigateOnDragDrop: false,
     },
   });
-  preview.setIgnoreMouseEvents(true, { forward: true });
+  preview.setIgnoreMouseEvents(true);
   preview.setAlwaysOnTop(true, 'floating', 1);
 
   let resolveReady: () => void = () => undefined;
@@ -58,6 +58,7 @@ function createSessionDragPreviewWindow(label: string, palette: SessionDragPrevi
       )}`,
     )
     .catch((error: unknown) => {
+      if (preview.isDestroyed()) return resolveReady();
       log.warn('session drag preview failed to load', {
         errorName: error instanceof Error ? error.name : typeof error,
       });
@@ -71,7 +72,7 @@ function createSessionDragPreviewWindow(label: string, palette: SessionDragPrevi
     setOpacity: (opacity: number) => preview.setOpacity(opacity),
     showInactive: () => preview.showInactive(),
     hide: () => preview.hide(),
-    close: () => preview.close(),
+    close: () => preview.destroy(),
   };
 }
 
