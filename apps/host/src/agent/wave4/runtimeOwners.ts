@@ -72,6 +72,7 @@ import { createOfficialAndTeammateRuntime, type ImOwnerPorts } from './officialA
 import type { createHostModelAccess } from '../model-access.js';
 import { bindGitReviewWriteSource, type GitReviewSourceWrite } from '../m10/gitReviewWriteSource.js';
 import type { MediaDocument, createMediaDraftProtector } from './mediaDraftProtector.js';
+import { createTaskSharingCore, type TaskSharingPorts } from './taskSharingCore.js';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
 
@@ -117,7 +118,7 @@ export interface Wave4Scope extends RequestDocumentScope {
   assertBeforeCommit(): void;
 }
 
-type ExternalArea = 'maintenance' | 'im' | 'deviceOps' | 'workerLifecycle' | 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
+type ExternalArea = 'maintenance' | 'im' | 'deviceOps' | 'taskSharing' | 'workerLifecycle' | 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
 type RequestOperation = (payload: unknown) => Promise<unknown>;
 type CaptureOperation = (operation: string, request: Request, scope: Wave4Scope) => RequestOperation | null;
 
@@ -659,6 +660,7 @@ export interface BatchTwoPorts {
   personal(name: string, payload: unknown, grant: Wave4Scope): Promise<unknown>;
   listAdoptable(): Promise<unknown>;
   assertImOwner(): void;
+  taskSharing?: Omit<TaskSharingPorts, 'profileDir' | 'admission' | 'profileHoldGeneration' | 'assertWritable' | 'readOwnerStamp' | 'isOwnerBoundaryPending' | 'heldReason' | 'orca' | 'captureDeviceAuthority'>;
 }
 type BatchTwoNative = {
   localRooms?: Rooms['local'];
@@ -700,9 +702,22 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   let android: ReturnType<typeof createDeviceLocalRuntime> | undefined;
   let team: ReturnType<typeof createMemberControlRuntime> | undefined;
   let drafts: ReturnType<typeof createSessionRecordsRuntime> | undefined;
+  let sharing: ReturnType<typeof createTaskSharingCore> | undefined;
   const device = () => android ??= createDeviceLocalRuntime({ ...local, selfDeviceId: input.device, android: input.android });
   const members = () => team ??= createMemberControlRuntime({ ...local, ...input.members });
   const composer = () => drafts ??= createSessionRecordsRuntime(local);
+  const taskSharing = () => sharing ??= createTaskSharingCore({
+    profileDir: profile,
+    admission,
+    profileHoldGeneration: holdGeneration,
+    assertWritable: ports.assertWritable,
+    readOwnerStamp: ports.readOwnerStamp,
+    isOwnerBoundaryPending: ports.isOwnerBoundaryPending,
+    heldReason: ports.heldReason,
+    orca: ports.orca,
+    captureDeviceAuthority: input.captureDeviceAuthority,
+    ...(input.taskSharing ?? {}),
+  });
   const files = bindProviderAndPreferenceSources(() => ({
     sessionControl: { profile: lease.profile, current: admission }, readOwner: ports.readOwnerStamp,
     holdGeneration, outbound: input.outbound,
@@ -897,6 +912,17 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     const origin = { admission, holdGeneration, readOwner: ports.readOwnerStamp,
       isDocumentCurrent(id: string) { grant.assertCurrent(); return id === grant.registration.document; } };
     if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant);
+    if (area === 'taskSharing' && !remote) {
+      switch (name) {
+        case 'shared-task:account':
+        case 'maker:shared-task':
+          return value => taskSharing().sharedTaskCommand(req, grant, name, args(value)[0]);
+        case 'maker:session:enable-orca':
+          return value => taskSharing().enableOrca(req, grant, args(value)[0], args(value)[1]);
+        case 'create-project-from-task:create':
+          return value => taskSharing().createProjectFromTask(req, grant, args(value)[0]);
+      }
+    }
     if (area === 'deviceOps') {
       switch (name) {
         case 'maker:android:status': return () => device().status(req);
@@ -940,7 +966,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     team?.retire();
     const drain = drafts?.retire();
     try {
-      await Promise.all([queue, drain, teammate?.beginBotImRetirement()]);
+      await Promise.all([queue, drain, sharing?.close(), teammate?.beginBotImRetirement()]);
     } finally { await teammate?.stopBotImConnections(); }
   } };
 }

@@ -124,6 +124,18 @@ export function createInteractionBroker(deps) {
         .map(({ request, boundaryRequest, persistId }) => ({ requestId: request.requestId,
           request: { ...boundaryRequest, ...(persistId ? { persistId } : {}) } }));
     },
+    findPending(requestId) {
+      const entry = pending.get(String(requestId ?? ''));
+      if (!entry || !isCurrent(entry)) return undefined;
+      const { request } = entry;
+      return {
+        sessionId: entry.binding.sessionId,
+        kind: request.kind,
+        ...(typeof request.toolName === 'string' ? { toolName: request.toolName } : {}),
+        ...(Array.isArray(request.suggestions) ? { suggestions: request.suggestions } : {}),
+        ...(request.hostOwnedConfirmation === true ? { hostOwnedConfirmation: true } : {}),
+      };
+    },
     takeForChannel(sessionId) {
       const entries = [];
       for (const entry of pending.values()) {

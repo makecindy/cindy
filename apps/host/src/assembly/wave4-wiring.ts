@@ -12,7 +12,10 @@ type BatchTwoInput = Parameters<typeof batchTwoSources>[1];
 type BatchThreeInput = Parameters<typeof batchThreeSources>[1];
 type Store = Awaited<ReturnType<typeof createCredentialStore>>;
 type AccountAuth = Parameters<typeof batchAccount>[3];
-type CompanionDeviceLister = { listCompanionDevices: BatchTwoInput['listCompanionDevices'] };
+type CompanionDeviceLister = {
+  listCompanionDevices: BatchTwoInput['listCompanionDevices'];
+  captureSharedTaskTransport?: NonNullable<BatchTwoInput['captureSharedTaskTransport']>;
+};
 
 export interface Wave4WiringDeps {
   currentDeviceId(): string | null | undefined;
@@ -88,7 +91,12 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         auxiliary: input.auxiliary,
         members: input.members,
         appPath: path.dirname(input.layout.drizzleDir),
+        configDir: input.layout.configDir,
         plugins: input.plugins,
+        captureSharedTaskTransport: () => {
+          const link = input.deviceLink();
+          return input.current() ? (link?.captureSharedTaskTransport?.() ?? null) : null;
+        },
         listCompanionDevices: () => {
           const link = input.deviceLink();
           if (!input.current() || !link) throwIpcError('PRECONDITION_FAILED', 'Device link unavailable');

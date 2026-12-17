@@ -20,6 +20,7 @@ import { readTeammateProjectMode } from '../../../../desktop/src/main/maker-ipc/
 import { ownTeammateProjectPrimaryModel, readOwnTeammateProject } from '../../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { createHostGroupChatRequest } from '../../agent/group-chat-request.js';
+import { createHostSessionMovePorts } from '../../agent/session-move.js';
 import type { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import path from 'node:path';
 import { HOOK_CONTROL_EVENT } from '../../../../desktop/src/shared/hookControlIpc.js';
@@ -38,7 +39,8 @@ import { getActiveCatalog, getActiveCatalogRevision, setActiveCatalog, setDiscov
 import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/maker-host/codexModelMapping.js';
 import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
-import { hostOutbound } from '../../outbound.mjs';
+import WebSocket from 'ws';
+import { createHostWebSocketAgent, hostOutbound } from '../../outbound.mjs';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, writeAppearanceSettingsPatch } from '../../profile-settings.mjs';
@@ -381,6 +383,16 @@ type BatchSource = SharedWiringServices & Omit<NonNullable<BatchOnePorts['market
   readonly companionAssembly: ReturnType<NonNullable<BatchOnePorts['records']>['companion']>;
   readonly orca: ReturnType<NonNullable<BatchOnePorts['sessions']>['orca']>;
   readonly plugins: ReturnType<NonNullable<BatchOnePorts['plugin']>>;
+  readonly hostSessionStop?: { readonly busy?: { forIdleClose(id: string): boolean } };
+  readonly interactionBroker?: {
+    findPending?(requestId: string): {
+      sessionId: string;
+      kind: string;
+      toolName?: string;
+      suggestions?: unknown[];
+      hostOwnedConfirmation?: boolean;
+    } | undefined;
+  };
 };
 
 function missing(): never {
@@ -569,6 +581,8 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
   auxiliary: HostAuxiliaryModels;
   members: BatchTwoPorts['members'];
   listCompanionDevices: BatchTwoPorts['setup']['listCompanionDevices'];
+  captureSharedTaskTransport?: () => ReturnType<ReturnType<typeof createHostDeviceLink>['captureSharedTaskTransport']>;
+  configDir?: string;
 }): BatchTwoPorts {
   const { agentGraph: graph, inputQueue: queue, telegram, currentDeviceId: device, plugins, profileDir } = s;
   const check = () => {
@@ -624,6 +638,78 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
     official: { isCompanionShadowed, publish: payload =>
       publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload }) },
     assertImOwner: original, listAdoptable: () => original().listAdoptable(),
+    taskSharing: {
+      sessionBusy: () => s.hostSessionStop?.busy?.forIdleClose ?? null,
+      moveSession: createHostSessionMovePorts({
+        profileDir,
+        getMakerIfReady: () => s.agentGraph?.maker ?? null,
+        isTurnRunning: id => s.inputQueue.isTurnRunning(id),
+        closeRuntime: id => s.inputQueue.closeRuntime(id),
+        publish: event => s.eventHub.publish(event),
+      }).move,
+      publishSessionUpdated: (sessionId, patch, status, ownerStamp) => {
+        s.eventHub.publish({ type: 'session_changed', action: 'update', sessionId, patch, status, ownerStamp });
+      },
+      publishProjectAliasesChanged: ownerStamp => {
+        s.eventHub.publish({ type: 'plugin_push', channel: 'local-db:project-aliases:changed', payload: undefined, ownerStamp });
+      },
+      warn: (message, meta) => s.hostLog.warn(message, meta),
+      sharedTasks: {
+        deviceId: () => { check(); return s.currentDeviceId === device ? device : null; },
+        realm: () => s.account.realm === 'cn' || s.account.realm === 'global' ? s.account.realm : hostPackageRegion(),
+        credentials: authorize => s.captureOwnerCredentials?.('codec', authorize) ?? null,
+        transport: () => source.captureSharedTaskTransport?.() ?? null,
+        network: {
+          selection: () => {
+            const activeRealm = s.account.realm === 'cn' || s.account.realm === 'global' ? s.account.realm : hostPackageRegion();
+            const endpoints = readAuthEndpoints(activeRealm, source.configDir ?? s.layout?.configDir);
+            return {
+              subject: s.accountUser?.id ?? s.runtime.owner ?? null,
+              realm: activeRealm,
+              app: activeRealm === 'cn' ? 'cindycn' : 'cindy',
+              serverRoot: endpoints.deviceLinkApiBaseUrl ?? '',
+              authApiBaseUrl: endpoints.authApiBaseUrl,
+              encryptedActive: false,
+              allowLegacy: true,
+              service: null,
+            };
+          },
+          displayName: () => s.accountUser?.name ?? s.accountUser?.email ?? readHostDeviceName() ?? null,
+          member: async (_route, guard) => {
+            guard();
+            throwIpcError('UNSUPPORTED_CAPABILITY', 'Encrypted sharing member client unavailable');
+          },
+          serverApi: s.serverApi,
+          outboundFetch: (input, init, beforeDispatch) => hostOutbound.outboundFetch(input, init, beforeDispatch),
+          openSocket: async (url, options, guard) => {
+            guard();
+            const agent = await createHostWebSocketAgent(url);
+            guard();
+            return new WebSocket(url, { headers: options?.headers, agent } as WebSocket.ClientOptions) as never;
+          },
+        },
+        queue: (sessionId, clientId) => {
+          const items = queue?.projection?.(sessionId)?.items;
+          const item = Array.isArray(items) ? items.find((entry: { clientId?: unknown }) => entry?.clientId === clientId) : undefined;
+          return item as ReturnType<NonNullable<NonNullable<BatchTwoPorts['taskSharing']>['sharedTasks']>['queue']>;
+        },
+        interaction: requestId => {
+          const match = s.interactionBroker?.findPending?.(requestId);
+          if (!match) return undefined;
+          const kind = match.kind;
+          if (kind !== 'permission' && kind !== 'ask_user_question' && kind !== 'plan_review') return undefined;
+          return {
+            sessionId: match.sessionId,
+            kind,
+            ...(typeof match.toolName === 'string' ? { toolName: match.toolName } : {}),
+            ...(Array.isArray(match.suggestions) ? { suggestions: match.suggestions } : {}),
+            ...(match.hostOwnedConfirmation === true ? { hostOwnedConfirmation: true } : {}),
+          };
+        },
+        changed: id => publish({ type: 'plugin_push', channel: 'shared-task:changed', payload: { sharedTaskId: id } }),
+        refreshFailed: error => s.hostLog.warn('shared task refresh failed', { error: error instanceof Error ? error.message : String(error) }),
+      },
+    },
     async personal(name, payload, grant) {
       const runtime = original();
       const scope = { nativeClient: true, assertWritable() { grant.assertBeforeCommit(); original(); },
