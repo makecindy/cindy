@@ -283,11 +283,15 @@ fn fragment(bytes: &[u8]) -> Result<&str> {
         .ok_or(INVALID)
 }
 
+fn windows_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
 fn prepare(value: &Value) -> Result<Vec<Block>> {
     let mut blocks = Vec::new();
     let get = |k: &str| value.get(k).and_then(Value::as_str);
     if let Some(text) = get("text").or_else(|| get("url")) {
-        let bytes = text
+        let bytes = windows_lines(text)
             .encode_utf16()
             .chain([0])
             .flat_map(u16::to_le_bytes)
@@ -498,6 +502,13 @@ mod tests {
         let value = "<b>\u{4e2d}\u{1f600}</b>";
         assert_eq!(fragment(html_block(value).as_bytes()).unwrap(), value);
         assert!(fragment(b"StartFragment:88\nEndFragment:99\n").is_err());
+    }
+    #[test]
+    fn text_uses_windows_line_endings_once() {
+        assert_eq!(
+            windows_lines("\u{4e00}\n\u{4e8c}\r\n\n\u{1f600}\r"),
+            "\u{4e00}\r\n\u{4e8c}\r\n\r\n\u{1f600}\r"
+        );
     }
     #[test]
     fn image_roundtrip_and_bounds() {
