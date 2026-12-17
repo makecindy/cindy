@@ -50,6 +50,8 @@ import {
   readMemoryEntriesTask,
 } from './memoryEntriesRoute';
 import type { SettingsSearchContext } from './settingsSearchTypes';
+import { useSettingsTarget } from './settingsTarget';
+import { isProviderCardVisible } from './imBotVisibility';
 import { useSettingsSectionTarget } from './useSettingsSectionTarget';
 import { SettingsSubpageBackContext, useSettingsEscape } from './useSettingsEscape';
 import { UserProfileCard } from './UserProfileCard';
@@ -138,6 +140,28 @@ export function SettingsView() {
   return <SettingsViewContent key={`${mode}:${dataOwnerId ?? 'none'}`} />;
 }
 
+function useOfficialWecomVisible(mode: SettingsSearchContext['mode']) {
+  const { api } = useSettingsTarget();
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const { hookControl } = api;
+    if (mode !== 'cloud' || !hookControl) return;
+    let acceptSnapshot = true;
+    const unsubscribe = hookControl.onStatusChanged((hook) => {
+      acceptSnapshot = false;
+      setVisible(isProviderCardVisible(hook.wecom));
+    });
+    void hookControl.get().catch(() => null).then((snapshot) => {
+      if (acceptSnapshot) setVisible(isProviderCardVisible(snapshot?.hook.wecom));
+    });
+    return () => {
+      acceptSnapshot = false;
+      unsubscribe();
+    };
+  }, [api, mode]);
+  return visible;
+}
+
 function SettingsViewContent() {
   const { locale } = useLocale();
   const { wallpaperId, customWallpaperUrl } = useWallpaperSettings();
@@ -170,6 +194,7 @@ function SettingsViewContent() {
   const { t } = useTranslation();
   const [searchActivation, setSearchActivation] = useState(0);
   const { mode, dataOwnerId, user } = useAuth();
+  const officialWecomVisible = useOfficialWecomVisible(mode);
   const canAccessCloudInstances = useCloudInstanceAccess() === 'allowed';
   const managedCloudInstance = window.electronAPI?.hostSettings?.hostOwned === true;
   const menuWidth = outletContext?.sidebarWidth ?? DEFAULT_SETTINGS_MENU_WIDTH;
@@ -444,6 +469,7 @@ function SettingsViewContent() {
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     hostClientMode: window.electronAPI?.hostClientMode,
     linuxTrayCardAvailable: linuxTrayCard.available,
+    officialWecomVisible,
     voiceRefinementEnabled,
     voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
     waylandGlobalShortcuts: {
@@ -472,7 +498,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, waylandGlobalShortcuts.isHyprland, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, officialWecomVisible, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, waylandGlobalShortcuts.isHyprland, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));

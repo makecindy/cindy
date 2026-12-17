@@ -3,14 +3,21 @@ import { randomUUID } from 'node:crypto';
 import { ghostPreviewUrlAllowed, type InstalledGhost } from '../../shared/ghost.js';
 import type { PluginPageFetchResult } from '@cindy/device-link';
 
+interface PreviewResponse {
+  status: number;
+  mime: string;
+  bytes: Uint8Array;
+  redirectedUrl?: string;
+}
+
 export type MobilePreviewReader = (
   url: string,
   assertCurrent: () => void,
-) => Promise<{ status: number; mime: string; bytes: Uint8Array }>;
+) => Promise<PreviewResponse>;
 export class MobilePluginPreview {
   private readonly responses = new Map<
     string,
-    { id: string; status: number; mime: string; bytes: Uint8Array }
+    PreviewResponse & { id: string }
   >();
   private readonly pending = new Map<string, Promise<void>>();
   private totalBytes = 0;
@@ -81,6 +88,7 @@ export class MobilePluginPreview {
       status: response.status,
       base64: Buffer.from(response.bytes.subarray(offset, end)).toString('base64'),
       revision: response.id,
+      ...(response.redirectedUrl ? { redirectedUrl: response.redirectedUrl } : {}),
       ...(end < response.bytes.byteLength ? { nextOffset: end } : {}),
     };
   }
@@ -96,7 +104,8 @@ export async function readMobilePreview(
   url: string,
   assertCurrent: () => void,
   fetcher: typeof fetch = directFetch,
-) {
+): Promise<PreviewResponse> {
+  const requested = url;
   const origin = new URL(url).origin;
   for (let hop = 0; hop < 5; hop++) {
     assertCurrent();
@@ -111,7 +120,8 @@ export async function readMobilePreview(
       const next = new URL(response.headers.get('location')!, url);
       if (next.origin !== origin || next.username || next.password)
         throw new Error('PREVIEW_ORIGIN_DENIED');
-      url = next.href;
+      const fragmentIndex = url.indexOf('#');
+      url = next.href.includes('#') || fragmentIndex < 0 ? next.href : next.href + url.slice(fragmentIndex);
       continue;
     }
     const reader = response.body?.getReader(),
@@ -139,6 +149,7 @@ export async function readMobilePreview(
       status: response.status,
       mime: response.headers.get('content-type')?.split(';')[0] ?? 'application/octet-stream',
       bytes,
+      ...(url !== requested ? { redirectedUrl: url } : {}),
     };
   }
   throw new Error('PREVIEW_REDIRECT_LIMIT');

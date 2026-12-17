@@ -220,6 +220,7 @@ describe('Host main.ts wiring', () => {
   it('loads boot-env first and boot-settings right after it', () => {
     const imports = read(path.join(hostSrc, 'main.ts')).split('\n').filter(line => line.startsWith('import '));
     assert.deepEqual(imports.slice(0, 2), ["import './boot-env.js';", "import './boot-settings.js';"]);
+    assert.equal(imports[2], "import './boot-cli.js';");
   });
 
   it('builds every Cindy auth client on hostAuthFetch', () => {

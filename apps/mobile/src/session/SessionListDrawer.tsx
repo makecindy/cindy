@@ -28,10 +28,13 @@ import { useWallpaper } from '@/theme/wallpaper';
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
 const DRAWER_CLOSE_VELOCITY = -800;
 const DRAWER_EXIT_SPRING_WATCHDOG_MS = 1000;
+const FLOATING_MODAL_SETTLE_TIMEOUT_MS = 600;
 const DRAWER_OPEN_DISTANCE_RATIO = 1 / 3;
 const DRAWER_OPEN_VELOCITY = 800;
 const DRAWER_STRETCH = 120;
 const DRAWER_HOME_TRAVEL = 96;
+
+type FloatingModalPhase = 'idle' | 'presenting' | 'presented' | 'dismissing';
 
 export function rubberBand(offset: number): number {
   'worklet';
@@ -152,7 +155,7 @@ export function SessionListDrawer(props: ComponentProps<typeof SessionListDrawer
 }
 
 export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, currentBotId, currentGroupId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
-  onClose, onClosed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight, onColumnReady, retainPresentation = false, immediateExit = false,
+  onClose, onClosed, onModalDismissed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight: requestedRetainedHeight, onColumnReady, retainPresentation = false, immediateExit = false,
 }: {
   currentSessionId: string;
   currentDeviceId?: string;
@@ -167,6 +170,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   retainedHeight?: number;
   onClose(): void;
   onClosed?(): void;
+  onModalDismissed?(): void;
   onColumnReady?(): void;
   onSelectSession?(item: RemoteSessionListItem): void;
   runNavigation(action: () => void): void;
@@ -201,6 +205,8 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const panelWidth = Math.max(1, shownWidth + insets.left);
   const dismissingRef = useRef(false);
   const [mounted, setMounted] = useState(open);
+  const retainedHeight = requestedRetainedHeight
+    ?? (persistent && sharedList ? Math.max(1, window.height - (topInset ?? insets.top)) : undefined);
   const retainHome = !!NativeHistoryHost && !!NativeHistorySlot
     && retainedHeight !== undefined && retainedHeight > 0;
   const [prepared, setPrepared] = useState(false);
@@ -516,25 +522,87 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
     style={{ position: 'absolute', width: shownWidth, height: retainedHeight }}>
     <LocalHomeList><HomePresentationFocus active={mounted && !collapsingColumn}>{homeContent}</HomePresentationFocus></LocalHomeList>
   </RetainedHost> : null;
+  const drawerStateConverged = (!open || mounted) && presentedPersistent === persistent && !(handoff && !retainHome);
   const showSurface = mounted && !collapsingColumn && !(sharedList && retainHome && persistent && !handoff);
   const floatingModalVisible = showSurface && ((!persistent && aboveSystemBar) || !!handoff);
   const showColumnOverlay = showSurface && (persistent || !aboveSystemBar);
+  const coordinateIosFloatingModal = Platform.OS === 'ios';
   const [floatingModalHosted, setFloatingModalHosted] = useState(floatingModalVisible);
-  if (floatingModalVisible && !floatingModalHosted) setFloatingModalHosted(true);
+  if (drawerStateConverged && floatingModalVisible && !floatingModalHosted) setFloatingModalHosted(true);
+  const [floatingModalPhase, setFloatingModalPhase] = useState<FloatingModalPhase>(
+    () => (floatingModalVisible ? (coordinateIosFloatingModal ? 'presenting' : 'presented') : 'idle'),
+  );
+  if (drawerStateConverged) {
+    if (coordinateIosFloatingModal) {
+      if (floatingModalVisible && floatingModalPhase === 'idle') setFloatingModalPhase('presenting');
+      else if (!floatingModalVisible && floatingModalPhase === 'presented') setFloatingModalPhase('dismissing');
+    } else {
+      const desiredPhase: FloatingModalPhase = floatingModalVisible ? 'presented' : 'idle';
+      if (floatingModalPhase !== desiredPhase) setFloatingModalPhase(desiredPhase);
+    }
+  }
+  const floatingModalPhaseRef = useRef<FloatingModalPhase>(floatingModalPhase);
+  floatingModalPhaseRef.current = floatingModalPhase;
+  const nativeModalVisible = coordinateIosFloatingModal
+    ? floatingModalPhase === 'presenting' || floatingModalPhase === 'presented'
+    : floatingModalVisible;
   const floatingModalVisibleRef = useRef(floatingModalVisible);
   floatingModalVisibleRef.current = floatingModalVisible;
-  const prevFloatingModalVisibleRef = useRef(false);
+  const nativeModalVisibleRef = useRef(nativeModalVisible);
+  nativeModalVisibleRef.current = nativeModalVisible;
+  const onModalDismissedRef = useRef(onModalDismissed);
+  onModalDismissedRef.current = onModalDismissed;
+  const prevNativeModalVisibleRef = useRef(false);
   const modalPresentedAtRef = useRef<number | null>(null);
   const floatingModalShownRef = useRef(false);
-  const prevFloatingModalVisibleSyncRef = useRef(floatingModalVisible);
-  if (floatingModalVisible !== prevFloatingModalVisibleSyncRef.current) {
-    prevFloatingModalVisibleSyncRef.current = floatingModalVisible;
+  const prevNativeModalVisibleSyncRef = useRef(nativeModalVisible);
+  if (nativeModalVisible !== prevNativeModalVisibleSyncRef.current) {
+    prevNativeModalVisibleSyncRef.current = nativeModalVisible;
     floatingModalShownRef.current = false;
   }
   useEffect(() => {
-    const prev = prevFloatingModalVisibleRef.current;
-    prevFloatingModalVisibleRef.current = floatingModalVisible;
-    if (floatingModalVisible && !prev) {
+    if (!coordinateIosFloatingModal) return;
+    if (floatingModalPhase === 'presenting') {
+      const timer = setTimeout(() => {
+        if (floatingModalPhaseRef.current !== 'presenting') return;
+        const wanted = floatingModalVisibleRef.current;
+        const nextPhase: FloatingModalPhase = wanted ? 'presented' : 'dismissing';
+        floatingModalPhaseRef.current = nextPhase;
+        if (wanted) floatingModalShownRef.current = true;
+        setFloatingModalPhase(nextPhase);
+        mobileDebugLog('warn', 'lifecycle', 'task drawer modal', {
+          event: 'show-timeout',
+          open: openRef.current,
+          mounted: mountedRef.current,
+          wanted,
+        });
+      }, FLOATING_MODAL_SETTLE_TIMEOUT_MS);
+      return () => clearTimeout(timer);
+    }
+    if (floatingModalPhase === 'dismissing') {
+      const timer = setTimeout(() => {
+        if (floatingModalPhaseRef.current !== 'dismissing') return;
+        floatingModalShownRef.current = false;
+        modalPresentedAtRef.current = null;
+        const wanted = floatingModalVisibleRef.current;
+        const nextPhase: FloatingModalPhase = wanted ? 'presenting' : 'idle';
+        floatingModalPhaseRef.current = nextPhase;
+        setFloatingModalPhase(nextPhase);
+        mobileDebugLog('warn', 'lifecycle', 'task drawer modal', {
+          event: 'dismiss-timeout',
+          open: openRef.current,
+          mounted: mountedRef.current,
+          wanted,
+        });
+        if (nextPhase === 'idle') onModalDismissedRef.current?.();
+      }, FLOATING_MODAL_SETTLE_TIMEOUT_MS);
+      return () => clearTimeout(timer);
+    }
+  }, [coordinateIosFloatingModal, floatingModalPhase]);
+  useEffect(() => {
+    const prev = prevNativeModalVisibleRef.current;
+    prevNativeModalVisibleRef.current = nativeModalVisible;
+    if (nativeModalVisible && !prev) {
       modalPresentedAtRef.current = Date.now();
       const activeNativeModals = getActiveNativeModalCount();
       mobileDebugLog(activeNativeModals > 0 ? 'warn' : 'info', 'lifecycle', 'task drawer modal', {
@@ -544,7 +612,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         handoff: !!handoff,
         activeNativeModals,
       });
-    } else if (!floatingModalVisible && prev) {
+    } else if (!nativeModalVisible && prev) {
       const elapsedMs = modalPresentedAtRef.current !== null
         ? Math.max(0, Date.now() - modalPresentedAtRef.current)
         : undefined;
@@ -557,40 +625,63 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         ...(elapsedMs !== undefined ? { elapsedMs } : {}),
       });
     }
-  }, [floatingModalVisible, handoff, mounted, open, persistent]);
+  }, [nativeModalVisible, handoff, mounted, open, persistent]);
   useEffect(() => () => {
-    if (!floatingModalVisibleRef.current) return;
+    if (!nativeModalVisibleRef.current) return;
     mobileDebugLog('warn', 'lifecycle', 'task drawer modal', {
       event: 'unmount-while-visible',
       open: openRef.current,
       mounted: mountedRef.current,
+      phase: floatingModalPhaseRef.current,
     });
   }, []);
   const handleFloatingModalShow = useCallback(() => {
-    if (floatingModalVisibleRef.current) floatingModalShownRef.current = true;
+    const phase = floatingModalPhaseRef.current;
+    const wanted = floatingModalVisibleRef.current;
+    if (coordinateIosFloatingModal) {
+      if (phase === 'presenting') {
+        const nextPhase: FloatingModalPhase = wanted ? 'presented' : 'dismissing';
+        floatingModalPhaseRef.current = nextPhase;
+        if (wanted) floatingModalShownRef.current = true;
+        setFloatingModalPhase(nextPhase);
+      }
+    } else if (wanted) {
+      floatingModalShownRef.current = true;
+    }
     mobileDebugLog('info', 'lifecycle', 'task drawer modal', {
       event: 'show',
       open: openRef.current,
       mounted: mountedRef.current,
+      wanted,
       activeNativeModals: getActiveNativeModalCount(),
     });
-  }, []);
+  }, [coordinateIosFloatingModal]);
   const handleFloatingModalDismiss = useCallback(() => {
     const elapsedMs = modalPresentedAtRef.current !== null
       ? Math.max(0, Date.now() - modalPresentedAtRef.current)
       : undefined;
-    if (!floatingModalVisibleRef.current) {
+    const phase = floatingModalPhaseRef.current;
+    const accepted = !coordinateIosFloatingModal || phase === 'dismissing';
+    if (accepted) {
       floatingModalShownRef.current = false;
       modalPresentedAtRef.current = null;
+      if (coordinateIosFloatingModal) {
+        const nextPhase: FloatingModalPhase = floatingModalVisibleRef.current ? 'presenting' : 'idle';
+        floatingModalPhaseRef.current = nextPhase;
+        setFloatingModalPhase(nextPhase);
+        if (nextPhase === 'idle') onModalDismissedRef.current?.();
+      }
     }
     mobileDebugLog('info', 'lifecycle', 'task drawer modal', {
       event: 'dismiss',
       open: openRef.current,
       mounted: mountedRef.current,
       stillVisible: floatingModalVisibleRef.current,
+      phase,
+      ignored: !accepted,
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
     });
-  }, []);
+  }, [coordinateIosFloatingModal]);
   const panel = (handoffShell: boolean) => <Animated.View style={[styles.panel, { paddingLeft: insets.left, paddingTop: topInset ?? insets.top, width: panelWidth },
         persistent && wallpaper !== 'none' && { backgroundColor: 'transparent' },
         (!persistent || handoffShell) && panelStyle,
@@ -622,10 +713,10 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   </View>
   </GestureDetector>;
   return <>{retainedHome}
-    {floatingModalHosted ? <Modal key="floating" animationType="none" transparent visible={floatingModalVisible}
+    {floatingModalHosted ? <Modal key="floating" animationType="none" transparent visible={nativeModalVisible}
       onRequestClose={onClose} onShow={handleFloatingModalShow} onDismiss={handleFloatingModalDismiss}
       supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}>
-      {floatingModalVisible ? (
+      {floatingModalVisible && nativeModalVisible ? (
         <GestureHandlerRootView style={[styles.window, { width: window.width, height: window.height }]}>{overlay(!!handoff)}</GestureHandlerRootView>
       ) : null}
     </Modal> : null}

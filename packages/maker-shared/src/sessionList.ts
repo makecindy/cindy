@@ -926,6 +926,7 @@ export const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
   'wechat',
   'dingtalk',
   'wecom',
+  'wecom-hook',
   'imessage',
 ]);
 
@@ -936,7 +937,9 @@ export function getImSidebarSessionChannel(
     return session.imChannel.trim();
   }
   if (typeof session.source === 'string' && IM_SESSION_SOURCES.has(session.source)) {
-    return session.source === 'discord-hook' ? 'discord' : session.source;
+    if (session.source === 'discord-hook') return 'discord';
+    if (session.source === 'wecom-hook') return 'wecom';
+    return session.source;
   }
   if (session.source === 'bot' && session.companion?.role === 'channel') {
     const channel = session.companion.channel;

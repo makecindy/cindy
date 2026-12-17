@@ -74,7 +74,7 @@ describe('settings search anchor contract', () => {
       if (target === 'personal-im-wechat') continue;
       if (target) {
         const dynamicProviderAnchor =
-          /^cindy-im-(slack|telegram|x|feishu|discord)$/.test(target) &&
+          /^cindy-im-(slack|telegram|x|feishu|discord|wecom)$/.test(target) &&
           source.includes('id={`cindy-im-${provider}`}');
         const dynamicGroupAnchor =
           /^im-bot-group-(cindy|personal|plugins)$/.test(target) &&
