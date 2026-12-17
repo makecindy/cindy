@@ -608,6 +608,27 @@ it('keeps a failed creation recoverable when its branch is checked out in anothe
   }
 }, 30_000);
 
+it('keeps a branch redirected to the same commit before rollback checks ownership', async () => {
+  const { repo, head, options } = await reserve();
+  const branchRef = 'refs/heads/cindy/alias-rollback';
+  const onRollbackConfirmed = vi.fn();
+  await fs.writeFile(path.join(repo, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\nexit 17\n', { mode: 0o755 });
+  const redirect = vi.fn(() => { git(repo, 'symbolic-ref', branchRef, 'refs/heads/main'); });
+  failure.onRemove = redirect;
+  try {
+    const result = await createWorktree({
+      sessionId: randomUUID(), baseRepo: repo, sourceBranch: 'main', name: 'alias-rollback', recoveryKey: randomUUID(),
+    }, { ...options, onRollbackConfirmed });
+    expect(redirect).toHaveBeenCalled();
+    expect(git(repo, 'rev-parse', 'refs/heads/main')).toBe(head);
+    expect(git(repo, 'symbolic-ref', branchRef)).toBe('refs/heads/main');
+    expect(result).toMatchObject({ ok: false, recoverable: true });
+    expect(onRollbackConfirmed).not.toHaveBeenCalled();
+  } finally {
+    failure.onRemove = null;
+  }
+}, 30_000);
+
 it('does not delete the destination of a branch redirected during rollback', async () => {
   const { repo, head, options } = await reserve();
   const sessionId = randomUUID();
@@ -624,6 +645,27 @@ it('does not delete the destination of a branch redirected during rollback', asy
     expect(git(repo, 'rev-parse', 'refs/heads/main')).toBe(head);
   } finally {
     failure.onWithdrawBranch = null;
+  }
+}, 30_000);
+
+it('keeps a precreated branch redirected before cleanup even if its tip is unchanged', async () => {
+  const { repo, head, options } = await reserve();
+  const sessionId = randomUUID();
+  const result = await createWorktree({
+    sessionId, baseRepo: repo, sourceBranch: 'main', name: 'precreated-alias', recoveryKey: randomUUID(),
+  }, options);
+  if (!result.ok) throw new Error(result.error.message);
+  const branchRef = 'refs/heads/' + result.meta.branch;
+  const redirect = vi.fn(() => { git(repo, 'symbolic-ref', branchRef, 'refs/heads/main'); });
+  failure.onRemove = redirect;
+  try {
+    const discarded = await discardPrecreatedWorktree(sessionId, result.meta.path, { canRemove: async () => true });
+    expect(redirect).toHaveBeenCalled();
+    expect(git(repo, 'rev-parse', 'refs/heads/main')).toBe(head);
+    expect(git(repo, 'symbolic-ref', branchRef)).toBe('refs/heads/main');
+    expect(discarded).toEqual({ status: 'discarded', branchDeleted: false });
+  } finally {
+    failure.onRemove = null;
   }
 }, 30_000);
 

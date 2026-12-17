@@ -752,6 +752,7 @@ describe('removeWorktreeForSession', () => {
     const gitOperations: string[] = [];
     gitExecMock.mockImplementation(async (args: string[]) => {
       gitOperations.push(args[0] ?? '');
+      if (args[0] === 'for-each-ref') return { stdout: `refs/heads/${meta.branch}\0abc123\0\0\n`, stderr: '' };
       return {
         stdout:
           args[0] === 'symbolic-ref'
@@ -775,7 +776,10 @@ describe('removeWorktreeForSession', () => {
       BASE_REPO,
     );
     expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', meta.path], BASE_REPO);
-    expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'list', '--porcelain', '-z'], BASE_REPO);
+    expect(gitExecMock).toHaveBeenCalledWith(
+      ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', `refs/heads/${meta.branch}`],
+      BASE_REPO,
+    );
     expect(gitExecMock).toHaveBeenCalledWith(
       ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123', '--no-deref'],
       BASE_REPO,
@@ -785,7 +789,7 @@ describe('removeWorktreeForSession', () => {
       'worktree',
       'rev-parse',
       'rev-list',
-      'worktree',
+      'for-each-ref',
       'update-ref',
     ]);
     expect(storeMap.has('s1')).toBe(false);
@@ -828,6 +832,7 @@ describe('removeWorktreeForSession', () => {
       }
       if (args[0] === 'rev-parse') return { stdout: 'abc123\n', stderr: '' };
       if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
+      if (args[0] === 'for-each-ref') return { stdout: `refs/heads/${meta.branch}\0abc123\0\0\n`, stderr: '' };
       if (args[0] === 'update-ref') throw new Error('cannot lock ref: expected abc123');
       return { stdout: '', stderr: '' };
     });

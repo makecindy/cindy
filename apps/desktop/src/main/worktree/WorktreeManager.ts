@@ -974,10 +974,12 @@ interface CreatedBranchOrigin {
   sourceCommit: string | null;
 }
 
-async function deleteBranchIfNotCheckedOut(baseRepo: string, branch: string, expectedTip: string): Promise<boolean> {
+async function deleteUnclaimedBranch(baseRepo: string, branch: string, expectedTip: string): Promise<boolean> {
   const ref = `refs/heads/${branch}`;
-  const { stdout } = await gitExec(['worktree', 'list', '--porcelain', '-z'], baseRepo);
-  if (stdout.split('\0').includes(`branch ${ref}`)) return false;
+  const { stdout } = await gitExec([
+    'for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', ref,
+  ], baseRepo);
+  if (stdout.trimEnd() !== `${ref}\0${expectedTip}\0\0`) return false;
   await gitExec(['update-ref', '-d', ref, expectedTip, '--no-deref'], baseRepo);
   return true;
 }
@@ -986,7 +988,7 @@ async function withdrawCreatedBranch(origin: CreatedBranchOrigin): Promise<boole
   const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
   if (!tip || origin.preexisted) return true;
   if (!safe) return false;
-  if (!(await deleteBranchIfNotCheckedOut(origin.baseRepo, origin.branch, tip))) return false;
+  if (!(await deleteUnclaimedBranch(origin.baseRepo, origin.branch, tip))) return false;
   return (await readLocalBranchTip(origin.baseRepo, origin.branch)) === null;
 }
 
@@ -2909,7 +2911,7 @@ export async function discardPrecreatedWorktree(
   let branchDeleted = false;
   if (branchTipToDelete) {
     try {
-      branchDeleted = await deleteBranchIfNotCheckedOut(meta.baseRepo, meta.branch, branchTipToDelete);
+      branchDeleted = await deleteUnclaimedBranch(meta.baseRepo, meta.branch, branchTipToDelete);
     } catch (err) {
       log.warn(
         `[worktree] discarded pre-created directory but preserved branch ${meta.branch}:`,

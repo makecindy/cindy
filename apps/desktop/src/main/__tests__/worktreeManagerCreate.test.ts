@@ -412,6 +412,7 @@ describe('createWorktree naming authority', () => {
       if (args[0] === 'worktree' && args[1] === 'move') fs.renameSync(args[2]!, args[3]!);
       if (args[0] === 'worktree' && args[1] === 'remove') fs.rmdirSync(args.at(-1)!);
       if (args[0] === 'rev-parse' && args[1] === '--verify') return { stdout: 'abc123\n', stderr: '' };
+      if (args[0] === 'for-each-ref') return { stdout: `${args[2]}\0abc123\0\0\n`, stderr: '' };
       if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
       return previousGit(args, ...rest);
     });
@@ -1254,6 +1255,9 @@ describe('createWorktree naming authority', () => {
           fs.rmSync(wtPath, { recursive: true, force: true });
           return { stdout: '', stderr: '' };
         }
+        if (args[0] === 'for-each-ref' && args[2] === 'refs/heads/cindy/mb-aborted') {
+          return { stdout: branchTip ? `${args[2]}\0${branchTip}\0\0${registered ? wtPath : ''}\n` : '', stderr: '' };
+        }
         if (args[0] === 'update-ref' && args[1] === '-d' && args[2] === 'refs/heads/cindy/mb-aborted') {
           if (args[3] === branchTip) branchTip = null;
           return { stdout: '', stderr: '' };
@@ -1422,6 +1426,9 @@ describe('createWorktree naming authority', () => {
       }
       if (args[0] === 'rev-parse' && args[1] === '--verify') {
         return Promise.resolve({ stdout: 'abc123\n', stderr: '' });
+      }
+      if (args[0] === 'for-each-ref') {
+        return Promise.resolve({ stdout: `${args[2]}\0abc123\0\0\n`, stderr: '' });
       }
       if (args[0] === 'rev-list') {
         return Promise.resolve({ stdout: '0\n', stderr: '' });
