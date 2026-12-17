@@ -20238,7 +20238,9 @@
       "connectionAdded": "Alamat koneksi untuk “{{label}}” ditambahkan"
     },
     "ghostPreview": {
-      "opened": "Membuka halaman pratinjau"
+      "opened": "Membuka halaman pratinjau",
+      "remoteExpiredTitle": "Pratinjau ini sudah kedaluwarsa",
+      "remoteExpiredBody": "Kembali ke obrolan dan klik lagi tombol di kartu plugin."
     },
     "sideChat": {
       "returnMain": "Kembali ke tugas utama",

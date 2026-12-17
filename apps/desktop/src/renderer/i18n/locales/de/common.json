@@ -20219,7 +20219,9 @@
       "connectionAdded": "Verbindungsadresse für „{{label}}“ hinzugefügt"
     },
     "ghostPreview": {
-      "opened": "Vorschauseite geöffnet"
+      "opened": "Vorschauseite geöffnet",
+      "remoteExpiredTitle": "Diese Vorschau ist abgelaufen",
+      "remoteExpiredBody": "Kehre zum Chat zurück und klicke erneut auf die Schaltfläche in der Plugin-Karte."
     },
     "sideChat": {
       "returnMain": "Zurück zur Hauptaufgabe",

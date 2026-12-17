@@ -20145,7 +20145,9 @@
       "connectionAdded": "「{{label}}」の接続先を追加しました"
     },
     "ghostPreview": {
-      "opened": "プレビューページを開きました"
+      "opened": "プレビューページを開きました",
+      "remoteExpiredTitle": "このプレビューは期限切れです",
+      "remoteExpiredBody": "チャットに戻り、プラグインカードのボタンをもう一度クリックしてください。"
     },
     "sideChat": {
       "returnMain": "メインタスクに戻る",

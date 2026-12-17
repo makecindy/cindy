@@ -20145,7 +20145,9 @@
       "connectionAdded": "「{{label}}」连接地址已添加"
     },
     "ghostPreview": {
-      "opened": "打开了一个预览页面"
+      "opened": "打开了一个预览页面",
+      "remoteExpiredTitle": "预览已失效",
+      "remoteExpiredBody": "回到对话里，再点一次插件卡片上的按钮。"
     },
     "sideChat": {
       "returnMain": "返回主任务",

@@ -20254,7 +20254,9 @@
       "connectionAdded": "Connection address for “{{label}}” added"
     },
     "ghostPreview": {
-      "opened": "Opened a preview page"
+      "opened": "Opened a preview page",
+      "remoteExpiredTitle": "This preview has expired",
+      "remoteExpiredBody": "Go back to the chat and click the button on the plugin card again."
     },
     "sideChat": {
       "returnMain": "Back to main session",

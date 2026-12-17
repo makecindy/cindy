@@ -20431,7 +20431,9 @@
       "connectionAdded": "Endereço de conexão de “{{label}}” adicionado"
     },
     "ghostPreview": {
-      "opened": "Uma página de prévia foi aberta"
+      "opened": "Uma página de prévia foi aberta",
+      "remoteExpiredTitle": "Esta prévia expirou",
+      "remoteExpiredBody": "Volte ao chat e clique novamente no botão do cartão do plugin."
     },
     "sideChat": {
       "returnMain": "Voltar à tarefa principal",
