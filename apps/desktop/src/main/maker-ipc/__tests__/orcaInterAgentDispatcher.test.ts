@@ -264,17 +264,36 @@ describe('sender-chosen steering into an active turn', () => {
     expect(h.liveSession.send.mock.calls[0]![0].content).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'image' })]));
   });
 
-  it('keeps a direct report receipt and commits only after routing and accepted send', async () => {
-    const h = createHarness({ hasPendingAgentSwitch: () => false,
-      prepareLiveModelGroupRoute: async () => { h.order.push('route'); },
+  it.each(['bound', 'uninspectable'] as const)('durably queues a report before model group routing (%s)', async mode => {
+    const prepareLiveModelGroupRoute = vi.fn(async () => {});
+    const h = createHarness({
+      prepareLiveModelGroupRoute,
+      ...(mode === 'bound' ? { hasLiveModelGroupRoute: vi.fn(async () => true) } : {}),
     });
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, reportClientId: 'routed-report' }))
+      .resolves.toMatchObject({ ok: true, mode: 'queued', clientId: 'routed-report' });
+    expect(h.deps.enqueueQueuedMessage).toHaveBeenCalledOnce();
+    expect(firstQueuedItem(h.queuedItems)).toMatchObject({
+      clientId: 'routed-report', durableDelivery: true, orcaReportDelivery: { workerId: 'worker-1' },
+    });
+    expect(prepareLiveModelGroupRoute).not.toHaveBeenCalled();
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unbound report direct and commits only after the accepted send', async () => {
+    const hasLiveModelGroupRoute = vi.fn(async () => false);
+    const prepareLiveModelGroupRoute = vi.fn(async () => {});
+    const h = createHarness({ hasPendingAgentSwitch: () => false, hasLiveModelGroupRoute, prepareLiveModelGroupRoute });
     const onAccepted = vi.fn(() => { h.order.push('accepted'); });
     const onAcceptedCommit = vi.fn(() => { h.order.push('commit'); });
     const onAcceptedRollback = vi.fn();
     const input = { ...report, reportClientId: 'routed-report', onAccepted, onAcceptedCommit, onAcceptedRollback };
     await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(input))
       .resolves.toMatchObject({ ok: true, mode: 'dispatched', clientId: 'routed-report' });
-    expect(h.order).toEqual(['route', 'send-called', 'db', 'change-set', 'accepted', 'vendor-released', 'commit']);
+    expect(hasLiveModelGroupRoute).toHaveBeenCalledExactlyOnceWith('target-session');
+    expect(prepareLiveModelGroupRoute).not.toHaveBeenCalled();
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+    expect(h.order).toEqual(['send-called', 'db', 'change-set', 'accepted', 'vendor-released', 'commit']);
     expect(h.deps.createDbMessage).toHaveBeenCalledExactlyOnceWith('target-session', expect.objectContaining({ clientId: 'routed-report' }));
     expect(onAcceptedRollback).not.toHaveBeenCalled();
   });

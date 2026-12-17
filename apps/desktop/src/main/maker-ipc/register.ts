@@ -1862,6 +1862,7 @@ import {
   peekModelGroupSessionBinding,
   projectModelGroupSessionListBinding,
   readActiveModelGroupBindingForDispatch,
+  readModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
@@ -20264,6 +20265,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     applyPendingAgentSwitch: (sessionId) =>
       applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true }),
     hasPendingAgentSwitch: (sessionId) => !!agentSwitchPending.get(sessionId),
+    hasLiveModelGroupRoute: async (sessionId) =>
+      !!(await readModelGroupBindingForDispatch(sessionId)) ||
+      ((await readSessionSource(sessionId)) === 'bot' && !(await isModelGroupSessionDetachedForDispatch(sessionId))),
     prepareLiveModelGroupRoute: (sessionId, hasImages) =>
       runDesktopModelGroupBeforeSend(sessionId, { bootstrapAfterSwitch: true, hasImages }),
     peekPendingHandoff: (sessionId) => agentHandoffPending.peek(sessionId),
