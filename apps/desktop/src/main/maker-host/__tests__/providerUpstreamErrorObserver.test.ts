@@ -435,3 +435,57 @@ describe('reportProviderUpstreamError (localHandler 桥接路径)', () => {
     ]);
   });
 });
+
+describe('createProviderUpstreamErrorObserver — upstream error diagnostic hook', () => {
+  it('reports every rejected request to the diagnostic hook even when the broadcast is throttled', () => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    setProviderUpstreamErrorBroadcaster((e) => events.push(e));
+    const diagnostics: Array<{
+      reqId: number;
+      providerId: string;
+      code: string;
+      status: number;
+      originator: string | undefined;
+    }> = [];
+    const observer = createProviderUpstreamErrorObserver({
+      agent: 'codex',
+      resolveUserProviderId: () => 'byok-openai-codex',
+      onUpstreamError: ({ ctx, providerId, classification }) => {
+        diagnostics.push({
+          reqId: ctx.reqId,
+          providerId,
+          code: classification.code,
+          status: ctx.status,
+          originator: ctx.outboundHeaders?.originator,
+        });
+      },
+    });
+    const response = ctx({
+      reqId: 42,
+      status: 422,
+      url: '/v1/responses',
+      requestHeaders: {},
+      outboundHeaders: { authorization: 'Bearer FAKE' },
+    });
+    const body = Buffer.from('{"error":{"message":"This account only allows Codex official clients"}}');
+    expect(drive(observer, response, body)).toBe(true);
+    expect(drive(observer, response, body)).toBe(true);
+    expect(diagnostics).toEqual([
+      {
+        reqId: 42,
+        providerId: 'byok-openai-codex',
+        code: 'PROVIDER_CLIENT_ADMISSION_REJECTED',
+        status: 422,
+        originator: undefined,
+      },
+      {
+        reqId: 42,
+        providerId: 'byok-openai-codex',
+        code: 'PROVIDER_CLIENT_ADMISSION_REJECTED',
+        status: 422,
+        originator: undefined,
+      },
+    ]);
+    expect(events).toHaveLength(1);
+  });
+});
