@@ -24,7 +24,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/UserPromptSection.tsx"
   - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
 verified: 2026-12-17
-verifiedRevision: 3821b1d8363380e42856e08e05921b27655591c4
+verifiedRevision: 7193f48739b28e0d25cdb61a77d3735890f6b0ee
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
