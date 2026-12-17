@@ -9,6 +9,7 @@ import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../../../desktop/src/shared/
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { getSelectedNewMakerRoute } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { isReservedConnectionPluginSlug } from '../../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
+import { getKnownControllerIds } from '../../../../desktop/src/main/device-link/subscriptions.js';
 import { resolveClaudeProjectsRoot } from '../../../../desktop/src/main/session-import/sources/claude.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { createChatInviteShares } from '../../../../desktop/src/main/maker-ipc/chatInviteSharesCore.js';
@@ -560,7 +561,9 @@ export function batchOneSources(s: BatchSource, source: {
   };
 }
 
-export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, source: {
+export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & {
+  readonly interactionBroker?: { hasPending?(sessionId: string): boolean };
+}, source: {
   current(): boolean;
   credentials: BatchTwoPorts['credentials'];
   config: NonNullable<ReturnType<BatchTwoPorts['scripts']['model']>>['providerConfig'];
@@ -624,6 +627,23 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
     official: { isCompanionShadowed, publish: payload =>
       publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload }) },
     assertImOwner: original, listAdoptable: () => original().listAdoptable(),
+    taskArchive: {
+      runtime() {
+        if (!source.current() || s.agentGraph !== graph || s.inputQueue !== queue) return null;
+        return {
+          busy: id => (typeof queue?.isTurnRunning === 'function' && queue.isTurnRunning(id))
+            || (typeof queue?.hasPendingQueuedWork === 'function' && queue.hasPendingQueuedWork(id))
+            || !!graph?.maker?.getSession(id)?.isTurnRunning(),
+          waiting: id => (typeof s.interactionBroker?.hasPending === 'function' && s.interactionBroker.hasPending(id))
+            || (typeof queue?.hasPendingQueuedWork === 'function' && queue.hasPendingQueuedWork(id)),
+          pending: async id => typeof queue?.hasPendingQueuedWork === 'function' && queue.hasPendingQueuedWork(id),
+        };
+      },
+      remoteUnknown: () => getKnownControllerIds().length > 0,
+      canRun: () => Boolean(s.layout?.packaged) || process.env.XDT_SCHEDULER_PASSIVE !== '1',
+      publish,
+      warn: message => s.hostLog.warn(message),
+    },
     async personal(name, payload, grant) {
       const runtime = original();
       const scope = { nativeClient: true, assertWritable() { grant.assertBeforeCommit(); original(); },

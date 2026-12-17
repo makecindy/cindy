@@ -33,6 +33,11 @@ import { IM_TEAMMATE_STAGE5_CHANNELS, type ImTeammateAdoption } from '../../asse
 import { createImTeammateTransportBridge, type ImTeammateTransportPorts } from './imTeammateTransportBridge.js';
 import { createDeviceLocalRuntime } from './deviceLocalRuntime.js';
 import { createMemberControlRuntime } from './memberControlRuntime.js';
+import {
+  createWorkerCollaborationCore,
+  type TaskArchiveHostPorts,
+} from './workerCollaborationCore.js';
+import type { TaskArchiveDocument } from '../m10/deviceTaskOperations.js';
 import { createSessionRecordsRuntime, type LocalRuntimePorts } from './sessionRecordsRuntime.js';
 import { createAccountRecordSources } from '../account-record-sources.js';
 import { assembleAccountRecordOperations } from '../../assembly/account-record-operations-stage5.js';
@@ -633,6 +638,7 @@ export interface BatchTwoPorts {
   personal(name: string, payload: unknown, grant: Wave4Scope): Promise<unknown>;
   listAdoptable(): Promise<unknown>;
   assertImOwner(): void;
+  taskArchive?: TaskArchiveHostPorts;
 }
 type BatchTwoNative = {
   localRooms?: Rooms['local'];
@@ -651,7 +657,8 @@ const recordKeys: readonly History[] = [historyChannel, 'local-db:messages:updat
   'local-db:sessions:patch-meta', 'local-db:sessions:project-archive', 'local-db:sessions:restore-if-archived'];
 
 function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPorts, lease: Lease, requests: Requests,
-  verify: Check, lifetime: AbortSignal, connection: () => IM | null, windowFor: (scope: Wave4Scope) => WindowBinding | undefined) {
+  verify: Check, lifetime: AbortSignal, connection: () => IM | null, windowFor: (scope: Wave4Scope) => WindowBinding | undefined,
+  liveDocuments: () => readonly TaskArchiveDocument[]) {
   const profile = ports.profileDir;
   const admission = () => { verify(); return lease; };
   const holdGeneration = ports.profileHoldGeneration;
@@ -677,6 +684,18 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   const device = () => android ??= createDeviceLocalRuntime({ ...local, selfDeviceId: input.device, android: input.android });
   const members = () => team ??= createMemberControlRuntime({ ...local, ...input.members });
   const composer = () => drafts ??= createSessionRecordsRuntime(local);
+  const collaboration = createWorkerCollaborationCore({
+    profileDir: profile,
+    profileHoldGeneration: holdGeneration,
+    assertWritable: ports.assertWritable,
+    readOwnerStamp: ports.readOwnerStamp,
+    isOwnerBoundaryPending: ports.isOwnerBoundaryPending,
+    admission,
+    heldReason: ports.heldReason,
+    orca: ports.orca,
+    documents: liveDocuments,
+    taskArchive: input.taskArchive,
+  });
   const files = bindProviderAndPreferenceSources(() => ({
     sessionControl: { profile: lease.profile, current: admission }, readOwner: ports.readOwnerStamp,
     holdGeneration, outbound: input.outbound,
@@ -886,6 +905,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
           const { actions, caller } = setup(grant, req);
           return actions.dismiss(caller, args(value)[0]);
         };
+        case 'task-management:request': return value => collaboration.taskManagement(req, grant, args(value)[0]);
       }
     }
     if (area === 'workerLifecycle') {
@@ -896,12 +916,30 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
           const [lead, worker, task, snapshot, wait] = args(value);
           return members().dispatchAssignment(req, lead, worker, task, snapshot, wait);
         };
+        case 'maker:worker-roles:get': return value => collaboration.nativeRoles(req, grant, 'maker:worker-roles:get', args(value));
+        case 'maker:worker-roles:apply': return value => collaboration.nativeRoles(req, grant, 'maker:worker-roles:apply', args(value));
+        case 'maker:worker:create': return value => collaboration.createWorker(req, grant, args(value)[0]);
+        case 'maker:schedule:test-pre-run-hook': return value => collaboration.testPreRunHook(req, grant, args(value)[0]);
         case 'maker:rewind:commit': return value => {
           const original = input.engine();
           const engine = original && { ...original, restoreWorkspace: original.restoreWorkspace ?? native.restoreWorkspace };
           return createNodeRewindCommit({ ...origin, engine: () => input.engine() === original ? engine : null })(args(value), ctx);
         };
-        case 'maker:schedule:generate-pre-run-hook': return value => createNodeHookGenerator({ ...input.scripts, ...origin })(args(value)[0], ctx);
+        case 'maker:schedule:generate-pre-run-hook': return async value => {
+          const payload = args(value)[0];
+          const result = await createNodeHookGenerator({ ...input.scripts, ...origin })(payload, ctx);
+          if (result && typeof result === 'object' && 'ok' in result && result.ok === true &&
+              payload && typeof payload === 'object' && 'targetSessionId' in payload) {
+            const generated = result as { command?: unknown; filePath?: unknown };
+            collaboration.recordGeneratedHook(
+              grant,
+              (payload as { targetSessionId?: unknown }).targetSessionId,
+              generated.command,
+              generated.filePath,
+            );
+          }
+          return result;
+        };
       }
     }
     if (area === 'plugins' && name === 'ghosts:library-overview')
@@ -909,7 +947,8 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'credentials' && name === 'maker:llamacpp:files') return value => files[name](args(value), ctx);
     return null;
   }
-  return { bind, teammateView, async close() {
+  return { bind, teammateView, retireDocument: collaboration.retireDocument, async close() {
+    collaboration.close();
     android?.retire();
     team?.retire();
     const drain = drafts?.retire();
@@ -1354,6 +1393,8 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     const calls = new Set<Promise<unknown>>();
     const requests = new WeakMap<Request, Wave4Scope>();
     const documents = new WeakMap<DocumentRegistration, MediaDocument>();
+    const liveDocs = new Map<DocumentRegistration, TaskArchiveDocument>();
+    const liveDocuments = () => [...liveDocs.values()];
     let capturedOnce = false;
     let binding: NativeSources['binding'];
     const verify = () => {
@@ -1375,7 +1416,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     let second: ReturnType<typeof batchTwo> | undefined;
     function mounted() {
       if (!sources?.second) return;
-      return second ??= batchTwo(sources.second, extraPorts, ports, originalLease, requests, verify, life.signal, sources.im.official, grant => roles.get(grant.registration));
+      return second ??= batchTwo(sources.second, extraPorts, ports, originalLease, requests, verify, life.signal, sources.im.official, grant => roles.get(grant.registration), liveDocuments);
     }
     const third = sources?.third && batchThree(sources.third, ports, originalLease, roles, verify, life.signal, extraPorts);
     third?.schedule();
@@ -1417,9 +1458,15 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       let doc = documents.get(registration);
       if (!doc) {
         const signal = AbortSignal.any([life.signal, registration.signal]);
+        const generation = ++documentGeneration;
         doc = { owner: originalOwner, documentId: registration.document, identity: registration,
-          generation: ++documentGeneration, signal, assertCurrent() { signal.throwIfAborted(); verify(); } };
+          generation, signal, assertCurrent() { signal.throwIfAborted(); verify(); } };
         documents.set(registration, doc);
+        liveDocs.set(registration, { id: registration.document, generation });
+        registration.signal.addEventListener('abort', () => {
+          liveDocs.delete(registration);
+          second?.retireDocument(registration.document);
+        }, { once: true });
       }
       const hold = ports.profileHoldGeneration();
       const signal = AbortSignal.any([captured.signal, life.signal]);

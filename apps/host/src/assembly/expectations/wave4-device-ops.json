@@ -6,6 +6,7 @@
     "maker:android:status",
     "setup-migration:dismiss",
     "setup-migration:sources",
-    "task-export-directory:reset"
+    "task-export-directory:reset",
+    "task-management:request"
   ]
 }
