@@ -1,8 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
-import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type {
+  CaptureTrafficStreamSpec,
+  CaptureTrafficWindowRole,
+  HostIpcOwnerStamp,
+} from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import type { CaptureReporter, CaptureTransport } from '../device-link/linkTrafficHourStoreCore.js';
+import type { CaptureTrafficWindowInput } from '../hostWindowRoleCore.js';
 import type { DesktopCaptureWindow } from '../remote-desktop/captureWindow.js';
 import { bindCaptureReports, type CaptureReportFrame, type CaptureReportPort, type CaptureReports } from './m10CaptureReports.js';
 
@@ -29,19 +34,13 @@ export interface HostTrafficDocument {
   readonly signal: AbortSignal;
 }
 
-export interface HostTrafficReporterEvent {
-  readonly documentId: string;
-  readonly identity: Readonly<CaptureReporter>;
-  readonly retiring: boolean;
-}
-
 export interface DesktopHostTrafficBridgeDeps {
   readOwner(): HostIpcOwnerStamp | null;
-  trackDocument(sender: WebContents): HostTrafficDocument | null;
+  registerCaptureWindow(event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput): HostTrafficDocument | null;
+  markCaptureRetiring(document: HostTrafficDocument): Promise<void>;
   invoke(channel: DeviceTrafficHostChannel, frame: CaptureReportFrame, document: HostTrafficDocument): Promise<void>;
   now?: () => number;
   nextStreamId?: (transport: CaptureTransport) => string;
-  onReporterState?: (event: HostTrafficReporterEvent) => void;
   onError?: (message: string) => void;
 }
 
@@ -53,22 +52,45 @@ export interface FinalTrafficPayload {
 
 export interface FinalTrafficFlush {
   flush(data: FinalTrafficPayload | undefined): Promise<void>;
+  isSameOwner(): boolean;
+  isConfirmed(): boolean;
+  clearIfOwnerChanged(): boolean;
 }
 
 type CaptureWindowPort = Pick<DesktopCaptureWindow, 'assertSender' | 'retiringSender'>;
 
 interface BoundWindowTraffic {
-  readonly documentId: string;
+  readonly document: HostTrafficDocument;
+  readonly owner: Readonly<{ dataOwnerId: string; ownerGeneration: number }>;
   readonly deviceLinkTransport: CaptureTransport;
   readonly agentNetTransport?: 'agent-net-rtc';
   readonly reports: Map<CaptureTransport, CaptureReports>;
-  readonly identities: Map<CaptureTransport, Readonly<CaptureReporter>>;
+}
+
+interface PendingRetirementRecord {
+  readonly owner: Readonly<{ dataOwnerId: string; ownerGeneration: number }>;
+  readonly transports: readonly CaptureTransport[];
+  confirmed: boolean;
 }
 
 export function createDesktopHostTrafficBridge(deps: DesktopHostTrafficBridgeDeps) {
   const generations = new Map<CaptureTransport, number>();
   const bound = new WeakMap<WebContents, BoundWindowTraffic>();
+  const pendingRetirements = new Map<CaptureTransport, PendingRetirementRecord>();
   const now = deps.now ?? Date.now;
+
+  function matchesOwner(pinned: Readonly<{ dataOwnerId: string; ownerGeneration: number }>): boolean {
+    const live = deps.readOwner();
+    return Boolean(live && live.dataOwnerId === pinned.dataOwnerId && live.ownerGeneration === pinned.ownerGeneration);
+  }
+
+  function releasePendingRecord(record: PendingRetirementRecord): void {
+    for (const transport of record.transports) {
+      if (pendingRetirements.get(transport) === record) {
+        pendingRetirements.delete(transport);
+      }
+    }
+  }
 
   function register(
     host: CaptureWindowPort,
@@ -88,55 +110,73 @@ export function createDesktopHostTrafficBridge(deps: DesktopHostTrafficBridgeDep
     if (!owner?.dataOwnerId) {
       throw createIpcError('PRECONDITION_FAILED', 'Capture traffic owner unavailable');
     }
-    const document = deps.trackDocument(event.sender);
-    if (!document || document.signal.aborted) {
-      throw createIpcError('PERMISSION_DENIED', 'Capture window document unavailable');
-    }
     const pinnedOwner = Object.freeze({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration });
     const transports: CaptureTransport[] = agentNetTransport
       ? [deviceLinkTransport, agentNetTransport]
       : [deviceLinkTransport];
-    const reports = new Map<CaptureTransport, CaptureReports>();
-    const identities = new Map<CaptureTransport, Readonly<CaptureReporter>>();
     for (const transport of transports) {
-      const generation = (generations.get(transport) ?? 0) + 1;
-      generations.set(transport, generation);
-      const stream = deps.nextStreamId ? deps.nextStreamId(transport) : randomUUID();
-      const reporter = `${transport === 'file-peer' ? 'capture-files' : 'capture-direct'}:${document.id}`;
+      const pending = pendingRetirements.get(transport);
+      if (!pending) continue;
+      if (!pending.confirmed
+        && pending.owner.dataOwnerId === pinnedOwner.dataOwnerId
+        && pending.owner.ownerGeneration === pinnedOwner.ownerGeneration) {
+        throw createIpcError('PRECONDITION_FAILED', 'Previous capture traffic reporter retirement is not confirmed');
+      }
+      releasePendingRecord(pending);
+    }
+
+    const role: CaptureTrafficWindowRole = deviceLinkTransport === 'file-peer' ? 'capture-files' : 'capture-direct';
+    const reporterTag = `${role}:${randomUUID()}`;
+    const plannedStreams: CaptureTrafficStreamSpec[] = transports.map(transport => ({
+      transport,
+      reporter: reporterTag,
+      generation: (generations.get(transport) ?? 0) + 1,
+      stream: deps.nextStreamId ? deps.nextStreamId(transport) : randomUUID(),
+    }));
+    const document = deps.registerCaptureWindow(event, {
+      role,
+      streams: plannedStreams,
+      check() {
+        if (!host.retiringSender(event)) host.assertSender(event);
+      },
+      isRetiring() {
+        return host.retiringSender(event);
+      },
+    });
+    if (!document || document.signal.aborted) {
+      throw createIpcError('PERMISSION_DENIED', 'Capture window document unavailable');
+    }
+    const reports = new Map<CaptureTransport, CaptureReports>();
+    for (const spec of plannedStreams) {
+      generations.set(spec.transport, spec.generation);
       const identity: Readonly<CaptureReporter> = Object.freeze({
         owner: pinnedOwner.dataOwnerId,
         ownerGeneration: pinnedOwner.ownerGeneration,
-        transport,
-        reporter,
-        generation,
-        stream,
+        transport: spec.transport,
+        reporter: spec.reporter,
+        generation: spec.generation,
+        stream: spec.stream,
       });
-      const channel = captureTransportHostChannel(transport);
+      const channel = captureTransportHostChannel(spec.transport);
       const port: CaptureReportPort = {
         identity,
         report: frame => deps.invoke(channel, frame, document),
       };
       const currentPort = (): CaptureReportPort | null => {
-        if (document.signal.aborted) return null;
-        const live = deps.readOwner();
-        if (!live || live.dataOwnerId !== pinnedOwner.dataOwnerId || live.ownerGeneration !== pinnedOwner.ownerGeneration) {
-          return null;
-        }
+        if (document.signal.aborted || !matchesOwner(pinnedOwner)) return null;
         return port;
       };
-      const windows = transport === 'file-peer'
+      const windows = spec.transport === 'file-peer'
         ? { direct: { assertSender: () => { throw createIpcError('PERMISSION_DENIED', 'Wrong capture window'); }, retiringSender: () => false }, files: host }
         : { direct: host, files: { assertSender: () => { throw createIpcError('PERMISSION_DENIED', 'Wrong capture window'); }, retiringSender: () => false } };
-      reports.set(transport, bindCaptureReports(event, windows, currentPort, now));
-      identities.set(transport, identity);
-      deps.onReporterState?.({ documentId: document.id, identity, retiring: false });
+      reports.set(spec.transport, bindCaptureReports(event, windows, currentPort, now));
     }
     bound.set(event.sender, {
-      documentId: document.id,
+      document,
+      owner: pinnedOwner,
       deviceLinkTransport,
       agentNetTransport,
       reports,
-      identities,
     });
   }
 
@@ -158,32 +198,69 @@ export function createDesktopHostTrafficBridge(deps: DesktopHostTrafficBridgeDep
     const entry = bound.get(contents);
     if (!entry) return undefined;
     bound.delete(contents);
+    const transports = [...entry.reports.keys()];
+    const pendingRecord: PendingRetirementRecord = {
+      owner: entry.owner,
+      transports,
+      confirmed: false,
+    };
+    for (const transport of transports) {
+      pendingRetirements.set(transport, pendingRecord);
+    }
     const flushers = new Map<CaptureTransport, (sent: unknown, received: unknown) => Promise<void>>();
     for (const [transport, reports] of entry.reports) {
-      const identity = entry.identities.get(transport);
-      if (identity) {
-        deps.onReporterState?.({ documentId: entry.documentId, identity, retiring: true });
-      }
       flushers.set(transport, reports.takeFinal(contents));
     }
+    const confirmedTransports = new Set<CaptureTransport>();
     return {
+      isSameOwner: () => matchesOwner(entry.owner),
+      isConfirmed: () => pendingRecord.confirmed,
+      clearIfOwnerChanged() {
+        if (matchesOwner(entry.owner)) return false;
+        releasePendingRecord(pendingRecord);
+        return true;
+      },
       async flush(data) {
-        const tasks: Promise<void>[] = [];
-        const primary = flushers.get(entry.deviceLinkTransport);
-        if (primary) {
-          tasks.push(primary(data?.sent, data?.received));
+        if (pendingRecord.confirmed) return;
+        if (!matchesOwner(entry.owner)) {
+          releasePendingRecord(pendingRecord);
+          throw createIpcError('OWNER_CHANGED', 'Capture traffic owner changed before settlement');
         }
-        if (entry.agentNetTransport) {
-          const agentNet = flushers.get(entry.agentNetTransport);
-          if (agentNet) {
-            tasks.push(agentNet(data?.agentNet?.sent, data?.agentNet?.received));
+        try {
+          await deps.markCaptureRetiring(entry.document);
+          const pendingTasks: Array<{ transport: CaptureTransport; promise: Promise<void> }> = [];
+          const primary = flushers.get(entry.deviceLinkTransport);
+          if (primary && !confirmedTransports.has(entry.deviceLinkTransport)) {
+            pendingTasks.push({
+              transport: entry.deviceLinkTransport,
+              promise: primary(data?.sent, data?.received),
+            });
           }
-        }
-        const results = await Promise.allSettled(tasks);
-        const failure = results.find((item): item is PromiseRejectedResult => item.status === 'rejected');
-        if (failure) {
-          deps.onError?.(failure.reason instanceof Error ? failure.reason.message : String(failure.reason));
-          throw failure.reason;
+          if (entry.agentNetTransport) {
+            const agentNet = flushers.get(entry.agentNetTransport);
+            if (agentNet && !confirmedTransports.has(entry.agentNetTransport)) {
+              pendingTasks.push({
+                transport: entry.agentNetTransport,
+                promise: agentNet(data?.agentNet?.sent, data?.agentNet?.received),
+              });
+            }
+          }
+          const results = await Promise.allSettled(pendingTasks.map(item => item.promise));
+          let firstFailure: unknown;
+          for (let index = 0; index < results.length; index += 1) {
+            const outcome = results[index];
+            if (outcome.status === 'fulfilled') {
+              confirmedTransports.add(pendingTasks[index].transport);
+            } else if (firstFailure === undefined) {
+              firstFailure = outcome.reason;
+            }
+          }
+          if (firstFailure !== undefined) throw firstFailure;
+          pendingRecord.confirmed = true;
+          releasePendingRecord(pendingRecord);
+        } catch (error) {
+          deps.onError?.(error instanceof Error ? error.message : String(error));
+          throw error;
         }
       },
     };

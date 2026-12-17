@@ -24,7 +24,21 @@ import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
 import { HOST_MIGRATION_PROGRESS as migration, SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
-import { HOST_GIT_WATCH_STREAM_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_DOCUMENT_POLICY, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, HOST_STARTUP_RESUME_CAPABILITY, hostIpcPath, isCompanionCloudChannel, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  HOST_GIT_WATCH_STREAM_HEADER,
+  HOST_IPC_CALLER_DOCUMENT_HEADER,
+  HOST_IPC_DOCUMENT_POLICY,
+  HOST_IPC_MANIFEST_PATH,
+  HOST_IPC_PATH_PREFIX,
+  HOST_STARTUP_RESUME_CAPABILITY,
+  captureTrafficOpenSigningMessage,
+  captureTrafficRetireSigningMessage,
+  hostIpcPath,
+  isCaptureTrafficWindowRole,
+  isCompanionCloudChannel,
+  isHostGhostMirrorPush,
+  validateCaptureTrafficStreams,
+} from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
@@ -97,18 +111,62 @@ function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
     windowSignal, windowKey: key,
     authorizeOpen(document, { windowBinding, owner, born }) {
       if (!challenge || windowSignal.aborted || !windowBinding || !owner || typeof document !== 'string') return false;
-      const { version, windowRole, connectionGeneration, ownerStamp, proof } = windowBinding;
-      if (version !== 1 || !['main', 'secondary'].includes(windowRole) || windowBinding.streamId !== streamId
+      const { version, kind, windowRole, connectionGeneration, ownerStamp, proof } = windowBinding;
+      if (version !== 1 || windowBinding.streamId !== streamId
         || windowBinding.documentId !== document || ownerStamp?.dataOwnerId !== owner.dataOwnerId
         || ownerStamp?.ownerGeneration !== owner.ownerGeneration || !Number.isSafeInteger(connectionGeneration)
         || connectionGeneration < 1 || (generation !== undefined && generation !== connectionGeneration)
         || typeof proof !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(proof)) return false;
+      if (kind === 'capture-traffic') {
+        if (!isCaptureTrafficWindowRole(windowRole)) return false;
+        const streams = validateCaptureTrafficStreams(windowRole, windowBinding.streams);
+        if (!streams) return false;
+        const message = captureTrafficOpenSigningMessage({
+          instanceId: instance,
+          streamId,
+          challenge,
+          connectionGeneration,
+          documentId: document,
+          born,
+          owner,
+          windowRole,
+          streams,
+        });
+        const signature = Buffer.from(proof, 'base64url');
+        if (signature.toString('base64url') !== proof || !verify(null, Buffer.from(message), key, signature)) return false;
+        approved.set(owner, Object.freeze({ kind: 'capture-traffic', windowRole, connectionGeneration, streams }));
+        return true;
+      }
+      if (kind !== undefined || !['main', 'secondary'].includes(windowRole)) return false;
       const message = JSON.stringify(['cindy-window-open', version, 2, instance, streamId, challenge,
         connectionGeneration, document, born, owner.dataOwnerId, owner.ownerGeneration, windowRole]);
       const signature = Buffer.from(proof, 'base64url');
       if (signature.toString('base64url') !== proof || !verify(null, Buffer.from(message), key, signature)) return false;
       approved.set(owner, Object.freeze({ windowRole, connectionGeneration }));
       return true;
+    },
+    authorizeCaptureRetiring(document, { captureRetireProof, owner, ticket }, expectedRole, expectedConnectionGeneration) {
+      if (!challenge || windowSignal.aborted || !captureRetireProof || typeof captureRetireProof !== 'object'
+        || !owner || typeof document !== 'string' || typeof ticket !== 'string' || !ticket) return false;
+      const { version, kind, windowRole, connectionGeneration, ownerStamp, proof } = captureRetireProof;
+      if (version !== 1 || kind !== 'capture-traffic-retire' || windowRole !== expectedRole
+        || captureRetireProof.streamId !== streamId || captureRetireProof.documentId !== document
+        || ownerStamp?.dataOwnerId !== owner.dataOwnerId || ownerStamp?.ownerGeneration !== owner.ownerGeneration
+        || connectionGeneration !== expectedConnectionGeneration
+        || (generation !== undefined && generation !== connectionGeneration)
+        || typeof proof !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(proof)) return false;
+      const message = captureTrafficRetireSigningMessage({
+        instanceId: instance,
+        streamId,
+        challenge,
+        connectionGeneration,
+        documentId: document,
+        ticket,
+        owner,
+        windowRole,
+      });
+      const signature = Buffer.from(proof, 'base64url');
+      return signature.toString('base64url') === proof && verify(null, Buffer.from(message), key, signature);
     },
     takeWindowBinding(owner) {
       const binding = approved.get(owner);
@@ -287,7 +345,7 @@ export function createHostServer(input) {
           if (!owner) { send(response, 409, { error: 'PRECONDITION_FAILED' }); return; }
           const window = owner.dataOwnerId && body.stream !== undefined
             ? deps.ipcRoute?.authenticatedDocument?.(body.stream, body.window, owner) ?? null : null;
-          if (owner.dataOwnerId ? !window : action !== 'enter-local') {
+          if (owner.dataOwnerId ? (!window || window.windowBinding?.kind === 'capture-traffic') : action !== 'enter-local') {
             send(response, 403, { error: 'PERMISSION_DENIED' }); return;
           }
           const ticket = await deps.localMode.issue(window, body.window, action, { ...source });
@@ -607,7 +665,10 @@ export function createHostServer(input) {
           try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
           if (body?.windowRole !== undefined || (body?.windowBinding !== undefined &&
             (channel !== DOCUMENT_LIFETIME_CONTROL || body.operation !== 'open' || !nativeDocument()
-              || !documentStream?.current(body.owner) || !documentStream.authorizeOpen(request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER], body)))) {
+              || !documentStream?.current(body.owner) || !documentStream.authorizeOpen(request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER], body)))
+            || (body?.captureRetireProof !== undefined &&
+              (channel !== DOCUMENT_LIFETIME_CONTROL || body.operation !== 'mark-retiring' || !nativeDocument()
+                || !documentStream?.current(body.owner)))) {
             send(response, 403, { error: 'window_proof_denied' });
             return;
           }
@@ -898,20 +959,42 @@ export function createHostServer(input) {
             },
             registerDocument(document) {
               if (!stream.current(owner)) return false;
-              const deliver = event => stream.current(owner) &&
-                sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
               const life = deps.ipcRoute?.authenticatedDocument?.(streamId, document, owner);
               if ((challenge || deps.regionalHandover) && !life) return false;
+              const isCaptureTraffic = life?.windowBinding?.kind === 'capture-traffic';
+              const deliver = isCaptureTraffic
+                ? () => false
+                : event => stream.current(owner) &&
+                    sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
               if (life?.windowBinding) {
                 deliver.retireWindow = life.retire;
-                deliver.bindWindow = (registration, active) => {
-                  life.assertCurrent();
-                  if (registration.document !== document || !stream.current(registration.owner)) throw new Error('Window changed');
-                  return Object.freeze({ ...life.windowBinding,
-                    ...(progress && { sendWallpaperProgress: progress(registration, life, active) }) });
-                };
+                if (isCaptureTraffic) {
+                  deliver.bindCaptureTrafficWindow = (registration, active) => {
+                    life.assertCurrent();
+                    if (registration.document !== document || !stream.current(registration.owner)) {
+                      throw new Error('Window changed');
+                    }
+                    return Object.freeze({
+                      windowRole: life.windowBinding.windowRole,
+                      connectionGeneration: life.windowBinding.connectionGeneration,
+                      streams: life.windowBinding.streams,
+                      isRetiring: () => active() && life.isCaptureRetiring?.() === true,
+                      assertActive() {
+                        if (!active()) throw new Error('Window changed');
+                        life.assertCurrent();
+                      },
+                    });
+                  };
+                } else {
+                  deliver.bindWindow = (registration, active) => {
+                    life.assertCurrent();
+                    if (registration.document !== document || !stream.current(registration.owner)) throw new Error('Window changed');
+                    return Object.freeze({ ...life.windowBinding,
+                      ...(progress && { sendWallpaperProgress: progress(registration, life, active) }) });
+                  };
+                }
               }
-              if (deps.regionalHandover) {
+              if (deps.regionalHandover && !isCaptureTraffic) {
                 deliver.regional = frame => {
                   const current = () => {
                     try { life.assertCurrent(); } catch { return false; }

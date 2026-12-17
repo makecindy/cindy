@@ -1,54 +1,93 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { pathToFileURL } from 'node:url';
+import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CALLER_DOCUMENT_HEADER,
   HOST_IPC_CONTRACT_HEADER,
-  HOST_IPC_FAMILIES,
+  HOST_IPC_ENTRIES,
+  createHostIpcDocumentPolicy,
   hostIpcFingerprint,
+  type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
-import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
-import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { createTrafficHourStore } from '../../../desktop/src/main/device-link/linkTrafficHourStoreCore.js';
+import { startHostEventBridge } from '../../../desktop/src/main/host-delegation.js';
+import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import {
-  captureReporterKey,
-  createTrafficHourStore,
-  type CaptureTransport,
-} from '../../../desktop/src/main/device-link/linkTrafficHourStoreCore.js';
+  createDesktopHostTrafficBridge,
+  DEVICE_TRAFFIC_HOST_CHANNELS,
+} from '../../../desktop/src/main/host-window-adapters/deviceTrafficHostBridgeCore.js';
+import {
+  createHostWindowRoles,
+  nativeWindowPublicKey,
+  type CaptureTrafficWindowInput,
+} from '../../../desktop/src/main/hostWindowRoleCore.js';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import type { ModelPageConnection } from '../../../desktop/src/shared/officialModelPaging.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
-import {
-  DEVICE_TRAFFIC_CHANNELS,
-  deviceTrafficWindowMode,
-  type AuthenticatedCaptureReporter,
-  type DeviceTrafficChannel,
-} from '../agent/wave4/deviceTrafficCore.js';
+import { DEVICE_TRAFFIC_CHANNELS } from '../agent/wave4/deviceTrafficCore.js';
 import { createWave4RuntimeOwners, type BatchThreePorts } from '../agent/wave4/runtimeOwners.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
-import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import { createHostServer } from '../server.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext, type HostAssemblySources } from './context.js';
 import { createHostReplyScopes } from './manifest.js';
 import { wave4DeviceTrafficFamily } from './wave4-device-traffic.js';
+import { createWave4ConfirmationsWiring } from './wave4-plugin-confirmations-window.js';
 import { wireWave4DeviceTraffic } from './wiring/wave4-device-traffic.js';
 
-const productionEntries = HOST_IPC_FAMILIES['wave4-device-traffic'];
-const fingerprints = new Map(productionEntries.map(entry => [entry.channel, hostIpcFingerprint(entry)]));
+const productionEntries: readonly HostIpcEntry[] = DEVICE_TRAFFIC_CHANNELS.map(channel => {
+  const entry = HOST_IPC_ENTRIES.find(item => item.channel === channel);
+  assert.ok(entry, `missing production HOST_IPC_ENTRIES registration for ${channel}`);
+  return entry;
+});
 
-test('wave4-device-traffic production assembly serves all three channels over real HTTP via runtimeOwners with fail-closed default and concurrency fences', async (context: TestContext) => {
+const businessChannel = 'plugin-market:list-sources';
+const businessProbeEntry: HostIpcEntry = {
+  channel: businessChannel,
+  contractVersion: 1,
+  audience: ['local'],
+  sender: 'trusted-app-renderer',
+  access: 'write',
+  nativeOnly: true,
+  documentScope: 'connection',
+  params: [],
+  result: { type: 'boolean' },
+};
+
+const routeEntries: readonly HostIpcEntry[] = [...productionEntries, businessProbeEntry];
+const fingerprints = new Map(routeEntries.map(entry => [entry.channel, hostIpcFingerprint(entry)]));
+
+function makeUuidV7(): string {
+  const time = Date.now().toString(16).padStart(12, '0');
+  const random = randomUUID();
+  return `${time.slice(0, 8)}-${time.slice(8)}-7${random.slice(15)}`;
+}
+
+async function setupProductionLoopback(
+  context: TestContext,
+  options: {
+    readonly omitCaptureRegistrar?: boolean;
+    readonly omitWindowPublicKey?: boolean;
+    readonly fetchDecorator?: (base: typeof fetch) => typeof fetch;
+  } = {},
+) {
   const t = lifoCleanup(context);
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'wave4-device-traffic-http-')));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'wave4-device-traffic-prod-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   process.env.CINDY_HOST_APP_DATA_DIR = root;
   t.after(async () => {
@@ -61,7 +100,8 @@ test('wave4-device-traffic production assembly serves all three channels over re
   const importSource = path.join(root, 'previous');
   await fs.mkdir(profile, { recursive: true });
   await fs.mkdir(importSource);
-  const state = { held: false, holdGeneration: 1, pending: false, attachReporterPort: true };
+
+  const state = { held: false, holdGeneration: 1, pending: false, businessCalls: 0 };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile,
     importSource,
@@ -75,68 +115,62 @@ test('wave4-device-traffic production assembly serves all three channels over re
   t.after(occupancy.release);
   configureUserDataDir(profile);
   configureAppDataDir(root);
-  configureHostOwner({ userDataDir: profile, ownerId: 'http-traffic-owner-a' });
+  configureHostOwner({ userDataDir: profile, ownerId: 'prod-traffic-owner-a' });
   t.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));
 
-  const reporters = new Map<string, AuthenticatedCaptureReporter & { retiring: boolean }>();
-  const register = (
-    documentId: string,
-    transport: CaptureTransport,
-    generation: number,
-    stream: string,
-  ) => {
-    const owner = getActiveDataOwnerPushStamp();
-    const record = {
-      owner: owner.dataOwnerId!,
-      ownerGeneration: owner.ownerGeneration,
-      transport,
-      reporter: `win-${documentId}`,
-      generation,
-      stream,
-      windowMode: deviceTrafficWindowMode(transport),
-      retiring: false,
-      assertCurrent() {},
-    };
-    reporters.set(`${documentId}::${transport}`, record);
-    return record;
-  };
+  const instanceId = `host-device-traffic-${randomUUID()}`;
+  const token = randomUUID();
+  const warnings: string[] = [];
 
-  const instanceId = 'host-device-traffic-e2e';
-  const confirmationsRef: { current?: ReturnType<typeof createHostConfirmations> } = {};
+  let activeConfirmations: ReturnType<typeof createHostConfirmations> | null = null;
   const wave4 = createWave4RuntimeOwners({
     profileDir: profile,
     instanceId,
     admission: () => lease,
-    heldReason: () => (state.held ? 'held' : null),
     profileHoldGeneration: () => state.holdGeneration,
-    assertWritable: () => lease.assertCurrent(),
+    assertWritable: () => {
+      if (state.held) throwIpcError('PRECONDITION_FAILED', 'Profile is held');
+      lease.assertCurrent();
+    },
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: () => state.pending,
-    captureDocument: (req, docLease) => confirmationsRef.current?.captureDocument(req, getActiveDataOwnerPushStamp, docLease) ?? null,
+    heldReason: () => (state.held
+      ? { code: 'PRECONDITION_FAILED', reason: 'HOST_OWNER_WRITE_DRAINING', message: 'The active account is changing' } as const
+      : null),
+    captureDocument: (req, currentLease) => activeConfirmations?.captureDocument(req, getActiveDataOwnerPushStamp, currentLease) ?? null,
     orca: () => null,
     maker: () => null,
   });
-  const confirmations = wave4.bindConfirmations(createHostConfirmations({ current: () => !state.pending }));
-  confirmationsRef.current = confirmations;
+
+  const confirmations = options.omitCaptureRegistrar
+    ? wave4.bindConfirmations(createHostConfirmations({ current: () => !state.pending }))
+    : createWave4ConfirmationsWiring({
+        current: () => !state.pending,
+        bindConfirmations: wave4.bindConfirmations,
+        registerSessionWindow: wave4.registerSessionWindow,
+        groupRooms: {
+          profile,
+          realm: () => 'global',
+          admission: () => lease,
+          groupEntry: () => null,
+        },
+        admission: {
+          readOwnerStamp: getActiveDataOwnerPushStamp,
+          isOwnerBoundaryPending: () => state.pending,
+          profileHoldGeneration: () => state.holdGeneration,
+          assertWritable: () => lease.assertCurrent(),
+        },
+        lease: () => lease,
+        readOwnerStamp: getActiveDataOwnerPushStamp,
+        log: { info() {}, warn(message) { warnings.push(message); } },
+      }).confirmations;
+  activeConfirmations = confirmations;
+
   const finishStartup = await wave4.beginStartup();
   const thirdStub = {
-    captureMaintenance: () => null,
-    maintenance: { idleMaintenance: () => false, hasBackgroundActivity: () => false, heldReason: () => null, queue: {} as never, agent: () => null, tidy: {} as never },
-    imports: {} as never,
-    project: {} as never,
-    help: {} as never,
-    issues: {} as never,
-    ssh: {} as never,
-    plugin: () => ({} as never),
-    groupEntry: () => null,
-    reads: {} as never,
-    readIdentity: async () => { throw new Error('unused'); },
+    maintenance: { idleMaintenance: () => false, tidy: {} },
     deviceTraffic: {
-      log: { warn() {} },
-      captureReporter: (request: HostIpcHandlerContext, transport: CaptureTransport) => {
-        if (!state.attachReporterPort || !request.callerDocument) return null;
-        return reporters.get(`${request.callerDocument}::${transport}`) ?? null;
-      },
+      log: { warn(message: string) { warnings.push(message); } },
     },
   } as unknown as BatchThreePorts;
   finishStartup({
@@ -147,30 +181,6 @@ test('wave4-device-traffic production assembly serves all three channels over re
   });
   t.after(() => wave4.retire());
 
-  assert.equal(wave4DeviceTrafficFamily.family, 'wave4-device-traffic');
-  assert.deepEqual(wave4DeviceTrafficFamily.ports, { captureDeviceTraffic: 'lazy' });
-  assert.deepEqual(wave4DeviceTrafficFamily.replyChannels, DEVICE_TRAFFIC_CHANNELS);
-  assert.deepEqual(productionEntries.map(entry => entry.channel), [...DEVICE_TRAFFIC_CHANNELS]);
-  const portReads: string[] = [];
-  const portProxy = new Proxy({ captureDeviceTraffic: wave4.capture } as unknown as HostAssemblySources, {
-    get(target, key: string) {
-      portReads.push(key);
-      return Reflect.get(target, key);
-    },
-  });
-  const portCtx = createHostAssemblyContext(portProxy, [wave4DeviceTrafficFamily]);
-  assert.deepEqual(portReads, ['profileDir']);
-  assert.equal(portCtx.captureDeviceTraffic, wave4.capture);
-  assert.equal(portCtx.captureDeviceTraffic, wave4.capture);
-  assert.deepEqual(portReads, ['profileDir', 'captureDeviceTraffic', 'captureDeviceTraffic']);
-  assert.throws(
-    () => createHostAssemblyContext({} as HostAssemblySources, [
-      wave4DeviceTrafficFamily,
-      { family: 'duplicate-traffic', ports: { captureDeviceTraffic: 'lazy' } },
-    ]),
-    /captureDeviceTraffic is wired twice/,
-  );
-
   const wired = wireWave4DeviceTraffic({ captureWave4: wave4.capture });
   const assemblyCtx = testAssemblyContext({
     ...wired,
@@ -178,19 +188,29 @@ test('wave4-device-traffic production assembly serves all three channels over re
       readOwnerStamp: getActiveDataOwnerPushStamp,
       isOwnerBoundaryPending: () => state.pending,
       profileHoldGeneration: () => state.holdGeneration,
-      assertWritable: () => lease.assertCurrent(),
+      assertWritable: () => {
+        if (state.held) throw new Error('[PRECONDITION_FAILED] Profile is held');
+        lease.assertCurrent();
+      },
     },
   });
-  const bindings = wave4DeviceTrafficFamily.bind(assemblyCtx);
+  const bindings = {
+    ...wave4DeviceTrafficFamily.bind(assemblyCtx),
+    [businessChannel]: () => {
+      state.businessCalls += 1;
+      return true;
+    },
+  };
   const captureReplyScope = createHostReplyScopes(assemblyCtx);
-
-  const token = randomUUID();
   const route = createHostIpcRoute({
     instanceId,
-    entries: productionEntries,
+    entries: routeEntries,
     bindings,
     captureReplyScope,
-    assertWritable: () => lease.assertCurrent(),
+    assertWritable: () => {
+      if (state.held) throwIpcError('PRECONDITION_FAILED', 'Profile is held');
+      lease.assertCurrent();
+    },
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: () => state.pending,
   });
@@ -199,8 +219,10 @@ test('wave4-device-traffic production assembly serves all three channels over re
     instanceId,
     token,
     events: createEventHub(),
+    ...(options.omitWindowPublicKey ? {} : { nativeWindowPublicKey }),
     readSessionOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerReady: () => true,
+    probe: () => ({ pid: process.pid, runtime: { state: 'ready' }, remote: { status: 'offline' } }),
     connectController(caller: string, send: () => boolean) {
       const close = confirmations.connect(caller, send);
       const registerDoc = close.registerDocument;
@@ -218,141 +240,458 @@ test('wave4-device-traffic production assembly serves all three channels over re
     return new Promise<void>(resolve => server.close(() => resolve()));
   });
 
-  async function openClient(documentId: string) {
-    const connection = randomUUID();
-    const stamp = getActiveDataOwnerPushStamp();
-    const baseHeaders: Record<string, string> = {
-      authorization: `Bearer ${token}`,
-      [HOST_INSTANCE_HEADER]: instanceId,
-      'x-cindy-model-connection': connection,
-      'x-cindy-host-owner': stamp.dataOwnerId ?? '',
-      'x-cindy-host-owner-generation': String(stamp.ownerGeneration),
+  const packagedRendererFile = path.resolve(root, 'app/index.html');
+  const appUrl = pathToFileURL(packagedRendererFile).href;
+  const appWindows = new Map<WebContents, BrowserWindow>();
+  const trustedAppWindows = new Set<BrowserWindow>();
+  const secondaryWindows = new Set<BrowserWindow>();
+  let mainWindow: BrowserWindow | null = null;
+  const roles = createHostWindowRoles({
+    main: () => mainWindow,
+    secondary: win => secondaryWindows.has(win),
+    shell: candidate => candidate === appUrl,
+    fromSender: sender => appWindows.get(sender) ?? null,
+    trusted: win => trustedAppWindows.has(win),
+  });
+
+  let stream: ModelPageConnection | undefined;
+  const ready = Promise.withResolvers<ModelPageConnection>();
+  const stopBridge = startHostEventBridge({
+    baseUrl: url,
+    instanceId,
+    token,
+    owner: () => getActiveDataOwnerPushStamp(),
+    broadcast() {},
+    onPluginPush() {},
+    onModelConnection(next) {
+      stream = next;
+      if (next) ready.resolve(next);
+    },
+    onWallpaperProgressReady: roles.ready,
+    onError() {},
+  });
+  t.after(() => stopBridge());
+  await ready.promise;
+
+  const customFetch = options.fetchDecorator ? options.fetchDecorator(fetch) : fetch;
+  const proxy = createHostIpcProxy({
+    baseUrl: url,
+    token,
+    instanceId,
+    windows: roles,
+    modelConnection: () => stream,
+    documentPolicy: createHostIpcDocumentPolicy(routeEntries),
+    fetch: customFetch,
+    readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
+    isOwnerBoundaryPending: () => state.pending,
+    applyAuthState() {},
+  });
+
+  const ipcHandlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  let trackCaptureDoc:
+    | ((event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => { id: string; signal: AbortSignal })
+    | undefined;
+  let trackAnyDoc:
+    | ((sender: IpcMainInvokeEvent['sender']) => { id: string; signal: AbortSignal })
+    | undefined;
+  registerHostIpcProxies({
+    entries: routeEntries,
+    proxy,
+    ipcMain: {
+      removeHandler(ch) { ipcHandlers.delete(ch); },
+      handle(ch, fn) { ipcHandlers.set(ch, fn); },
+    },
+    admit: {
+      'trusted-app-renderer': () => {},
+      'trusted-main-shell-renderer': () => {},
+      'trusted-main-window-main-frame': () => {},
+    },
+    trackWebContents(track) { trackAnyDoc = track; },
+    trackCaptureDocument(track) { trackCaptureDoc = track; },
+  });
+
+  function createAppWindow(kind: 'main' | 'secondary') {
+    let destroyed = false;
+    const frameUrl = kind === 'secondary' ? `${appUrl}?secondaryWindow=1` : appUrl;
+    const frame = { url: frameUrl, parent: null, detached: false, send() {}, isDestroyed: () => destroyed };
+    const sender = Object.assign(new EventEmitter(), {
+      mainFrame: frame,
+      isDestroyed: () => destroyed,
+    }) as unknown as WebContents;
+    const win = { webContents: sender, isDestroyed: () => destroyed } as unknown as BrowserWindow;
+    trustedAppWindows.add(win);
+    appWindows.set(sender, win);
+    if (kind === 'main') {
+      roles.replaceMain();
+      mainWindow = win;
+    } else {
+      secondaryWindows.add(win);
+    }
+    const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+    const destroy = () => {
+      if (destroyed) return;
+      destroyed = true;
+      sender.emit('destroyed');
     };
-    const ready = Promise.withResolvers<void>();
-    const stream = startHostEventStream({
-      confirmations: true,
-      open: (query, signal) => fetch(`${url}/events${query}`, { headers: baseHeaders, signal }),
-      onState(next) { if (next.status === 'connected') ready.resolve(); },
-      onError: ready.reject,
-      onEvent() {},
-    });
-    t.after(() => stream.stop());
-    await ready.promise;
-    const openRes = await fetch(`${url}/api/ipc/${encodeURIComponent(DOCUMENT_LIFETIME_CONTROL)}`, {
-      method: 'POST',
-      headers: {
-        ...baseHeaders,
-        'content-type': 'application/json',
-        [HOST_IPC_CALLER_DOCUMENT_HEADER]: documentId,
-      },
-      body: JSON.stringify({ operation: 'open', born: Date.now(), owner: stamp }),
-    });
-    const openBody = await openRes.json() as { ok: boolean; result: string };
-    assert.equal(openRes.status, 200);
-    const ticket = openBody.result;
+    t.after(destroy);
     return {
-      async post(channel: DeviceTrafficChannel, payload: unknown, ownerOverride = getActiveDataOwnerPushStamp(), native = true) {
-        const response = await fetch(`${url}/api/ipc/${encodeURIComponent(channel)}`, {
-          method: 'POST',
-          headers: {
-            ...baseHeaders,
-            'content-type': 'application/json',
-            [HOST_IPC_CALLER_DOCUMENT_HEADER]: documentId,
-            [HOST_IPC_CONTRACT_HEADER]: fingerprints.get(channel)!,
-            ...(!native ? { origin: 'https://example.invalid' } : {}),
-          },
-          body: JSON.stringify({ owner: ownerOverride, args: [payload], documentTicket: ticket }),
-        });
-        return { status: response.status, body: await response.json() as { ok: boolean; error?: { code?: string } } };
+      sender,
+      frame,
+      event,
+      destroy,
+      invokeChannel(channel: string, args: unknown[] = []) {
+        const handler = ipcHandlers.get(channel);
+        assert.ok(handler, `missing ipc handler for ${channel}`);
+        return handler(event, ...args);
       },
     };
   }
 
-  const now = Math.floor(Date.now() / 15_000) * 15_000;
-  const tick = Math.floor(now / 15_000);
-  const directClient1 = await openClient('doc-direct-1');
-  const directClient2 = await openClient('doc-direct-2');
-  const filesClient1 = await openClient('doc-files-1');
-  const ordinaryClient = await openClient('doc-ordinary-app');
+  function createCaptureWindow(mode: 'direct' | 'files') {
+    let destroyed = false;
+    let retiring = false;
+    const captureUrl = `cindy-desktop-capture://capture/index.html?mode=${mode}`;
+    const frame = { url: captureUrl, parent: null, detached: false, send() {}, isDestroyed: () => destroyed } as unknown as IpcMainInvokeEvent['senderFrame'];
+    const sender = Object.assign(new EventEmitter(), {
+      mainFrame: frame,
+      isDestroyed: () => destroyed,
+    }) as unknown as WebContents;
+    const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+    const port = {
+      assertSender(candidate: IpcMainInvokeEvent) {
+        if (destroyed || retiring || candidate.sender !== sender || candidate.senderFrame !== frame) {
+          throw new Error('[PERMISSION_DENIED] Invalid desktop capture process');
+        }
+      },
+      retiringSender(candidate: IpcMainInvokeEvent) {
+        return retiring && !destroyed && candidate.sender === sender && candidate.senderFrame === frame;
+      },
+    };
+    const destroy = () => {
+      if (destroyed) return;
+      destroyed = true;
+      retiring = false;
+      sender.emit('destroyed');
+    };
+    t.after(destroy);
+    return {
+      sender,
+      frame,
+      event,
+      port,
+      markRetiring() { retiring = true; },
+      isDestroyed: () => destroyed,
+      destroy,
+    };
+  }
 
-  const direct1 = register('doc-direct-1', 'direct-link', 1, 'd1');
-  const rtc1 = register('doc-direct-1', 'agent-net-rtc', 1, 'r1');
-  const files1 = register('doc-files-1', 'file-peer', 1, 'f1');
-
-  state.attachReporterPort = false;
-  const failClosed = await directClient1.post('direct-link:host:traffic', {
-    source: captureReporterKey(direct1), time: now, sequence: 1, sent: 100, received: 200,
+  let currentNow = Math.floor(Date.now() / 15_000) * 15_000 - 60_000;
+  const desktopBridge = createDesktopHostTrafficBridge({
+    readOwner: getActiveDataOwnerPushStamp,
+    registerCaptureWindow: (event, input) => trackCaptureDoc?.(event, input) ?? null,
+    markCaptureRetiring: document => proxy.markCaptureTrafficRetiring!(document),
+    invoke(channel, frame, document) {
+      const entry = routeEntries.find(item => item.channel === channel);
+      assert.ok(entry, `missing entry ${channel}`);
+      return proxy.invoke(entry, [frame], document) as Promise<void>;
+    },
+    now: () => currentNow,
+    onError(message) { warnings.push(message); },
   });
-  assert.equal(failClosed.status, 403);
-  assert.equal(failClosed.body.error?.code, 'PERMISSION_DENIED');
-  state.attachReporterPort = true;
 
-  assert.equal((await directClient1.post('direct-link:host:traffic', {
-    source: captureReporterKey(direct1), time: now, sequence: 1, sent: 100, received: 200,
-  })).status, 200);
-  assert.equal((await directClient1.post('agent-net-rtc:host:traffic', {
-    source: captureReporterKey(rtc1), time: now, sequence: 1, sent: 40, received: 60,
-  })).status, 200);
-  assert.equal((await filesClient1.post('file-peer:host:traffic', {
-    source: captureReporterKey(files1), time: now, sequence: 1, sent: 15, received: 25,
-  })).status, 200);
+  async function rawCall(channel: string, documentId: string, ticket: string, args: unknown[]) {
+    const res = await fetch(`${url}/api/ipc/${encodeURIComponent(channel)}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        [HOST_INSTANCE_HEADER]: instanceId,
+        'x-cindy-model-connection': stream!.id,
+        'content-type': 'application/json',
+        [HOST_IPC_CALLER_DOCUMENT_HEADER]: documentId,
+        [HOST_IPC_CONTRACT_HEADER]: fingerprints.get(channel)!,
+      },
+      body: JSON.stringify({ owner: getActiveDataOwnerPushStamp(), args, documentTicket: ticket }),
+    });
+    return { status: res.status, body: await res.json() as { ok: boolean; error?: { code?: string; message?: string } } };
+  }
 
-  const nonNative = await directClient1.post('direct-link:host:traffic', {
-    source: captureReporterKey(direct1), time: now, sequence: 2, sent: 150, received: 250,
-  }, getActiveDataOwnerPushStamp(), false);
-  assert.equal(nonNative.status, 403);
+  async function rawOpenDocument(documentId: string, extra: Record<string, unknown> = {}) {
+    const res = await fetch(`${url}/api/ipc/${encodeURIComponent(DOCUMENT_LIFETIME_CONTROL)}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        [HOST_INSTANCE_HEADER]: instanceId,
+        'x-cindy-model-connection': stream!.id,
+        'content-type': 'application/json',
+        [HOST_IPC_CALLER_DOCUMENT_HEADER]: documentId,
+      },
+      body: JSON.stringify({ operation: 'open', born: Date.now(), owner: getActiveDataOwnerPushStamp(), ...extra }),
+    });
+    return { status: res.status, body: await res.json() as { ok?: boolean; result?: string; error?: unknown } };
+  }
 
-  const deniedOrdinary = await ordinaryClient.post('direct-link:host:traffic', {
-    source: captureReporterKey(direct1), time: now, sequence: 2, sent: 150, received: 250,
+  return {
+    root,
+    profile,
+    url,
+    token,
+    instanceId,
+    state,
+    warnings,
+    wave4,
+    confirmations,
+    roles,
+    proxy,
+    stream: stream!,
+    desktopBridge,
+    trackAnyDoc: () => trackAnyDoc!,
+    trackCaptureDoc: () => trackCaptureDoc!,
+    createAppWindow,
+    createCaptureWindow,
+    rawCall,
+    rawOpenDocument,
+    advanceNow(ms: number) { currentNow += ms; },
+    getNow: () => currentNow,
+    readTrafficStore() {
+      return createTrafficHourStore(ownerScopedUserDataPath('device-link', 'traffic-v1'), { warn() {} }).read();
+    },
+  };
+}
+
+test('wave4-device-traffic production assembly closes real Ed25519 capture-window loop for all 3 keys with strict isolation and zero test-injected captureReporter', async (context: TestContext) => {
+  const f = await setupProductionLoopback(context);
+
+  assert.equal(wave4DeviceTrafficFamily.family, 'wave4-device-traffic');
+  assert.deepEqual(wave4DeviceTrafficFamily.ports, { captureDeviceTraffic: 'lazy' });
+  assert.deepEqual(wave4DeviceTrafficFamily.replyChannels, DEVICE_TRAFFIC_CHANNELS);
+  assert.deepEqual(productionEntries.map(entry => entry.channel), [...DEVICE_TRAFFIC_CHANNELS]);
+  const portReads: string[] = [];
+  const portProxy = new Proxy({ captureDeviceTraffic: f.wave4.capture } as unknown as HostAssemblySources, {
+    get(target, key: string) {
+      portReads.push(key);
+      return Reflect.get(target, key);
+    },
   });
-  assert.equal(deniedOrdinary.status, 403);
-  assert.equal(deniedOrdinary.body.error?.code, 'PERMISSION_DENIED');
+  const portCtx = createHostAssemblyContext(portProxy, [wave4DeviceTrafficFamily]);
+  assert.deepEqual(portReads, ['profileDir']);
+  assert.equal(portCtx.captureDeviceTraffic, f.wave4.capture);
+  assert.equal(portCtx.captureDeviceTraffic, f.wave4.capture);
+  assert.deepEqual(portReads, ['profileDir', 'captureDeviceTraffic', 'captureDeviceTraffic']);
+  assert.throws(
+    () => createHostAssemblyContext({} as HostAssemblySources, [
+      wave4DeviceTrafficFamily,
+      { family: 'duplicate-traffic', ports: { captureDeviceTraffic: 'lazy' } },
+    ]),
+    /captureDeviceTraffic is wired twice/,
+  );
 
-  const direct2 = register('doc-direct-2', 'direct-link', 2, 'd2');
-  const blockedTakeover = await directClient2.post('direct-link:host:traffic', {
-    source: captureReporterKey(direct2), time: now, sequence: 1, sent: 10, received: 10,
+  const direct = f.createCaptureWindow('direct');
+  const files = f.createCaptureWindow('files');
+  f.desktopBridge.register(direct.port, direct.event, 'direct-link', 'agent-net-rtc');
+  f.desktopBridge.register(files.port, files.event, 'file-peer');
+
+  await f.desktopBridge.sample(direct.event, 'direct-link', 100, 200);
+  await f.desktopBridge.sample(direct.event, 'agent-net-rtc', 300, 400);
+  await f.desktopBridge.sample(files.event, 'file-peer', 500, 600);
+  f.advanceNow(15_000);
+  await f.desktopBridge.sample(direct.event, 'direct-link', 140, 260);
+  await f.desktopBridge.sample(direct.event, 'agent-net-rtc', 350, 470);
+  await f.desktopBridge.sample(files.event, 'file-peer', 560, 690);
+
+  assert.equal(f.confirmations.selectPromptDocument(), null);
+
+  const directDoc = f.trackAnyDoc()(direct.sender);
+  const filesDoc = f.trackAnyDoc()(files.sender);
+
+  await assert.rejects(
+    f.proxy.invoke(businessProbeEntry, [], directDoc),
+    /PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    f.proxy.invoke(businessProbeEntry, [], filesDoc),
+    /PERMISSION_DENIED/,
+  );
+  assert.equal(f.state.businessCalls, 0);
+
+  const filePeerEntry = productionEntries.find(item => item.channel === 'file-peer:host:traffic')!;
+  const directLinkEntry = productionEntries.find(item => item.channel === 'direct-link:host:traffic')!;
+  const agentNetEntry = productionEntries.find(item => item.channel === 'agent-net-rtc:host:traffic')!;
+
+  await assert.rejects(
+    f.proxy.invoke(filePeerEntry, [{ source: 'spoof', time: f.getNow(), sequence: 1, sent: 1, received: 1 }], directDoc),
+    /PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    f.proxy.invoke(directLinkEntry, [{ source: 'spoof', time: f.getNow(), sequence: 1, sent: 1, received: 1 }], filesDoc),
+    /PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    f.proxy.invoke(agentNetEntry, [{ source: 'spoof', time: f.getNow(), sequence: 1, sent: 1, received: 1 }], filesDoc),
+    /PERMISSION_DENIED/,
+  );
+
+  await assert.rejects(
+    f.proxy.invoke(directLinkEntry, [{ source: 'premature-final', final: true }], directDoc),
+    /PERMISSION_DENIED/,
+  );
+
+  const mainWin = f.createAppWindow('main');
+  const secondaryWin = f.createAppWindow('secondary');
+  assert.equal(await mainWin.invokeChannel(businessChannel), true);
+  assert.equal(await secondaryWin.invokeChannel(businessChannel), true);
+  assert.equal(f.state.businessCalls, 2);
+  assert.equal(f.confirmations.selectPromptDocument()?.registration.document, f.trackAnyDoc()(mainWin.sender).id);
+
+  assert.throws(() => {
+    f.trackCaptureDoc()(mainWin.event, {
+      role: 'capture-direct',
+      streams: [{ transport: 'direct-link', reporter: 'spoof', generation: 1, stream: 's1' }],
+      check() {},
+      isRetiring: () => false,
+    });
+  }, /PERMISSION_DENIED/);
+
+  for (const ch of DEVICE_TRAFFIC_HOST_CHANNELS) {
+    const entry = productionEntries.find(item => item.channel === ch)!;
+    const frame = { source: 'business-spoof', time: f.getNow(), sequence: 1, sent: 10, received: 20 };
+    await assert.rejects(f.proxy.invoke(entry, [frame], f.trackAnyDoc()(mainWin.sender)), /PERMISSION_DENIED/);
+    await assert.rejects(f.proxy.invoke(entry, [frame], f.trackAnyDoc()(secondaryWin.sender)), /PERMISSION_DENIED/);
+  }
+
+  const forgedOpen = await f.rawOpenDocument(makeUuidV7(), {
+    windowBinding: {
+      version: 1,
+      kind: 'capture-traffic',
+      windowRole: 'capture-direct',
+      streamId: f.stream.id,
+      connectionGeneration: 1,
+      documentId: makeUuidV7(),
+      ownerStamp: getActiveDataOwnerPushStamp(),
+      streams: [{ transport: 'direct-link', reporter: 'forged', generation: 1, stream: 's-forged' }],
+      proof: 'A'.repeat(86),
+    },
   });
-  assert.equal(blockedTakeover.status, 409);
-  assert.equal(blockedTakeover.body.error?.code, 'PRECONDITION_FAILED');
+  assert.equal(forgedOpen.status, 403);
 
-  direct1.retiring = true;
-  state.held = true;
-  state.holdGeneration += 1;
-  const heldFinal = await directClient1.post('direct-link:host:traffic', {
-    source: captureReporterKey(direct1), time: now, sequence: 2, sent: 130, received: 220, final: true,
+  const unendorsedId = makeUuidV7();
+  const unendorsedOpen = await f.rawOpenDocument(unendorsedId);
+  assert.equal(unendorsedOpen.status, 200);
+  assert.equal(
+    (await f.rawCall('direct-link:host:traffic', unendorsedId, unendorsedOpen.body.result!, [
+      { source: 'unendorsed', time: f.getNow(), sequence: 1, sent: 5, received: 5 },
+    ])).status,
+    403,
+  );
+
+  direct.markRetiring();
+  const directFinal = f.desktopBridge.takeFinal(direct.sender);
+  assert.ok(directFinal);
+
+  f.state.held = true;
+  await assert.rejects(
+    directFinal.flush({ sent: 170, received: 310, agentNet: { sent: 390, received: 520 } }),
+    /PRECONDITION_FAILED/,
+  );
+
+  const directReplacement = f.createCaptureWindow('direct');
+  assert.throws(
+    () => f.desktopBridge.register(directReplacement.port, directReplacement.event, 'direct-link', 'agent-net-rtc'),
+    /Previous capture traffic reporter retirement is not confirmed/,
+  );
+
+  f.state.held = false;
+  await directFinal.flush({ sent: 170, received: 310, agentNet: { sent: 390, received: 520 } });
+  direct.destroy();
+
+  files.markRetiring();
+  const filesFinal = f.desktopBridge.takeFinal(files.sender);
+  assert.ok(filesFinal);
+  await filesFinal.flush({ sent: 610, received: 750 });
+  files.destroy();
+
+  f.desktopBridge.register(directReplacement.port, directReplacement.event, 'direct-link', 'agent-net-rtc');
+  await f.desktopBridge.sample(directReplacement.event, 'direct-link', 10, 20);
+  f.advanceNow(15_000);
+  await f.desktopBridge.sample(directReplacement.event, 'direct-link', 35, 65);
+  directReplacement.markRetiring();
+  const replacementFinal = f.desktopBridge.takeFinal(directReplacement.sender)!;
+  await replacementFinal.flush({ sent: 40, received: 75, agentNet: { sent: 0, received: 0 } });
+  directReplacement.destroy();
+
+  const hours = await f.readTrafficStore();
+  const totalDirectSent = hours.reduce((sum, item) => sum + item[1], 0);
+  const totalDirectReceived = hours.reduce((sum, item) => sum + item[2], 0);
+  const totalAgentNetSent = hours.reduce((sum, item) => sum + item[3], 0);
+  const totalAgentNetReceived = hours.reduce((sum, item) => sum + item[4], 0);
+  assert.equal(totalDirectSent, 170 + 610 + 40);
+  assert.equal(totalDirectReceived, 310 + 750 + 75);
+  assert.equal(totalAgentNetSent, 390);
+  assert.equal(totalAgentNetReceived, 520);
+});
+
+test('wave4-device-traffic fails closed when capture registrar or window public key wiring guard is removed, and preserves idempotent retry on lost HTTP reply and conflicting final rejection', async (context: TestContext) => {
+  const withoutRegistrar = await setupProductionLoopback(context, { omitCaptureRegistrar: true });
+  const capNoReg = withoutRegistrar.createCaptureWindow('files');
+  withoutRegistrar.desktopBridge.register(capNoReg.port, capNoReg.event, 'file-peer');
+  await assert.rejects(
+    withoutRegistrar.desktopBridge.sample(capNoReg.event, 'file-peer', 10, 20),
+    /PERMISSION_DENIED/,
+  );
+
+  const withoutKey = await setupProductionLoopback(context, { omitWindowPublicKey: true });
+  const capNoKey = withoutKey.createCaptureWindow('files');
+  withoutKey.desktopBridge.register(capNoKey.port, capNoKey.event, 'file-peer');
+  await assert.rejects(
+    withoutKey.desktopBridge.sample(capNoKey.event, 'file-peer', 10, 20),
+    /PERMISSION_DENIED/,
+  );
+
+  let dropNextFinalReply = true;
+  const f = await setupProductionLoopback(context, {
+    fetchDecorator: base => async (input, init) => {
+      const response = await base(input, init);
+      const urlText = String(input);
+      if (dropNextFinalReply && urlText.includes(encodeURIComponent('file-peer:host:traffic')) && typeof init?.body === 'string') {
+        const parsed = JSON.parse(init.body) as { args?: Array<{ final?: boolean }> };
+        if (parsed.args?.[0]?.final === true) {
+          dropNextFinalReply = false;
+          throw new Error('Simulated dropped HTTP reply after Host commit');
+        }
+      }
+      return response;
+    },
   });
-  assert.notEqual(heldFinal.status, 200);
-  state.held = false;
 
-  const [finalA, finalB] = await Promise.all([
-    directClient1.post('direct-link:host:traffic', {
-      source: captureReporterKey(direct1), time: now, sequence: 2, sent: 130, received: 220, final: true,
-    }),
-    directClient1.post('direct-link:host:traffic', {
-      source: captureReporterKey(direct1), final: true,
-    }),
-  ]);
-  assert.equal(finalA.status, 200);
-  assert.equal(finalB.status, 403);
-  assert.equal(finalB.body.error?.code, 'PERMISSION_DENIED');
+  const files = f.createCaptureWindow('files');
+  f.desktopBridge.register(files.port, files.event, 'file-peer');
+  await f.desktopBridge.sample(files.event, 'file-peer', 100, 200);
+  f.advanceNow(15_000);
+  await f.desktopBridge.sample(files.event, 'file-peer', 160, 280);
+  files.markRetiring();
+  const finalFlush = f.desktopBridge.takeFinal(files.sender)!;
 
-  const retryWinner = await directClient1.post('direct-link:host:traffic', {
-    source: captureReporterKey(direct1), time: now, sequence: 2, sent: 130, received: 220, final: true,
-  });
-  assert.equal(retryWinner.status, 200);
+  await assert.rejects(
+    finalFlush.flush({ sent: 190, received: 330 }),
+    /RESULT_UNKNOWN|dropped HTTP reply/,
+  );
 
-  const takeoverOk = await directClient2.post('direct-link:host:traffic', {
-    source: captureReporterKey(direct2), time: now, sequence: 1, sent: 10, received: 12,
-  });
-  assert.equal(takeoverOk.status, 200);
+  const filesReplacement = f.createCaptureWindow('files');
+  assert.throws(
+    () => f.desktopBridge.register(filesReplacement.port, filesReplacement.event, 'file-peer'),
+    /Previous capture traffic reporter retirement is not confirmed/,
+  );
 
-  const staleOwner = getActiveDataOwnerPushStamp();
-  configureHostOwner({ userDataDir: profile, ownerId: 'http-traffic-owner-b' });
-  const staleOwnerRes = await directClient2.post('direct-link:host:traffic', {
-    source: captureReporterKey(direct2), time: now, sequence: 2, sent: 20, received: 24,
-  }, staleOwner);
-  assert.equal(staleOwnerRes.status, 409);
+  const filesDoc = f.trackAnyDoc()(files.sender);
+  const filePeerEntry = productionEntries.find(item => item.channel === 'file-peer:host:traffic')!;
+  await assert.rejects(
+    f.proxy.invoke(filePeerEntry, [{ source: 'conflict-empty-final', final: true }], filesDoc),
+    /PERMISSION_DENIED/,
+  );
 
-  const storeA = createTrafficHourStore(ownerScopedPath(profile, 'http-traffic-owner-a', 'device-link', 'traffic-v1'), { warn() {} });
-  assert.deepEqual(await storeA.read(), [[tick, 155, 257, 40, 60]]);
+  await finalFlush.flush({ sent: 190, received: 330 });
+  files.destroy();
+
+  const hours = await f.readTrafficStore();
+  assert.equal(hours.reduce((sum, item) => sum + item[1], 0), 190);
+  assert.equal(hours.reduce((sum, item) => sum + item[2], 0), 330);
 });

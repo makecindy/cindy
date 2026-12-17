@@ -577,7 +577,7 @@ import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { REGIONAL_PUSH_CHANNELS } from './im/regionalPushDelivery.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
-import { createHostWindowRoles } from './hostWindowRoleCore.js';
+import { createHostWindowRoles, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
@@ -2067,6 +2067,9 @@ function installHostClientMode(): boolean {
     );
     return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
   };
+  let captureTrafficDocument:
+    | ((event: Electron.IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => { id: string; signal: AbortSignal })
+    | undefined;
   const routed = registerHostIpcProxies({
     ipcMain,
     observeEvent: (channel, event, [sessionId]) => {
@@ -2076,6 +2079,9 @@ function installHostClientMode(): boolean {
       capturePickerDocument = track;
       app.on('web-contents-created', (_event, contents) => track(contents));
       for (const win of BrowserWindow.getAllWindows()) track(win.webContents);
+    },
+    trackCaptureDocument(track) {
+      captureTrafficDocument = track;
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
@@ -2395,7 +2401,13 @@ function installHostClientMode(): boolean {
   for (const channel of DEVICE_TRAFFIC_HOST_CHANNELS) ipcMain.removeHandler(channel);
   configureHostRtcTrafficBridge(createDesktopHostTrafficBridge({
     readOwner: readMemberOwner,
-    trackDocument: sender => capturePickerDocument?.(sender) ?? null,
+    registerCaptureWindow: (event, input) => captureTrafficDocument?.(event, input) ?? null,
+    markCaptureRetiring: document => {
+      if (!ipcProxy.markCaptureTrafficRetiring) {
+        throwIpcError('PRECONDITION_FAILED', 'Host capture traffic retirement unavailable');
+      }
+      return ipcProxy.markCaptureTrafficRetiring(document);
+    },
     invoke(channel, frame, document) {
       const entry = findHostIpcEntry(channel);
       if (!entry) throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} is not registered`);

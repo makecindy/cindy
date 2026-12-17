@@ -329,3 +329,16 @@ export function matchesHostIpcOwnerStamp(stamp: unknown, active: HostIpcOwnerSta
   return isHostIpcOwnerStamp(stamp) && stamp.dataOwnerId === active.dataOwnerId
     && stamp.ownerGeneration === active.ownerGeneration;
 }
+
+export {
+  CAPTURE_TRAFFIC_WINDOW_ROLES,
+  captureTrafficOpenSigningMessage,
+  captureTrafficRetireSigningMessage,
+  isCaptureChannelAllowedForRole,
+  isCaptureTrafficChannel,
+  isCaptureTrafficWindowRole,
+  validateCaptureTrafficStreams,
+  type CaptureTrafficStreamSpec,
+  type CaptureTrafficTransport,
+  type CaptureTrafficWindowRole,
+} from './hostIpcEntries/wave4DeviceTraffic.js';

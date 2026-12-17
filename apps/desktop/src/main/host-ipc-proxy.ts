@@ -1,4 +1,4 @@
-import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
+import { stripWindowMetadata, type CaptureTrafficWindowInput, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
   createHostMarketShareProxyGuard,
   isMarketShareGuardedChannel,
@@ -105,6 +105,8 @@ interface RegionalLink {
 
 export interface HostIpcProxy {
   captureWindow?: HostWindowRoles['capture'];
+  captureTrafficWindow?: HostWindowRoles['captureTrafficWindow'];
+  markCaptureTrafficRetiring?(document: CallerDocument): Promise<void>;
   captureShareGrantScope?(documentSignal: AbortSignal): (() => boolean) | null;
   openRegional?(document: CallerDocument, target: RegionalPushDocumentTarget): Promise<RegionalLink>;
   receiveRegional?(channel: string, envelope: unknown, stamp: unknown): boolean;
@@ -753,6 +755,38 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   });
   return {
     captureWindow: deps.windows?.capture,
+    captureTrafficWindow: deps.windows?.captureTrafficWindow,
+    async markCaptureTrafficRetiring(document) {
+      document.signal.throwIfAborted();
+      const owner = { ...deps.readOwner() };
+      if (!owner.canEnterApp || !owner.dataOwnerId || deps.isOwnerBoundaryPending?.()) {
+        throw createIpcError('OWNER_CHANGED', 'Capture traffic account unavailable');
+      }
+      const instance = instanceId ?? (await attach());
+      if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
+      const stream = deps.modelConnection?.();
+      if (!stream || stream.signal.aborted || stream.instance !== instance || !matchesHostIpcOwnerStamp(stream.owner, owner)) {
+        throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
+      }
+      const { ticket, binding } = await openDocument(document.id, document.signal, instance, owner, stream);
+      if (!binding || !('signCaptureRetiring' in binding) || typeof binding.signCaptureRetiring !== 'function') {
+        throw createIpcError('PERMISSION_DENIED', 'Capture traffic window binding unavailable');
+      }
+      const captureRetireProof = binding.signCaptureRetiring(ticket);
+      const reply = await control(
+        document.id,
+        instance,
+        owner,
+        { operation: 'mark-retiring', ticket, captureRetireProof },
+        document.signal,
+        stream,
+      );
+      if (reply.status !== 200 || (reply.body as { ok?: unknown; result?: unknown } | null)?.ok !== true
+        || (reply.body as { result?: unknown } | null)?.result !== true) {
+        if (reply.status === 409) throw createIpcError('PRECONDITION_FAILED', 'Host capture traffic retirement unavailable');
+        throw createIpcError('PERMISSION_DENIED', 'Host refused capture traffic retirement proof');
+      }
+    },
     captureShareGrantScope(documentSignal) {
       const generation = connectionGeneration;
       const owner = { ...deps.readOwner() };
@@ -792,7 +826,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             target.contents.isDestroyed() || target.frame.isDestroyed() || target.frame.detached) deny();
       };
       valid();
-      const { ticket: documentTicket } = await openDocument(id, signal, instance, owner, stream);
+      const { ticket: documentTicket, binding } = await openDocument(id, signal, instance, owner, stream);
+      if (binding && 'kind' in binding && binding.kind === 'capture-traffic') return deny();
       const lease = connectedLeases.get(id);
       if (!lease || lease.stream !== stream || lease.ticket !== documentTicket) return deny();
       const check = () => {
@@ -850,7 +885,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
       if (!stream || stream.signal.aborted || stream.instance !== instance || !matchesHostIpcOwnerStamp(stream.owner, owner))
         throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
-      await openDocument(document.id, document.signal, instance, owner, stream);
+      const { binding } = await openDocument(document.id, document.signal, instance, owner, stream);
+      if (binding && 'kind' in binding && binding.kind === 'capture-traffic') {
+        throw createIpcError('PERMISSION_DENIED', 'Capture window cannot change local mode');
+      }
       if (stream.signal.aborted || deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(owner, deps.readOwner()))
         throw createIpcError('OWNER_CHANGED', 'Window connection changed');
       return { instance, stream: stream.id };
@@ -1003,12 +1041,13 @@ export function registerHostIpcProxies(input: {
     on?: RawOn;
     removeAllListeners?: (channel: string) => void;
   };
-  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument' | 'captureWindow' | 'captureShareGrantScope'>;
+  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument' | 'captureWindow' | 'captureTrafficWindow' | 'captureShareGrantScope'>;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
   readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
+  readonly trackCaptureDocument?: (track: (event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => CallerDocument) => void;
   readonly isFocusedSender?: (event: IpcMainInvokeEvent) => boolean;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
@@ -1075,6 +1114,11 @@ export function registerHostIpcProxies(input: {
   input.trackWebContents?.(sender => {
     const { id, abort } = currentDocument(sender);
     return { id, signal: abort.signal };
+  });
+  input.trackCaptureDocument?.((event, captureInput) => {
+    const document = currentDocument(event.sender);
+    input.proxy.captureTrafficWindow?.(event, document, captureInput);
+    return { id: document.id, signal: document.abort.signal };
   });
   const registered: string[] = [];
   for (const entry of entries) {

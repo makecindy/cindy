@@ -1,3 +1,4 @@
+import { randomBytes, verify } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -6,8 +7,14 @@ import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   HOST_IPC_ENTRIES,
+  captureTrafficOpenSigningMessage,
+  captureTrafficRetireSigningMessage,
   findHostIpcEntry,
   hostIpcFingerprint,
+  isCaptureTrafficWindowRole,
+  validateCaptureTrafficStreams,
+  type CaptureTrafficStreamSpec,
+  type CaptureTrafficWindowRole,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { AGENT_NET_RTC_LOCAL, DIRECT_LINK_LOCAL } from '../../../shared/directLink';
 import { FILE_PEER_LOCAL } from '../../../shared/filePeer';
@@ -18,8 +25,12 @@ import {
   DEVICE_TRAFFIC_HOST_CHANNELS,
   createDesktopHostTrafficBridge,
   isDeviceTrafficHostChannel,
-  type HostTrafficReporterEvent,
 } from '../../host-window-adapters/deviceTrafficHostBridgeCore';
+import {
+  createHostWindowRoles,
+  nativeWindowPublicKey,
+  type CaptureTrafficWindowInput,
+} from '../../hostWindowRoleCore';
 import { DesktopCaptureWindow } from '../../remote-desktop/captureWindow';
 import {
   captureReporterKey,
@@ -96,8 +107,13 @@ afterEach(async () => {
 
 function createFakeCapture(mode: 'direct' | 'files') {
   vi.stubGlobal('DESKTOP_CAPTURE_VITE_DEV_SERVER_URL', undefined);
-  const mainFrame = { parent: null, url: `cindy-desktop-capture://capture/index.html?mode=${mode}` };
   let destroyed = false;
+  const mainFrame = {
+    parent: null,
+    detached: false,
+    url: `cindy-desktop-capture://capture/index.html?mode=${mode}`,
+    isDestroyed: () => destroyed,
+  };
   let lastPort: object | undefined;
   const sender = Object.assign(new EventEmitter(), {
     mainFrame,
@@ -131,30 +147,54 @@ function createFakeCapture(mode: 'direct' | 'files') {
   };
 }
 
-it('routes direct-link, agent-net-rtc, and file-peer traffic via real registerRtcTraffic and HostIpcProxy without double-writing Desktop disk', async () => {
+it('routes all 3 traffic channels with real Ed25519 capture-window proofs, keeps retiring window alive on hold failure without swallowing errors, blocks takeover, and recovers idempotently', async () => {
   harness.desktopDir = await fs.mkdtemp(path.join(os.tmpdir(), 'desktop-traffic-attached-'));
   const hostDir = await fs.mkdtemp(path.join(os.tmpdir(), 'host-traffic-attached-'));
   try {
     setHostClientMode(true);
     const { ipcMain } = await import('electron');
-    const now = Math.floor(Date.now() / 15_000) * 15_000;
+    const now = Math.floor(Date.now() / 15_000) * 15_000 - 30_000;
     const tick = Math.floor(now / 15_000);
     const hostStore = createTrafficHourStore(path.join(hostDir, harness.owner, 'device-link', 'traffic-v1'), { warn() {} });
-    const reporterStates = new Map<string, { identity: Readonly<CaptureReporter>; retiring: boolean }>();
+    const challenge = randomBytes(32).toString('base64url');
+    const streamAbort = new AbortController();
+    const modelConnection = {
+      id: 'stream-capture-1',
+      instance: 'host-inst-1',
+      owner: { dataOwnerId: harness.owner, ownerGeneration: harness.generation },
+      signal: streamAbort.signal,
+    };
+    const roles = createHostWindowRoles({
+      main: () => null,
+      secondary: () => false,
+      shell: () => false,
+      fromSender: () => null,
+      trusted: () => false,
+    });
+    roles.ready({
+      streamId: modelConnection.id,
+      windowChallenge: challenge,
+      signal: streamAbort.signal,
+      subscribe: () => () => {},
+    });
+
+    const verifiedDocs = new Map<string, {
+      ticket: string;
+      role: CaptureTrafficWindowRole;
+      connectionGeneration: number;
+      streams: readonly CaptureTrafficStreamSpec[];
+      retiring: boolean;
+      owner: { dataOwnerId: string; ownerGeneration: number };
+    }>();
     const receivedFrames: Array<{ channel: string; documentId: string; frame: Record<string, unknown> }> = [];
-    const finalGate = Promise.withResolvers<void>();
-    let holdDirectFinal = false;
+    let hostHeld = false;
+    let dropFileFinalReplies = 0;
+    let markRetiringCount = 0;
 
     const offeredEntries = HOST_IPC_ENTRIES.map(entry => ({
       channel: entry.channel,
       fingerprint: hostIpcFingerprint(entry),
     }));
-    const modelConnection = {
-      id: 'stream-capture-1',
-      instance: 'host-inst-1',
-      owner: { dataOwnerId: harness.owner, ownerGeneration: harness.generation },
-      signal: new AbortController().signal,
-    };
 
     const fakeFetch: typeof fetch = async (input, init) => {
       const url = new URL(String(input));
@@ -167,35 +207,118 @@ it('routes direct-link, agent-net-rtc, and file-peer traffic via real registerRt
         return new Response(JSON.stringify({ protocol: 1, instanceId: 'host-inst-1', entries: offeredEntries }), { status: 200 });
       }
       if (url.pathname === '/api/ipc/internal%3Adocument-lifetime') {
-        return new Response(JSON.stringify({ ok: true, result: 'ticket-' + headers['x-cindy-ipc-document'] }), { status: 200 });
+        const docId = headers['x-cindy-ipc-document'] ?? '';
+        if (body.operation === 'open') {
+          const wb = body.windowBinding;
+          if (!wb || wb.kind !== 'capture-traffic' || !isCaptureTrafficWindowRole(wb.windowRole)) {
+            return new Response(JSON.stringify({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'missing capture binding' } }), { status: 403 });
+          }
+          const streams = validateCaptureTrafficStreams(wb.windowRole, wb.streams);
+          if (!streams) {
+            return new Response(JSON.stringify({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'invalid streams' } }), { status: 403 });
+          }
+          const message = captureTrafficOpenSigningMessage({
+            instanceId: 'host-inst-1',
+            streamId: modelConnection.id,
+            challenge,
+            connectionGeneration: wb.connectionGeneration,
+            documentId: docId,
+            born: body.born,
+            owner: body.owner,
+            windowRole: wb.windowRole,
+            streams,
+          });
+          const sig = Buffer.from(wb.proof, 'base64url');
+          if (!verify(null, Buffer.from(message), nativeWindowPublicKey, sig)) {
+            return new Response(JSON.stringify({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'bad open proof' } }), { status: 403 });
+          }
+          const ticket = `ticket-${docId}`;
+          verifiedDocs.set(docId, {
+            ticket,
+            role: wb.windowRole,
+            connectionGeneration: wb.connectionGeneration,
+            streams,
+            retiring: false,
+            owner: body.owner,
+          });
+          return new Response(JSON.stringify({ ok: true, result: ticket }), { status: 200 });
+        }
+        if (body.operation === 'mark-retiring') {
+          const doc = verifiedDocs.get(docId);
+          const rp = body.captureRetireProof;
+          if (!doc || doc.ticket !== body.ticket || !rp || rp.kind !== 'capture-traffic-retire') {
+            return new Response(JSON.stringify({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'invalid retire proof' } }), { status: 403 });
+          }
+          const message = captureTrafficRetireSigningMessage({
+            instanceId: 'host-inst-1',
+            streamId: modelConnection.id,
+            challenge,
+            connectionGeneration: doc.connectionGeneration,
+            documentId: docId,
+            ticket: doc.ticket,
+            owner: body.owner,
+            windowRole: doc.role,
+          });
+          const sig = Buffer.from(rp.proof, 'base64url');
+          if (!verify(null, Buffer.from(message), nativeWindowPublicKey, sig)) {
+            return new Response(JSON.stringify({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'bad retire proof' } }), { status: 403 });
+          }
+          doc.retiring = true;
+          markRetiringCount += 1;
+          return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+        }
+        if (body.operation === 'retire' || body.operation === 'release') {
+          verifiedDocs.delete(docId);
+          return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
       }
       const channel = decodeURIComponent(url.pathname.slice('/api/ipc/'.length));
       if (isDeviceTrafficHostChannel(channel)) {
         const documentId = headers['x-cindy-ipc-document'] ?? '';
+        const doc = verifiedDocs.get(documentId);
         const frame = body.args[0] as Record<string, unknown>;
         receivedFrames.push({ channel, documentId, frame });
+        if (!doc) {
+          return new Response(JSON.stringify({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'unverified capture doc' } }), { status: 403 });
+        }
+        if (hostHeld) {
+          return new Response(JSON.stringify({ ok: false, error: { code: 'PRECONDITION_FAILED', message: 'Host profile is held' } }), { status: 409 });
+        }
         const transport = channel === 'agent-net-rtc:host:traffic'
           ? 'agent-net-rtc'
           : channel === 'file-peer:host:traffic'
             ? 'file-peer'
             : 'direct-link';
-        const state = reporterStates.get(`${documentId}::${transport}`);
-        if (!state || captureReporterKey(state.identity) !== frame.source) {
-          return new Response(JSON.stringify({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'unknown reporter' } }), { status: 403 });
+        const spec = doc.streams.find(item => item.transport === transport);
+        if (!spec) {
+          return new Response(JSON.stringify({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'wrong capture transport' } }), { status: 403 });
         }
-        if (frame.final === true && !state.retiring) {
+        const identity: CaptureReporter = {
+          owner: doc.owner.dataOwnerId,
+          ownerGeneration: doc.owner.ownerGeneration,
+          transport: spec.transport,
+          reporter: spec.reporter,
+          generation: spec.generation,
+          stream: spec.stream,
+        };
+        if (captureReporterKey(identity) !== frame.source) {
+          return new Response(JSON.stringify({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'source mismatch' } }), { status: 403 });
+        }
+        if (frame.final === true && !doc.retiring) {
           return new Response(JSON.stringify({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'not retiring' } }), { status: 403 });
         }
-        if (holdDirectFinal && channel === 'direct-link:host:traffic' && frame.final === true) {
-          await finalGate.promise;
-        }
         if (typeof frame.sequence === 'number') {
-          await hostStore.settle(state.identity, {
+          await hostStore.settle(identity, {
             time: frame.time as number,
             sequence: frame.sequence as number,
             sent: frame.sent as number,
             received: frame.received as number,
           }, () => {});
+        }
+        if (dropFileFinalReplies > 0 && channel === 'file-peer:host:traffic' && frame.final === true) {
+          dropFileFinalReplies -= 1;
+          throw new Error('Simulated lost HTTP reply after commit');
         }
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }
@@ -206,6 +329,7 @@ it('routes direct-link, agent-net-rtc, and file-peer traffic via real registerRt
       baseUrl: 'http://127.0.0.1:43199',
       token: 'tok-test',
       instanceId: 'host-inst-1',
+      windows: roles,
       fetch: fakeFetch,
       modelConnection: () => modelConnection,
       readOwner: () => ({ dataOwnerId: harness.owner, ownerGeneration: harness.generation, canEnterApp: true }),
@@ -213,7 +337,7 @@ it('routes direct-link, agent-net-rtc, and file-peer traffic via real registerRt
       applyAuthState() {},
     });
 
-    let trackWebContents!: (sender: WebContents) => { id: string; signal: AbortSignal };
+    let trackCaptureDocument!: (event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => { id: string; signal: AbortSignal };
     const admit = vi.fn();
     const routed = registerHostIpcProxies({
       ipcMain,
@@ -223,28 +347,22 @@ it('routes direct-link, agent-net-rtc, and file-peer traffic via real registerRt
         'trusted-main-shell-renderer': admit,
         'trusted-main-window-main-frame': admit,
       },
-      trackWebContents(track) {
-        trackWebContents = track;
+      trackCaptureDocument(track) {
+        trackCaptureDocument = track;
       },
     });
     claimProxiedChannels(ipcMain, () => {}, routed.filter(ch => !isDeviceTrafficHostChannel(ch)), []);
     for (const ch of DEVICE_TRAFFIC_HOST_CHANNELS) ipcMain.removeHandler(ch);
 
-    const onReporterState = (evt: HostTrafficReporterEvent) => {
-      reporterStates.set(`${evt.documentId}::${evt.identity.transport}`, {
-        identity: evt.identity,
-        retiring: evt.retiring,
-      });
-    };
     configureHostRtcTrafficBridge(createDesktopHostTrafficBridge({
       readOwner: () => (harness.boundaryPending ? null : { dataOwnerId: harness.owner, ownerGeneration: harness.generation }),
-      trackDocument: sender => trackWebContents(sender),
+      registerCaptureWindow: (event, input) => trackCaptureDocument(event, input),
+      markCaptureRetiring: document => proxy.markCaptureTrafficRetiring!(document),
       invoke(channel, frame, document) {
         const entry = findHostIpcEntry(channel)!;
         return proxy.invoke(entry, [frame], document) as Promise<void>;
       },
       now: () => now,
-      onReporterState,
     }));
 
     const direct = createFakeCapture('direct');
@@ -270,30 +388,54 @@ it('routes direct-link, agent-net-rtc, and file-peer traffic via real registerRt
     expect(await harness.handlers.get(AGENT_NET_RTC_LOCAL.TRAFFIC)!(direct.event, 12, 18)).toBeUndefined();
     expect(await harness.handlers.get(FILE_PEER_LOCAL.TRAFFIC)!(files.event, 7, 9)).toBeUndefined();
 
-    holdDirectFinal = true;
+    hostHeld = true;
     direct.capture.dispose(finishDirect);
     direct.replyFinal({ sent: 55, received: 75, agentNet: { sent: 20, received: 30 } });
-    await Promise.resolve();
+    await expect(flushLinkTraffic()).rejects.toThrow(/PRECONDITION_FAILED/);
     expect(direct.isDestroyed()).toBe(false);
 
-    const flushPromise = flushLinkTraffic();
-    finalGate.resolve();
-    files.capture.dispose(finishFiles);
-    files.replyFinal({ sent: 11, received: 13 });
-    await flushPromise;
+    const directReplacement = createFakeCapture('direct');
+    const finishDirectReplacement = registerRtcTraffic(directReplacement.capture, {
+      ...DIRECT_LINK_LOCAL,
+      AGENT_NET_TRAFFIC: AGENT_NET_RTC_LOCAL.TRAFFIC,
+    });
+    expect(() => harness.handlers.get(DIRECT_LINK_LOCAL.REGISTER)!(directReplacement.event))
+      .toThrow(/Previous capture traffic reporter retirement is not confirmed/);
+
+    hostHeld = false;
     await flushLinkTraffic();
     expect(direct.isDestroyed()).toBe(true);
+
+    expect(harness.handlers.get(DIRECT_LINK_LOCAL.REGISTER)!(directReplacement.event)).toBeUndefined();
+    directReplacement.capture.dispose(finishDirectReplacement);
+    directReplacement.replyFinal({ sent: 0, received: 0, agentNet: { sent: 0, received: 0 } });
+    await flushLinkTraffic();
+    expect(directReplacement.isDestroyed()).toBe(true);
+
+    dropFileFinalReplies = 2;
+    files.capture.dispose(finishFiles);
+    files.replyFinal({ sent: 11, received: 13 });
+    await expect(flushLinkTraffic()).rejects.toThrow(/RESULT_UNKNOWN|lost HTTP reply/);
+    expect(files.isDestroyed()).toBe(false);
+
+    const filesReplacement = createFakeCapture('files');
+    registerRtcTraffic(filesReplacement.capture, FILE_PEER_LOCAL);
+    expect(() => harness.handlers.get(FILE_PEER_LOCAL.REGISTER)!(filesReplacement.event))
+      .toThrow(/Previous capture traffic reporter retirement is not confirmed/);
+
+    await flushLinkTraffic();
     expect(files.isDestroyed()).toBe(true);
+    expect(markRetiringCount).toBeGreaterThanOrEqual(4);
 
     expect(await hostStore.read()).toEqual([[tick, 66, 88, 20, 30]]);
     await expect(fs.access(path.join(harness.desktopDir, harness.owner, 'device-link', 'traffic-v1'))).rejects.toMatchObject({ code: 'ENOENT' });
 
     const finalFrames = receivedFrames.filter(item => item.frame.final === true);
-    expect(finalFrames.map(item => item.channel).sort()).toEqual([
+    expect(new Set(finalFrames.map(item => item.channel))).toEqual(new Set([
       'agent-net-rtc:host:traffic',
       'direct-link:host:traffic',
       'file-peer:host:traffic',
-    ]);
+    ]));
   } finally {
     await fs.rm(hostDir, { recursive: true, force: true });
   }

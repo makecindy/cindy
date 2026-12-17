@@ -4,7 +4,11 @@ import { createIpcError } from '../../shared/ipc-errors';
 import type { DesktopCaptureWindow } from '../remote-desktop/captureWindow';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState';
 import { isHostClientMode } from '../host-client-mode';
-import type { DesktopHostTrafficBridge } from '../host-window-adapters/deviceTrafficHostBridgeCore.js';
+import type {
+  DesktopHostTrafficBridge,
+  FinalTrafficFlush,
+  FinalTrafficPayload,
+} from '../host-window-adapters/deviceTrafficHostBridgeCore.js';
 import { createLogger } from '../logger';
 import { createTrafficHourStore, type CaptureTransport } from './linkTrafficHourStoreCore.js';
 import { LinkTrafficMeter } from './linkTraffic';
@@ -41,12 +45,56 @@ export function currentLinkTraffic(): LinkTrafficMeter {
 }
 
 const closingRtcHosts = new Set<Promise<void>>();
+type PendingHostFinal = {
+  readonly contents: Electron.WebContents;
+  readonly hostFinal: FinalTrafficFlush;
+  readonly data: FinalTrafficPayload | undefined;
+  readonly destroy: () => void;
+  inFlight?: Promise<void>;
+};
+const pendingHostFinals = new Set<PendingHostFinal>();
+
+async function finalizePendingHostTraffic(entry: PendingHostFinal): Promise<void> {
+  if (entry.inFlight) return entry.inFlight;
+  const run = (async () => {
+    if (entry.hostFinal.isConfirmed()) {
+      pendingHostFinals.delete(entry);
+      entry.destroy();
+      return;
+    }
+    if (!entry.hostFinal.isSameOwner()) {
+      entry.hostFinal.clearIfOwnerChanged();
+      pendingHostFinals.delete(entry);
+      entry.destroy();
+      return;
+    }
+    if (entry.contents.isDestroyed()) {
+      pendingHostFinals.delete(entry);
+      entry.destroy();
+      throw createIpcError('PRECONDITION_FAILED', 'Capture window destroyed before traffic settlement confirmed');
+    }
+    await entry.hostFinal.flush(entry.data);
+    pendingHostFinals.delete(entry);
+    entry.destroy();
+  })();
+  entry.inFlight = run;
+  try {
+    await run;
+  } finally {
+    if (entry.inFlight === run) entry.inFlight = undefined;
+  }
+}
 
 export async function flushLinkTraffic(): Promise<void> {
-  await Promise.all(closingRtcHosts);
+  await Promise.allSettled(closingRtcHosts);
+  const hostResults = await Promise.allSettled(
+    Array.from(pendingHostFinals, entry => finalizePendingHostTraffic(entry)),
+  );
   const meters = new Set(activeMeters);
   if (current) meters.add(current.meter);
   await Promise.all([priorCheckpoint, ...Array.from(meters, meter => meter.flush())]);
+  const failedHost = hostResults.find((item): item is PromiseRejectedResult => item.status === 'rejected');
+  if (failedHost) throw failedHost.reason;
 }
 
 export function registerRtcTraffic(
@@ -124,18 +172,24 @@ export function registerRtcTraffic(
       const closing = new Promise<void>(resolve => { settled = resolve; });
       closingRtcHosts.add(closing);
       let handled = false;
-      const settleHost = (data?: { sent?: unknown; received?: unknown; agentNet?: { sent?: unknown; received?: unknown } }) => {
+      const settleHost = (data?: FinalTrafficPayload) => {
         if (handled) return;
         handled = true;
         clearTimeout(timeout);
         port1.close();
-        const pending = hostFinal
-          ? hostFinal.flush(data).catch(() => { log.warn('could not finalize host connection traffic'); })
-          : Promise.resolve();
-        void pending.finally(() => {
+        if (!hostFinal) {
           closingRtcHosts.delete(closing);
           settled();
           destroy();
+          return;
+        }
+        const entry: PendingHostFinal = { contents, hostFinal, data, destroy };
+        pendingHostFinals.add(entry);
+        void finalizePendingHostTraffic(entry).catch(() => {
+          log.warn('could not finalize host connection traffic; retaining retiring capture window for retry');
+        }).finally(() => {
+          closingRtcHosts.delete(closing);
+          settled();
         });
       };
       const timeout = setTimeout(() => settleHost(undefined), 1000);
