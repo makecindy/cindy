@@ -2067,6 +2067,7 @@ import {
   turnUiLanguageFromSendOpts,
 } from './uiLanguageErrorNote.js';
 import {
+  assertPluginInstallAlwaysAllowDecisionOrigin,
   assertResolveInteractionOrigin,
   attributeSubmittedCard,
   completeSharedProviderTrustDecision,
@@ -28056,6 +28057,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (pendingInteractionResolvers.get(requestId) !== pendingQuestion) return { accepted: false };
         if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, decision]);
       }
+      assertPluginInstallAlwaysAllowDecisionOrigin({
+        decision: submitted.decision,
+        sharedTask: Boolean(sharedTask),
+        assertTrustedLocalRenderer: () => assertTrustedAppRendererEvent(event),
+        getPending: () => pendingInteractionResolvers.get(requestId),
+      });
       if (
         !(await completeSharedProviderTrustDecision({
           requestId,
