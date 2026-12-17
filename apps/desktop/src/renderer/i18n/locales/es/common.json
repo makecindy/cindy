@@ -5479,7 +5479,7 @@
           "not-found": "No pude encontrar ese modelo. Verifique el nombre o el enlace de la biblioteca.",
           "unauthorized": "Este modelo necesita un inicio de sesión Hugging Face para descargar.",
           "refused": "No puedo comunicarme con el servicio de modelos local. Asegúrese de que Ollama se esté ejecutando.",
-          "generic": "No se pudo descargar el modelo"
+          "generic": "No se pudo descargar el modelo. Comprueba la conexión y el espacio libre en disco y vuelve a intentarlo."
         },
         "added": "Modelo agregado a Cindy",
         "status": {

@@ -5402,7 +5402,7 @@
           "not-found": "Modell nicht gefunden. Prüfe den Bibliotheksnamen oder Link.",
           "unauthorized": "Zum Herunterladen dieses Modells musst du dich bei Hugging Face anmelden.",
           "refused": "Der lokale Modelldienst ist nicht erreichbar. Stelle sicher, dass Ollama läuft.",
-          "generic": "Modell konnte nicht heruntergeladen werden"
+          "generic": "Modell konnte nicht heruntergeladen werden. Prüfe die Verbindung und den freien Speicherplatz und versuche es erneut."
         },
         "added": "Modell zu Cindy hinzugefügt",
         "status": {

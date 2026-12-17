@@ -5402,7 +5402,7 @@
           "not-found": "Couldn’t find that model. Check the library name or link.",
           "unauthorized": "This model needs a Hugging Face login to download.",
           "refused": "Can’t reach the local model service. Make sure Ollama is running.",
-          "generic": "Couldn’t download the model"
+          "generic": "Couldn’t download the model. Check your connection and available disk space, then retry."
         },
         "added": "Model added to Cindy",
         "status": {
