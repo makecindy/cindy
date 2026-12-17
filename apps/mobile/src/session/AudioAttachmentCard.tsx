@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { ArrowDown, Play, RefreshCw } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -6,6 +6,7 @@ import { Text } from '@/components/AppText';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { fontWeight, iconSize, iconStroke, radius, spacing, textStyles, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
+import { useMessageHistoryActive } from './messageHistoryActivity';
 import type { AudioAttachmentPhase } from './messagePayload';
 import type { ResolvedPreviewFile } from './RemoteAttachmentPreview';
 
@@ -27,12 +28,19 @@ export function AudioAttachmentCard({ title, needsFetch, availableWidth, align =
   const styles = useThemedStyles(makeStyles);
   const [phase, setPhase] = useState<AudioAttachmentPhase>('idle');
   const pending = useRef<AbortController | null>(null);
+  const historyActive = useMessageHistoryActive();
   useEffect(() => () => pending.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (historyActive) return;
+    pending.current?.abort();
+    pending.current = null;
+    setPhase(current => current === 'loading' ? 'idle' : current);
+  }, [historyActive]);
   const loading = phase === 'loading';
   const failed = phase === 'error';
   const fetchNeeded = needsFetch && phase !== 'ready';
   const open = async () => {
-    if (!onOpen || pending.current) return;
+    if (!historyActive || !onOpen || pending.current) return;
     if (!prepare) {
       onOpen(setPhase);
       return;
@@ -43,14 +51,14 @@ export function AudioAttachmentCard({ title, needsFetch, availableWidth, align =
     mobileDebugLog('debug', 'files', 'audio attachment card fetch start', { retry: failed });
     try {
       const source = await prepare(request.signal, failed);
-      if (!request.signal.aborted) onOpen(setPhase, source);
+      if (pending.current === request && !request.signal.aborted) onOpen(setPhase, source);
     } catch {
-      if (!request.signal.aborted) {
+      if (pending.current === request && !request.signal.aborted) {
         setPhase('error');
         mobileDebugLog('warn', 'files', 'audio attachment card fetch failed', { retry: failed });
       }
     } finally {
-      pending.current = null;
+      if (pending.current === request) pending.current = null;
     }
   };
   const action = loading ? t('message.renderer.loading')
@@ -66,6 +74,7 @@ export function AudioAttachmentCard({ title, needsFetch, availableWidth, align =
       presentationOnly={presentationOnly}
       accessibilityLabel={`${title}, ${action}`}
       busy={loading}
+      disabled={!historyActive}
       onPress={onOpen ? open : undefined}
       style={[styles.card, {
         alignSelf: align === 'right' ? 'flex-end' : 'flex-start',
