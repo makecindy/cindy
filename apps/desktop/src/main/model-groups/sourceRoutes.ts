@@ -80,6 +80,7 @@ export interface SourceCatalogAccount {
   paused?: boolean;
   usable?: boolean;
   supportedModelIds?: ReadonlySet<string>;
+  declaredModelIds?: ReadonlySet<string>;
   apiConnectionId?: string;
 }
 
@@ -128,7 +129,7 @@ function localPluginEngineAccountsOfferModel(
   if (accounts === null) return true;
   if (accounts.length === 0) return false;
   if (modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return true;
-  return accounts.some((account) => !account.supportedModelIds || account.supportedModelIds.has(modelId));
+  return accounts.some(account => (account.supportedModelIds ?? account.declaredModelIds)?.has(modelId) ?? true);
 }
 
 function pluginEngineModelKeys(
@@ -576,11 +577,7 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
       const seen = new Set<string>();
       for (const model of models) {
         if (!isPluginEngineModelSelectable(engine, model.id)) continue;
-        if (source.accountId) {
-          if (account?.supportedModelIds && model.id !== PLUGIN_ENGINE_DEFAULT_MODEL && !account.supportedModelIds.has(model.id)) continue;
-        } else if (!localPluginEngineAccountsOfferModel(activePoolAccounts, model.id)) {
-          continue;
-        }
+        if (!localPluginEngineAccountsOfferModel(account ? [account] : activePoolAccounts, model.id)) continue;
         const key = pluginEngineSourceModelKey(model.id);
         if (seen.has(key)) continue;
         const candidate: ModelGroupCandidate = {

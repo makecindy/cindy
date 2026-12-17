@@ -319,6 +319,7 @@ describe('Pi account-pool model window selection', () => {
 
 describe('busy ACP session runtime deferral and settlement', () => {
   function setupBusyAcp(options: {
+    unstarted?: boolean;
     recover?: () => Promise<void>;
     providerId: string;
     initialModel: string;
@@ -338,7 +339,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       fastMode: false,
       remoteHostId: null as string | null,
       orcaRole: null as string | null,
-      sdkSessionId: 'native-acp-busy-1',
+      sdkSessionId: options.unstarted ? null : 'native-acp-busy-1',
       scheduledModelBaseline: null,
     };
     const setModel = vi.fn(async (model: string, opts?: { effort?: unknown }) => {
@@ -377,7 +378,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
     } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const handleSetModel = createHandleSetModel(() => ({
       maker: {
-        getSession: () => live,
+        getSession: () => options.unstarted ? undefined : live,
         getSessionMeta: async () => row,
         closeSession: vi.fn(),
         closeSessionIfCurrent,
@@ -473,6 +474,26 @@ describe('busy ACP session runtime deferral and settlement', () => {
       },
     };
   }
+
+  it('prepares a bound account before saving an unstarted task without rebuilding a session', async () => {
+    const recover = vi.fn(async () => {});
+    const fixture = setupBusyAcp({ providerId: 'acp-plugin:fixture:engine', initialModel: 'hydrogen', unstarted: true, recover });
+    const handoff = vi.spyOn(pluginFailover, 'preparePluginEngineModelSwitch').mockImplementation(async (id, row, model, deps) => {
+      expect(row.sdkSessionId).toBeNull();
+      expect(model).toBe('neon');
+      await deps.rebuild(id, () => {});
+      return true;
+    });
+    try {
+      fixture.setBusy(false);
+      await fixture.writer({ targetSessionId: fixture.id, expectedGeneration: 0, patch: { model: 'neon' } });
+      expect(handoff).toHaveBeenCalledOnce();
+      expect(recover).not.toHaveBeenCalled();
+      expect(fixture.row.model).toBe('neon');
+    } finally {
+      handoff.mockRestore();
+    }
+  });
 
   it('rebuilds before saving a supplemented model without calling setModel on the previous account', async () => {
     const recover = vi.fn(async () => {});

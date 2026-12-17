@@ -290,6 +290,7 @@ export interface LocalPluginEngineAccountSource {
   admissible?: boolean;
   running: number;
   supportedModelIds?: ReadonlySet<string>;
+  declaredModelIds?: ReadonlySet<string>;
   inheritsEngineModels?: true;
   coolingScopes?: Record<string, number>;
   usage?: GhostHarnessUsage | null;
@@ -303,6 +304,9 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
   const raw = providerAccounts(pool, ref.suffix);
   if (raw.length === 0) return [];
   const now = Date.now();
+  const harness = liveEngine(ref.engineKey);
+  const declaredModelIds = harness && supportsAccountModels(harness) ? new Set(harness.models?.map(item => item.id)) : undefined;
+  const requireReport = pluginAccountModelSource(ref.engineKey, model) === 'reported';
   return raw.map((account) => {
     const key = accountKey(ref.engineKey, account.id);
     const snapshot = state.status.get(key);
@@ -314,7 +318,7 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
     const models = reportedModelSet(report);
     const loggingIn = [...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id);
     const admissible = !account.paused && !loggingIn && admissibleFor(snapshot, account)
-      && (model === undefined || offersModel(snapshot, model));
+      && offersModel(snapshot, model, requireReport, now);
     const scopes = currentCooling(state.cooling.get(key), now);
     const coolingScopes = Object.keys(scopes).length > 0 ? scopes : undefined;
     const usage = state.usage.get(key)?.usage ?? null;
@@ -327,6 +331,7 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
       admissible,
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
+      ...(!models && declaredModelIds ? { declaredModelIds } : {}),
       ...(report && report.models === undefined ? { inheritsEngineModels: true as const } : {}),
       ...(coolingScopes ? { coolingScopes } : {}),
       ...(usage ? { usage } : {}),
@@ -393,6 +398,7 @@ export async function probeLocalPluginEngineCandidateAvailable(
     if (raw.length === 0) return { usable: false, probeIds: [] };
     const now = Date.now();
     const reportsUsage = Boolean(liveEngine(latestRef.engineKey)?.reportsUsage);
+    const requireReport = pluginAccountModelSource(latestRef.engineKey, model) === 'reported';
 
     const evaluateSlot = (account: PluginEngineAccountConfig, ignoreCooling: boolean): 'usable' | 'blocked' | 'probe' => {
       if (account.paused) return 'blocked';
@@ -409,20 +415,9 @@ export async function probeLocalPluginEngineCandidateAvailable(
       const usageFresh = !reportsUsage || isUsageFresh(usageCached, now);
       const usageLimited = model !== undefined && pluginUsageState(usageCached?.usage, model, now).limited;
       if (usageFresh && usageLimited) return 'blocked';
-      if (statusFresh && (!admissibleFor(snapshot, account) || (model !== undefined && !offersModel(snapshot, model)))) {
-        return 'blocked';
-      }
-      if (statusFresh && usageFresh) {
-        return admissibleFor(snapshot, account) && (model === undefined || (offersModel(snapshot, model) && !usageLimited))
-          ? 'usable'
-          : 'blocked';
-      }
-      if (afterBudget) {
-        if (admissibleFor(snapshot, account) && (model === undefined || (offersModel(snapshot, model) && !usageLimited))) {
-          return 'usable';
-        }
-        return 'probe';
-      }
+      const supported = admissibleFor(snapshot, account) && offersModel(snapshot, model, requireReport, now);
+      if (statusFresh && !supported) return 'blocked';
+      if (supported && !usageLimited && ((statusFresh && usageFresh) || afterBudget)) return 'usable';
       return 'probe';
     };
 
@@ -978,8 +973,9 @@ export async function needsPluginAccountModelHandoff(providerId: string, account
   return !accountOffersSwitchModel(providerId, accountId, model, 'bound');
 }
 
-function offersModel(snapshot: StatusSnapshot | undefined, model: string | undefined): boolean {
+function offersModel(snapshot: StatusSnapshot | undefined, model: string | undefined, requireReport = false, now?: number): boolean {
   const models = snapshot?.status?.models;
+  if (requireReport) return isStatusFresh(snapshot, now ?? Date.now()) && !!model && !!models?.includes(model);
   return !model || model === PLUGIN_ENGINE_DEFAULT_MODEL || !models || models.includes(model);
 }
 
@@ -1188,9 +1184,8 @@ export async function acquirePluginEngineAccount(
       const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
       const admissible = admissibleFor(snapshot, account);
       const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !cooling;
-      const modelSupported = requireReportedModel
-        ? isStatusFresh(snapshot, now) && !!model && !!snapshot?.status?.models?.includes(model)
-        : offersModel(snapshot, model) && (!options.modelSwitch || (isStatusFresh(snapshot, now) && signedInFor(snapshot, account)));
+      const modelSupported = offersModel(snapshot, model, requireReportedModel, now)
+        && (!options.modelSwitch || (isStatusFresh(snapshot, now) && signedInFor(snapshot, account)));
       let rejection: PluginPoolRejection | null = null;
       let retryAt: number | null = null;
       if (!loggingIn && modelSupported && snapshot?.status && !snapshot.failed) {
