@@ -228,21 +228,22 @@ try {
     }
   }
   assert.deepEqual([...connectionArgs.keys()], []);
-  const upgradedScheduleChannels = new Set([
+  const upgradedChannels = new Set([
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
+    'worktree:restore-status',
   ]);
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
     ...forwardedEntries.map(entry => {
-      const channel = upgradedScheduleChannels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
+      const channel = upgradedChannels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
       return { path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)) };
     }),
   ]);
   assert.ok(sent.every(request => request.instance === endpoint.instanceId));
 
   sent.length = 0;
-  const legacyScheduleProxy = createHostIpcProxy({
+  const legacyProxy = createHostIpcProxy({
     baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, readOwner: signedOut,
     applyAuthState: () => undefined,
     fetch: async (url, init) => {
@@ -251,19 +252,19 @@ try {
       const manifest = await response.json();
       return Response.json({
         ...manifest,
-        entries: manifest.entries.filter(entry => !upgradedScheduleChannels.has(entry.channel.replace(/:v2$/, ''))
+        entries: manifest.entries.filter(entry => !upgradedChannels.has(entry.channel.replace(/:v2$/, ''))
           || !entry.channel.endsWith(':v2')),
       });
     },
   });
-  for (const channel of upgradedScheduleChannels) {
-    await assert.rejects(legacyScheduleProxy.invoke(registry.get(channel), ['e2e-session']), {
+  for (const channel of upgradedChannels) {
+    await assert.rejects(legacyProxy.invoke(registry.get(channel), ['e2e-session']), {
       code: 'PRECONDITION_FAILED',
     }, channel);
   }
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
-    ...[...upgradedScheduleChannels].map(channel => ({
+    ...[...upgradedChannels].map(channel => ({
       path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)),
     })),
   ]);
