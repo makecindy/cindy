@@ -373,3 +373,9 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 视频首块验证通过后，后续读在同一通道、相同准备标志之上使用 `playbackRange: { start, end, version }`（闭区间，每次最多 256 KiB）。每次重新授权和检查文件版本，响应的 `size` 是完整文件大小，`playbackOffset` 是此次起点。缺失能力且版本一致时切回旧分块，版本、大小、偏移或内容长度不匹配时终止。分块沿用文件并发限额、后台数据传输和不缓存重放结果的策略。视频顺读和手机端原图文件流共用同一套窗口规则，按单次传输独立计数，含当前块。直连四块，未知线路两块。中继从两块开始，观察至少四个完整块且最近两个均短于 1.2 秒后增加到三块，再连续两块短于 1.1 秒增加到四块。单块达到 1.8 秒、读取出错或切换线路时重置到对应初始值，缩小窗口时保留相邻已请求的块。无需新增服务端通道或更改 relay 帧。
 
 手机本机 HTTP 播放代理的 `httpMediaStart` 追加可选 `prefixBytes`、`blockBytes`。旧原生包按原有 1 MiB 读取，JS 拼接已验证的开头和缺失部分。新版原生包可先交付开头，再按块边界交付。完整收益需要更新电脑和手机原生包。
+
+## Worktree 恢复失败原因细分
+
+- Desktop 被控端的 `worktree:restore-for-session` 回包 `reason` 与 `worktree:restore-status` 的 `autoRestoreFailureReason` 追加 `in-use`（另一个任务仍在使用）和 `state-changed`（目录在快照后有变化，拒绝覆盖）。抛出的 Git 异常仍为 `git-error`，核查受阻仍为 `references-unverified`。
+- Node Host 不改 `worktree:restore-for-session` 的结果合同与指纹，沿用 `WORKTREE_REFERENCES_UNVERIFIED` 的做法改抛受控错误码 `WORKTREE_IN_USE`、`WORKTREE_STATE_CHANGED`（409）。
+- 新控制端按回包原因或错误码显示对应文案。旧控制端遇到未知原因或错误码时显示通用的「未知错误」，仍可从原按钮重试，无需新增通道、能力位或中转帧改动。旧被控端照旧只回 `git-error`。

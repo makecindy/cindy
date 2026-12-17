@@ -69,6 +69,63 @@ describe('PrRefsProvider local owner', () => {
     };
   });
 
+  it('keeps open PRs in the visible three, refreshes closed PRs, and skips confirmed merges', async () => {
+    const rows = [5, 4, 3, 2, 1].map((prNumber) => ({
+      id: String(prNumber), sessionId: 'session-local', owner: 'example', repo: 'demo', prNumber,
+      firstSeenAt: 1, lastSeenAt: prNumber, url: `https://github.com/example/demo/pull/${prNumber}`,
+    }));
+    let reopened = false;
+    mocks.listAllPrRefs.mockResolvedValue(rows);
+    const api = window.electronAPI.gitContext;
+    vi.mocked(api.listPrRefs).mockResolvedValue(rows);
+    vi.mocked(api.getPrStatuses).mockImplementation(async (queries) => queries.map((query) => ({
+      ...query, ok: true, status: query.prNumber === 5 ? 'merged' : query.prNumber === 4 && !reopened ? 'closed' : 'open',
+      branch: `branch-${query.prNumber}`, title: '', htmlUrl: '', unresolvedCount: 0,
+    })));
+    const hook = renderHook(() => {
+      const { registerPrConsumer, fetchStatusesForSession } = usePrActions();
+      useEffect(() => registerPrConsumer('session-local'), [registerPrConsumer]);
+      const numbers = usePrRefsForSession('session-local').map((ref) => ref.prNumber);
+      return { numbers, fetchStatusesForSession };
+    }, { wrapper: PrRefsProvider });
+    await waitFor(() => expect(hook.result.current.numbers).toEqual([3, 2, 1, 5, 4]));
+    const queries = vi.mocked(api.getPrStatuses).mock.calls;
+    expect(queries.map(([batch]) => batch.map((query) => query.prNumber))).toEqual([[5, 4, 3, 2, 1]]);
+
+    reopened = true;
+    await act(async () => hook.result.current.fetchStatusesForSession('session-local'));
+    expect(hook.result.current.numbers).toEqual([4, 3, 2, 1, 5]);
+    expect(queries.map(([batch]) => batch.map((query) => query.prNumber))).toEqual([[5, 4, 3, 2, 1], [3, 2, 1, 4]]);
+  });
+
+  it('recovers from a failed refresh when a push confirms the last PR merged, without querying it again', async () => {
+    const [ref] = await mocks.listAllPrRefs();
+    const api = window.electronAPI.gitContext;
+    vi.mocked(api.listPrRefs).mockResolvedValue([ref]);
+    const open = { ...ref, ok: true as const, status: 'open' as const,
+      branch: 'topic', title: '', htmlUrl: ref.url, unresolvedCount: 0 };
+    const getPrStatuses = vi.mocked(api.getPrStatuses).mockResolvedValueOnce([open]).mockRejectedValueOnce(new Error('offline'));
+    let push!: (status: typeof open | (Omit<typeof open, 'status'> & { status: 'merged' })) => void;
+    api.onPrStatusChanged = (listener) => { push = listener; return () => {}; };
+    const hook = renderHook(() => {
+      const { registerPrConsumer, fetchStatusesForSession } = usePrActions();
+      useEffect(() => registerPrConsumer('session-local'), [registerPrConsumer]);
+      const { eligible } = useTaskPrArchiveEligibility('session-local');
+      const { refreshError, successfulStatuses } = usePrStatuses('session-local');
+      return { eligible, refreshError, successfulStatuses, fetchStatusesForSession };
+    }, { wrapper: PrRefsProvider });
+    await waitFor(() => expect(hook.result.current.successfulStatuses.size).toBe(1));
+    await act(async () => hook.result.current.fetchStatusesForSession('session-local'));
+    expect(hook.result.current.refreshError).toBe(true);
+    await act(async () => {
+      push({ ...open, status: 'merged' });
+      hook.result.current.fetchStatusesForSession('session-local');
+    });
+    expect(hook.result.current.eligible).toBe(true);
+    expect(hook.result.current.refreshError).toBe(false);
+    expect(getPrStatuses).toHaveBeenCalledTimes(2);
+  });
+
   it('loads PR refs for the account-free local data owner', async () => {
     render(
       <PrRefsProvider>
@@ -484,7 +541,7 @@ it('retains successful session status when a failure arrives while its consumer 
   const invoke = vi.fn(async (_device: string, channel: string) => {
     if (channel === 'git-context:pr-refs:list') return [ref];
     statusReads += 1;
-    if (statusReads === 1) return [{ ...ref, ok: true, status: 'merged' }];
+    if (statusReads === 1) return [{ ...ref, ok: true, status: 'closed' }];
     if (statusReads === 2)
       return await new Promise((resolve) => {
         fail = resolve;
@@ -500,15 +557,15 @@ it('retains successful session status when a failure arrives while its consumer 
   );
   const { rerender, unmount } = render(view(true));
   onTestFinished(clock.restore);
-  fireEvent.click(await screen.findByRole('button', { name: 'merged:fresh' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'closed:fresh' }));
   await waitFor(() => expect(statusReads).toBe(2));
   rerender(view(false));
   await act(async () => fail([{ ...ref, ok: false, reason: 'no-token' }]));
   rerender(view(true));
-  expect(await screen.findByRole('button', { name: 'merged:stale' })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: 'closed:stale' })).toBeTruthy();
   mocks.dataOwnerId = 'another-owner';
   rerender(view(true));
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'merged:stale' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'closed:stale' })).toBeNull());
   unmount();
 });
 
@@ -583,7 +640,7 @@ it('keeps cached PR data stale until both rejected query channels recover, then 
         return [ref];
       }
       if (statusesFail) throw new Error('tunnel timeout');
-      return [{ ...ref, ok: true, status: 'merged' }];
+      return [{ ...ref, ok: true, status: 'closed' }];
     }) },
   } as any;
   function Probe() {
@@ -672,7 +729,7 @@ it('invalidates confirmed PR status on not-found across remounts and later trans
   mocks.listAllPrRefs.mockResolvedValue([]);
   const ref = { id: 'pr', sessionId: 'remote-child', owner: 'a', repo: 'b', prNumber: 1,
     url: 'https://github.com/a/b/pull/1', firstSeenAt: 1, lastSeenAt: 1 };
-  let status: any = { ...ref, ok: true, status: 'merged' };
+  let status: any = { ...ref, ok: true, status: 'closed' };
   window.electronAPI = {
     gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
     deviceLink: { invoke: vi.fn(async (_device: string, channel: string) =>
@@ -684,7 +741,7 @@ it('invalidates confirmed PR status on not-found across remounts and later trans
     <PrRefsProvider>{visible ? <StatusProbe later={clock.later} /> : null}</PrRefsProvider>
   );
   const { rerender, unmount } = render(view(true));
-  await screen.findByRole('button', { name: 'merged:fresh' });
+  await screen.findByRole('button', { name: 'closed:fresh' });
   for (const reason of ['not-found', 'fetch-failed', 'no-token']) {
     status = { ...ref, ok: false, reason };
     await act(async () => fireEvent.click(screen.getByRole('button')));
@@ -704,13 +761,14 @@ it('shares task-wide archive eligibility with the final preflight reader', async
     owner: 'a', repo: 'b', prNumber, url: '', firstSeenAt: 1, lastSeenAt: 1 }));
   let secondMerged = false;
   let failed = false;
+  let changed!: (data: { sessionId: string }) => void;
   let read = () => false;
   window.electronAPI = { gitContext: {
-    listAllPrRefs: async () => refs, listPrRefs: async () => refs,
-    onPrRefsChanged: () => () => {},
-    getPrStatuses: async () => {
+    listAllPrRefs: async () => [...refs], listPrRefs: async () => [...refs],
+    onPrRefsChanged: (listener: typeof changed) => { changed = listener; return () => {}; },
+    getPrStatuses: async (queries: typeof refs) => {
       if (failed) throw new Error('offline');
-      return refs.map((ref, i) => ({ ...ref, ok: true, status: i === 0 || secondMerged ? 'merged' : 'open' }));
+      return queries.map((ref) => ({ ...ref, ok: true, status: ref.prNumber === 1 || secondMerged ? 'merged' : 'open' }));
     },
   } } as unknown as typeof window.electronAPI;
   function Probe() {
@@ -729,7 +787,8 @@ it('shares task-wide archive eligibility with the final preflight reader', async
   expect(screen.getByRole('button', { name: 'complete' })).toBeTruthy();
   expect(preflightRead()).toBe(true);
   failed = true;
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'complete' })));
+  refs.push({ ...refs[0], id: 'ref-3', prNumber: 3 });
+  await act(async () => changed({ sessionId: 'archive' }));
   expect(preflightRead()).toBe(false);
   expect(screen.getByRole('button', { name: 'incomplete' })).toBeTruthy();
   unmount();
@@ -1090,7 +1149,9 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
   expect(screen.getByTestId('pr1').textContent).toBe('merged');
 
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'refresh' })));
-  await waitFor(() => expect(screen.getByTestId('pr1').textContent).toBe('closed'));
+  await waitFor(() => expect(screen.getByTestId('pr12').textContent).toBe('closed'));
+  expect(screen.getByTestId('pr1').textContent).toBe('merged');
+  expect(getPrStatuses.mock.calls.slice(2).flatMap(([queries]) => queries.map((query) => query.prNumber))).not.toContain(1);
   view.unmount();
 });
 
