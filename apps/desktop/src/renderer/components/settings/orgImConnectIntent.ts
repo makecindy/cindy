@@ -1,28 +1,69 @@
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import type { ProviderHookView } from '../../../shared/hookControlIpc';
 
 export type OrgImConnectProvider = 'wecom';
 
 export const ORG_IM_CONNECT_INTENT_TTL_MS = 30_000;
 
-const pending = new Map<OrgImConnectProvider, number>();
+interface PendingOrgImConnectIntent {
+  expiresAt: number;
+  owner: DataOwnerGeneration;
+}
+
+const pending = new Map<OrgImConnectProvider, PendingOrgImConnectIntent>();
 const listeners = new Set<() => void>();
 
-export function requestOrgImConnect(provider: OrgImConnectProvider, now = Date.now()): void {
-  pending.set(provider, now + ORG_IM_CONNECT_INTENT_TTL_MS);
+function notifyListeners(): void {
   for (const listener of [...listeners]) listener();
 }
 
+subscribeDataOwnerGeneration(() => {
+  if (pending.size === 0) return;
+  const currentOwner = getDataOwnerGeneration();
+  let changed = false;
+  for (const [provider, entry] of [...pending.entries()]) {
+    if (entry.owner !== currentOwner) {
+      pending.delete(provider);
+      changed = true;
+    }
+  }
+  if (changed) notifyListeners();
+});
+
+export function requestOrgImConnect(
+  provider: OrgImConnectProvider,
+  now = Date.now(),
+  owner: DataOwnerGeneration = getDataOwnerGeneration(),
+): void {
+  if (getDataOwnerGeneration() !== owner) return;
+  pending.set(provider, { expiresAt: now + ORG_IM_CONNECT_INTENT_TTL_MS, owner });
+  notifyListeners();
+}
+
 export function hasOrgImConnectIntent(provider: OrgImConnectProvider, now = Date.now()): boolean {
-  const expiresAt = pending.get(provider);
-  if (expiresAt === undefined) return false;
-  if (expiresAt <= now) {
+  const entry = pending.get(provider);
+  if (entry === undefined) return false;
+  if (getDataOwnerGeneration() !== entry.owner || entry.expiresAt <= now) {
     pending.delete(provider);
     return false;
   }
   return true;
 }
 
-export function clearOrgImConnectIntent(provider: OrgImConnectProvider): void {
+export function clearOrgImConnectIntent(
+  provider: OrgImConnectProvider,
+  expectedOwner?: DataOwnerGeneration,
+): void {
+  if (expectedOwner !== undefined) {
+    const entry = pending.get(provider);
+    if (!entry || entry.owner !== expectedOwner) {
+      return;
+    }
+  }
   pending.delete(provider);
 }
 

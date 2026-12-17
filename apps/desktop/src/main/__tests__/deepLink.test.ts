@@ -41,6 +41,7 @@ import {
   openMainWindowVoiceSettings,
   openMainWindowSession,
   openMainWindowPluginEngineSettings,
+  openMainWindowSettingsNavigation,
   openMainWindowDeviceManagement,
   setDeepLinkMainWindow,
   takePendingDeepLink,
@@ -1099,5 +1100,63 @@ describe('ask deep links', () => {
     const argv = ['cindy', url];
     redactConsumedDeepLinkInArgv(argv);
     expect(argv[1]).toBe('cindy://consumed');
+  });
+
+  it('stamps settings-navigation with ownerStamp and drops stale-owner live dispatches', () => {
+    const send = vi.fn();
+    const focus = vi.fn();
+    const win = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      show: vi.fn(),
+      focus,
+      restore: vi.fn(),
+      moveTop: vi.fn(),
+      setAlwaysOnTop: vi.fn(),
+      webContents: { isLoading: () => false, send },
+    } as unknown as BrowserWindow;
+    setDeepLinkMainWindow(win);
+    const target = { deviceId: 'dev-1', tab: 'im-bot' as const, section: 'wecom' };
+    try {
+      owner.generation = 5;
+      openMainWindowSettingsNavigation(
+        target,
+        { ownerScopeKey: '4', ownerStamp: { dataOwnerId: 'owner-old', ownerGeneration: 4 } },
+        { orgImConnect: 'wecom' },
+      );
+      expect(send).not.toHaveBeenCalled();
+      expect(focus).not.toHaveBeenCalled();
+      expect(takePendingDeepLink()).toBeNull();
+
+      const stamp = { dataOwnerId: 'owner-cur', ownerGeneration: 5 };
+      openMainWindowSettingsNavigation(
+        target,
+        { ownerScopeKey: '5', ownerStamp: stamp },
+        { orgImConnect: 'wecom' },
+      );
+      expect(send).toHaveBeenCalledWith('deep-link:navigate', {
+        type: 'settings-navigation',
+        target,
+        orgImConnect: 'wecom',
+        ownerStamp: stamp,
+      });
+
+      setDeepLinkMainWindow(null);
+      openMainWindowSettingsNavigation(
+        target,
+        { ownerScopeKey: '5', ownerStamp: stamp },
+        { orgImConnect: 'wecom' },
+      );
+      expect(takePendingDeepLink()).toEqual({
+        type: 'settings-navigation',
+        target,
+        orgImConnect: 'wecom',
+        ownerStamp: stamp,
+      });
+    } finally {
+      setDeepLinkMainWindow(null);
+      owner.generation = 1;
+    }
   });
 });
