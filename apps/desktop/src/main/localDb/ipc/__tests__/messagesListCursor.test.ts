@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { updateVideoSettlementTurn } from '../../worker/opHandlers/videoSettlementTx';
 import { stampTrustedDesktopQueuedOrigin } from '../../../maker-ipc/queuedInputOrigin';
 import { messageCreateToRow } from '../../mapper';
 import { formatQuotesForSend } from '@cindy/maker-shared/chat-quotes';
@@ -819,6 +821,38 @@ describe('local-db:messages:list cursor', () => {
       const page = await readReplayHistoryPage('s1');
       expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['legal']);
       expect(buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' })).toContain(correction);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([1999, 2000])('preserves a direct correction with video settlements before %i tool rows', async toolCount => {
+    const sqlite = createDb();
+    try {
+      sqlite.exec(readFileSync(new URL('../../../../../drizzle/0178_video_settlements.sql', import.meta.url), 'utf8'));
+      sqlite.exec("INSERT INTO sessions (id) VALUES ('s1')");
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const correction = 'Keep the new labels.';
+      add.run('old', 'old', 1, 'user', 'Use old labels.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Use old labels.' }));
+      add.run('new', 'new', 2, 'user', correction, JSON.stringify({ delivery: 'turn', autoReviewUserText: correction }));
+      const binding = { owner: 'fixture', taskId: 'video-task', gatewayOrigin: 'https://gateway.example',
+        pollPath: '/v1/videos/video-task', model: 'video-model', sessionId: 's1', userClientId: 'new', createdAt: 2 };
+      sqlite.prepare('INSERT INTO video_settlements (ref, owner, task_id, gateway_origin, poll_path, model, session_id, user_client_id, created_at, observed_at, attempt, currency, state, charged_amount) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run('video-ref', binding.owner, binding.taskId, binding.gatewayOrigin, binding.pollPath, binding.model,
+          binding.sessionId, binding.userClientId, binding.createdAt, 3, 0, 'USD', 'complete', '0.125');
+      updateVideoSettlementTurn(sqlite, binding);
+      sqlite.transaction(() => {
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 4, 'tool_result', 'ok', null);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.find(row => row.clientId === 'new')?.agentMeta?.videoSettlements).toEqual([
+        { model: 'video-model', state: 'complete', currency: 'USD', chargedAmount: '0.125' },
+      ]);
+      expect(page.messages.some(row => row.clientId === 'old')).toBe(false);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(toolCount === 2000);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(handoff).toContain(correction);
+      expect(handoff).not.toMatch(/Use old labels|video-model|0[.]125/);
     } finally { sqlite.close(); }
   });
 

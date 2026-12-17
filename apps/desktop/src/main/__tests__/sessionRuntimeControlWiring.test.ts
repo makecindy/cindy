@@ -2194,7 +2194,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
     Object.assign(h.bindings, {
       agentInputCoordinatorHolder: coordinator, createContextOverflowRollover, agentHandoffPending: handoff,
       withRehydrateCloseSuppressed: (_id: string, run: () => Promise<void>) => run(),
-      listMessagesForAgentHandoff: async () => mode === 'unused' ? [] : history,
+      readReplayHistoryPage: async () => ({ messages: mode === 'unused' ? [] : history, complete: true }),
     });
     const rollover = await recoveryAssembly<ReturnType<typeof createContextOverflowRollover>>(h.bindings);
     coordinator.enqueue(id, {
