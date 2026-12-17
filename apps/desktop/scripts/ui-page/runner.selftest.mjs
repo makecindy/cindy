@@ -13,6 +13,7 @@ import {
   browserPath,
   chunkOverviewRows,
   createPreviewCapture,
+  overviewCaptureScale,
   overviewHtml,
   runPlan,
   sweepScratch,
@@ -1019,6 +1020,17 @@ test('overview pages split a single long variant without losing its title, order
       assert.ok(continuation.includes('grid-template-columns:repeat(' + columns + ',minmax(0,1fr))'));
     }
   }
+});
+
+test('overview capture doubles 1x macOS output and caps the target height at 15000 pixels', () => {
+  assert.deepEqual(overviewCaptureScale(7500, 1, 'darwin'), { clipScale: 2 });
+  assert.deepEqual(overviewCaptureScale(7501, 1, 'darwin'), { clipScale: 1 });
+  assert.deepEqual(overviewCaptureScale(7500, 2, 'darwin'), { scale: 'device' });
+  assert.deepEqual(overviewCaptureScale(7501, 2, 'darwin'), { scale: 'css' });
+  assert.deepEqual(overviewCaptureScale(7500, 2, 'win32'), { clipScale: 2 });
+  assert.deepEqual(overviewCaptureScale(7501, 1, 'win32'), { clipScale: 1 });
+  assert.deepEqual(overviewCaptureScale(7500, 2), { scale: 'device' });
+  assert.deepEqual(overviewCaptureScale(7501, 2), { scale: 'css' });
 });
 
 test('overview.png renders at 2x Retina width without giant vertical whitespace', async () => {
