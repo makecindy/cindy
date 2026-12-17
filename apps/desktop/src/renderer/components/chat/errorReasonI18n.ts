@@ -8,6 +8,7 @@ import {
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAcpAccountLicenseRequiredError,
+  isAcpSourceUnavailableError,
   isAcpPluginUpdateInterruption,
   isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
@@ -120,6 +121,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   }
   if (isAcpAccountLicenseRequiredError(message, reason)) {
     return 'chat.subscriptionAccountError.licenseRequired';
+  }
+  if (isAcpSourceUnavailableError(message, reason)) {
+    return 'chat.subscriptionAccountError.sourceUnavailable';
   }
   if (!reason && isContextOverflowErrorMessage(message)) return 'chat.errorBanner.contextOverflow';
   return reason ? ERROR_REASON_I18N_KEYS[reason] : undefined;

@@ -72,6 +72,7 @@ import {
 export { groupWorkRuns } from './messageWorkGroups';
 export type { RenderItem, WorkChildItem } from './messageWorkGroups';
 import {
+  DEFAULT_TURN_TOP_PADDING_PX,
   computePinnedScrollTop,
   shouldAnchorTurnToQuestion,
   shouldResetTurnTopOverride,
@@ -3785,7 +3786,7 @@ export function MessageStream({
   const turnTopAnchoredKeyRef = useRef<string | null>(null);
   const turnTopAnchoredTargetKeyRef = useRef<string | null>(null);
   const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
-  if (hasTerminalError && latestTurnReplyKey) {
+  if (latestTurnReplyKey && (hasTerminalError || latestTurnReplyKey === initialSavedScrollRef.current?.bottomReplyKey)) {
     explicitBottomOverrideKeyRef.current = latestTurnReplyKey;
   } else if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
     explicitBottomOverrideKeyRef.current = null;
@@ -4686,6 +4687,8 @@ export function MessageStream({
         messageOffset: measured.messageOffset,
         itemHeights,
         isNearBottom: savedIsNearBottom,
+        ...(savedIsNearBottom && windowCoversEndRef.current && latestTurnReplyKeyRef.current
+          ? { bottomReplyKey: latestTurnReplyKeyRef.current } : {}),
         ...(readingTail ? { readingTail } : {}),
         windowFloorClientId,
         anchoredForwardCount:
@@ -6239,11 +6242,17 @@ export function MessageStream({
       ) {
         bumpSendFollowCancelGeneration(sessionId);
       }
-      if (Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX && !effectiveNearBottom) {
-        if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      if (
+        Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX && !effectiveNearBottom &&
+        typeof turnTopAnchoredKeyRef !== 'undefined' && turnTopAnchoredKeyRef.current !== null
+      ) {
+        const target = findRenderItemElement(itemsRef.current, turnTopAnchoredTargetKeyRef.current ?? undefined);
+        const rect = target?.getBoundingClientRect();
+        if (
+          draggingScrollbar || !rect?.height ||
+          viewportAnchorCorrection(el.getBoundingClientRect().top, rect.top, -DEFAULT_TURN_TOP_PADDING_PX) !== 0
+        ) {
           turnTopAnchoredKeyRef.current = null;
-        }
-        if (typeof setIsTurnTopAnchored !== 'undefined') {
           setIsTurnTopAnchored(false);
         }
       }
