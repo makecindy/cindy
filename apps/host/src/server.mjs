@@ -3,7 +3,7 @@ import { createHostWallpaperProgressFrame, hostWallpaperProgressHeaders } from '
 import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
 import { runRegionalControl, runSignedRegionalControl } from './ipc/document-lifetime.ts';
-import { REGIONAL_PUSH_CHANNELS } from '../../desktop/src/main/im/regionalPushDelivery.ts';
+import { DOCUMENT_SCOPED_IM_PUSH_CHANNELS, REGIONAL_PUSH_CHANNELS } from '../../desktop/src/main/im/regionalPushDelivery.ts';
 import { createHostService } from './service.mjs';
 import { isOwnerScopedHostEvent } from './events.mjs';
 
@@ -799,7 +799,9 @@ export function createHostServer(input) {
               : webOwnerAtSubscribe?.dataOwnerId !== owner?.dataOwnerId
                 || webOwnerAtSubscribe?.ownerGeneration !== owner?.ownerGeneration)));
           const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
-          const visible = event.type === 'host_wallpaper_progress' || (deps.regionalHandover && event.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(event.channel))
+          const visible = event.type === 'host_wallpaper_progress'
+            || (event.type === 'plugin_push' && DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(event.channel))
+            || (deps.regionalHandover && event.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(event.channel))
             || (preference && !nativeDocument()) || (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
             && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
@@ -911,11 +913,13 @@ export function createHostServer(input) {
                     ...(progress && { sendWallpaperProgress: progress(registration, life, active) }) });
                 };
               }
-              if (deps.regionalHandover) {
+              if (deps.regionalHandover || life) {
                 deliver.regional = frame => {
                   const current = () => {
                     try { life.assertCurrent(); } catch { return false; }
-                    return !!deps.regionalHandover() && frame.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(frame.channel)
+                    const allowedChannel = (!!deps.regionalHandover?.() && REGIONAL_PUSH_CHANNELS.has(frame.channel))
+                      || DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(frame.channel);
+                    return allowedChannel && frame.type === 'plugin_push'
                       && document === frame.document && stream.current(frame.ownerStamp) && isWebAuthorized(request, deps)
                       && response.writableLength <= HOST_PROMPT_BUFFER_BYTES;
                   };

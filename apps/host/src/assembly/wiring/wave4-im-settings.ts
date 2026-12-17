@@ -1,8 +1,9 @@
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { SharedWiringServices } from './services.js';
+import { wireWave4ImWindowRegistration, type Wave4ImWindowRegistrationServices } from './wave4-im-window-registration.js';
 
-export type Wave4ImSettingsServices = Pick<SharedWiringServices, 'captureWave4'>;
+export type Wave4ImSettingsServices = Pick<SharedWiringServices, 'captureWave4'> & Wave4ImWindowRegistrationServices;
 
 export function wireWave4ImSettings(ports: Wave4ImSettingsServices) {
   return {
@@ -16,5 +17,6 @@ export function wireWave4ImSettings(ports: Wave4ImSettingsServices) {
       });
       return run(args);
     },
+    ...wireWave4ImWindowRegistration(ports),
   };
 }

@@ -570,6 +570,8 @@ import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { REGIONAL_PUSH_CHANNELS } from './im/regionalPushDelivery.js';
+import { createFeishuRegistrationPushDelivery, isDocumentScopedImPushChannel } from './im/feishuRegistrationPushDelivery.js';
+import { assertTrustedOfficialActionSender, openHostOfficialProviderAction } from './im/hostOfficialActionOpen.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
 import { createHostWindowRoles } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
@@ -2055,6 +2057,15 @@ function installHostClientMode(): boolean {
     store: getGhostHandoffStore,
     openPath: dir => shell.openPath(dir),
   });
+  const feishuRegistrationPush = createFeishuRegistrationPushDelivery({
+    currentStream: () => modelConnection,
+    boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    owner: readMemberOwner,
+    isTrustedWindow: contents => {
+      const win = BrowserWindow.fromWebContents(contents as Electron.WebContents);
+      return Boolean(win && isTrustedAppRendererWindow(win));
+    },
+  });
   const selectMainShellWindow = () => {
     const windows = BrowserWindow.getAllWindows().filter(
       win => !win.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
@@ -2184,6 +2195,21 @@ function installHostClientMode(): boolean {
             ? null : projectWindowOwnerStamp(),
           admit: () => admitBillingMainWindowFrame(() => mainWindowRef)(event),
           signal: document.signal, openExternal: url => shell.openExternal(url),
+        });
+      }
+      if (entry.channel === 'feishuBot:registration-begin') {
+        return feishuRegistrationPush.invokeBegin(event, document, () => ipcProxy.invoke(entry, args, document));
+      }
+      if (entry.channel === 'maker:hook-control:provider-open-action') {
+        return openHostOfficialProviderAction({
+          request: () => ipcProxy.invoke(entry, args, document),
+          readOwner: readMemberOwner,
+          admit: () => assertTrustedOfficialActionSender(event, contents => {
+            const win = BrowserWindow.fromWebContents(contents as Electron.WebContents);
+            return Boolean(win && isTrustedAppRendererWindow(win));
+          }),
+          signal: document.signal,
+          openExternal: url => shell.openExternal(url),
         });
       }
       if (entry.channel === 'ghosts:model-picker:resolve' || entry.channel === 'ghosts:form:resolve') {
@@ -2608,6 +2634,10 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
+      if (isDocumentScopedImPushChannel(channel)) {
+        feishuRegistrationPush.receive(channel, payload, ownerStamp);
+        return;
+      }
       if (REGIONAL_PUSH_CHANNELS.has(channel)) {
         if (regionalClientGate.enabled()) ipcProxy.receiveRegional?.(channel, payload, ownerStamp);
         return;
