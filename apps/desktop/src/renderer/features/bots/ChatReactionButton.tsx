@@ -35,8 +35,7 @@ function reactorOrder(reactors: ChatReactor[], language: string) {
 
 function reactorNames(reactors: ChatReactor[], t: TFunction, language: string) {
   const named = reactors.filter(r => r.isSelf || r.name !== null);
-  const labels = named.map(r => r.isSelf ? t(key('reactorSelf'))
-    : r.formerMember ? t(key('reactorFormer'), { name: r.name }) : r.name!);
+  const labels = named.map(r => r.isSelf ? t(key('reactorSelf')) : r.name!);
   const unavailable = reactors.length - named.length;
   if (unavailable) labels.push(t(key('reactorsUnavailable'), { count: unavailable }));
   return new Intl.ListFormat(language, { style: 'long', type: 'conjunction' }).format(labels);

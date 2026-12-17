@@ -227,10 +227,10 @@ describe('reaction avatars', () => {
     expect(images()).toEqual([]);
   });
 
-  it('degrades honestly for former and unresolved members', async () => {
+  it('shows plain names for former members and counts unresolved names', async () => {
     mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [reactor('x', null), reactor('f', 'Ada', { formerMember: true }), reactor('z', 'Zoe')] });
     render(actions([{ emoji: '👍', count: 3, me: false }]));
-    await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 3: Zoe, Ada (left), and 1 unavailable'));
+    await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 3: Zoe, Ada, and 1 unavailable'));
     expect(images()).toEqual([]);
     expect(avatars()?.textContent).toBe('ZA?');
   });
@@ -259,13 +259,13 @@ describe('reaction avatars', () => {
     expect(images()).toEqual(['https://example.test/cindy-chris.png']);
   });
 
-  it('marks a reactor who left after the read, without another read', async () => {
+  it('keeps the name of a reactor who left after the read, without another read', async () => {
     mocks.reactorsPage.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
     const view = render(actions([{ emoji: '👍', count: 1, me: false }]));
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe'));
     view.rerender(<GroupReactionFixture pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} shareScope="group:room" groupId="room" members={members.filter(m => m.actorId !== 'z')}
       onChanged={vi.fn()} message={message([{ emoji: '👍', count: 1, me: false }])} />);
-    expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe (left)');
+    expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe');
     expect(mocks.reactorsPage).toHaveBeenCalledTimes(1);
   });
 
