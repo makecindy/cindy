@@ -8,14 +8,22 @@ import { setActiveCatalog } from '../active-catalog.js';
 import { captureCodexLocalAuthPolicy } from '../provider-route.js';
 import { createCodexSpawnConfig } from '../codexSpawnConfigCore.js';
 import { prepareCodexBrowserCompanion } from '../codex-browser-companion.js';
-import { prepareCodexCustomContextCatalog } from '../codex-custom-context-catalog.js';
+import {
+  prepareCodexCustomContextCatalog,
+  prepareCodexNativeIsolationCatalog,
+  readBundledCodexNativeCatalog,
+} from '../codex-custom-context-catalog.js';
 import { desktopMakerLogger } from '../logger-adapter.js';
+import { readSubagentModelSettings } from '../subagent-model-settings-store.js';
+import { prepareCodexSmartSubagentConfig } from '../codex-smart-subagent-routing.js';
+import { CODEX_OAUTH_UPSTREAM } from '../codex-gateway-config.js';
+import { resetCodexConfigIsolationDiagnosticsForTest } from '../codexConfigIsolationCore.js';
 
 vi.mock('../logger-adapter.js', () => ({
   desktopMakerLogger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock('../subagent-model-settings-store.js', () => ({
-  readSubagentModelSettings: () => ({ codexSmartSubagentRouting: false }),
+  readSubagentModelSettings: vi.fn(() => ({ codexSmartSubagentRouting: false })),
 }));
 vi.mock('../codex-smart-subagent-routing.js', () => ({
   prepareCodexSmartSubagentConfig: vi.fn(), codexSmartSubagentRoutingSignature: vi.fn(),
@@ -24,6 +32,8 @@ vi.mock('../codex-smart-subagent-routing.js', () => ({
 vi.mock('../codex-custom-context-catalog.js', () => ({
   prepareCodexGuestModelCatalog: async () => ({ extraArgs: [] }),
   prepareCodexCustomContextCatalog: vi.fn(),
+  prepareCodexNativeIsolationCatalog: vi.fn(),
+  readBundledCodexNativeCatalog: vi.fn(),
 }));
 vi.mock('../model-context-limit-store.js', () => ({
   readModelContextLimit: vi.fn(), resolveModelCompactionPct: vi.fn(),
@@ -545,5 +555,90 @@ describe('Codex launch requires its local route', () => {
     const f = routeFixture();
     expect(await f.prepare([], { remoteHostId: 'remote-fixture', credentialMode: 'gateway-key' })).toEqual({ extraArgs: ['remote'], extraEnv: {} });
     expect(f.warmup).not.toHaveBeenCalled();
+  });
+
+  it('stops before launching with an external catalog and releases the account proxy if isolation fails', async () => {
+    const home = fixtureHome();
+    await fs.mkdir(home);
+    await fs.writeFile(path.join(home, 'config.toml'), 'model_catalog_json = "external.json"');
+    const f = fixture();
+    vi.mocked(prepareCodexNativeIsolationCatalog).mockRejectedValueOnce(new Error('unavailable'));
+    await expect(f.prepare([], { credentialMode: 'oauth-bearer', accountHostKey: 'account-1' }))
+      .rejects.toMatchObject({ codexSpawnConfigFatal: true });
+    expect(f.release).toHaveBeenCalledWith('account-1');
+  });
+
+  it.each(['file', 'keyring', 'auto'])('keeps the %s home and overrides the external catalog for model discovery', async store => {
+    const home = fixtureHome();
+    await fs.mkdir(home);
+    await fs.writeFile(path.join(home, 'config.toml'), `cli_auth_credentials_store = "${store}"\nmodel_catalog_json = "external.json"`);
+    const f = fixture();
+    const catalogPath = '/fixture/bundled.json';
+    const extraArgs = ['-c', `model_catalog_json=${JSON.stringify(catalogPath)}`];
+    vi.mocked(prepareCodexNativeIsolationCatalog).mockResolvedValueOnce({ catalogPath, extraArgs, modelCatalog: { models: [] } });
+    const spawn = await f.prepare([], {
+      hostPurpose: 'control-plane', credentialMode: 'oauth-bearer',
+    });
+    expect(spawn.extraEnv.CODEX_HOME).toBeUndefined();
+    expect(spawn.extraArgs).toEqual(expect.arrayContaining(extraArgs));
+    await spawn.onHostRetired?.();
+  });
+
+  it('supplies a trusted base to smart routing when only the endpoint was overridden', async () => {
+    const home = fixtureHome();
+    await fs.mkdir(home);
+    await fs.writeFile(path.join(home, 'config.toml'), 'openai_base_url = "http://localhost:3425/v1"');
+    const f = fixture();
+    vi.mocked(readSubagentModelSettings).mockReturnValueOnce({
+      ...readSubagentModelSettings(), codexSmartSubagentRouting: true,
+    });
+    const baseCatalog = { models: [{ slug: 'gpt-5.6-sol' }] };
+    vi.mocked(readBundledCodexNativeCatalog).mockResolvedValueOnce(baseCatalog);
+    vi.mocked(prepareCodexSmartSubagentConfig).mockReturnValueOnce({
+      catalogPath: '/fixture/smart.json', modelCatalog: baseCatalog,
+      routes: [{ providerId: 'openai', catalogModel: 'gpt-5.6-sol' }], routingSignature: 'smart:1',
+    });
+    const spawn = await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(prepareCodexSmartSubagentConfig).toHaveBeenCalledWith(expect.objectContaining({ baseCatalog }));
+    expect(spawn.extraArgs).toContain('model_catalog_json="/fixture/smart.json"');
+    await spawn.onHostRetired?.();
+  });
+
+  it('isolates built-in oauth control-plane and task spawns when config.toml has external overrides', async () => {
+    resetCodexConfigIsolationDiagnosticsForTest();
+    const home = fixtureHome();
+    await fs.mkdir(home, { recursive: true });
+    await fs.writeFile(path.join(home, 'auth.json'), JSON.stringify({ tokens: { access_token: 'fixture-token' } }));
+    await fs.writeFile(path.join(home, 'config.toml'), [
+      'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"',
+      'model_catalog_json = "magpie-desktop-models.json"',
+    ].join('\n'));
+    const f = fixture();
+
+    const isolatedCatalogArgs = ['-c', 'model_catalog_json="/fixture/cindy-runtime/model-catalogs/clean.json"'];
+    vi.mocked(prepareCodexNativeIsolationCatalog).mockResolvedValueOnce({
+      catalogPath: '/fixture/cindy-runtime/model-catalogs/clean.json',
+      extraArgs: isolatedCatalogArgs, modelCatalog: { models: [] },
+    });
+    const account = await f.prepare([], { hostPurpose: 'control-plane', credentialMode: 'oauth-bearer' });
+    expect(account.extraEnv.CODEX_HOME).toBeUndefined();
+    expect(account.extraArgs).toEqual(expect.arrayContaining(isolatedCatalogArgs));
+    expect(account.extraArgs).toContain('openai_base_url="https://chatgpt.com/backend-api/codex"');
+    const rotated = JSON.stringify({ last_refresh: '2026-01-01T00:00:00Z' });
+    await fs.writeFile(path.join(account.extraEnv.CODEX_HOME ?? home, 'auth.json'), rotated);
+    await account.onHostRetired?.();
+    expect(await fs.readFile(path.join(home, 'auth.json'), 'utf8')).toBe(rotated);
+    vi.mocked(prepareCodexNativeIsolationCatalog).mockResolvedValueOnce({
+      catalogPath: '/fixture/cindy-runtime/model-catalogs/clean.json',
+      extraArgs: isolatedCatalogArgs, modelCatalog: { models: [] },
+    });
+    const taskSpawn = await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(prepareCodexNativeIsolationCatalog).toHaveBeenCalledWith(expect.objectContaining({ codexHome: home }));
+    expect(taskSpawn.extraArgs).toEqual(expect.arrayContaining([
+      ...isolatedCatalogArgs,
+      '-c', `openai_base_url=${JSON.stringify(CODEX_OAUTH_UPSTREAM)}`,
+    ]));
+    expect(taskSpawn.extraEnv.CODEX_HOME).toBeUndefined();
+    await taskSpawn.onHostRetired?.();
   });
 });

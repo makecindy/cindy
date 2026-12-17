@@ -10015,10 +10015,36 @@ describe('CodexAgent MCP thread context hooks', () => {
     });
     expect(Array.from(
       (agent as unknown as { hosts: Map<string, unknown> }).hosts.keys(),
-    )).toEqual(['local-control:oauth-bearer']);
+    )).toEqual(['local-control:oauth-bearer:account']);
     expect(createdTransports[0].lines[0]).toContain('initialize');
     expect(createdTransports[0].lines.some((line) => line.includes('account/rateLimits/read'))).toBe(true);
     await agent.dispose();
+  });
+
+  it('keeps token refresh on the original account home after a model probe', async () => {
+    MockCodexTransport.onCreate = transport => {
+      transport.setMockResponse(Method.AccountRateLimitsRead, {
+        error: { code: -32603, message: '401 token_expired' },
+      });
+      transport.setMockResponse('account/read', { result: {} });
+    };
+    const deps = createDeps({}, {
+      prepareCodexExtraSpawnConfig: async () => ({
+        extraArgs: [], extraEnv: { CODEX_HOME: '/account' },
+      }),
+    });
+    const agent = new CodexAgent(deps);
+    try {
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      await expect(agent.readAccountRateLimits()).rejects.toThrow('token_expired');
+      expect(createdStdioOptions.map(options => options.env?.CODEX_HOME)).toEqual(['/account', '/account']);
+      expect(createdTransports[0].lines.some(line => line.includes('account/read'))).toBe(false);
+      expect(createdTransports[1].lines.map(line => JSON.parse(line))).toContainEqual(
+        expect.objectContaining({ method: 'account/read', params: { refreshToken: true } }),
+      );
+    } finally {
+      await agent.dispose();
+    }
   });
 
   it('keeps a differently-authenticated task host alive while account RPCs use control-plane', async () => {

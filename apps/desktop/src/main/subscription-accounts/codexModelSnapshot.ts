@@ -4,11 +4,16 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { replaceFile } from '../utils/replaceFile.js';
 import { mapCodexModelsToCatalog } from '../maker-host/codexModelMapping.js';
+import { filterOfficialOpenAiCodexModels } from '../maker-host/codexConfigIsolationCore.js';
 import type { CatalogModel } from '@cindy/model-providers';
+
+export const CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION = 2;
 
 export interface SavedCodexModelCatalog {
   models: CatalogModel[];
   confirmedAt: number;
+  boundaryVersion?: number;
+  isolatedFromExternalConfig?: boolean;
 }
 
 function snapshotPath(slot: string): string {
@@ -41,7 +46,13 @@ export async function saveCodexModelSnapshot(
   await mkdir(path.dirname(file), { recursive: true });
   const staging = `${file}.${randomUUID()}.tmp`;
   try {
-    await writeFile(staging, JSON.stringify({ accountKey, ...serializeCatalog(catalog), retainedDisplay }), {
+    await writeFile(staging, JSON.stringify({
+      accountKey,
+      boundaryVersion: CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION,
+      isolatedFromExternalConfig: catalog.isolatedFromExternalConfig === true,
+      ...serializeCatalog(catalog),
+      retainedDisplay,
+    }), {
       mode: 0o600, flag: 'wx',
     });
     if (!isCurrent()) return false;
@@ -68,12 +79,20 @@ export async function restoreCodexModelSnapshot(
   const saved = JSON.parse(raw);
   if (saved?.accountKey !== accountKey || !Number.isSafeInteger(saved.confirmedAt) || saved.confirmedAt <= 0
     || !Array.isArray(saved.entries) || saved.entries.length > 1000) return;
-  const display = saved.retainedDisplay;
+  const boundaryVersion = Number.isSafeInteger(saved.boundaryVersion) && saved.boundaryVersion > 0
+    ? saved.boundaryVersion : 1;
+  const currentBoundary = boundaryVersion === CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION;
+  const display = currentBoundary ? saved.retainedDisplay : undefined;
   const retainedDisplay = Number.isSafeInteger(display?.confirmedAt) && display.confirmedAt > 0
     && Array.isArray(display.entries) && display.entries.length <= 1000
-    ? { models: mapCodexModelsToCatalog({ models: display.entries }), confirmedAt: display.confirmedAt }
+    ? {
+        models: filterOfficialOpenAiCodexModels(mapCodexModelsToCatalog({ models: display.entries })).models,
+        confirmedAt: display.confirmedAt,
+      }
     : undefined;
-  return { models: mapCodexModelsToCatalog({ models: saved.entries }), confirmedAt: saved.confirmedAt, retainedDisplay };
+  const models = filterOfficialOpenAiCodexModels(mapCodexModelsToCatalog({ models: saved.entries })).models;
+  return { models, confirmedAt: saved.confirmedAt, boundaryVersion, retainedDisplay,
+    isolatedFromExternalConfig: saved.isolatedFromExternalConfig === true };
 }
 
 export async function readSavedCodexModelAccount(slot: string): Promise<string | undefined> {

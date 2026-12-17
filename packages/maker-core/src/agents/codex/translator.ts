@@ -701,6 +701,11 @@ export const CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON = 'codex_compaction_model
 export const CODEX_MODEL_UNAVAILABLE_REASON = 'model_unavailable';
 export const CODEX_MODEL_UNAVAILABLE_MESSAGE =
   '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection. Choose another available model and retry.';
+export const CODEX_CHATGPT_ROUTE_MODEL_UNAVAILABLE_MESSAGE =
+  '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this ChatGPT account connection because it uses a third-party route prefix. Switch to the corresponding custom provider or choose a native OpenAI model and retry.';
+
+const CHATGPT_UNSUPPORTED_MODEL_PATTERN =
+  /\bThe '([^'\r\n]{1,128})' model is not supported when using Codex with a ChatGPT account\b/i;
 
 export const CODEX_ACCOUNT_ACCESS_DENIED_REASON = 'account_access_denied';
 
@@ -749,9 +754,25 @@ export function isCodexAccessRejectedError(
     || isCodexModelUnavailableError(error, previousCompactionModelRejection);
 }
 
+function extractChatgptUnsupportedModel(error: CodexErrorInput | null | undefined): string | null {
+  const message = typeof error?.message === 'string' ? error.message.slice(0, 8192) : '';
+  const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails.slice(0, 8192) : '';
+  return CHATGPT_UNSUPPORTED_MODEL_PATTERN.exec(message)?.[1]
+    ?? CHATGPT_UNSUPPORTED_MODEL_PATTERN.exec(details)?.[1]
+    ?? null;
+}
+
+function isThirdPartyRoutePrefixedModel(modelId: string | null): boolean {
+  if (!modelId) return false;
+  const slash = modelId.indexOf('/');
+  if (slash <= 0) return false;
+  const prefix = modelId.slice(0, slash).toLowerCase();
+  return prefix !== 'openai' && prefix !== 'chatgpt';
+}
+
 function hasModelRejection(text: string, status: number | undefined): boolean {
   if (status === 403 && /\buser not allowed to access model\b/i.test(text)) return true;
-  if (status !== 403 && /\bThe '[^'\r\n]{1,128}' model is not supported when using Codex with a ChatGPT account\b/i.test(text)) return true;
+  if (status !== 403 && CHATGPT_UNSUPPORTED_MODEL_PATTERN.test(text)) return true;
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start < 0 || end < start) return false;
@@ -825,9 +846,12 @@ export function classifyCodexError(
   }
   if (isCodexModelUnavailableError(error, previousCompactionModelRejection)) {
     const reason = previousCompactionModelRejection ? CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON : CODEX_MODEL_UNAVAILABLE_REASON;
+    const unsupportedChatgptModel = previousCompactionModelRejection ? null : extractChatgptUnsupportedModel(error);
     const message = previousCompactionModelRejection
       ? '[CONTEXT_COMPACTION_MODEL_UNAVAILABLE] Context compaction failed during the switch because this connection cannot use the previous model.'
-      : CODEX_MODEL_UNAVAILABLE_MESSAGE;
+      : isThirdPartyRoutePrefixedModel(unsupportedChatgptModel)
+        ? CODEX_CHATGPT_ROUTE_MODEL_UNAVAILABLE_MESSAGE
+        : CODEX_MODEL_UNAVAILABLE_MESSAGE;
     return {
       message,
       ...(errorInfoTag !== undefined ? { errorInfoTag } : {}),

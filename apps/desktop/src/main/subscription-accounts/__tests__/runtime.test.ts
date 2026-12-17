@@ -2550,6 +2550,102 @@ describe('owner-only subscription identity', () => {
     },
   );
 
+  it.each([true, false])('retains a clean catalog across repeated refreshes and restart until isolation changes from %s', async initial => {
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    let isolated = initial;
+    const full = ['gpt-6.2-sol', 'gpt-6.2-astra'];
+    let ids = full;
+    h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
+    h.rpc.mockImplementation(async (_dir, _method, _params, _guard, _refreshId, onIsolatedProbe) => {
+      if (isolated) onIsolatedProbe?.({ models: full.map(slug => ({
+        slug, supported_in_api: true, visibility: 'list', context_window: 512_000,
+      })) });
+      return { data: ids.map(id => ({ id })), nextCursor: null };
+    });
+    const saved = () => JSON.parse([...h.savedModelFiles.values()][0]);
+    const display = () => readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id);
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+    expect(saved().isolatedFromExternalConfig).toBe(initial);
+    if (initial) {
+      expect(readSubscriptionPoolCodexModels()?.[0]).toMatchObject({ contextWindow: 512_000, contextWindowVerified: true });
+      expect(h.modelCacheRead).not.toHaveBeenCalledWith(expect.stringContaining('models_cache.json'), 'utf8');
+    }
+    ids = full.slice(0, 1);
+    await refreshSubscriptionPoolCodexModels(true);
+    expect(display()).toEqual(full);
+    expect(readSubscriptionPoolCodexModels()?.map(model => model.id)).toEqual(ids);
+    const owner = h.owner;
+    h.owner = 'another-owner';
+    readSubscriptionPoolCodexModels();
+    h.owner = owner;
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels(true);
+    expect(display()).toEqual(full);
+    isolated = !initial;
+    await refreshSubscriptionPoolCodexModels(true);
+    expect(display()).toEqual(ids);
+    expect(saved().isolatedFromExternalConfig).toBe(!initial);
+    expect(saved().retainedDisplay).toBeUndefined();
+    isolated = initial;
+    await refreshSubscriptionPoolCodexModels(true);
+    expect(saved().isolatedFromExternalConfig).toBe(initial);
+  });
+
+  it('drops pre-v2 dirty snapshots and filters third-party route-prefixed slugs during Codex discovery', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.rpc.mockResolvedValueOnce({ data: [{ id: 'gpt-6.2-sol' }], nextCursor: null });
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+    const [snapshotFile] = [...h.savedModelFiles.keys()];
+    const original = JSON.parse(h.savedModelFiles.get(snapshotFile)!);
+    expect(original.boundaryVersion).toBe(2);
+    const legacyDirty = {
+      accountKey: original.accountKey,
+      confirmedAt: original.confirmedAt - 10_000,
+      entries: [
+        { slug: 'gpt-6.2-sol', visibility: 'list', supported_in_api: true },
+        { slug: 'gpt-6.1-sol', visibility: 'list', supported_in_api: true },
+        { slug: 'group/coding', visibility: 'list', supported_in_api: true },
+        { slug: 'cindy/claude-opus-4-6', visibility: 'list', supported_in_api: true },
+      ],
+      retainedDisplay: {
+        confirmedAt: original.confirmedAt - 20_000,
+        entries: [
+          { slug: 'gpt-6.2-sol', visibility: 'list', supported_in_api: true },
+          { slug: 'group/coding', visibility: 'list', supported_in_api: true },
+        ],
+      },
+    };
+    h.savedModelFiles.set(snapshotFile, JSON.stringify(legacyDirty));
+
+    const owner = h.owner;
+    h.owner = 'another-owner';
+    readSubscriptionPoolCodexModels();
+    h.owner = owner;
+    await refreshSubscriptionPool('openai');
+    h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
+    h.rpc.mockImplementationOnce(async (_dir, _method, _params, _guard, _refreshId, onIsolatedProbe) => {
+      onIsolatedProbe?.({ models: [] });
+      return {
+        data: [
+          { id: 'gpt-6.2-sol' },
+          { id: 'group/coding' },
+          { id: 'cindy/claude-opus-4-6' },
+        ],
+        nextCursor: null,
+      };
+    });
+    await refreshSubscriptionPoolCodexModels(true);
+    expect(readSubscriptionPoolCodexModels()?.map(m => m.id)).toEqual(['gpt-6.2-sol']);
+    expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(m => m.id))
+      .toEqual(['gpt-6.2-sol']);
+    const upgraded = JSON.parse(h.savedModelFiles.get(snapshotFile)!);
+    expect(upgraded.boundaryVersion).toBe(2);
+    expect(upgraded.retainedDisplay).toBeUndefined();
+    expect(upgraded.entries.map((entry: { slug: string }) => entry.slug)).toEqual(['gpt-6.2-sol']);
+  });
+
   it('publishes the same-workspace disk snapshot before discovery finishes', async () => {
     h.pools.openai = { strategy: 'order', accounts: [account('second')] };
     h.rpc.mockResolvedValue({ data: [{ id: 'astra' }] });

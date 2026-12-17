@@ -3023,7 +3023,7 @@ assertRouteCurrent();
 
   private async withStartedAccountHost<T>(providerId: string | undefined, operation: (host: AppServerHost) => Promise<T>, startupTimeoutMs?: number): Promise<T> {
     const credentialMode = 'oauth-bearer';
-    const key = providerId ? `local-account:${providerId}:control-plane` : localControlPlaneHostKey(credentialMode);
+    const key = providerId ? `local-account:${providerId}:control-plane` : `${localControlPlaneHostKey(credentialMode)}:account`;
     return this.withHostOperation(async () => ({
       key,
       host: await this.getHost(undefined, credentialMode, { providerId, keyOverride: key, hostPurpose: 'control-plane' }),
@@ -3120,7 +3120,7 @@ assertRouteCurrent();
       assertModelRefreshCurrent(options);
       const init = await host.ensureStarted();
       assertModelRefreshCurrent(options);
-      if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth') this.codexHome = init.codexHome;
+      if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth' && credentialMode !== 'oauth-bearer') this.codexHome = init.codexHome;
 
       const models: CodexModelListResponse['data'] = [];
       const seenCursors = new Set<string>();

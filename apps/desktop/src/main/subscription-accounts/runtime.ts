@@ -3,7 +3,17 @@ import { revokeOpenAiAccounts } from './openAiPause.js';
 import { parse as parseToml } from 'smol-toml';
 import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { clearCodexModelSnapshot, readSavedCodexModelAccount, restoreCodexModelSnapshot, saveCodexModelSnapshot } from './codexModelSnapshot.js';
+import {
+  clearCodexModelSnapshot,
+  CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION,
+  readSavedCodexModelAccount,
+  restoreCodexModelSnapshot,
+  saveCodexModelSnapshot,
+} from './codexModelSnapshot.js';
+import {
+  filterOfficialOpenAiCodexModels,
+  reportCodexNonOfficialModelsFilteredOnce,
+} from '../maker-host/codexConfigIsolationCore.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -125,6 +135,7 @@ import {
 import { claudeQuotaWindowResets, compareClaudeQuotaWindows, type ClaudeQuotaWindowResets } from './claudeTokenAccountCheck.js';
 import { CodexAccountReadDeferred, AccountServiceUnreachableError, isAccountServiceUnreachable } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
+import type { CodexModelCatalog } from '../maker-host/codex-custom-context-catalog.js';
 import { mapCodexAppServerModelsToCatalog, mapCodexModelsToCatalog } from '../maker-host/codexModelMapping.js';
 import type { CatalogModel } from '@cindy/model-providers';
 import type { CodexModelListItem } from '@cindy/maker-core';
@@ -219,6 +230,8 @@ interface CodexModelSnapshot {
   auth: AccountSnapshot['auth'];
   accountKey?: string;
   models: CatalogModel[];
+  boundaryVersion?: number;
+  isolatedFromExternalConfig?: boolean;
   retainedDisplay?: { models: CatalogModel[]; confirmedAt: number };
   confirmedAt?: number;
   failedAt?: number;
@@ -2245,10 +2258,18 @@ export async function refreshSubscriptionPoolCodexModels(
         const cursors = new Set<string>();
         let pages = 0;
         let cursor: string | null = null;
+        let isolatedCatalog: CodexModelCatalog | undefined;
         do {
           if (!isCurrent()) return;
           if (pages >= CODEX_MODEL_MAX_PAGES) throw new Error('Codex model page budget exceeded');
-          const page = await codexAccountRpc(directory, 'model/list', { cursor, limit: 100, includeHidden: false }, isCurrent, refreshId) as {
+          const page = await codexAccountRpc(
+            directory,
+            'model/list',
+            { cursor, limit: 100, includeHidden: false },
+            isCurrent,
+            refreshId,
+            (catalog) => { isolatedCatalog = catalog; },
+          ) as {
             data: CodexModelListItem[]; nextCursor?: string | null;
           };
           if (!Array.isArray(page?.data)) throw new Error('Invalid Codex model list');
@@ -2260,11 +2281,20 @@ export async function refreshSubscriptionPoolCodexModels(
           if (next) cursors.add(next);
           cursor = next;
         } while (cursor !== null);
-        const nativeCache = await readFile(path.join(directory, 'models_cache.json'), 'utf8')
-          .then(raw => JSON.parse(raw)).catch(() => null);
-        const cached = new Map(mapCodexModelsToCatalog(nativeCache).map(model => [model.id, model]));
+        const isolatedFromExternalConfig = isolatedCatalog !== undefined;
+        const nativeCache = isolatedFromExternalConfig
+          ? null
+          : await readFile(path.join(directory, 'models_cache.json'), 'utf8')
+            .then(raw => JSON.parse(raw)).catch(() => null);
+        const cached = new Map(
+          filterOfficialOpenAiCodexModels(mapCodexModelsToCatalog(isolatedCatalog ?? nativeCache)).models.map(model => [model.id, model]),
+        );
         if (!isCurrent()) return;
-        const mapped = mapCodexAppServerModelsToCatalog(models).map(model => {
+        const filteredReported = filterOfficialOpenAiCodexModels(mapCodexAppServerModelsToCatalog(models));
+        reportCodexNonOfficialModelsFilteredOnce('subscription-pool-codex', filteredReported.rejectedCount, (message, fields) => {
+          log.warn(message, fields);
+        });
+        const mapped = filteredReported.models.map(model => {
           const known = cached.get(model.id);
           if (!known) return model;
           return { ...model,
@@ -2280,8 +2310,12 @@ export async function refreshSubscriptionPoolCodexModels(
         });
         const confirmedAt = Date.now();
         const reported = new Set(mapped.map(model => model.id));
-        let displayBaseline = restored;
-        if (restored?.retainedDisplay) {
+        const boundaryChanged = restored
+          ? restored.boundaryVersion !== CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION
+            || restored.isolatedFromExternalConfig !== isolatedFromExternalConfig
+          : isolatedFromExternalConfig;
+        let displayBaseline = boundaryChanged ? undefined : restored;
+        if (!boundaryChanged && restored?.retainedDisplay) {
           const currentIds = new Set(restored.models.map(model => model.id));
           const historical = restored.retainedDisplay.models.filter(model => !currentIds.has(model.id));
           displayBaseline = {
@@ -2290,13 +2324,14 @@ export async function refreshSubscriptionPoolCodexModels(
           };
         }
         const priorIds = new Set(displayBaseline?.models.map(model => model.id));
-        const cachelessContraction = nativeCache === null && reported.size > 0
+        const cachelessContraction = !boundaryChanged && nativeCache === null && reported.size > 0
           && reported.size < priorIds.size && [...reported].every(id => priorIds.has(id));
-        const differsFromDisk = mapped.length > 0 && [...cached.keys()].some(model => !reported.has(model));
-        const needsConfirmation = differsFromDisk && (restored
+        const differsFromDisk = !isolatedFromExternalConfig && mapped.length > 0
+          && [...cached.keys()].some(model => !reported.has(model));
+        const needsConfirmation = !boundaryChanged && differsFromDisk && (restored
           ? restored.models.some(model => cached.has(model.id) && !reported.has(model.id))
           : Number.isFinite(Date.parse(nativeCache?.fetched_at)));
-        const displayContradicted = differsFromDisk && restored?.retainedDisplay?.models
+        const displayContradicted = !boundaryChanged && differsFromDisk && restored?.retainedDisplay?.models
           .some(model => cached.has(model.id) && !reported.has(model.id));
         const retainedDisplay = displayBaseline?.confirmedAt !== undefined && (cachelessContraction || displayContradicted)
           ? { models: displayBaseline.models, confirmedAt: displayBaseline.confirmedAt } : undefined;
@@ -2305,18 +2340,23 @@ export async function refreshSubscriptionPoolCodexModels(
           const visible = restored
             ? [...restored.models, ...mapped.filter(model => cached.has(model.id) && !restoredIds.has(model.id))]
             : mapped;
-          state.codexModels.set(id, { auth, accountKey: info.accountKey, models: visible, retainedDisplay,
+          state.codexModels.set(id, { auth, accountKey: info.accountKey, models: visible,
+            boundaryVersion: restored?.boundaryVersion, isolatedFromExternalConfig, retainedDisplay,
             confirmedAt: restored?.confirmedAt, failedAt: confirmedAt });
           log.info('Codex model list differs from cached membership; awaiting confirmation', { refreshId,
             reportedCount: mapped.length, publishedCount: visible.length, confirmedAt: restored?.confirmedAt });
           return;
         }
         const snapshot: CodexModelSnapshot & { confirmedAt: number } = {
-          auth, accountKey: info.accountKey, models: mapped, confirmedAt, retainedDisplay,
+          auth, accountKey: info.accountKey, models: mapped,
+          boundaryVersion: CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION, isolatedFromExternalConfig,
+          confirmedAt, retainedDisplay,
         };
         state.codexModels.set(id, snapshot);
         if (info.accountKey && (!sameAccount || !isDeepStrictEqual(previous?.models, mapped)
           || previous?.confirmedAt === undefined || previous.failedAt !== undefined || previous.needsSave
+          || previous?.boundaryVersion !== CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION
+          || previous.isolatedFromExternalConfig !== isolatedFromExternalConfig
           || !isDeepStrictEqual(previous.retainedDisplay, retainedDisplay))) {
           snapshot.needsSave = true;
           flight.saving = saveCodexModelSnapshot(id, info.accountKey, snapshot, isCurrent)
@@ -2334,6 +2374,7 @@ export async function refreshSubscriptionPoolCodexModels(
         const source = !retained ? 'unconfirmed' : retained === previous ? 'memory' : 'disk';
         const unreachable = isAccountServiceUnreachable(error);
         state.codexModels.set(id, { auth, accountKey: info.accountKey, models: retained?.models ?? [],
+          boundaryVersion: retained?.boundaryVersion, isolatedFromExternalConfig: retained?.isolatedFromExternalConfig,
           retainedDisplay: retained?.retainedDisplay,
           confirmedAt: retained?.confirmedAt, failedAt: Date.now(), ...(unreachable ? { unreachable: true as const } : {}) });
         log.warn('subscription account model read failed', {
@@ -2468,7 +2509,9 @@ async function restoreConfirmedCodexModels(state: OwnerRuntime, id: string, info
   catch { log.warn('could not restore Codex model snapshot'); return; }
   if (!saved || !isCurrentRuntime(state) || state.cache.get(keyOf('openai', id)) !== info) return;
   state.codexModels.set(id, { auth: confirmed.auth, accountKey: confirmed.accountKey, models: saved.models,
-    confirmedAt: saved.confirmedAt, retainedDisplay: saved.retainedDisplay, failedAt: Date.now() });
+    boundaryVersion: saved.boundaryVersion, isolatedFromExternalConfig: saved.isolatedFromExternalConfig,
+    confirmedAt: saved.confirmedAt,
+    retainedDisplay: saved.retainedDisplay, failedAt: Date.now() });
 }
 
 async function clearSignedOutCodexModels(state: OwnerRuntime, id: string, stillSignedOut: () => boolean): Promise<void> {

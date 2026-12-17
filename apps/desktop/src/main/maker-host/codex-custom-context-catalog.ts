@@ -4,6 +4,10 @@ import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { AgentDeps } from '@cindy/maker-core';
 import { parseCodexConfigToml as parseToml } from './codex-config-toml.js';
+import {
+  inspectCodexConfigExternalOverrides,
+  isCindyManagedCodexCatalogPath,
+} from './codexConfigIsolationCore.js';
 import nativeFallbackPrompt from './codex-native-fallback-prompt.md?raw';
 
 import { writeFileAtomicIfUnchanged } from './codex-global-plugins.js';
@@ -71,18 +75,45 @@ async function readConfiguredCodexCatalogPath(codexHome: string): Promise<unknow
   try { config = parseToml(await fs.readFile(path.join(codexHome, 'config.toml'), 'utf8')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   if (typeof config.profile === 'string') {
-    config = { ...config, ...parseToml(await fs.readFile(path.join(codexHome, config.profile + '.config.toml'), 'utf8')) };
+    const profile = config.profile;
+    const inline = isRecord(config.profiles) ? config.profiles[profile] : undefined;
+    if (isRecord(inline)) config = { ...config, ...inline };
+    try {
+      config = { ...config, ...parseToml(await fs.readFile(path.join(codexHome, profile + '.config.toml'), 'utf8')) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !isRecord(inline)) throw error;
+    }
   }
   return config.model_catalog_json;
 }
 
-export async function readNativeCodexCatalog(binaryPath: string, codexHome: string, scanChunkBytes?: number): Promise<CodexModelCatalog> {
+export async function readNativeCodexCatalog(
+  binaryPath: string,
+  codexHome: string,
+  scanChunkBytes?: number,
+  options?: { ignoreExternalConfigCatalog?: boolean },
+): Promise<CodexModelCatalog> {
   const configured = await readConfiguredCodexCatalogPath(codexHome);
-  if (typeof configured === 'string') {
+  const overrides = await inspectCodexConfigExternalOverrides(codexHome);
+  const skipExternalCatalog = options?.ignoreExternalConfigCatalog === true
+    || overrides.externalOpenAiBaseUrl
+    || overrides.externalChatgptBaseUrl;
+  if (
+    typeof configured === 'string'
+    && (!skipExternalCatalog || isCindyManagedCodexCatalogPath(codexHome, configured))
+  ) {
     return parseCodexModelCatalog(await fs.readFile(path.resolve(codexHome, configured), 'utf8'));
   }
-  try { return normalizeNativeCatalog(parseCodexModelCatalog(await fs.readFile(path.join(codexHome, 'models_cache.json'), 'utf8'))); }
-  catch { return normalizeNativeCatalog(await readBundledCatalog(binaryPath, scanChunkBytes)); }
+  if (!(skipExternalCatalog && overrides.hasExternalOverride)) {
+    try {
+      return normalizeNativeCatalog(
+        parseCodexModelCatalog(await fs.readFile(path.join(codexHome, 'models_cache.json'), 'utf8')),
+      );
+    } catch {
+      return normalizeNativeCatalog(await readBundledCatalog(binaryPath, scanChunkBytes));
+    }
+  }
+  return normalizeNativeCatalog(await readBundledCatalog(binaryPath, scanChunkBytes));
 }
 
 export const prepareCodexNativeRequestCatalog: NonNullable<AgentDeps['prepareCodexNativeRequestCatalog']> = async (
@@ -95,6 +126,15 @@ export const prepareCodexNativeRequestCatalog: NonNullable<AgentDeps['prepareCod
     if (!override && configured === undefined) return { kind: 'default' };
     if (typeof configured !== 'string' || !configured.trim() || (override && !path.isAbsolute(configured))) {
       return { kind: 'unconfirmed' };
+    }
+    if (!override) {
+      const overrides = await inspectCodexConfigExternalOverrides(codexHome);
+      if (
+        (overrides.externalOpenAiBaseUrl || overrides.externalChatgptBaseUrl)
+        && !isCindyManagedCodexCatalogPath(codexHome, configured)
+      ) {
+        return { kind: 'default' };
+      }
     }
     const content = await fs.readFile(path.resolve(codexHome, configured), 'utf8');
     parseCodexModelCatalog(content);
@@ -416,11 +456,36 @@ export async function prepareCodexAccountReadCatalog(userDataDir: string): Promi
   return buildCodexModelCatalogSpawnArgs(await persistCatalog(userDataDir, content));
 }
 
+export async function readBundledCodexNativeCatalog(binaryPath: string, scanChunkBytes?: number): Promise<CodexModelCatalog> {
+  return normalizeNativeCatalog(await readBundledCatalog(binaryPath, scanChunkBytes));
+}
+
+export async function prepareCodexNativeIsolationCatalog(params: {
+  binaryPath: string;
+  codexHome: string;
+  outputCodexHome?: string;
+  scanChunkBytes?: number;
+}): Promise<{ modelCatalog: CodexModelCatalog; catalogPath: string; extraArgs: string[] }> {
+  const native = await readBundledCodexNativeCatalog(params.binaryPath, params.scanChunkBytes);
+  const catalogPath = await persistCatalog(
+    params.outputCodexHome ?? params.codexHome,
+    `${JSON.stringify(native)}\n`,
+  );
+  return { modelCatalog: native, catalogPath, extraArgs: buildCodexModelCatalogSpawnArgs(catalogPath) };
+}
+
 export async function prepareCodexGuestModelCatalog(params: {
-  binaryPath: string; codexHome: string; outputCodexHome?: string; modelIds: readonly string[]; baseCatalog?: CodexModelCatalog;
+  binaryPath: string;
+  codexHome: string;
+  outputCodexHome?: string;
+  modelIds: readonly string[];
+  baseCatalog?: CodexModelCatalog;
+  ignoreExternalConfigCatalog?: boolean;
 }): Promise<{ catalogPath: string; extraArgs: string[] }> {
   if (!params.modelIds.length) throw new Error('shared-provider Codex host has no authorized models');
-  const native = await readNativeCodexCatalog(params.binaryPath, params.codexHome);
+  const native = await readNativeCodexCatalog(params.binaryPath, params.codexHome, undefined, {
+    ignoreExternalConfigCatalog: params.ignoreExternalConfigCatalog,
+  });
   const base = await catalogWithModels(params.baseCatalog ?? native, native, params.modelIds, params.binaryPath);
   const catalog = { ...base, models: base.models.filter(model => params.modelIds.includes(model.slug)) };
   const catalogPath = await persistCatalog(params.outputCodexHome ?? params.codexHome, `${JSON.stringify(catalog)}\n`);
@@ -440,8 +505,11 @@ export async function prepareCodexCustomContextCatalog(params: {
   resolveContextWindow?: (modelId: string) => number | null;
   resolveCompactionPct?: (modelId: string) => number | null;
   baseCatalog?: unknown;
+  ignoreExternalConfigCatalog?: boolean;
 }): Promise<{ catalogPath: string; extraArgs: string[] }> {
-  const bundled = await readNativeCodexCatalog(params.binaryPath, params.codexHome, params.scanChunkBytes);
+  const bundled = await readNativeCodexCatalog(params.binaryPath, params.codexHome, params.scanChunkBytes, {
+    ignoreExternalConfigCatalog: params.ignoreExternalConfigCatalog,
+  });
   let base = params.baseCatalog === undefined
     ? bundled
     : normalizeNativeCatalog(parseCodexModelCatalog(JSON.stringify(params.baseCatalog)));

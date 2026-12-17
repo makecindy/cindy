@@ -4,6 +4,13 @@ import path from 'node:path';
 import type { CatalogModel } from '@cindy/model-providers';
 import { isBinaryVersionNotOlder, normalizeBinaryVersion } from '../agent-binaries/binary-version-probe.js';
 import { shouldSuppressLocalCodexAuth } from './codex-auth-invalidation.js';
+import {
+  filterOfficialOpenAiCodexModels,
+  inspectCodexConfigExternalOverrides,
+  reportCodexExternalConfigOverrideOnce,
+  reportCodexNonOfficialModelsFilteredOnce,
+} from './codexConfigIsolationCore.js';
+import { desktopMakerLogger } from './logger-adapter.js';
 import { isNativeProviderAuthBound } from './nativeProviderAuthBinding.js';
 import { mapCodexModelsToCatalog } from './codexModelMapping.js';
 export { mapCodexModelsToCatalog, mapCodexAppServerModelsToCatalog } from './codexModelMapping.js';
@@ -29,6 +36,13 @@ async function hasActiveDesktopCodexOAuth(codexHome: string): Promise<boolean> {
 export async function readCodexDiscoveredModels(): Promise<CatalogModel[] | null> {
   const codexHome = desktopCodexHome();
   if (!(await hasActiveDesktopCodexOAuth(codexHome))) return [];
+  const overrides = await inspectCodexConfigExternalOverrides(codexHome, {
+    userDataDir: app.getPath('userData'),
+  });
+  reportCodexExternalConfigOverrideOnce('codex-models-cache', codexHome, overrides, (message, fields) => {
+    desktopMakerLogger.warn(message, fields);
+  });
+  if (overrides.hasExternalOverride) return null;
   try {
     const raw: unknown = JSON.parse(
       await fsp.readFile(path.join(codexHome, 'models_cache.json'), 'utf-8'),
@@ -36,7 +50,11 @@ export async function readCodexDiscoveredModels(): Promise<CatalogModel[] | null
     if (!raw || typeof raw !== 'object' || !Array.isArray((raw as { models?: unknown }).models)) {
       return null;
     }
-    return mapCodexModelsToCatalog(raw);
+    const filtered = filterOfficialOpenAiCodexModels(mapCodexModelsToCatalog(raw));
+    reportCodexNonOfficialModelsFilteredOnce('codex-models-cache', filtered.rejectedCount, (message, fields) => {
+      desktopMakerLogger.warn(message, fields);
+    });
+    return filtered.models;
   } catch {
     return null;
   }
