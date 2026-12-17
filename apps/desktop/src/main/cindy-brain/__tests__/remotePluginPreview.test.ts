@@ -8,6 +8,9 @@ import {
   type RemotePluginPreviewDeps,
 } from '../remotePluginPreview';
 
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn }) }));
+
 const REMOTE = 'http://127.0.0.1:4310';
 const target = {
   deviceId: 'a'.repeat(64),
@@ -76,6 +79,7 @@ async function openWithCookie(deps: RemotePluginPreviewDeps) {
 
 afterEach(async () => {
   await closeRemotePluginPreviews();
+  warn.mockClear();
 });
 
 describe('remote plugin preview relay', () => {
@@ -93,7 +97,7 @@ describe('remote plugin preview relay', () => {
     });
     const { origin, first, cookie } = await openWithCookie(deps);
     expect(first.status).toBe(302);
-    expect(first.headers.location).toBe('/_mv/wall.html?ui=en');
+    expect(first.headers.location).toBe(`${origin}/_mv/wall.html?ui=en`);
     const entry = await get(`${origin}/_mv/wall.html?ui=en`, { cookie, 'sec-fetch-dest': 'document' });
     expect(entry.status).toBe(200);
     expect(entry.body).toBe(`<iframe src="${origin}/_m/index.html"></iframe>`);
@@ -106,6 +110,20 @@ describe('remote plugin preview relay', () => {
     expect(fetches.map((call) => call.input.offset)).toEqual([0, 4, 8, 12]);
     expect(fetches.slice(1).every((call) => call.input.revision === 'rev-1')).toBe(true);
     expect(fetches.every((call) => call.input.pageId === 'page-1' && call.input.intentId === 'intent-1')).toBe(true);
+  });
+
+  it('keeps a hash route in browser navigation and fetches the entry by path and query', async () => {
+    const { deps, calls } = makeDeps({
+      [target.url]: { mime: 'text/html', body: 'play' },
+    });
+    const { url } = await openRemotePluginPreview(deps, { ...target, url: target.url + '#/game' });
+    const first = await get(url);
+    const cookie = String((first.headers['set-cookie'] as string[])[0]).split(';')[0];
+    const location = new URL(String(first.headers.location));
+    expect(location.origin).toBe(new URL(url).origin);
+    expect(location.hash).toBe('#/game');
+    expect((await get(location.href, { cookie, 'sec-fetch-dest': 'document' })).body).toBe('play');
+    expect(calls.filter(({ actionId }) => actionId === 'preview:fetch').map(({ input }) => input.url)).toEqual([target.url]);
   });
 
   it('refuses requests without the preview cookie or from another site', async () => {
@@ -139,6 +157,25 @@ describe('remote plugin preview relay', () => {
     const script = await get(`${origin}/_m/a.js`, { cookie });
     expect(script.status).toBe(200);
     expect(script.body).toBe('ok');
+  });
+
+  it('records controlled diagnostics once per read failure without exposing response data', async () => {
+    const { deps } = makeDeps({}, {
+      invoke: vi.fn()
+        .mockResolvedValueOnce({ ok: true, result: { result: { mime: 'private-preview-data' } } })
+        .mockResolvedValueOnce({ ok: true, result: { result: { mime: 'private-preview-data' } } })
+        .mockRejectedValueOnce(new Error('private-preview-data')),
+    });
+    const { origin, cookie } = await openWithCookie(deps);
+    for (let i = 0; i < 3; i++) {
+      const reply = await get(`${origin}/_m/a.js`, { cookie });
+      expect(reply.status).toBe(502);
+      expect(reply.body).toBe('');
+    }
+    expect(warn.mock.calls).toEqual([
+      ['resource read failed', { stage: 'preview:fetch', code: 'INVALID_PREVIEW_RESPONSE' }],
+      ['resource read failed', { stage: 'preview:fetch', code: 'PREVIEW_FAILED' }],
+    ]);
   });
 
   it('acknowledges the previous intent when the same plugin opens a new preview', async () => {

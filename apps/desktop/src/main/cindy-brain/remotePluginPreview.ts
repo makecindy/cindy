@@ -11,6 +11,9 @@ import {
   isRemotePluginLoopbackPreviewUrl,
   type RemotePluginPreviewTarget,
 } from '../../shared/remotePluginPreview.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('remote-plugin-preview');
 
 export const REMOTE_PLUGIN_PREVIEW_CSP = [
   "default-src 'none'",
@@ -192,6 +195,7 @@ export async function openRemotePluginPreview(
   const token = randomBytes(24).toString('hex');
   const cookieName = `cindy_plugin_preview_${token.slice(0, 16)}`;
   const limit = createLimiter(MAX_CONCURRENT_READS);
+  const reportedReadFailures = new Set<string>();
   const openedAt = now();
   let lastUsed = openedAt;
   let closed = false;
@@ -252,7 +256,7 @@ export async function openRemotePluginPreview(
     if (url.pathname === `/${token}/`) {
       if (!current()) return expired();
       res.setHeader('Set-Cookie', `${cookieName}=1; HttpOnly; SameSite=Strict; Path=/`);
-      res.writeHead(302, { Location: remote.pathname + remote.search });
+      res.writeHead(302, { Location: origin + remote.pathname + remote.search + remote.hash });
       res.end();
       return;
     }
@@ -266,7 +270,7 @@ export async function openRemotePluginPreview(
     }
     if (!current()) return expired();
     lastUsed = now();
-    const source = new URL(url.pathname + url.search, remote.origin).href;
+    const source = remote.origin + url.pathname + url.search;
     void limit(() => readRemotePluginPreviewResource(deps, target, source, assertCurrent))
       .then(({ status, mime, bytes }) => {
         if (res.destroyed) return;
@@ -284,8 +288,13 @@ export async function openRemotePluginPreview(
       .catch((error: unknown) => {
         if (res.destroyed) return;
         const message = error instanceof Error ? error.message : '';
-        if (/PREVIEW_TOO_LARGE/.test(message)) return deny(413);
-        if (!current() || /PREVIEW_UNAVAILABLE|PREVIEW_CLOSED/.test(message)) return expired();
+        if (message === 'PREVIEW_TOO_LARGE') return deny(413);
+        if (!current() || message === 'PREVIEW_UNAVAILABLE' || message === 'PREVIEW_CLOSED') return expired();
+        const code = message === 'INVALID_PREVIEW_RESPONSE' || message === 'PREVIEW_CHANGED' ? message : 'PREVIEW_FAILED';
+        if (!reportedReadFailures.has(code)) {
+          reportedReadFailures.add(code);
+          log.warn('resource read failed', { stage: 'preview:fetch', code });
+        }
         deny(502);
       });
   });

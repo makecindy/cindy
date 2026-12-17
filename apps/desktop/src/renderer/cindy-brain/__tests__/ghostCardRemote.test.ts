@@ -210,7 +210,7 @@ describe('remote plugin cards', () => {
     vi.useFakeTimers();
     sidebar.open.mockClear();
     const { api } = stubApi();
-    const intent = { id: 'intent-1', kind: 'preview', pluginId: 'taptap-play', ghostName: 'TapTap Play', url: 'http://127.0.0.1:4310/_mv/wall.html' };
+    const intent = { id: 'intent-1', kind: 'preview', pluginId: 'taptap-play', ghostName: 'TapTap Play', url: 'http://127.0.0.1:4310/_mv/wall.html#/game' };
     const poll = vi.fn(() => ({ effects: [], result: { events: [], confirms: [], notifications: [], intents: [intent] } }));
     const openRemotePreview = vi.fn(async () => ({ ok: true as const, url: 'http://127.0.0.1:5555/token/' }));
     Object.assign(api.ghosts, { openRemotePreview });
