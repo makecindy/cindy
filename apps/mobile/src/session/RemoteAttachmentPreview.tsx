@@ -1,13 +1,14 @@
 import { NativePreviewModal } from "./NativePreviewModal";
 import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
-import { ImageLightbox } from "./ImageLightbox";
+import { ImageLightbox, type ImageLightboxProps } from "./ImageLightbox";
 import { buildMediaPayload, type AudioAttachmentPhase } from "./messagePayload";
 import {
   BotGroupTextAttachmentPreview,
   botGroupTextAttachmentPreviewKind,
 } from "./BotGroupTextAttachmentPreview";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMessageHistoryActive } from "./messageHistoryActivity";
 import {
   ActivityIndicator,
   Platform,
@@ -85,6 +86,8 @@ export function RemoteAttachmentPreview(props: {
     }
   }, []);
   const textKind = props.mediaKind ? null : botGroupTextAttachmentPreviewKind(props.name);
+  const imagePreview = !textKind && !props.mediaKind && attachmentPreviewKind(props.name) === "image";
+  const imageShare = useRemoteImageAttachmentShare(imagePreview, props.name, props.onClose);
   if (textKind)
     return (
       <BotGroupTextAttachmentPreview
@@ -103,7 +106,7 @@ export function RemoteAttachmentPreview(props: {
         onClose={props.onClose}
       />
     );
-  if (!props.mediaKind && attachmentPreviewKind(props.name) === "image")
+  if (imagePreview)
     return (
       <ImageLightbox
         resolveOpaqueSource
@@ -127,20 +130,8 @@ export function RemoteAttachmentPreview(props: {
           mimeType: "application/octet-stream",
           ...(await resolve(options?.signal, options?.forceRefresh)),
         })}
-        onShareImage={async (_image, uri, mimeType) => {
-          const copy = await downloadRemoteMediaShareTemp(
-            uri,
-            mimeType ?? "application/octet-stream",
-            props.name,
-          );
-          if (!copy) throw new Error("PREVIEW_DOWNLOAD_FAILED");
-          try {
-            await Sharing.shareAsync(copy, { mimeType });
-          } finally {
-            remove(copy);
-          }
-        }}
-        onClose={props.onClose}
+        onShareImage={imageShare.share}
+        onClose={imageShare.close}
       />
     );
   return (
@@ -156,6 +147,44 @@ export function RemoteAttachmentPreview(props: {
       </SafeAreaProvider>
     </NativePreviewModal>
   );
+}
+
+function useRemoteImageAttachmentShare(enabled: boolean, name: string, onClose: () => void) {
+  const historyActive = useMessageHistoryActive();
+  const shareScope = useMemo<{ controller: AbortController | null }>(
+    () => ({ controller: null }),
+    [enabled, historyActive, name],
+  );
+  useLayoutEffect(() => {
+    if (!enabled || !historyActive) return;
+    const controller = new AbortController();
+    shareScope.controller = controller;
+    return () => {
+      shareScope.controller = null;
+      controller.abort();
+    };
+  }, [enabled, historyActive, shareScope]);
+
+  const share: NonNullable<ImageLightboxProps["onShareImage"]> = async (_image, uri, mimeType) => {
+    const signal = shareScope.controller?.signal;
+    if (!signal || signal.aborted) return;
+    let copy: string | null = null;
+    try {
+      copy = await downloadRemoteMediaShareTemp(uri, mimeType ?? "application/octet-stream", name, signal);
+      if (signal.aborted) return;
+      if (!copy) throw new Error("PREVIEW_DOWNLOAD_FAILED");
+      await Sharing.shareAsync(copy, { mimeType });
+    } finally {
+      if (copy) remove(copy);
+    }
+  };
+  return {
+    share,
+    close: () => {
+      shareScope.controller?.abort();
+      onClose();
+    },
+  };
 }
 
 function RemoteAttachmentBody({
