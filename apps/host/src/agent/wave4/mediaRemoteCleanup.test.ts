@@ -1,3 +1,6 @@
+import type { DocumentRegistration } from '../../assembly/request-document.js';
+import { ownerDatabasePath } from '../../../../desktop/src/main/localDb/modelDefaultsProfile.js';
+import { remoteMediaTraffic } from '../../../../desktop/src/main/device-link/remoteMediaDrainCore.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -65,7 +68,8 @@ async function fixture(t: TestContext) {
   cleanup.push(occupancy.release);
   const lease = occupancy.admission; assert.ok(lease);
   const migration = fs.readFileSync(new URL('../../../../desktop/drizzle/0070_woozy_harpoon.sql', import.meta.url), 'utf8');
-  const db = new Database(path.join(profile, 'ledger.sqlite'));
+  const db = new Database(ownerDatabasePath(profile, 'A'));
+  const openedLedger = fs.lstatSync(db.name, { bigint: true });
   cleanup.push(() => db.close());
   db.exec(migration);
   const lock = path.join(profile, '.outbox-media.lock');
@@ -87,7 +91,22 @@ async function fixture(t: TestContext) {
   };
   cleanup.push(() => clearCurrentDbClient());
   const readOwnerStamp = () => state.owner;
-  const controllers = createHostConfirmations({ current: () => !state.boundary });
+  const participants = new Set<DocumentRegistration>();
+  const witnesses = {
+    revision: 0, invalid: '', released: 0, pauses: 0, enter: () => {},
+    wait: async () => {}, refused: false,
+  };
+  const controllers = createHostConfirmations({
+    current: () => !state.boundary,
+    onRegistered(document) {
+      participants.add(document);
+      witnesses.revision++;
+      document.signal.addEventListener('abort', () => {
+        participants.delete(document);
+        witnesses.revision++;
+      }, { once: true });
+    },
+  });
   cleanup.push(controllers.close);
   const authority = { readOwnerStamp, isOwnerBoundaryPending: () => state.boundary, profileHoldGeneration: () => state.hold,
     assertWritable: () => lease.assertCurrent() };
@@ -114,6 +133,51 @@ async function fixture(t: TestContext) {
   draft.report(1, []);
   const memory = new Set([item.hash]);
   const run = createMediaRemoteCleanup({ authority, admission: () => lease, captureDocument: controllers.captureDocument,
+    participants: {
+      captureProfiles() {
+        const source = { root: profile, owner: { ...state.owner }, ledger: db.name,
+          openedLedger: witnesses.invalid === 'inode' ? { ...openedLedger, ino: openedLedger.ino + 1n } : openedLedger };
+        if (witnesses.invalid === 'foreign') source.owner.dataOwnerId = 'B';
+        if (witnesses.invalid === 'path') source.root = importSource;
+        if (witnesses.invalid === 'ledger') source.ledger = queue;
+        return {
+          complete: witnesses.invalid !== 'unknown',
+          profiles: witnesses.invalid === 'extra' ? [source, { ...source, root: importSource }] : [source],
+          assertCurrent() { if (witnesses.invalid === 'expired') throw Error('profile retired'); },
+        };
+      },
+      capture() {
+        const documents = Array.from(participants);
+        if (witnesses.invalid === 'duplicate') documents.push(documents[0]);
+        if (witnesses.invalid === 'omit') documents.shift();
+        return { documents, revision: witnesses.revision, complete: witnesses.invalid !== 'incomplete' };
+      },
+      pause(document, operation, signal) {
+        witnesses.pauses++;
+        const second = document === [...participants][1];
+        if (second && witnesses.invalid === 'partial') throw Error('no endpoint');
+        return {
+          drained: (async () => {
+            if (second) {
+              witnesses.enter();
+              await witnesses.wait();
+            }
+            signal.throwIfAborted();
+            return {
+              operation: second && witnesses.invalid === 'replay' ? Symbol() : operation,
+              document: second && witnesses.invalid === 'other' ? [...participants][0] : document,
+              writers: Number(second && witnesses.invalid === 'writer'),
+              localEntries: Number(second && witnesses.invalid === 'memory'),
+            };
+          })(),
+          assertCurrent() {
+            if (witnesses.refused) throw Error('revoked');
+            signal.throwIfAborted();
+          },
+          release() { witnesses.released++; },
+        };
+      },
+    },
     base: {
       log: { info() {}, warn() {}, error() {} },
       captureRemoteMediaOwner() {
@@ -151,6 +215,8 @@ async function fixture(t: TestContext) {
       const disk = captureSenderOutbox(state.inventory ? [queue] : []);
       const urls = [...current.urls, ...disk.urls];
       const hashes = new Set(urls.map(url => store.parseBlobUrl(url)!.hash));
+      if (witnesses.invalid === 'hash') hashes.add('unknown');
+      if (witnesses.invalid === 'url') urls.push('unknown');
       if (state.paused) memory.add(item.hash);
       await state.afterSnapshot();
       return { complete: current.complete && disk.complete, ...(state.byUrl ? { urls } : { hashes }),
@@ -165,6 +231,7 @@ async function fixture(t: TestContext) {
   const instanceId = randomUUID(), token = randomUUID();
   const route = createHostIpcRoute({ instanceId, entries: [entry], readOwnerStamp, assertWritable: authority.assertWritable,
     bindings: { [entry.channel]: async ([input], ctx) => {
+      if (input === 'enroll') return true;
       state.request = ctx.signal;
       const result = await run(input as Parameters<typeof run>[0], ctx).finally(state.settled);
       await state.beforeReply();
@@ -178,7 +245,9 @@ async function fixture(t: TestContext) {
       const connection = controllers.connect(caller, send);
       const owner = readOwnerStamp();
       return Object.assign(() => connection(), {
-        registerDocument: (id: string, deliver: Connect[1]) => connection.registerDocument(id, owner, deliver),
+        registerDocument: (id: string, deliver: Connect[1]) => connection.registerDocument(id, owner, Object.assign(deliver, {
+          bindWindow: () => ({ windowRole: 'main' as const, connectionGeneration: witnesses.revision + 1 }),
+        })),
       });
     },
   });
@@ -212,6 +281,7 @@ async function fixture(t: TestContext) {
     const opened = await post(DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
     assert.equal(opened.status, 200);
     const ticket = opened.body.result;
+    assert.equal((await post(entry.channel, { args: ['enroll'], documentTicket: ticket })).status, 200);
     const report = windows.enroll(++next, 'A', events);
     cleanup.push(report.close);
     report.report(1, []);
@@ -223,6 +293,7 @@ async function fixture(t: TestContext) {
     };
   }
   const a = await open(), b = await open();
+  assert.equal(participants.size, 2);
   function change(kind: string) {
     switch (kind) {
       case 'hold': state.held = true; state.hold++; break;
@@ -250,7 +321,7 @@ async function fixture(t: TestContext) {
       assert.equal(fs.existsSync(tmp), expected);
     } };
   }
-  return { a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
+  return { profile, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
 }
 
 const cycle = ['begin', 'clear', 'delete', 'finish', 'clear'];
@@ -264,8 +335,24 @@ test('remote scope isolates integrations, zero references, dead directories and 
   f.params.zeroRefHashes.push(zero.hash);
   assert.equal((await f.b.call(f.params, f.a.ticket)).status, 403);
   assert.deepEqual(f.events, []);
+  const unlink = fs.unlinkSync;
+  const marks: number[] = [];
+  const slow = process.env.CINDY_TEST_SLOW_FS === '1';
+  if (slow) {
+    assert.ok(Symbol.for('cindy.testSlowFs') in unlink);
+    t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+      const start = performance.now();
+      unlink(file);
+      if (path.basename(String(file)) === path.basename(f.item.file)) marks.push(performance.now() - start);
+    });
+  }
   const reply = await f.a.call();
   assert.equal(reply.status, 200);
+  if (slow) {
+    assert.equal(marks.length, 1);
+    assert.ok(marks[0] > 0);
+    t.diagnostic(JSON.stringify({ pid: process.pid, seed: process.env.CINDY_TEST_SLOW_FS_SEED, unlinkMs: marks[0] }));
+  }
   assert.deepEqual(reply.body.result.cacheEvicted, { deleted: 1, skipped: 3, freedBytes: 6 });
   assert.equal(reply.body.result.protectionComplete, true);
   assert.deepEqual(f.events, cycle);
@@ -278,7 +365,7 @@ test('remote scope isolates integrations, zero references, dead directories and 
   t.diagnostic('remote response bytes=' + Buffer.byteLength(JSON.stringify(reply.body)));
 });
 
-test('full cleanup needs both sources for all four classes and never pauses remote writers', async t => {
+test('full cleanup needs both sources for all four classes without clearing remote memory', async t => {
   const f = await fixture(t);
   const cache = await f.seed('cache', 'local'), zero = await f.seed('orphan'), stale = f.staleFiles();
   const params = { ...f.params, scope: undefined, evictCacheHashes: [f.item.hash, cache.hash], zeroRefHashes: [zero.hash] };
@@ -414,4 +501,96 @@ test('full cleanup stops all physical removal after a saved revision changes und
   stale.exists(true);
   zero.exists(true);
   assert.deepEqual(f.events, []);
+});
+
+test('every participant must acknowledge this operation and release its own pause', async t => {
+  const f = await fixture(t);
+  for (const failure of ['unknown', 'extra', 'path', 'foreign', 'ledger', 'inode', 'incomplete', 'duplicate', 'omit',
+    'partial', 'replay', 'other', 'writer', 'memory']) {
+    f.witnesses.invalid = failure;
+    f.witnesses.released = f.witnesses.pauses = 0;
+    assert.notEqual((await f.a.call()).status, 200, failure);
+    assert.equal(f.witnesses.released, f.witnesses.pauses - Number(failure === 'partial'), failure);
+    assert.deepEqual(f.events, []);
+    f.item.exists(true);
+  }
+  f.witnesses.invalid = '';
+  assert.equal((await f.a.call()).status, 200);
+  f.item.exists(false);
+});
+
+test('foreign accounts, recovery copies and a changed profile inventory veto physical cleanup', async t => {
+  const f = await fixture(t);
+  for (const name of ['other.db', 'recovery.sqlite3', path.basename(f.db.name) + '.slimming-backup']) {
+    const foreign = path.join(f.profile, name);
+    fs.writeFileSync(foreign, 'unclassified', { flag: 'wx' });
+    assert.notEqual((await f.a.call()).status, 200, name);
+    f.item.exists(true);
+    assert.equal(fs.readFileSync(foreign, 'utf8'), 'unclassified');
+    fs.unlinkSync(foreign);
+  }
+  f.state.afterSnapshot = () => { f.witnesses.invalid = 'expired'; };
+  assert.notEqual((await f.a.call()).status, 200);
+  f.item.exists(true);
+  f.witnesses.invalid = '';
+  f.state.afterSnapshot = () => fs.writeFileSync(path.join(f.profile, 'other.db'), 'late');
+  assert.notEqual((await f.a.call()).status, 200);
+  f.item.exists(true);
+});
+
+for (const reason of ['revision', 'withdrawn', 'retire', 'hold', 'epoch', 'success']) {
+  test('two-window cleanup waits outside the publication lock and rechecks ' + reason, async t => {
+    const f = await fixture(t);
+    const entered = Promise.withResolvers<void>(), barrier = Promise.withResolvers<void>();
+    f.witnesses.enter = entered.resolve;
+    f.witnesses.wait = () => barrier.promise;
+    const pending = f.a.call();
+    try {
+      await Promise.race([entered.promise, pending.then(() => assert.fail('premature reply'))]);
+      assert.equal(fs.existsSync(path.join(f.profile, '.outbox-media.lock')), false);
+      assert.deepEqual(f.events, []);
+      f.item.exists(true);
+      if (reason === 'revision') f.witnesses.revision++;
+      else if (reason === 'withdrawn') f.witnesses.refused = true;
+      else if (reason === 'retire') await f.b.retire();
+      else if (reason !== 'success') f.change(reason);
+    } finally { barrier.resolve(); }
+    assert.equal((await pending).status === 200, reason === 'success');
+    assert.equal(f.witnesses.released, 2);
+    f.item.exists(reason !== 'success');
+  });
+}
+
+test('failed local writer must settle before cleanup refuses and a fresh operation can retry', async t => {
+  const f = await fixture(t);
+  const entered = Promise.withResolvers<void>(), writer = Promise.withResolvers<void>();
+  const valid = remoteMediaTraffic.capture();
+  const pending = remoteMediaTraffic.track(valid, () => writer.promise);
+  f.witnesses.enter = entered.resolve;
+  const request = f.a.call();
+  try {
+    await Promise.race([entered.promise, request.then(() => assert.fail('missing window'))]);
+    assert.throws(valid);
+    assert.equal(f.witnesses.released, 0);
+    f.item.exists(true);
+  } finally { writer.resolve(); }
+  await assert.rejects(pending, /REMOTE_MEDIA_CACHE_CLEARED/);
+  assert.notEqual((await request).status, 200);
+  assert.equal(f.witnesses.released, 2);
+  assert.deepEqual(f.events, []);
+  f.item.exists(true);
+  assert.equal((await f.a.call()).status, 200);
+  f.item.exists(false);
+});
+
+test('unknown inventory references never count as evidence of absence', async t => {
+  const f = await fixture(t);
+  for (const invalid of ['hash', 'url']) {
+    f.state.byUrl = invalid === 'url';
+    f.witnesses.invalid = invalid;
+    const { body } = await f.a.call();
+    assert.equal(body.result.protectionComplete, false);
+    assert.equal(body.result.cacheEvicted.skipped, 1);
+    f.item.exists(true);
+  }
 });

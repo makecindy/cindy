@@ -1,3 +1,4 @@
+import { remoteMediaTraffic } from './remoteMediaDrainCore.js';
 import { createHash } from 'node:crypto';
 
 import { createLogger } from '../logger';
@@ -50,8 +51,13 @@ export function remoteMediaMemoryCounters() {
   return { remoteMediaLocalEntries, remoteMediaPayloadBytes, remoteMediaBackingBytes };
 }
 
-export function clearLocalEntries(): void {
+export function clearLocalEntries() {
   for (const [key, entry] of entries) if (entry.kind === 'local') entries.delete(key);
+  const owner = activeOwnerScopeKey();
+  return () => {
+    if (activeOwnerScopeKey() !== owner || remoteMediaMemoryCounters().remoteMediaLocalEntries !== 0)
+      throw new Error('REMOTE_MEDIA_CACHE_CHANGED');
+  };
 }
 
 export function lookup(deviceId: string, origUrl: string): RemoteMediaEntry | undefined {
@@ -66,6 +72,7 @@ export function recordLocal(
   bytes: Buffer,
   mimeType: string,
 ): LocalEntry {
+  remoteMediaTraffic.capture()();
   const entry: LocalEntry = {
     kind: 'local',
     bytes,

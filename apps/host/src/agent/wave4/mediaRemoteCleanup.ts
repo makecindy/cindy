@@ -1,3 +1,4 @@
+import { captureSingleMediaLedger, withMediaCleanupHandoff, type CleanupParticipants } from './mediaCleanupHandoffCore.js';
 import { lstatSync, realpathSync } from 'node:fs';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -22,6 +23,7 @@ type Snapshot = { complete: boolean; assertCurrent: Check } &
   ({ hashes: ReadonlySet<string> } | { urls: readonly string[] });
 
 interface Ports {
+  participants: CleanupParticipants;
   authority: HostTaskWriteAdmissionDeps;
   admission(): (AdmissionLease & { assertDeliveryCurrent: Check }) | null;
   captureDocument: ReturnType<typeof createHostConfirmations>['captureDocument'];
@@ -65,14 +67,18 @@ export function createMediaRemoteCleanup(ports: Ports) {
       assertSameMediaDirectory(root, lstatSync(profile, { bigint: true }));
     };
     const deliver = () => { document.assertCurrent(); currentOwner(); };
-    const check = () => { deliver(); admit(); lease.assertCurrent(); };
+    const authorized = () => { deliver(); admit(); lease.assertCurrent(); };
     ctx.registerReplyCheck(() => { try { deliver(); return true; } catch { return false; } });
-    check();
+    authorized();
+    const dbFile = db.client.withMemberDatabase?.(handle => handle.name);
+    if (!dbFile || !owner.dataOwnerId) changed();
+    const ledger = captureSingleMediaLedger(ports.participants, profile, owner, dbFile);
     const pin = pinDirectory(profile, profile, { allowChildChanges: true });
     try {
       assertSameMediaDirectory(root, pin.stat);
       const lock = createMediaPublicationLock(() => pin.path);
-      const result = await withMaintenanceAnchor(pin.path, profile, () => lock.withRootLock(async () => {
+      const perform = (assertDrained: Check) => withMaintenanceAnchor(pin.path, profile, () => lock.withRootLock(async () => {
+        const check = () => { assertDrained(); ledger(); };
         check();
         const remote = params.scope === 'remote-media';
         const cacheOwner = remote ? base.captureRemoteMediaOwner() : currentOwner;
@@ -91,14 +97,19 @@ export function createMediaRemoteCleanup(ports: Ports) {
             check();
             const snapshot = await ports.captureProtection(profile, owner);
             check();
-            const complete = saved.complete === true && snapshot.complete === true;
+            const complete = saved.complete === true && snapshot.complete === true &&
+              typeof saved.assertCurrent === 'function' && typeof snapshot.assertCurrent === 'function';
             const live = new Set(saved.live);
             if ('hashes' in snapshot) {
-              for (const hash of snapshot.hashes) live.add(hash);
+              for (const hash of snapshot.hashes) {
+                if (!/^[0-9a-f]{64}$/.test(hash)) changed();
+                live.add(hash);
+              }
             } else {
               for (const url of snapshot.urls) {
                 const blob = store.parseBlobUrl(url);
-                if (blob) live.add(blob.hash);
+                if (!blob) changed();
+                live.add(blob.hash);
               }
             }
             verify = () => {
@@ -145,10 +156,10 @@ export function createMediaRemoteCleanup(ports: Ports) {
             check();
             const finish = base.beginRemoteMediaCacheCleanup();
             if (typeof finish !== 'function') changed();
-            return () => {
+            return Object.assign(() => {
               try { finish(); }
               finally { cacheCurrent(); base.clearRemoteMediaMemory(); }
-            };
+            }, { drain: finish.drain?.bind(finish), assertDrained: finish.assertDrained?.bind(finish) });
           },
           recycler: {
             scanCache, scanZeroRef, TMP_FILE_MAX_AGE_MS: 86400000,
@@ -164,6 +175,7 @@ export function createMediaRemoteCleanup(ports: Ports) {
         }
         return receipt;
       }));
+      const result = await withMediaCleanupHandoff(ports.participants, document, authorized, perform);
       deliver();
       return result;
     } finally { pin.close(); }
