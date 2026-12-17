@@ -44,9 +44,9 @@ vi.mock('../worktree/runtimeLeases', async (original) => {
   const actual = await original<typeof import('../worktree/runtimeLeases')>();
   return {
     ...actual,
-    readWorktreeRuntimePaths: async (options?: Parameters<typeof actual.readWorktreeRuntimePaths>[0]) => (
+    readWorktreeRuntimePaths: vi.fn(async (options?: Parameters<typeof actual.readWorktreeRuntimePaths>[0]) => (
       state.realRuntimeLeases ? actual.readWorktreeRuntimePaths(options) : state.runtimePaths
-    ),
+    )),
   };
 });
 vi.mock('../worktree/gitExec', async (original) => {
