@@ -89,6 +89,8 @@
   "disconnect": "断开连接",
   "back": "返回",
   "connect": "连接",
+  "retrySelectedDisplay": "重试所选屏幕",
+  "connectAvailableDisplay": "连接到可用屏幕",
   "connecting": "连接中…",
   "reconnecting": "正在重新连接…",
   "connectionTimeout": "连接超时。请检查网络和电脑是否在线，然后重新连接。",

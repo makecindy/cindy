@@ -1020,6 +1020,7 @@ const fanOutMakerWorktreePrefApply = createIpcFanOut('maker:worktree-pref:apply'
 const fanOutNewMakerWorktreeBranchChanged = createIpcFanOut(
   'maker:new-maker-worktree-branch:changed',
 );
+const fanOutPeerInboxChanged = createIpcFanOut('maker:peer-inbox:changed');
 const fanOutWorkerCreationPrefsApply = createIpcFanOut('maker:worker-creation-prefs:apply');
 const fanOutWorkerRolesApplyRequest = createIpcFanOut('maker:worker-roles:apply-request');
 const fanOutMakerSessionPrefApply = createIpcFanOut('maker:session-pref:apply');
@@ -3377,6 +3378,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       sourceBranch,
     }),
   onNewMakerWorktreeBranchChanged: fanOutNewMakerWorktreeBranchChanged,
+  getPeerInboxSnapshot: (): Promise<unknown> => ipcRenderer.invoke('maker:peer-inbox:snapshot'),
+  getPeerInboxThread: (threadId: string): Promise<unknown> => ipcRenderer.invoke('maker:peer-inbox:thread', { threadId }),
+  runPeerInboxAction: (action: unknown): Promise<unknown> => ipcRenderer.invoke('maker:peer-inbox:act', action),
+  onPeerInboxChanged: fanOutPeerInboxChanged,
   onWorkerCreationPrefsApply: fanOutWorkerCreationPrefsApply,
   onWorkerRolesApplyRequest: fanOutWorkerRolesApplyRequest,
   onMakerSessionPrefApply: fanOutMakerSessionPrefApply,
@@ -7162,6 +7167,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:chat-server:readers', input),
       reactors: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['reactors']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['reactors']> =>
         ipcRenderer.invoke('maker:chat-server:reactors', input),
+      reactorsPage: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['reactorsPage']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['reactorsPage']> =>
+        ipcRenderer.invoke('maker:chat-server:reactors-page', input),
       createInvite: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['createInvite']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['createInvite']> =>
         ipcRenderer.invoke('maker:chat-server:createInvite', input),
       revokeInvite: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['revokeInvite']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['revokeInvite']> =>

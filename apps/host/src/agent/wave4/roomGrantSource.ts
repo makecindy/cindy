@@ -40,6 +40,7 @@ const declarations = {
   'maker:chat-server:previewInvite': 'preview',
   'maker:chat-server:readers': 'read',
   'maker:chat-server:reactors': 'read',
+  'maker:chat-server:reactors-page': 'read',
   'maker:chat-server:thread': 'thread',
 } as const;
 type Channel = keyof typeof declarations;
@@ -149,6 +150,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
       let used = false;
       return {
         capture,
+        snapshot,
         run<T>(execute: () => T) {
           assertGrantCurrent();
           if (used) deny();

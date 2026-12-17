@@ -842,7 +842,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
       return on ? rest : { ...rest, autoSwitch: false as const };
     }));
   const setReservePercent = (reservePercent: number | undefined) => (route.auto
-    ? void save((latest) => {
+    ? save((latest) => {
       const rest = Object.fromEntries(Object.entries(latest.autoReservePercent ?? {}).filter(([id]) => id !== route.id));
       return { ...latest, autoReservePercent: reservePercent !== undefined ? { ...rest, [route.id]: reservePercent } : rest };
     })
@@ -988,7 +988,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 wrap
                 trailing={<Switch data-settings-search-action="Turns automatic switching to the next source on or off for this route" checked={modelGroupAutoSwitchOn(route)} aria-label={t('modelGroups.settings.autoSwitch.title')} onCheckedChange={setAutoSwitch} />}
               />
-              <ReservePercentRow value={route.reservePercent} onChange={setReservePercent} />
+              <ReservePercentRow key={route.id} value={route.reservePercent} onChange={setReservePercent} />
             </SettingsCard>
           </SettingsSection>
           <SettingsSection

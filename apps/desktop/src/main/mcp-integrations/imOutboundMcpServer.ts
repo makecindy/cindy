@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { ATTACHMENT_LIMITS } from '@cindy/slack-hook-protocol';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -6,6 +7,8 @@ import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { LiziMcpSessionContext } from '@cindy/mcps';
+
+import { isPeerTargetId, PEER_OUTBOUND_CHANNEL, type PeerOutboundPort } from '../peer-inbox/peerInboxOutboundCore.js';
 
 export const IM_OUTBOUND_CHANNELS = [
   'telegram',
@@ -124,7 +127,6 @@ const MAX_TEXT_CHARS = 32_000;
 const MAX_CAPTION_CHARS = 1_024;
 const MAX_DELETE_BATCH = 20;
 const MAX_FILE_BYTES_DEFAULT = 20 * 1024 * 1024;
-const MAX_FILE_BYTES_DISCORD = 8 * 1024 * 1024;
 
 export interface ParsedImTargetId {
   transport: ImOutboundTransport;
@@ -511,6 +513,7 @@ export interface ImOutboundAdapter {
     target: ParsedImTargetId,
     params: {
       bytes: Buffer;
+      slackStream?: SlackFileStream;
       fileName: string;
       mimeType: string;
       caption?: string;
@@ -588,6 +591,7 @@ export interface ImOutboundMcpDeps {
   authorizeCaller(context: LiziMcpSessionContext): Promise<{ assertCurrent(): void }>;
   authorizeFile(context: LiziMcpSessionContext, realFilePath: string): Promise<boolean>;
   adapter: ImOutboundAdapter;
+  peer?: PeerOutboundPort;
 }
 
 const EXT_TO_MIME: Record<string, string> = {
@@ -637,11 +641,63 @@ function jsonResult(data: unknown, isError = false) {
   };
 }
 
+export interface SlackFileStream {
+  length: number;
+  digest: string;
+  open(): ReadableStream<Uint8Array>;
+  verify(): void;
+}
+
+async function slackFileStream(handle: fs.FileHandle, length: number, check: () => void): Promise<SlackFileStream> {
+  const read = async (offset: number) => {
+    check();
+    const chunk = Buffer.alloc(Math.min(length - offset, 1024 * 1024));
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, offset);
+    if (!bytesRead) throw new ImOutboundError('FILE_READ_FAILED', 'Unexpected end of file.');
+    return chunk.subarray(0, bytesRead);
+  };
+  const expected = createHash('sha256');
+  for (let offset = 0; offset < length;) {
+    const bytes = await read(offset);
+    expected.update(bytes);
+    offset += bytes.length;
+  }
+  const digest = expected.digest('hex');
+  let actual: string | undefined;
+  return {
+    length, digest,
+    open() {
+      let offset = 0;
+      const hash = createHash('sha256');
+      return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const chunk = await read(offset);
+          offset += chunk.length;
+          hash.update(chunk);
+          controller.enqueue(chunk);
+          if (offset === length) {
+            actual = hash.digest('hex');
+            controller.close();
+          }
+        },
+      });
+    },
+    verify() {
+      if (actual !== digest) throw new ImOutboundError('FILE_READ_FAILED', 'File changed while uploading. Please retry.');
+    },
+  };
+}
+
 function maxFileBytesFor(channel: ImOutboundChannel): number {
-  return channel === 'discord' ? MAX_FILE_BYTES_DISCORD : MAX_FILE_BYTES_DEFAULT;
+  if (channel === 'slack') return ATTACHMENT_LIMITS.slack;
+  return channel === 'telegram' || channel === 'feishu' || channel === 'discord'
+    ? ATTACHMENT_LIMITS[channel] : MAX_FILE_BYTES_DEFAULT;
 }
 
 function requireTarget(targetId: string): ParsedImTargetId {
+  if (isPeerTargetId(targetId)) {
+    throw new ImOutboundError('UNSUPPORTED_ON_CHANNEL', 'Cindy message targets only support send_message with text.');
+  }
   const target = parseImTargetId(targetId);
   if (!target) {
     throw new ImOutboundError('INVALID_TARGET_ID', 'target_id is invalid; call list_targets first.');
@@ -650,9 +706,9 @@ function requireTarget(targetId: string): ParsedImTargetId {
 }
 
 const IM_LIST_TARGETS_SCHEMA = z.object({
-  channel: z.enum(IM_OUTBOUND_CHANNELS).optional().describe('Filter by IM platform.'),
+  channel: z.enum([...IM_OUTBOUND_CHANNELS, PEER_OUTBOUND_CHANNEL]).optional().describe('Filter by IM platform, or "cindy" for Cindy messages.'),
   transport: z.enum(IM_OUTBOUND_TRANSPORTS).optional().describe('Filter by personal or official bot.'),
-  query: z.string().min(1).max(128).optional().describe('Case-insensitive substring match on chat name or id.'),
+  query: z.string().min(1).max(128).optional().describe('Case-insensitive substring match on chat name or id. For Cindy messages it searches colleagues by name or department.'),
   refresh: z.boolean().optional().describe('Bypass short-lived target/membership caches.'),
 });
 const IM_SEND_MESSAGE_SCHEMA = z.object({
@@ -671,7 +727,7 @@ const IM_SEND_FILE_SCHEMA = z.object({
   caption: z.string().min(1).max(MAX_CAPTION_CHARS).optional().describe('Optional caption sent with the file.'),
   thread_id: z.string().min(1).max(128).optional().describe('Optional topic/thread id override.'),
   reply_to_message_id: z.string().min(1).max(128).optional().describe('Optional message_id to reply to where supported.'),
-  as_document: z.boolean().optional().describe('Force sending images as uncompressed document/file attachments where supported (Telegram, Feishu).'),
+  as_document: z.boolean().optional().describe('Send images (Telegram, Feishu) or MP4 videos (Telegram) as document attachments.'),
   silent: z.boolean().optional().describe('Send silently without notification sound where supported (Telegram, Discord).'),
   idempotency_key: z.string().min(1).max(128).optional().describe('Optional caller idempotency key.'),
 });
@@ -754,26 +810,35 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
   server.registerTool(
     'list_targets',
     {
-      description: 'List reachable IM chats across connected personal and official Cindy bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat). Call first to obtain target_id, per-target capabilities (edit/delete/react/pin/read/poll), and per-channel formatting guidance (including native table support).',
+      description: 'List reachable IM chats across connected personal and official Cindy bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat). Call first to obtain target_id, per-target capabilities (edit/delete/react/pin/read/poll), and per-channel formatting guidance (including native table support). Also lists people reachable by Cindy message (channel "cindy"): those go to the other person\'s Cindy, not to the person.',
       inputSchema: IM_LIST_TARGETS_SCHEMA,
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
     ({ channel, transport, query, refresh }) =>
       runAuthorized(async (_ctx, assertCurrent) => {
-        const res = await deps.adapter.listTargets(
-          {
-            ...(channel ? { channel } : {}),
-            ...(transport ? { transport } : {}),
-            ...(query ? { query } : {}),
-            ...(refresh !== undefined ? { refresh } : {}),
-          },
-          assertCurrent,
-        );
+        const res: ImOutboundListResult = channel === PEER_OUTBOUND_CHANNEL
+          ? { targets: [], channels: [] }
+          : await deps.adapter.listTargets(
+            {
+              ...(channel ? { channel } : {}),
+              ...(transport ? { transport } : {}),
+              ...(query ? { query } : {}),
+              ...(refresh !== undefined ? { refresh } : {}),
+            },
+            assertCurrent,
+          );
         const channels = res.channels.map((entry) => ({
           ...entry,
           formatting: entry.formatting ?? IM_CHANNEL_FORMATTING[entry.channel],
         }));
-        return { ok: true, ...res, channels };
+        const peer = deps.peer && (!channel || channel === PEER_OUTBOUND_CHANNEL) && transport !== 'official'
+          ? await deps.peer.list(query)
+          : null;
+        return {
+          ok: true, ...res,
+          targets: [...res.targets, ...(peer?.targets ?? [])],
+          channels: [...channels, ...(peer ? [peer.channel] : [])],
+        };
       }),
   );
 
@@ -784,12 +849,18 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       inputSchema: IM_SEND_MESSAGE_SCHEMA,
     },
     ({ target_id, text, thread_id, reply_to_message_id, silent, format, idempotency_key }) =>
-      runAuthorized(async (_ctx, assertCurrent) => {
-        const target = requireTarget(target_id);
+      runAuthorized(async (ctx, assertCurrent) => {
         const trimmed = text.trim();
         if (!trimmed) {
           throw new ImOutboundError('INVALID_ARGS', 'text must be non-empty.');
         }
+        if (isPeerTargetId(target_id)) {
+          if (!deps.peer || !ctx.sessionId) throw new ImOutboundError('CHANNEL_UNAVAILABLE', 'Cindy messages are not available in this task.');
+          return deps.peer.send({
+            targetId: target_id, text: trimmed, sessionId: ctx.sessionId, idempotencyKey: idempotency_key?.trim(),
+          }, assertCurrent);
+        }
+        const target = requireTarget(target_id);
         const effectiveThreadId = thread_id?.trim() || target.threadId;
         return deps.adapter.sendMessage(
           target,
@@ -809,7 +880,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
   server.registerTool(
     'send_file',
     {
-      description: 'Send an authorized local file (up to 20 MiB, or 8 MiB on Discord) to an IM target_id returned by list_targets. Remote SSH host paths are not supported.',
+      description: 'Send an authorized local file (up to 50 MiB on Telegram with upload support, 30 MiB on Feishu, 1 GB on Slack, 20 MiB on Discord and other channels) to an IM target_id returned by list_targets. Remote SSH host paths are not supported.',
       inputSchema: IM_SEND_FILE_SCHEMA,
     },
     ({ target_id, path: rawPath, display_name, caption, thread_id, reply_to_message_id, as_document, silent, idempotency_key }) =>
@@ -845,21 +916,43 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         }
         assertCurrent();
 
-        const maxBytes = maxFileBytesFor(target.channel);
+        const maxBytes = target.channel === 'slack' && target.transport !== 'official'
+          ? MAX_FILE_BYTES_DEFAULT : maxFileBytesFor(target.channel);
+        const displayLimit = maxBytes === ATTACHMENT_LIMITS.slack ? '1 GB' : (maxBytes / (1024 * 1024)) + ' MiB';
         const maxBytesBig = BigInt(maxBytes);
         const stat = await fs.stat(realFile, { bigint: true }).catch(rejectFileError);
         assertCurrent();
         if (!stat.isFile() || stat.size <= 0n || stat.size > maxBytesBig) {
           throw new ImOutboundError(
             'FILE_EMPTY_OR_TOO_LARGE',
-            `File must be a non-empty regular file up to ${Math.round(maxBytes / (1024 * 1024))} MiB.`,
+            `File must be a non-empty regular file up to ${displayLimit}.`,
           );
         }
 
         const handle = await fs
           .open(realFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
           .catch(rejectFileError);
+        const fileName = sanitizeDisplayName(display_name ?? path.basename(realFile));
+        const mimeType = inferMimeType(fileName);
+        const effectiveThreadId = thread_id?.trim() || target.threadId;
+
+        const send = (bytes: Buffer, slackStream?: SlackFileStream) => deps.adapter.sendFile(
+          target,
+          {
+            bytes, ...(slackStream ? { slackStream } : {}),
+            fileName,
+            mimeType,
+            ...(caption?.trim() ? { caption: caption.trim() } : {}),
+            threadId: effectiveThreadId,
+            ...(reply_to_message_id?.trim() ? { replyToMessageId: reply_to_message_id.trim() } : {}),
+            ...(as_document !== undefined ? { asDocument: as_document } : {}),
+            ...(silent !== undefined ? { silent } : {}),
+            idempotencyKey: idempotency_key?.trim() || randomUUID(),
+          },
+          assertCurrent,
+        );
         let bytes: Buffer;
+        let sendingStream = false;
         try {
           const opened = await handle.stat({ bigint: true });
           assertCurrent();
@@ -874,8 +967,14 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
           if (opened.size <= 0n || opened.size > maxBytesBig) {
             throw new ImOutboundError(
               'FILE_EMPTY_OR_TOO_LARGE',
-              `File must be a non-empty regular file up to ${Math.round(maxBytes / (1024 * 1024))} MiB.`,
+              `File must be a non-empty regular file up to ${displayLimit}.`,
             );
+          }
+          if (target.channel === 'slack' && target.transport === 'official' && opened.size > BigInt(MAX_FILE_BYTES_DEFAULT)) {
+            const stream = await slackFileStream(handle, Number(opened.size), assertCurrent);
+            assertCurrent();
+            sendingStream = true;
+            return await send(Buffer.alloc(0), stream);
           }
           bytes = Buffer.alloc(Number(opened.size));
           let offset = 0;
@@ -890,31 +989,14 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         } catch (error) {
           assertCurrent();
           if (error instanceof ImOutboundError) throw error;
+          if (sendingStream) throw new ImOutboundError('DELIVERY_UNKNOWN', 'Check Slack before resending this file.');
           rejectFileError(error);
         } finally {
           await handle.close().catch(() => undefined);
         }
         assertCurrent();
 
-        const fileName = sanitizeDisplayName(display_name ?? path.basename(realFile));
-        const mimeType = inferMimeType(fileName);
-        const effectiveThreadId = thread_id?.trim() || target.threadId;
-
-        return deps.adapter.sendFile(
-          target,
-          {
-            bytes: bytes!,
-            fileName,
-            mimeType,
-            ...(caption?.trim() ? { caption: caption.trim() } : {}),
-            threadId: effectiveThreadId,
-            ...(reply_to_message_id?.trim() ? { replyToMessageId: reply_to_message_id.trim() } : {}),
-            ...(as_document !== undefined ? { asDocument: as_document } : {}),
-            ...(silent !== undefined ? { silent } : {}),
-            idempotencyKey: idempotency_key?.trim() || randomUUID(),
-          },
-          assertCurrent,
-        );
+        return send(bytes!);
       }),
   );
 

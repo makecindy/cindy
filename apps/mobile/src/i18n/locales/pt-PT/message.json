@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "O computador remoto não está a responder neste momento, pelo que a tarefa em segundo plano não foi parada. Tente mais tarde"
   },
   "renderer": {
+    "sourcePeer": "Do Cindy de {{name}}",
+    "sourcePeerUnnamed": "Uma mensagem do Cindy",
     "sourceLocalApp": "Enviado pela aplicação local «{{name}}»",
     "sourceLocalAppId": "ID da aplicação: {{id}}",
     "failedSamplingAttempt": "Esta resposta não foi concluída. O seu conteúdo serve apenas de referência.",

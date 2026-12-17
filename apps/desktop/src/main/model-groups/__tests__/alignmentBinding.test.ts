@@ -161,6 +161,40 @@ describe('persisted alignment', () => {
     if (cause === 'alignment') expect(readModelGroupSessionBinding('session')?.alignedAt).toBeGreaterThan(0);
   });
 
+  it.each([
+    { savedFastMode: false, movable: true },
+    { savedFastMode: true, movable: false },
+  ])('plans moves only for a no-op saved schedule baseline (%j)', async ({ savedFastMode, movable }) => {
+    const id = 'scheduled-task';
+    expect(bindModelGroupSession(id, selection, fromKey, now - 10)).toBe(true);
+    expect(bindModelGroupSession('control', selection, fromKey, now - 10)).toBe(true);
+    owner.rows = [{
+      ...row, id, title: id, lastActivityAt: now, activeTurnStartedAt: null,
+      contextTokens: 12, contextWindow: 128_000, remoteHostId: null, pendingChoice: null,
+      effort: 'high', fastMode: false, permissionMode: 'ask',
+      scheduledBaseline: JSON.stringify({
+        ...from, scopeId: 'saved', agentDeviceId: null, effort: 'high', fastMode: savedFastMode, permissionMode: 'ask',
+      }),
+    }, {
+      ...row, id: 'control', title: 'control', lastActivityAt: now, activeTurnStartedAt: null,
+      contextTokens: 12, contextWindow: 128_000, remoteHostId: null, pendingChoice: null,
+      effort: 'high', fastMode: false, permissionMode: 'ask',
+      scheduledBaseline: JSON.stringify({
+        ...from, scopeId: 'control-saved', agentDeviceId: null, effort: 'high', fastMode: true, permissionMode: 'ask',
+      }),
+    }];
+    const runtime = createModelGroupAlignmentRuntime({
+      scope: () => 'fixture-owner', profileHeld: () => false, now: () => now, refresh: async () => {},
+      running: () => new Set(),
+      candidateFacts: async route => route.candidates.map(candidate => ({
+        available: true, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000, windows: null,
+      })),
+    });
+    const plan = await runtime.plan(selection.id);
+    expect(plan.moves.map(move => move.sessionId)).toEqual(movable ? [id] : []);
+    expect(plan.blocked).toEqual(movable ? [] : ['pending']);
+  });
+
   it('keeps a merged source in the distribution when only its last member is off', async () => {
     const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
     const parent = { id: 'combined', name: 'Combined', model: from.model };

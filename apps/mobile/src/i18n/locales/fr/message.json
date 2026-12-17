@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "L'ordinateur distant ne répond pas pour le moment : la tâche en arrière-plan n'a donc pas été arrêtée. Réessayez plus tard"
   },
   "renderer": {
+    "sourcePeer": "Du Cindy de {{name}}",
+    "sourcePeerUnnamed": "Un message Cindy",
     "sourceLocalApp": "Envoyé par l'app locale « {{name}} »",
     "sourceLocalAppId": "ID de l'app : {{id}}",
     "failedSamplingAttempt": "Cette réponse n'a pas abouti. Son contenu est fourni à titre indicatif uniquement.",
