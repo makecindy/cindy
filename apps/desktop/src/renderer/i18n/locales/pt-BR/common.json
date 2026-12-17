@@ -5479,7 +5479,7 @@
           "not-found": "Não foi possível encontrar esse modelo. Verifique o nome na biblioteca ou o link.",
           "unauthorized": "É necessário entrar no Hugging Face para baixar este modelo.",
           "refused": "Não foi possível acessar o serviço de modelos locais. Verifique se o Ollama está em execução.",
-          "generic": "Não foi possível baixar o modelo"
+          "generic": "Falha ao baixar o modelo. Verifique a conexão e o espaço livre em disco e tente novamente."
         },
         "added": "Modelo adicionado ao Cindy",
         "status": {
@@ -28430,7 +28430,18 @@
         "off": "Sem reserva (0%)",
         "option": "Reservar {{percent}}%",
         "optionRecommended": "Reservar {{percent}}% (Recomendado)",
-        "summary": "Reserva ≥{{percent}}%"
+        "summary": "Reserva ≥{{percent}}%",
+        "hintOff": "Sem reserva antes de esgotar · Não afeta fontes pagas por uso",
+        "hintActive": "Para de usar a fonte com ≤{{percent}}% restantes · Não afeta fontes pagas por uso",
+        "rangeError": "Informe um número inteiro de 0 a 99; 100% desativa todas as fontes de assinatura",
+        "presetOff": "Desativado",
+        "presetRecommended": "{{percent}}% Recomendado",
+        "customBadge": "Personalizado · {{percent}}%",
+        "decrease": "Diminuir 1%",
+        "increase": "Aumentar 1%",
+        "sliderAria": "Controle deslizante de reserva mínima de cota",
+        "presetsAria": "Predefinições rápidas de reserva de cota",
+        "scaleOff": "0% (Desativado)"
       },
       "newRoute": "Nova rota",
       "newRouteName": "Nova rota",

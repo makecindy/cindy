@@ -7307,6 +7307,10 @@ export async function ensureSchedulerQueueRestored(sessionId: string): Promise<b
   return schedulerQueueBridgeHolder?.ensureQueueRestored(sessionId) ?? false;
 }
 
+export function getSchedulerTargetLiveSession(sessionId: string) {
+  return getMakerIfReady()?.getSession(sessionId);
+}
+
 export function isSchedulerTargetSessionBusy(sessionId: string): boolean {
   return schedulerQueueBridgeHolder?.isSessionBusy(sessionId) ?? false;
 }

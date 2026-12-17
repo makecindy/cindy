@@ -525,6 +525,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const owner = getCurrentDbClientSnapshot();
     const archive = createHostQuietRunArchive({
       assertOwner: () => assert.ok(getCurrentDbClientSnapshot() === owner, 'database ownership changed'),
+      getLiveSession: id => runtime.maker.getSession(id),
       lastUserActionAt: queue.getLastUserActionAt,
       isBusy: queue.isSessionBusy,
       hasPendingInput: queue.hasPendingInput,

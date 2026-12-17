@@ -2190,6 +2190,31 @@ describe('computer mcp integration', () => {
     },
   );
 
+  it('names a missing Windows app APP_NOT_INSTALLED', async () => {
+    mcpCallToolMock.mockResolvedValue({
+      isError: true,
+      content: [{ type: 'text', text: 'App "Example" was not found in shell:AppsFolder or by Windows PATH/association lookup: 系统找不到指定的文件。 (0x80070002)' }],
+      structuredContent: { error: 'tool_invocation_failed' },
+    });
+    await expect(
+      callComputerDriverTool('launch_app', { name: 'Example' }, { sessionId: 'app-error-windows' }),
+    ).rejects.toMatchObject({ code: 'APP_NOT_INSTALLED' });
+  });
+
+  it.each([
+    ['No window with window_id 1442374 exists. Call `list_windows({"pid": 46732})` for candidates.', 'window_id_not_found'],
+    ['Last error: No window with window_id 1442374 exists.', 'tool_invocation_failed'],
+  ])('names only a closed Windows target window_id_not_found: %s', async (text, code) => {
+    mcpCallToolMock.mockResolvedValue({
+      isError: true,
+      content: [{ type: 'text', text }],
+      structuredContent: { error: 'tool_invocation_failed' },
+    });
+    await expect(
+      callComputerDriverTool('get_window_state', { pid: 46732, window_id: 1442374 }, { sessionId: 'closed-window' }),
+    ).rejects.toMatchObject({ code });
+  });
+
   it('keeps other snake_case driver codes instead of the generic code', async () => {
     mcpCallToolMock.mockResolvedValue({
       isError: true,

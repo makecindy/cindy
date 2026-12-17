@@ -3,6 +3,7 @@ import { awaitAgentInputQueueSnapshotPersistence } from '../localDb/agentInputQu
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import {
+  getSchedulerTargetLiveSession,
   getSessionLastUserActionAt,
   hasPendingSchedulerTargetInput,
   isSchedulerTargetSessionBusy,
@@ -21,6 +22,7 @@ const hasInflightScheduledRun = (id: string, excludeRunId?: string): boolean =>
   inflightScheduledRunProbe?.(id, excludeRunId) ?? false;
 
 const quietArchivePorts: QuietRunArchivePorts = {
+  getLiveSession: id => getSchedulerTargetLiveSession(id),
   lastUserActionAt: (id: string) => getSessionLastUserActionAt(id),
   isBusy: (id: string) => isSchedulerTargetSessionBusy(id),
   hasPendingInput: (id: string) => hasPendingSchedulerTargetInput(id),

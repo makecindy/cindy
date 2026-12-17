@@ -174,6 +174,7 @@ vi.mock('../../../device-link/broadcast-tap.js', () => ({
 vi.mock('../../../sessionTaskSummary.js');
 vi.mock('../../../maker-ipc/register.js', () => ({
   getHandoffProvisioningService: () => undefined,
+  getSchedulerTargetLiveSession: () => undefined,
   getSessionLastUserActionAt: () => h.lastUserActionAt,
   hasPendingSchedulerTargetInput: () => false,
   isSchedulerTargetSessionBusy: () => false,
