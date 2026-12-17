@@ -487,11 +487,11 @@ describe('createShadowSavepoint deadline propagation', () => {
       expect.objectContaining({ deadlineAtMs: expectedDeadline }),
     );
     expect(mocks.isolatedGit.mock.calls.length).toBeGreaterThanOrEqual(5);
-    const seed = mocks.isolatedGit.mock.calls.find(([args]) => args[0] === 'read-tree');
-    expect(seed?.[2]?.extraEnv).toMatchObject({ LC_ALL: 'C', GIT_INDEX_FILE: expect.any(String) });
     for (const [, , opts] of mocks.isolatedGit.mock.calls) {
       expect(opts?.deadlineAtMs).toBe(expectedDeadline);
     }
+    const seed = mocks.isolatedGit.mock.calls.find(([args]) => args[0] === 'read-tree');
+    expect(seed?.[2]?.extraEnv).toMatchObject({ LC_ALL: 'C', GIT_INDEX_FILE: expect.any(String) });
     const commitSteps = mocks.git.mock.calls.filter(([args]) =>
       args[0] === 'branch' ||
       (args[0] === 'rev-parse' && (args[1] === 'HEAD' || args[1] === '--verify' || args[1] === 'baseline000^{tree}')) ||
