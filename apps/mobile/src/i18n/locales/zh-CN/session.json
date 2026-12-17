@@ -159,11 +159,22 @@
     "retry": "重新读取",
     "back": "返回"
   },
+  "recovery": {
+    "partial": "部分选项暂时无法加载",
+    "listFailed": "暂时无法加载列表",
+    "checking": "正在确认重试状态…",
+    "followingPaused": "后续消息已暂停发送",
+    "retained": "未发送，消息已保留",
+    "creation": "任务未创建，消息已保留",
+    "reviewAutomation": "查看自动化",
+    "runUnconfirmed": "还没收到电脑的回执。任务可能已经启动，请先查看运行记录。",
+    "runAgain": "上次运行尚未确认。再次运行可能会执行两次，仍要继续吗？"
+  },
   "failedScheduleNotice": {
     "modelCatalogUnconfirmed": "暂时无法确认模型列表。已保留你选择的模型，可刷新模型列表后重试。",
     "actionScheduled": "这次操作的任务授权已失效。下一轮仍会按计划运行。",
     "actionExpired": "这次操作的任务授权已失效。请查看自动化最近一次运行的结果。",
-    "modelRebuildRetry": "指令未发送。请在电脑端打开自动化，选择「立即运行」重试。",
+    "modelRebuildRetry": "切换模型后，指令未发送。可在自动化详情中点「立即运行」重试。",
     "modelOverloaded": "所选模型服务暂时满载，自动运行未能完成。",
     "actionRecovered": "这次操作的授权已失效。同一自动化后来已成功运行。",
     "text": "此前有自动运行失败。",
@@ -1156,6 +1167,8 @@
       "gone": "恢复分支已不存在，无法在应用内恢复",
       "noWorktree": "该任务没有可恢复的 worktree",
       "referencesUnverified": "无法核实其他任务是否仍在使用此 worktree",
+      "inUse": "另一个任务仍在使用此 worktree",
+      "stateChanged": "此 worktree 在保存后有了变化，为避免覆盖内容已保持原样",
       "gitError": "Git 无法重建该 worktree",
       "unknown": "未知错误"
     },

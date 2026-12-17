@@ -2030,7 +2030,7 @@ function relayOperations(): RelayOperations {
 
 const relayActions = createRelayActions(relayOperations());
 
-export function registerSelfHostedRelayIpc(): void {
+export function registerSelfHostedRelayIpc(): () => Promise<void> {
   installSelfHostedRelayRouting();
   installAgentNetRemoteSwitch();
   onAgentNetRemoved(() => {
@@ -2131,7 +2131,5 @@ export function registerSelfHostedRelayIpc(): void {
     deployJob = null;
     setTimeout(sync, 0);
   });
-  app.on('before-quit', () => {
-    void stopHost(false);
-  });
+  return () => stopHost(false);
 }

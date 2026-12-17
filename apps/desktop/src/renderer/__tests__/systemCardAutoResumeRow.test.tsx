@@ -256,6 +256,11 @@ describe('SystemCard 自动续跑行按中断原因写', () => {
       key: 'chat.systemCard.autoResume.labelStreamInterrupted',
     },
     {
+      name: 'Claude Code 旧记录保留中途断流原因',
+      data: { error: 'API Error: Server error mid-response. The response above may be incomplete.' },
+      key: 'chat.systemCard.autoResume.labelStreamInterrupted',
+    },
+    {
       name: '长时间没有回复',
       data: { interruptionReason: 'upstream_response_idle_timeout', error: 'No response from upstream' },
       key: 'chat.systemCard.autoResume.labelNoResponse',
@@ -320,6 +325,137 @@ describe('SystemCard 自动续跑行按中断原因写', () => {
       message: labelWithAttempt('chat.systemCard.autoResume.labelStreamInterrupted'),
       details: detail.textContent,
       reason: 'upstream-stream-interrupted',
+    });
+  });
+});
+
+describe('成功切机后的来源错误展示', () => {
+  const sourceError = '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection. Choose another available model and retry.';
+  const switchedRow = (outcome: 'succeeded' | 'failed') => ({
+    clientId: 'switch-resume',
+    role: 'user' as const,
+    content: '',
+    isStreaming: false,
+    systemCardType: 'auto-resume' as const,
+    systemCardData: {
+      agentSwitch: { from: 'local', to: 'remote', cause: 'unavailable' },
+      error: sourceError,
+      attempt: 1,
+      maxAttempts: 3,
+      sessionTotal: 1,
+      outcome,
+    },
+  });
+
+  it.each(['succeeded', 'failed'] as const)(
+    'keeps the switch status (%s) without the previous device error suffix or diagnosis',
+    (outcome) => {
+      const [row] = foldAutoResumedErrors([switchedRow(outcome)]);
+      const onDiagnoseError = vi.fn();
+      render(
+        <SystemCard
+          cardType="auto-resume"
+          data={row?.systemCardData}
+          onDiagnoseError={onDiagnoseError}
+        />,
+      );
+
+      const status = screen.getByRole('button');
+      expect(status.textContent).toContain('local');
+      expect(status.textContent).toContain('remote');
+      expect(status.textContent).not.toContain('[MODEL_SELECTION_UNAVAILABLE]');
+      fireEvent.click(status);
+      expect(document.body.textContent).not.toContain(sourceError);
+      expect(screen.queryByText('chat.systemCard.autoResume.detail.reason')).toBeNull();
+      expect(screen.queryByText('chat.errorBanner.diagnose')).toBeNull();
+      expect(screen.getByText(/chat\.systemCard\.autoResume\.detail\.attempt/)).toBeTruthy();
+      expect(onDiagnoseError).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not fold an earlier source error back into the recovered switch row', () => {
+    const folded = foldAutoResumedErrors([
+      { clientId: 'source-error', role: 'error', content: sourceError, isStreaming: false },
+      switchedRow('succeeded'),
+    ]);
+    const [row] = folded;
+    const onDiagnoseError = vi.fn();
+    render(
+      <SystemCard
+        cardType="auto-resume"
+        data={row?.systemCardData}
+        onDiagnoseError={onDiagnoseError}
+      />,
+    );
+
+    expect(folded).toHaveLength(1);
+    expect(row?.clientId).toBe('switch-resume');
+    expect(screen.getByRole('button').textContent).not.toContain('[MODEL_SELECTION_UNAVAILABLE]');
+    fireEvent.click(screen.getByRole('button'));
+    expect(document.body.textContent).not.toContain(sourceError);
+    expect(screen.queryByText('chat.systemCard.autoResume.detail.reason')).toBeNull();
+    expect(screen.queryByText('chat.errorBanner.diagnose')).toBeNull();
+    expect(onDiagnoseError).not.toHaveBeenCalled();
+  });
+
+  it('keeps a real failure that arrives after the recovered switch row', () => {
+    const targetError = '403 Forbidden: This model is not available for this remote task.';
+    const folded = foldAutoResumedErrors([
+      { clientId: 'source-error', role: 'error', content: sourceError, isStreaming: false },
+      switchedRow('succeeded'),
+      { clientId: 'target-error', role: 'error', content: targetError, isStreaming: false },
+    ]);
+
+    expect(folded.map((message) => message.clientId)).toEqual(['switch-resume', 'target-error']);
+    expect(folded[1]?.content).toBe(targetError);
+  });
+
+  it('hides the source error on a live switch row while keeping switch status visible', () => {
+    render(
+      <SystemCard
+        cardType="auto-resume-pending"
+        data={{
+          agentSwitch: { from: 'local', to: 'remote', cause: 'unavailable' },
+          error: sourceError,
+          attempt: 1,
+          maxAttempts: 3,
+          sessionTotal: 1,
+        }}
+      />,
+    );
+
+    const status = screen.getByRole('button');
+    expect(status.textContent).toContain('local');
+    expect(status.textContent).toContain('remote');
+    expect(status.textContent).not.toContain('[MODEL_SELECTION_UNAVAILABLE]');
+  });
+
+  it('keeps the actionable interruption detail while the source failure is not yet recovered', () => {
+    const onDiagnoseError = vi.fn();
+    render(
+      <SystemCard
+        cardType="auto-resume-pending"
+        data={{
+          error: sourceError,
+          recoveryAction: 'switch-source',
+          attempt: 1,
+          maxAttempts: 3,
+          sessionTotal: 1,
+        }}
+        onDiagnoseError={onDiagnoseError}
+      />,
+    );
+
+    const status = screen.getByRole('button');
+    expect(status.textContent).not.toContain('[MODEL_SELECTION_UNAVAILABLE]');
+    fireEvent.click(status);
+    expect(screen.getByText(sourceError)).toBeTruthy();
+    expect(screen.getByText('chat.systemCard.autoResume.detail.reason')).toBeTruthy();
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnoseError).toHaveBeenCalledWith({
+      message: expect.any(String),
+      details: sourceError,
+      reason: undefined,
     });
   });
 });

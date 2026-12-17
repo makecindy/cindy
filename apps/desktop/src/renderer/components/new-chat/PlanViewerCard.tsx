@@ -110,7 +110,6 @@ export function PlanViewerCard({
   }
 
   const isEdit = viewerState === 'edit';
-
   const cardHeightClass = viewerState === 'half'
     ? 'h-[280px]'
     : 'h-[calc(100vh-260px)] min-h-[320px]';

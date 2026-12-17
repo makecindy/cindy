@@ -15,6 +15,7 @@ import { createLogger } from '../logger.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { sharedTaskMediaId, withSharedTaskMedia } from './sharedTaskMediaContext.js';
 import { assertSharedTaskMedia } from './sharedTaskMediaAccess.js';
+import { readPreparedMedia } from './mediaReadCore.js';
 import { readFileVersion } from './fileVersion.js';
 import { resolveCompatMp4ForFile } from './videoCompatCacheCore.js';
 import { createSingleFlightMap } from '../file-browser/exportUploadCacheCore.js';
@@ -322,6 +323,8 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
           thumbnail?: unknown;
           prepareOnly?: unknown;
           metadataOnly?: unknown;
+          mediaStart?: unknown;
+          playbackRange?: unknown;
           videoCompat?: unknown;
           reusable?: unknown;
           fileExport?: MediaFileExportRequest;
@@ -400,6 +403,13 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
           mimeType ??
           mimeOf((uploadExtHint ?? path.extname(absPath)).replace(/^\./, '').toLowerCase()),
       };
+      if (canExport && !request && record.prepareOnly === true && record.metadataOnly === true &&
+          (record.mediaStart !== undefined || record.playbackRange !== undefined)) {
+        const prepared = await readPreparedMedia(record, result, file, identity, absPath, sourceVersion);
+        assertCurrent();
+        if (agentNetMediaDestination() !== peer) throw new Error('DEVICE_LINK_SCOPE_CHANGED');
+        if (prepared) return prepared;
+      }
       if (record.metadataOnly === true || before.size > FILE_INLINE_MAX_BYTES) {
         log.debug(`media:fetch prepare → transfer size=${before.size} mime=${result.mimeType}`);
         return { ...result, transferRequired: true, ...(localFile && !videoCompat && before.size > FILE_INLINE_MAX_BYTES ? { supportsFileExport: true } : {}) };

@@ -709,3 +709,22 @@ describe('standby remote desktop routing', () => {
     expect(h.fetchStatus).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('protected standby startup', () => {
+  const start = { op: 'start', displayId: '1', control: true, privacyScreenOnStart: true };
+  const caps = createDaemonCaps({ platform: 'win32', privacyScreen: true, privacyScreenOnStart: true });
+
+  it.each([{ privacyScreenOnStart: undefined }, { canControl: false }, { platform: 'linux' },
+    { privacyScreen: false }, { enabled: false }])('rejects a stale or unsupported bridge %o', async invalid => {
+    const h = createStandbyHarness({ platform: 'win32', daemonCaps: { ...caps, ...invalid } });
+    expect(await h.route('phone', { op: 'capabilities' })).not.toHaveProperty('privacyScreenOnStart', true);
+    await expect(h.route('phone', start)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(h.requestDesktop.mock.calls.every(([, req]) => (req as { op: string }).op === 'capabilities')).toBe(true);
+  });
+
+  it('ends an unconfirmed daemon lease instead of delivering a view-only session', async () => {
+    const h = createStandbyHarness({ platform: 'win32', daemonCaps: caps });
+    await expect(h.route('phone', start)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(h.requestDesktop).toHaveBeenLastCalledWith('phone', { op: 'stop', lease: 'daemon-lease-1' });
+  });
+});

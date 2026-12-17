@@ -159,11 +159,22 @@
     "retry": "再讀",
     "back": "歸"
   },
+  "recovery": {
+    "partial": "部分選項未能載入",
+    "listFailed": "列表未能載入",
+    "checking": "正核重試之況…",
+    "followingPaused": "後續訊息暫緩傳送",
+    "retained": "未發，訊息已留",
+    "creation": "任務未建，訊息已留",
+    "reviewAutomation": "閱自動化",
+    "runUnconfirmed": "電腦未復，任務或已啟動。宜先查執行記錄。",
+    "runAgain": "前次未獲回執，再行或致重複。仍要執行乎？"
+  },
   "failedScheduleNotice": {
     "modelCatalogUnconfirmed": "模型清單暫未能核實。已保留所選模型，可刷新清單後重試。",
     "actionScheduled": "這次操作的任務授權已失效。下一輪仍會按計畫執行。",
     "actionExpired": "這次操作的任務授權已失效。請查看自動化最近一次執行的結果。",
-    "modelRebuildRetry": "指令未發。請於電腦開此自動化，擇「即行」以重試。",
+    "modelRebuildRetry": "模型已換，指令未發。可於自動化詳情點「立即執行」再試。",
     "modelOverloaded": "所選模型服務暫滿，自動運行未能竟功。",
     "actionRecovered": "這次操作的授權已失效。同一自動化後來已成功執行。",
     "text": "先前曾有自運未成。",
@@ -1156,6 +1167,8 @@
       "gone": "所復之分支已不存，不能於產品內復之",
       "noWorktree": "此差事無可復之 worktree",
       "referencesUnverified": "未能查明他務是否仍用此 worktree",
+      "inUse": "他務仍用此 worktree",
+      "stateChanged": "此 worktree 存後已變，為免覆寫，姑仍其舊",
       "gitError": "Git 不能重建此 worktree",
       "unknown": "未知之謬"
     },

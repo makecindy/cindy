@@ -34,12 +34,16 @@ const installAndDock = createDesktopGhostPackageInstaller({
 const createCallbacks = createGhostProductionCallbacks<{
   install: (event: unknown, file: string, options: unknown) => Promise<{ ghost: InstalledGhost }>;
 }>({
+  functions: ['isSameGhostMutationOwner'],
   variables: ['packageInspection', 'installLocalFile'],
   callbacks: { install: ['ipcMain.handle', 'ghosts:install'] },
 });
 
 describe('local installation consent identity', () => {
-  it.each([[true, false], [true, true], [false, false]])('confirms a local copy (allow=%s, switchOwner=%s)', async (allow, switchOwner) => {
+  const outcomes = [
+    'installed', 'cancelled', 'rejected', 'owner-changed', 'session-replaced', 'switch-pending', 'history-failed', 'refresh-failed',
+  ] as const;
+  it.each(outcomes)('confirms a local copy beside an approved organization and refreshes its install time (%s)', async (outcome) => {
     const manifest: InstalledGhost['manifest'] = {
       schemaVersion: 3, minCindyVersion: '0.0.0', id: 'helper', name: 'Helper',
       version: '1.0.0', kind: 'chip', entry: 'main.js',
@@ -49,27 +53,41 @@ describe('local installation consent identity', () => {
       manifest, namespace: 'acme', dir: '/plugins/_ns/acme/helper', enabled: true,
       approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' },
     };
-    const root: InstalledGhost = { ...organization, namespace: null, dir: '/plugins/_ns/_root/helper' };
+    const local: InstalledGhost = { ...organization, namespace: 'local', dir: '/plugins/_ns/local/helper' };
     const packageSha256 = 'a'.repeat(64);
-    const prompt = vi.fn<(request: Omit<GhostInstallConsentRequest, 'requestId'>) => Promise<boolean>>(async () => allow);
+    const prompt = vi.fn<(request: Omit<GhostInstallConsentRequest, 'requestId'>) => Promise<boolean>>(async () => outcome !== 'cancelled');
     const release = vi.fn();
-    let owner = 'original';
+    let owner = { mode: 'cloud', dataOwnerId: 'original', generation: 1 };
+    let switching = false;
     const notify = vi.fn();
-    const installer = createGhostProductionCallbacks<{ installAndDock: typeof installAndDock }>({ variables: ['installAndDock'] })({
-      createDesktopGhostPackageInstaller, notifyHostRosterChanged: notify, getActiveAppSession: () => ({ dataOwnerId: owner }),
-      notePluginRosterInstallation: vi.fn(), recordGhostAdded() {}, spawnIfResident() {}, bindPluginUsage: async () => {}, log: { warn() {} },
+    const start = vi.fn();
+    const mark = vi.fn(() => {
+      if (outcome === 'history-failed') throw new Error('history unavailable');
     });
+    const refresh = vi.fn(() => {
+      if (outcome === 'refresh-failed') throw new Error('projection unavailable');
+    });
+    const installer = createGhostProductionCallbacks<{ installAndDock: typeof installAndDock }>({ variables: ['installAndDock'] })({
+      createDesktopGhostPackageInstaller, notifyHostRosterChanged: notify, getActiveAppSession: () => owner,
+      notePluginRosterInstallation() {}, recordGhostAdded() {}, spawnIfResident: start, bindPluginUsage: async () => {},
+      throwInstallError: () => { throw new Error('install rejected'); }, log: { warn() {} },
+    });
+    const roster = [organization];
     const manager = {
-      list: () => [organization],
+      list: () => [...roster],
       inspect: vi.fn(async () => ({ manifest, packageSha256, trust: { level: 'unverified' } })),
-      install: vi.fn(async () => { if (switchOwner) owner = 'next'; return { ghost: root }; }),
+      install: vi.fn(async () => {
+        if (outcome === 'rejected') return { rejection: { code: 'io' } };
+        if (outcome === 'owner-changed') owner = { ...owner, dataOwnerId: 'next' };
+        if (outcome === 'session-replaced') owner = { ...owner, generation: 2 };
+        switching = outcome === 'switch-pending';
+        roster.push(local);
+        return { ghost: local };
+      }),
     };
-    const markInstalled = vi.fn();
-    const broadcast = vi.fn();
     const callbacks = createCallbacks({
-      isSameGhostMutationOwner: () => owner === 'original',
-      broadcastGhostsChanged: broadcast,
-      manager, assertTrustedAppRendererEvent: vi.fn(), captureGhostMutationOwner: () => 'owner',
+      manager, assertTrustedAppRendererEvent: vi.fn(), captureGhostMutationOwner: () => owner,
+      getActiveAppSession: () => owner, isAppSessionBoundaryPending: () => switching,
       beginGhostMutation: () => release, rejectReservedGhostId: vi.fn(),
       rejectBrokerWithoutDeclaredRedirectPort: vi.fn(), rejectUnauthorizedTokenBroker: vi.fn(),
       throwIpcError: (code: string) => { throw new Error(code); },
@@ -77,29 +95,33 @@ describe('local installation consent identity', () => {
       obtainGhostInstallConsent, installAndDock: installer.installAndDock,
       createWindowGhostInstallConsentPrompt: () => prompt,
       findInstalledGhostForDeliveryTarget, installedGhostStoragePart,
-      withGhostInstallLock: async (_id: string, operation: () => unknown) => operation(),
-      getLayoutStore: () => ({ getLayout: () => ({}) }), layoutWithGhostPanel: () => null,
-      spawnIfResident: vi.fn(), bindPluginUsage: vi.fn(async () => {}),
-      markGhostRecommendationInstalled: markInstalled, log: { warn: vi.fn() },
+      markGhostRecommendationInstalled: mark, broadcastGhostsChanged: refresh, log: { warn: vi.fn() },
     });
     const installing = callbacks.install({ sender: {} }, '/tmp/helper.cindy', { enable: true, expectedPackageSha256: packageSha256 });
-    if (allow) {
-      await expect(installing).resolves.toMatchObject({ ghost: root });
-      expect(manager.install).toHaveBeenCalledOnce();
-      expect(notify).toHaveBeenCalledExactlyOnceWith('install', [installedGhostStoragePart(root)], 'original');
-      expect(release).toHaveBeenCalledOnce();
-    } else {
-      await expect(installing).rejects.toThrow();
-      expect(manager.install).not.toHaveBeenCalled();
+    if (outcome === 'cancelled' || outcome === 'rejected') {
+      if (outcome === 'cancelled') await expect(installing).rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
+      else await expect(installing).rejects.toThrow('install rejected');
+      expect(manager.install).toHaveBeenCalledTimes(outcome === 'cancelled' ? 0 : 1);
       expect(notify).not.toHaveBeenCalled();
-    }
-    if (allow && !switchOwner) {
-      expect(markInstalled).toHaveBeenCalledWith(installedGhostStoragePart(root));
-      expect(broadcast).toHaveBeenCalledExactlyOnceWith(manager.list(), false, { projectionOnly: true });
-      expect(markInstalled).toHaveBeenCalledBefore(broadcast);
+      expect(start).not.toHaveBeenCalled();
+      expect(mark).not.toHaveBeenCalled();
+      expect(refresh).not.toHaveBeenCalled();
     } else {
-      expect(broadcast).not.toHaveBeenCalled();
+      await expect(installing).resolves.toMatchObject({ ghost: local });
+      expect(manager.install).toHaveBeenCalledOnce();
+      expect(notify).toHaveBeenCalledExactlyOnceWith('install', [installedGhostStoragePart(local)], 'original');
+      expect(start).toHaveBeenCalledExactlyOnceWith(local);
+      if (outcome === 'owner-changed' || outcome === 'session-replaced' || outcome === 'switch-pending') {
+        expect(mark).not.toHaveBeenCalled();
+        expect(refresh).not.toHaveBeenCalled();
+      } else {
+        expect(mark).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(local));
+        expect(refresh).toHaveBeenCalledExactlyOnceWith([organization, local], false, { projectionOnly: true });
+        expect(mark).toHaveBeenCalledBefore(refresh);
+        expect(refresh).toHaveBeenCalledBefore(release);
+      }
     }
+    expect(release).toHaveBeenCalledTimes(outcome === 'cancelled' ? 0 : 1);
     expect(prompt).toHaveBeenCalledOnce();
     expect(prompt.mock.calls[0]?.[0]).toMatchObject({ facts: { kind: 'install' } });
     expect(prompt.mock.calls[0]?.[0]).toMatchObject({ target: { namespace: 'local', sourceChanged: false, otherCopies: 1 } });

@@ -1120,6 +1120,22 @@ describe('buildHandoffText', () => {
     expect(text.length).toBeLessThanOrEqual(16000);
   });
 
+  it('omits inline ACP audio bytes only from native recovery text and keeps the tool receipt', () => {
+    const audio = { type: 'audio', mimeType: 'audio/wav', data: 'UklGRgAAAABXQVZF', transcript: 'spoken receipt' };
+    const fullText = JSON.stringify({ content: [audio, { type: 'text', text: 'receipt 42' }, { type: 'audio', data: 'catalog entry' }] }, null, 2);
+    const messages = [msg('user', 'Continue'), msg('tool_result', { fullText })];
+    const original = JSON.stringify(messages);
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const text = buildHandoffText(messages, recovery);
+    expect(text).not.toContain(audio.data);
+    expect(text).toContain('spoken receipt');
+    expect(text).toContain('catalog entry');
+    expect(text).toContain('receipt 42');
+    expect(JSON.stringify(messages)).toBe(original);
+    expect(buildHandoffText(messages, { ...recovery, reason: 'agent-switch' })).toContain(audio.data);
+    expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'codex' })).toContain(audio.data);
+  });
+
   it.each([
     '{"ok":true,"receiptId":"42"}',
     { ok: true, receiptId: '42' },

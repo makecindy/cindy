@@ -150,6 +150,16 @@ export function MessageActionBar({
   const barRootRef = useRef<HTMLDivElement | null>(null);
   const barVisible = simplifiedBotConversation || menuOpen || forking || reactionAction?.open;
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyMountedRef = useRef(false);
+
+  useEffect(() => {
+    copyMountedRef.current = true;
+    return () => {
+      copyMountedRef.current = false;
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const row = barRootRef.current?.closest('[class*="group/message"]') ?? barRootRef.current;
@@ -169,6 +179,7 @@ export function MessageActionBar({
       e.stopPropagation();
       try {
         await navigator.clipboard.writeText(copyText);
+        if (!copyMountedRef.current) return;
         setCopied(true);
         if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = setTimeout(() => {
