@@ -4275,7 +4275,12 @@ export class AgentInputCoordinator {
       if (recovery.item.feishuGuestScope && !item.feishuGuestScope) {
         item.feishuGuestScope = recovery.item.feishuGuestScope;
       }
-      if (recovery.item.peerInbox && !item.peerInbox) item.peerInbox = recovery.item.peerInbox;
+      if (recovery.item.peerInbox) {
+        item.peerInbox = {
+          ...recovery.item.peerInbox,
+          claimClientId: recovery.item.peerInbox.claimClientId ?? recovery.item.clientId,
+        };
+      }
       inheritTelegramQuestionRetry(recovery.item, item);
       inheritHostWakeRetry(recovery.item, item);
       if ((opts?.auto && attemptToken !== null) || usageWait || networkWait) {

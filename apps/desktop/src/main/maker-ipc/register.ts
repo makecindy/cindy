@@ -545,7 +545,7 @@ import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRe
 import { desktopAccountPreferenceChanges } from '../account-preferences/accountPreferences.desktop.js';
 import { createDesktopPeerInboxHolder } from '../peer-inbox/peerInbox.desktop.js';
 import { registerPeerInboxIpc } from '../peer-inbox/peerInboxIpc.js';
-import { discardPeerInboxQueuedInput } from '../peer-inbox/peerInboxTurn.js';
+import { discardPeerInboxQueuedInput, matchesPeerInboxClaim } from '../peer-inbox/peerInboxTurn.js';
 import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChanges.js';
 import { desktopProviderSync } from '../provider-sync/providerSync.desktop.js';
 import { desktopProviderUseResumed, startDesktopProviderUse } from '../provider-sync/providerUseRecorder.desktop.js';
@@ -17420,6 +17420,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const row = await getSessionRowSnapshot(sessionId);
       return row?.status === 'active' && !row.remoteHostId;
     },
+    async hasPendingInput(sessionId, messageId, clientId, assertCurrent) {
+      const row = await getSessionRowSnapshot(sessionId);
+      assertCurrent();
+      if (row?.status !== 'active' || row.remoteHostId) return false;
+      await inputCoordinator.ensureQueueRestored(sessionId);
+      assertCurrent();
+      if (!inputCoordinator.isQueueRestored(sessionId)) throw new Error('Peer inbox queue is unavailable');
+      return inputCoordinator.hasQueuedItemWhere(sessionId, item => matchesPeerInboxClaim(item, messageId, clientId),
+        { includeRecovery: true });
+    },
     defaultRoute: () => readLocalDraftDefault(),
     taskTitle: name => t('peerInbox.taskTitle').replace('{{name}}', name),
     broadcast: () => broadcastToAllWindows(MAKER_PUSH.PEER_INBOX_CHANGED, null),
@@ -26104,7 +26114,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
       if (item.peerInbox && !opts?.mergedInto && !opts?.admissionFailed) {
-        discardPeerInboxQueuedInput(sessionId, item.peerInbox.messageId, item.clientId);
+        discardPeerInboxQueuedInput(sessionId, item.peerInbox, item.clientId);
       }
       void settleTaskActionInput(item).catch(() => undefined);
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));

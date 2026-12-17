@@ -3489,6 +3489,10 @@ test('a Cindy message waits in the queue as a guest turn from its sender', async
   assert.deepEqual(queued.map(item => [item.clientId, item.text, item.peerInbox, item.sourcePlugin]),
     [['peer-inbox:message-1', 'Is the build green?', { messageId: 'message-1' }, sourcePlugin]]);
   assert.equal(h.maker.getSession(id).sent.length, 1);
+  assert.equal(await h.queue.hasPendingPeerInboxInput(id, 'message-1', 'peer-inbox:message-1', () => {}), true);
+  assert.equal(await h.queue.hasPendingPeerInboxInput(id, 'message-1', 'older-claim', () => {}), false);
+  const ownerChanged = () => { throw new Error('inbox owner changed'); };
+  await assert.rejects(h.queue.hasPendingPeerInboxInput(id, 'message-1', 'peer-inbox:message-1', ownerChanged), /inbox owner changed/);
 
   assert.deepEqual(await h.queue.enqueuePeerInbox(id, { clientId: 'peer-inbox:message-1', text: 'Is the build green?' }, handoff, () => {}), { ok: true });
   assert.equal(h.queue.orcaCoordinator().getQueueControlSnapshot(id).pendingQueue.length, 1);

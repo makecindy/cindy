@@ -181,8 +181,13 @@ describe('silent-stop termination diagnostics', () => {
       }
       h.emit('text', { text: 'Only for the intended recipient' });
       h.finishTurn();
-      await vi.waitFor(() => expect(outcome).toHaveBeenCalledExactlyOnceWith('inbox-message', 's',
-        resumed ? { kind: 'reply', text: 'Only for the intended recipient' } : { kind: 'failed' }, 'inbox-input'));
+      if (resumed) {
+        await vi.waitFor(() => expect(outcome).toHaveBeenCalledExactlyOnceWith('inbox-message', 's',
+          { kind: 'reply', text: 'Only for the intended recipient' }, 'inbox-input'));
+      } else {
+        await Promise.resolve();
+        expect(outcome).not.toHaveBeenCalled();
+      }
     } finally {
       dispose?.();
       unbind();

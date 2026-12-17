@@ -28,11 +28,12 @@ export interface PeerInboxHost {
     message: string;
     clientId: string;
     sourcePlugin: MessageSourcePlugin;
-    peerInbox: { messageId: string };
+    peerInbox: { messageId: string; claimClientId: string };
     route?: PeerInboxRoute;
     assertCurrent(): void;
   }): Promise<{ ok: true; targetSessionId: string } | { ok: false; errorCode: string }>;
   isSessionUsable(sessionId: string): Promise<boolean>;
+  hasPendingInput(sessionId: string, messageId: string, clientId: string | undefined, assertCurrent: () => void): Promise<boolean>;
   defaultRoute(): PeerInboxRoute | undefined;
   taskTitle(name: string): string;
   broadcast(): void;
@@ -86,7 +87,7 @@ export function createPeerInboxHolder(ports: PeerInboxHolderPorts) {
       message: input.text,
       clientId: input.clientId,
       sourcePlugin: peerSourcePlugin(input.peer.id, input.peer.name, input.continuation),
-      peerInbox: { messageId: input.messageId },
+      peerInbox: { messageId: input.messageId, claimClientId: input.clientId },
       assertCurrent,
     });
     return result.ok ? { ok: true as const, sessionId: result.targetSessionId } : { ok: false as const, code: result.errorCode };
@@ -112,6 +113,12 @@ export function createPeerInboxHolder(ports: PeerInboxHolderPorts) {
       updatePreference: (key, update) => ports.preferences.update(key, update, assertCurrent),
       deliver: input => isCurrent() ? deliver(input, assertCurrent) : Promise.resolve({ ok: false as const, code: 'OWNER_CHANGED' }),
       isSessionUsable: sessionId => host.isSessionUsable(sessionId),
+      hasPendingInput: async (sessionId, messageId, clientId) => {
+        assertCurrent();
+        const pending = await host.hasPendingInput(sessionId, messageId, clientId, assertCurrent);
+        assertCurrent();
+        return pending;
+      },
       readLocal: () => readPeerInboxLocalState(file),
       writeLocal: state => writePeerInboxLocalState(file, state, assertCurrent),
       deviceName: () => ports.deviceName(),

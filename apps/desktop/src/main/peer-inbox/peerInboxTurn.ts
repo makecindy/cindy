@@ -1,5 +1,6 @@
 import type { AgentEvent, Session, TurnPermissionPolicy } from '@cindy/maker-core';
 import { PLUGIN_REPLY_NO_REPLY } from '@cindy/maker-shared/message-source';
+import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
 import { observeHookTurn } from '../hook-control/turnObserver.js';
 import { channelGuestForceConfirmToolCall } from '../im/shared/channelToolPolicy.js';
@@ -22,8 +23,15 @@ const peerTurns = new WeakMap<Session, (generation: number) => {
   adopt(generation: number): void;
 } | undefined>();
 
-export function discardPeerInboxQueuedInput(sessionId: string, messageId: string, clientId: string): void {
-  outcomeSink?.(messageId, sessionId, { kind: 'failed' }, clientId);
+export function discardPeerInboxQueuedInput(
+  sessionId: string, peerInbox: NonNullable<AgentInputQueuedMessage['peerInbox']>, clientId: string,
+): void {
+  outcomeSink?.(peerInbox.messageId, sessionId, { kind: 'failed' }, peerInbox.claimClientId ?? clientId);
+}
+
+export function matchesPeerInboxClaim(item: AgentInputQueuedMessage, messageId: string, clientId?: string): boolean {
+  return item.peerInbox?.messageId === messageId
+    && (clientId === undefined || (item.peerInbox.claimClientId ?? item.clientId) === clientId);
 }
 
 export function peerInboxSilentStopContinuation(session: Session, generation: number) {
@@ -71,11 +79,11 @@ export function observePeerInboxReply(sessionId: string, messageId: string, clie
       }
       : undefined;
     peerTurns.set(session, continuation);
-    const settle = (outcome: PeerInboxTurnOutcome) => {
+    const finish = (outcome?: PeerInboxTurnOutcome) => {
       if (settled) return;
       settled = true;
       if (peerTurns.get(session) === continuation) peerTurns.delete(session);
-      if (owner === getCurrentDbClientSnapshot()) outcomeSink?.(messageId, sessionId, outcome, clientId);
+      if (outcome && owner === getCurrentDbClientSnapshot()) outcomeSink?.(messageId, sessionId, outcome, clientId);
     };
     const observer = observeHookTurn({
       id: session.id,
@@ -87,7 +95,7 @@ export function observePeerInboxReply(sessionId: string, messageId: string, clie
         if (event.turnScope === 'background' || eventGeneration === undefined || eventGeneration < generation) return;
         if (eventGeneration > generation) {
           observer.stop();
-          settle({ kind: 'failed' });
+          finish();
           return;
         }
         listener(event);
@@ -102,14 +110,14 @@ export function observePeerInboxReply(sessionId: string, messageId: string, clie
     });
     void observer.finished.then(() => {
       if (!completed || observer.errorReason || ports.maker().getSession(sessionId) !== session) {
-        settle({ kind: 'failed' });
+        finish();
         return;
       }
-      settle(peerInboxOutcomeFromFinalText(observer.presenter.progressBody().trim() || observer.finalText()));
-    }).catch(() => settle({ kind: 'failed' }));
+      finish(peerInboxOutcomeFromFinalText(observer.presenter.progressBody().trim() || observer.finalText()));
+    }).catch(() => finish());
     return () => {
       observer.stop();
-      settle({ kind: 'failed' });
+      finish();
     };
   };
 }

@@ -2093,7 +2093,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const startCardReply = so[FEISHU_CARD_REPLY] && persistUserMessage && typeof persistUserMessage.content === 'string'
         ? await (await import('../hook-control/taskCards.js')).prepareFeishuCardReply(sessionId, persistUserMessage.clientId, persistUserMessage.content, so[FEISHU_CARD_REPLY])
         : so.peerInbox
-          ? observePeerInboxReply(sessionId, so.peerInbox.messageId, persistUserMessage?.clientId)
+          ? observePeerInboxReply(sessionId, so.peerInbox.messageId, so.peerInbox.claimClientId ?? persistUserMessage?.clientId)
           : undefined;
       const additionalPersistRows = (requestedSendOpts[QUEUED_TURN_BATCH] ?? [])
         .flatMap(row => {

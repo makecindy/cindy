@@ -313,7 +313,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     },
     onDiscardedQueuedMessage: (id, item, opts) => {
       if (item.peerInbox && !opts?.mergedInto && !opts?.admissionFailed) {
-        discardPeerInboxQueuedInput(id, item.peerInbox.messageId, item.clientId);
+        discardPeerInboxQueuedInput(id, item.peerInbox, item.clientId);
       }
       if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
         ctx.sealDiscardedInput(id, item);

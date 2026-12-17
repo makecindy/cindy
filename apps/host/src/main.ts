@@ -5980,6 +5980,12 @@ function startDeviceLink(): void {
       sessionDraftPorts.emitSessionListChangedLocally(sessionId);
     },
     enqueue: (sessionId, item, handoff, assertCurrent) => inputQueue.enqueuePeerInbox(sessionId, item, handoff, assertCurrent),
+    async hasPendingInput(sessionId, messageId, clientId, assertCurrent) {
+      const row = await getSessionRowSnapshot(sessionId);
+      assertCurrent();
+      if (row?.status !== 'active' || row.remoteHostId) return false;
+      return inputQueue.hasPendingPeerInboxInput(sessionId, messageId, clientId, assertCurrent);
+    },
     isSessionUsable: async sessionId => {
       const row = await getSessionRowSnapshot(sessionId);
       return row?.status === 'active' && !row.remoteHostId;

@@ -43,6 +43,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
+import { matchesPeerInboxClaim } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.ts';
 import { attemptHandoffSteer } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
 import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
@@ -1451,6 +1452,14 @@ export function createInputQueue(deps) {
           requireDurable: true,
         });
         if (!target?.ok) throw new Error('CARD_TARGET_GONE');
+      },
+      hasPendingPeerInboxInput(id, messageId, clientId, assertInboxCurrent) {
+        return command(id, () => {
+          assertInboxCurrent();
+          if (!coordinator.isQueueRestored(id)) throw new Error('Peer inbox queue is unavailable');
+          return coordinator.hasQueuedItemWhere(id, item => matchesPeerInboxClaim(item, messageId, clientId),
+            { includeRecovery: true });
+        }, { checkRestore: assertInboxCurrent });
       },
       async enqueuePeerInbox(id, item, handoff, assertInboxCurrent) {
         let started = false;

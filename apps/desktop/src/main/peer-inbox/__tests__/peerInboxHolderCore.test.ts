@@ -70,6 +70,7 @@ async function harness(options: {
         return { ok: true, targetSessionId: input.targetSessionId ?? 'task-new' };
       },
       isSessionUsable: async sessionId => (options.usable ?? []).includes(sessionId),
+      hasPendingInput: async () => false,
       defaultRoute: () => options.route === null ? undefined : options.route ?? ROUTE,
       taskTitle: name => `Message from ${name}`,
       broadcast: () => { broadcasts += 1; },
@@ -105,7 +106,8 @@ describe('Cindy message inbox holder', () => {
     await h.holder.inbox().sync();
     expect(h.sent).toEqual([{
       route: ROUTE, title: 'Message from Lin', message: 'Is the build green?', clientId: `peer-inbox:${MESSAGE}:1`,
-      sourcePlugin: { pluginId: `cindy-peer:${LIN}`, name: 'Lin' }, peerInbox: { messageId: MESSAGE },
+      sourcePlugin: { pluginId: `cindy-peer:${LIN}`, name: 'Lin' },
+      peerInbox: { messageId: MESSAGE, claimClientId: `peer-inbox:${MESSAGE}:1` },
       assertCurrent: expect.any(Function),
     }]);
     expect((await h.readLocal()).sessions).toEqual({ [MESSAGE]: 'task-new' });

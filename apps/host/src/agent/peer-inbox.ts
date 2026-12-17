@@ -10,12 +10,13 @@ import type { PeerInbox } from '../../../desktop/src/main/peer-inbox/peerInboxCo
 import {
   createPeerInboxHolder,
   type PeerInboxHolderPorts,
+  type PeerInboxHost,
   type PeerInboxRoute,
 } from '../../../desktop/src/main/peer-inbox/peerInboxHolderCore.js';
 
 export interface HostPeerInboxHandoff {
   sourcePlugin: MessageSourcePlugin;
-  peerInbox: { messageId: string };
+  peerInbox: { messageId: string; claimClientId?: string };
   firstInput: boolean;
 }
 
@@ -39,6 +40,7 @@ export interface HostPeerInboxPorts {
     assertCurrent: () => void,
   ): Promise<{ ok: true } | { ok: false; errorCode: string }>;
   isSessionUsable(sessionId: string): Promise<boolean>;
+  hasPendingInput: PeerInboxHost['hasPendingInput'];
   publishChanged(): void;
   createId(): string;
   warn(message: string): void;
@@ -98,6 +100,7 @@ export function createHostPeerInbox(ports: HostPeerInboxPorts) {
         return { ok: false, errorCode: result.errorCode };
       },
       isSessionUsable: sessionId => ports.isSessionUsable(sessionId),
+      hasPendingInput: (sessionId, messageId, clientId, assertCurrent) => ports.hasPendingInput(sessionId, messageId, clientId, assertCurrent),
       defaultRoute: () => ports.defaultRoute(),
       taskTitle: name => ports.taskTitle(name),
       broadcast: () => ports.publishChanged(),

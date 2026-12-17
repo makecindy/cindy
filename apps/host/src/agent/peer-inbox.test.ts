@@ -76,6 +76,7 @@ function host(t: TestContext, options: {
       return options.enqueue ? options.enqueue() : { ok: true };
     },
     isSessionUsable: async sessionId => (options.usable ?? []).includes(sessionId),
+    hasPendingInput: async () => false,
     publishChanged: () => { pushes.count += 1; },
     createId: () => 'task-new',
     warn: () => {},
@@ -98,7 +99,8 @@ test('the Host opens a conversation task for a Cindy message and queues it as a 
   assert.deepEqual(h.enqueued, [{
     sessionId: 'task-new',
     item: { clientId: `peer-inbox:${MESSAGE}:1`, text: 'Is the build green?' },
-    handoff: { sourcePlugin: { pluginId: `cindy-peer:${LIN}`, name: 'Lin' }, peerInbox: { messageId: MESSAGE }, firstInput: true },
+    handoff: { sourcePlugin: { pluginId: `cindy-peer:${LIN}`, name: 'Lin' },
+      peerInbox: { messageId: MESSAGE, claimClientId: `peer-inbox:${MESSAGE}:1` }, firstInput: true },
   }]);
   assert.deepEqual(h.discarded, []);
   assert.equal(h.inbox.inbox()!.snapshot().sessions[MESSAGE], 'task-new');
@@ -116,7 +118,8 @@ test('a reply from the other person continues the task that asked', async t => {
   assert.equal(h.enqueued.length, 1);
   assert.equal(h.enqueued[0].sessionId, 'task-origin');
   assert.deepEqual(h.enqueued[0].handoff, {
-    sourcePlugin: { pluginId: `cindy-peer:${LIN}:reply`, name: 'Lin' }, peerInbox: { messageId: MESSAGE }, firstInput: false,
+    sourcePlugin: { pluginId: `cindy-peer:${LIN}:reply`, name: 'Lin' },
+    peerInbox: { messageId: MESSAGE, claimClientId: `peer-inbox:${MESSAGE}:1` }, firstInput: false,
   });
 });
 

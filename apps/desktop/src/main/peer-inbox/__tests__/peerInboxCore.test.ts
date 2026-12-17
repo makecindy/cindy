@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { parsePeerInboxAction, peerInboxResultCode } from '../peerInboxActionCore.js';
 import {
@@ -18,6 +18,7 @@ const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')
 
 function harness(options: { thisDevice?: string | null; deviceId?: string | null; enabled?: boolean; preferences?: unknown; local?: Partial<PeerInboxLocalState>; usable?: string[];
   beforeRequest?: PeerInboxPorts['request'];
+  hasPendingInput?: PeerInboxPorts['hasPendingInput'];
   writeLocal?: PeerInboxPorts['writeLocal'];
 } = {}) {
   let now = 1_700_000_000_000;
@@ -105,6 +106,7 @@ function harness(options: { thisDevice?: string | null; deviceId?: string | null
       return deliverResult ?? { ok: true, sessionId: input.sessionId ?? `task-${deliveries.length}` };
     },
     isSessionUsable: async sessionId => usable.has(sessionId),
+    hasPendingInput: options.hasPendingInput ?? (async () => true),
     readLocal: async () => local,
     writeLocal: async state => {
       await options.writeLocal?.(state);
@@ -389,6 +391,74 @@ describe('Cindy message inbox', () => {
     await h.inbox.sync();
     expect(h.rows[0].claimed).toBe(false);
     expect(h.local().claims).toEqual({});
+  });
+
+  it('renews a saved claim after restart while its original input is recoverable', async () => {
+    const messageId = id(1);
+    const clientId = `peer-inbox:${messageId}:3`;
+    const hasPendingInput = vi.fn<PeerInboxPorts['hasPendingInput']>().mockResolvedValue(true);
+    const h = harness({
+      hasPendingInput,
+      local: { claims: { [messageId]: { epoch: 3, clientId, peerId: LIN, continuation: false } },
+        sessions: { [messageId]: 'task-1' } },
+    });
+    h.add(LIN, 'resume the first turn', { claimed: true });
+
+    await h.inbox.sync();
+    expect(hasPendingInput).toHaveBeenCalledWith('task-1', messageId, clientId);
+    expect(h.posted('/claim').map(call => call.body)).toEqual([{ epoch: 3 }]);
+    expect(h.inbox.snapshot().processing).toEqual([messageId]);
+    expect(h.deliveries).toEqual([]);
+
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(2));
+    await h.inbox.settle(messageId, { kind: 'reply', text: 'recovered response' }, clientId);
+    expect(h.posted('/inbox/messages')[0]?.body).toMatchObject({ replyToId: messageId, settle: { epoch: 3 } });
+    expect(h.local().claims).toEqual({});
+  });
+
+  it('releases a saved claim once the coordinator confirms its input has gone', async () => {
+    const messageId = id(1);
+    const h = harness({
+      hasPendingInput: async () => false,
+      local: { claims: { [messageId]: { epoch: 2, peerId: LIN, continuation: false } },
+        sessions: { [messageId]: 'task-1' } },
+    });
+    h.add(LIN, 'discarded', { claimed: true });
+
+    await h.inbox.sync();
+    expect(h.posted('/claim')).toEqual([]);
+    expect(h.posted('/release')).toEqual([]);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.local().claims).toEqual({}));
+    expect(h.posted('/release').map(call => call.body)).toEqual([{ epoch: 2 }]);
+  });
+
+  it('retries missed inbox updates on the existing tick even before settings have loaded', async () => {
+    let failures = 2;
+    const h = harness({
+      thisDevice: 'viewer',
+      beforeRequest: async route => {
+        if (route === '/inbox/settings' && failures-- > 0) throw new Error('offline');
+      },
+    });
+    const message = h.add(LIN, 'first update');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.changed()).toBe(1));
+    expect(h.inbox.snapshot().messages).toEqual([]);
+
+    h.advance(60_000);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.changed()).toBe(2));
+    h.advance(60_000);
+    h.tick(60_000);
+    expect(h.calls.filter(call => call.path === '/inbox/settings')).toHaveLength(2);
+    h.advance(60_000);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.inbox.snapshot().messages).toContainEqual(expect.objectContaining({ id: message.id })));
+    h.advance(60_000);
+    h.tick(60_000);
+    expect(h.calls.filter(call => call.path === '/inbox/settings')).toHaveLength(3);
   });
 
   it('uses a different input for a new claim and ignores a late result from the previous claim', async () => {
