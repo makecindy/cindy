@@ -2138,7 +2138,7 @@ export function prependHandoffToUserMessage(
   message: HandoffWireMessage,
   handoff: string,
 ): HandoffWireMessage {
-  return prependNoteToWireUserMessage(message, handoff);
+  return prependNoteToWireUserMessage(message, handoff.toWellFormed());
 }
 
 function appendNoteToWireUserMessage(
@@ -2196,7 +2196,7 @@ export function attachHandoffToUserMessage(
     return { wire: message, attached: false };
   }
   if (preservesLeadingSlashCommand(message, agentKind)) {
-    return { wire: appendNoteToWireUserMessage(message, handoff), attached: true };
+    return { wire: appendNoteToWireUserMessage(message, handoff.toWellFormed()), attached: true };
   }
   return { wire: prependHandoffToUserMessage(message, handoff), attached: true };
 }
