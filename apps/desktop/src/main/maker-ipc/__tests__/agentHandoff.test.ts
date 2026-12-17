@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { excerpt, truncate } from '../agentHandoffText.js';
 
 import {
   ACP_HANDOFF_MAX_UTF8_BYTES,
@@ -296,46 +295,6 @@ describe('extractAgentIslandPromptText', () => {
     expect(extractAgentIslandPromptText(trigger)).toBeNull();
     expect(extractAgentIslandPromptText(JSON.stringify({ text: trigger, images: [], files: [] }))).toBeNull();
     expect(extractAgentIslandPromptText({ text: trigger, images: [], files: [] })).toBeNull();
-  });
-});
-
-describe('handoff text boundaries', () => {
-  it.each([
-    ['a🗺middle文b', 'a…文b'],
-    ['文bmiddle🗺a', '文b…a'],
-    ['a🗺middle🚀b', 'a…b'],
-    ['🗺middle🚀', '🗺…🚀'],
-  ])('keeps whole code points on both sides of %s', (source, expected) => {
-    expect(excerpt(source, 5, '…')).toBe(expected);
-  });
-
-  it('shrinks short prefixes without counting a split pair or appending a zero-length tail', () => {
-    expect(excerpt('🗺️a', 0)).toBe('');
-    expect(excerpt('🗺️a', 1)).toBe('');
-    expect(excerpt('🗺️a', 2, '…')).toBe('…');
-    expect(excerpt('中文🧭', 4)).toBe('中文🧭');
-    expect(truncate('git 🗺️ log', 5)).toBe('git …(truncated)');
-  });
-
-  it('condenses an old assistant reply for native recovery without splitting either boundary', () => {
-    const source = 'a'.repeat(109) + '🗺️' + 'b'.repeat(150) + '🚀' + 'z'.repeat(109);
-    const { handoff, handoffCoverage, handoffBytes } = buildHandoff([
-      msg('user', '开始 🧭'), msg('assistant', source),
-      ...Array.from({ length: 8 }, (_, i) => [msg('user', 'next ' + i), msg('assistant', 'd'.repeat(3000))]).flat(),
-    ], { fromLabel: 'Codex', toLabel: 'Codex', reason: 'native-session-recovery' });
-    expect(handoffCoverage).toBe('condensed');
-    expect(handoff).toContain('a'.repeat(109) + '\n…(middle omitted)…\n' + 'z'.repeat(109));
-    expect(handoff).toContain('开始 🧭');
-    expect(handoff.isWellFormed()).toBe(true);
-    expect(handoff.length).toBeLessThanOrEqual(16_000);
-    expect(handoffBytes).toBe(Buffer.byteLength(handoff));
-  });
-
-  it('repairs malformed source text even when a full replay fits', () => {
-    const source = msg('assistant', '🧭\ud83dold\udc00');
-    const { handoff } = buildHandoff([source], { fromLabel: 'Codex', toLabel: 'Codex' });
-    expect(handoff).toContain('🧭�old�');
-    expect(source.content).toBe('🧭\ud83dold\udc00');
   });
 });
 
@@ -1169,18 +1128,6 @@ describe('prependHandoffToUserMessage', () => {
 });
 
 describe('createAgentHandoffPendingRegistry', () => {
-  it('repairs both cached variants without consuming the note or changing literal escapes', async () => {
-    const query = vi.fn(async () => null);
-    const reg = createAgentHandoffPendingRegistry(query);
-    reg.set('s', '🗺️\ud83d\\ud83d', undefined, { userClientId: 'retry', text: '\uddfa重试🚀' });
-    expect(await reg.peek('s')).toBe('🗺️�\\ud83d');
-    expect(await reg.peek('s', 'retry')).toBe('�重试🚀');
-    expect(await reg.peek('s', 'other')).toBe('🗺️�\\ud83d');
-    reg.consume('s');
-    expect(await reg.peek('s')).toBeNull();
-    expect(query).not.toHaveBeenCalled();
-  });
-
   it('set → peek 命中内存,consume 后不再注入且不回查 DB', async () => {
     const query = vi.fn(async () => 'from-db');
     const consumed = vi.fn();

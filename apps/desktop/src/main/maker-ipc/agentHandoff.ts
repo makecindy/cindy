@@ -22,7 +22,6 @@ import {
 } from '@cindy/maker-shared/message-source';
 
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
-import { excerpt, truncate } from './agentHandoffText.js';
 
 export type DbAgentKind = 'cc' | 'codex' | 'pi';
 
@@ -232,6 +231,19 @@ const COMMAND_TOOL_NAMES_LOWER = new Set([
   'run_command',
 ]);
 
+function truncate(text: string, cap: number): string {
+  if (text.length <= cap) return text;
+  return `${text.slice(0, cap)}…(truncated)`;
+}
+
+function excerpt(text: string, cap: number, marker = '\n…(middle omitted)…\n'): string {
+  if (text.length <= cap) return text;
+  if (cap <= marker.length) return text.slice(0, cap);
+  const head = Math.ceil((cap - marker.length) / 2);
+  const tail = cap - marker.length - head;
+  return text.slice(0, head) + marker + (tail > 0 ? text.slice(-tail) : '');
+}
+
 function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
@@ -290,7 +302,7 @@ function attachmentRef(value: unknown, kind: 'image' | 'file') {
       .replace(/[\[\]]/g, '')
       .trim();
     if (!normalized) return undefined;
-    if (normalized.length > limit) return tooLong ?? truncate(normalized, Math.max(0, limit - '…(truncated)'.length));
+    if (normalized.length > limit) return tooLong ?? `${normalized.slice(0, Math.max(0, limit - '…(truncated)'.length))}…(truncated)`;
     return normalized;
   };
   const name = ['originalName', 'name', 'fileName']
@@ -1581,7 +1593,7 @@ function buildHandoffWithReplayUser(
   );
 
   return {
-    handoff: built.handoff.toWellFormed(),
+    handoff: built.handoff,
     handoffCoverage: built.handoffCoverage,
     effectiveMode,
     parkedDowngradedToFresh,
@@ -1722,10 +1734,10 @@ const HANDOFF_PREVIEW_JSON_BYTES = 6 * 1024;
 const HANDOFF_PREVIEW_MARKER = '\n…(preview shortened)…\n';
 
 export function handoffPreviewText(handoff: string): string {
-  const preview = excerpt(handoff, HANDOFF_PREVIEW_CHARS, HANDOFF_PREVIEW_MARKER).toWellFormed();
+  const preview = excerpt(handoff, HANDOFF_PREVIEW_CHARS, HANDOFF_PREVIEW_MARKER);
   if (Buffer.byteLength(JSON.stringify(preview)) <= HANDOFF_PREVIEW_JSON_BYTES) return preview;
   const escapedBudget = Math.floor((HANDOFF_PREVIEW_JSON_BYTES - 2) / 6);
-  return excerpt(handoff, escapedBudget, HANDOFF_PREVIEW_MARKER).toWellFormed();
+  return excerpt(handoff, escapedBudget, HANDOFF_PREVIEW_MARKER);
 }
 
 export function projectHandoffPreview(value: unknown): unknown {
@@ -2118,10 +2130,8 @@ export function createAgentHandoffPendingRegistry(
       return pending.get(sessionId)?.cleanSafetyRebuild === true;
     },
     async peek(sessionId, retryClientId) {
-      const forInput = (entry: Entry) => {
-        const text = retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
-        return text?.toWellFormed() ?? null;
-      };
+      const forInput = (entry: Entry) =>
+        retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
       let entry = pending.get(sessionId);
       const gen = genOf(sessionId);
       if (!entry) {

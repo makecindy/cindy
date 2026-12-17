@@ -2029,21 +2029,6 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
     expect(storedAtSend).toEqual({ handoff: 'HANDOFF', consumed: true, fromAgentKind: 'cc' });
   });
 
-  it('recovers a malformed pending rebuild after restart without rewriting history on read', async () => {
-    const handoff = '之前🗺️\ud83d\n…(middle omitted)…\n\uddfa正文';
-    const accountReplay = { userClientId: 'attempt', text: '🧭\uddfa重试' };
-    const { stored } = open({ handoff, accountReplay, consumed: false }, 'context_rebuild');
-    const restart = () => createAgentHandoffPending({ markLatestAgentHandoffConsumed, log: { warn: vi.fn() } });
-    const pending = restart();
-    expect(await pending.peek('s1')).toBe('之前🗺️�\n…(middle omitted)…\n�正文');
-    expect(await pending.peek('s1', 'attempt')).toBe('🧭�重试');
-    expect(stored()).toEqual({ handoff, accountReplay, consumed: false });
-    expect(await restart().peek('s1')).toBe(handoff.toWellFormed());
-    await markLatestAgentHandoffConsumed('s1');
-    expect(stored()).toMatchObject({ handoff: handoff.toWellFormed(), consumed: true });
-    expect(await restart().peek('s1')).toBeNull();
-  });
-
   it('bounds list and push bodies while keeping the complete pending handoff', async () => {
     const handoff = `Record start\n${'新'.repeat(24_000)}\n== End of handoff note; the user's new message follows ==`;
     const accountReplay = { userClientId: 'attempt', text: 'private retry history' };
