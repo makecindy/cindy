@@ -8,7 +8,6 @@ import type {
 } from "./remoteDesktop.js";
 
 export const REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS = 60_000;
-// Give the host's eight-second mask check time to return over the relay.
 const PRIVACY_CONFIRMATION_TIMEOUT_MS = 12_000;
 
 async function withPrivacyDeadline<T>(
@@ -168,9 +167,7 @@ export class RemoteDesktopViewerSession {
             ? { lockScreen: true }
             : {}),
         });
-      } catch {
-        // No heartbeat or media may be started for this lease. Let it expire.
-      }
+      } catch {}
     };
     let lease: RemoteDesktopLease;
     try {
