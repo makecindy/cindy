@@ -3825,6 +3825,8 @@ function CCAgentSessionContent({
     ownerGeneration: number;
   }) | null>(null);
   const knownCollabEnabled = session?.id === collabSessionId ? collabEnabled : null;
+  const hasRemoteNonLeadProjection = !!remoteSessionFromList
+    && remoteSessionFromList.deviceLinkDeviceId === remoteDeviceId && remoteSessionFromList.orcaRole !== 'lead';
   useEffect(() => {
     const previous = prevCollabEnabledRef.current;
     const { baseline, edge } = nextCollabEnabledEdge(
@@ -3835,16 +3837,21 @@ function CCAgentSessionContent({
     prevCollabEnabledRef.current = baseline === previous ? previous : baseline && {
       ...baseline, deviceId: remoteDeviceId, ownerId: dataOwnerId, ownerGeneration: dataOwnerGeneration,
     };
-    if (!edge || !collabSessionId) return;
-    if (edge === 'disabled' && previous?.deviceId === remoteDeviceId
-      && previous?.ownerId === dataOwnerId && previous?.ownerGeneration === dataOwnerGeneration
-      && isDataOwnerGenerationCurrent({ dataOwnerId, generation: dataOwnerGeneration })) {
-      orcaTeamEnableRuns.confirmTeamEnd(collabSessionId, remoteDeviceId);
+    if (!collabSessionId) return;
+    if (knownCollabEnabled === false && isDataOwnerGenerationCurrent({ dataOwnerId, generation: dataOwnerGeneration })) {
+      if (edge === 'disabled' && previous?.deviceId === remoteDeviceId
+        && previous?.ownerId === dataOwnerId && previous?.ownerGeneration === dataOwnerGeneration) {
+        orcaTeamEnableRuns.confirmTeamEnd(collabSessionId, remoteDeviceId);
+      }
+      if (remoteDeviceId && ownsRoute && hasRemoteNonLeadProjection) {
+        orcaTeamEnableRuns.acknowledgeRemoteTeamEndProjection(collabSessionId, remoteDeviceId);
+      }
     }
-    if (isCompactRail) return;
+    if (!edge || isCompactRail) return;
 
     if (edge === 'enabled') {
-      if (remoteDeviceId && orcaTeamEnableRuns.tracksRemoteFirstEnable(collabSessionId, remoteDeviceId)) return;
+      if (remoteDeviceId && (orcaTeamEnableRuns.tracksRemoteFirstEnable(collabSessionId, remoteDeviceId)
+        || suppressPassiveOrcaWorkersReveal)) return;
       void revealOrcaWorkersTab(collabSessionId).catch((err) => {
         log.warn('revealOrcaWorkersTab after external enable failed', err);
       });
@@ -3859,7 +3866,8 @@ function CCAgentSessionContent({
         navigate(`/cc-agent/${collabSessionId}`, { replace: true });
       }
     }
-  }, [collabSessionId, dataOwnerGeneration, dataOwnerId, isCompactRail, isOrcaMode, knownCollabEnabled, navigate, ownsWindowRoute, remoteDeviceId]);
+  }, [collabSessionId, dataOwnerGeneration, dataOwnerId, hasRemoteNonLeadProjection, isCompactRail, isOrcaMode, knownCollabEnabled,
+    navigate, ownsRoute, ownsWindowRoute, remoteDeviceId, suppressPassiveOrcaWorkersReveal]);
 
   const { requestStop: requestStopCollab } = useStopOrcaCollab({
     leadSessionId: collabSessionId,

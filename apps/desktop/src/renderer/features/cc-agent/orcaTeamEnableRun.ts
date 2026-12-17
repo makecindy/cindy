@@ -211,7 +211,18 @@ export const orcaTeamEnableRuns = {
       isTeamEnableRunForSession(run, leadSessionId, deviceId) && isTrackingRemoteFirstEnable(run));
   },
   suppressesPassiveReveal(run: TeamEnableRun): boolean {
-    return runState.get(run)?.continuedInBackground === true && isTrackingRemoteFirstEnable(run);
+    const state = runState.get(run);
+    return state?.continuedInBackground === true && (state.teamEnded || isTrackingRemoteFirstEnable(run));
+  },
+  acknowledgeRemoteTeamEndProjection(leadSessionId: string, deviceId: string) {
+    let changed = false;
+    for (const run of snapshot.runs) {
+      const state = runState.get(run);
+      if (!state?.continuedInBackground || !state.teamEnded || !isTeamEnableRunForSession(run, leadSessionId, deviceId)) continue;
+      state.continuedInBackground = false;
+      changed = true;
+    }
+    if (changed) publish({ ...snapshot });
   },
   findChatCardRun(sessionId: string, runId: string) {
     return snapshot.runs.find(run => run.id === runId && (!run.remoteFirstTeam || isTeamEnableRunForSession(run, sessionId))
