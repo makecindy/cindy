@@ -7,6 +7,7 @@ import {
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   isAcpAccountLicenseRequiredError,
+  isAcpSourceUnavailableError,
   isAcpPluginUpdateInterruption,
   isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
@@ -195,6 +196,7 @@ export function localizeAgentError(
   }
   if (isAcpAccountVerificationRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.verificationRequired');
   if (isAcpAccountLicenseRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.licenseRequired');
+  if (isAcpSourceUnavailableError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.sourceUnavailable');
   if (reason === 'acp-auth-required') return i18n.t('chat.subscriptionAccountError.loginRequired');
   if (reason === 'UPSTREAM_OVERLOADED' || reason === 'acp-overloaded') {
     if (retry) {
