@@ -583,3 +583,102 @@ test('Node AI tools create, inspect and edit the complete project profile in the
   assert.equal((await pluginCall('update_project_info', { ...nameChange, value: 'Wrong owner' })).errorCode, 'PERMISSION_DENIED');
   assert.equal(sqlite.prepare('SELECT alias FROM project_aliases WHERE project_key = ?').get(created.project_key).alias, expectedName);
 });
+
+test('host tool service enforces send_to_session create circuit breaker for concurrency and delegation depth', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-tools-breaker-'));
+  const sqlite = new Database(':memory:');
+  const createTable = table => {
+    const columns = Object.values(getTableColumns(table)).map(col =>
+      `"${col.name}" ${col.getSQLType()}${col.primary ? ' PRIMARY KEY' : ''}`);
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(', ')})`);
+  };
+  for (const table of [sessions, botSessionLinks, botProfiles, projectAliases, recentWorkdirs]) createTable(table);
+  const now = Date.now();
+  const insertSession = (id, createdBySession = null) => {
+    sqlite.prepare(
+      'INSERT INTO sessions (id, title, agent_kind, model, working_dir, created_at, updated_at, status, source, created_by_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(id, id, 'pi', 'm', profile, now, now, 'active', 'desktop', createdBySession ? JSON.stringify(createdBySession) : null);
+  };
+  insertSession('s0');
+  insertSession('s1', { kind: 'session', sessionId: 's0' });
+  insertSession('s2', { kind: 'session', sessionId: 's1' });
+  insertSession('s3', { kind: 'session', sessionId: 's2' });
+  insertSession('s4', { kind: 'session', sessionId: 's3' });
+  configureHostOwner({ userDataDir: profile, ownerId: 'breaker-owner' });
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'breaker-owner');
+
+  let running = 64;
+  let calls = 0;
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({
+    profileDir: profile,
+    ownerId: 'breaker-owner',
+    owner: () => getActiveDataOwnerPushStamp(),
+    current: () => true,
+    deviceId: () => 'host-dev-1',
+    getGhost: () => null,
+    getSession: () => undefined,
+    confirmations,
+    taskActions: {
+      input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }),
+    },
+    countRunningSessions: () => running,
+    groupTasks: async ({ targetSessionId }) => {
+      calls += 1;
+      return {
+        ok: true,
+        targetSessionId: targetSessionId ?? `created-${calls}`,
+        agentKind: 'pi',
+        wakeKind: targetSessionId ? 'queued' : 'created',
+        targetTitle: 'ok',
+        targetLastUserSendAt: null,
+      };
+    },
+    t: key => key,
+  });
+  const helperRoot = service.providers.find(p => p.name === 'cindy_helper').toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 's0',
+  });
+  const helperDeep = service.providers.find(p => p.name === 'cindy_helper').toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 's4',
+  });
+  t.after(async () => {
+    await helperRoot.close();
+    await helperDeep.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const body = result => JSON.parse(result.content[0].text);
+
+  const blockedConcurrency = body(await helperRoot.call('send_to_session', { message: 'create while busy' }));
+  assert.equal(blockedConcurrency.ok, false);
+  assert.equal(blockedConcurrency.errorCode, 'RATE_LIMITED');
+  assert.equal(blockedConcurrency.data.breaker_reason, 'concurrency_limit');
+  assert.equal(calls, 0);
+
+  const existingAllowed = body(await helperRoot.call('send_to_session', { target_session_id: 's1', message: 'existing ok' }));
+  assert.equal(existingAllowed.ok, true);
+  assert.equal(calls, 1);
+
+  running = 0;
+  const recoveredCreate = body(await helperRoot.call('send_to_session', { message: 'create after idle' }));
+  assert.equal(recoveredCreate.ok, true);
+  assert.equal(calls, 2);
+
+  const blockedDepth = body(await helperDeep.call('send_to_session', { message: 'create too deep' }));
+  assert.equal(blockedDepth.ok, false);
+  assert.equal(blockedDepth.errorCode, 'RATE_LIMITED');
+  assert.equal(blockedDepth.data.breaker_reason, 'delegation_depth_limit');
+  assert.equal(blockedDepth.data.current, 4);
+  assert.equal(blockedDepth.data.limit, 4);
+  assert.equal(calls, 2);
+});

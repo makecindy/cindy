@@ -7633,6 +7633,10 @@ export function listInTurnSessionIds(maker?: Pick<Maker, 'listActiveSessions'> |
   return collectInTurnSessionIds(sessionTurnActivityTracker, maker?.listActiveSessions() ?? []);
 }
 
+export function countInTurnSessions(): number {
+  return listInTurnSessionIds(getMakerIfReady()).length;
+}
+
 let goalClearObserver: ((sessionId: string) => void) | null = null;
 export function setGoalClearObserver(observer: ((sessionId: string) => void) | null): void {
   goalClearObserver = observer;

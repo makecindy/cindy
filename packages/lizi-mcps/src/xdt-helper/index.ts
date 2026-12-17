@@ -49,6 +49,20 @@ export {
   type SendToSessionCreateDeduplicatorOptions,
 } from './sendToSessionCreateIdempotency.js';
 export {
+  computeSendToSessionMaxConcurrentRunning,
+  createSendToSessionCreateBreaker,
+  DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS,
+  formatSendToSessionCreateBreakerMessage,
+  type DynamicConcurrencyEstimateInput,
+  type SendToSessionCreateBreaker,
+  type SendToSessionCreateBreakerLimits,
+  type SendToSessionCreateBreakerOptions,
+  type SendToSessionCreateBreakerReason,
+  type SendToSessionCreateBreakerRejection,
+  type SendToSessionCreateBreakerRunInput,
+  type SendToSessionCreateBreakerTrippedEvent,
+} from './sendToSessionCreateBreaker.js';
+export {
   registerArchiveSessionsTool,
   registerUnarchiveSessionsTool,
   registerPinSessionsTools,
