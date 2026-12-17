@@ -1780,7 +1780,8 @@ export function createInputQueue(deps) {
             await awaitPreviousWriterSnapshot(id, state, admission, check);
             checkNew?.();
             state.lastUserActionAt = Date.now();
-            if (!authorizedQuietHandoff) noteQuietArchiveUserAction(id);
+            const workerReport = prepared.item.origin?.kind === 'orca' && Boolean(prepared.item.orcaReportDelivery);
+            if (!authorizedQuietHandoff && !workerReport) noteQuietArchiveUserAction(id);
             let handoffSteerFallbackReason;
             if (handoff?.delivery === 'steer') {
               const steerOutcome = await attemptHandoffSteer({

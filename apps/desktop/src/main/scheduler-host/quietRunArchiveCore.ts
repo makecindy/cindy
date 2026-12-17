@@ -131,7 +131,6 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
           }
         }
 
-        if (attempt?.userActionsUnchanged && !attempt.afterCollaboration) return;
         const superseded = new Error('Quiet round no longer owns the idle task');
         const beforeWrite = () => {
           ports.assertOwner?.();

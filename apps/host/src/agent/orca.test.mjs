@@ -513,7 +513,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       async stop() { input.beginStop(); await orca.close(); await host.stop(); await input.dispose(); } };
   }
   runtime = await start();
-  await t.test('native quiet handoffs archive once after collaboration across a runtime rebuild', async t => {
+  await t.test('native quiet handoff archives an unattended Lead', async t => {
     setSessionRouteLockImplementation(withSendToSessionLock);
     t.after(() => {
       onQuietSilentTurnArchive = undefined;
@@ -563,6 +563,83 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       runtime.terminal(session, 'done', { result: 'done', raw: { id: randomUUID(), status: 'completed' } });
       await until(() => !runtime.input.isTurnRunning(session.id));
     };
+    const waitForArchive = async (id, previous) => {
+      await until(() => archives.has(id) && archives.get(id) !== previous);
+      await archives.get(id);
+    };
+    await t.test('archives a new task without a team in the first quiet turn and writes terminal status once', async t => {
+      const id = randomUUID();
+      const tx = t.mock.method(db, 'tx');
+      await settle(await dispatch(id, true));
+      await waitForArchive(id);
+      assert.equal(status(id), 'archived');
+      const terminalWrites = tx.mock.calls.filter(({ arguments: [name, args] }) =>
+        name === 'sessions.setTerminalStatus' && args.sessionId === id);
+      assert.deepEqual(terminalWrites.map(({ arguments: [, { status }] }) => status), ['archived']);
+      assert.deepEqual(published.filter(sessionId => sessionId === id), [id]);
+    });
+
+    await t.test('a durably queued Worker report preserves the confirmed deferral and is stored once', async () => {
+      const id = randomUUID();
+      const first = await dispatch(id, true);
+      const team = await fromAgent(runtime.mcp, id, 'start_team', { worker_permission_mode: 'auto' });
+      assert.equal(team.ok, true, JSON.stringify(team));
+      const worker = await fromAgent(runtime.mcp, id, 'create_worker', {
+        agent: 'codex', model: model.id, provider_id: provider.id, role: 'reviewer', label: 'quiet-report-worker',
+      });
+      assert.equal(worker.ok, true, JSON.stringify(worker));
+      await until(() => !runtime.input.isTurnRunning(worker.worker_session_id));
+      const assignment = await fromAgent(runtime.mcp, id, 'send_to_worker', {
+        target_session_id: worker.worker_session_id, message: 'Review the change',
+      });
+      assert.equal(assignment.ok, true, JSON.stringify(assignment));
+      const workerSession = await until(() => {
+        const session = runtime.maker.getSession(worker.worker_session_id);
+        return session?.isTurnRunning() && session;
+      });
+      await settle(first);
+      await waitForArchive(id);
+      assert.equal(status(id), 'active');
+      const initialArchive = archives.get(id);
+      await runtime.input.closeRuntime(id);
+
+      const orcaQueue = runtime.input.orcaCoordinator();
+      const lockId = 'capture-durable-worker-report';
+      const messageCount = clientId => sql.prepare('SELECT COUNT(*) AS count FROM messages WHERE session_id = ? AND client_id = ?')
+        .get(id, clientId).count;
+      let reportClientId;
+      orcaQueue.setInteractionLock(id, lockId, true);
+      try {
+        const response = await runtime.mcp.bridge.invokeTool({
+          sessionId: worker.worker_session_id, agentKind: 'codex', mcpCallerAttested: true,
+          mcpCallerKind: 'root', vendorOptions: workerSession.options.vendorOptions,
+        }, 'send_to_lead', { worker_id: worker.worker_id, message: 'Queued review result' });
+        const report = JSON.parse(response.content[0].text);
+        assert.equal(report.ok, true, JSON.stringify(report));
+        const pending = (await loadAgentInputQueueSnapshot(id)).filter(item => item.orcaReportDelivery?.workerId === worker.worker_id);
+        assert.equal(pending.length, 1);
+        assert.equal(pending[0].origin?.senderSessionId, worker.worker_session_id);
+        reportClientId = pending[0].clientId;
+        assert.equal(messageCount(reportClientId), 0);
+      } finally {
+        orcaQueue.setInteractionLock(id, lockId, false);
+      }
+      const reportTurn = await until(() => {
+        const session = runtime.maker.getSession(id);
+        return session?.isTurnRunning() && session;
+      });
+      await settle(reportTurn);
+      assert.equal(messageCount(reportClientId), 1);
+      assert.equal(archives.get(id), initialArchive);
+      await settle(workerSession);
+      assert.equal((await runtime.orca.endTeam(id)).ok, true);
+      await settle(await dispatch(id));
+      await waitForArchive(id, initialArchive);
+      assert.equal(status(id), 'archived');
+      assert.equal(messageCount(reportClientId), 1);
+      assert.deepEqual(published.filter(sessionId => sessionId === id), [id]);
+    });
+
     for (const source of ['authorized', 'user takeover', 'unknown']) {
       const id = randomUUID();
       const first = await dispatch(id, true);
@@ -600,10 +677,9 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         assert.equal(status(id), 'active');
         assert.equal(published.includes(id), false);
       } else {
-        await until(() => archives.get(id) !== previousArchive);
-        await archives.get(id);
+        await waitForArchive(id, previousArchive);
         assert.equal(status(id), 'archived');
-        assert.deepEqual(published, [id]);
+        assert.deepEqual(published.filter(sessionId => sessionId === id), [id]);
       }
     }
   });
