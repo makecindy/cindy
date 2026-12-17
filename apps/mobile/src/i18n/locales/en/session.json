@@ -1167,6 +1167,8 @@
       "gone": "The restore branch no longer exists, so it cannot be restored in the app",
       "noWorktree": "This session has no restorable worktree",
       "referencesUnverified": "Could not verify whether another session still uses this worktree",
+      "inUse": "Another session is still using this worktree",
+      "stateChanged": "The worktree changed after it was saved, so it was left untouched to avoid overwriting anything",
       "gitError": "Git could not recreate this worktree",
       "unknown": "Unknown error"
     },

@@ -1167,6 +1167,8 @@
       "gone": "所复之分支已不存，不能于产品内复之",
       "noWorktree": "此差事无可复之 worktree",
       "referencesUnverified": "未能查明他务是否仍用此 worktree",
+      "inUse": "他务仍用此 worktree",
+      "stateChanged": "此 worktree 存后已变，为免覆写，姑仍其旧",
       "gitError": "Git 不能重建此 worktree",
       "unknown": "未知之谬"
     },
