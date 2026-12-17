@@ -35,7 +35,7 @@ import type {
 } from '../types/capabilities.js';
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
 import { NotSupportedError } from '../types/capabilities.js';
-import type { AgentCredentialMode, AuthLoginOptions } from '../interfaces/auth-adapter.js';
+import type { AgentCredentialMode, AuthLoginOptions, CodexAccountReadRetryIdentity } from '../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 import type {
   MemoryStatus,
@@ -1552,6 +1552,7 @@ export type AgentMcpSyncResult =
   | { status: 'unsupported' };
 
 export interface AgentSessionHandle {
+  revalidateCodexAccountReadRetry?(identity: CodexAccountReadRetryIdentity): Promise<() => void>;
   setSubscriptionTurnGuard?(admit: () => AbortSignal | undefined): void;
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;

@@ -125,7 +125,7 @@ import {
 import { claudeQuotaWindowResets, compareClaudeQuotaWindows, type ClaudeQuotaWindowResets } from './claudeTokenAccountCheck.js';
 import {
   CodexAccountReadDeferred, AccountServiceUnreachableError, isAccountServiceUnreachable,
-  codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged,
+  codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged, type CodexAccountReadRetryIdentity,
 } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { mapCodexAppServerModelsToCatalog, mapCodexModelsToCatalog } from '../maker-host/codexModelMapping.js';
@@ -3462,7 +3462,8 @@ export interface SubscriptionAccountLease {
   account?: NativeSubscriptionAccount;
   apiConnectionId?: string;
   assertDispatchable(model?: string): void;
-  revalidateCodexAccountReadRetry?(): Promise<() => void>;
+  assertCodexAccountReadRetryStartup?(): void;
+  revalidateCodexAccountReadRetry?(identity: CodexAccountReadRetryIdentity): Promise<() => void>;
   verifyLinkedLogin?(): Promise<void>;
   logicalModel?(wireModel: string): string;
   accountId: string;
@@ -3560,8 +3561,7 @@ export async function acquireSubscriptionAccount(
       options = { ...options, accountId: own };
   }
   const pinnedTarget = options.accountId ?? binding?.accountId;
-  const retryAttempt = !control && !options.dryRun ? codexAccountReadRetryAttempt.getStore() : undefined;
-  const retryIdentity = retryAttempt?.identity;
+  const retryIdentity = !control && !options.dryRun ? codexAccountReadRetryAttempt.getStore()?.identity : undefined;
   if (retryIdentity && (provider !== 'openai' || agent !== 'codex' || options.remote || !options.resuming
     || retryIdentity.owner !== state.owner || retryIdentity.providerId !== ref.providerId
     || retryIdentity.accountId !== pinnedTarget || !keys.includes(retryIdentity.nativeKey))) {
@@ -3920,6 +3920,9 @@ export async function acquireSubscriptionAccount(
       state.weightCounters.set(selectionProvider, applyRouteWeightStep(state.weightCounters.get(selectionProvider), weightStep));
     changed(provider, undefined, 'load');
   }
+  const liveCodexAccountKey = provider === 'openai' && !api && agent === 'codex' && !control
+    && !options.remote && options.resuming && pinnedTarget === selected
+    ? snapshots.get(selected)?.accountKey : undefined;
   let released = false;
   let handedOff = false;
   let currentModel = model;
@@ -3930,9 +3933,6 @@ export async function acquireSubscriptionAccount(
   };
   const assertCurrent = (targetModel = currentModel, modelSwitch = false) => {
     assertOwner(state);
-    if (retryIdentity && codexAccountReadRetryAttempt.getStore() === retryAttempt) {
-      assertRetryCredential(retryIdentity.accountKey, retryCredentialCurrent);
-    }
     const current = readPool(provider);
     if (api) {
       const member = apiKeyPoolMember(selected);
@@ -4068,15 +4068,31 @@ export async function acquireSubscriptionAccount(
     } : {}),
     assertDispatchable,
     ...(retryIdentity ? {
-      revalidateCodexAccountReadRetry: async () => {
-        const credentialCurrent = await readRetryCredentialGuard(selected, retryIdentity.accountKey);
-        const assertDispatchableRetry = () => {
+      assertCodexAccountReadRetryStartup: () => {
+        const credentialCurrent = retryCredentialCurrent;
+        retryCredentialCurrent = undefined;
+        assertDispatchable();
+        assertRetryCredential(retryIdentity.accountKey, credentialCurrent);
+      },
+    } : {}),
+    ...(liveCodexAccountKey ? {
+      revalidateCodexAccountReadRetry: async (identity: CodexAccountReadRetryIdentity) => {
+        if (identity.owner !== state.owner || identity.providerId !== ref.providerId || identity.accountId !== selected
+          || identity.accountKey !== liveCodexAccountKey || !keys.includes(identity.nativeKey)) {
+          throw codexAccountReadRetryIdentityChanged();
+        }
+        const assertBindingCurrent = () => {
           assertDispatchable();
-          assertRetryCredential(retryIdentity.accountKey, credentialCurrent);
-          if (keys.some(key => {
+          if (released || directoryFor(provider, selected) !== accountConfigDir || keys.some(key => {
             const binding = readAccountBinding(key, provider);
-            return binding?.accountId !== selected || (binding.via ?? provider) !== retryIdentity.providerId;
+            return binding?.accountId !== selected || (binding.via ?? provider) !== identity.providerId;
           })) throw codexAccountReadRetryIdentityChanged();
+        };
+        assertBindingCurrent();
+        const credentialCurrent = await readRetryCredentialGuard(selected, identity.accountKey);
+        const assertDispatchableRetry = () => {
+          assertBindingCurrent();
+          assertRetryCredential(identity.accountKey, credentialCurrent);
         };
         assertDispatchableRetry();
         return assertDispatchableRetry;

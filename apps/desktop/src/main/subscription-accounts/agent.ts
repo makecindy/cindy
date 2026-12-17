@@ -258,6 +258,7 @@ function wrapHandle(
   const modelForEngine = (id: string) => lease.apiConnectionId && agent ? apiKeyEngineModel(id, agent) : id;
   return new Proxy(handle, {
     get(target, property) {
+      if (property === 'revalidateCodexAccountReadRetry') return lease.revalidateCodexAccountReadRetry;
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (cleanupPending) throw new Error('Subscription account runtime is closing');
@@ -540,9 +541,9 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
         };
       if (property === 'startSession')
         return async (options: StartSessionOptions) => {
-          const retryAttempt = codexAccountReadRetryAttempt.getStore();
+          const retryIdentity = codexAccountReadRetryAttempt.getStore()?.identity;
           const startLegacy = async () => {
-            if (retryAttempt) throw new AgentStartupStoppedError(codexAccountReadRetryIdentityChanged());
+            if (retryIdentity) throw new AgentStartupStoppedError(codexAccountReadRetryIdentityChanged());
             const owner = activeOwnerScopeKey();
             const provider = await providerFor(target, options, auth, true);
             assertOwnerCurrent(owner);
@@ -718,9 +719,10 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               );
               if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
               assertReselection?.();
-              if (retryAttempt) {
+              if (retryIdentity) {
                 try {
-                  current.assertDispatchable();
+                  if (!current.assertCodexAccountReadRetryStartup) throw codexAccountReadRetryIdentityChanged();
+                  current.assertCodexAccountReadRetryStartup();
                 } catch (error) {
                   throw new AgentStartupStoppedError(error);
                 }
@@ -738,12 +740,6 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
                 }
               } : undefined);
               if (reselection && reselectionTask) await finishCodexSourceReselection(reselectionTask, reselection);
-              if (retryAttempt && current.revalidateCodexAccountReadRetry) {
-                retryAttempt.admission = {
-                  assertDispatchable: current.assertDispatchable,
-                  revalidate: current.revalidateCodexAccountReadRetry,
-                };
-              }
               return guardAccountSwitch(wrapHandle(handle, current, unregister, options.model,
                 target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? target.kind : undefined,
                 current.apiConnectionId || mixedOpenAiPool ? poolTurn : undefined), target, {

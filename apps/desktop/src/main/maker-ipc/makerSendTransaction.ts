@@ -9,7 +9,7 @@ import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttem
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import {
   CodexAccountReadDeferred, codexAccountReadRetryAttempt, codexAccountReadRetryIdentities,
-  codexAccountReadRetryIdentityChanged, type CodexAccountReadRetryAdmission, type CodexAccountReadRetryIdentity,
+  codexAccountReadRetryIdentityChanged,
 } from '../subscription-accounts/accountServiceError.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
@@ -321,6 +321,7 @@ function isSessionUnavailableError(err: unknown): boolean {
 export interface MakerSendTransactionSession {
   readonly agentDeviceId?: string | null;
   readonly sdkSessionId?: string;
+  revalidateCodexAccountReadRetry?: Session['revalidateCodexAccountReadRetry'];
   readonly capabilities?: Session['capabilities'];
   readonly stablePermissionModeState?: Session['stablePermissionModeState'];
   readonly stablePlanModeState?: Session['stablePlanModeState'];
@@ -868,11 +869,6 @@ export function attachSessionReferenceReadNoteToWireMessage(
 }
 
 export function createMakerSendTransaction(deps: MakerSendTransactionDeps): MakerSendTransaction {
-  const codexRetrySessions = new WeakMap<MakerSendTransactionSession, {
-    identity: CodexAccountReadRetryIdentity;
-    revalidate: CodexAccountReadRetryAdmission['revalidate'];
-  }>();
-
   async function loadExtraDirsIfNeeded(
     sessionId: string,
     opts: CreateOpts,
@@ -1747,10 +1743,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         recovery?.onReplacementSession(sess);
       }
 
-      const codexReadRetry = codexAccountReadRetryAttempt.getStore();
+      const identity = codexAccountReadRetryAttempt.getStore()?.identity;
       let assertCodexReadRetryDispatchable: (() => void) | undefined;
-      if (codexReadRetry) {
-        const { identity, admission } = codexReadRetry;
+      if (identity) {
         const current = sess;
         const assertSessionCurrent = () => {
           if (deps.getSession(sessionId) !== current || isClosingOrClosedSession(current)
@@ -1759,20 +1754,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         };
         try {
           assertSessionCurrent();
-          let assertAccountDispatchable: () => void;
-          if (admission) {
-            assertAccountDispatchable = admission.assertDispatchable;
-          } else {
-            const admitted = codexRetrySessions.get(current);
-            if (admitted?.identity !== identity) throw codexAccountReadRetryIdentityChanged();
-            assertAccountDispatchable = await admitted.revalidate();
-          }
+          const assertAccountDispatchable = await current.revalidateCodexAccountReadRetry?.(identity);
+          if (!assertAccountDispatchable) throw codexAccountReadRetryIdentityChanged();
           assertCodexReadRetryDispatchable = () => {
             assertSessionCurrent();
             assertAccountDispatchable();
           };
           assertCodexReadRetryDispatchable();
-          if (admission) codexRetrySessions.set(current, { identity, revalidate: admission.revalidate });
         } catch (error) {
           const message = startupFailureMessage(error, codexAccountReadRetryIdentityChanged().message);
           return toCompatibleMakerSendResult(createHostSendFailure('LAZY_CREATE_FAILED', message));
