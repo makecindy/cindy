@@ -1619,13 +1619,18 @@ describe('maker SEND transaction', () => {
     },
   );
 
-  it.each(['missing', 'cancelled', 'failed', 'stale'] as const)(
+  it.each(['missing', 'cancelled', 'failed', 'stale', 'prepare', 'reconcile', 'check-handoff', 'abort-recovery'] as const)(
     'recovers only a stopped local ACP load for the current missing session: %s', async mode => {
       const session = createSession({ agentKind: 'acp' });
       const controller = new AbortController();
       let nativeId: string | undefined = 'old';
       let handoff: string | null = null;
       const rebuild = vi.fn(async () => {
+        if (mode === 'prepare') throw new Error('private history');
+        if (mode === 'abort-recovery') {
+          controller.abort(new Error('private cancellation reason'));
+          controller.signal.throwIfAborted();
+        }
         nativeId = undefined;
         handoff = 'retained-history';
       });
@@ -1641,9 +1646,15 @@ describe('maker SEND transaction', () => {
       const { deps } = createDeps({
         getSession: () => undefined,
         bootstrapSession,
-        reconcileCreateOptsWithDb: async (_, opts) => { opts.resumeSessionId = nativeId; },
+        reconcileCreateOptsWithDb: async (_, opts) => {
+          if (mode === 'reconcile' && handoff) throw new Error('private plugin data');
+          opts.resumeSessionId = nativeId;
+        },
         prepareMissingAcpSession: rebuild,
-        peekPendingHandoff: async () => handoff,
+        peekPendingHandoff: async () => {
+          if (mode === 'check-handoff' && handoff) throw new Error(handoff);
+          return handoff;
+        },
         consumePendingHandoff: () => { handoff = null; },
       }, session);
       const transaction = createMakerSendTransaction(deps);
@@ -1652,7 +1663,10 @@ describe('maker SEND transaction', () => {
       }, { signal: controller.signal, persistUserMessage: { clientId: text, content: text } });
       const result = await send('continue-now');
       expect(result.accepted).toBe(mode === 'missing');
-      expect(rebuild).toHaveBeenCalledTimes(mode === 'missing' ? 1 : 0);
+      expect(rebuild).toHaveBeenCalledTimes(['cancelled', 'failed', 'stale'].includes(mode) ? 0 : 1);
+      const warning = 'send: ACP history recovery failed';
+      const diagnostics = vi.mocked(deps.log.warn).mock.calls.filter(([message]) => message === warning);
+      expect(diagnostics).toEqual(['prepare', 'reconcile', 'check-handoff'].includes(mode) ? [[warning, { stage: mode }]] : []);
       if (mode !== 'missing') {
         expect(session.send).not.toHaveBeenCalled();
         return;
