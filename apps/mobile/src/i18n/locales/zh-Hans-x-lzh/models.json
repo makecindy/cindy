@@ -12,6 +12,7 @@
     "searchAccessibility": "寻模型",
     "searchPlaceholder": "寻模型…",
     "noResults": "无相合之模型",
+    "capabilitiesRetryExhausted": "未能核实任务所用之机可运行何种模型，请再试。",
     "emptyDefault": "暂无可用之模型",
     "loadingDefault": "方载模型…",
     "subscriptionBadge": "订",

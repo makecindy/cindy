@@ -12,6 +12,7 @@
     "searchAccessibility": "Search models",
     "searchPlaceholder": "Search models…",
     "noResults": "No matching models",
+    "capabilitiesRetryExhausted": "Couldn’t check which models the task computer can run. Try again.",
     "emptyDefault": "No models available",
     "loadingDefault": "Loading models…",
     "subscriptionBadge": "Subscription",

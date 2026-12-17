@@ -12,6 +12,7 @@
     "searchAccessibility": "모델 검색",
     "searchPlaceholder": "모델 검색…",
     "noResults": "일치하는 모델이 없습니다",
+    "capabilitiesRetryExhausted": "작업 컴퓨터에서 실행할 수 있는 모델을 확인하지 못했어요. 다시 시도해 주세요.",
     "emptyDefault": "사용 가능한 모델이 없습니다",
     "loadingDefault": "모델을 불러오는 중…",
     "subscriptionBadge": "구독",

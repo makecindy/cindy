@@ -12,6 +12,7 @@
     "searchAccessibility": "Cari model",
     "searchPlaceholder": "Cari model…",
     "noResults": "Tidak ada model yang cocok",
+    "capabilitiesRetryExhausted": "Tidak dapat memeriksa model yang bisa dijalankan komputer tugas. Coba lagi.",
     "emptyDefault": "Belum ada model yang tersedia",
     "loadingDefault": "Memuat model…",
     "subscriptionBadge": "Langganan",

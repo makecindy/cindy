@@ -12,6 +12,7 @@
     "searchAccessibility": "Rechercher des modèles",
     "searchPlaceholder": "Rechercher des modèles…",
     "noResults": "Aucun modèle correspondant",
+    "capabilitiesRetryExhausted": "Impossible de vérifier quels modèles l’ordinateur de la tâche peut exécuter. Réessayez.",
     "emptyDefault": "Aucun modèle disponible",
     "loadingDefault": "Chargement des modèles…",
     "subscriptionBadge": "Abonnement",
