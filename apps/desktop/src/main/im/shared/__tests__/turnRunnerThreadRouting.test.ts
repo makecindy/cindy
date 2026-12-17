@@ -1962,6 +1962,31 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('transpond finalize failed')));
   });
 
+  it.each([
+    ['wechat', 'DELIVERY_UNKNOWN', 0],
+    ['wechat', 'SEND_REJECTED', 2],
+    ['slack', 'DELIVERY_UNKNOWN', 2],
+  ] as const)('reports both %s background failures but skips only recorded receipt warnings (%s)', async (channel, code, warnings) => {
+    const notice = vi.fn(async () => {});
+    runner = createTurnRunner({
+      ...fakeAdapter,
+      channel,
+      output: { kind: 'chunked-text', im: fakeAdapter.im, commitFinal: vi.fn() },
+      reportDeliveryFailure: notice,
+    }, fakeRepo, fakeCards);
+    for (const sessionId of ['first-receipt', 'second-receipt']) {
+      const harness = makeSessionHarness(sessionId);
+      mocks.slackIm.sendMarkdownText.mockRejectedValueOnce(Object.assign(new Error('send failed'), { code }));
+      runner.attachSessionOutput(harness.session, 'U1', undefined, 'other-task');
+      harness.emit({ type: 'text', data: { text: 'result', isFinal: true } });
+      harness.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(notice).toHaveBeenCalledWith(sessionId));
+    }
+    expect(notice).toHaveBeenCalledTimes(2);
+    const failures = mocks.logger.warn.mock.calls.filter(([message]) => String(message).includes('transpond finalize failed'));
+    expect(failures).toHaveLength(warnings);
+  });
+
   it('records an unconfirmed background delivery once on the original task', async () => {
     const notice = vi.fn(async () => {});
     runner = createTurnRunner({ ...fakeAdapter, reportDeliveryFailure: notice }, fakeRepo, fakeCards);
