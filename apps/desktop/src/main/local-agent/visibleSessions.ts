@@ -5,6 +5,7 @@ export const localAgentPermissionMode = 'bypassPermissions';
 
 export interface LocalAgentVisibleSessionHost {
   released(sessionId: string): void;
+  dispatch?(session: Session, send: (beforeStart: () => Promise<void>) => ReturnType<Session['send']>): ReturnType<Session['send']>;
   open(options: CreateSessionOptions): Promise<Session>;
   persistInput(
     sessionId: string,

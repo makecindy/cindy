@@ -14,7 +14,7 @@ import { getHostDocumentLifetime, requireHostWindowBinding } from '../../ipc/doc
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { DocumentRegistration } from '../../assembly/request-document.js';
 import type { HostWindowEndorsement } from '../../host-confirmations.js';
-import { captureSessionRequest } from './helpAskRuntime.js';
+import { captureSessionRequest, type SessionRequestScope } from './helpAskRuntime.js';
 import { createLocalAgentConsent } from './localAgentConsentCore.js';
 import { createLocalAgentReadOwner, type LocalAgentReadPorts } from './localAgentReadOwner.js';
 
@@ -22,6 +22,8 @@ import type { Maker } from '@cindy/maker-core';
 import { createLocalAgentVisibleHost, type LocalAgentVisiblePorts } from './localAgentVisibleCore.js';
 
 export interface LocalAgentHostPorts extends Omit<LocalAgentReadPorts, 'current'> {
+  captureDocument(...args: Parameters<LocalAgentReadPorts['captureDocument']>): SessionRequestScope | null;
+  writeRefused(): boolean;
   graph(): { maker: LocalAgentEnvironment['maker'] & Pick<Maker, 'createSession' | 'getSession'> } | null;
   environment: Pick<LocalAgentEnvironment, 'providers' | 'remoteModels' | 'routing' | 'message' | 'warn' | 't' | 'version'>;
   visible: LocalAgentVisiblePorts | undefined;
@@ -47,7 +49,7 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
   const { visible, environment, instance } = ports;
   if (!dataOwnerId || db.userId !== dataOwnerId || !maker || !visible ||
       !maker.createSession || !maker.getSession || !visible.persistFields || !visible.insert ||
-      !visible.pending || !visible.wire || !visible.publish || !visible.drain || !visible.window ||
+      !visible.pending || !visible.wire || !visible.attempt || !visible.reserve || !visible.publish || !visible.drain || !visible.window ||
       !environment.providers || !environment.remoteModels || !environment.routing) deny();
   const scope = createHash('sha256').update(`${session.mode}:${dataOwnerId}`).digest('hex');
   const abort = new AbortController();
@@ -66,7 +68,7 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
     assertInstalled();
   };
   const valid = () => {
-    try { assertLive(); lease.assertCurrent(); return true; } catch { return false; }
+    try { assertLive(); lease.assertCurrent(); return !ports.writeRefused(); } catch { return false; }
   };
   if (!valid()) deny();
   const consent = createLocalAgentConsent();
@@ -113,7 +115,8 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
         binding.connectionGeneration !== proof.connectionGeneration || registration.signal.aborted) deny();
     return binding;
   };
-  const capture: LocalAgentReadPorts['captureDocument'] = (ctx, delivery) => {
+  const capture = (ctx: HostIpcHandlerContext, delivery: Pick<SessionRequestScope, 'assertCurrent'>) => {
+    if (ports.writeRefused()) deny();
     const scope = ports.captureDocument(ctx, delivery) ?? deny();
     checkWindow(ctx, scope.registration);
     return scope;
@@ -153,11 +156,11 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
     },
   });
   function request(ctx: HostIpcHandlerContext, main: boolean) {
-    const doc = capture(ctx, { assertCurrent: assertLive }) ?? deny();
+    const doc = capture(ctx, { assertCurrent: assertLive });
     const { registration } = doc;
     const generation = ports.holdGeneration();
     const lifetime = getHostDocumentLifetime(ctx);
-    const access = captureSessionRequest(ports, ctx, { ...doc, assertBeforeCommit: lease.assertCurrent }, () => {
+    const access = captureSessionRequest(ports, ctx, doc, () => {
       const binding = checkWindow(ctx, registration);
       if (lifetime.aborted || (main && binding.windowRole !== 'main')) deny();
     });

@@ -631,7 +631,9 @@ export async function openLocalAgentRuntime(
         turnInputs.push(sending);
         void (async () => {
           try {
-            const result = await handle.send(wireMessage(sending), visibleHost ? {
+            const target = handle;
+            const send = (beforeProviderStart?: () => Promise<void>) => target.send(wireMessage(sending), visibleHost ? {
+              beforeProviderStart,
               onAccepted: (signal) =>
                 visibleHost.persistInput(
                   sessionId,
@@ -645,6 +647,10 @@ export async function openLocalAgentRuntime(
                   block => images.get(block),
                 ),
             } : undefined);
+            const result = visibleHost?.dispatch ? await visibleHost.dispatch(target, beforeStart => {
+              assertCurrent(current);
+              return send(beforeStart);
+            }) : await send();
             if (!result.accepted) await discard(sending);
             assertSendDispatched(result, 'local-agent/send');
           } finally {

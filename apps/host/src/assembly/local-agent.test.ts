@@ -28,15 +28,17 @@ import { LOCAL_AGENT_IPC } from '../../../../packages/maker-shared/src/hostIpcEn
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../desktop/src/main/hostWindowRoleCore.js';
 import { localAgentRegistration, relayLocalAgentConfirmations } from '../../../desktop/src/main/local-agent/attachedCore.js';
-import { assembleLocalAgent } from './local-agent.js';
+import { assembleLocalAgent, captureLocalAgentServices } from './local-agent.js';
 import type { LocalAgentHostPorts } from '../agent/wave4/localAgentHostCore.js';
 
 import type { Session } from '@cindy/maker-core';
 import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
-import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.js';
+import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import { localAppToolPolicy, takeOverLocalAgentVisibleSession } from '../../../desktop/src/main/local-agent/visibleSessions.js';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, isScheduledDeviceAgentTask } from '../agent/send-preflight.js';
 import { createHostMessageStore } from '../message-store.js';
 import { createHostAgentHandoffPending } from '../agent/handoff-pending.js';
 
@@ -58,7 +60,7 @@ async function fixture(t: TestContext, packaged = false, visible = false) {
   });
 
   const state = {
-    active: true, held: false, generation: 0, after: undefined as (() => void) | undefined,
+    active: true, held: false, draining: false, generation: 0, after: undefined as (() => void) | undefined,
   };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.ok(state.active); },
@@ -100,6 +102,7 @@ async function fixture(t: TestContext, packaged = false, visible = false) {
   const pending = createHostAgentHandoffPending({ ...store, log: { warn: () => assert.fail() } });
   let live: Session | undefined;
   const accepted = Promise.withResolvers<() => Promise<void>>();
+  const output = new EventEmitter();
   const ready = { created: () => {}, window: () => {} };
   const maker: NonNullable<ReturnType<LocalAgentHostPorts['graph']>>['maker'] = {
     getSession: id => live?.id === id ? live : undefined,
@@ -114,33 +117,73 @@ async function fixture(t: TestContext, packaged = false, visible = false) {
       ready.created();
       const session = {
         id, sdkSessionId: 'native', agentKind: 'codex',
-        setInteractionListener() {}, onEvent: () => () => {}, onStatusChange: () => () => {},
+        setInteractionListener() {},
+        getObservedCurrentTurnTerminal: () => ({ kind: 'none' }),
+        beginTurnContinuationWait: () => null,
+        onEvent(listener: () => void) {
+          output.on('event', listener);
+          return () => output.off('event', listener);
+        },
+        onStatusChange(listener: () => void) {
+          output.on('status', listener);
+          return () => output.off('status', listener);
+        },
+        instanceId: randomUUID(), getTurnGeneration: () => 1, isTurnRunning: () => false,
         hasRecyclableProjectResourceDrift: () => false,
-        async send(_message: unknown, opts: { onAccepted(): Promise<void> }) {
+        async send(_message: unknown, opts: { beforeProviderStart?(): Promise<void>; onAccepted(): Promise<void> }) {
+          await opts.beforeProviderStart?.();
           accepted.resolve(opts.onAccepted);
           return { accepted: true };
         },
-        async close() { if (live?.id === id) live = undefined; },
+        async close() {
+          if (live?.id === id) live = undefined;
+          output.emit('status', 'closed');
+        },
       } as unknown as Session;
       live = session;
       return session;
     },
     listAvailableAgents: () => [], startLocalAgentSession: async () => assert.fail(), recyclePiRuntimeIfResourcesDrifted: async () => assert.fail(),
   };
+  const events = createEventHub();
+  events.subscribe(publish);
+  const insert = createHostMessageStore(store);
+  const inputQueue = createInputQueue({
+    hub: events, getOwner: getCurrentDbClientSnapshot, getMaker: () => maker, pendingHandoff: pending,
+    readSession: async (id: string) => ({ id, status: 'active', agentKind: 'codex', workingDir: root }),
+    persistMessage: insert, readAuthorizationHistory: async () => [], sent: () => {}, admitLocalRoute: async () => {},
+  });
+  cleanup.push(() => inputQueue.dispose());
   let graph = { maker };
   const current = () => !!getCurrentDbClientSnapshot();
-  const controllers = createHostConfirmations({ current, onRegistered(reg, proof) { agent.registered(reg, proof); } });
-  const ports: LocalAgentHostPorts = {
-    graph: () => graph, signal: stop.signal, holdGeneration: () => state.generation, admission: () => lease,
+  const deny = (): never => assert.fail('Unrelated owner operation');
+  const owners = createWave4RuntimeOwners({
+    readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration() + state.generation,
+    assertWritable: lease.assertCurrent, profileDir: profile, instanceId: 'host', admission: () => lease,
+    heldReason: () => state.held ? 'held' : null, maker: () => null, orca: deny,
     captureDocument: (ctx, delivery) => controllers.captureDocument(ctx, getActiveDataOwnerPushStamp, delivery),
+  });
+  const controllers = owners.bindConfirmations(createHostConfirmations({
+    current, onRegistered(reg, proof) {
+      owners.registerSessionWindow(reg, { role: proof.windowRole });
+      agent.registered(reg, proof);
+    },
+  }));
+  (await owners.beginStartup())({ current, rotate: deny, im: { official: deny } });
+  cleanup.push(owners.retire);
+  const wired = captureLocalAgentServices({
+    get agentGraph() { return graph; },
+    sessionControlAdmission: { profile, current: () => lease },
+    captureWave4: owners.capture, hostWriteRefusal: () => state.draining ? 'draining' : null,
+    eventHub: events, readSessionOwnerStamp: getActiveDataOwnerPushStamp,
+    pendingHandoff: pending, inputQueue, insertSessionMessage: insert,
+  });
+  const ports: LocalAgentHostPorts = {
+    ...wired, signal: stop.signal, holdGeneration: () => wired.holdGeneration() + state.generation,
     visible: {
-      persistFields: (...args) => persistSessionFieldsWith({
-        captureOwnerScope: () => null, isOwnerScopeCurrent: current,
-        broadcastSessionPatched: id => publish({ type: 'fields', id }), applyContextWindowBudget: () => undefined,
-      }, ...args),
-      insert: createHostMessageStore(store), pending,
-      wire: session => assert.equal(session, live), publish, drain: async () => {},
-      window: async () => { ready.window(); return null; },
+      ...wired.visible,
+      window: async (id, route) => { ready.window(); return wired.visible.window(id, route); },
     },
     environment: {
       providers: async () => [],
@@ -284,7 +327,7 @@ async function fixture(t: TestContext, packaged = false, visible = false) {
     return { main: openWindow('main'), secondary: openWindow('secondary'), disconnect: () => sse.stop() };
   }
   return {
-    ...await connect(), observed, db, ready, bindings: () => JSON.parse(fs.readFileSync(file, 'utf8')).bindings, accepted: accepted.promise, live: () => live,
+    ...await connect(), inputQueue, output, pending, observed, db, ready, bindings: () => JSON.parse(fs.readFileSync(file, 'utf8')).bindings, accepted: accepted.promise, live: () => live,
     async rpc(method: string, params: Record<string, unknown> = {}) {
       const { port } = JSON.parse(fs.readFileSync(discovery, 'utf8'));
       const response = await fetch(`http://127.0.0.1:${port}/rpc`, {
@@ -503,6 +546,15 @@ test('the installed Maker owns visible input and hands the same session back onc
   assert.equal(rows('user').length, 1);
 });
 
+test('owner drain blocks late user input while the profile lease is still live', async t => {
+  const { f, id, publish } = await openVisible(t);
+  f.state.draining = true;
+  await assert.rejects(publish());
+  assert.deepEqual(f.db.prepare('SELECT id FROM messages').all(), []);
+  f.state.draining = false;
+  await takeOverLocalAgentVisibleSession(id);
+});
+
 test('a hold cycle fences an already accepted client before the visible message is stored', async t => {
   const { f, id, publish } = await openVisible(t);
   f.state.generation++;
@@ -559,4 +611,42 @@ test('confirmed revoke-all invalidates the visible runtime, stored resume and la
   assert.equal(localAppToolPolicy(id), null);
   await assert.rejects(publish());
   assert.deepEqual(f.db.prepare('SELECT role FROM messages').all(), [{ role: 'context_rebuild' }]);
+});
+
+test('a visible application dispatch is a real Host turn and announces creation to sessions', async t => {
+  const { f, id, publish } = await openVisible(t);
+  assert.equal(f.inputQueue.isTurnRunning(id), true);
+  assert.ok(f.observed.some(event => typeof event === 'object' && event && 'action' in event &&
+    event.action === 'create' && 'sessionId' in event && event.sessionId === id));
+  await publish();
+  const stamp = { sessionTurnGeneration: 1, sessionInstanceId: f.live()?.instanceId };
+  const reply = { type: 'text', data: { text: 'Visible reply', isFinal: true }, agentMeta: { uuid: 'reply' } };
+  f.output.emit('event', { ...reply, ...stamp, sessionTurnGeneration: 0 });
+  f.output.emit('event', { ...reply, ...stamp });
+  f.output.emit('event', { type: 'done', data: {}, ...stamp });
+  await t.waitFor(() => assert.equal(f.inputQueue.isTurnRunning(id), false));
+  await takeOverLocalAgentVisibleSession(id);
+  const rows = f.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant'").all(id);
+  assert.equal(rows.length, 1);
+  assert.match(JSON.stringify(rows), /Visible reply/);
+  assert.match(await f.pending.peek(id) ?? '', /Visible reply/);
+  assert.equal(f.inputQueue.isTurnRunning(id), false);
+});
+
+test('the production execution guard rejects grouped providers and existing group assignments', () => {
+  const check = createHostProviderExecutionCheck({
+    hostProviderGroups: { readProviderGroup: id => id === 'group' ? { members: [] } : null },
+    hostProviderBindings: { readProviderGroupBinding: id => id === 'assigned' ? { providerId: 'group' } : null },
+  });
+  assert.throws(() => check('new', 'group'), /UNSUPPORTED_CAPABILITY/);
+  assert.throws(() => check('assigned', 'member'), /UNSUPPORTED_CAPABILITY/);
+});
+
+test('the current Host task gate cannot substitute a scheduled device for a visible application', () => {
+  for (const agentDeviceId of ['device', 'share:guest']) {
+    const task = { agentDeviceId, source: null };
+    assert.equal(isScheduledDeviceAgentTask(task), false);
+    assert.throws(() => assertHostTaskExecutionSupported(task, false, false, isScheduledDeviceAgentTask(task)),
+      /remote execution/);
+  }
 });

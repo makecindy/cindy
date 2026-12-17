@@ -23,7 +23,9 @@ export interface LocalAgentVisiblePorts {
   pending: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'consume' | 'set'>;
   wire(session: Session): void;
   publish(event: Record<string, unknown>): void;
-  drain(): Promise<void>;
+  attempt<T>(action: () => Promise<T>): Promise<T>;
+  reserve(id: string, check: () => void): Promise<() => Promise<void>>;
+  drain(id: string): Promise<void>;
   window(id: string, route: Route & { agentKind: Session['agentKind'] }): Promise<number | null>;
 }
 
@@ -36,6 +38,7 @@ export function createLocalAgentVisibleHost(
   owner: CurrentDbClientSnapshot, assertRun: () => void, assertInstalled: () => void, revision: () => number,
 ): LocalAgentVisibleSessionHost {
   let live: Session | undefined;
+  let releaseTurn: (() => Promise<void>) | undefined;
   const writes = new Set<Promise<void>>();
   const { client } = owner;
   const read = (id: string) => client.queryOne<Route>(
@@ -70,13 +73,41 @@ export function createLocalAgentVisibleHost(
           current();
           if (options.resumeSessionId) ports.pending.consume(id, current);
           live = session;
-          ports.publish({ type: 'session_created', sessionId: id });
+          if (!row) ports.publish({ type: 'session_changed', action: 'create', sessionId: id });
           return session;
         } catch (error) {
           await session.close({ reason: 'account-boundary' });
           throw error;
         }
       });
+    },
+    dispatch(session, send) {
+      const id = session.id;
+      const current = () => {
+        active();
+        if (session !== live || maker.getSession(id) !== session) unavailable();
+      };
+      return ports.attempt(() => withSendToSessionLock(id, async () => {
+        current();
+        let reserved = false;
+        let accepted = false;
+        try {
+          const result = await send(async () => {
+            current();
+            if (reserved) unavailable();
+            releaseTurn = await ports.reserve(id, current);
+            reserved = true;
+            current();
+          });
+          accepted = result.accepted;
+          return result;
+        } finally {
+          if (reserved && !accepted) {
+            await releaseTurn?.();
+            releaseTurn = undefined;
+          }
+        }
+      }));
     },
     async persistInput(id, message, clientId, assertCurrent, source, originalImage) {
       const session = live;
@@ -120,7 +151,10 @@ export function createLocalAgentVisibleHost(
       await session.close({ reason: 'account-boundary' });
       await Promise.allSettled([...writes]);
       assertClosing();
-      await ports.drain();
+      await releaseTurn?.();
+      releaseTurn = undefined;
+      assertClosing();
+      await ports.drain(id);
       assertClosing();
       const row = await read(id);
       assertClosing();
