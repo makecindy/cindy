@@ -11871,6 +11871,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const generation = agentHandoffPending.readGeneration(sessionId);
         const label = session.agentKind;
         const { handoff, handoffCoverage } = buildHandoff(history, {
+          fromAgentKind: session.agentKind,
           fromLabel: label,
           toLabel: label,
           sessionId,
@@ -28562,6 +28563,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ? liveUsage.contextWindow
       : row.contextWindow && row.contextWindow > 0 ? row.contextWindow : null);
     const { handoff: baseHandoff, handoffCoverage } = buildHandoff(source, {
+      fromAgentKind: 'acp',
       fromLabel: 'the plugin engine',
       toLabel: 'the plugin engine',
       sessionId,

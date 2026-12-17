@@ -30,7 +30,7 @@ import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot
 import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { inferProviderIdForModel } from '../maker-host/provider-route.js';
 import { createBusinessSessionId } from '../sessionIds.js';
-import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerAgentKind, dbToMakerEngineKind, normalizeDbAgentKind } from '../../shared/agentKindConversion.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { copySessionContextWindowBudget, inheritForkBudget, pruneSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
@@ -339,6 +339,7 @@ function buildForkRecoveryMarker(opts: {
     agentMeta: row.agentMeta,
   })).filter((row) => row.role !== 'error' || isHandoffSafetyRefusal(row));
   const replay = buildHandoff(replayRows, {
+    fromAgentKind: dbToMakerEngineKind(opts.agentKind),
     fromLabel: label,
     toLabel: label,
     targetContextWindow: opts.targetContextWindow,

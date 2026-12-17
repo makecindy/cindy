@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createLocalImSource } from '../../../shared/imMessageSource';
+import { capToolResultTextForPersist, TOOL_RESULT_PERSIST_CONTENT_LIMIT, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../../shared/toolResultPersistCap';
 
 import {
   ACP_HANDOFF_MAX_UTF8_BYTES,
@@ -1134,6 +1135,60 @@ describe('buildHandoffText', () => {
     expect(JSON.stringify(messages)).toBe(original);
     expect(buildHandoffText(messages, { ...recovery, reason: 'agent-switch' })).toContain(audio.data);
     expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'codex' })).toContain(audio.data);
+  });
+
+  it('projects only audio data in persisted ACP recovery prefixes, including escaped and reordered fields', () => {
+    const bytes = 'UklGRgAAAABXQVZF';
+    const receipt = { type: 'text', text: 'receipt 42 } { "data": "literal"' };
+    const audio = { data: bytes, transcript: 'first } {', meta: { data: 'keep nested' }, mimeType: 'audio/wav', type: 'audio' };
+    const second = { type: 'audio', mimeType: 'audio/ogg', transcript: 'spoken receipt', data: bytes.repeat(800) };
+    const fullText = capToolResultTextForPersist(JSON.stringify({ content: [receipt, audio, second] }, null, 2)
+      .replace('"audio/wav"', '"audio\\/wav"').replace('"type": "audio"', '"ty\\u0070e": "audio"'));
+    const messages = [msg('user', 'Continue'), msg('tool_result', fullText)];
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const text = buildHandoffText(messages, recovery);
+    expect(text).not.toContain(bytes);
+    expect(text.match(/\[audio omitted\]/g)).toHaveLength(2);
+    for (const kept of ['receipt 42', 'literal', 'first } {', 'keep nested', 'spoken receipt', TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.trim()]) {
+      expect(text).toContain(kept);
+    }
+    expect(messages[1]!.content).toBe(fullText);
+    expect(buildHandoffText(messages, { ...recovery, reason: 'agent-switch' })).toContain(bytes);
+    expect(buildHandoffText(messages, { ...recovery, fromAgentKind: 'pi' })).toContain(bytes);
+  });
+
+  it('keeps unrelated data and quoted audio examples even in capped ACP results', () => {
+    const example = '{"type":"audio","mimeType":"audio/wav","data":"example"}';
+    const other = [{ type: 'audio', data: 'catalog entry' }, { type: 'text', mimeType: 'audio/wav', data: 'document' }];
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const quoted = JSON.stringify([example, ...other, { type: 'image', data: 'unchanged' }]).slice(0, -1);
+    const prose = `Example: ${example}`;
+    const incomplete = `{"content":[${example},`;
+    for (const [raw, fullText] of [
+      [prose, capToolResultTextForPersist(prose + 'x'.repeat(9000))],
+      [quoted, capToolResultTextForPersist(quoted + ',"' + 'x'.repeat(9000) + '"]')],
+      [incomplete, incomplete + TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX],
+    ] as const) {
+      const text = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText })], recovery);
+      expect(text).toContain(raw);
+      expect(text).not.toContain('[audio omitted]');
+    }
+  });
+
+  it('omits complete audio blocks even when persistence cuts a later field or escape', () => {
+    const audio = { type: 'audio', data: 'UklGRgAAAABXQVZF', mimeType: 'audio/wav', transcript: 'spoken receipt' };
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const cut = TOOL_RESULT_PERSIST_CONTENT_LIMIT - TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.length;
+    const tail = ',"other":[true,null,-1.5e+2,{"value":"a\\u0022b\\"c"}]';
+    for (let i = 0; i <= tail.length; i++) {
+      const prefix = '{"content":[' + JSON.stringify(audio) + ']';
+      const raw = prefix.padEnd(cut - i) + tail + ',"padding":"' + 'x'.repeat(100) + '"}';
+      const capped = capToolResultTextForPersist(raw);
+      const text = buildHandoffText([msg('user', 'Continue'), msg('tool_result', capped)], recovery);
+      expect(text, tail.slice(0, i)).toContain('[audio omitted]');
+      expect(text).toContain('spoken receipt');
+      expect(text).not.toContain(audio.data);
+    }
   });
 
   it.each([
